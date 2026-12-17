@@ -643,6 +643,12 @@ async fn refusals_name_the_argument() {
             "inset_mm",
             "use at least 0.801 mm",
         ),
+        // Below the least inset, though it rounds up to it on the nanometre.
+        (
+            json!({ "spacing_mm": 5, "inset_mm": 0.80099951 }),
+            "inset_mm",
+            "use at least 0.801 mm",
+        ),
         (
             json!({ "spacing_mm": 5, "net": "NOPE" }),
             "net",
@@ -680,7 +686,7 @@ fn with_items(items: &[&str]) -> String {
     for (i, item) in items.iter().enumerate() {
         added += &format!(
             "\t{} (stroke (width 0.05) (type default)) (layer \"Edge.Cuts\") \
-             (uuid \"6a3c1b0e-0000-4000-8000-0000000001{i:02}\"))\n",
+             (uuid \"6a3c1b0e-0000-4000-8000-00000001{i:04}\"))\n",
             item.strip_suffix(')')
                 .expect("an item ends in its closing parenthesis")
         );
@@ -953,6 +959,27 @@ async fn outlines_and_rules_beyond_the_limits_are_refused() {
     .await;
     assert!(is_error, "{body:#}");
     plan_blocked(&body, "before its loops are found");
+
+    // 400 cut-outs in each of eight 0.5 mm cells: triangles with 0.012 mm
+    // sides, their corners farther apart than KiCad's chaining tolerance, so
+    // each cell's 1200 pieces are compared pair by pair.
+    let triangles: Vec<String> = (0..8)
+        .flat_map(|cell| (0..400).map(move |k| (cell, k)))
+        .map(|(cell, k)| {
+            let x = 130.005 + 0.5 * cell as f64 + 0.025 * (k % 20) as f64;
+            let y = 70.005 + 0.025 * (k / 20) as f64;
+            format!(
+                "(gr_poly (pts (xy {x:.3} {y:.3}) (xy {:.3} {y:.3}) (xy {x:.3} {:.3})) (fill no))",
+                x + 0.012,
+                y + 0.012
+            )
+        })
+        .collect();
+    let refs: Vec<&str> = triangles.iter().map(String::as_str).collect();
+    let dense = with_items(&refs);
+    let (is_error, body) = answer(&dense, json!({ "spacing_mm": 5 }), None).await;
+    assert!(is_error, "{body:#}");
+    plan_blocked(&body, "segment comparisons");
 
     // A copper to edge clearance of 150 mm.
     let project = project_without_via_minimums(|p| {
@@ -1486,6 +1513,24 @@ fn outline_pieces_join_within_kicads_tolerance() {
         piece((0.0, 10.0), (0.0, 0.0)),
     ];
     assert_eq!(ring_of(&mixed).len(), 4);
+}
+
+/// Crossings are counted up to a bound: 150 cut-outs across one outline
+/// count as 100 pairs.
+#[test]
+fn crossings_are_counted_up_to_a_bound() {
+    let square = |x0: f64, y0: f64, side: f64| {
+        vec![
+            (x0, y0),
+            (x0 + side, y0),
+            (x0 + side, y0 + side),
+            (x0, y0 + side),
+        ]
+    };
+    let mut rings = vec![square(0.0, 0.0, 1000.0)];
+    rings.extend((0..150).map(|k| square(5.0 * k as f64 + 1.0, -1.0, 2.0)));
+    assert_eq!(ring_crossings(&rings), Ok((0, MAX_CROSSINGS_COUNTED)));
+    assert_eq!(ring_crossings(&rings[..11]), Ok((0, 10)));
 }
 
 #[test]

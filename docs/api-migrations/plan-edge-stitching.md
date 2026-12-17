@@ -42,11 +42,11 @@ via stands along the path.
 could take one), `nothing_placed`, `no_path` (no room for a path at the inset),
 `no_outline` or `unsupported_outline`. `outline` counts the closed outlines, the
 cut-outs, `open_chain_count` (the chains of Edge.Cuts pieces that close no ring),
-`self_crossing_count`, `crossing_pair_count` (pairs of rings that cross each other) and
-`unreadable_piece_count`. `coverage` is `partial`, with `gaps` naming `open_outline`,
-`crossing_outline`, `open_path` (part of the inset path does not close and is left
-out), `skipped_items`, `approximated_pads` or `copper_text`, when those limit the
-answer. `plan` is `apply_copper`'s `vias` shape:
+`self_crossing_count`, `crossing_pair_count` (pairs of rings that cross each other; the
+two are counted up to 100 in all) and `unreadable_piece_count`. `coverage` is
+`partial`, with `gaps` naming `open_outline`, `crossing_outline`, `open_path` (part of
+the inset path does not close and is left out), `skipped_items`, `approximated_pads` or
+`copper_text`, when those limit the answer. `plan` is `apply_copper`'s `vias` shape:
 dry-run it with `apply_copper`, apply it with `dry_run: false` and that dry run's
 `plan_revision` as `expected_plan_revision`, then `refill_zones` and `run_drc` with
 `sync_live_board: true`. An empty plan has nothing to apply.
@@ -56,8 +56,9 @@ Refusals are those of `plan_zone_stitching`, and: `invalid_argument` for a
 (the reason names a spacing that fits), and for a `via_drill_mm` that rounds to 0 nm;
 `plan_blocked` when the net class's drill rounds to 0 nm or its via breaks the board
 minimums, when the Edge.Cuts pieces are more than 50 m long in all or more than 20000
-(an arc counts as its chords), when the path takes more than 200000 pieces before its
-loops are found (a smaller `inset_mm` takes fewer), and when the copper to edge
+(an arc counts as its chords), when checking them for crossings takes more than
+4000000 comparisons of nearby pieces, when the path takes more than 200000 pieces before
+its loops are found (a smaller `inset_mm` takes fewer), and when the copper to edge
 clearance puts the least inset beyond 100 mm (KiCad's Board Setup takes at most
 25 mm); `malformed_file` for an Edge.Cuts point outside KiCad's coordinate range
 (±2147.483647 mm).

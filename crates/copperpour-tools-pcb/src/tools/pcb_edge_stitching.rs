@@ -77,6 +77,18 @@ const MAX_POSITIONS: usize = 20_000;
 /// along: its outline tests grow with their number.
 const MAX_EDGE_PIECES: usize = 20_000;
 
+/// The most pairs of Edge.Cuts segments compared, cell by cell, to find where
+/// the outline crosses itself: a few million take well under a second, and a
+/// real outline needs far fewer.
+const MAX_CROSSING_TESTS: usize = 4_000_000;
+
+/// Crossings are counted up to this many in all; one is enough to plan nothing.
+const MAX_CROSSINGS_COUNTED: usize = 100;
+
+/// How far below the least inset an explicit `inset_mm` may be and still be
+/// taken as that inset: floating-point error in the sum, not a smaller inset.
+const INSET_TOLERANCE_MM: f64 = 1e-9;
+
 /// The most pieces the path inside the outline may take before its loops are
 /// found: each corner into the outline adds an arc of chords.
 const MAX_PATH_PIECES: usize = 200_000;
@@ -127,7 +139,8 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          giving more than 20000 positions, a via_drill_mm that rounds to 0 nm, or a spacing_mm, \
          inset_mm, max_shift_mm or max_gap_mm out of range; plan_blocked when the net class's \
          drill rounds to 0 nm or its via breaks the board minimums, the Edge.Cuts pieces are \
-         over 50 m long or more than 20000, the path takes more than 200000 pieces, or the \
+         over 50 m long or more than 20000 or too dense to check for crossings, the path takes \
+         more than 200000 pieces, or the \
          copper to edge clearance puts the inset beyond 100 mm; malformed_file for an Edge.Cuts point outside KiCad's coordinate range. The result is a \
          proposal: dry-run 'plan' with apply_copper, apply it with dry_run false and that dry \
          run's plan_revision as expected_plan_revision, then refill_zones, and run_drc with \
@@ -335,8 +348,10 @@ fn on_board(rings: &BandIndex, p: P) -> bool {
 /// (`checkSelfIntersections`, `pcbnew/convert_shape_list_to_polygon.cpp`), and
 /// subtracts a cut-out that crosses the outline from the board
 /// (`addHolesToPolygon`). A touch at a segment's end is no crossing, as for
-/// KiCad (`SEG::Intersect` with its ends ignored).
-fn ring_crossings(rings: &[Vec<P>]) -> (usize, usize) {
+/// KiCad (`SEG::Intersect` with its ends ignored). The counts stop at
+/// [`MAX_CROSSINGS_COUNTED`] in all; `Err` carries the comparisons made when
+/// they pass [`MAX_CROSSING_TESTS`].
+fn ring_crossings(rings: &[Vec<P>]) -> Result<(usize, usize), usize> {
     let mut segments: Vec<(P, P)> = Vec::new();
     // Each segment's ring, its index in the ring, and the ring's length.
     let mut owner: Vec<(usize, usize, usize)> = Vec::new();
@@ -351,9 +366,14 @@ fn ring_crossings(rings: &[Vec<P>]) -> (usize, usize) {
     let mut selves: BTreeSet<usize> = BTreeSet::new();
     let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
     let inside = |t: f64| t > 1e-9 && t < 1.0 - 1e-9;
-    for list in index.values() {
+    let mut tests = 0usize;
+    'cells: for list in index.values() {
         for (x, &j) in list.iter().enumerate() {
             for &k in &list[x + 1..] {
+                tests += 1;
+                if tests > MAX_CROSSING_TESTS {
+                    return Err(tests);
+                }
                 let ((rj, ij, n), (rk, ik, _)) = (owner[j], owner[k]);
                 let pair = (rj.min(rk), rj.max(rk));
                 let known = if rj == rk {
@@ -376,11 +396,14 @@ fn ring_crossings(rings: &[Vec<P>]) -> (usize, usize) {
                     } else {
                         pairs.insert(pair);
                     }
+                    if selves.len() + pairs.len() >= MAX_CROSSINGS_COUNTED {
+                        break 'cells;
+                    }
                 }
             }
         }
     }
-    (selves.len(), pairs.len())
+    Ok((selves.len(), pairs.len()))
 }
 
 // ─── Inset ───────────────────────────────────────────────────────────────────
@@ -1125,7 +1148,9 @@ async fn handle_plan_edge_stitching(
         ));
     }
     let inset = match input.inset {
-        Some(inset) if mm_to_nm(inset) < mm_to_nm(min_inset) => {
+        // Unrounded: an inset that rounds up to the least one is still
+        // smaller, and the path's nanometre of slack would not cover it.
+        Some(inset) if inset < min_inset - INSET_TOLERANCE_MM => {
             return Ok(invalid_arg(
                 "inset_mm",
                 format!(
@@ -1197,7 +1222,20 @@ fn plan_fence(
 ) -> Result<Value, CallToolResult> {
     let net = fence.net;
     let (rings, open_chains) = chain_rings(&model.edges);
-    let (self_crossing, crossing_pairs) = ring_crossings(&rings);
+    let (self_crossing, crossing_pairs) = ring_crossings(&rings).map_err(|tests| {
+        let reason = format!(
+            "checking the Edge.Cuts outline for crossings takes more than \
+             {MAX_CROSSING_TESTS} segment comparisons (stopped at {tests}): its pieces lie \
+             too densely"
+        );
+        CallToolResult::error_kind(
+            ToolErrorKind::PlanBlocked {
+                operation: "plan_edge_stitching".to_string(),
+                reasons: vec![reason.clone()],
+            },
+            format!("No fence is planned: {reason}."),
+        )
+    })?;
     // Edge.Cuts pieces the model cannot read (a Bézier curve), which KiCad
     // chains into the outline.
     let unreadable = model.skipped.get("board edge").copied().unwrap_or(0);
