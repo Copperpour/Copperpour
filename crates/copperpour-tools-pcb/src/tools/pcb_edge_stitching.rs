@@ -73,6 +73,19 @@ const MAX_EDGE_LENGTH_MM: f64 = 50_000.0;
 /// board's items, so the work grows with their number.
 const MAX_POSITIONS: usize = 20_000;
 
+/// The most Edge.Cuts pieces (an arc counts as its chords) this tool plans
+/// along: its outline tests grow with their number.
+const MAX_EDGE_PIECES: usize = 20_000;
+
+/// The most pieces the path inside the outline may take before its loops are
+/// found: each corner into the outline adds an arc of chords.
+const MAX_PATH_PIECES: usize = 200_000;
+
+/// A site is checked on the nanometre, up to half a nanometre off the path
+/// on each axis: the path runs this much farther inside than the inset, so
+/// that a site at the least inset keeps the copper to edge clearance.
+const NM_SLACK_MM: f64 = 1e-6;
+
 pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "plan_edge_stitching",
@@ -109,11 +122,13 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          ('crossing_outline'), part of the \
          inset path does not close ('open_path'), an item does not read, a pad outline is \
          approximated, or the plan adds vias on a board with copper text. Refusals are those of \
-         plan_zone_stitching, and: invalid_argument for a spacing_mm below the via diameter or \
+         plan_zone_stitching, and: invalid_argument for a spacing_mm below the least distance \
+         planned vias keep apart (via diameter plus clearance, or drill plus hole to hole) or \
          giving more than 20000 positions, a via_drill_mm that rounds to 0 nm, or a spacing_mm, \
          inset_mm, max_shift_mm or max_gap_mm out of range; plan_blocked when the net class's \
-         drill rounds to 0 nm or its via breaks the board minimums, or the Edge.Cuts pieces are \
-         over 50 m long; malformed_file for an Edge.Cuts point outside KiCad's coordinate range. The result is a \
+         drill rounds to 0 nm or its via breaks the board minimums, the Edge.Cuts pieces are \
+         over 50 m long or more than 20000, the path takes more than 200000 pieces, or the \
+         copper to edge clearance puts the inset beyond 100 mm; malformed_file for an Edge.Cuts point outside KiCad's coordinate range. The result is a \
          proposal: dry-run 'plan' with apply_copper, apply it with dry_run false and that dry \
          run's plan_revision as expected_plan_revision, then refill_zones, and run_drc with \
          sync_live_board true to verify it. An empty plan has nothing to apply.",
@@ -244,22 +259,75 @@ fn chain_rings(edges: &[Edge]) -> (Vec<Vec<P>>, usize) {
     (rings, open)
 }
 
+/// Ring segments by horizontal band, so that an even-odd test looks only at
+/// the segments level with the point instead of every segment of every ring.
+struct BandIndex {
+    band: f64,
+    segments: Vec<(P, P, usize)>,
+    bands: HashMap<i64, Vec<usize>>,
+}
+
+impl BandIndex {
+    fn new(rings: &[Vec<P>]) -> Self {
+        let band = 0.5;
+        let mut segments = Vec::new();
+        let mut bands: HashMap<i64, Vec<usize>> = HashMap::new();
+        for (r, ring) in rings.iter().enumerate() {
+            let n = ring.len();
+            for i in 0..n {
+                let (a, b) = (ring[i], ring[(i + 1) % n]);
+                let (lo, hi) = (a.1.min(b.1), a.1.max(b.1));
+                for y in (lo / band).floor() as i64..=(hi / band).floor() as i64 {
+                    bands.entry(y).or_default().push(segments.len());
+                }
+                segments.push((a, b, r));
+            }
+        }
+        BandIndex {
+            band,
+            segments,
+            bands,
+        }
+    }
+
+    /// The rings `p` is inside, in ascending order, by `ring_contains`'s
+    /// even-odd rule: a segment that rule counts spans `p`'s height, so it is
+    /// in `p`'s band.
+    fn rings_around(&self, p: P) -> Vec<usize> {
+        let mut crossed: Vec<usize> = self
+            .bands
+            .get(&((p.1 / self.band).floor() as i64))
+            .into_iter()
+            .flatten()
+            .filter_map(|&k| {
+                let (a, b, r) = self.segments[k];
+                ((a.1 > p.1) != (b.1 > p.1) && a.0 + (p.1 - a.1) * (b.0 - a.0) / (b.1 - a.1) > p.0)
+                    .then_some(r)
+            })
+            .collect();
+        crossed.sort_unstable();
+        crossed
+            .chunk_by(|x, y| x == y)
+            .filter(|run| run.len() % 2 == 1)
+            .map(|run| run[0])
+            .collect()
+    }
+}
+
 /// Whether ring `i` is an outline: inside an even number of the others.
 fn outline_roles(rings: &[Vec<P>]) -> Vec<bool> {
+    let index = BandIndex::new(rings);
     (0..rings.len())
         .map(|i| {
-            let p = rings[i][0];
-            let depth = (0..rings.len())
-                .filter(|&j| j != i && ring_contains(&rings[j], p))
-                .count();
-            depth % 2 == 0
+            let around = index.rings_around(rings[i][0]);
+            around.iter().filter(|&&j| j != i).count() % 2 == 0
         })
         .collect()
 }
 
 /// Whether `p` is on the board: inside an odd number of the outline's rings.
-fn on_board(rings: &[Vec<P>], p: P) -> bool {
-    rings.iter().filter(|r| ring_contains(r, p)).count() % 2 == 1
+fn on_board(rings: &BandIndex, p: P) -> bool {
+    rings.rings_around(p).len() % 2 == 1
 }
 
 /// How many rings cross themselves, and how many pairs of rings cross each
@@ -412,15 +480,16 @@ fn segment_index_of(segments: &[(P, P)], cell: f64) -> HashMap<(i64, i64), Vec<u
 /// and inside it. Each loop runs the ring's way round after the ring is made
 /// positive (clockwise on screen, KiCad's y pointing down). The count is of
 /// the kept pieces' chains that do not close: they are left out, and the
-/// answer says so.
-fn inset_path(ring: &[P], d: f64) -> (Vec<Vec<P>>, usize) {
+/// answer says so. `Err` carries the raw offset's piece count when it is more
+/// than [`MAX_PATH_PIECES`].
+fn inset_path(ring: &[P], d: f64) -> Result<(Vec<Vec<P>>, usize), usize> {
     let mut ring: Vec<P> = ring.to_vec();
     ring.dedup_by(|b, a| dist(*a, *b) < PATH_EPSILON_MM);
     while ring.len() > 1 && dist(ring[0], ring[ring.len() - 1]) < PATH_EPSILON_MM {
         ring.pop();
     }
     if ring.len() < 3 {
-        return (Vec::new(), 0);
+        return Ok((Vec::new(), 0));
     }
     if ring_signed_area(&ring) < 0.0 {
         ring.reverse();
@@ -485,12 +554,15 @@ fn inset_path(ring: &[P], d: f64) -> (Vec<Vec<P>>, usize) {
     }
     let m = raw.len();
     if m < 3 {
-        return (Vec::new(), 0);
+        return Ok((Vec::new(), 0));
+    }
+    if m > MAX_PATH_PIECES {
+        return Err(m);
     }
 
-    // Split the raw offset where it crosses itself.
-    let cell = (d * 2.0).max(0.5);
-    let raw_index = segment_index(&raw, cell);
+    // Split the raw offset where it crosses itself. Cells of a fixed size, so
+    // that only pieces near each other are compared whatever the inset.
+    let raw_index = segment_index(&raw, 0.5);
     let mut cuts: Vec<Vec<f64>> = vec![vec![0.0, 1.0]; m];
     for list in raw_index.values() {
         for (x, &i) in list.iter().enumerate() {
@@ -510,6 +582,7 @@ fn inset_path(ring: &[P], d: f64) -> (Vec<Vec<P>>, usize) {
     // Keep the pieces that are inside the ring and `d` from it.
     let ring_cell = (d * 2.0).max(0.5);
     let ring_index = segment_index(&ring, ring_cell);
+    let ring_bands = BandIndex::new(std::slice::from_ref(&ring));
     let mut pieces: Vec<(P, P)> = Vec::new();
     for i in 0..m {
         let (a, b) = (raw[i], raw[(i + 1) % m]);
@@ -523,7 +596,7 @@ fn inset_path(ring: &[P], d: f64) -> (Vec<Vec<P>>, usize) {
                 continue;
             }
             let mid = ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0);
-            if ring_contains(&ring, mid)
+            if !ring_bands.rings_around(mid).is_empty()
                 && near_ring_dist(&ring, &ring_index, ring_cell, mid, d) >= d - PATH_EPSILON_MM
             {
                 pieces.push((p, q));
@@ -531,7 +604,7 @@ fn inset_path(ring: &[P], d: f64) -> (Vec<Vec<P>>, usize) {
         }
     }
 
-    chain_pieces(&pieces)
+    Ok(chain_pieces(&pieces))
 }
 
 /// Pieces chained into closed loops, each from its end to a piece starting
@@ -933,6 +1006,20 @@ async fn handle_plan_edge_stitching(
             format!("No fence is planned: {reason}."),
         ));
     }
+    if model.edges.len() > MAX_EDGE_PIECES {
+        let reason = format!(
+            "the Edge.Cuts outline has {} pieces (an arc counts as its chords), more than the \
+             {MAX_EDGE_PIECES} this tool plans along",
+            model.edges.len()
+        );
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::PlanBlocked {
+                operation: "plan_edge_stitching".to_string(),
+                reasons: vec![reason.clone()],
+            },
+            format!("No fence is planned: {reason}."),
+        ));
+    }
 
     let net = input.net.clone();
     if !model.nets.contains(&net) {
@@ -1000,13 +1087,19 @@ async fn handle_plan_edge_stitching(
         return Ok(invalid_arg("via_drill_mm", &reason));
     }
 
-    // Vias closer than their diameter would overlap.
-    if input.spacing < via_diameter_mm {
+    // Planned vias of the net keep the copper clearance and hole to hole
+    // apart (plan_zone_stitching's site check, `via_site_blocker`), so
+    // positions closer than that could not all take a via.
+    let least_spacing = (on_nm(via_diameter_mm) + resolved.clearance.max(rules.min_clearance))
+        .max(on_nm(via_drill_mm) + rules.hole_to_hole);
+    if mm_to_nm(input.spacing) < mm_to_nm(least_spacing) {
         return Ok(invalid_arg(
             "spacing_mm",
             format!(
-                "{} mm is less than the via diameter ({via_diameter_mm} mm): the vias would overlap",
-                input.spacing
+                "{} mm is less than the least distance planned vias keep apart, {} mm (the via \
+                 diameter plus the clearance, or the drill plus hole to hole)",
+                input.spacing,
+                round3(least_spacing)
             ),
         ));
     }
@@ -1017,6 +1110,20 @@ async fn handle_plan_edge_stitching(
     // compared on the nanometre. The default rounds up to 0.01 mm.
     let via_r = on_nm(via_diameter_mm) / 2.0;
     let min_inset = rules.copper_edge_clearance + via_r + ARC_TOLERANCE_MM;
+    if min_inset > MAX_INSET_MM {
+        let reason = format!(
+            "the board's copper to edge clearance ({} mm) puts the path more than \
+             {MAX_INSET_MM} mm inside the outline (KiCad's Board Setup takes at most 25 mm)",
+            rules.copper_edge_clearance
+        );
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::PlanBlocked {
+                operation: "plan_edge_stitching".to_string(),
+                reasons: vec![reason.clone()],
+            },
+            format!("No fence is planned: {reason}."),
+        ));
+    }
     let inset = match input.inset {
         Some(inset) if mm_to_nm(inset) < mm_to_nm(min_inset) => {
             return Ok(invalid_arg(
@@ -1097,6 +1204,7 @@ fn plan_fence(
     let outline_sound =
         open_chains == 0 && self_crossing == 0 && crossing_pairs == 0 && unreadable == 0;
     let roles = outline_roles(&rings);
+    let bands = BandIndex::new(&rings);
     let outline_count = roles.iter().filter(|o| **o).count();
     let mut planner = Planner::new(
         model,
@@ -1142,7 +1250,24 @@ fn plan_fence(
         .zip(&roles)
         .filter(|(_, outline)| **outline && outline_sound)
     {
-        let (loops, open) = inset_path(ring, fence.inset);
+        let (loops, open) = match inset_path(ring, fence.inset + NM_SLACK_MM) {
+            Ok(found) => found,
+            Err(pieces) => {
+                let reason = format!(
+                    "the path {} mm inside the outline takes {pieces} pieces before its loops \
+                     are found, more than the {MAX_PATH_PIECES} this tool takes (each corner \
+                     into the outline adds an arc)",
+                    fence.inset
+                );
+                return Err(CallToolResult::error_kind(
+                    ToolErrorKind::PlanBlocked {
+                        operation: "plan_edge_stitching".to_string(),
+                        reasons: vec![reason.clone()],
+                    },
+                    format!("No fence is planned: {reason}. A smaller inset_mm takes fewer."),
+                ));
+            }
+        };
         open_paths += open;
         paths.extend(loops.into_iter().map(LoopPath::new));
     }
@@ -1260,7 +1385,7 @@ fn plan_fence(
                 {
                     return Site::Blocked(SiteBlock::Item(Blocker::Planned(i)));
                 }
-                if !on_board(&rings, p) {
+                if !on_board(&bands, p) {
                     return Site::Blocked(SiteBlock::Cutout);
                 }
                 match planner.via_site_blocker(p, &near) {

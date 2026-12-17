@@ -456,6 +456,52 @@ async fn the_smallest_inset_keeps_the_edge_clearance() {
     assert_eq!(edge_blocks(&body), 1, "{body:#}");
 }
 
+/// The fixture with its Edge.Cuts outline replaced by `outline` (one top-level
+/// item).
+fn with_outline(outline: &str) -> String {
+    let mut text = lf(FIXTURE);
+    while let Some(start) = text
+        .match_indices("\n\t(gr_")
+        .map(|(at, _)| at + 1)
+        .find(|&at| {
+            let end = at + text[at..].find("\n\t)\n").unwrap();
+            text[at..end].contains("(layer \"Edge.Cuts\")")
+        })
+    {
+        let end = start + text[start..].find("\n\t)\n").unwrap() + "\n\t)\n".len();
+        text.replace_range(start..end, "");
+    }
+    let at = text.find("\n\t(embedded_fonts").unwrap() + 1;
+    text.insert_str(at, &format!("\t{outline}\n"));
+    text
+}
+
+/// A gr_poly edge carries the arc tolerance in the edge check, as an arc
+/// does: at the least inset, a site on its slanted sides keeps the copper to
+/// edge clearance after its nanometre rounding.
+#[tokio::test]
+async fn the_smallest_inset_keeps_the_edge_clearance_of_a_polygon() {
+    let text = with_outline(
+        "(gr_poly (pts (xy 99.3 49.1) (xy 160.7 49.7) (xy 160.2 90.9) (xy 99.8 90.3)) \
+         (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\") \
+         (uuid \"6a3c1b0e-0000-4000-8000-000000000301\"))",
+    );
+    for extra in [json!({ "inset_mm": 0.801 }), json!({})] {
+        let (_dir, _board, body) = fence(&text, extra).await;
+        assert_eq!(body["status"], "planned", "{body:#}");
+        assert_eq!(body["outline"]["outline_count"], 1, "{body:#}");
+        assert_eq!(body["outline"]["cutout_count"], 0, "{body:#}");
+        let edge_blocks: Vec<&Value> = body["shifted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(body["dropped"].as_array().unwrap())
+            .filter(|e| e["blocked_by"]["kind"] == "board_edge")
+            .collect();
+        assert!(edge_blocks.is_empty(), "{edge_blocks:#?}");
+    }
+}
+
 #[tokio::test]
 async fn with_no_shift_a_blocked_position_is_dropped() {
     let (_dir, _board, body) = fence(FIXTURE, json!({ "max_shift_mm": 0 })).await;
@@ -588,9 +634,9 @@ async fn refusals_name_the_argument() {
     for (arguments, field, reason_part) in [
         (json!({}), "spacing_mm", "missing"),
         (
-            json!({ "spacing_mm": 0.5 }),
+            json!({ "spacing_mm": 0.799 }),
             "spacing_mm",
-            "less than the via diameter",
+            "least distance planned vias keep apart, 0.8 mm",
         ),
         (
             json!({ "spacing_mm": 5, "inset_mm": 0.8 }),
@@ -825,12 +871,106 @@ async fn refusals_of_the_board_and_its_rules_have_their_kind() {
     );
 }
 
+/// The least spacing is the via diameter plus the larger of the net's
+/// clearance and the board's minimum, or the drill plus hole to hole if
+/// that is more.
+#[tokio::test]
+async fn the_least_spacing_follows_the_rules() {
+    for (rule, value, least) in [
+        ("min_clearance", 0.5, "1.1 mm"),
+        ("min_hole_to_hole", 1.0, "1.3 mm"),
+    ] {
+        let project = project_without_via_minimums(|p| {
+            p["board"]["design_settings"]["rules"][rule] = json!(value);
+        });
+        let (is_error, body) = answer(FIXTURE, json!({ "spacing_mm": 1.0 }), Some(project)).await;
+        assert!(is_error, "{rule}: {body:#}");
+        assert_eq!(body["error"]["field"], "spacing_mm", "{rule}: {body:#}");
+        let reason = body["error"]["reason"].as_str().unwrap();
+        assert!(
+            reason.contains(&format!("keep apart, {least}")),
+            "{rule}: {reason}"
+        );
+    }
+    let (is_error, body) = answer(
+        FIXTURE,
+        json!({ "spacing_mm": 0.8 }),
+        Some(project_without_via_minimums(|_| {})),
+    )
+    .await;
+    assert!(!is_error, "{body:#}");
+}
+
+/// An outline in more pieces than the tool plans along, a path with more
+/// pieces than it takes, and a copper to edge clearance beyond what KiCad
+/// accepts are refused before any search.
+#[tokio::test]
+async fn outlines_and_rules_beyond_the_limits_are_refused() {
+    let plan_blocked = |body: &Value, part: &str| {
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
+        assert!(
+            format!("{}", body["error"]).contains(part),
+            "{part}: {body:#}"
+        );
+    };
+    let poly = |pts: Vec<P>| {
+        let pts: String = pts
+            .iter()
+            .map(|p| format!(" (xy {} {})", p.0, p.1))
+            .collect();
+        with_outline(&format!(
+            "(gr_poly (pts{pts}) (stroke (width 0.05) (type solid)) (fill no) \
+             (layer \"Edge.Cuts\") (uuid \"6a3c1b0e-0000-4000-8000-000000000401\"))"
+        ))
+    };
+
+    // A circle of 20100 corners.
+    let n = 20_100;
+    let circle = poly(
+        (0..n)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / n as f64;
+                (130.0 + 80.0 * a.cos(), 70.0 + 80.0 * a.sin())
+            })
+            .collect(),
+    );
+    let (is_error, body) = answer(&circle, json!({ "spacing_mm": 5 }), None).await;
+    assert!(is_error, "{body:#}");
+    plan_blocked(&body, "20100 pieces");
+
+    // A comb of 1000 teeth: at 50 mm inside, each corner between two teeth
+    // turns into an arc of some 230 chords.
+    let mut comb = vec![(0.0, -200.0), (2000.0, -200.0), (2000.0, 0.0)];
+    for k in (0..1000).rev() {
+        comb.push((2.0 * k as f64 + 1.0, 10.0));
+        comb.push((2.0 * k as f64, 0.0));
+    }
+    let (is_error, body) = answer(
+        &poly(comb),
+        json!({ "spacing_mm": 5, "inset_mm": 50 }),
+        None,
+    )
+    .await;
+    assert!(is_error, "{body:#}");
+    plan_blocked(&body, "before its loops are found");
+
+    // A copper to edge clearance of 150 mm.
+    let project = project_without_via_minimums(|p| {
+        p["board"]["design_settings"]["rules"]["min_copper_edge_clearance"] = json!(150.0);
+    });
+    let (is_error, body) = answer(FIXTURE, json!({ "spacing_mm": 5 }), Some(project)).await;
+    assert!(is_error, "{body:#}");
+    plan_blocked(&body, "takes at most 25 mm");
+}
+
 /// A spacing that gives more positions than one plan takes is refused with
-/// the spacing that fits; the work grows with the positions.
+/// the spacing that fits; the work grows with the positions. A 1.5 m square
+/// around the board at the least spacing of a tiny via gives about 23000.
 #[tokio::test]
 async fn too_many_positions_are_refused_by_spacing() {
-    let tiny = json!({ "spacing_mm": 0.004, "via_diameter_mm": 0.004, "via_drill_mm": 0.002 });
-    let (is_error, body) = answer(FIXTURE, tiny, Some(project_without_via_minimums(|_| {}))).await;
+    let text = with_items(&["(gr_rect (start -500 -500) (end 1000 1000) (fill no))"]);
+    let tiny = json!({ "spacing_mm": 0.26, "via_diameter_mm": 0.004, "via_drill_mm": 0.002 });
+    let (is_error, body) = answer(&text, tiny, Some(project_without_via_minimums(|_| {}))).await;
     assert!(is_error, "{body:#}");
     assert_eq!(body["error"]["kind"], "invalid_argument", "{body:#}");
     assert_eq!(body["error"]["field"], "spacing_mm", "{body:#}");
@@ -838,12 +978,12 @@ async fn too_many_positions_are_refused_by_spacing() {
     assert!(reason.contains("plans at most 20000"), "{reason}");
 }
 
-/// At a spacing as small as the via, planned vias stand closer than the
-/// via's copper clearance unless the site check sees each planned via near
-/// it: every pair keeps the clearances, as plan_zone_stitching checks them.
+/// At the least spacing, a shifted via comes closer to the planned ones than
+/// the spacing unless the site check sees each planned via near it: every
+/// pair keeps the clearances, as plan_zone_stitching checks them.
 #[tokio::test]
 async fn planned_vias_keep_their_clearances_at_the_smallest_spacing() {
-    let (_dir, _board, body) = fence(FIXTURE, json!({ "spacing_mm": 0.6 })).await;
+    let (_dir, _board, body) = fence(FIXTURE, json!({ "spacing_mm": 0.8 })).await;
     let rules = &body["rules"];
     let (d, h) = (
         rules["via_diameter_mm"].as_f64().unwrap(),
@@ -1077,7 +1217,7 @@ fn a_long_slanted_segment_takes_cells_by_its_length() {
     // Two sides of about 141 mm, about 87 cells each by length, 3800 by area.
     assert!(entries < 400, "{entries}");
     // The tip is thinner than the inset: no loop.
-    assert!(inset_path(&tip, 0.81).0.is_empty());
+    assert!(inset_path(&tip, 0.81).unwrap().0.is_empty());
 }
 
 /// A segment on a cell's edge is in the cells on both sides of it, so one
@@ -1104,7 +1244,7 @@ fn a_segment_on_a_cell_edge_is_in_the_cells_on_both_sides() {
 
 /// The closed loops of the inset path, asserting that every chain closes.
 fn inset_loops(ring: &[P], d: f64) -> Vec<Vec<P>> {
-    let (loops, open) = inset_path(ring, d);
+    let (loops, open) = inset_path(ring, d).unwrap();
     assert_eq!(open, 0, "an inset chain did not close");
     loops
 }
@@ -1375,9 +1515,10 @@ fn a_ring_inside_an_outline_is_a_cutout() {
         by_size.iter().map(|(_, o)| *o).collect::<Vec<_>>(),
         [true, false, true]
     );
-    assert!(on_board(&rings, (1.0, 1.0)));
-    assert!(!on_board(&rings, (10.0, 11.5)));
-    assert!(on_board(&rings, (10.0, 10.0)));
+    let bands = BandIndex::new(&rings);
+    assert!(on_board(&bands, (1.0, 1.0)));
+    assert!(!on_board(&bands, (10.0, 11.5)));
+    assert!(on_board(&bands, (10.0, 10.0)));
 }
 
 #[test]

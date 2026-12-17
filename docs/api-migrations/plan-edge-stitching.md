@@ -10,9 +10,11 @@ Load `pcb_copper` for the new read-only `plan_edge_stitching` tool (#1600). Give
 The path runs `inset_mm` inside the board outline. The least accepted inset is the
 board's copper to edge clearance plus the via radius plus 0.001 mm, since arcs are
 drawn as chords within that; the default is that value rounded up to 0.01 mm. A
-smaller inset is refused as `invalid_argument`, as is a `spacing_mm` below the via
-diameter. A neck narrower than twice the inset splits the path into several `loops`;
-cut-outs get no fence of their own. When any Edge.Cuts chain does not close or a ring
+smaller inset is refused as `invalid_argument`, as is a `spacing_mm` below the least
+distance planned vias keep apart: the via diameter plus the net's clearance (at least
+the board's minimum), or the drill plus hole to hole if that is more. A neck narrower
+than twice the inset splits the path into several `loops`; cut-outs get no fence of
+their own. When any Edge.Cuts chain does not close or a ring
 crosses itself, KiCad builds no board outline, so nothing is planned and `status` is
 `no_outline`. When KiCad builds an outline this tool cannot model, from an Edge.Cuts
 piece it cannot read (a Bézier curve) or with a cut-out across the outline (KiCad cuts
@@ -32,8 +34,9 @@ the way. Each planned via therefore projects back onto its own position: plannin
 again with `skip_existing: true` on a board with the plan applied adds nothing. With
 `skip_existing: false`, existing vias cover no position and are only obstacles, so
 planning again over an applied plan shifts the positions its vias block to a clear
-site within the shift limit, or drops them, instead of reusing them. `gaps` lists the stretches between kept vias longer than `max_gap_mm`,
-measured from where each via stands along the path.
+site within the shift limit, or drops them, instead of reusing them. `gaps` lists
+the stretches between kept vias longer than `max_gap_mm`, measured from where each
+via stands along the path.
 
 `status` is `planned`, `already_stitched` (existing vias cover every position that
 could take one), `nothing_placed`, `no_path` (no room for a path at the inset),
@@ -49,11 +52,14 @@ dry-run it with `apply_copper`, apply it with `dry_run: false` and that dry run'
 `sync_live_board: true`. An empty plan has nothing to apply.
 
 Refusals are those of `plan_zone_stitching`, and: `invalid_argument` for a
-`spacing_mm` below the via diameter, for one that gives more than 20000 positions
+`spacing_mm` below that least distance, for one that gives more than 20000 positions
 (the reason names a spacing that fits), and for a `via_drill_mm` that rounds to 0 nm;
 `plan_blocked` when the net class's drill rounds to 0 nm or its via breaks the board
-minimums, and when the Edge.Cuts pieces are more than 50 m long in all;
-`malformed_file` for an Edge.Cuts point outside KiCad's coordinate range
+minimums, when the Edge.Cuts pieces are more than 50 m long in all or more than 20000
+(an arc counts as its chords), when the path takes more than 200000 pieces before its
+loops are found (a smaller `inset_mm` takes fewer), and when the copper to edge
+clearance puts the least inset beyond 100 mm (KiCad's Board Setup takes at most
+25 mm); `malformed_file` for an Edge.Cuts point outside KiCad's coordinate range
 (±2147.483647 mm).
 
 Other nets' zone fills are not obstacles, and `.kicad_dru` custom rules are not
