@@ -2954,6 +2954,27 @@ fn groups(model: &Model, net: &str) -> Vec<Group> {
 
 // ─── Proposals ───────────────────────────────────────────────────────────────
 
+/// The first item that keeps a proposed via out of a site, as
+/// [`Planner::via_site_blocker`] finds it; each holds the item's index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Blocker {
+    /// A rule area that keeps vias out.
+    Keepout(usize),
+    /// A pad: its copper (`hole: false`) or its drill (`hole: true`).
+    Pad { pad: usize, hole: bool },
+    /// An existing via.
+    Via(usize),
+    /// A via proposed earlier in the same plan, by its index in
+    /// `Planner::planned`.
+    Planned(usize),
+    /// A track, or the outline of a copper shape.
+    Track(usize),
+    /// The board's edge.
+    Edge(usize),
+    /// The inside of a filled copper shape.
+    Area(usize),
+}
+
 struct Planner<'a> {
     model: &'a Model,
     net: &'a str,
@@ -3034,14 +3055,20 @@ impl<'a> Planner<'a> {
     /// Whether a via at `p` keeps every clearance to the board's other copper,
     /// holes and via keep-outs. Fill is checked by the caller.
     fn via_site_clear(&self, p: P, near: &Near) -> bool {
+        self.via_site_blocker(p, near).is_none()
+    }
+
+    /// The first item that keeps a via at `p` out, in the order the checks
+    /// run, or `None` when the site is clear. Fill is checked by the caller.
+    fn via_site_blocker(&self, p: P, near: &Near) -> Option<Blocker> {
         let (rv, rd) = (self.via_r, self.drill_r);
         let net = Some(self.net.to_string());
-        for k in &near.keepouts {
-            let k = &self.model.keepouts[*k];
+        for k_index in &near.keepouts {
+            let k = &self.model.keepouts[*k_index];
             // A keep-out drawn with arcs is chords, up to the arc tolerance
             // inside its true edge.
             if k.vias && ring_point_dist(&k.ring, p) < rv + ARC_TOLERANCE_MM {
-                return false;
+                return Some(Blocker::Keepout(*k_index));
             }
         }
         for &i in &near.pads {
@@ -3053,25 +3080,32 @@ impl<'a> Planner<'a> {
                 if d < rv + self.clearance(&pad.net)
                     || pad.net != net && d < rd + self.rules.hole_clearance
                 {
-                    return false;
+                    return Some(Blocker::Pad {
+                        pad: i,
+                        hole: false,
+                    });
                 }
             }
             if let Some(hole_r) = pad.hole_r {
                 let d = dist(p, pad.center);
                 if d < rd + hole_r + self.rules.hole_to_hole {
-                    return false;
+                    return Some(Blocker::Pad { pad: i, hole: true });
                 }
                 if pad.net != net && d < rv + hole_r + self.rules.hole_clearance {
-                    return false;
+                    return Some(Blocker::Pad { pad: i, hole: true });
                 }
             }
         }
-        for via in near
+        let existing = near
             .vias
             .iter()
-            .map(|i| &self.model.vias[*i])
-            .chain(self.planned.iter())
-        {
+            .map(|&i| (&self.model.vias[i], Blocker::Via(i)));
+        let planned = self
+            .planned
+            .iter()
+            .enumerate()
+            .map(|(i, via)| (via, Blocker::Planned(i)));
+        for (via, blocker) in existing.chain(planned) {
             // The new via is on every layer: the other's widest copper. Of
             // another net, each hole also keeps hole clearance from the
             // other's copper.
@@ -3082,7 +3116,7 @@ impl<'a> Planner<'a> {
                     && (d < rd + via.r_max() + self.rules.hole_clearance
                         || d < rv + via.drill_r + self.rules.hole_clearance)
             {
-                return false;
+                return Some(blocker);
             }
         }
         for &i in &near.tracks {
@@ -3092,14 +3126,14 @@ impl<'a> Planner<'a> {
             }
             let d = point_segment_distance(p, t.a, t.b) - t.half_width - t.sag;
             if d < rv + self.clearance(&t.net) || d < rd + self.rules.hole_clearance {
-                return false;
+                return Some(Blocker::Track(i));
             }
         }
         // The board edge, an arc's chord up to its sagitta inside the edge.
         for &i in &near.edges {
             let e = &self.model.edges[i];
             if point_segment_distance(p, e.a, e.b) < rv + self.rules.copper_edge_clearance + e.sag {
-                return false;
+                return Some(Blocker::Edge(i));
             }
         }
         // The inside of another net's filled copper shape (its outline is a
@@ -3111,10 +3145,10 @@ impl<'a> Planner<'a> {
             }
             let d = ring_point_dist(&area.ring, p);
             if d < rv + self.clearance(&area.net) || d < rd + self.rules.hole_clearance {
-                return false;
+                return Some(Blocker::Area(i));
             }
         }
-        true
+        None
     }
 
     /// Whether a via at `p` sits wholly inside main fill on a layer other
@@ -4052,6 +4086,12 @@ fn plan(
     );
     body
 }
+
+// `plan_edge_stitching` (#1600) reads the board with this module's model,
+// rules and via checks, so it lives below it.
+#[path = "pcb_edge_stitching.rs"]
+mod edge_stitching;
+pub(crate) use edge_stitching::tool as edge_stitching_tool;
 
 #[cfg(test)]
 #[path = "pcb_zone_stitching_tests.rs"]

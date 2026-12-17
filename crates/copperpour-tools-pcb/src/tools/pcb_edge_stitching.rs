@@ -1,0 +1,1175 @@
+//! `plan_edge_stitching`: propose a fence of stitching vias along the board's
+//! edge, without changing the board (#1600).
+//!
+//! The answer is a plan in `apply_copper`'s `vias` shape, as
+//! `plan_zone_stitching` gives; this module reads the board with its model,
+//! rules and via checks (it is a child module so that it can).
+//!
+//! # Path
+//!
+//! The board's Edge.Cuts pieces (arcs already chords within
+//! [`ARC_TOLERANCE_MM`]) are joined into closed rings where their ends meet
+//! within KiCad's chaining tolerance ([`CHAIN_EPSILON_MM`]). When any chain
+//! stays open KiCad builds no board outline, and no fence is planned. A ring
+//! inside an even number of others is an outline, the rest are cut-outs. Each
+//! outline is moved inward by `inset_mm`: its corners into the board stay
+//! sharp, those into the outline become arcs, and whatever comes closer than
+//! the inset to the outline is cut away. A neck narrower than twice the inset
+//! splits the path into several loops.
+//!
+//! # Positions
+//!
+//! Each loop gets `round(length / spacing)` positions (at least one) at equal
+//! steps, so the fence closes without one short gap. A site within half the
+//! spacing of an existing through via of the net that no other position has
+//! taken is covered by it (`existing`); otherwise a site keeps half the spacing
+//! from the planned vias (and, with `skip_existing`, from the existing ones
+//! that stand in), is checked as
+//! `plan_zone_stitching` checks a proposed via, and must lie on the board (not
+//! in a cut-out). A blocked position moves along the loop, nearest first, up
+//! to `max_shift_mm` (`shifted`, or `existing` when it reaches a via of the
+//! net); one that finds no site is `dropped`, with what blocks it. Stretches
+//! of a loop between kept positions longer than `max_gap_mm` are `gaps`.
+
+use super::*;
+
+/// KiCad joins board outline pieces whose ends are this close
+/// (`DEFAULT_CHAINING_EPSILON_MM`, `pcbnew/board.h`, used by
+/// `BuildBoardPolygonOutlines`).
+const CHAIN_EPSILON_MM: f64 = 0.01;
+
+/// Points of the inset path closer than this are one point.
+const PATH_EPSILON_MM: f64 = 1e-6;
+
+/// The step of the search along the path for a clear site.
+const SHIFT_STEP_MM: f64 = 0.1;
+
+/// Upper bounds for the lengths the caller gives, in millimetres.
+const MAX_SPACING_MM: f64 = 1000.0;
+const MAX_INSET_MM: f64 = 100.0;
+const MAX_SHIFT_MM: f64 = 100.0;
+const MAX_GAP_MM: f64 = 10_000.0;
+
+const DEFAULT_MAX_SHIFT_MM: f64 = 2.0;
+
+pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+    tool!(
+        "plan_edge_stitching",
+        "Propose a fence of stitching vias along the board edge, without changing the board. \
+         The path is the board outline (Edge.Cuts lines, arcs, circles, rectangles and polygons, \
+         the board's and footprints') moved inside by inset_mm: corners into the board stay \
+         sharp, corners into the outline become arcs, and a neck narrower than twice the inset \
+         splits the path into loops. Cut-outs get no fence of their own, and when an Edge.Cuts \
+         chain does not close KiCad builds no board outline, so nothing is planned \
+         ('no_outline'). Each loop gets round(length / spacing_mm) evenly spaced positions, at \
+         least one, so the fence closes without a short gap. With skip_existing (default true) a \
+         through via of the net within spacing_mm / 2 of a position stands in for it \
+         ('existing'; each via for one position), so planning again on a stitched board adds \
+         nothing. Every other site keeps spacing_mm / 2 from the vias planned before it (and, \
+         with skip_existing, from the existing vias that stand in) and is checked as \
+         plan_zone_stitching checks a proposed via: clear of other nets' pads, tracks, vias and \
+         copper shapes, of every pad, of holes (hole clearance and hole to hole), of the board \
+         edge (copper to edge clearance), of via keep-outs (footprints' rule areas included) and \
+         of vias planned before it, by the project's clearances; and on the board, not in a \
+         cut-out. A blocked position moves along the path, nearest first, up to max_shift_mm \
+         (default 2) ('shifted', with what blocked it, or 'existing' when it reaches a via of \
+         the net); one that finds no site is 'dropped', with the item in the way. 'gaps' lists \
+         each stretch between kept positions longer than max_gap_mm (default 2 x spacing_mm). \
+         Via size defaults to the net's net class, as in plan_zone_stitching. inset_mm defaults \
+         to the board's copper to edge clearance plus the via radius plus 0.001 mm (arcs are \
+         drawn as chords within that), rounded up to 0.01 mm; a smaller one is \
+         invalid_argument. Other nets' zone fills are not obstacles (a refill pours them around \
+         new copper) and .kicad_dru custom rules are not evaluated. 'coverage' is 'partial', \
+         naming each gap, when an Edge.Cuts chain does not close ('open_outline'), part of the \
+         inset path does not close ('open_path'), an item does not read, a pad outline is \
+         approximated, or the plan adds vias on a board with copper text. Refusals are those of \
+         plan_zone_stitching, and a spacing_mm below the via diameter or a spacing_mm, \
+         inset_mm, max_shift_mm or max_gap_mm out of range is invalid_argument. The result is a \
+         proposal: dry-run 'plan' with apply_copper, apply it with dry_run false and that dry \
+         run's plan_revision as expected_plan_revision, then refill_zones, and run_drc with \
+         sync_live_board true to verify it. An empty plan has nothing to apply.",
+        json!({
+            "type": "object",
+            "properties": {
+                "board": { "type": "string", "description": "Path to the .kicad_pcb file; the sibling .kicad_pro supplies the design rules" },
+                "net": { "type": "string", "default": "GND", "description": "Net of the fence's vias" },
+                "spacing_mm": { "type": "number", "exclusiveMinimum": 0, "maximum": MAX_SPACING_MM, "description": "Target distance between vias along the path, in mm; each loop gets round(length / spacing_mm) evenly spaced positions, at least one" },
+                "inset_mm": { "type": "number", "exclusiveMinimum": 0, "maximum": MAX_INSET_MM, "description": "How far inside the board outline the path runs, in mm; default: the board's copper to edge clearance plus the via radius plus 0.001 mm for arcs drawn as chords, rounded up to 0.01 mm, which is also the least accepted (unrounded)" },
+                "via_diameter_mm": { "type": "number", "exclusiveMinimum": 0, "description": "Via pad diameter; default: the net's net class via diameter" },
+                "via_drill_mm": { "type": "number", "exclusiveMinimum": 0, "description": "Via drill diameter, smaller than the diameter; default: the net's net class via drill" },
+                "max_shift_mm": { "type": "number", "minimum": 0, "maximum": MAX_SHIFT_MM, "default": DEFAULT_MAX_SHIFT_MM, "description": "How far along the path a blocked position may move to a clear site, in mm" },
+                "max_gap_mm": { "type": "number", "exclusiveMinimum": 0, "maximum": MAX_GAP_MM, "description": "Report each stretch between kept vias longer than this, in mm; default: 2 x spacing_mm" },
+                "skip_existing": { "type": "boolean", "default": true, "description": "Let a through via of the net within spacing_mm / 2 of a position stand in for it (each via for one position)" },
+                "board_source": board_source::board_source_schema()
+            },
+            "required": ["board", "spacing_mm"]
+        }),
+        |args, ctx| async move { handle_plan_edge_stitching(args, ctx).await }
+    )
+    .with_board_access(BoardAccess::MixedSource)
+}
+
+// ─── Outline ─────────────────────────────────────────────────────────────────
+
+/// Cluster points that lie within `eps` of each other: the index of each
+/// point's cluster, and each cluster's position (its first point).
+fn cluster_points(points: &[P], eps: f64) -> (Vec<usize>, Vec<P>) {
+    let cell = |p: P| ((p.0 / eps).floor() as i64, (p.1 / eps).floor() as i64);
+    let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let mut nodes: Vec<P> = Vec::new();
+    let mut of = Vec::with_capacity(points.len());
+    for &p in points {
+        let (cx, cy) = cell(p);
+        let mut found = None;
+        'search: for dx in -1..=1 {
+            for dy in -1..=1 {
+                if let Some(list) = grid.get(&(cx + dx, cy + dy))
+                    && let Some(&n) = list.iter().find(|&&n| dist(nodes[n], p) <= eps)
+                {
+                    found = Some(n);
+                    break 'search;
+                }
+            }
+        }
+        let n = found.unwrap_or_else(|| {
+            nodes.push(p);
+            grid.entry((cx, cy)).or_default().push(nodes.len() - 1);
+            nodes.len() - 1
+        });
+        of.push(n);
+    }
+    (of, nodes)
+}
+
+/// The board's Edge.Cuts pieces joined into closed rings, and how many
+/// connected chains of pieces close no ring (an open or branching outline,
+/// which KiCad refuses too). Chains, not pieces: an arc arrives here as many
+/// short segments.
+fn chain_rings(edges: &[Edge]) -> (Vec<Vec<P>>, usize) {
+    let ends: Vec<P> = edges.iter().flat_map(|e| [e.a, e.b]).collect();
+    let (of, nodes) = cluster_points(&ends, CHAIN_EPSILON_MM);
+    // Each piece as a pair of nodes; one shorter than the tolerance joins
+    // nothing.
+    let links: Vec<(usize, usize)> = (0..edges.len())
+        .map(|i| (of[2 * i], of[2 * i + 1]))
+        .filter(|(a, b)| a != b)
+        .collect();
+    let mut at: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    for (i, &(a, b)) in links.iter().enumerate() {
+        at[a].push(i);
+        at[b].push(i);
+    }
+    let mut used = vec![false; links.len()];
+    let mut rings = Vec::new();
+    let mut open = 0usize;
+    for first in 0..links.len() {
+        if used[first] {
+            continue;
+        }
+        // The connected pieces from `first`; a ring when every node on it
+        // joins exactly two.
+        let mut component = vec![first];
+        used[first] = true;
+        let mut k = 0;
+        while k < component.len() {
+            let (a, b) = links[component[k]];
+            for n in [a, b] {
+                for &next in &at[n] {
+                    if !used[next] {
+                        used[next] = true;
+                        component.push(next);
+                    }
+                }
+            }
+            k += 1;
+        }
+        let simple = component.iter().all(|&i| {
+            let (a, b) = links[i];
+            at[a].len() == 2 && at[b].len() == 2
+        });
+        if !simple || component.len() < 3 {
+            open += 1;
+            continue;
+        }
+        // Walk the cycle.
+        let (start, mut node) = links[first];
+        let mut ring = vec![nodes[start]];
+        let mut came = first;
+        while node != start {
+            ring.push(nodes[node]);
+            let next = at[node]
+                .iter()
+                .copied()
+                .find(|&i| i != came)
+                .expect("a ring node joins two pieces");
+            let (a, b) = links[next];
+            node = if a == node { b } else { a };
+            came = next;
+        }
+        if ring_signed_area(&ring).abs() > PATH_EPSILON_MM {
+            rings.push(ring);
+        } else {
+            open += 1;
+        }
+    }
+    (rings, open)
+}
+
+/// Whether ring `i` is an outline: inside an even number of the others.
+fn outline_roles(rings: &[Vec<P>]) -> Vec<bool> {
+    (0..rings.len())
+        .map(|i| {
+            let p = rings[i][0];
+            let depth = (0..rings.len())
+                .filter(|&j| j != i && ring_contains(&rings[j], p))
+                .count();
+            depth % 2 == 0
+        })
+        .collect()
+}
+
+/// Whether `p` is on the board: inside an odd number of the outline's rings.
+fn on_board(rings: &[Vec<P>], p: P) -> bool {
+    rings.iter().filter(|r| ring_contains(r, p)).count() % 2 == 1
+}
+
+// ─── Inset ───────────────────────────────────────────────────────────────────
+
+/// Where segments `a`–`b` and `c`–`d` cross, as the parameters along each, or
+/// `None` when they do not meet or are parallel.
+fn crossing(a: P, b: P, c: P, d: P) -> Option<(f64, f64)> {
+    let r = (b.0 - a.0, b.1 - a.1);
+    let s = (d.0 - c.0, d.1 - c.1);
+    let den = r.0 * s.1 - r.1 * s.0;
+    if den.abs() < 1e-18 {
+        return None;
+    }
+    let q = (c.0 - a.0, c.1 - a.1);
+    let t = (q.0 * s.1 - q.1 * s.0) / den;
+    let u = (q.0 * r.1 - q.1 * r.0) / den;
+    let tol = 1e-12;
+    ((-tol..=1.0 + tol).contains(&t) && (-tol..=1.0 + tol).contains(&u))
+        .then_some((t.clamp(0.0, 1.0), u.clamp(0.0, 1.0)))
+}
+
+/// Distance from `p` to the nearest segment of `ring`, using `index` (segment
+/// indices bucketed by cell of `cell` mm) to look only near `p` within
+/// `reach`; `reach` when nothing is that close.
+fn near_ring_dist(
+    ring: &[P],
+    index: &HashMap<(i64, i64), Vec<usize>>,
+    cell: f64,
+    p: P,
+    reach: f64,
+) -> f64 {
+    let n = ring.len();
+    let lo = (
+        ((p.0 - reach) / cell).floor() as i64,
+        ((p.1 - reach) / cell).floor() as i64,
+    );
+    let hi = (
+        ((p.0 + reach) / cell).floor() as i64,
+        ((p.1 + reach) / cell).floor() as i64,
+    );
+    let mut best = reach;
+    for cx in lo.0..=hi.0 {
+        for cy in lo.1..=hi.1 {
+            if let Some(list) = index.get(&(cx, cy)) {
+                for &i in list {
+                    best = best.min(point_segment_distance(p, ring[i], ring[(i + 1) % n]));
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Bucket each segment of the closed `points` by the cells of size `cell` its
+/// bounding box covers.
+fn segment_index(points: &[P], cell: f64) -> HashMap<(i64, i64), Vec<usize>> {
+    let n = points.len();
+    let mut index: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for i in 0..n {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        let x0 = (a.0.min(b.0) / cell).floor() as i64;
+        let x1 = (a.0.max(b.0) / cell).floor() as i64;
+        let y0 = (a.1.min(b.1) / cell).floor() as i64;
+        let y1 = (a.1.max(b.1) / cell).floor() as i64;
+        for cx in x0..=x1 {
+            for cy in y0..=y1 {
+                index.entry((cx, cy)).or_default().push(i);
+            }
+        }
+    }
+    index
+}
+
+/// The closed loops `d` inside `ring`: every point of them `d` from the ring
+/// and inside it. Each loop runs the ring's way round after the ring is made
+/// positive (clockwise on screen, KiCad's y pointing down). The count is of
+/// the kept pieces' chains that do not close: they are left out, and the
+/// answer says so.
+fn inset_path(ring: &[P], d: f64) -> (Vec<Vec<P>>, usize) {
+    let mut ring: Vec<P> = ring.to_vec();
+    ring.dedup_by(|b, a| dist(*a, *b) < PATH_EPSILON_MM);
+    while ring.len() > 1 && dist(ring[0], ring[ring.len() - 1]) < PATH_EPSILON_MM {
+        ring.pop();
+    }
+    if ring.len() < 3 {
+        return (Vec::new(), 0);
+    }
+    if ring_signed_area(&ring) < 0.0 {
+        ring.reverse();
+    }
+    let n = ring.len();
+    let dir = |i: usize| {
+        let (a, b) = (ring[i], ring[(i + 1) % n]);
+        let l = dist(a, b);
+        ((b.0 - a.0) / l, (b.1 - a.1) / l)
+    };
+    // The inside is left of each edge.
+    let normal = |u: P| (-u.1, u.0);
+
+    // The raw offset: each edge moved inward; a corner into the board as the
+    // meeting point of its two moved edges, a corner into the outline as an
+    // arc of radius `d` round it, drawn outside the arc so that no point of
+    // it is closer than `d`.
+    let mut raw: Vec<P> = Vec::new();
+    for (j, &v) in ring.iter().enumerate() {
+        let (ui, uj) = (dir((j + n - 1) % n), dir(j));
+        let (ni, nj) = (normal(ui), normal(uj));
+        let a = (v.0 + d * ni.0, v.1 + d * ni.1);
+        let b = (v.0 + d * nj.0, v.1 + d * nj.1);
+        let turn = ui.0 * uj.1 - ui.1 * uj.0;
+        let along = ui.0 * uj.0 + ui.1 * uj.1;
+        if turn > 1e-12 {
+            // Meet: a + t ui = b + s uj.
+            let t = ((b.0 - a.0) * uj.1 - (b.1 - a.1) * uj.0) / turn;
+            raw.push((a.0 + t * ui.0, a.1 + t * ui.1));
+        } else if turn < -1e-12 || along < 0.0 {
+            let start = ni.1.atan2(ni.0);
+            let mut sweep = nj.1.atan2(nj.0) - start;
+            // Into the outline the normal turns clockwise (negative).
+            while sweep > 0.0 {
+                sweep -= std::f64::consts::TAU;
+            }
+            while sweep <= -std::f64::consts::TAU {
+                sweep += std::f64::consts::TAU;
+            }
+            let max_step = 2.0 * (1.0 - ARC_TOLERANCE_MM / d).clamp(-1.0, 1.0).acos();
+            let steps =
+                ((sweep.abs() / max_step.max(1e-3)).ceil() as usize).clamp(1, MAX_ARC_CHORDS);
+            let half = sweep.abs() / steps as f64 / 2.0;
+            // Chords tangent to the arc: their ends on radius d / cos(half).
+            let r_out = d / half.cos();
+            raw.push(a);
+            for k in 0..steps {
+                let t = start + sweep * (k as f64 + 0.5) / steps as f64;
+                raw.push((v.0 + r_out * t.cos(), v.1 + r_out * t.sin()));
+            }
+            raw.push(b);
+        } else {
+            raw.push(a);
+        }
+    }
+    raw.dedup_by(|b, a| dist(*a, *b) < PATH_EPSILON_MM);
+    while raw.len() > 1 && dist(raw[0], raw[raw.len() - 1]) < PATH_EPSILON_MM {
+        raw.pop();
+    }
+    let m = raw.len();
+    if m < 3 {
+        return (Vec::new(), 0);
+    }
+
+    // Split the raw offset where it crosses itself.
+    let cell = (d * 2.0).max(0.5);
+    let raw_index = segment_index(&raw, cell);
+    let mut cuts: Vec<Vec<f64>> = vec![vec![0.0, 1.0]; m];
+    for list in raw_index.values() {
+        for (x, &i) in list.iter().enumerate() {
+            for &k in &list[x + 1..] {
+                let (i, k) = (i.min(k), i.max(k));
+                if k == i || k == i + 1 || (i == 0 && k == m - 1) {
+                    continue;
+                }
+                if let Some((t, u)) = crossing(raw[i], raw[(i + 1) % m], raw[k], raw[(k + 1) % m]) {
+                    cuts[i].push(t);
+                    cuts[k].push(u);
+                }
+            }
+        }
+    }
+
+    // Keep the pieces that are inside the ring and `d` from it.
+    let ring_cell = (d * 2.0).max(0.5);
+    let ring_index = segment_index(&ring, ring_cell);
+    let mut pieces: Vec<(P, P)> = Vec::new();
+    for i in 0..m {
+        let (a, b) = (raw[i], raw[(i + 1) % m]);
+        let mut ts = std::mem::take(&mut cuts[i]);
+        ts.sort_by(f64::total_cmp);
+        ts.dedup_by(|y, x| (*y - *x).abs() < 1e-12);
+        for w in ts.windows(2) {
+            let p = (a.0 + w[0] * (b.0 - a.0), a.1 + w[0] * (b.1 - a.1));
+            let q = (a.0 + w[1] * (b.0 - a.0), a.1 + w[1] * (b.1 - a.1));
+            if dist(p, q) < PATH_EPSILON_MM {
+                continue;
+            }
+            let mid = ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0);
+            if ring_contains(&ring, mid)
+                && near_ring_dist(&ring, &ring_index, ring_cell, mid, d) >= d - PATH_EPSILON_MM
+            {
+                pieces.push((p, q));
+            }
+        }
+    }
+
+    chain_pieces(&pieces)
+}
+
+/// Pieces chained into closed loops, each from its end to a piece starting
+/// there, and how many chains do not close.
+fn chain_pieces(pieces: &[(P, P)]) -> (Vec<Vec<P>>, usize) {
+    let starts: Vec<P> = pieces.iter().map(|(p, _)| *p).collect();
+    let ends: Vec<P> = pieces.iter().map(|(_, q)| *q).collect();
+    let all: Vec<P> = starts.iter().chain(ends.iter()).copied().collect();
+    let (of, _) = cluster_points(&all, PATH_EPSILON_MM * 10.0);
+    let count = pieces.len();
+    let mut from: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, &node) in of[..count].iter().enumerate() {
+        from.entry(node).or_default().push(i);
+    }
+    let mut used = vec![false; count];
+    let mut loops = Vec::new();
+    let mut open = 0usize;
+    for first in 0..count {
+        if used[first] {
+            continue;
+        }
+        used[first] = true;
+        let start_node = of[first];
+        let mut points = vec![pieces[first].0];
+        let mut node = of[count + first];
+        while node != start_node
+            && let Some(next) = from
+                .get(&node)
+                .and_then(|list| list.iter().copied().find(|&i| !used[i]))
+        {
+            used[next] = true;
+            points.push(pieces[next].0);
+            node = of[count + next];
+        }
+        if node != start_node {
+            open += 1;
+        } else if points.len() >= 3 && ring_signed_area(&points) > PATH_EPSILON_MM {
+            loops.push(points);
+        }
+    }
+    (loops, open)
+}
+
+/// The stretches between kept positions round a loop of `length`, each from
+/// one kept position to the next; a position shifted past the loop's start
+/// or end is taken round it first.
+fn loop_stretches(kept: &[f64], length: f64) -> Vec<(f64, f64)> {
+    let mut kept: Vec<f64> = kept.iter().map(|s| s.rem_euclid(length)).collect();
+    kept.sort_by(f64::total_cmp);
+    if kept.is_empty() {
+        return vec![(0.0, length)];
+    }
+    kept.iter()
+        .enumerate()
+        .map(|(i, &s)| (s, kept.get(i + 1).copied().unwrap_or(kept[0] + length)))
+        .collect()
+}
+
+// ─── Positions along a loop ──────────────────────────────────────────────────
+
+/// A closed path, measured: `cum[i]` is the length from its first point to
+/// point `i`.
+struct LoopPath {
+    points: Vec<P>,
+    cum: Vec<f64>,
+    length: f64,
+}
+
+impl LoopPath {
+    /// The loop started at its point with the smallest y, then x, compared on
+    /// the nanometre so that rounding noise does not pick the start.
+    fn new(mut points: Vec<P>) -> Self {
+        let first = (0..points.len())
+            .min_by_key(|&i| (mm_to_nm(points[i].1), mm_to_nm(points[i].0)))
+            .unwrap_or(0);
+        points.rotate_left(first);
+        let n = points.len();
+        let mut cum = Vec::with_capacity(n);
+        let mut length = 0.0;
+        for i in 0..n {
+            cum.push(length);
+            length += dist(points[i], points[(i + 1) % n]);
+        }
+        LoopPath {
+            points,
+            cum,
+            length,
+        }
+    }
+
+    /// The point `s` along the path from its start, round the loop.
+    fn at(&self, s: f64) -> P {
+        let s = s.rem_euclid(self.length);
+        let i = match self.cum.binary_search_by(|c| c.total_cmp(&s)) {
+            Ok(i) => i,
+            Err(i) => i - 1,
+        };
+        let n = self.points.len();
+        let (a, b) = (self.points[i], self.points[(i + 1) % n]);
+        let l = dist(a, b);
+        let t = if l > 0.0 { (s - self.cum[i]) / l } else { 0.0 };
+        (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+    }
+}
+
+/// `p` on the nanometre `apply_copper` writes it at.
+fn on_nm_point(p: P) -> P {
+    (on_nm(p.0), on_nm(p.1))
+}
+
+fn point_json(p: P) -> Value {
+    json!({ "x": round3(p.0), "y": round3(p.1) })
+}
+
+/// What a site along the path is for the fence.
+#[derive(Debug, Clone, Copy)]
+enum Site {
+    /// A via can go here.
+    Clear,
+    /// An existing through via of the net stands in for one here.
+    Covered(usize),
+    Blocked(SiteBlock),
+}
+
+/// What keeps a via out of a site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SiteBlock {
+    Item(Blocker),
+    /// The site is inside a cut-out, off the board.
+    Cutout,
+}
+
+fn block_json(model: &Model, planner: &Planner<'_>, block: SiteBlock) -> Value {
+    match block {
+        SiteBlock::Cutout => json!({ "kind": "cutout" }),
+        SiteBlock::Item(Blocker::Keepout(i)) => {
+            let k = &model.keepouts[i];
+            json!({ "kind": "rule_area", "layers": k.layers, "bbox": k.bbox.json() })
+        }
+        SiteBlock::Item(Blocker::Pad { pad, hole }) => {
+            let pad = &model.pads[pad];
+            json!({
+                "kind": if hole { "hole" } else { "pad" },
+                "pad": pad.label(),
+                "net": pad.net,
+            })
+        }
+        SiteBlock::Item(Blocker::Via(i)) => {
+            let via = &model.vias[i];
+            json!({ "kind": "via", "net": via.net, "position": point_json(via.at) })
+        }
+        SiteBlock::Item(Blocker::Planned(i)) => {
+            json!({ "kind": "planned_via", "position": point_json(planner.planned[i].at) })
+        }
+        SiteBlock::Item(Blocker::Track(i)) => {
+            let t = &model.tracks[i];
+            json!({ "kind": "track", "net": t.net, "layer": t.layer })
+        }
+        SiteBlock::Item(Blocker::Edge(_)) => json!({ "kind": "board_edge" }),
+        SiteBlock::Item(Blocker::Area(i)) => {
+            let a = &model.areas[i];
+            json!({ "kind": "copper_shape", "net": a.net, "layer": a.layer })
+        }
+    }
+}
+
+// ─── Arguments ───────────────────────────────────────────────────────────────
+
+/// A length in millimetres the caller may leave out: above 0 (or at least 0
+/// with `zero_ok`) and at most `max`.
+fn optional_length(
+    args: &Value,
+    key: &str,
+    max: f64,
+    zero_ok: bool,
+) -> Result<Option<f64>, CallToolResult> {
+    match &args[key] {
+        Value::Null => Ok(None),
+        value => match value.as_f64() {
+            Some(n) if (n > 0.0 || zero_ok && n == 0.0) && n <= max && n.is_finite() => Ok(Some(n)),
+            _ => Err(invalid_arg(
+                key,
+                format!(
+                    "must be a number of millimetres {} 0 and at most {max}",
+                    if zero_ok {
+                        "of at least"
+                    } else {
+                        "greater than"
+                    }
+                ),
+            )),
+        },
+    }
+}
+
+struct EdgeArgs {
+    net: String,
+    spacing: f64,
+    inset: Option<f64>,
+    via_diameter: Option<f64>,
+    via_drill: Option<f64>,
+    max_shift: f64,
+    max_gap: f64,
+    skip_existing: bool,
+}
+
+fn edge_args(args: &Value) -> Result<EdgeArgs, CallToolResult> {
+    let net = match &args["net"] {
+        Value::Null => "GND".to_string(),
+        Value::String(s) if !s.is_empty() => s.clone(),
+        _ => return Err(invalid_arg("net", "must be a non-empty net name")),
+    };
+    let spacing = optional_length(args, "spacing_mm", MAX_SPACING_MM, false)?.ok_or_else(|| {
+        invalid_arg(
+            "spacing_mm",
+            "is required: the target distance between vias along the path, in mm",
+        )
+    })?;
+    let skip_existing = match &args["skip_existing"] {
+        Value::Null => true,
+        Value::Bool(b) => *b,
+        _ => return Err(invalid_arg("skip_existing", "must be true or false")),
+    };
+    Ok(EdgeArgs {
+        net,
+        spacing,
+        inset: optional_length(args, "inset_mm", MAX_INSET_MM, false)?,
+        via_diameter: optional_size(args, "via_diameter_mm")?,
+        via_drill: optional_size(args, "via_drill_mm")?,
+        max_shift: optional_length(args, "max_shift_mm", MAX_SHIFT_MM, true)?
+            .unwrap_or(DEFAULT_MAX_SHIFT_MM),
+        max_gap: optional_length(args, "max_gap_mm", MAX_GAP_MM, false)?.unwrap_or(2.0 * spacing),
+        skip_existing,
+    })
+}
+
+// ─── Handler ─────────────────────────────────────────────────────────────────
+
+async fn handle_plan_edge_stitching(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
+    let board_path = match canonical_board(args) {
+        Ok(path) => path,
+        Err(refusal) => return Ok(refusal),
+    };
+    let input = match edge_args(args) {
+        Ok(input) => input,
+        Err(refusal) => return Ok(refusal),
+    };
+    let source = match BoardSource::from_args(args) {
+        Ok(source) => source,
+        Err(refusal) => return Ok(refusal),
+    };
+    let rules = match Rules::load(&board_path)? {
+        Ok(rules) => rules,
+        Err(refusal) => return Ok(refusal),
+    };
+    let observed = board_source::read_board(ctx, &board_path, source, "board read", {
+        let net = input.net.clone();
+        move |client, document| live_model(client, document, &net)
+    })
+    .await?;
+    let (model, board_from, evidence) = match observed {
+        BoardRead::Live(model) => (model, board_source::FROM_IPC, board_source::live_evidence()),
+        BoardRead::Saved(why) => {
+            let content = match super::super::read_file_or_refusal(
+                &board_path,
+                "Board file",
+                "Cannot read board",
+            )? {
+                Ok(content) => content,
+                Err(refusal) => return Ok(refusal),
+            };
+            let parsed = {
+                let net = input.net.clone();
+                tokio::task::spawn_blocking(move || saved_model(&content, &net)).await?
+            };
+            match parsed {
+                Ok(model) => (model, board_source::FROM_SAVED_BOARD, why.evidence()),
+                Err(error) => {
+                    return Ok(CallToolResult::error_kind(
+                        ToolErrorKind::MalformedFile {
+                            path: board_path.display().to_string(),
+                            reason: error.to_string(),
+                        },
+                        format!(
+                            "Could not read the saved board {}: {error}",
+                            board_path.display()
+                        ),
+                    ))
+                }
+            }
+        }
+        BoardRead::Refused(refusal) => return Ok(refusal),
+    };
+
+    let net = input.net.clone();
+    if !model.nets.contains(&net) {
+        let known: Vec<&str> = model.nets.iter().take(40).map(String::as_str).collect();
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: "net".to_string(),
+                reason: format!("the board has no net '{net}'"),
+            },
+            format!(
+                "The board has no net '{net}' (net names are case-sensitive). Nets on the board \
+                 include: {}.",
+                known.join(", ")
+            ),
+        ));
+    }
+
+    let resolved = rules.resolve(Some(&net));
+    let via_diameter_mm = input.via_diameter.unwrap_or(resolved.via_diameter);
+    let via_drill_mm = input.via_drill.unwrap_or(resolved.via_drill);
+    if let Some((field, sizes)) = via_size_fault(&rules, via_diameter_mm, via_drill_mm) {
+        if input.via_drill.is_none() && input.via_diameter.is_none() {
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::PlanBlocked {
+                    operation: "plan_edge_stitching".to_string(),
+                    reasons: vec![format!("net class '{}': {sizes}", resolved.class)],
+                },
+                format!(
+                    "Net '{net}' takes its via size from net class '{}', and {sizes}. Fix the \
+                     class or the board minimums in Board Setup, or pass via_diameter_mm and \
+                     via_drill_mm.",
+                    resolved.class
+                ),
+            ));
+        }
+        let field = match (
+            field,
+            input.via_diameter.is_some(),
+            input.via_drill.is_some(),
+        ) {
+            ("via_drill_mm", _, true) | ("via_diameter_mm", false, true) => "via_drill_mm",
+            _ if input.via_diameter.is_some() => "via_diameter_mm",
+            _ => "via_drill_mm",
+        };
+        return Ok(invalid_arg(field, &sizes));
+    }
+
+    // Vias closer than their diameter would overlap; it also bounds the
+    // number of positions a loop gets.
+    if input.spacing < via_diameter_mm {
+        return Ok(invalid_arg(
+            "spacing_mm",
+            format!(
+                "{} mm is less than the via diameter ({via_diameter_mm} mm): the vias would overlap",
+                input.spacing
+            ),
+        ));
+    }
+
+    // The via's copper keeps the copper to edge clearance from the edge.
+    // Arcs are chords within ARC_TOLERANCE_MM of the true edge, and the edge
+    // check counts that error against the via, so the path keeps it too;
+    // compared on the nanometre. The default rounds up to 0.01 mm.
+    let via_r = on_nm(via_diameter_mm) / 2.0;
+    let min_inset = rules.copper_edge_clearance + via_r + ARC_TOLERANCE_MM;
+    let inset = match input.inset {
+        Some(inset) if mm_to_nm(inset) < mm_to_nm(min_inset) => {
+            return Ok(invalid_arg(
+                "inset_mm",
+                format!(
+                    "{inset} mm puts the via's copper closer to the edge than the board's copper \
+                     to edge clearance ({} mm) allows: use at least {} mm (the clearance, the \
+                     via radius {} mm and {ARC_TOLERANCE_MM} mm for arcs drawn as chords)",
+                    rules.copper_edge_clearance,
+                    round3(min_inset),
+                    round3(via_r)
+                ),
+            ))
+        }
+        Some(inset) => inset,
+        None => (min_inset * 100.0 - 1e-9).ceil() / 100.0,
+    };
+
+    let body = tokio::task::spawn_blocking(move || {
+        plan_fence(
+            &model,
+            &rules,
+            &resolved,
+            Fence {
+                net: &net,
+                spacing: input.spacing,
+                inset,
+                inset_from_argument: input.inset.is_some(),
+                via_diameter_mm,
+                via_drill_mm,
+                size_from_argument: input.via_diameter.is_some() || input.via_drill.is_some(),
+                max_shift: input.max_shift,
+                max_gap: input.max_gap,
+                skip_existing: input.skip_existing,
+            },
+            &board_path,
+            board_from,
+            evidence,
+        )
+    })
+    .await?;
+    Ok(CallToolResult::json(&body))
+}
+
+struct Fence<'a> {
+    net: &'a str,
+    spacing: f64,
+    inset: f64,
+    inset_from_argument: bool,
+    via_diameter_mm: f64,
+    via_drill_mm: f64,
+    size_from_argument: bool,
+    max_shift: f64,
+    max_gap: f64,
+    skip_existing: bool,
+}
+
+/// The fence for `model`'s outline, as the tool's answer.
+fn plan_fence(
+    model: &Model,
+    rules: &Rules,
+    resolved: &Resolved,
+    fence: Fence<'_>,
+    board_path: &Path,
+    board_from: &'static str,
+    evidence: Value,
+) -> Value {
+    let net = fence.net;
+    let (rings, open_chains) = chain_rings(&model.edges);
+    let roles = outline_roles(&rings);
+    let outline_count = roles.iter().filter(|o| **o).count();
+    let mut planner = Planner::new(
+        model,
+        net,
+        rules,
+        resolved,
+        (fence.via_diameter_mm, fence.via_drill_mm),
+        Vec::new(),
+    );
+    // Through vias of the net: what can stand in for a fence via.
+    let through: Vec<usize> = (0..model.vias.len())
+        .filter(|&i| {
+            let via = &model.vias[i];
+            via.net.as_deref() == Some(net) && via.layers.len() == model.copper.len()
+        })
+        .collect();
+
+    let mut loops_json = Vec::new();
+    let mut plan_vias = Vec::new();
+    let (mut existing, mut shifted, mut dropped, mut gaps) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut loop_index = 0usize;
+    let mut open_paths = 0usize;
+    // Existing vias already standing in for a position: each covers one.
+    let mut claimed: Vec<usize> = Vec::new();
+    // KiCad builds no board outline when any chain stays open
+    // (`doConvertOutlineToPolygon` returns false on an open contour,
+    // `pcbnew/convert_shape_list_to_polygon.cpp`), so neither is a fence
+    // planned: a closed cut-out would otherwise be fenced as an outline.
+    let fenced = rings
+        .iter()
+        .zip(&roles)
+        .filter(|(_, outline)| **outline && open_chains == 0);
+    for (ring, _) in fenced {
+        let (loops, open) = inset_path(ring, fence.inset);
+        open_paths += open;
+        for points in loops {
+            let path = LoopPath::new(points);
+            let count = ((path.length / fence.spacing).round() as usize).max(1);
+            let step = path.length / count as f64;
+            // Kept positions along the loop, for the gaps.
+            let mut kept: Vec<f64> = Vec::new();
+            for k in 0..count {
+                let s0 = k as f64 * step;
+                let p0 = on_nm_point(path.at(s0));
+                let near = planner.near(BBox::of([p0]).expect("point").inflate(fence.max_shift));
+                // A site is covered by an unclaimed through via of the net
+                // within half the spacing (with skip_existing); otherwise it
+                // keeps half the spacing from the vias of the fence, claimed
+                // or planned, and must be clear.
+                let site = |planner: &Planner<'_>, claimed: &[usize], p: P| -> Site {
+                    if fence.skip_existing {
+                        let close = |v: &usize| dist(model.vias[*v].at, p) < fence.spacing / 2.0;
+                        if let Some(&v) = through
+                            .iter()
+                            .filter(|v| close(v) && !claimed.contains(v))
+                            .min_by(|a, b| {
+                                dist(model.vias[**a].at, p).total_cmp(&dist(model.vias[**b].at, p))
+                            })
+                        {
+                            return Site::Covered(v);
+                        }
+                        if let Some(&v) = claimed.iter().find(|v| close(v)) {
+                            return Site::Blocked(SiteBlock::Item(Blocker::Via(v)));
+                        }
+                    }
+                    if let Some(i) = (0..planner.planned.len())
+                        .find(|&i| dist(planner.planned[i].at, p) < fence.spacing / 2.0)
+                    {
+                        return Site::Blocked(SiteBlock::Item(Blocker::Planned(i)));
+                    }
+                    if !on_board(&rings, p) {
+                        return Site::Blocked(SiteBlock::Cutout);
+                    }
+                    match planner.via_site_blocker(p, &near) {
+                        Some(block) => Site::Blocked(SiteBlock::Item(block)),
+                        None => Site::Clear,
+                    }
+                };
+                let first = site(&planner, &claimed, p0);
+                let mut chosen = None;
+                match first {
+                    Site::Clear | Site::Covered(_) => chosen = Some((s0, p0, 0.0, first)),
+                    Site::Blocked(_) => {
+                        let tries = (fence.max_shift / SHIFT_STEP_MM + 1e-9).floor() as usize;
+                        'search: for j in 1..=tries {
+                            for sign in [1.0, -1.0] {
+                                let by = sign * j as f64 * SHIFT_STEP_MM;
+                                let p = on_nm_point(path.at(s0 + by));
+                                let found = site(&planner, &claimed, p);
+                                if !matches!(found, Site::Blocked(_)) {
+                                    chosen = Some((s0 + by, p, by, found));
+                                    break 'search;
+                                }
+                            }
+                        }
+                    }
+                }
+                let first_block = match first {
+                    Site::Blocked(block) => Some(block),
+                    _ => None,
+                };
+                match chosen {
+                    Some((s, _, _, Site::Covered(v))) => {
+                        claimed.push(v);
+                        existing.push(json!({
+                            "loop": loop_index,
+                            "index": k,
+                            "position": point_json(p0),
+                            "via": point_json(model.vias[v].at),
+                        }));
+                        kept.push(s);
+                    }
+                    Some((s, p, by, _)) => {
+                        if let Some(block) = first_block {
+                            shifted.push(json!({
+                                "loop": loop_index,
+                                "index": k,
+                                "from": point_json(p0),
+                                "to": point_json(p),
+                                "shift_mm": round3(by),
+                                "blocked_by": block_json(model, &planner, block),
+                            }));
+                        }
+                        planner.planned.push(Via::uniform(
+                            p,
+                            planner.via_r,
+                            planner.drill_r,
+                            model.copper.clone(),
+                            Some(net.to_string()),
+                        ));
+                        plan_vias.push(json!({
+                            "position": { "x": p.0, "y": p.1 },
+                            "size": fence.via_diameter_mm,
+                            "drill": fence.via_drill_mm,
+                            "net": net,
+                        }));
+                        kept.push(s);
+                    }
+                    None => dropped.push(json!({
+                        "loop": loop_index,
+                        "index": k,
+                        "position": point_json(p0),
+                        "blocked_by": block_json(
+                            model,
+                            &planner,
+                            first_block.expect("only a blocked site searches")
+                        ),
+                    })),
+                }
+            }
+            let stretches = loop_stretches(&kept, path.length);
+            for (a, b) in stretches {
+                if b - a > fence.max_gap {
+                    gaps.push(json!({
+                        "loop": loop_index,
+                        "from": point_json(path.at(a)),
+                        "to": point_json(path.at(b)),
+                        "length_mm": round3(b - a),
+                    }));
+                }
+            }
+            loops_json.push(json!({
+                "index": loop_index,
+                "length_mm": round3(path.length),
+                "position_count": count,
+                "step_mm": round3(step),
+                "start": point_json(path.points[0]),
+            }));
+            loop_index += 1;
+        }
+    }
+
+    let status = if outline_count == 0 || open_chains > 0 {
+        "no_outline"
+    } else if loops_json.is_empty() {
+        "no_path"
+    } else if !plan_vias.is_empty() {
+        "planned"
+    } else if !existing.is_empty() {
+        "already_stitched"
+    } else {
+        "nothing_placed"
+    };
+    let note = match status {
+        "no_outline" if open_chains > 0 => format!(
+            "{open_chains} chain(s) of Edge.Cuts pieces do not close, and KiCad builds no board \
+             outline from an open one, so no fence is planned. Close the outline \
+             (replace_board_outline) and plan again."
+        ),
+        "no_outline" => "No closed board outline: there are no Edge.Cuts pieces that join \
+             into a closed ring. Draw the outline (replace_board_outline) and plan again."
+            .to_string(),
+        "no_path" if open_paths > 0 => format!(
+            "The path {} mm inside the outline does not close into a loop (coverage \
+             'open_path'), so no position is planned on it.",
+            fence.inset
+        ),
+        "no_path" => format!(
+            "The board is too small for a path {} mm inside its outline.",
+            fence.inset
+        ),
+        "planned" => format!(
+            "{} via(s) of net '{net}' proposed along {} loop(s). This is a proposal: dry-run plan \
+             with apply_copper, apply it with dry_run false and that dry run's plan_revision as \
+             expected_plan_revision, then refill_zones, and run_drc with sync_live_board true \
+             (it saves the live board, so DRC checks the applied plan).",
+            plan_vias.len(),
+            loops_json.len()
+        ),
+        "already_stitched" if dropped.is_empty() => format!(
+            "Existing vias of net '{net}' already cover every position; there is nothing to add."
+        ),
+        "already_stitched" => format!(
+            "Existing vias of net '{net}' cover every position that has a clear site; the other \
+             {} have none (see 'dropped'). There is nothing to add.",
+            dropped.len()
+        ),
+        _ => "No position has a clear site (see 'dropped'); the plan is empty: there is \
+              nothing to apply."
+            .to_string(),
+    };
+
+    let mut not_checked = vec![
+        "other nets' zone fills (refill_zones pours them again around new copper)".to_string(),
+        "custom rules in the .kicad_dru".to_string(),
+    ];
+    for (what, count) in &model.approximated {
+        not_checked.push(format!("{count} {what}"));
+    }
+    if model.copper_text > 0 {
+        not_checked.push(format!(
+            "{} copper text item(s) (text, text boxes, dimensions and visible fields on \
+             copper layers): their extent is KiCad's font layout, so run_drc checks them",
+            model.copper_text
+        ));
+    }
+    let mut coverage_gaps = Vec::new();
+    if open_chains > 0 {
+        coverage_gaps.push("open_outline");
+    }
+    if open_paths > 0 {
+        coverage_gaps.push("open_path");
+    }
+    if !model.skipped.is_empty() {
+        coverage_gaps.push("skipped_items");
+    }
+    if !model.approximated.is_empty() {
+        coverage_gaps.push("approximated_pads");
+    }
+    if model.copper_text > 0 && !plan_vias.is_empty() {
+        coverage_gaps.push("copper_text");
+    }
+
+    let rules_json = json!({
+        "source": rules.source,
+        "project_file": rules.project.display().to_string(),
+        "net_class": resolved.class,
+        "clearance_mm": resolved.clearance.max(rules.min_clearance),
+        "via_diameter_mm": fence.via_diameter_mm,
+        "via_drill_mm": fence.via_drill_mm,
+        "via_size_source": if fence.size_from_argument { "argument" } else { "net_class" },
+        "hole_clearance_mm": rules.hole_clearance,
+        "hole_to_hole_mm": rules.hole_to_hole,
+        "min_clearance_mm": rules.min_clearance,
+        "copper_edge_clearance_mm": rules.copper_edge_clearance,
+    });
+    let mut body = json!({
+        "board": board_path.display().to_string(),
+        "net": net,
+        "status": status,
+        "note": note,
+        "spacing_mm": fence.spacing,
+        "inset_mm": fence.inset,
+        "inset_source": if fence.inset_from_argument { "argument" } else { "copper_edge_clearance" },
+        "max_shift_mm": fence.max_shift,
+        "max_gap_mm": fence.max_gap,
+        "outline": {
+            "outline_count": outline_count,
+            "cutout_count": rings.len() - outline_count,
+            "open_chain_count": open_chains,
+        },
+        "loops": loops_json,
+        "planned_count": plan_vias.len(),
+        "existing_count": existing.len(),
+        "shifted_count": shifted.len(),
+        "dropped_count": dropped.len(),
+        "gap_count": gaps.len(),
+        "plan": { "vias": plan_vias },
+        "existing": existing,
+        "shifted": shifted,
+        "dropped": dropped,
+        "gaps": gaps,
+        "rules": rules_json,
+        "coverage": {
+            "status": if coverage_gaps.is_empty() { "complete" } else { "partial" },
+            "gaps": coverage_gaps,
+        },
+        "not_checked": not_checked,
+        "skipped_items": model.skipped,
+        "approximated_pads": model.approximated,
+    });
+    board_source::provenance(
+        &mut body,
+        json!({
+            "board": board_from,
+            "rules": rules.source,
+            "plan": board_source::FROM_DERIVED,
+        }),
+        evidence,
+    );
+    body
+}
+
+#[cfg(test)]
+#[path = "pcb_edge_stitching_tests.rs"]
+mod tests;
