@@ -408,20 +408,31 @@ fn command_output(output: &std::process::Output) -> String {
         .join("\n")
 }
 
+/// Budget for `java -version`, which starts the JVM without loading a JAR.
+const JAVA_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Budget for `check_freerouting`'s `-help` JAR probe. Booting the full
+/// Freerouting fat JAR needs the same startup budget as the MCP server
+/// itself, not the short `java -version` budget (#1622).
+const FREEROUTING_PROBE_TIMEOUT: std::time::Duration = mcp::STARTUP_TIMEOUT;
+
 async fn run_java_command(
     command: &mut tokio::process::Command,
+    timeout: std::time::Duration,
 ) -> anyhow::Result<std::process::Output> {
     command.kill_on_drop(true);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(10), command.output())
+    let output = tokio::time::timeout(timeout, command.output())
         .await
-        .map_err(|_| anyhow::anyhow!("Java command timed out after 10 seconds"))??;
+        .map_err(|_| {
+            anyhow::anyhow!("Java command timed out after {} seconds", timeout.as_secs())
+        })??;
     Ok(output)
 }
 
 async fn java_version(
     command: &mut tokio::process::Command,
 ) -> anyhow::Result<std::process::Output> {
-    run_java_command(command.arg("-version")).await
+    run_java_command(command.arg("-version"), JAVA_VERSION_TIMEOUT).await
 }
 
 fn old_java_message(java: &Path, found: u32, required: u32) -> String {
@@ -490,6 +501,13 @@ pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>(
 pub async fn check_freerouting<F: copperpour_tool_api::tools::ContextFlavor>(
     args: &serde_json::Value,
     _ctx: &copperpour_tool_api::tools::ToolContext<F>,
+) -> anyhow::Result<CallToolResult> {
+    check_freerouting_with_probe_timeout(args, FREEROUTING_PROBE_TIMEOUT).await
+}
+
+async fn check_freerouting_with_probe_timeout(
+    args: &serde_json::Value,
+    probe_timeout: std::time::Duration,
 ) -> anyhow::Result<CallToolResult> {
     match resolve_freerouting_jar(args) {
         FreeroutingJar::SuppliedPathIsNotAFile(path) => Ok(CallToolResult::json(&json!({
@@ -573,7 +591,7 @@ pub async fn check_freerouting<F: copperpour_tool_api::tools::ContextFlavor>(
                 // logs the version first.
                 FREEROUTING_PROBE_ARG,
             ]);
-            let freerouting = run_java_command(&mut freerouting_command).await;
+            let freerouting = run_java_command(&mut freerouting_command, probe_timeout).await;
             let (version_checked, version_output) = match freerouting {
                 Ok(output) => (output.status.success(), command_output(&output)),
                 Err(error) => (false, error.to_string()),
@@ -2784,11 +2802,93 @@ mod freerouting_tests {
             .await
             .unwrap();
         let body = response_json(&result);
-        assert_eq!(body["available"], true);
-        assert_eq!(body["engine_found"], true);
-        assert_eq!(body["native_mcp_available"], true);
-        assert_eq!(body["bridge_available"], true);
-        assert!(body["native_mcp_tool_count"].as_u64().unwrap() >= 6);
-        assert!(body["server_protocol_version"].as_str().is_some());
+        assert_eq!(body["available"], true, "{body}");
+        assert_eq!(body["engine_found"], true, "{body}");
+        assert_eq!(body["native_mcp_available"], true, "{body}");
+        assert_eq!(body["bridge_available"], true, "{body}");
+        assert!(
+            body["native_mcp_tool_count"].as_u64().unwrap() >= 6,
+            "{body}"
+        );
+        assert!(body["server_protocol_version"].as_str().is_some(), "{body}");
+    }
+
+    #[test]
+    fn freerouting_probe_timeout_matches_startup_budget() {
+        // Externally promised budgets (#1622): 10s for bare `java -version`,
+        // 30s for booting the Freerouting JAR with `-help` (matching MCP startup).
+        assert_eq!(JAVA_VERSION_TIMEOUT, std::time::Duration::from_secs(10));
+        assert_eq!(
+            FREEROUTING_PROBE_TIMEOUT,
+            std::time::Duration::from_secs(30)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_freerouting_honors_the_jar_probe_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _env = crate::java_runtime::JAVA_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        let jar = java_25_jar(temp.path());
+        let bin = temp.path().join("jdk").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let java = bin.join("java");
+        std::fs::write(
+            &java,
+            "#!/bin/sh\n\
+             if [ \"$1\" = -version ]; then echo 'openjdk version \"25.0.1\" 2025-10-21' >&2; exit 0; fi\n\
+             for last; do :; done\n\
+             if [ \"$last\" = -help ]; then\n\
+               sleep 2\n\
+               echo '2026-11-28 07:58:17.477 INFO   Freerouting v2.6.0 (build-date: 2026-11-25)'; exit 0\n\
+             fi\n\
+             exit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let previous = std::env::var_os("JAVA_HOME");
+        // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test.
+        unsafe { std::env::set_var("JAVA_HOME", temp.path().join("jdk")) };
+        let args = json!({ "jar_path": jar });
+        let timed_out = block_on(check_freerouting_with_probe_timeout(
+            &args,
+            std::time::Duration::from_secs(1),
+        ));
+        let succeeded = block_on(check_freerouting_with_probe_timeout(
+            &args,
+            std::time::Duration::from_secs(5),
+        ));
+        match previous {
+            // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test.
+            Some(value) => unsafe { std::env::set_var("JAVA_HOME", value) },
+            // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test.
+            None => unsafe { std::env::remove_var("JAVA_HOME") },
+        }
+
+        let timed_out_body = response_json(&timed_out.unwrap());
+        assert_eq!(timed_out_body["available"], false, "{timed_out_body}");
+        assert_eq!(timed_out_body["java_available"], true, "{timed_out_body}");
+        assert_eq!(timed_out_body["version_checked"], false, "{timed_out_body}");
+        assert_eq!(
+            timed_out_body["version_output"], "Java command timed out after 1 seconds",
+            "{timed_out_body}"
+        );
+        let note = timed_out_body["note"].as_str().unwrap();
+        assert!(note.contains("-help"), "{timed_out_body}");
+        assert!(note.contains("did not run"), "{timed_out_body}");
+
+        let succeeded_body = response_json(&succeeded.unwrap());
+        assert_eq!(succeeded_body["available"], true, "{succeeded_body}");
+        assert_eq!(succeeded_body["version_checked"], true, "{succeeded_body}");
+        assert_eq!(
+            succeeded_body["freerouting_version"], "2.6.0",
+            "{succeeded_body}"
+        );
+        assert!(succeeded_body.get("note").is_none(), "{succeeded_body}");
     }
 }

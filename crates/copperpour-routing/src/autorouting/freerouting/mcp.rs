@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 static LAST_CHILD_PID: AtomicU32 = AtomicU32::new(0);
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Polls in a row that may go unanswered before the job is given up. A busy
