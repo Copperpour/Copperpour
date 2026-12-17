@@ -2,7 +2,8 @@
 
 Start with the [developer overview](docs/DEVELOPER_OVERVIEW.md).
 For tool changes, use [Developing Tools](docs/DEVELOPING_TOOLS.md),
-the [reliability contract](docs/RELIABILITY_CONTRACT.md), and the
+[Tool System](docs/TOOL_SYSTEM.md), the
+[reliability contract](docs/RELIABILITY_CONTRACT.md), and the
 [naming conventions](docs/NAMING_CONVENTIONS.md).
 
 ## Quick Start
@@ -48,95 +49,65 @@ Socket path from `KICAD_API_SOCKET` (set by KiCad for plugins). Full CRUD on boa
 layers and design rules. Schematic-editor IPC is export-only (SVG, PDF, BOM, netlist) —
 no item CRUD.
 
-Because KiCad tracks at most one open commit per IPC client name and every client in a
-Copperpour server process shares `copperpour-<pid>`, `client/gate.rs` serializes commit
-windows (`run_commit*`) per normalized endpoint URL. While a commit window is active
-(from pre-commit snapshot or `BeginCommit` through publish, drop, or late-reply
-recovery), other requests and commits on that same endpoint wait. This prevents
-concurrent HTTP or mixed stdio+HTTP calls from staging writes into another call's open
-commit, colliding on KiCad's single-open-commit limit, or reading half-staged state.
-Requests on distinct endpoints do not block each other. This gate coordinates requests
-within one Copperpour server process only; separate processes and manual KiCad edits
-remain external and are caught by per-tool revision checks where supported.
+KiCad tracks at most one open commit per IPC client name and every client in a server
+process shares `copperpour-<pid>`, so `client/gate.rs` serializes commit windows
+(`run_commit*`) per normalized endpoint URL from pre-commit snapshot or `BeginCommit`
+through publish, drop, or late-reply recovery. Distinct endpoints do not block each other.
+This gate coordinates one Copperpour server process only; separate processes and manual
+KiCad edits remain external and are caught by per-tool revision checks where supported.
 
 ### S-expression file editing (schematic, offline)
 
 - Direct `.kicad_sch` read/write; symbols embedded from KiCad 10's `.kicad_symdir`,
   power symbols from `power.kicad_symdir`.
-- Existing-file edits are revision-checked atomic replacements: read the exact source,
-  take a cooperative lock, then stage and sync a unique sibling scratch file.
-  Recheck the target type and exact bytes before rename. Writers that ignore
-  the lock can still save between the final check and rename.
-- Locks live in `COPPERPOUR_STATE_DIR/locks` when that absolute override is set, else
-  the platform local-data dir (`copperpour/locks`). Reads never create files in the
-  project.
-- Writes refuse while KiCad's `~<name>.kicad_sch.lck` exists. It records only user and
-  host, so staleness is unprovable: valid, foreign, empty and malformed locks all fail
-  closed. Checked before the journal is created and again at the final write.
+- Existing-file edits are revision-checked atomic replacements: read exact source, take a
+  cooperative lock, stage and sync a unique sibling scratch file, then recheck target type
+  and exact bytes before rename. Unlocked writers can still save between check and rename.
+- Locks live in `COPPERPOUR_STATE_DIR/locks` (absolute override) or platform local-data
+  `copperpour/locks`. Reads never create files in the project.
+- Writes refuse while KiCad's `~<name>.kicad_sch.lck` exists (user/host only, so
+  staleness is unprovable; valid, foreign, empty, and malformed locks fail closed).
+  Checked before journal creation and again at the final write.
 - Multi-file changes use project-local `.copperpour-transaction-*.json` write-ahead
-  journals holding full before/after images. Unix creates them with mode `0600`.
-  On other platforms, keep the project directory private.
-  `FileTransition::guard` locks and checks a dependency without rewriting it.
-  Equal before and after images let recovery detect divergence and stop.
-  Resolve a pending journal before replanning a guarded commit.
-
-  `FileTransition::guard_absent` checks that a path stays absent without creating
-  a placeholder. Transactions with absence guards use journal version 2.
-  Other transactions use version 1. Recover pending version 2 journals with
-  a supporting release before downgrading.
-
-  Apply and recovery recheck each replacement target against its before image after
-  staging the write, just before renaming it into place. A mismatch leaves the target
-  untouched and retains the journal. Earlier replacements are not rolled back. The
-  locks coordinate Copperpour writers only. An outside writer can still save between
-  the final check and rename, or after the final readback and before journal removal.
-- New design files and exports get `0666 & ~umask` on Unix. A replacement keeps the
+  journals holding full before/after images (mode `0600` on Unix; keep the project dir
+  private elsewhere). `FileTransition::guard` locks and checks a dependency without
+  rewriting it; equal before/after images let recovery detect divergence and stop. Resolve
+  a pending journal before replanning a guarded commit. `FileTransition::guard_absent`
+  checks absence without a placeholder and uses journal version 2 (others use version 1);
+  recover pending version 2 journals with a supporting release before downgrading.
+- Apply and recovery recheck each target against its before image after staging and before
+  rename, leaving targets untouched and retaining the journal on mismatch without rolling
+  back earlier replacements. Cooperative locks coordinate Copperpour writers only; outside
+  writers can still save between the final check and rename or between readback and
+  journal removal.
+- New design files and exports use `0666 & ~umask` on Unix; replacements preserve the
   destination's mode.
+- `copperpour_schematic_editor::Schematic` keeps creation separate from replacement:
+  `save(new_path)` is create-only; `save(loaded_path)` and `overwrite()` replace only if
+  the file matches the loaded source (reload and reapply on conflict). Intentional
+  replacement uses revision-aware writer/command APIs — never delete the destination or
+  weaken `save()`.
+- Journals: `copperpour transaction status | recover`, and force-gated `copperpour
+  transaction abandon` ([Troubleshooting](docs/TROUBLESHOOTING.md#transaction-recovery-is-blocked-by-divergent-content)).
 
-`copperpour_schematic_editor::Schematic` separates creation from replacement:
-`save(new_path)` is create-only; `save(loaded_path)` and `overwrite()` replace only if
-the file still matches the loaded source, so KiCad autosave yields a conflict the caller
-resolves by reloading and reapplying. Intentional replacement uses the revision-aware
-writer/command APIs — never delete the destination or weaken `save()` into an
-unconditional overwrite.
+### Board reads, CLI, and plugin
 
-Journals: `copperpour transaction status | recover`, and the force-gated `copperpour
-transaction abandon` ([Troubleshooting](docs/TROUBLESHOOTING.md#transaction-recovery-is-blocked-by-divergent-content)).
-
-### Which board a read answers about
-
-PCB tools that can read either source use
-`crates/copperpour-tool-api/src/tools/board_source.rs` for
-`board_source = auto | live | saved`. The default is `auto`.
-It reports per-domain `sources` and `source_evidence`, including whether the
-result excludes unsaved editor state. Readers and the write gates in
-`crates/copperpour-tools-pcb/src/tools/pcb_board/write_gate.rs` share
-`crates/copperpour-tool-api/src/tools/live_board.rs` for document identity.
-A board this process saw KiCad hold is never treated as safely absent later,
-however KiCad stops answering.
-
-Once KiCad positively identifies a board as live, a failed query remains a
-failure. If its endpoint disappears, `auto` refuses. Explicit `saved` can read
-the snapshot and reports that choice in `reason`.
-
-### kicad-cli v10 (subprocess)
-
-Use `crates/copperpour-tool-api/src/tools/cli.rs` for ERC, DRC, rendering and
-supported exports.
-Schematic annotation runs in Rust. PCB synchronization and Specctra exchange
-use the PCB editor path.
-
-### Plugin
-
-Install via the **PCM zip**, to
-`C:\Users\<YOU>\Documents\KiCad\10.0\3rdparty\plugins\com_github_copperpour_copperpour\`;
-it ships `plugin.json` (IPC executable action) and `__init__.py` (SWIG bridge startup).
-The executable action runs `copperpour settings` to open the loopback settings page.
-`native_bridge.py` is a KiCad-10-only, opt-in bridge exposing only authenticated status
-and native Specctra export on an ephemeral loopback port; the plugin owns and removes
-the artifact and the caller cannot choose its path. Do not grow it into a general Python
-RPC surface or a KiCad 11 architecture. The Rust exporter stays the default; callers
-must choose `prefer` or `require` to use the bridge.
+- **Board reads and write gates:** `board_source = auto | live | saved` (default `auto`),
+  `sources`/`source_evidence` provenance, and write gates live in
+  `crates/copperpour-tool-api/src/tools/{board_source.rs,live_board.rs}` and
+  `crates/copperpour-tools-pcb/src/tools/pcb_board/write_gate.rs`. See
+  [KiCad integration](docs/KICAD_INTEGRATION.md#board-state-source-contract).
+- **`kicad-cli` v10:** `crates/copperpour-tool-api/src/tools/cli.rs` runs ERC, DRC,
+  rendering, and supported exports. Schematic annotation runs in Rust; PCB sync and
+  Specctra exchange use the PCB editor path (see
+  [Specctra boundaries](docs/ARCHITECTURE.md#specctra-snapshot-and-writer-boundaries)).
+- **Plugin:** Installed via PCM zip to
+  `C:\Users\<YOU>\Documents\KiCad\10.0\3rdparty\plugins\com_github_copperpour_copperpour\`;
+  ships `plugin.json` (IPC action running `copperpour settings`) and `__init__.py`
+  (`native_bridge.py` startup). `native_bridge.py` is a KiCad-10-only opt-in Specctra
+  export bridge (`prefer`/`require`; Rust exporter stays default; the plugin owns and
+  deletes the temp artifact and callers cannot choose its path) — do not grow it into a
+  general Python RPC surface or KiCad 11 architecture.
 
 ## Structured Errors
 
@@ -189,19 +160,13 @@ if !path.exists() {
 New kind: add the variant in `mcp/error.rs` and its `short_code()` arm;
 `short_code_matches_serialized_kind_field` fails if they drift.
 
-Dispatch compiles and caches each advertised Draft 2020-12 schema. Missing
-required fields, malformed values, bounds and closed-object violations return
-`invalid_argument` with a field path such as `components[0].unit`. Required
-`null` is treated as absent.
-
-Use checked readers from `crates/copperpour-tool-api/src/tools/mod.rs` in handlers,
-including direct-call paths. `get_path` returns a typed `MissingArgument` marker
-for dispatch to downcast. Return a specific typed error for a known path refusal, such as
-`file_not_found` for a missing file. Reserve the catch-all for unclassified
-failures and preserve typed partial or uncertain outcomes. Classify errors
-by typed marker, as with
-`copperpour_ipc::TransportUnreachable`, and use `project.rs::handle_get_project_info`
-as a structured-error example.
+Dispatch enforces Draft 2020-12 schemas, and handlers also use checked readers from
+`crates/copperpour-tool-api/src/tools/mod.rs` (see
+[argument contracts](docs/TOOL_SYSTEM.md#argument-contracts)). `get_path` returns
+`MissingArgument` for dispatch downcast; return specific typed errors for known refusals,
+reserve `handler_error` for unclassified failures, preserve typed partial/uncertain
+outcomes, classify by typed marker (e.g. `copperpour_ipc::TransportUnreachable`), and
+use `project.rs::handle_get_project_info` as a structured-error example.
 
 ### Unrepresentable layers crash KiCad
 
@@ -235,36 +200,6 @@ call-log path via `McpHandler::new_with_calls_log`; `McpHandler::new` and
 log. JSONL IO failures never fail a call (`tracing::warn!`, dropped). Source:
 `crates/copperpour-tool-api/src/observability.rs`.
 
-## Tool Routing
-
-`router/registry.rs::STARTER_KIT` loads `project` and `config` at startup.
-`auto_load_toolsets` loads a tool's owner on demand when the tool is called.
-`eager_toolsets` exposes the full catalogue on the first
-`tools/list` for clients that cache that response. Both default to `false`.
-
-See [Tool System](docs/TOOL_SYSTEM.md) for dispatch, list-change notifications,
-and [the `call_tool` policy](docs/TOOL_SYSTEM.md#call_tool).
-
-## Specctra export ownership
-
-`export_specctra_dsn` creates a revision-bound job from the live editor.
-`route_specctra_dsn` delegates to Freerouting's local MCP server.
-`plan_specctra_ses_import` and `apply_specctra_ses` validate and apply the
-result in one KiCad undo transaction.
-
-`specctra::prepare_export` captures the import-owned board model without invoking
-the Rust DSN writer. `RoutingSnapshot::identity` supplies the existing native
-correlator directly and has fixture coverage against the DSN-derived identity.
-`export_rust` owns Edge.Cuts outline geometry and flattening
-checks. `adopt_native` preserves the actual native DSN and rewrites only its
-reverse-manifest identifiers/outline label after validation.
-
-`handle_export_specctra_dsn` keeps one stable IPC snapshot/rules capture, runs
-common checks, and selects native first for `prefer`/`require`. It rechecks the
-live revision after receiving a native DSN. Only `prefer` falls back; `require` reports
-a native-path failure. Custom-rule presence and unsupported reverse-manifest
-features stay common refusals. See [the mode contract](docs/KICAD_INTEGRATION.md).
-
 ## Build Requirements
 
 - Rust pinned by [`rust-toolchain.toml`](rust-toolchain.toml).
@@ -278,9 +213,6 @@ features stay common refusals. See [the mode contract](docs/KICAD_INTEGRATION.md
   notably Chocolatey and scoop shims. Debian/Ubuntu need `protobuf-compiler` **and**
   `libprotobuf-dev`, Fedora `protobuf-compiler` and `protobuf-devel`; otherwise the build
   fails with `google/protobuf/any.proto: File not found`.
-- Browser schematic viewer: included in the MCP server; needs a browser and `kicad-cli`.
-  Configure the server’s `kicad_cli` or let normal CLI discovery find KiCad.
-  No separate viewer binary or WebView runtime is required.
 
 ## Build Features
 
@@ -308,49 +240,11 @@ placement and `estimate_cost` work unchanged.
 
 ## Test Suite
 
-Run all: `PROTOC=<path> cargo test --workspace --lib --tests`
-
-| Location | What |
-|----------|------|
-| `copperpour-sexp` unit | Parser, writer, geometry transforms |
-| `copperpour-tool-api` unit | Error taxonomy, observability, shared argument helpers |
-| `copperpour-core` unit | Router, starter kit, registry invariants, cross-area and full-catalogue checks |
-| Area crate unit (`copperpour-tools-*`, `copperpour-routing`) | Tool handlers served through the shared dispatcher |
-| `copperpour-core` integration | Fixtures: parse, edit, write, observability, structured errors |
-| `copperpour-schematic-editor` | Typed model + round-tripping |
-| `copperpour-ipc` unit | Protobuf builders, client messages, rigid-body child transform |
-| `copperpour-viewer` unit | Sheet discovery, snapshot rendering, cache selection and event batching |
-| `crates/copperpour/tests/` | stdio protocol, doc/asset count guards, transaction CLI, `#[ignore]`d live-KiCad tests |
-
-The viewer engine, browser service and embedded frontend are in the workspace
-crate `copperpour-viewer`; workspace checks cover them without GTK, WebKit or a
-display. Its HTTP/SSE tests cover the service; `examples/browser_viewer.rs` is
-the local development entry point. Browser execution and native renderer smoke
-checks remain separate evidence. The MCP launch tool owns viewers through a
-registry on `ToolContext` until the server context ends. `open_browser: false`
-suppresses the OS opener; successful service starts return a private credential
-URL. See [the viewer README](crates/copperpour-viewer/README.md).
-
-## Server-delivered guidance
-
-See [server guidance architecture](docs/ARCHITECTURE.md#server-guidance) for
-the shared embedded catalogue, initialization rules, and MCP endpoints. Asset
-sources are in `crates/copperpour/assets/skills` and
-`docs/RELIABILITY_CONTRACT.md`.
-
-`get_guidance` lists bundle paths or reads one exact path. Markdown links
-resolve within the skill's resource directory. The static catalog advertises
-`resources: {}` and uses JSON-RPC `-32002` for unknown resources and `-32602`
-for malformed requests or continuation cursors.
-
-## Adding a New Tool
-
-Follow the [implementation checklist](docs/DEVELOPING_TOOLS.md#define-and-implement-the-tool).
-Keep batches within their domain toolset when they operate on one domain.
-Use `sch_batch` for cross-domain schematic operations.
-
-Add or remove the affected row in [the tool directory](tool-directory.md).
-`cargo xtask fix-doc-counts` updates totals at release.
+Run workspace unit and integration tests with
+`PROTOC=<path> cargo test --workspace --lib --tests`. See the
+[coverage map](docs/TESTING_AND_RELEASE.md#coverage-map) for per-crate scope and
+[the viewer README](crates/copperpour-viewer/README.md) for `copperpour-viewer` and
+`examples/browser_viewer.rs` details.
 
 ## Current Stats
 
