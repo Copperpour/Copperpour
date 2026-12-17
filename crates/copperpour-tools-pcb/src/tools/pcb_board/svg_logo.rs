@@ -3,9 +3,10 @@
 use super::write_gate::{attempt_ipc_write, write_board_edits, BoardWrite, FILE_ONLY_EDIT_WARNING};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::{get_path, require_f64, ToolContext};
+use crate::tools::svg_import::SvgLogo;
+use crate::tools::{get_path, invalid_arg, require_f64, ToolContext};
 use copperpour_ipc::builders;
-use copperpour_sexp::writer::{read_consistent, SexpEdit};
+use copperpour_sexp::writer::SexpEdit;
 use serde_json::json;
 
 use super::graphics::format_gr_poly;
@@ -28,8 +29,10 @@ pub(super) async fn handle_import_svg_logo(
         Err(e) => return Ok(e),
     };
 
-    let svg_content = std::fs::read_to_string(&svg_path)?;
-    let logo = crate::tools::svg_import::extract_polygons(&svg_content)?;
+    let logo = match read_svg(&svg_path) {
+        Ok(logo) => logo,
+        Err(refusal) => return Ok(refusal),
+    };
     let mut polygons = Vec::new();
     for (index, path) in logo.paths.iter().enumerate() {
         match crate::tools::svg_import::painted_outlines(path) {
@@ -103,7 +106,20 @@ pub(super) async fn handle_import_svg_logo(
     for polygon in &placed {
         sexp.push_str(&format_gr_poly(polygon, &layer));
     }
-    let content = read_consistent(&board_path)?;
+    if board_path.is_dir() {
+        return Ok(invalid_arg(
+            "board",
+            format!(
+                "expected a .kicad_pcb file, got a directory: '{}'; nothing was written",
+                board_path.display()
+            ),
+        ));
+    }
+    let content =
+        match crate::tools::read_file_or_refusal(&board_path, "Board file", "Cannot read board")? {
+            Ok(content) => content,
+            Err(refusal) => return Ok(refusal),
+        };
     let close_pos = content.rfind(')').unwrap_or(content.len());
     if let Some(conflict) = write_board_edits(
         &board_path,
@@ -121,4 +137,38 @@ pub(super) async fn handle_import_svg_logo(
         "source": "file",
         "warning": FILE_ONLY_EDIT_WARNING
     })))
+}
+
+/// Read and parse the SVG before anything touches the board. A file that
+/// cannot be read is `file_not_found`; one that is not UTF-8 text or does not
+/// parse as SVG is refused on `svg`, as an unfillable path is.
+fn read_svg(path: &std::path::Path) -> Result<SvgLogo, CallToolResult> {
+    let bytes = std::fs::read(path).map_err(|error| {
+        CallToolResult::error_kind(
+            ToolErrorKind::file_not_found(path),
+            format!(
+                "SVG file '{}' could not be read: {error}. Nothing was written; check the path \
+                 and retry.",
+                path.display()
+            ),
+        )
+    })?;
+    let parsed = match String::from_utf8(bytes) {
+        Ok(text) => crate::tools::svg_import::extract_polygons(&text).map_err(|e| e.to_string()),
+        Err(error) => Err(format!("Not UTF-8 text: {error}")),
+    };
+    parsed.map_err(|problem| {
+        let reason = format!(
+            "SVG file '{}' cannot be imported ({problem}); nothing was written. Pass a plain \
+             SVG file and retry.",
+            path.display()
+        );
+        CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: "svg".to_string(),
+                reason: reason.clone(),
+            },
+            reason,
+        )
+    })
 }
