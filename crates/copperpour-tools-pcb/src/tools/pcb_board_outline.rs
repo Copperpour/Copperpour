@@ -2978,7 +2978,7 @@ mod tests {
         board: std::path::PathBuf,
         held: Arc<Mutex<Held>>,
         log: Arc<Mutex<Vec<String>>>,
-        _server: crate::test_support::MockIpcServer,
+        server: crate::test_support::MockIpcServer,
         ctx: ToolContext,
     }
 
@@ -3000,7 +3000,7 @@ mod tests {
             board,
             held,
             log,
-            _server: server,
+            server,
             ctx,
         }
     }
@@ -3321,37 +3321,56 @@ mod tests {
     #[tokio::test]
     async fn a_live_footprint_unplaced_after_the_dry_run_refuses_the_apply() {
         let live = live_holding(MECH1_ROTATED_10_99, 0);
+        let handler = crate::test_handler(copperpour_tool_api::tools::ServerConfig {
+            ipc_address: live.server.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .expect("handler builds");
+        let capture_sink = crate::test_support::RecordingCaptureSink::install(&handler);
         let contours = json!([half_disc(0.0, 100.0, 0.0)]);
-        let plan = call(
+        let plan = crate::test_support::served_call(
+            &handler,
+            "replace_board_outline",
             json!({"board": live.board, "contours": contours}),
-            &live.ctx,
         )
         .await;
-        assert!(!plan.is_error, "{}", body(&plan));
+        let plan_body = body(&plan);
+        assert!(!plan.is_error, "{plan_body}");
+        assert_eq!(plan_body["source"], "ipc", "{plan_body}");
+        assert_eq!(capture_sink.captured().len(), 0);
         let (_, edited, reason) = mech1_unplaced().into_iter().next().unwrap();
         live.held.lock().unwrap().text = edited.clone();
-        let result = call(
+        let result = crate::test_support::served_call(
+            &handler,
+            "replace_board_outline",
             json!({
                 "board": live.board,
                 "contours": contours,
                 "dry_run": false,
-                "expected_plan_revision": body(&plan)["plan_revision"]
+                "expected_plan_revision": plan_body["plan_revision"]
             }),
-            &live.ctx,
         )
         .await;
         assert!(result.is_error, "{}", body(&result));
-        assert_eq!(
-            crate::mcp::error::extract_error_kind(&result).as_deref(),
-            Some("plan_blocked"),
-            "{}",
-            body(&result)
+        let answer = body(&result);
+        assert_eq!(answer["error"]["kind"], "plan_blocked", "{answer}");
+        assert!(
+            answer["error"]["reasons"]
+                .as_array()
+                .is_some_and(|reasons| reasons
+                    .iter()
+                    .any(|r| r.as_str().is_some_and(|s| s.contains(reason)))),
+            "{answer}"
         );
         assert!(
-            body(&result).to_string().contains(reason),
-            "{}",
-            body(&result)
+            answer["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(reason)),
+            "{answer}"
         );
+        assert_eq!(capture_sink.captured().len(), 0, "{answer}");
         let log = live.log.lock().unwrap();
         assert!(
             !log.iter().any(|command| command == "BeginCommit"),
