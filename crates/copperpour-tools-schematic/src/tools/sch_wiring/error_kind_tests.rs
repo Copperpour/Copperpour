@@ -564,3 +564,55 @@ async fn batch_rotate_labels_refuses_coincident_labels_without_writing() {
         "labels[1]: 2 labels named 'PWR' share (114.3, 105.41); choose the label by uuid. No label was rotated."
     );
 }
+
+/// #1516: a directory or a malformed sheet is the shared loader's typed
+/// refusal in `connect_pins`, as in the other connect tools, still inside
+/// its `failed` preflight `outcome`. Nothing is written. A missing sheet is
+/// `connect_pins_reports_a_failed_read_without_creating_a_sheet`.
+#[tokio::test]
+async fn connect_pins_unreadable_schematic_is_typed_in_its_outcome() {
+    let handler = handler().await;
+    let refuse = |path: &Path| {
+        let path = path.to_path_buf();
+        let handler = &handler;
+        async move {
+            let arguments =
+                json!({"schematic": path, "ref1": "R1", "pin1": "1", "ref2": "R1", "pin2": "2"});
+            let result = served_call(handler, "connect_pins", arguments).await;
+            assert!(result.is_error, "{result:?}");
+            let body = body_of(&result);
+            assert_eq!(body["outcome"]["status"], "failed", "{body}");
+            assert_eq!(body["outcome"]["source"], "preflight", "{body}");
+            assert_eq!(body["outcome"]["completed"], 0, "{body}");
+            assert_eq!(body["outcome"]["target"], json!(path.display().to_string()));
+            assert_eq!(body["outcome"]["retry"]["scope"], "whole_request", "{body}");
+            body
+        }
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let body = refuse(dir.path()).await;
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "schematic", "{body}");
+    let reason = body["error"]["reason"].as_str().unwrap();
+    assert!(reason.contains("got a directory"), "{body}");
+
+    let source = fixture("coincident_labels_kicad10.kicad_sch");
+    let truncated: String = source.chars().take(source.chars().count() / 2).collect();
+    let mut non_utf8 = source.clone().into_bytes();
+    non_utf8.extend_from_slice(&[0xff, 0xfe]);
+    let board = fixture("inner_layer_flip_front.kicad_pcb");
+    let (_sheet_dir, path) = sheet(&source);
+    for (bytes, needle) in [
+        (board.into_bytes(), "expected a (kicad_sch ...) document"),
+        (truncated.into_bytes(), "Cannot parse schematic"),
+        (non_utf8, "UTF-8"),
+    ] {
+        std::fs::write(&path, &bytes).unwrap();
+        let body = refuse(&path).await;
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+        let reason = body["error"]["reason"].as_str().unwrap();
+        assert!(reason.contains(needle), "{body}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{needle}: modified");
+    }
+}

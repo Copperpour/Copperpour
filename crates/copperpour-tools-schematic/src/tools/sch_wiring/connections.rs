@@ -23,7 +23,7 @@ use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     geometry::round6,
     parser::parse_sexp,
-    schematic::{extract_wires, parse_at, read_schematic},
+    schematic::{extract_wires, parse_at},
     writer::write_atomic_if_unchanged,
     SexpError,
 };
@@ -365,22 +365,28 @@ pub(super) async fn handle_connect_pins(
         )
     };
 
-    let (content, tree) = match read_schematic(&sch_path) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            return Ok(outcome::attach(
-                connect_pins_legacy_error(error),
-                outcome::summary(
-                    OutcomeStatus::Failed,
-                    &target,
-                    "preflight",
-                    1,
-                    0,
-                    1,
-                    Some(outcome::retry_whole_request()),
-                ),
-            ));
-        }
+    let failed_preflight = |result| {
+        outcome::attach(
+            result,
+            outcome::summary(
+                OutcomeStatus::Failed,
+                &target,
+                "preflight",
+                1,
+                0,
+                1,
+                Some(outcome::retry_whole_request()),
+            ),
+        )
+    };
+
+    // An unreadable sheet is the shared loader's typed refusal, as in the
+    // other connect tools (#1516). A lock-stage failure stays
+    // `handler_error`; both keep this tool's outcome envelope.
+    let (content, tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path) {
+        Ok(Ok(snapshot)) => snapshot,
+        Ok(Err(refusal)) => return Ok(failed_preflight(refusal)),
+        Err(error) => return Ok(failed_preflight(connect_pins_legacy_error(error))),
     };
     let pins = PlacedPins::new(&tree);
     // No coordinate form here: an ambiguous pin is wired by its endpoint.

@@ -475,8 +475,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              Reports already_connected with x and y without writing for verified pin-tip \
              contact on the saved schematic, including hidden pins. \
              Reports the drawn path, corner included. Conflict diagnostics use the net's \
-             primary name. The outcome reports a verified result, a refusal before writing, \
-             or an uncertain result requiring inspection before retrying.",
+             primary name. A missing schematic is file_not_found, a directory given as the \
+             schematic is invalid_argument, and a non-UTF-8, unparseable or non-`kicad_sch` \
+             file is malformed_file. The outcome reports a verified result, a refusal \
+             before writing, or an uncertain result requiring inspection before retrying.",
             json!({
                 "type": "object",
                 "properties": {

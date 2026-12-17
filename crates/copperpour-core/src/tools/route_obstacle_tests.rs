@@ -331,7 +331,15 @@ async fn connect_pins_reports_a_failed_read_without_creating_a_sheet() {
     let path = dir.path().join("missing.kicad_sch");
     let (is_error, body) = call(&path, "connect_pins", pair(CLEAR)).await;
     assert!(is_error, "{body}");
-    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    // A typed refusal naming the sheet, as in the other connect tools (#1516).
+    let shown = json!(path.display().to_string());
+    assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+    assert_eq!(body["error"]["path"], shown, "{body}");
+    assert_eq!(body["error"]["absolute_path"], shown, "{body}");
+    assert!(
+        body["message"].as_str().unwrap().contains("not found"),
+        "{body}"
+    );
     assert_connect_refused(&body, &path, "preflight");
     assert!(!path.exists());
 }
