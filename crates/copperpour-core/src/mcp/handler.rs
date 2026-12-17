@@ -2190,7 +2190,7 @@ mod schema_validation_dispatch_tests {
             body["error"]["reason"]
                 .as_str()
                 .unwrap()
-                .ends_with("declared properties: end, start, stroke_width_mm, type"),
+                .ends_with("declared properties: end, solder_mask, solder_mask_margin_mm, start, stroke_width_mm, type"),
             "{body}"
         );
 
