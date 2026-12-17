@@ -2607,8 +2607,7 @@ fn boundary_points(dsn: &str) -> Vec<(f64, f64)> {
 
 #[test]
 fn rounded_outline_arc_is_flattened_and_closed() {
-    let tree = parse_sexp(ROUNDED_OUTLINE).unwrap();
-    let outline = simple_closed_outline(&tree, 5.0).unwrap();
+    let outline = boundary_of(ROUNDED_OUTLINE).unwrap().outline;
     assert_eq!(outline.first(), outline.last());
     // Three convex corners (12 chords each), one concave notch (19), four lines.
     assert_eq!(outline.len(), 12 * 3 + 19 + 4 + 1);
@@ -2627,7 +2626,7 @@ fn exporter_accepts_rounded_outline_arcs_and_reports_tolerance() {
     let manifest: serde_json::Value = serde_json::from_str(&export.manifest).unwrap();
     assert_eq!(
         manifest["supported_profile"]["outline"],
-        "one closed loop of Edge.Cuts lines and circular arcs, with arcs flattened within board max_error"
+        "one closed loop of Edge.Cuts shapes, with curves flattened within board max_error, and the loops inside it as keep-outs"
     );
     let native = include_str!(
         "../../../copperpour-core/tests/fixtures/specctra_rounded_outline.native-kicad-10.dsn"
@@ -2656,6 +2655,15 @@ fn exporter_accepts_rounded_outline_arcs_and_reports_tolerance() {
             }
         }
     }
+}
+
+/// An arc's `start`, `mid` or `end` as the DSN's micrometres, `y` up, unrounded.
+fn point_um_f64(arc: &SexpNode, tag: &str) -> Result<(f64, f64)> {
+    let point = arc.find(tag).with_context(|| format!("missing '{tag}'"))?;
+    Ok((
+        point.get_f64(1).context("x")? * UM_PER_MM,
+        -point.get_f64(2).context("y")? * UM_PER_MM,
+    ))
 }
 
 #[test]
@@ -2740,12 +2748,14 @@ fn two_edge_outlines_without_area_are_refused() {
         "(gr_line\n\t\t(start 90 25)\n\t\t(end 90 75)",
         D_OUTLINE_ARC,
     );
-    for source in [two_lines, same_arc_twice] {
+    for (source, message) in [
+        (two_lines, "fewer than three distinct points"),
+        (same_arc_twice, "enclose no area"),
+    ] {
         assert_ne!(source, D_OUTLINE);
-        let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules())
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("enclose no area"), "{error}");
+        let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules()).unwrap_err();
+        assert!(!error.is::<NativeExportOnly>(), "{error:#}");
+        assert!(error.to_string().contains(message), "{error:#}");
     }
 }
 
@@ -2756,7 +2766,7 @@ fn board_without_edge_cuts_is_refused() {
     let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules())
         .unwrap_err()
         .to_string();
-    assert!(error.contains("no Edge.Cuts lines or arcs"), "{error}");
+    assert!(error.contains("no Edge.Cuts shapes"), "{error}");
 }
 
 #[test]
@@ -2764,10 +2774,1676 @@ fn multiple_outline_loops_are_refused() {
     let source = include_str!(
         "../../../copperpour-core/tests/fixtures/specctra_multiple_outline_loops.kicad_pcb"
     );
-    let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules())
+    let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap_err();
+    assert!(error.is::<NativeExportOnly>(), "{error:#}");
+    assert!(
+        error.to_string().contains("more than one loop"),
+        "{error:#}"
+    );
+}
+
+/// A board of `copperpour-sexp`'s `footprint_outline_kicad10` set, saved by KiCad
+/// 10.0.8, none of whose Edge.Cuts is the board's own.
+fn footprint_outline_board(name: &str) -> &'static str {
+    macro_rules! boards {
+        ($($name:literal),*) => {
+            match name {
+                $($name => include_str!(concat!(
+                    "../../../copperpour-sexp/tests/fixtures/footprint_outline_kicad10/",
+                    $name,
+                    ".kicad_pcb"
+                )),)*
+                _ => panic!("no footprint_outline_kicad10 board {name}"),
+            }
+        };
+    }
+    boards!(
+        "card_edge",
+        "card_edge_hole",
+        "curve_outline",
+        "gap_outline",
+        "mech1",
+        "mech1_back",
+        "mech1_rotated",
+        "open_outline",
+        "rounded_rect",
+        "short_segment",
+        "slot_across_pad",
+        "slot_back",
+        "slot_in_pad",
+        "slot_only",
+        "split_outline",
+        "two_slots_only"
+    )
+}
+
+/// Corners of a box a README gives in millimetres, y down, as the DSN's
+/// micrometres, y up: (min x, min y, max x, max y).
+fn dsn_box_um(x0: f64, y0: f64, x1: f64, y1: f64) -> (f64, f64, f64, f64) {
+    (x0 * 1000.0, -y1 * 1000.0, x1 * 1000.0, -y0 * 1000.0)
+}
+
+fn bounds_um(points: impl IntoIterator<Item = (i64, i64)>) -> (f64, f64, f64, f64) {
+    points.into_iter().fold(
+        (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+        |(x0, y0, x1, y1), (x, y)| {
+            (
+                x0.min(x as f64),
+                y0.min(y as f64),
+                x1.max(x as f64),
+                y1.max(y as f64),
+            )
+        },
+    )
+}
+
+fn assert_box_um(actual: (f64, f64, f64, f64), expected: (f64, f64, f64, f64), tolerance: f64) {
+    for (a, e) in [
+        (actual.0, expected.0),
+        (actual.1, expected.1),
+        (actual.2, expected.2),
+        (actual.3, expected.3),
+    ] {
+        assert!(
+            (a - e).abs() <= tolerance,
+            "{actual:?} against {expected:?}"
+        );
+    }
+}
+
+/// The boundary the Rust writer builds from `source`, reading 5 um for `max_error`.
+fn boundary_of(source: &str) -> Result<outline::Boundary> {
+    outline::board_boundary(&parse_sexp(source).unwrap(), || Ok(5.0))
+}
+
+fn refusal(source: &str) -> String {
+    format!("{:#}", boundary_of(source).unwrap_err())
+}
+
+/// Asserts the outline's box and the box of each hole, in any order, to `tolerance`.
+fn assert_boundary_boxes(
+    boundary: &outline::Boundary,
+    outline: (f64, f64, f64, f64),
+    holes: &[(f64, f64, f64, f64)],
+    tolerance: f64,
+    name: &str,
+) {
+    assert_eq!(
+        boundary.outline.first(),
+        boundary.outline.last(),
+        "{name}: outline closes"
+    );
+    assert_box_um(
+        bounds_um(boundary.outline.iter().copied()),
+        outline,
+        tolerance,
+    );
+    assert_eq!(boundary.holes.len(), holes.len(), "{name}: holes");
+    let mut unmatched: Vec<_> = holes.to_vec();
+    for hole in &boundary.holes {
+        let actual = bounds_um(hole.iter().copied());
+        let found = unmatched.iter().position(|expected| {
+            [
+                (actual.0, expected.0),
+                (actual.1, expected.1),
+                (actual.2, expected.2),
+                (actual.3, expected.3),
+            ]
+            .iter()
+            .all(|(a, e)| (a - e).abs() <= tolerance)
+        });
+        let index = found.unwrap_or_else(|| panic!("{name}: hole {actual:?} in {unmatched:?}"));
+        unmatched.remove(index);
+    }
+}
+
+/// The outlines and holes `BOARD::GetBoardPolygonOutlines` builds in KiCad 10.0.8, from
+/// the README of the `footprint_outline_kicad10` set. The Rust writer flattens arcs
+/// within 5 um, so a box agrees with the exact one to 6.
+#[test]
+fn footprint_outlines_give_the_outline_and_holes_kicad_builds() {
+    let mech1_cutout = dsn_box_um(67.875, 111.3335, 92.125, 118.6665);
+    let slot1 = dsn_box_um(137.0, 69.0, 143.0, 71.0);
+    for (name, outline, holes) in [
+        (
+            "mech1",
+            dsn_box_um(30.0, 50.0, 170.0, 150.0),
+            vec![mech1_cutout, slot1],
+        ),
+        (
+            "mech1_rotated",
+            dsn_box_um(15.476298, 22.796806, 184.523702, 177.203194),
+            vec![dsn_box_um(78.21171, 114.118624, 102.147274, 131.862137)],
+        ),
+        (
+            "mech1_back",
+            dsn_box_um(15.476298, 22.796806, 184.523701, 177.203193),
+            vec![dsn_box_um(97.852725, 114.118624, 121.788291, 131.862136)],
+        ),
+        (
+            "short_segment",
+            dsn_box_um(30.0, 50.0, 170.0, 150.0),
+            vec![mech1_cutout],
+        ),
+        ("card_edge", dsn_box_um(80.0, 85.0, 120.0, 115.0), vec![]),
+        (
+            "card_edge_hole",
+            dsn_box_um(80.0, 85.0, 120.0, 115.0),
+            vec![dsn_box_um(97.0, 91.0, 103.0, 93.0)],
+        ),
+        (
+            "split_outline",
+            dsn_box_um(80.0, 85.0, 120.0, 115.0),
+            vec![dsn_box_um(95.0, 98.0, 105.0, 102.0)],
+        ),
+        (
+            "curve_outline",
+            dsn_box_um(86.251671, 90.0, 110.0, 110.0),
+            vec![],
+        ),
+        ("rounded_rect", dsn_box_um(85.0, 80.0, 115.0, 120.0), vec![]),
+        ("slot_in_pad", dsn_box_um(101.0, 99.5, 102.5, 100.5), vec![]),
+        (
+            "slot_across_pad",
+            dsn_box_um(95.0, 100.5, 105.0, 101.0),
+            vec![],
+        ),
+    ] {
+        let boundary = boundary_of(footprint_outline_board(name)).unwrap();
+        assert_boundary_boxes(&boundary, outline, &holes, 6.0, name);
+    }
+}
+
+/// `open_outline` lacks a side and `gap_outline`'s cut-out stops 0.02 mm short of an
+/// arc, past KiCad's 0.01 mm tolerance: KiCad builds no outline from either.
+#[test]
+fn footprint_outlines_that_do_not_join_are_refused() {
+    for name in ["open_outline", "gap_outline"] {
+        let error = refusal(footprint_outline_board(name));
+        assert!(error.contains("degree"), "{name}: {error}");
+    }
+}
+
+/// A footprint's closed loop with a pad outside it, or two outlines, is KiCad's hole, and
+/// with nothing else drawn KiCad builds no outline.
+#[test]
+fn footprints_that_draw_only_cutouts_leave_no_outline() {
+    for name in ["slot_only", "slot_back", "two_slots_only"] {
+        let error = refusal(footprint_outline_board(name));
+        assert!(
+            error.contains("no Edge.Cuts shapes") && error.contains("cut-outs"),
+            "{name}: {error}"
+        );
+    }
+}
+
+/// `mech1_rotated`'s cut-out stops 0.005 mm short of an arc and `short_segment` has a
+/// 0.004 mm segment: both are inside KiCad's 0.01 mm chaining epsilon, and KiCad builds
+/// the outline and the hole.
+#[test]
+fn ends_within_the_chaining_epsilon_join() {
+    for name in ["mech1_rotated", "short_segment"] {
+        let boundary = boundary_of(footprint_outline_board(name)).unwrap();
+        assert_eq!(boundary.holes.len(), 1, "{name}");
+    }
+}
+
+fn edge_cuts_shape(tag: &str, points: &str) -> String {
+    format!("(fp_{tag} {points} (stroke (width 0.05) (type default)) (layer \"Edge.Cuts\"))")
+}
+
+/// A footprint `STUB1` with the given placement and body, as board text.
+fn stub_footprint(placement: &str, body: &str) -> String {
+    format!(
+        "(footprint \"fixture:STUB\" (layer \"F.Cu\") \
+         (uuid \"99999999-9999-4999-8999-999999999999\") {placement} \
+         (property \"Reference\" \"STUB1\" (at 0 0 0) (layer \"F.SilkS\")) {body})"
+    )
+}
+
+/// A board of nothing but `footprint`.
+fn board_of(footprint: &str) -> String {
+    format!("(kicad_pcb (version 20260206) {footprint})")
+}
+
+/// KiCad chains a footprint's Edge.Cuts with the board's own whether or not the board's
+/// close by themselves (`convert_shape_list_to_polygon.cpp:1369-1388`), so one open line
+/// beside a closed board is a loose end.
+#[test]
+fn a_footprint_edge_beside_a_closed_board_is_chained_with_it() {
+    let stub = stub_footprint(
+        "(at 100 60 90)",
+        &edge_cuts_shape("line", "(start 0 0) (end 5 0)"),
+    );
+    let source = TWO_RESISTORS.replacen("(gr_line", &format!("{stub}\n\t(gr_line"), 1);
+    assert_ne!(source, TWO_RESISTORS);
+    let error = refusal(&source);
+    assert!(error.contains("degree"), "{error}");
+}
+
+/// The board's four lines and SLOT1's closed rectangle, with a pad outside each end of it.
+#[test]
+fn a_footprint_loop_with_a_pad_outside_it_is_a_hole() {
+    let boundary = boundary_of(FOOTPRINT_OUTLINE_SLOT).unwrap();
+    assert_boundary_boxes(
+        &boundary,
+        dsn_box_um(80.0, 30.0, 130.0, 70.0),
+        &[dsn_box_um(102.0, 59.0, 108.0, 61.0)],
+        0.5,
+        "slot",
+    );
+}
+
+/// The slot board without its four board lines: the loop is a hole and nothing is left
+/// to be the outline, as in KiCad.
+#[test]
+fn a_footprint_loop_with_a_pad_outside_it_is_not_the_outline() {
+    let source = FOOTPRINT_OUTLINE_SLOT.replace("(gr_line", "(zz_line");
+    assert_ne!(source, FOOTPRINT_OUTLINE_SLOT);
+    let error = refusal(&source);
+    assert!(error.contains("no Edge.Cuts shapes"), "{error}");
+}
+
+#[test]
+fn a_footprint_loop_with_its_pads_inside_it_is_the_outline() {
+    // The same loop with both pads moved inside it: no pad is outside, so the loop
+    // stays in contention and, with nothing else drawn, is the outline.
+    let source = FOOTPRINT_OUTLINE_SLOT
+        .replace("(gr_line", "(zz_line")
+        .replace("(at -5 0)", "(at -1 0)")
+        .replace("(at 5 0)", "(at 1 0)");
+    let boundary = boundary_of(&source).unwrap();
+    assert_boundary_boxes(
+        &boundary,
+        dsn_box_um(102.0, 59.0, 108.0, 61.0),
+        &[],
+        0.5,
+        "pads inside",
+    );
+}
+
+/// `isCopperOutside` intersects the pad's copper with the loop, not its centre
+/// (`convert_shape_list_to_polygon.cpp:122-155`): a pad whose centre is outside the loop
+/// but whose copper reaches into it, and a loop across a pad, are not cut-outs.
+#[test]
+fn a_pad_is_outside_a_loop_by_its_copper_not_its_centre() {
+    for (name, expected) in [
+        ("slot_in_pad", dsn_box_um(101.0, 99.5, 102.5, 100.5)),
+        ("slot_across_pad", dsn_box_um(95.0, 100.5, 105.0, 101.0)),
+    ] {
+        let boundary = boundary_of(footprint_outline_board(name)).unwrap();
+        assert_boundary_boxes(&boundary, expected, &[], 0.5, name);
+    }
+}
+
+/// SLOT1's pads are 1 mm squares, 2 mm clear of the loop's ends. Moved so that pad 2
+/// reaches 1 um into the loop it is not outside it; 1 um short of it, it is.
+#[test]
+fn a_pad_that_overlaps_a_footprint_loop_by_a_micrometre_is_not_outside_it() {
+    let boundary = |at: &str| {
+        let source = FOOTPRINT_OUTLINE_SLOT
+            .replace("(gr_line", "(zz_line")
+            .replace("(at -5 0)", "(at -1 0)")
+            .replace("(at 5 0)", at);
+        boundary_of(&source)
+    };
+    assert_eq!(boundary("(at 3.499 0)").unwrap().holes.len(), 0);
+    let error = boundary("(at 3.501 0)").unwrap_err().to_string();
+    assert!(error.contains("no Edge.Cuts shapes"), "{error}");
+}
+
+/// Where KiCad flattens a curve, it reads the saved project's `max_error` and no sooner:
+/// straight edges read none, and neither does a board with no curve beside a footprint's.
+#[test]
+fn arc_tolerance_is_read_only_when_a_curve_is_flattened() {
+    let calls = std::cell::Cell::new(0);
+    let boundary = |source: &str| {
+        outline::board_boundary(&parse_sexp(source).unwrap(), || {
+            calls.set(calls.get() + 1);
+            Ok(5.0)
+        })
+    };
+    // card_edge's loop is lines: no tolerance is needed.
+    boundary(footprint_outline_board("card_edge")).unwrap();
+    assert_eq!(calls.get(), 0);
+    // MECH1 draws arcs: the tolerance is read, once, for all of them.
+    boundary(footprint_outline_board("mech1_rotated")).unwrap();
+    assert_eq!(calls.get(), 1);
+}
+
+/// A footprint's arc is flattened with the project's `max_error`, so a malformed one is
+/// refused where only a footprint draws an arc.
+#[test]
+fn a_footprint_arc_reads_the_project_max_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let board_path = temp.path().join("board.kicad_pcb");
+    std::fs::write(
+        board_path.with_extension("kicad_pro"),
+        r#"{"board":{"design_settings":{"rules":{"max_error":"bad"}}}}"#,
+    )
+    .unwrap();
+    let tree = parse_sexp(footprint_outline_board("mech1_rotated")).unwrap();
+    let error = outline::board_boundary(&tree, || outline::project_arc_error_um(&board_path))
         .unwrap_err()
         .to_string();
-    assert!(error.contains("more than one loop"), "{error}");
+    assert!(error.contains("max_error is not a number"), "{error}");
+}
+
+/// KiCad never writes a footprint on Edge.Cuts without a placement.
+#[test]
+fn a_footprint_edge_without_a_placement_is_refused() {
+    let source = board_of(&stub_footprint(
+        "",
+        &edge_cuts_shape("line", "(start 0 0) (end 5 0)"),
+    ));
+    assert!(
+        refusal(&source).contains("draws Edge.Cuts"),
+        "{}",
+        refusal(&source)
+    );
+}
+
+/// KiCad never writes a placement coordinate that is not a number.
+#[test]
+fn a_footprint_edge_with_a_malformed_placement_is_refused() {
+    let source = board_of(&stub_footprint(
+        "(at 100 abc)",
+        &edge_cuts_shape("line", "(start 0 0) (end 5 0)"),
+    ));
+    assert!(
+        refusal(&source).contains("draws Edge.Cuts"),
+        "{}",
+        refusal(&source)
+    );
+}
+
+/// KiCad 10.0.8 writes no `(transform ...)` placement, and nothing shows which way
+/// a newer one turns its shapes.
+#[test]
+fn a_footprint_edge_with_a_transform_placement_is_refused() {
+    let source = board_of(&stub_footprint(
+        "(transform (translate 100 60) (rotate 0) (scale 1 1))",
+        &edge_cuts_shape("line", "(start 0 0) (end 5 0)"),
+    ));
+    assert!(
+        refusal(&source).contains("transform"),
+        "{}",
+        refusal(&source)
+    );
+}
+
+/// KiCad always writes `start` and `end` on a line or arc and `mid` on an arc.
+#[test]
+fn a_footprint_edge_missing_a_point_is_refused() {
+    for (tag, points, missing) in [
+        ("line", "(end 5 0)", "start"),
+        ("line", "(start 0 0)", "end"),
+        ("arc", "(start 0 0) (end 2 0)", "mid"),
+    ] {
+        let source = board_of(&stub_footprint(
+            "(at 100 60)",
+            &edge_cuts_shape(tag, points),
+        ));
+        let error = refusal(&source);
+        assert!(error.contains(&format!("has no {missing}")), "{error}");
+    }
+}
+
+/// KiCad always writes a finite number for a coordinate.
+#[test]
+fn a_footprint_edge_coordinate_that_is_not_a_number_is_refused() {
+    for coordinate in ["abc", "nan"] {
+        let source = board_of(&stub_footprint(
+            "(at 100 60)",
+            &edge_cuts_shape("line", &format!("(start 0 {coordinate}) (end 5 0)")),
+        ));
+        let error = refusal(&source);
+        assert!(
+            error.contains("Edge.Cuts line start")
+                && (error.contains("missing") || error.contains("not finite")),
+            "{coordinate}: {error}"
+        );
+    }
+}
+
+/// KiCad writes `(at ...)` on every pad.
+#[test]
+fn a_pad_without_a_position_on_a_footprint_loop_is_refused() {
+    let square = [
+        ("(start 0 0)", "(end 4 0)"),
+        ("(start 4 0)", "(end 4 4)"),
+        ("(start 4 4)", "(end 0 4)"),
+        ("(start 0 4)", "(end 0 0)"),
+    ]
+    .map(|(start, end)| edge_cuts_shape("line", &format!("{start} {end}")))
+    .join(" ");
+    let source = board_of(&stub_footprint(
+        "(at 100 60)",
+        &format!("{square} (pad \"1\" smd rect (size 1 1))"),
+    ));
+    let error = refusal(&source);
+    assert!(error.contains("has no (at"), "{error}");
+}
+
+/// A coordinate beyond the range a board holds (KiCad never writes one this large): the
+/// limit is 2^60 nm, so that turning a point and adding a position cannot overflow.
+#[test]
+fn footprint_coordinates_beyond_the_range_are_refused() {
+    let at = |x: &str| {
+        footprint_outline_board("mech1_rotated").replacen(
+            "(at 100 100 30)",
+            &format!("(at {x} 100 30)"),
+            1,
+        )
+    };
+    for x in ["1e300", "1.2e12", "-1.2e12"] {
+        let error = refusal(&at(x));
+        assert!(
+            error.contains("outside the supported coordinate range"),
+            "{x}: {error}"
+        );
+    }
+    // 1e12 mm is 10^18 nm, inside the limit.
+    boundary_of(&at("1e12")).unwrap();
+}
+
+const FOOTPRINT_OUTLINE: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_footprint_outline.kicad_pcb");
+const FOOTPRINT_OUTLINE_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_footprint_outline.native-kicad-10.dsn"
+);
+const FOOTPRINT_OUTLINE_SLOT: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_footprint_outline_slot.kicad_pcb"
+);
+const FOOTPRINT_OUTLINE_SLOT_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_footprint_outline_slot.native-kicad-10.dsn"
+);
+const FOOTPRINT_OUTLINE_HALF_UM: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_footprint_outline_half_um.kicad_pcb"
+);
+const FOOTPRINT_OUTLINE_HALF_UM_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_footprint_outline_half_um.native-kicad-10.dsn"
+);
+
+/// The Rust boundary of a board of the `specctra_footprint_outline` kind, against
+/// KiCad's own export of it: three board lines and TAB1's two lines and arc.
+fn assert_tongue_boundary(source: &str, native: &str) {
+    let export = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
+    let ours = boundary_points(&export.dsn);
+    let native = boundary_points(native);
+    assert_eq!(ours.first(), ours.last());
+    assert_eq!(native.first(), native.last());
+    // TAB1's bulge is a half circle of 6 mm about (130, 50) mm, its footprint's
+    // position. Each export keeps every vertex and chord midpoint within 5 um of
+    // it, and shares every other vertex (the corners) with the other to 1 um.
+    let (center, radius) = ((130_000.0, -50_000.0), 6_000.0);
+    let distance = |p: (f64, f64)| (p.0 - center.0).hypot(p.1 - center.1);
+    let corners = |points: &[(f64, f64)]| -> Vec<(f64, f64)> {
+        points
+            .iter()
+            .copied()
+            .filter(|&p| distance(p) > radius + 100.0)
+            .collect()
+    };
+    for points in [&ours, &native] {
+        let arc: Vec<_> = points
+            .iter()
+            .copied()
+            .filter(|&p| distance(p) <= radius + 100.0)
+            .collect();
+        assert!(arc.len() >= 20, "{} arc vertices", arc.len());
+        for p in &arc {
+            assert!((distance(*p) - radius).abs() <= 5.0, "vertex {p:?}");
+        }
+        for edge in arc.windows(2) {
+            let mid = ((edge[0].0 + edge[1].0) / 2.0, (edge[0].1 + edge[1].1) / 2.0);
+            assert!((distance(mid) - radius).abs() <= 5.0, "chord {edge:?}");
+        }
+    }
+    // The same half of the circle: the arcs' vertices average to within 0.5 mm
+    // of each other (the two halves' averages are 7.6 mm apart).
+    let mean = |points: &[(f64, f64)]| {
+        let arc: Vec<_> = points
+            .iter()
+            .filter(|&&p| distance(p) <= radius + 100.0)
+            .collect();
+        let n = arc.len() as f64;
+        (
+            arc.iter().map(|p| p.0).sum::<f64>() / n,
+            arc.iter().map(|p| p.1).sum::<f64>() / n,
+        )
+    };
+    let (ours_mean, native_mean) = (mean(&ours), mean(&native));
+    assert!((ours_mean.0 - native_mean.0).hypot(ours_mean.1 - native_mean.1) <= 500.0);
+    let (ours_corners, native_corners) = (corners(&ours), corners(&native));
+    assert_eq!(ours_corners.len(), native_corners.len());
+    for corner in &ours_corners {
+        assert!(
+            native_corners
+                .iter()
+                .any(|n| (n.0 - corner.0).hypot(n.1 - corner.1) <= 1.0),
+            "corner {corner:?}"
+        );
+    }
+    // The three board edges and TAB1's two lines are the straight ones.
+    let straight = |points: &[(f64, f64)]| {
+        points
+            .windows(2)
+            .filter(|edge| (edge[1].0 - edge[0].0).hypot(edge[1].1 - edge[0].1) > 5_000.0)
+            .count()
+    };
+    assert_eq!(straight(&ours), 5);
+    assert_eq!(straight(&native), 5);
+}
+
+#[test]
+fn exporter_reads_an_outline_a_footprint_helps_draw() {
+    // TAB1, flipped to the back and turned 30 degrees, and three board lines make
+    // one loop; KiCad's own export of the board is the oracle.
+    assert_tongue_boundary(FOOTPRINT_OUTLINE, FOOTPRINT_OUTLINE_NATIVE);
+}
+
+#[test]
+fn a_board_end_and_a_footprint_end_on_a_half_micrometre_join() {
+    // The same board with TAB1 moved a few nanometres until its upper end lies on
+    // a half micrometre (the generator searches for one) where the board's own
+    // rounding, of the millimetres its line is written in, and rounding the
+    // nanometres of the footprint's end disagree. Both ends must round alike.
+    assert_tongue_boundary(FOOTPRINT_OUTLINE_HALF_UM, FOOTPRINT_OUTLINE_HALF_UM_NATIVE);
+}
+
+/// The `(keepout "" (polygon signal 0 ...))` polygons of a DSN, each as its layer and
+/// points, the closing point last.
+fn keepout_polygons(dsn: &str) -> Vec<(String, Vec<(f64, f64)>)> {
+    let tree = parse_dsn_sexp(dsn).unwrap();
+    tree.find("structure")
+        .unwrap()
+        .find_all("keepout")
+        .into_iter()
+        .filter_map(|keepout| keepout.find("polygon"))
+        .map(|polygon| {
+            let children = polygon.children().unwrap();
+            let points = children[3..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| {
+                    (
+                        pair[0].as_str().unwrap().parse().unwrap(),
+                        pair[1].as_str().unwrap().parse().unwrap(),
+                    )
+                })
+                .collect();
+            (children[1].as_str().unwrap().to_string(), points)
+        })
+        .collect()
+}
+
+/// A closed loop's distinct vertices, whichever one it starts from.
+fn loop_vertices(points: &[(f64, f64)]) -> Vec<(i64, i64)> {
+    assert_eq!(points.first(), points.last());
+    let mut vertices: Vec<_> = points[1..]
+        .iter()
+        .map(|p| (p.0.round() as i64, p.1.round() as i64))
+        .collect();
+    vertices.sort_unstable();
+    vertices
+}
+
+#[test]
+fn a_footprint_slot_is_written_as_a_keepout_beside_the_boundary() {
+    // KiCad leaves SLOT1's rectangle out of the boundary and writes it as a keep-out
+    // (`specctra_export.cpp:1040-1061`, called from `:1167`); the Rust writer does the same.
+    let export = export_dsn(
+        Path::new("board.kicad_pcb"),
+        FOOTPRINT_OUTLINE_SLOT,
+        &rules(),
+    )
+    .unwrap();
+    for dsn in [export.dsn.as_str(), FOOTPRINT_OUTLINE_SLOT_NATIVE] {
+        let rectangle = boundary_points(dsn);
+        assert_eq!(rectangle.len(), 5);
+        assert_box_um(
+            bounds_um(rectangle.iter().map(|p| (p.0 as i64, p.1 as i64))),
+            dsn_box_um(80.0, 30.0, 130.0, 70.0),
+            0.5,
+        );
+    }
+    let ours = keepout_polygons(&export.dsn);
+    let native = keepout_polygons(FOOTPRINT_OUTLINE_SLOT_NATIVE);
+    assert_eq!(ours.len(), 1);
+    assert_eq!(ours[0].0, "signal");
+    assert_eq!(native.len(), 1);
+    assert_eq!(native[0].0, "signal");
+    assert_eq!(loop_vertices(&ours[0].1), loop_vertices(&native[0].1));
+}
+
+/// A board of the `specctra_outline_*` set, saved by KiCad 10.0.8, with KiCad's own DSN of
+/// it (see `specctra_footprint_outline.README.md`).
+fn outline_board(name: &str) -> (&'static str, &'static str) {
+    macro_rules! boards {
+        ($($name:literal),*) => {
+            match name {
+                $($name => (
+                    include_str!(concat!(
+                        "../../../copperpour-core/tests/fixtures/specctra_outline_",
+                        $name,
+                        ".kicad_pcb"
+                    )),
+                    include_str!(concat!(
+                        "../../../copperpour-core/tests/fixtures/specctra_outline_",
+                        $name,
+                        ".native-kicad-10.dsn"
+                    )),
+                ),)*
+                _ => panic!("no specctra_outline board {name}"),
+            }
+        };
+    }
+    boards!(
+        "back_turned",
+        "bowtie",
+        "circle",
+        "crossing",
+        "curve",
+        "footprint_bridge",
+        "footprint_holes",
+        "front_inner_back",
+        "gap_at_epsilon",
+        "gap_inside",
+        "holes",
+        "pad_offset",
+        "polygon",
+        "rect",
+        "rounded_rect",
+        "stray_line",
+        "text",
+        "touching",
+        "trapezoid",
+        "turned_footprints"
+    )
+}
+
+fn polyline_distance(point: (f64, f64), polyline: &[(f64, f64)]) -> f64 {
+    polyline
+        .windows(2)
+        .map(|edge| point_segment_distance(point, edge[0], edge[1]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Whether two closed loops, given with the first point repeated, run within `tolerance`
+/// of each other: every vertex of either lies that near the other's edges.
+fn loops_agree(a: &[(f64, f64)], b: &[(f64, f64)], tolerance: f64) -> bool {
+    [(a, b), (b, a)].iter().all(|(from, to)| {
+        from.iter()
+            .all(|&point| polyline_distance(point, to) <= tolerance)
+    })
+}
+
+/// The Rust export of `name`'s board against KiCad's DSN of it: the boundary and each
+/// keep-out run within `tolerance` of KiCad's, one for one. Both flatten a curve within
+/// 5 um of it, so two flattenings can lie 10 um apart; a straight edge agrees exactly.
+fn assert_matches_kicad(name: &str, tolerance: f64) -> (usize, usize) {
+    let (source, native) = outline_board(name);
+    let export = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
+    let (ours, kicad) = (boundary_points(&export.dsn), boundary_points(native));
+    assert!(loops_agree(&ours, &kicad, tolerance), "{name} boundary");
+    let (ours, kicad) = (keepout_polygons(&export.dsn), keepout_polygons(native));
+    assert_eq!(ours.len(), kicad.len(), "{name} keep-outs");
+    let mut unmatched: Vec<_> = kicad.iter().collect();
+    for (layer, points) in &ours {
+        let found = unmatched
+            .iter()
+            .position(|(other, polygon)| other == layer && loops_agree(points, polygon, tolerance));
+        let index =
+            found.unwrap_or_else(|| panic!("{name}: no keep-out of KiCad's near {points:?}"));
+        unmatched.remove(index);
+    }
+    (boundary_points(&export.dsn).len(), ours.len())
+}
+
+/// Each shape kind KiCad chains into an outline is read, and the boundary runs where
+/// KiCad's own export of the board puts it.
+#[test]
+fn board_shapes_make_the_boundary_kicad_writes() {
+    for name in ["rect", "rounded_rect", "circle", "polygon", "curve"] {
+        let (_, keepouts) = assert_matches_kicad(name, 8.0);
+        assert_eq!(keepouts, 0, "{name}");
+    }
+}
+
+/// The straight shapes come out as KiCad writes them, vertex for vertex.
+#[test]
+fn rectangles_and_polygons_are_written_with_their_corners() {
+    let (rect, _) = outline_board("rect");
+    let export = export_dsn(Path::new("board.kicad_pcb"), rect, &rules()).unwrap();
+    assert_eq!(boundary_points(&export.dsn).len(), 5);
+    let (polygon, _) = outline_board("polygon");
+    let export = export_dsn(Path::new("board.kicad_pcb"), polygon, &rules()).unwrap();
+    assert_eq!(boundary_points(&export.dsn).len(), 6);
+}
+
+/// A loop inside the outline, whatever it is drawn with, and each loop of a footprint that
+/// draws more than one outline (`holes`: a circle, a polygon, four lines and a rectangle;
+/// `footprint_holes`: a rectangle, a circle, a polygon and a line with a Bezier curve;
+/// `turned_footprints`: two footprints turned and flipped; `back_turned`: two back-side
+/// footprints, a curve and rectangles at 37 and at 90 degrees).
+#[test]
+fn loops_inside_the_outline_are_written_as_keepouts_kicad_writes() {
+    for name in [
+        "holes",
+        "footprint_holes",
+        "turned_footprints",
+        "back_turned",
+    ] {
+        let (_, keepouts) = assert_matches_kicad(name, 8.0);
+        assert_eq!(keepouts, 4, "{name}");
+    }
+}
+
+/// A circle that is a hole is written as a polygon that contains it, as KiCad's lies a few
+/// micrometres outside it, where the router keeps clear: every point of the 3 mm circle of
+/// `holes` is inside the keep-out, which reaches no further out than `max_error`.
+#[test]
+fn a_circular_hole_is_covered_by_its_keepout() {
+    let (source, _) = outline_board("holes");
+    let boundary = boundary_of(source).unwrap();
+    let circle = boundary
+        .holes
+        .iter()
+        .find(|hole| hole.len() > 20)
+        .expect("the circle's keep-out");
+    let (centre, radius) = ((90_000.0_f64, -40_000.0_f64), 3_000.0_f64);
+    let inside = |x: f64, y: f64| {
+        let mut inside = false;
+        for (index, &(x1, y1)) in circle.iter().enumerate() {
+            let (x1, y1) = (x1 as f64, y1 as f64);
+            let (x2, y2) = circle[(index + 1) % circle.len()];
+            let (x2, y2) = (x2 as f64, y2 as f64);
+            if (y1 > y) != (y2 > y) && x < x1 + (y - y1) * (x2 - x1) / (y2 - y1) {
+                inside = !inside;
+            }
+        }
+        inside
+    };
+    for step in 0..3600 {
+        let angle = std::f64::consts::TAU * f64::from(step) / 3600.0;
+        let (x, y) = (
+            centre.0 + radius * angle.cos(),
+            centre.1 + radius * angle.sin(),
+        );
+        assert!(
+            inside(x, y),
+            "({x}, {y}) of the circle is outside the keep-out"
+        );
+    }
+    for &(x, y) in circle {
+        let out = (x as f64 - centre.0).hypot(y as f64 - centre.1) - radius;
+        assert!(
+            (0.0..=5.0).contains(&out),
+            "corner ({x}, {y}) is {out} um out"
+        );
+    }
+}
+
+/// A footprint's rounded rectangle, turned off the right angles, is a polygon of arcs in
+/// KiCad, which walks them at 1 um whatever the project's `max_error`: `turned_footprints`'
+/// ROT1 loop is the keep-out of more than sixty points. The Rust writer walks them at 1 um
+/// too, so the two agree to 2 um, and not to the 8 um two flattenings of a curve may differ by.
+#[test]
+fn a_polygons_arcs_are_walked_at_a_micrometre_as_kicad_walks_them() {
+    let (source, native) = outline_board("turned_footprints");
+    let export = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
+    let rounded = |dsn: &str| {
+        let found: Vec<_> = keepout_polygons(dsn)
+            .into_iter()
+            .map(|(_, points)| points)
+            .filter(|points| points.len() > 60)
+            .collect();
+        assert_eq!(found.len(), 1, "keep-outs of more than sixty points");
+        found.into_iter().next().unwrap()
+    };
+    let (ours, kicad) = (rounded(&export.dsn), rounded(native));
+    assert!(
+        loops_agree(&ours, &kicad, 2.0),
+        "{ours:?} against {kicad:?}"
+    );
+}
+
+/// The keep-outs are polygons on the `signal` layer, as KiCad writes them.
+#[test]
+fn hole_keepouts_are_polygons_on_the_signal_layer() {
+    let (source, _) = outline_board("holes");
+    let export = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
+    let keepouts = keepout_polygons(&export.dsn);
+    assert_eq!(keepouts.len(), 4);
+    assert!(keepouts.iter().all(|(layer, _)| layer == "signal"));
+    assert!(export.dsn.contains("(keepout \"\"\n"), "{}", export.dsn);
+}
+
+/// The keep-outs of a board's cut-outs come before its rule areas', as KiCad writes them
+/// (`specctra_export.cpp`: the outlines' holes at `:1167`, the rule areas from `:1315`).
+#[test]
+fn hole_keepouts_come_ahead_of_the_rule_areas() {
+    let start = RULE_AREAS.find("\t(zone\n").unwrap();
+    let end = RULE_AREAS[start + 1..].find("\n\t(zone").unwrap() + start + 1;
+    let zone = &RULE_AREAS[start..end];
+    assert!(
+        zone.contains("wire_block") && zone.trim_end().ends_with(')'),
+        "{zone}"
+    );
+    let closing = FOOTPRINT_OUTLINE_SLOT.rfind(')').unwrap();
+    let source = format!(
+        "{}\n{zone}\n{}",
+        &FOOTPRINT_OUTLINE_SLOT[..closing],
+        &FOOTPRINT_OUTLINE_SLOT[closing..]
+    );
+    let export = native_baseline(&source);
+    assert_eq!(export.rule_area_count, 1);
+    let tree = parse_dsn_sexp(&export.dsn).unwrap();
+    let keepouts: Vec<(String, String)> = tree
+        .find("structure")
+        .unwrap()
+        .children()
+        .unwrap()
+        .iter()
+        .filter(|node| node.head().is_some_and(|head| head.ends_with("keepout")))
+        .map(|node| {
+            let layer = node
+                .find("polygon")
+                .unwrap()
+                .get(1)
+                .unwrap()
+                .as_str()
+                .unwrap();
+            (node.head().unwrap().to_string(), layer.to_string())
+        })
+        .collect();
+    assert_eq!(
+        keepouts,
+        [
+            ("keepout".to_string(), "signal".to_string()),
+            ("wire_keepout".to_string(), "F.Cu".to_string())
+        ]
+    );
+}
+
+/// KiCad ignores text on Edge.Cuts, the board's and a footprint's.
+#[test]
+fn text_on_edge_cuts_is_not_a_shape() {
+    let (_, keepouts) = assert_matches_kicad("text", 0.5);
+    assert_eq!(keepouts, 0);
+}
+
+/// KiCad joins ends 0.01 mm apart or less. A chain closes on a gap up to and including
+/// the epsilon (`close_enough`, `convert_shape_list_to_polygon.cpp:85-88`, takes `<=`),
+/// but links two shapes only across a gap strictly inside it (the KD-tree radius search,
+/// `nanoflann.hpp:417`). So the board whose gap is 0.01 mm closes on it and keeps its
+/// corner (its DSN is the closed rectangle's, byte for byte), and the board whose gap is
+/// 0.0099 mm links across it, and the top edge's end is a vertex. `gap_outline`
+/// (0.02 mm) is refused above.
+#[test]
+fn a_gap_of_the_chaining_epsilon_or_less_is_joined() {
+    let (_, rect_native) = outline_board("rect");
+    for name in ["gap_inside", "gap_at_epsilon"] {
+        let (source, native) = outline_board(name);
+        let export = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
+        assert_eq!(
+            loop_vertices(&boundary_points(&export.dsn)),
+            loop_vertices(&boundary_points(native)),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        boundary_points(outline_board("gap_at_epsilon").1),
+        boundary_points(rect_native)
+    );
+    assert_ne!(
+        boundary_points(outline_board("gap_inside").1),
+        boundary_points(rect_native)
+    );
+}
+
+/// KiCad keeps a footprint's shapes for the board's outline whenever they make no loop of
+/// their own (`BuildBoardPolygonOutlines`, `:1343-1365`). `footprint_bridge`: the top line
+/// stops 0.004 mm short of the right one and BRG1 draws a 0.004 mm line across the gap.
+/// Alone, the line closes on itself as a loop of two points; with the board's lines it
+/// completes the outline, and both its ends are vertices, the corner `gap_inside` drops
+/// among them.
+#[test]
+fn a_footprint_line_that_is_no_loop_alone_completes_the_outline() {
+    let (source, native) = outline_board("footprint_bridge");
+    let export = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
+    let kicad = loop_vertices(&boundary_points(native));
+    assert_eq!(loop_vertices(&boundary_points(&export.dsn)), kicad);
+    assert!(kicad.contains(&(129_996, -30_000)) && kicad.contains(&(130_000, -30_000)));
+}
+
+/// KiCad finds the bow tie's lines cross (`checkSelfIntersections`) and builds no outline from
+/// it; the Rust writer refuses it as it refuses any outline it cannot walk.
+#[test]
+fn a_self_crossing_outline_is_refused() {
+    let error = export_dsn(
+        Path::new("board.kicad_pcb"),
+        outline_board("bowtie").0,
+        &rules(),
+    )
+    .unwrap_err();
+    assert!(!error.is::<NativeExportOnly>(), "{error:#}");
+    assert!(error.to_string().contains("intersects itself"), "{error:#}");
+}
+
+/// Where KiCad draws a boundary when it builds no outline: the bounding box of the
+/// Edge.Cuts shapes grown by half the 0.05 mm stroke, with a "Board outline is
+/// malformed" warning and no keep-outs. `bowtie` (four lines that cross) and
+/// `stray_line` (a box and a 0.004 mm line) both come out so.
+#[test]
+fn kicad_draws_the_bounding_box_where_it_builds_no_outline() {
+    let (x0, y0, x1, y1) = dsn_box_um(79.975, 29.975, 130.025, 70.025);
+    for name in ["bowtie", "stray_line"] {
+        let native = boundary_points(outline_board(name).1);
+        let (nx0, ny0, nx1, ny1) = native.iter().fold(
+            (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+            |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)),
+        );
+        for (found, wanted) in [(nx0, x0), (ny0, y0), (nx1, x1), (ny1, y1)] {
+            assert!((found - wanted).abs() <= 0.5, "{name}: {found} vs {wanted}");
+        }
+        assert!(keepout_polygons(outline_board(name).1).is_empty(), "{name}");
+    }
+    let error = boundary_of(outline_board("stray_line").0).unwrap_err();
+    assert_plain(&error, "bounding box");
+}
+
+/// A pad's offset is written inside its `(drill ...)`. `pad_offset`: a 6 x 2 mm loop in a
+/// footprint at (150, 60) with a 1 x 1 mm pad at the footprint's origin, offset 8 mm
+/// along x. The pad's centre lies outside the loop, so KiCad makes it a cut-out and builds
+/// one outline; at its origin the pad lies inside and the loop would be a second outline.
+#[test]
+fn a_pad_is_outside_its_footprints_loop_by_the_offset_in_its_drill() {
+    let (source, native) = outline_board("pad_offset");
+    assert!(keepout_polygons(native).is_empty());
+    let (_, keepouts) = assert_matches_kicad("pad_offset", 0.5);
+    assert_eq!(keepouts, 0);
+    assert!(source.contains("(offset 8 0)"));
+    let without = source.replace("(offset 8 0)", "(offset 0 0)");
+    let error = boundary_of(&without).unwrap_err();
+    assert_native_only(&error, "more than one loop");
+}
+
+/// KiCad writes one outline for each of these boards: the first rectangle less the second
+/// (`crossing`), and the board less the slot that lies on its edge (`touching`). It cuts
+/// them with polygon boolean operations the Rust writer does not have, so it refuses.
+#[test]
+fn loops_that_cross_or_touch_are_left_to_the_native_exporter() {
+    for name in ["crossing", "touching"] {
+        let (source, native) = outline_board(name);
+        assert!(boundary_points(native).len() >= 5, "{name}");
+        let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap_err();
+        assert!(error.is::<NativeExportOnly>(), "{name}: {error:#}");
+        assert!(error.to_string().contains("polygon"), "{name}: {error:#}");
+    }
+}
+
+/// A footprint's closed loop with a pad the Rust writer cannot draw against it: KiCad
+/// builds the board, with the loop as a hole.
+#[test]
+fn a_pad_it_cannot_place_against_a_loop_is_left_to_the_native_exporter() {
+    for (name, shape) in [("trapezoid", "trapezoid"), ("front_inner_back", "padstack")] {
+        let (source, native) = outline_board(name);
+        assert_eq!(keepout_polygons(native).len(), 1, "{name}");
+        let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap_err();
+        assert!(error.is::<NativeExportOnly>(), "{name}: {error:#}");
+        assert!(error.to_string().contains(shape), "{name}: {error:#}");
+    }
+}
+
+/// Freerouting 2.6.0 routed KiCad's DSN of the slot board (`FOOTPRINT_OUTLINE_SLOT`,
+/// SLOT1's rectangle a keep-out). The strict import plans that session against the
+/// manifest of the Rust export of the board with that DSN adopted.
+#[test]
+fn a_session_for_a_board_with_a_hole_is_planned() {
+    let ses = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_footprint_outline_slot.native-kicad-10.freerouting-2.6.0.ses"
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("slot.kicad_pcb");
+    std::fs::write(&board, FOOTPRINT_OUTLINE_SLOT).unwrap();
+    let adopted = adopt_native_dsn(
+        export_dsn(&board, FOOTPRINT_OUTLINE_SLOT, &native_fixture_rules()).unwrap(),
+        FOOTPRINT_OUTLINE_SLOT_NATIVE.to_string(),
+    )
+    .unwrap();
+    let plan = crate::specctra_ses::parse_import_plan(
+        &board,
+        FOOTPRINT_OUTLINE_SLOT,
+        &adopted.manifest,
+        ses,
+    )
+    .unwrap();
+    assert!(!plan.tracks.is_empty());
+}
+
+/// Freerouting 2.6.0 routed the Rust writer's own DSN of the slot board, with SLOT1's
+/// rectangle a `signal` keep-out. The strict import plans that session against the
+/// manifest of the same export.
+#[test]
+fn a_session_for_the_rust_dsn_of_a_board_with_a_hole_is_planned() {
+    let ses = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_footprint_outline_slot.rust.freerouting-2.6.0.ses"
+    );
+    let dsn = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_footprint_outline_slot.rust.dsn"
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("slot.kicad_pcb");
+    std::fs::write(&board, FOOTPRINT_OUTLINE_SLOT).unwrap();
+    let export = export_dsn(&board, FOOTPRINT_OUTLINE_SLOT, &native_fixture_rules()).unwrap();
+    assert_eq!(export.dsn, dsn);
+    assert_eq!(keepout_polygons(&export.dsn).len(), 1);
+    let plan = crate::specctra_ses::parse_import_plan(
+        &board,
+        FOOTPRINT_OUTLINE_SLOT,
+        &export.manifest,
+        ses,
+    )
+    .unwrap();
+    assert!(!plan.tracks.is_empty());
+}
+
+/// KiCad's DSN of a board with holes is adopted against the Rust export of it: its
+/// `signal` keep-outs are board cut-outs, not rule areas.
+#[test]
+fn kicads_dsn_of_a_board_with_holes_is_adopted() {
+    for name in ["holes", "footprint_holes"] {
+        let (source, native) = outline_board(name);
+        let baseline = export_dsn(
+            Path::new("board.kicad_pcb"),
+            source,
+            &native_fixture_rules(),
+        )
+        .unwrap();
+        let adopted = adopt_native_dsn(baseline, native.to_string()).unwrap();
+        assert_eq!(adopted.dsn, native, "{name}");
+        assert_eq!(adopted.native_keepouts_dropped, 0, "{name}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Boards drawn in the tests: what each branch of the outline reader does with them.
+// ---------------------------------------------------------------------------
+
+/// A board `gr_` shape on Edge.Cuts.
+fn board_edge(tag: &str, points: &str) -> String {
+    format!("(gr_{tag} {points} (stroke (width 0.05) (type default)) (layer \"Edge.Cuts\"))")
+}
+
+/// The four lines of a box, as board lines.
+fn board_box(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
+    [
+        (x0, y0, x1, y0),
+        (x1, y0, x1, y1),
+        (x1, y1, x0, y1),
+        (x0, y1, x0, y0),
+    ]
+    .map(|(a, b, c, d)| board_edge("line", &format!("(start {a} {b}) (end {c} {d})")))
+    .join(" ")
+}
+
+/// The four lines of a box, as footprint lines.
+fn footprint_box(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
+    [
+        (x0, y0, x1, y0),
+        (x1, y0, x1, y1),
+        (x1, y1, x0, y1),
+        (x0, y1, x0, y0),
+    ]
+    .map(|(a, b, c, d)| edge_cuts_shape("line", &format!("(start {a} {b}) (end {c} {d})")))
+    .join(" ")
+}
+
+fn bare_board(body: &str) -> String {
+    format!("(kicad_pcb (version 20260206) {body})")
+}
+
+/// The Rust boundary of `source`, flattening curves within `error_um`.
+fn boundary_within(source: &str, error_um: f64) -> Result<outline::Boundary> {
+    outline::board_boundary(&parse_sexp(source).unwrap(), || Ok(error_um))
+}
+
+/// An error that only KiCad's native exporter can get past.
+fn assert_native_only(error: &anyhow::Error, message: &str) {
+    assert!(error.is::<NativeExportOnly>(), "{error:#}");
+    assert!(error.to_string().contains(message), "{error:#}");
+}
+
+/// An error the native export would not get the board past: KiCad writes the bounding box.
+fn assert_plain(error: &anyhow::Error, message: &str) {
+    assert!(!error.is::<NativeExportOnly>(), "{error:#}");
+    assert!(error.to_string().contains(message), "{error:#}");
+}
+
+/// KiCad closes a lone Edge.Cuts line of 0.01 mm or less on itself, finds its two
+/// segments run over each other and draws the bounding box instead
+/// (`convert_shape_list_to_polygon.cpp:927-986`, `:568-577`, `:1390-1420`): a loop of
+/// fewer than three points, which the native export would write as that box, so a plain
+/// error. KiCad's run shows the 0.004 mm line (`specctra_outline_stray_line`); the other
+/// lines are read from the source alone: a line of no length adds no point
+/// (`shape_line_chain.h:538-549`), and a line of a few micrometres is a loop of two points
+/// as the 4 um one is.
+#[test]
+fn a_stray_line_of_the_chaining_epsilon_or_less_is_not_a_loop() {
+    let outline = board_box(80.0, 30.0, 130.0, 70.0);
+    for stray in [
+        "(start 100 50) (end 100.004 50)",
+        "(start 100 50) (end 100 50)",
+        "(start 100 50) (end 100.0004 50)",
+        "(start 200 50) (end 200.009 50)",
+    ] {
+        let source = bare_board(&format!("{outline} {}", board_edge("line", stray)));
+        let error = boundary_of(&source).unwrap_err();
+        assert_plain(&error, "bounding box");
+    }
+}
+
+/// A segment of no length adds no point to a chain (`shape_line_chain.h:538-549`), so a
+/// chain with one in it is the board without it.
+#[test]
+fn a_segment_of_no_length_in_a_chain_is_dropped() {
+    let source = bare_board(
+        &[
+            "(start 80 30) (end 130 30)",
+            "(start 130 30) (end 130 30)",
+            "(start 130 30) (end 130 70)",
+            "(start 130 70) (end 80 70)",
+            "(start 80 70) (end 80 30)",
+        ]
+        .map(|points| board_edge("line", points))
+        .join(" "),
+    );
+    let with = boundary_of(&source).unwrap();
+    let without = boundary_of(&bare_board(&board_box(80.0, 30.0, 130.0, 70.0))).unwrap();
+    assert_eq!(with.outline.len(), without.outline.len());
+}
+
+/// An edge of a chain of three or more points whose ends are one micrometre apart or less
+/// but not the same is a vertex at the DSN's grid, which the loop walk cannot keep and KiCad
+/// builds (`shape_line_chain.h:538-549` keeps a point that differs from the last by any
+/// amount): a refusal only KiCad's native export gets past, whether a line, an arc or a
+/// polygon's arc, on the board or in a footprint.
+#[test]
+fn a_segment_under_a_micrometre_in_a_chain_is_left_to_the_native_exporter() {
+    let source = bare_board(
+        &[
+            "(start 80 30) (end 130 30)",
+            "(start 130 30) (end 130.0004 30)",
+            "(start 130.0004 30) (end 130 70)",
+            "(start 130 70) (end 80 70)",
+            "(start 80 70) (end 80 30)",
+        ]
+        .map(|points| board_edge("line", points))
+        .join(" "),
+    );
+    let error = boundary_of(&source).unwrap_err();
+    assert_native_only(&error, "shorter than the DSN's micrometre");
+    let arc = bare_board(&format!(
+        "{} {} {}",
+        board_edge("line", "(start 80 30) (end 130 30)"),
+        board_edge(
+            "arc",
+            "(start 130 30) (mid 130.0001 30.0002) (end 130 30.0004)"
+        ),
+        [
+            "(start 130 30.0004) (end 130 70)",
+            "(start 130 70) (end 80 70)",
+            "(start 80 70) (end 80 30)",
+        ]
+        .map(|points| board_edge("line", points))
+        .join(" ")
+    ));
+    let error = boundary_of(&arc).unwrap_err();
+    assert_native_only(&error, "shorter than the DSN's micrometre");
+    let polygon = "(pts (xy 80 30) (arc (start 130 30) (mid 130.0001 30.0002) (end 130 30.0004)) \
+                   (xy 130 70) (xy 80 70))";
+    let own = bare_board(&board_edge("poly", polygon));
+    let footprint = board_of(&stub_footprint(
+        "(at 0 0)",
+        &edge_cuts_shape("poly", polygon),
+    ));
+    for (owner, source) in [("board", own), ("footprint", footprint)] {
+        let error = boundary_of(&source).unwrap_err();
+        assert!(error.is::<NativeExportOnly>(), "{owner}: {error:#}");
+        assert!(
+            format!("{error:#}").contains("shorter than the DSN's micrometre"),
+            "{owner}: {error:#}"
+        );
+    }
+}
+
+/// KiCad builds a polygon or a chain of lines that passes through one vertex twice, as its
+/// segments share an end (`seg.cpp:407-413`); the loop walk of the Rust writer needs every
+/// vertex once. Before this change the lines were a plain error ("degree 4, expected 2").
+#[test]
+fn an_outline_through_a_vertex_twice_is_left_to_the_native_exporter() {
+    let source = bare_board(&board_edge(
+        "poly",
+        "(pts (xy 80 30) (xy 105 50) (xy 130 30) (xy 130 70) (xy 105 50) (xy 80 70))",
+    ));
+    let error = boundary_of(&source).unwrap_err();
+    assert_native_only(&error, "passes through vertex");
+    let lines = [
+        ((80, 30), (105, 50)),
+        ((105, 50), (130, 30)),
+        ((130, 30), (130, 70)),
+        ((130, 70), (105, 50)),
+        ((105, 50), (80, 70)),
+        ((80, 70), (80, 30)),
+    ]
+    .map(|((x0, y0), (x1, y1))| board_edge("line", &format!("(start {x0} {y0}) (end {x1} {y1})")))
+    .join(" ");
+    let error = boundary_of(&bare_board(&lines)).unwrap_err();
+    assert_native_only(&error, "passes through vertex");
+}
+
+/// KiCad saves a rectangle in a footprint turned off the right angles as a polygon, never as
+/// a rectangle, and a rectangle turned by a right angle is a rectangle.
+#[test]
+fn a_footprint_rectangle_turned_off_the_right_angles_is_refused() {
+    let rect = edge_cuts_shape("rect", "(start 0 0) (end 4 4)");
+    let error = refusal(&board_of(&stub_footprint("(at 100 60 30)", &rect)));
+    assert!(error.contains("turned off the right angles"), "{error}");
+    let boundary = boundary_of(&board_of(&stub_footprint("(at 100 60 90)", &rect))).unwrap();
+    let bounds = bounds_um(boundary.outline.iter().copied());
+    assert_eq!((bounds.2 - bounds.0, bounds.3 - bounds.1), (4000.0, 4000.0));
+}
+
+/// A footprint `STUB1` at (100, 60) drawing a 10 x 4 mm loop of lines, with `pad`.
+fn loop_with(pad: &str) -> String {
+    board_of(&stub_footprint(
+        "(at 100 60)",
+        &format!("{} {pad}", footprint_box(-5.0, -2.0, 5.0, 2.0)),
+    ))
+}
+
+/// A pad is outside a footprint's loop when none of its copper meets it, whatever its
+/// shape, turn and offset (`isCopperOutside`, `convert_shape_list_to_polygon.cpp:122-155`):
+/// with a pad outside the loop is a cut-out and nothing is left to be the outline; with
+/// copper in it, it is the outline.
+#[test]
+fn a_pad_is_outside_a_loop_by_its_shape_turn_and_offset() {
+    // (pad, whether it lies outside the 10 x 4 mm loop)
+    for (pad, outside) in [
+        ("(pad \"1\" smd rect (at 7.1 0) (size 4 1))", true),
+        ("(pad \"1\" smd rect (at 6.9 0) (size 4 1))", false),
+        ("(pad \"1\" smd circle (at 7.1 0) (size 4 4))", true),
+        ("(pad \"1\" smd circle (at 6.9 0) (size 4 4))", false),
+        // An oval of equal sides is a circle; of unequal sides it is a slot along its
+        // longer side.
+        ("(pad \"1\" smd oval (at 7.1 0) (size 4 4))", true),
+        ("(pad \"1\" smd oval (at 6.9 0) (size 4 4))", false),
+        ("(pad \"1\" smd oval (at 7.1 0) (size 4 1))", true),
+        ("(pad \"1\" smd oval (at 6.9 0) (size 4 1))", false),
+        ("(pad \"1\" smd oval (at 0 4.1) (size 1 4))", true),
+        ("(pad \"1\" smd oval (at 0 3.9) (size 1 4))", false),
+        // A square 0.1 mm into the loop's corner, and the same with its corner rounded
+        // off, or cut off, away from the loop.
+        ("(pad \"1\" smd rect (at 6.9 3.9) (size 4 4))", false),
+        (
+            "(pad \"1\" smd roundrect (at 6.9 3.9) (size 4 4) (roundrect_rratio 0.5))",
+            true,
+        ),
+        (
+            "(pad \"1\" smd roundrect (at 6.9 3.9) (size 4 4) (roundrect_rratio 0.02))",
+            false,
+        ),
+        (
+            "(pad \"1\" smd roundrect (at 6.9 3.9) (size 4 4) (roundrect_rratio 0) \
+             (chamfer_ratio 0.5) (chamfer top_left))",
+            true,
+        ),
+        (
+            "(pad \"1\" smd roundrect (at 6.9 3.9) (size 4 4) (roundrect_rratio 0) \
+             (chamfer_ratio 0.5) (chamfer top_right))",
+            false,
+        ),
+        // A pad 1 x 4 mm turned a quarter turn reaches 2 mm along x.
+        ("(pad \"1\" smd rect (at 5.6 0) (size 1 4))", true),
+        ("(pad \"1\" smd rect (at 5.6 0 90) (size 1 4))", false),
+        // The shape's offset, which KiCad writes in the drill, carries copper away.
+        ("(pad \"1\" smd rect (at 2 0) (size 1 1))", false),
+        (
+            "(pad \"1\" smd rect (at 2 0) (size 1 1) (drill (offset 7 0)))",
+            true,
+        ),
+        // The offset turns with the pad (`PAD::ShapePos`, `pad.cpp:1586-1598`): a half turn
+        // carries it from x = 9 mm to x = -5 mm, onto the loop's edge.
+        (
+            "(pad \"1\" smd rect (at 2 0 180) (size 1 1) (drill (offset 7 0)))",
+            false,
+        ),
+        (
+            "(pad \"1\" thru_hole circle (at 2 0) (size 1 1) (drill 0.4 (offset 0 5)))",
+            true,
+        ),
+    ] {
+        let result = boundary_of(&loop_with(pad));
+        if outside {
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains("no Edge.Cuts shapes") && error.contains("cut-outs"),
+                "{pad}: {error}"
+            );
+        } else {
+            let boundary = result.unwrap_or_else(|error| panic!("{pad}: {error:#}"));
+            assert_boundary_boxes(
+                &boundary,
+                dsn_box_um(95.0, 58.0, 105.0, 62.0),
+                &[],
+                0.5,
+                pad,
+            );
+        }
+    }
+}
+
+/// A pad of a shape the Rust code does not draw is left to the native exporter.
+#[test]
+fn a_custom_pad_on_a_footprint_loop_is_left_to_the_native_exporter() {
+    let error = boundary_of(&loop_with("(pad \"1\" smd custom (at 7 0) (size 1 1))")).unwrap_err();
+    assert_native_only(&error, "custom");
+}
+
+/// A pad with a size and no more, or a ratio that is not a number, is not a pad KiCad writes.
+#[test]
+fn a_pad_without_a_size_or_with_a_ratio_that_is_not_a_number_is_refused() {
+    let error = refusal(&loop_with("(pad \"1\" smd rect (at 7 0))"));
+    assert!(error.contains("has no size"), "{error}");
+    let error = refusal(&loop_with(
+        "(pad \"1\" smd roundrect (at 7 0) (size 1 1) (roundrect_rratio nan))",
+    ));
+    assert!(error.contains("roundrect_rratio"), "{error}");
+}
+
+/// A pad that cannot be placed refuses the footprint only where no other pad is outside
+/// the loop: with one outside it is a cut-out, whatever the order of the pads.
+#[test]
+fn a_pad_that_cannot_be_placed_is_ignored_where_another_is_outside() {
+    let custom = "(pad \"2\" smd custom (at 0 0) (size 1 1))";
+    let outside = "(pad \"1\" smd rect (at 8 0) (size 1 1))";
+    for pads in [format!("{custom} {outside}"), format!("{outside} {custom}")] {
+        let error = refusal(&loop_with(&pads));
+        assert!(error.contains("no Edge.Cuts shapes"), "{error}");
+    }
+    let inside = "(pad \"1\" smd rect (at 0 0) (size 1 1))";
+    for pads in [format!("{custom} {inside}"), format!("{inside} {custom}")] {
+        let error = boundary_of(&loop_with(&pads)).unwrap_err();
+        assert_native_only(&error, "custom");
+    }
+}
+
+/// A footprint's slot, a closed loop with a pad outside it, at `at`.
+fn slot_at(at: &str) -> String {
+    stub_footprint(
+        at,
+        &format!(
+            "{} (pad \"1\" smd rect (at 0 5) (size 1 1))",
+            footprint_box(-3.0, -1.0, 3.0, 1.0)
+        ),
+    )
+}
+
+/// KiCad subtracts a footprint's cut-out from the outline: a loop of the board's lying
+/// wholly inside the cut-out goes with it, and a cut-out that is outside the outline, or in
+/// a hole of it, takes nothing away (`convert_shape_list_to_polygon.cpp:1440-1441`).
+#[test]
+fn a_cutout_takes_the_board_loops_inside_it_and_none_outside_the_outline() {
+    let outline = board_box(80.0, 30.0, 130.0, 70.0);
+    let slot_box = dsn_box_um(102.0, 59.0, 108.0, 61.0);
+    let board_box_um = dsn_box_um(80.0, 30.0, 130.0, 70.0);
+    // A circle of the board's inside the slot is lost to it.
+    let source = bare_board(&format!(
+        "{outline} {} {}",
+        board_edge("circle", "(center 105 60) (end 105.5 60)"),
+        slot_at("(at 105 60)")
+    ));
+    let boundary = boundary_of(&source).unwrap();
+    assert_boundary_boxes(&boundary, board_box_um, &[slot_box], 0.5, "masked");
+    // A slot outside the outline is not a hole of it.
+    let source = bare_board(&format!("{outline} {}", slot_at("(at 200 60)")));
+    let boundary = boundary_of(&source).unwrap();
+    assert_boundary_boxes(&boundary, board_box_um, &[], 0.5, "outside the outline");
+    // A slot in a hole of the outline is in no copper.
+    let source = bare_board(&format!(
+        "{outline} {} {}",
+        board_edge("circle", "(center 105 50) (end 115 50)"),
+        slot_at("(at 105 50)")
+    ));
+    let boundary = boundary_of(&source).unwrap();
+    assert_boundary_boxes(
+        &boundary,
+        board_box_um,
+        &[dsn_box_um(95.0, 40.0, 115.0, 60.0)],
+        6.0,
+        "in a hole",
+    );
+}
+
+/// The only loop the board draws lies inside a cut-out, so nothing is left to be the outline.
+#[test]
+fn an_outline_wholly_inside_a_cutout_leaves_no_outline() {
+    let source = bare_board(&format!(
+        "{} {}",
+        board_edge("circle", "(center 105 60) (end 105.5 60)"),
+        slot_at("(at 105 60)")
+    ));
+    let error = refusal(&source);
+    assert!(error.contains("leaves no outline"), "{error}");
+}
+
+/// A loop in a hole of the outline is a second outline to KiCad's depth rule, which the
+/// DSN's one boundary path cannot hold.
+#[test]
+fn a_loop_inside_a_hole_is_a_second_outline() {
+    let source = bare_board(&format!(
+        "{} {} {}",
+        board_box(80.0, 30.0, 130.0, 70.0),
+        board_edge("circle", "(center 105 50) (end 115 50)"),
+        board_box(101.0, 46.0, 109.0, 54.0)
+    ));
+    let error = boundary_of(&source).unwrap_err();
+    assert_native_only(&error, "more than one loop");
+}
+
+/// Shapes KiCad would take as no outline, or cannot be asked for one.
+#[test]
+fn degenerate_shapes_are_refused() {
+    let rect = |points: &str| bare_board(&board_edge("rect", points));
+    let error = boundary_of(&rect("(start 80 30) (end 80 70)")).unwrap_err();
+    assert_plain(&error, "has no area");
+    let error = boundary_of(&bare_board(&board_edge(
+        "poly",
+        "(pts (xy 80 30) (xy 130 30))",
+    )))
+    .unwrap_err();
+    assert_plain(&error, "fewer than three");
+    let error = refusal(&bare_board(&board_edge(
+        "curve",
+        "(pts (xy 80 30) (xy 90 40))",
+    )));
+    assert!(error.contains("has no"), "{error}");
+}
+
+/// KiCad always writes the `start`, `mid` and `end` of an arc inside a polygon's points, so
+/// no KiCad file holds one without; the board is drawn here.
+#[test]
+fn a_polygon_arc_missing_a_point_is_refused() {
+    for (arc, missing) in [
+        ("(arc (mid 95 35) (end 100 30))", "start"),
+        ("(arc (start 90 30) (end 100 30))", "mid"),
+        ("(arc (start 90 30) (mid 95 35))", "end"),
+    ] {
+        let polygon = format!("(pts (xy 80 30) {arc} (xy 130 70) (xy 80 70))");
+        let error = refusal(&bare_board(&board_edge("poly", &polygon)));
+        assert!(
+            error.contains(&format!("polygon arc has no {missing}")),
+            "{missing}: {error}"
+        );
+    }
+}
+
+/// KiCad never writes a polygon or a curve without its `(pts ...)`, so no KiCad file holds
+/// one; the boards are drawn here, with the shape on the board and in a footprint.
+#[test]
+fn a_polygon_or_curve_without_points_is_refused() {
+    for kind in ["poly", "curve"] {
+        let own = refusal(&bare_board(&board_edge(kind, "")));
+        let footprint = refusal(&board_of(&stub_footprint(
+            "(at 100 60)",
+            &edge_cuts_shape(kind, ""),
+        )));
+        for (owner, error) in [("board", own), ("footprint", footprint)] {
+            assert!(
+                error.contains(&format!("Edge.Cuts {kind} has no pts")),
+                "{owner} {kind}: {error}"
+            );
+        }
+    }
+}
+
+/// KiCad writes a rectangle's corner radius as a finite number of millimetres, so no KiCad
+/// file holds one that is not a number or is beyond the range of the grid; the board is
+/// drawn here.
+#[test]
+fn a_rectangle_radius_that_is_not_a_usable_number_is_refused() {
+    for radius in ["abc", "nan", "1e30"] {
+        let points = format!("(start 80 30) (end 130 70) (radius {radius})");
+        let error = refusal(&bare_board(&board_edge("rect", &points)));
+        assert!(
+            error.contains("Edge.Cuts rectangle radius"),
+            "{radius}: {error}"
+        );
+    }
+}
+
+/// A `max_error` under the DSN's 0.707 um grid allowance cannot bound a curve: a rounded
+/// corner, a circle and a Bezier curve each refuse it, on the boards KiCad saved
+/// (`rounded_rect`, `circle` and `curve`), the tolerance being the one input those boards
+/// do not carry: it comes from the saved project.
+#[test]
+fn a_max_error_under_the_dsn_grid_is_refused_for_each_curved_shape() {
+    for name in ["rounded_rect", "circle", "curve"] {
+        let (source, _) = outline_board(name);
+        let error = boundary_within(source, 0.5).unwrap_err().to_string();
+        assert!(
+            error.contains("max_error is smaller than the DSN coordinate resolution"),
+            "{name}: {error}"
+        );
+        assert!(boundary_within(source, 5.0).is_ok(), "{name} at 5 um");
+    }
+}
+
+/// A corner radius beyond half the shorter side is cut to it, as KiCad's `ROUNDRECT` cuts
+/// it (`libs/kimath/src/geometry/roundrect.cpp:60-67`): a 10 x 4 mm rectangle with a 100 mm
+/// radius is a stadium inside its own box, not a shape that reaches 100 mm round it.
+#[test]
+fn a_corner_radius_beyond_half_the_shorter_side_is_cut_to_it() {
+    let boundary = boundary_of(&bare_board(&board_edge(
+        "rect",
+        "(start 80 30) (end 90 34) (radius 100)",
+    )))
+    .unwrap();
+    let (x0, y0, x1, y1) = bounds_um(boundary.outline.iter().copied());
+    assert_eq!((x0, x1), (80_000.0, 90_000.0));
+    assert_eq!((y0, y1), (-34_000.0, -30_000.0));
+    assert!(boundary.outline.len() > 40);
+}
+
+/// A polygon and a circle each close alone, a polygon's points run over each other where
+/// it crosses itself, and the board's own lines that do are KiCad's bounding box.
+#[test]
+fn a_polygon_that_crosses_itself_is_refused_as_such() {
+    let bowtie = board_edge(
+        "poly",
+        "(pts (xy 80 30) (xy 130 70) (xy 130 30) (xy 80 70))",
+    );
+    let error = refusal(&bare_board(&bowtie));
+    assert!(error.contains("intersects itself"), "{error}");
+}
+
+/// The segments a curve, a circle or a rounded corner is flattened into are capped: a
+/// curve of a million kilometres with a micrometre of tolerance would not fit in memory.
+#[test]
+fn a_curve_that_needs_more_than_the_segment_cap_is_refused() {
+    let huge = |shape: String| {
+        boundary_within(&bare_board(&shape), 0.8)
+            .unwrap_err()
+            .to_string()
+    };
+    let error = huge(board_edge("circle", "(center 0 0) (end 20000000 0)"));
+    assert!(error.contains("circle needs more than"), "{error}");
+    let error = huge(format!(
+        "{} {}",
+        board_edge(
+            "arc",
+            "(start 0 0) (mid 10000000000 10000000000) (end 20000000000 0)"
+        ),
+        board_edge("line", "(start 20000000000 0) (end 0 0)")
+    ));
+    assert!(error.contains("arc needs more than"), "{error}");
+    let error = huge(board_edge(
+        "curve",
+        "(pts (xy 0 0) (xy 1000000000 1000000000) (xy 2000000000 -1000000000) (xy 3000000000 0))",
+    ));
+    assert!(error.contains("curve needs more than"), "{error}");
+    let error = huge(board_edge(
+        "rect",
+        "(start 0 0) (end 100000000 100000000) (radius 50000000)",
+    ));
+    assert!(error.contains("corner needs more than"), "{error}");
+}
+
+/// An outline traced in twenty thousand short lines, and a board of nine hundred holes,
+/// are built (the work they take is held by `the_end_grid_looks_at_a_bounded_number_of_ends`
+/// and `a_hole_is_tested_only_against_the_outline_segments_that_reach_its_box`).
+#[test]
+fn a_board_of_many_shapes_is_built() {
+    let points: Vec<(f64, f64)> = (0..20_000)
+        .map(|index| {
+            let angle = std::f64::consts::TAU * f64::from(index) / 20_000.0;
+            (
+                (100.0 * angle.cos() * 1000.0).round() / 1000.0,
+                (100.0 * angle.sin() * 1000.0).round() / 1000.0,
+            )
+        })
+        .collect();
+    let lines: Vec<String> = (0..points.len())
+        .map(|index| {
+            let (a, b) = (points[index], points[(index + 1) % points.len()]);
+            board_edge(
+                "line",
+                &format!("(start {} {}) (end {} {})", a.0, a.1, b.0, b.1),
+            )
+        })
+        .collect();
+    let boundary = boundary_of(&bare_board(&lines.join(" "))).unwrap();
+    assert_eq!(boundary.outline.len(), 20_001);
+    assert!(boundary.holes.is_empty());
+
+    let mut body = board_box(-100.0, -100.0, 100.0, 100.0);
+    for row in 0..30 {
+        for column in 0..30 {
+            let (x, y) = (
+                -90.0 + f64::from(column) * 6.0,
+                -90.0 + f64::from(row) * 6.0,
+            );
+            body.push_str(&board_edge(
+                "rect",
+                &format!("(start {x} {y}) (end {} {})", x + 2.0, y + 2.0),
+            ));
+        }
+    }
+    let boundary = boundary_of(&bare_board(&body)).unwrap();
+    assert_eq!(boundary.holes.len(), 900);
 }
 
 #[test]
@@ -2785,10 +4461,10 @@ fn outline_arc_error_uses_project_max_error_when_available() {
         serde_json::to_vec(&project).unwrap(),
     )
     .unwrap();
-    assert_eq!(outline_arc_error_um(&board_path, &tree).unwrap(), 10.0);
-    let outline =
-        simple_closed_outline(&tree, outline_arc_error_um(&board_path, &tree).unwrap()).unwrap();
-    assert_eq!(outline.len(), 9 * 3 + 13 + 4 + 1);
+    assert_eq!(outline::project_arc_error_um(&board_path).unwrap(), 10.0);
+    let boundary =
+        outline::board_boundary(&tree, || outline::project_arc_error_um(&board_path)).unwrap();
+    assert_eq!(boundary.outline.len(), 9 * 3 + 13 + 4 + 1);
 }
 
 #[test]
@@ -4677,16 +6353,26 @@ fn native_profile_snapshot_identity_matches_existing_rust_semantics() {
 }
 
 #[test]
-fn native_profile_circle_is_adopted_without_running_rust_outline_and_its_session_is_bound() {
+fn native_profile_circle_is_adopted_and_its_session_is_bound() {
     let temp = tempfile::tempdir().unwrap();
     let board = temp.path().join("board.kicad_pcb");
     std::fs::write(&board, NATIVE_CIRCLE).unwrap();
     let model = prepare_export(&board, NATIVE_CIRCLE, &native_fixture_rules()).unwrap();
-    assert!(model
-        .export_rust()
-        .unwrap_err()
-        .to_string()
-        .contains("gr_circle"));
+    // The Rust writer reads the circle too, as KiCad's native export does: a keep-out
+    // beside the boundary, its vertices within max_error of the circle.
+    let rust = model.export_rust().unwrap();
+    let (center, radius) = ((120_000.0, -60_000.0), 2_000.0);
+    for dsn in [rust.dsn.as_str(), NATIVE_CIRCLE_DSN] {
+        assert_eq!(boundary_points(dsn).len(), 5);
+        let keepouts = keepout_polygons(dsn);
+        assert_eq!(keepouts.len(), 1);
+        assert_eq!(keepouts[0].0, "signal");
+        assert_eq!(keepouts[0].1.first(), keepouts[0].1.last());
+        for p in &keepouts[0].1 {
+            let error = ((p.0 - center.0).hypot(p.1 - center.1) - radius).abs();
+            assert!(error <= 5.0, "vertex {p:?} is {error} um off");
+        }
+    }
     let native = model.adopt_native(NATIVE_CIRCLE_DSN.to_string()).unwrap();
     assert_eq!(native.dsn, NATIVE_CIRCLE_DSN);
     let manifest: serde_json::Value = serde_json::from_str(&native.manifest).unwrap();

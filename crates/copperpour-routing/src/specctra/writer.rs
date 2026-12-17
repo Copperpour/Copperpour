@@ -1,7 +1,7 @@
 //! Serialize the Rust DSN and its routing manifest.
 
 use super::board::{rule_area_inventory, zone_inventory};
-use super::outline::closed_outline;
+use super::outline::{closed_outline, Boundary};
 use super::{
     class_name, CopperZoneModel, DsnPinNames, FootprintModel, LockedRouting, Manifest,
     ManifestComponent, ManifestHole, ManifestLayer, ManifestNet, ManifestNonCopperPad,
@@ -36,7 +36,7 @@ pub(super) fn build_pcb(
     board_path: &Path,
     copper_layers: &[String],
     power_layers: &BTreeSet<String>,
-    outline: &[(i64, i64)],
+    board: &Boundary,
     footprints: &[FootprintModel],
     net_pins: &BTreeMap<String, Vec<String>>,
     class_nets: &BTreeMap<RuleKey, Vec<String>>,
@@ -69,7 +69,8 @@ pub(super) fn build_pcb(
     let boundary = dsn::Boundary::Path(dsn::Path {
         layer: "pcb".to_string(),
         width: 0.0,
-        coords: outline
+        coords: board
+            .outline
             .iter()
             .map(|(x, y)| dsn::Point {
                 x: *x as f64,
@@ -283,19 +284,38 @@ pub(super) fn build_pcb(
                     })
                 })
                 .collect(),
+            // KiCad writes each hole of its boundary as a keep-out on every signal layer,
+            // before the rule areas: `fillBOUNDARY` writes the holes
+            // (`specctra_export.cpp:1040-1061`), called at `:1167`, and the rule areas
+            // follow (`:1311-1339`).
             keepouts: dsn::Keepouts(
-                rule_areas
+                board
+                    .holes
                     .iter()
-                    .filter_map(|area| area.kind.dsn_kind().map(|kind| (area, kind)))
-                    .flat_map(|(area, kind)| {
-                        area.layers.iter().map(move |layer| dsn::Keepout {
-                            kind: kind.clone(),
-                            id_: String::new(),
-                            sequence_number: None,
-                            shape: dsn::Shape::Polygon(dsn_closed_polygon(layer, &area.outline)),
-                            rule: None,
-                        })
+                    .map(|hole| dsn::Keepout {
+                        kind: dsn::KeepoutKind::Normal,
+                        id_: String::new(),
+                        sequence_number: None,
+                        shape: dsn::Shape::Polygon(dsn_closed_polygon("signal", hole)),
+                        rule: None,
                     })
+                    .chain(
+                        rule_areas
+                            .iter()
+                            .filter_map(|area| area.kind.dsn_kind().map(|kind| (area, kind)))
+                            .flat_map(|(area, kind)| {
+                                area.layers.iter().map(move |layer| dsn::Keepout {
+                                    kind: kind.clone(),
+                                    id_: String::new(),
+                                    sequence_number: None,
+                                    shape: dsn::Shape::Polygon(dsn_closed_polygon(
+                                        layer,
+                                        &area.outline,
+                                    )),
+                                    rule: None,
+                                })
+                            }),
+                    )
                     .collect(),
             ),
             via: dsn::ViaNames {
