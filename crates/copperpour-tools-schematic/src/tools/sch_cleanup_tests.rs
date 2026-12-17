@@ -23,6 +23,9 @@ const CONSTRAINED: &str =
 const SPARSE: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/sparse/sparse.kicad_sch"
 );
+const HORIZONTAL_POWER: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/horizontal-power/horizontal-power.kicad_sch"
+);
 const FIELDS: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/field_placement_kicad10/field_placement.kicad_sch"
 );
@@ -734,55 +737,38 @@ fn a_blocked_power_stub_faces_away_with_or_without_a_mirror() {
     );
 }
 
-fn horizontal_power_fixture(blocker_y: f64) -> String {
-    format!(
-        r##"(kicad_sch (version 20250114) (generator "eeschema")
-          (lib_symbols
-            (symbol "Test:Anchor"
-              (pin passive line (at 0 0 0) (length 2.54) (name "") (number "1")))
-            (symbol "power:TestGND" (power global)
-              (rectangle (start -0.5 -1) (end 0.5 -2.5) (stroke (width 0) (type default))
-                (fill (type none)))
-              (pin power_in line (at 0 0 270) (length 0) (name "") (number "1")))
-            (symbol "Test:Blocker"
-              (rectangle (start -0.25 0.25) (end 0.25 -0.25) (stroke (width 0) (type default))
-                (fill (type none)))))
-          (symbol (lib_id "Test:Anchor") (at 50 50 0) (unit 1)
-            (property "Reference" "TP1" (at 50 50 0) (hide yes))
-            (uuid "00000000-0000-4000-8000-000000000101"))
-          (symbol (lib_id "power:TestGND") (at 40 50 0) (unit 1)
-            (property "Reference" "#PWR01" (at 40 50 0) (hide yes))
-            (property "Value" "GND" (at 40 50 0) (hide yes))
-            (uuid "00000000-0000-4000-8000-000000000102"))
-          (symbol (lib_id "Test:Blocker") (at 47.46 {blocker_y} 0) (unit 1)
-            (property "Reference" "U1" (at 47.46 {blocker_y} 0) (hide yes))
-            (uuid "00000000-0000-4000-8000-000000000103"))
-          (wire (pts (xy 40 50) (xy 50 50)) (stroke (width 0) (type default))
-            (uuid "00000000-0000-4000-8000-000000000104")))"##
-    )
+/// The rotation cleanup gives the GND symbol that ends the horizontal lead at
+/// `y`. Each lead gets its own region so the others cannot affect it.
+async fn horizontal_power_stub_rotation(reference: &str, y: f64) -> Value {
+    let plan = Preview::new(HORIZONTAL_POWER)
+        .await
+        .ok(
+            TOOL,
+            json!({
+                "x1": 30, "y1": y - 12.7, "x2": 75, "y2": y + 12.7, "movable": [reference]
+            }),
+        )
+        .await;
+    let stub = step(&plan, "power_stub");
+    assert_eq!(stub["route"], json!([[55.88, y], [53.34, y]]), "{plan}");
+    assert_eq!(stub["symbols_moved"][0]["reference"], reference, "{plan}");
+    stub["symbols_moved"][0]["rotation"].clone()
 }
 
 #[tokio::test]
 async fn a_clear_horizontal_power_stub_keeps_the_library_rotation() {
-    let source = horizontal_power_fixture(57.0);
-    let plan = Preview::new(&source).await.plan(&["#PWR01"]).await;
-    let stub = step(&plan, "power_stub");
-    assert_eq!(stub["route"], json!([[50.0, 50.0], [47.46, 50.0]]));
-    assert_eq!(stub["symbols_moved"][0]["reference"], "#PWR01");
-    assert_eq!(stub["symbols_moved"][0]["rotation"], 0.0, "{plan}");
+    assert_eq!(horizontal_power_stub_rotation("#PWR01", 50.8).await, 0.0);
 }
 
 #[tokio::test]
 async fn a_blocked_horizontal_power_stub_turns_away_from_its_pin() {
-    let source = horizontal_power_fixture(51.75);
-    let plan = Preview::new(&source).await.plan(&["#PWR01"]).await;
-    let moved = &plan["steps"][0]["symbols_moved"][0];
-    assert_eq!(moved["rotation"], 270.0, "{plan}");
-    assert_eq!(moved["reference"], "#PWR01");
-    assert_eq!(
-        plan["steps"][0]["route"],
-        json!([[50.0, 50.0], [47.46, 50.0]])
-    );
+    assert_eq!(horizontal_power_stub_rotation("#PWR02", 76.2).await, 270.0);
+}
+
+#[tokio::test]
+async fn a_power_value_on_the_new_stub_turns_the_symbol_away() {
+    // Only the drawn stub meets this Value text in the library direction.
+    assert_eq!(horizontal_power_stub_rotation("#PWR03", 101.6).await, 270.0);
 }
 
 #[tokio::test]

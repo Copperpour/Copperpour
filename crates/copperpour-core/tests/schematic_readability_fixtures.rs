@@ -112,6 +112,11 @@ const SCHEMATICS: &[(&str, &str, &str)] = &[
         "eeschema",
     ),
     (
+        "region_cleanup_kicad10/horizontal-power/horizontal-power.kicad_sch",
+        "region_cleanup_kicad10/horizontal-power/horizontal-power.README.md",
+        "eeschema",
+    ),
+    (
         "region_cleanup_kicad10/redundant-power.kicad_sch",
         "region_cleanup_kicad10/redundant-power.README.md",
         "eeschema",
@@ -255,6 +260,10 @@ const COMPANIONS: &[(&str, &str)] = &[
     (
         "region_cleanup_kicad10/crowded/crowded.kicad_pro",
         "region_cleanup_kicad10/README.md",
+    ),
+    (
+        "region_cleanup_kicad10/horizontal-power/horizontal-power.kicad_pro",
+        "region_cleanup_kicad10/horizontal-power/horizontal-power.README.md",
     ),
     (
         "region_cleanup_kicad10/sparse/sparse.kicad_pro",
