@@ -653,6 +653,9 @@ fn parse_selection_mutation_request(
 }
 
 fn selection_mutation_error_result(error: anyhow::Error) -> CallToolResult {
+    if error.is::<copperpour_ipc::client::CommitBlocked>() {
+        return crate::tools::ipc_uncertain_result(&format!("{error:#}"));
+    }
     if let Some(target) = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<super::navigation_target::NavigationTargetError>())
@@ -1324,6 +1327,59 @@ mod tests {
                 Some("invalid_argument")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_blocked_selection_change_is_not_a_stale_target() {
+        use crate::test_support::{result_text, served_call, RecordingCaptureSink};
+
+        let path = selection_project_path();
+        let cleared = Arc::new(AtomicBool::new(false));
+        let sent = cleared.clone();
+        let kicad = spawn_limited("blocked-selection", 9, move |request| {
+            let command = request.message.unwrap().type_url;
+            if command.ends_with("BeginCommit") {
+                return kiapi::common::ApiResponse::default();
+            }
+            if command.ends_with("GetOpenDocuments") {
+                return ok(open_documents(board("layout.kicad_pcb", "nav", path)));
+            }
+            if command.ends_with("ClearSelection") {
+                sent.store(true, Ordering::SeqCst);
+            }
+            ok(builders::pack_any(
+                &kiapi::common::commands::SelectionResponse::default(),
+                "kiapi.common.commands.SelectionResponse",
+            ))
+        });
+        copperpour_ipc::client::KiCadIpcClient::new(kicad.address())
+            .run_commit("lost begin", |_| Ok(()))
+            .unwrap_err();
+        let handler = crate::test_handler(crate::tools::ServerConfig {
+            ipc_address: kicad.address().into(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let reporter = RecordingCaptureSink::install(&handler);
+        let result = served_call(
+            &handler,
+            "mutate_editor_selection",
+            json!({
+                "operation": "clear", "object_kiids": [], "editor": "pcb",
+                "project_name": "nav", "project_path": path,
+                "document_path": std::path::Path::new(path).join("layout.kicad_pcb")
+            }),
+        )
+        .await;
+        assert!(result.is_error, "{result:?}");
+        let body: serde_json::Value = serde_json::from_str(result_text(&result)).unwrap();
+        assert_eq!(body["error"]["kind"], "ipc_outcome_unknown", "{body}");
+        assert!(body["message"].as_str().unwrap().contains("is unresolved"));
+        assert_eq!(body["recovery"]["retry_safe"], false);
+        assert!(!cleared.load(Ordering::SeqCst));
+        assert!(reporter.captured().is_empty());
     }
 
     #[tokio::test]

@@ -5,7 +5,8 @@ use super::*;
 
 use crate::router::ToolRouter;
 use crate::tools::pcb_board::board_mock::{
-    spawn_kicad_holding_board_with_reply_override, spawn_kicad_holding_items, ItemStore,
+    item_responder, spawn_kicad_holding_board_with_reply_override, spawn_kicad_holding_items,
+    ItemStore,
 };
 use crate::tools::ServerConfig;
 use copperpour_ipc::proto::kiapi;
@@ -85,6 +86,12 @@ enum ItemFailure {
     },
     /// KiCad answers `AS_BUSY` to everything but the board lookup.
     Busy,
+    BusyBegin,
+    PendingDrop,
+    MissingBeginId,
+    MissingCleanupReply,
+    MissingPreflightRead,
+    MissingPublishedRead,
     /// KiCad serves the live board as text that does not parse.
     UnreadableBoard,
 }
@@ -211,8 +218,7 @@ async fn serve_with_manifest_edit(
     let store = Arc::new(Mutex::new(ItemStore::default()));
     let writes = Arc::new(Mutex::new(Vec::new()));
     let observed_writes = writes.clone();
-    let server = spawn_kicad_holding_items(
-        &board,
+    let respond = item_responder(
         vec!["", "GND", "VCC"],
         store.clone(),
         |_| {},
@@ -247,6 +253,12 @@ async fn serve_with_manifest_edit(
                 }
                 _ => {}
             }
+            if name == "BeginCommit" && matches!(failure, ItemFailure::MissingBeginId) {
+                return Some(pack_any(
+                    &cmd::BeginCommitResponse::default(),
+                    "kiapi.common.commands.BeginCommitResponse",
+                ));
+            }
             if name == "CreateItems" && matches!(failure, ItemFailure::Create) {
                 let request = cmd::CreateItems::decode(command.value.as_slice()).unwrap();
                 assert!(request.items.len() > 1);
@@ -277,7 +289,11 @@ async fn serve_with_manifest_edit(
                     "kiapi.common.commands.CreateItemsResponse",
                 ));
             }
-            if matches!(failure, ItemFailure::Cleanup { .. }) && held.creates != 0 {
+            if matches!(
+                failure,
+                ItemFailure::Cleanup { .. } | ItemFailure::MissingCleanupReply
+            ) && held.creates != 0
+            {
                 if name == "GetItems" {
                     return Some(prost_types::Any {
                         type_url: "type.googleapis.com/kiapi.common.commands.GetItemsResponse"
@@ -319,7 +335,7 @@ async fn serve_with_manifest_edit(
             // The live board, with the routed items once they exist.
             let contents = if matches!(failure, ItemFailure::UnreadableBoard) {
                 "(kicad_pcb".to_string()
-            } else if held.creates == 0 {
+            } else if held.items.is_empty() {
                 SAVED.to_string()
             } else {
                 format!("{SAVED}\n")
@@ -333,29 +349,46 @@ async fn serve_with_manifest_edit(
             ))
         },
     );
-    let busy = matches!(failure, ItemFailure::Busy).then(|| {
-        spawn_kicad_holding_board_with_reply_override(
-            &board,
-            Vec::new(),
-            |command| {
-                (!command.type_url.ends_with("GetOpenDocuments")).then(|| {
-                    kiapi::common::ApiResponse {
-                        status: Some(kiapi::common::ApiResponseStatus {
-                            status: kiapi::common::ApiStatusCode::AsBusy as i32,
-                            error_message: "busy".into(),
-                        }),
-                        header: None,
-                        message: None,
-                    }
-                })
-            },
-            |_| None,
-        )
-    });
+    use crate::tools::pcb_routing_items::tests::{busy_reply, leave_busy_drop};
+    let busy_drop = std::cell::Cell::new(matches!(failure, ItemFailure::PendingDrop));
+    let cleanup = writes.clone();
+    let server = spawn_kicad_holding_board_with_reply_override(
+        &board,
+        Vec::new(),
+        move |command| {
+            let name = &command.type_url;
+            if name.ends_with("GetItems")
+                && (matches!(failure, ItemFailure::MissingPreflightRead)
+                    || (matches!(failure, ItemFailure::MissingPublishedRead)
+                        && store.lock().unwrap().creates != 0))
+            {
+                return Some(kiapi::common::ApiResponse::default());
+            }
+            if name.ends_with("BeginCommit") {
+                let mut sent = cleanup.lock().unwrap();
+                if matches!(failure, ItemFailure::BusyBegin) {
+                    sent.push("BeginCommit".into());
+                    return Some(busy_reply());
+                }
+                if matches!(failure, ItemFailure::MissingCleanupReply) && !sent.is_empty() {
+                    sent.push("BeginCommit".into());
+                    return Some(kiapi::common::ApiResponse::default());
+                }
+            }
+            ((matches!(failure, ItemFailure::Busy) && !name.ends_with("GetOpenDocuments"))
+                || (name.ends_with("EndCommit") && busy_drop.replace(false)))
+            .then(busy_reply)
+        },
+        respond,
+    );
+    if matches!(failure, ItemFailure::PendingDrop) {
+        leave_busy_drop(&server, &board);
+        writes.lock().unwrap().clear();
+    }
     let handler = crate::test_handler(ServerConfig {
         kicad_cli: cli.to_string_lossy().into_owned(),
         kicad_binary: String::new(),
-        ipc_address: busy.as_ref().unwrap_or(&server).address().to_string(),
+        ipc_address: server.address().to_string(),
         project_dir: None,
         jlcpcb_db_path: None,
         auto_load_toolsets: false,
@@ -448,6 +481,98 @@ async fn a_busy_kicad_blocks_the_ses_plan_and_apply() {
         assert_eq!(applied.reports, 0, "{tool}: {}", applied.body);
         assert!(applied.writes.is_empty(), "{tool}");
         assert!(applied.checked.is_none(), "{tool}");
+    }
+    let applied = apply_with_item_failure(RULES, json!({}), ItemFailure::BusyBegin).await;
+    assert!(applied.result.is_error);
+    assert_eq!(applied.writes, ["BeginCommit"]);
+    assert_eq!(applied.body["error"]["kind"], "plan_blocked");
+    assert!(applied.body["message"]
+        .as_str()
+        .unwrap()
+        .contains("AS_BUSY"));
+    assert_eq!(applied.reports, 0);
+}
+
+#[tokio::test]
+async fn ses_import_distinguishes_a_blocked_plan_from_a_lost_commit_id() {
+    for (failure, writes, diagnostic, reports) in [
+        (
+            ItemFailure::PendingDrop,
+            vec!["CMA_DROP"],
+            "staged changes",
+            0,
+        ),
+        (
+            ItemFailure::MissingBeginId,
+            vec!["BeginCommit"],
+            "without a commit identifier",
+            1,
+        ),
+        (
+            ItemFailure::MissingCleanupReply,
+            vec!["BeginCommit", "CreateItems", "CMA_COMMIT", "BeginCommit"],
+            "compensating deletion also failed",
+            1,
+        ),
+    ] {
+        let applied = apply_with_item_failure(RULES, json!({}), failure).await;
+        assert!(applied.result.is_error, "{}", applied.body);
+        assert_eq!(applied.writes, writes);
+        assert!(applied.checked.is_none() && !applied.candidate_written);
+        assert_eq!(
+            applied.body["error"]["kind"], "ipc_outcome_unknown",
+            "{}",
+            applied.body
+        );
+        assert_eq!(applied.body["recovery"]["retry_safe"], false);
+        assert!(
+            applied.body["message"]
+                .as_str()
+                .unwrap()
+                .contains(diagnostic),
+            "{}",
+            applied.body
+        );
+        assert_eq!(applied.reports, reports);
+    }
+}
+
+#[tokio::test]
+async fn ses_read_failures_before_import_and_after_verified_restoration_are_reported() {
+    for (failure, writes, diagnostic) in [
+        (
+            ItemFailure::MissingPreflightRead,
+            vec![],
+            "missing its status",
+        ),
+        (
+            ItemFailure::MissingPublishedRead,
+            vec![
+                "BeginCommit",
+                "CreateItems",
+                "CMA_COMMIT",
+                "BeginCommit",
+                "DeleteItems",
+                "CMA_COMMIT",
+            ],
+            "compensating deletion restored the pre-import board",
+        ),
+    ] {
+        let applied = apply_with_item_failure(RULES, json!({}), failure).await;
+        assert!(applied.result.is_error, "{}", applied.body);
+        assert_eq!(applied.writes, writes);
+        assert!(applied.checked.is_none() && !applied.candidate_written);
+        assert_eq!(
+            applied.body["error"]["kind"], "handler_error",
+            "{}",
+            applied.body
+        );
+        let message = applied.body["message"].as_str().unwrap();
+        assert!(
+            message.contains("GetItems") && message.contains(diagnostic),
+            "{message}"
+        );
+        assert_eq!(applied.reports, 1);
     }
 }
 

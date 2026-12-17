@@ -411,6 +411,11 @@ mod save_reply_lost_tests {
     async fn a_lost_save_reply_is_verified_against_the_saved_file() {
         for (case, on_disk) in [
             ("saved", EMPTY_SAVED_BOARD.to_string()),
+            ("blocked", EMPTY_SAVED_BOARD.to_string()),
+            (
+                "blocked differs",
+                EMPTY_SAVED_BOARD.replacen("(kicad_pcb", "(kicad_pcb (paper \"A3\")", 1),
+            ),
             (
                 "differs",
                 EMPTY_SAVED_BOARD.replacen("(kicad_pcb", "(kicad_pcb (paper \"A3\")", 1),
@@ -450,6 +455,9 @@ mod save_reply_lost_tests {
                     let busy_once = busy_once.clone();
                     let lookups = lookups.clone();
                     move |command| {
+                        if command.type_url.ends_with("BeginCommit") {
+                            return Some(kiapi::common::ApiResponse::default());
+                        }
                         let saved = saves.load(Ordering::SeqCst) > 0;
                         // Whatever is asked first after the save, as KiCad
                         // answers any request while it is still writing.
@@ -486,6 +494,11 @@ mod save_reply_lost_tests {
             .await
             .unwrap();
             let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+            if case.starts_with("blocked") {
+                let client = copperpour_ipc::client::KiCadIpcClient::new(kicad.address());
+                let error = client.run_commit("lost begin", |_| Ok(())).unwrap_err();
+                assert!(error.is::<copperpour_ipc::client::IpcOutcomeUnknown>());
+            }
 
             let response = handler
                 .handle_message(json!({
@@ -497,7 +510,15 @@ mod save_reply_lost_tests {
                 .result
                 .unwrap();
             let text = response["content"][0]["text"].as_str().unwrap();
-            if case == "lookup lost" {
+            if case.starts_with("blocked") {
+                assert_eq!(response["isError"], true, "{response}");
+                let body: serde_json::Value = serde_json::from_str(text).unwrap();
+                assert_eq!(body["error"]["kind"], "ipc_outcome_unknown", "{body}");
+                assert!(body["message"].as_str().unwrap().contains("is unresolved"));
+                assert_eq!(body["recovery"]["retry_safe"], false);
+                assert_eq!(saves.load(Ordering::SeqCst), 0);
+                assert!(reporter.list_pending().is_empty());
+            } else if case == "lookup lost" {
                 assert_eq!(response["isError"], true, "{case}: {response}");
                 let body: serde_json::Value = serde_json::from_str(text).unwrap();
                 assert_eq!(body["error"]["kind"], "handler_error", "{body}");

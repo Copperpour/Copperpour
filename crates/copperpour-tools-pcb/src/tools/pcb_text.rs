@@ -688,7 +688,7 @@ fn live_error_result(error: anyhow::Error, operation: &str) -> CallToolResult {
     }
     let unsupported = copperpour_ipc::client::ApiStatusError::from_error(&error)
         .is_some_and(|status| status.is_unsupported());
-    let failure = copperpour_ipc::IpcFailure::from_error(error);
+    let failure = crate::tools::classify_ipc_error(error);
     if let Some((status, message)) = crate::tools::unready_status(&failure) {
         return crate::tools::ipc_unready_result(operation, status, message);
     }
@@ -1670,6 +1670,9 @@ mod tests {
         let asked = held.clone();
         let busy = move |command: &prost_types::Any| {
             let mut held = asked.lock().unwrap();
+            if held.busy_at == Some("EndCommit") && !command.type_url.ends_with("EndCommit") {
+                return None;
+            }
             if let Some((name, status)) = held.status_at
                 && command.type_url.ends_with(name)
                 && (name != "EndCommit"
@@ -2109,6 +2112,43 @@ mod tests {
                 assert!(reporter.captured().is_empty(), "{body}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_second_text_edit_cannot_republish_a_dropped_mirror_flag() {
+        let scene = LiveScene::new(false).await;
+        let saved = std::fs::read(&scene.board).unwrap();
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+        scene.held.lock().unwrap().busy_at = Some("EndCommit");
+        let (failed, first) = scene
+            .call("edit_board_text", json!({"uuid":"title","mirrored":true}))
+            .await;
+        {
+            let mut held = scene.held.lock().unwrap();
+            assert!(*mirror_flag(&mut held.texts[0]));
+            held.busy_at = None;
+            held.busy = false;
+        }
+        let (blocked, second) = scene
+            .call("edit_board_text", json!({"uuid":"title","bold":true}))
+            .await;
+        assert!(failed && blocked, "{first} {second}");
+        for (result, diagnostic) in [
+            (&first, "rollback also failed"),
+            (&second, "staged changes from commit text-commit"),
+        ] {
+            assert_eq!(result["error"]["kind"], "ipc_outcome_unknown", "{result}");
+            assert!(
+                result["message"].as_str().unwrap().contains(diagnostic),
+                "{result}"
+            );
+            assert_eq!(result["recovery"]["retry_safe"], false);
+        }
+        let mut held = scene.held.lock().unwrap();
+        assert!(!*mirror_flag(&mut held.texts[0]));
+        assert_eq!((held.commits, held.updates, held.drops), (1, 1, 1));
+        assert!(reporter.captured().is_empty());
+        assert_eq!(std::fs::read(&scene.board).unwrap(), saved);
     }
 
     /// Only publish is busy. The readback sees the old text, but cannot prove

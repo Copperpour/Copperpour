@@ -598,8 +598,13 @@ pub(super) fn settle(
 ) -> Result<Settled> {
     Ok(match (mutation, readback) {
         (Ok(()), Ok((to_expected, _))) if to_expected.is_empty() => Settled::Applied,
+        (Err(error), _) if error.is::<CommitBlocked>() => return Err(error),
         // KiCad reported an error but the board holds exactly what was asked.
         (Err(error), Ok((to_expected, _))) if to_expected.is_empty() => {
+            // A still-open transaction can expose the requested values before publication.
+            if error.is::<IpcOutcomeUnknown>() {
+                return Err(error);
+            }
             warn!("KiCad reported an error, but the board holds the request: {error:#}");
             Settled::Applied
         }

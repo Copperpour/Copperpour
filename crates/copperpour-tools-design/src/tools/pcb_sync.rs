@@ -1382,7 +1382,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                     _ => error,
                 };
                 return Ok(sync_commit_failure(
-                    copperpour_ipc::IpcFailure::from_error(error),
+                    error,
                     &ipc_board,
                     &plan,
                     options.limit,
@@ -2094,7 +2094,7 @@ fn sync_refused(result: CallToolResult, board: &Path, source: &str) -> CallToolR
 }
 
 fn sync_commit_failure(
-    failure: copperpour_ipc::IpcFailure,
+    error: anyhow::Error,
     board: &Path,
     plan: &SyncPlan,
     limit: usize,
@@ -2102,7 +2102,14 @@ fn sync_commit_failure(
 ) -> (CallToolResult, ToolFailureCapture) {
     use copperpour_ipc::client::ItemRejectionRollback;
     use copperpour_ipc::IpcFailure;
+    let blocked = error.is::<copperpour_ipc::client::CommitBlocked>();
+    let failure = IpcFailure::from_error(error);
     let (result, status, capture) = match failure {
+        IpcFailure::Uncertain(_) if blocked => (
+            crate::tools::ipc_failure_result(failure),
+            OutcomeStatus::Uncertain,
+            ToolFailureCapture::Default,
+        ),
         IpcFailure::Uncertain(_)
         | IpcFailure::ItemRejected {
             rollback: ItemRejectionRollback::Unconfirmed,

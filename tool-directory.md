@@ -301,6 +301,10 @@ import/add/edit/delete sheet pins, net label renames and moves, pin/label sync v
 
 ## PCB
 
+After an unresolved live commit, reads remain available but writes on that
+endpoint can return `ipc_outcome_unknown`. Inspect the live board before
+repeating any change. See [IPC recovery](docs/TROUBLESHOOTING.md#ipc-operation-returned-ipc_outcome_unknown).
+
 ### `pcb_board` · 20 tools
 **Purpose:** Board outline, layers, physical stackup, zones, mounting holes, board text, SVG logo import, custom fields on placed footprints.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_board.rs`](crates/copperpour-tools-pcb/src/tools/pcb_board.rs)

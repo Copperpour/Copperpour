@@ -1073,17 +1073,22 @@ where
     T: Send + 'static,
     F: FnOnce(&copperpour_ipc::client::KiCadIpcClient) -> anyhow::Result<T> + Send + 'static,
 {
-    match tokio::task::spawn_blocking(move || {
-        f(&endpoint.client()).map_err(|error| {
-            warn_if_ipc_unreachable(endpoint.address(), &error);
-            copperpour_ipc::IpcFailure::from_error(error)
-        })
+    let result = tokio::task::spawn_blocking(move || {
+        f(&endpoint.client())
+            .inspect_err(|error| warn_if_ipc_unreachable(endpoint.address(), error))
     })
     .await
-    {
-        Ok(result) => Ok(result),
-        Err(e) => Err(anyhow::anyhow!("Thread error: {}", e)),
+    .map_err(|e| anyhow::anyhow!("Thread error: {e}"))?;
+    Ok(result.map_err(classify_ipc_error))
+}
+
+/// Keep unexpected replies reportable without claiming a safe refusal.
+/// Apply the capture policy on the serving task, not its blocking worker.
+pub fn classify_ipc_error(error: anyhow::Error) -> copperpour_ipc::IpcFailure {
+    if error.is::<copperpour_ipc::client::UnexpectedCommitReply>() {
+        crate::mcp::handler::ToolFailureCapture::ReportUncertain.apply_to_current_call();
     }
+    copperpour_ipc::IpcFailure::from_error(error)
 }
 
 /// Unknown is not a rejection or evidence of no mutation. Never advise a blind retry.
@@ -1668,12 +1673,10 @@ where
         AmbiguousBoardResolution::Unique(bound) => tokio::task::spawn_blocking(move || {
             f(&bound.client, bound.document)
                 .map(BoardBinding::Bound)
-                .map_err(|error| {
-                    warn_if_ipc_unreachable(&bound.address, &error);
-                    copperpour_ipc::IpcFailure::from_error(error)
-                })
+                .inspect_err(|error| warn_if_ipc_unreachable(&bound.address, error))
         })
         .await
+        .map(|result| result.map_err(classify_ipc_error))
         .map_err(|e| anyhow::anyhow!("Thread error: {e}")),
         AmbiguousBoardResolution::MultipleHolders(holders) => {
             let error = copperpour_ipc::BoardTargetError::AmbiguousDocument {

@@ -92,6 +92,7 @@ pub(crate) struct State {
     /// KiCad answers the drop of a refused commit without an `EndCommitResponse`,
     /// so the client cannot tell whether the batch was dropped.
     pub(crate) unanswered_drop: bool,
+    busy_drop: bool,
     /// Delay the first `UpdateItems` reply so a concurrent caller can overlap
     /// the open commit window.
     pub(crate) delay_first_update_ms: u64,
@@ -461,6 +462,7 @@ fn intercept(state: &mut State, any: &prost_types::Any) -> Option<ApiResponse> {
     state.requests += 1;
     let open = state.precommit.is_some();
     match any.type_url.rsplit('.').next().unwrap() {
+        "EndCommit" if std::mem::take(&mut state.busy_drop) => Some(busy_reply()),
         "BeginCommit" if open => Some(ApiResponse {
             status: Some(ApiResponseStatus {
                 status: ApiStatusCode::AsBadRequest as i32,
@@ -500,6 +502,28 @@ fn intercept(state: &mut State, any: &prost_types::Any) -> Option<ApiResponse> {
         }),
         _ => None,
     }
+}
+
+pub(crate) fn busy_reply() -> ApiResponse {
+    ApiResponse {
+        status: Some(ApiResponseStatus {
+            status: ApiStatusCode::AsBusy as i32,
+            error_message: "busy".into(),
+        }),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn leave_busy_drop(server: &MockIpcServer, board: &std::path::Path) {
+    let client = KiCadIpcClient::new(server.address());
+    client.find_open_board(board).unwrap();
+    let error = client
+        .run_commit::<()>("previous", |_| anyhow::bail!("refused"))
+        .unwrap_err();
+    assert!(
+        error.is::<IpcOutcomeUnknown>() && error.to_string().contains("AS_BUSY"),
+        "{error:#}"
+    );
 }
 
 pub(crate) struct Scene {
@@ -582,6 +606,50 @@ impl Scene {
 
     pub(crate) fn locked(&self, uuid: &str) -> bool {
         self.state.lock().unwrap().items[uuid].locked() == LockedState::LsLocked as i32
+    }
+}
+
+#[tokio::test]
+async fn cleanup_blocks_routing_plans_read_before_the_drop_without_a_new_report() {
+    for (tool, args, uuid) in [
+        (
+            "set_routing_lock",
+            json!({"locked": true, "uuids":[GND_TRACK_1]}),
+            GND_TRACK_1,
+        ),
+        (
+            "delete_routing",
+            json!({"uuids":[GND_TRACK_1]}),
+            GND_TRACK_1,
+        ),
+        (
+            "set_via_positions",
+            json!({"uuids":[GND_VIA], "offset":{"x":1,"y":0}}),
+            GND_VIA,
+        ),
+    ] {
+        let mut state = fixture();
+        state.busy_drop = true;
+        let scene = Scene::new(state).await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+        leave_busy_drop(&scene._server, &scene.path);
+        let (_, error, body) = scene.plan_and_apply(tool, args).await;
+        assert!(error, "{tool}: {body}");
+        assert_eq!(
+            body["error"]["kind"], "ipc_outcome_unknown",
+            "{tool}: {body}"
+        );
+        assert!(
+            body["message"].as_str().unwrap().contains("staged changes"),
+            "{body}"
+        );
+        assert_eq!(body["uuids"], json!([uuid]));
+        assert_eq!(body["outcome"]["status"], "uncertain");
+        assert_eq!(body["outcome"]["retry"]["safe"], false);
+        assert!(reporter.captured().is_empty());
+        assert_eq!(scene.writes(), (0, 0));
+        let state = scene.state.lock().unwrap();
+        assert_eq!((state.commits, state.drops), (1, 1));
     }
 }
 

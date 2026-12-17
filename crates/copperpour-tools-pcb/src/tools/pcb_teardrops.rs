@@ -1042,7 +1042,8 @@ fn set_live(
         }
         Err(error)
             if edits.is_empty()
-                && copperpour_ipc::ApiStatusError::refused_before_any_change(&error).is_some() =>
+                && (error.is::<copperpour_ipc::client::CommitBlocked>()
+                    || copperpour_ipc::ApiStatusError::refused_before_any_change(&error).is_some()) =>
         {
             Err(error)
         }
@@ -1087,7 +1088,8 @@ mod tests {
     const R1_PAD_2: &str = "80cbeaee-444b-4a13-95c2-2c277db1ac17";
     const R1: &str = "11111111-1111-4111-8111-111111111111";
     const VIA: &str = "db24f42e-63bc-4e53-a1a7-509928ef3cd6";
-    const WRITES: [&str; 6] = [
+    const WRITES: [&str; 7] = [
+        "SaveDocument",
         "BeginCommit",
         "EndCommit",
         "UpdateItems",
@@ -1635,6 +1637,108 @@ mod tests {
                 .contains(&format!("pad {R1_PAD_2} position")),
             "{body}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_lost_teardrop_begin_is_reported_but_the_blocked_via_move_is_not() {
+        use crate::test_support::{served_call, RecordingCaptureSink};
+        use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("teardrops_kicad10.kicad_pcb");
+        std::fs::write(&board, BOARD).unwrap();
+        let held = Arc::new(Mutex::new(fixture(Some((10, 0, 8)))));
+        let state = held.clone();
+        let server = spawn_kicad_holding_board_with_reply_override(
+            &board,
+            vec![],
+            move |command| {
+                if command.type_url.ends_with("GetOpenDocuments") {
+                    return None;
+                }
+                let message = answer(&mut state.lock().unwrap(), command);
+                Some(kiapi::common::ApiResponse {
+                    status: (!command.type_url.ends_with("BeginCommit")).then_some(
+                        kiapi::common::ApiResponseStatus {
+                            status: kiapi::common::ApiStatusCode::AsOk as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    message,
+                    header: None,
+                })
+            },
+            |_| None,
+        );
+        let handler = crate::test_handler(crate::tools::ServerConfig {
+            ipc_address: server.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let reports = RecordingCaptureSink::install(&handler);
+        let (failed, first) = body(
+            served_call(
+                &handler,
+                "set_teardrop_settings",
+                json!({
+                    "board": board, "targets": {"vias": [VIA]}, "settings": {"curved_edges": false}
+                }),
+            )
+            .await,
+        );
+        assert!(failed, "{first}");
+        assert_eq!(
+            first["error"]["kind"], "mutation_outcome_uncertain",
+            "{first}"
+        );
+        assert!(
+            first["message"]
+                .as_str()
+                .unwrap()
+                .contains("missing its status"),
+            "{first}"
+        );
+        for (tool, mut args) in [
+            ("move_via", json!({"uuid": VIA, "x": 5, "y": 5})),
+            ("refill_zones", json!({})),
+            ("run_drc", json!({"sync_live_board": true})),
+            (
+                "run_drc",
+                json!({"sync_live_board": true, "refill_zones": true}),
+            ),
+            (
+                "set_teardrop_settings",
+                json!({
+                    "targets": {"vias": [VIA]}, "settings": {"curved_edges": true}, "refill_zones": true
+                }),
+            ),
+        ] {
+            args["board"] = json!(board);
+            let (blocked, result) = body(served_call(&handler, tool, args).await);
+            assert!(blocked, "{tool}: {result}");
+            assert_eq!(
+                result["error"]["kind"], "ipc_outcome_unknown",
+                "{tool}: {result}"
+            );
+            assert!(
+                result["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("is unresolved"),
+                "{result}"
+            );
+            assert_eq!(result["recovery"]["retry_safe"], false, "{result}");
+            if tool == "run_drc" {
+                assert_eq!(result["outcome"]["status"], "uncertain");
+                assert_eq!(result["outcome"]["retry"]["safe"], false);
+            }
+        }
+        assert_eq!(held.lock().unwrap().writes(), ["BeginCommit"]);
+        let captured = reports.captured();
+        assert_eq!(captured.len(), 1, "{captured:?}");
+        assert_eq!(captured[0].tool, "set_teardrop_settings");
+        assert_eq!(std::fs::read_to_string(board).unwrap(), BOARD);
     }
 
     /// A commit KiCad refuses, with the read-back showing nothing changed, is

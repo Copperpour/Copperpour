@@ -163,6 +163,19 @@ pub(super) fn stale(path: &Path, noun: &str) -> CallToolResult {
     )
 }
 
+/// The previous commit is unresolved, but no edits from this plan were sent.
+pub(super) fn commit_blocked(error: &anyhow::Error, ids: &[String]) -> Option<CallToolResult> {
+    error
+        .is::<copperpour_ipc::client::CommitBlocked>()
+        .then(|| {
+            with_key(
+                crate::tools::ipc_uncertain_result(&format!("{error:#}")),
+                "uuids",
+                json!(ids),
+            )
+        })
+}
+
 /// `operation`'s unconfirmed outcome, naming the `noun` UUIDs to inspect.
 pub(super) fn uncertain(
     operation: &str,
@@ -483,6 +496,9 @@ fn apply(
         scoped.update_items_in(document.clone(), packed(&after))
     });
     if let Err(error) = committed {
+        if let Some(result) = commit_blocked(&error, &ids) {
+            return Ok(result);
+        }
         if error.downcast_ref::<IpcBatchRecovered>().is_some() {
             return Ok(crate::tools::ipc_recovered_result(&format!("{error:#}")));
         }

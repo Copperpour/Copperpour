@@ -581,6 +581,37 @@ async fn sync_distinguishes_an_invalid_recovery_snapshot_from_an_unknown_commit(
             let after = served.dry_run(&netlist).await;
             assert_eq!(after["status"], if started { "noop" } else { "ready" });
             assert_eq!(after["outcome"]["status"], "complete");
+            if fault == SyncReplyFault::BeginMissingId {
+                // A refused fresh Begin leaves the old commit unresolved. A malformed
+                // recovery reply is a new failure, even though neither sent an update.
+                let busy = SyncReplyFault::CommandUnready("BeginCommit", ApiStatusCode::AsBusy);
+                for (next, count) in [(SyncReplyFault::BeginRejected, 1), (busy, 1), (fault, 2)] {
+                    *served.reply_fault.lock().unwrap() = Some(next);
+                    let (failed, result) = served
+                        .sync(
+                            &netlist,
+                            json!({
+                                "dry_run": false, "expected_plan_revision": after["plan_revision"]
+                            }),
+                        )
+                        .await;
+                    assert!(failed, "{result}");
+                    assert_eq!(result["error"]["kind"], "ipc_outcome_unknown", "{result}");
+                    assert!(result["error"]["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("is unresolved"));
+                    assert_eq!(result["outcome"]["status"], "uncertain");
+                    assert_eq!(result["outcome"]["retry"]["safe"], false);
+                    assert!(!result["message"].as_str().unwrap().contains("then retry"));
+                    assert_eq!(result["plan_revision"], after["plan_revision"]);
+                    assert_eq!(result["update_started"], false);
+                    assert_eq!(reporter.captured().len(), count);
+                }
+                assert_eq!(served.sent("BeginCommit"), 4);
+                assert_eq!(served.sent("EndCommit"), 0);
+                assert_eq!(served.sent("UpdateItems"), 0);
+            }
             assert_eq!(served.sent("CreateItems"), usize::from(started));
         } else {
             assert_eq!(applied["status"], "conflict");

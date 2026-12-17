@@ -1,6 +1,56 @@
 //! Board commits: begin/end, push/drop, and late-reply recovery.
 
 use super::*;
+use kiapi::common::commands::CommitAction::{CmaCommit, CmaDrop};
+
+/// A malformed transaction reply, distinct from an expected busy refusal.
+#[derive(Debug, thiserror::Error)]
+#[error("unexpected KiCad commit reply")]
+pub struct UnexpectedCommitReply;
+
+/// An earlier transaction prevented this batch from sending its edits.
+#[derive(Debug, thiserror::Error)]
+#[error("the new edit was not sent")]
+pub struct CommitBlocked;
+
+#[derive(Clone)]
+pub(super) struct PendingCommit {
+    pub(super) id: String,
+    header: Option<kiapi::common::types::ItemHeader>,
+    pub(super) busy_drop: bool,
+}
+
+impl PendingCommit {
+    fn recovery_error(&self, command: &str, error: anyhow::Error) -> anyhow::Error {
+        // A refusal blocks this edit. A lost or malformed reply is itself reportable.
+        let error = if ApiStatusError::from_error(&error).is_some() {
+            error.context(CommitBlocked)
+        } else {
+            error
+        };
+        error.context(self.blocked(command))
+    }
+
+    pub(super) fn blocked(&self, command: &str) -> IpcOutcomeUnknown {
+        let board = self
+            .header
+            .as_ref()
+            .and_then(|header| header.document.as_ref())
+            .and_then(board_document_path)
+            .map_or_else(
+                || "the live board".to_string(),
+                |path| path.display().to_string(),
+            );
+        IpcOutcomeUnknown {
+            command: command.into(),
+            reason: format!(
+                "previous KiCad commit {} is unresolved. Inspect {board} for staged or \
+                 published changes. If the commit remains open, reconcile unsaved work and restart KiCad",
+                self.id
+            ),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct IpcBatchRecovered {
@@ -107,7 +157,7 @@ impl KiCadIpcClient {
         budget: std::time::Duration,
         checked: bool,
     ) -> Result<T> {
-        let _commit_guard = self.acquire_commit_gate();
+        let _commit_guard = self.acquire_commit_gate()?;
         let snapshot = || {
             anyhow::ensure!(
                 self.get_board_document()? == document,
@@ -162,11 +212,17 @@ impl KiCadIpcClient {
             })),
             accepted_change: self.accepted_change.clone(),
             commit_open: std::sync::atomic::AtomicBool::new(false),
+            staged_read: Default::default(),
         };
         scoped.run_commit_with_reply_policy(description, operation, checked)
     }
 
-    fn recover_late_batch(&self, commit_id: &str, checked: bool) -> Result<()> {
+    fn recover_late_batch(
+        &self,
+        guard: &gate::CommitGuard,
+        commit_id: &str,
+        checked: bool,
+    ) -> Result<()> {
         let window = self.recovery.as_ref().context("no batch recovery window")?;
         let (document, contents) = {
             let window = window
@@ -179,15 +235,7 @@ impl KiCadIpcClient {
             self.get_board_document()? == document,
             "recovery target changed before drop"
         );
-        if checked {
-            self.end_commit_checked(
-                commit_id,
-                kiapi::common::commands::CommitAction::CmaDrop,
-                "",
-            )?;
-        } else {
-            self.drop_commit(commit_id)?;
-        }
+        self.end_commit_checked(guard, commit_id, CmaDrop, "")?;
         anyhow::ensure!(
             self.get_board_document()? == document,
             "recovery target changed after drop"
@@ -335,17 +383,12 @@ impl KiCadIpcClient {
             anyhow::ensure!(!id.is_empty(), "KiCad returned an empty commit identifier");
             Ok(id)
         };
-        let id = if checked {
-            decode_id().map_err(|error| {
-                IpcOutcomeUnknown {
-                    command: "BeginCommit".to_string(),
-                    reason: format!("{error:#}"),
-                }
-                .into()
+        let id = decode_id().map_err(|error| {
+            anyhow::Error::new(UnexpectedCommitReply).context(IpcOutcomeUnknown {
+                command: "BeginCommit".to_string(),
+                reason: format!("{error:#}"),
             })
-        } else {
-            decode_id()
-        }?;
+        })?;
         self.commit_open
             .store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(id)
@@ -358,22 +401,9 @@ impl KiCadIpcClient {
         action: kiapi::common::commands::CommitAction,
         message: &str,
     ) -> Result<()> {
-        self.end_commit_with_reply_evidence(commit_id, action, message)
-            .map(|_| ())
-    }
-
-    fn end_commit_with_reply_evidence(
-        &self,
-        commit_id: &str,
-        action: kiapi::common::commands::CommitAction,
-        message: &str,
-    ) -> Result<bool> {
         let reply = self.end_commit_reply(commit_id, action, message)?;
-        let exact_type = reply.as_ref().is_some_and(|reply| {
-            crate::builders::any_is(reply, "kiapi.common.commands.EndCommitResponse")
-        });
         let _: kiapi::common::commands::EndCommitResponse = unpack_required(reply, "EndCommit")?;
-        Ok(exact_type)
+        Ok(())
     }
 
     fn end_commit_reply(
@@ -401,21 +431,78 @@ impl KiCadIpcClient {
 
     fn end_commit_checked(
         &self,
+        guard: &gate::CommitGuard,
         commit_id: &str,
         action: kiapi::common::commands::CommitAction,
         message: &str,
     ) -> Result<()> {
-        let reply = self.end_commit_reply(commit_id, action, message)?;
+        let reply = self
+            .end_commit_reply(commit_id, action, message)
+            .inspect_err(|error| {
+                if action == CmaDrop {
+                    guard.set_pending(Some(PendingCommit {
+                        id: commit_id.into(),
+                        header: self.commit_header(),
+                        busy_drop: ApiStatusError::from_error(error)
+                            .is_some_and(|s| s.code == kiapi::common::ApiStatusCode::AsBusy as i32),
+                    }));
+                }
+            })?;
         let _: kiapi::common::commands::EndCommitResponse = unpack_typed(
             reply,
             "EndCommit",
             "kiapi.common.commands.EndCommitResponse",
         )
-        .map_err(|error| IpcOutcomeUnknown {
-            command: "EndCommit".to_string(),
-            reason: format!("commit {commit_id}: {error:#}"),
+        .map_err(|error| {
+            anyhow::Error::new(UnexpectedCommitReply).context(IpcOutcomeUnknown {
+                command: "EndCommit".to_string(),
+                reason: format!(
+                    "commit {commit_id}: {} reply did not carry an EndCommitResponse: {error:#}",
+                    if action == CmaDrop { "drop" } else { "publish" }
+                ),
+            })
         })?;
+        guard.set_pending(None);
         Ok(())
+    }
+
+    pub(super) fn check_staged_read(&self, command: &str) -> Result<()> {
+        if let Some(id) = self.staged_read.get() {
+            return Err(
+                anyhow::Error::new(CommitBlocked).context(IpcOutcomeUnknown {
+                    command: command.into(),
+                    reason: format!(
+                    "the read may include staged changes from commit {id} that no longer hold. \
+                     Inspect the live board again and prepare a fresh edit"
+                ),
+                }),
+            );
+        }
+        Ok(())
+    }
+
+    fn acquire_commit_gate(&self) -> Result<gate::CommitGuard> {
+        let guard = gate::EndpointGate::for_endpoint(&self.dial_url()).acquire_commit();
+        if let Some(previous) = guard.pending() {
+            // KiCad 10 ignores the ID on CMA_DROP. Never target a different editor.
+            if previous.header != self.commit_header() {
+                return Err(
+                    anyhow::Error::new(CommitBlocked).context(previous.blocked("BeginCommit"))
+                );
+            }
+            if previous.busy_drop {
+                // Consume permission before sending: an untyped or lost reply
+                // must not authorize another drop.
+                guard.set_pending(Some(PendingCommit {
+                    busy_drop: false,
+                    ..previous.clone()
+                }));
+                self.end_commit_checked(&guard, &previous.id, CmaDrop, "")
+                    .map_err(|error| previous.recovery_error("EndCommit", error))?;
+            }
+        }
+        self.check_staged_read("BeginCommit")?;
+        Ok(guard)
     }
 
     /// Push (commit) changes.
@@ -449,8 +536,7 @@ impl KiCadIpcClient {
         self.run_commit_with_reply_policy(description, operation, false)
     }
 
-    /// As `run_commit`, requiring typed publish and drop evidence. An
-    /// accepted publish whose reply cannot be decoded may have landed.
+    /// As `run_commit`, also requiring a typed `BeginCommit` reply.
     pub fn run_commit_checked<T>(
         &self,
         description: &str,
@@ -465,19 +551,54 @@ impl KiCadIpcClient {
         operation: impl FnOnce(&Self) -> Result<T>,
         checked: bool,
     ) -> Result<T> {
-        let _commit_guard = self.acquire_commit_gate();
-        let commit_id = self.begin_commit_with_reply_policy(checked)?;
-        use kiapi::common::commands::CommitAction::{CmaCommit, CmaDrop};
-        let finish = |action, message| {
-            if checked {
-                self.end_commit_checked(&commit_id, action, message)
-                    .map(|()| true)
+        let guard = self.acquire_commit_gate()?;
+        let previous = guard.pending();
+        // A fresh, accepted BeginCommit proves the previous commit is no
+        // longer open. It says nothing about whether that commit published.
+        let commit_id = self
+            .begin_commit_with_reply_policy(checked || previous.is_some())
+            .map_err(|error| {
+                if previous.is_none() && error.is::<IpcOutcomeUnknown>() {
+                    guard.set_pending(Some(PendingCommit {
+                        id: "(unknown ID)".into(),
+                        header: self.commit_header(),
+                        busy_drop: false,
+                    }));
+                }
+                if let Some(previous) = previous {
+                    return previous.recovery_error("BeginCommit", error);
+                }
+                error
+            })?;
+        guard.set_pending(Some(PendingCommit {
+            id: commit_id.clone(),
+            header: self.commit_header(),
+            busy_drop: false,
+        }));
+        let finish =
+            |action, message: &str| self.end_commit_checked(&guard, &commit_id, action, message);
+        let failed_drop = |error: anyhow::Error, step: &str, rollback: anyhow::Error| {
+            let unexpected = rollback.is::<UnexpectedCommitReply>()
+                && ApiStatusError::refused_before_any_change(&error).is_none()
+                && !error.is::<ItemRejection>();
+            let reason =
+                format!("commit {commit_id}: {step} failed; rollback also failed ({rollback:#})");
+            let error = if unexpected {
+                error.context(UnexpectedCommitReply)
             } else {
-                self.end_commit_with_reply_evidence(&commit_id, action, message)
-            }
+                error
+            };
+            error.context(IpcOutcomeUnknown {
+                command: "EndCommit".into(),
+                reason,
+            })
         };
         let operation_result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(self)));
+        // An unknown batch may skip EndCommit. A later standalone write on
+        // this client after recovery is no longer staged in our operation.
+        self.commit_open
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         match operation_result {
             Err(panic) => {
                 if let Err(rollback_error) = finish(CmaDrop, "") {
@@ -495,20 +616,8 @@ impl KiCadIpcClient {
                             "publish outcome unknown for commit {commit_id}; no blind rollback attempted"
                         ));
                     }
-                    match finish(CmaDrop, "") {
-                        Err(rollback_error) => {
-                            return Err(commit_error.context(IpcOutcomeUnknown {
-                                command: "EndCommit".to_string(),
-                                reason: format!("commit {commit_id}: publish failed; rollback also failed ({rollback_error:#})"),
-                            }));
-                        }
-                        Ok(false)
-                            if ApiStatusError::refused_before_any_change(&commit_error)
-                                .is_some() =>
-                        {
-                            return Err(commit_error.context(unconfirmed_drop(&commit_id)));
-                        }
-                        Ok(_) => {}
+                    if let Err(rollback_error) = finish(CmaDrop, "") {
+                        return Err(failed_drop(commit_error, "publish", rollback_error));
                     }
                     return Err(commit_error)
                         .context("failed to publish KiCad commit; changes dropped");
@@ -517,7 +626,7 @@ impl KiCadIpcClient {
             }
             Ok(Err(operation_error)) => {
                 if operation_error.downcast_ref::<LateReply>().is_some() {
-                    return match self.recover_late_batch(&commit_id, checked) {
+                    return match self.recover_late_batch(&guard, &commit_id, checked) {
                         Ok(()) => Err(anyhow::Error::new(IpcBatchRecovered { commit_id })),
                         Err(recovery_error) => Err(operation_error.context(IpcOutcomeUnknown {
                             command: "batch recovery".into(),
@@ -533,34 +642,15 @@ impl KiCadIpcClient {
                         "batch outcome unknown for commit {commit_id}; no blind rollback attempted"
                     ));
                 }
-                let drop_reply = finish(CmaDrop, "");
-                let exact_type = match drop_reply {
-                    Ok(exact_type) => exact_type,
-                    Err(rollback_error) => return Err(operation_error.context(IpcOutcomeUnknown {
-                        command: "EndCommit".to_string(),
-                        reason: format!("commit {commit_id}: operation failed; rollback also failed ({rollback_error:#})"),
-                    })),
-                };
-                let item_rejected = operation_error.is::<ItemRejection>();
-                if !exact_type
-                    && (item_rejected
-                        || ApiStatusError::refused_before_any_change(&operation_error).is_some())
-                {
-                    return Err(operation_error.context(unconfirmed_drop(&commit_id)));
+                if let Err(rollback_error) = finish(CmaDrop, "") {
+                    return Err(failed_drop(operation_error, "operation", rollback_error));
                 }
-                if item_rejected {
+                if operation_error.is::<ItemRejection>() {
                     return Err(operation_error).context(ItemRejectionDropped { commit_id });
                 }
                 Err(operation_error).context("KiCad batch failed; changes dropped")
             }
         }
-    }
-}
-
-fn unconfirmed_drop(commit_id: &str) -> IpcOutcomeUnknown {
-    IpcOutcomeUnknown {
-        command: "EndCommit".into(),
-        reason: format!("commit {commit_id}: drop reply did not carry an EndCommitResponse"),
     }
 }
 
@@ -1005,6 +1095,15 @@ mod concurrency_tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    #[derive(Clone, Copy)]
+    enum Fault {
+        Busy,
+        LateBusy,
+        Refused,
+        WrongType,
+        MissingStatus,
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct PublishedCommit {
         description: String,
@@ -1012,6 +1111,8 @@ mod concurrency_tests {
     }
 
     struct CommitMockState {
+        faults: std::collections::VecDeque<(&'static str, Fault)>,
+        instance: &'static str,
         next_commit: usize,
         /// Open commit per `client_name`: `(commit_id, staged_item_uuids)`.
         open_by_client: HashMap<String, (String, Vec<String>)>,
@@ -1081,6 +1182,8 @@ mod concurrency_tests {
             };
             let control = server.clone();
             let mut initial = CommitMockState {
+                faults: Default::default(),
+                instance: "",
                 next_commit: 0,
                 open_by_client: HashMap::new(),
                 published: Vec::new(),
@@ -1122,6 +1225,29 @@ mod concurrency_tests {
                     let mut enabled_layers_wait = None;
                     {
                         let mut guard = shared.lock().unwrap();
+                        resp.header = Some(kiapi::common::ApiResponseHeader {
+                            kicad_token: guard.instance.into(),
+                        });
+                        let fault = guard
+                            .faults
+                            .pop_front_if(|(cmd, _)| *cmd == name)
+                            .map(|(_, f)| f);
+                        if let Some(Fault::Busy | Fault::LateBusy | Fault::Refused) = fault {
+                            let (event, code) =
+                                if matches!(fault, Some(Fault::Busy | Fault::LateBusy)) {
+                                    ("busy", kiapi::common::ApiStatusCode::AsBusy)
+                                } else {
+                                    ("refused", kiapi::common::ApiStatusCode::AsBadRequest)
+                                };
+                            guard.events.push(format!("{event}:{name}"));
+                            resp.status.as_mut().unwrap().status = code as i32;
+                            drop(guard);
+                            if matches!(fault, Some(Fault::LateBusy)) {
+                                std::thread::sleep(Duration::from_secs(2));
+                            }
+                            server.send(resp.encode_to_vec().as_slice()).unwrap();
+                            continue;
+                        }
                         match name {
                             "GetOpenDocuments" => {
                                 resp.message = Some(pack_any(
@@ -1150,6 +1276,7 @@ mod concurrency_tests {
                             }
                             "BeginCommit" => {
                                 if guard.open_by_client.contains_key(&client_name) {
+                                    guard.events.push("begin refused".into());
                                     let st = resp.status.as_mut().unwrap();
                                     st.status = kiapi::common::ApiStatusCode::AsBadRequest as i32;
                                     st.error_message = "commit already in progress".into();
@@ -1291,6 +1418,14 @@ mod concurrency_tests {
                             }
                             other => panic!("unexpected command {other}"),
                         }
+                        match fault {
+                            Some(Fault::WrongType) => {
+                                resp.message.as_mut().unwrap().type_url =
+                                    "type.googleapis.com/kiapi.common.commands.PingResponse".into()
+                            }
+                            Some(Fault::MissingStatus) => resp.status = None,
+                            _ => {}
+                        }
                     }
                     if let Some(tx) = begin_signal {
                         let _ = tx.send(());
@@ -1351,6 +1486,293 @@ mod concurrency_tests {
             value: uuid.to_string(),
         });
         pack_any(&track, "kiapi.board.types.Track")
+    }
+
+    fn busy_drop() -> CommitMock {
+        let mock = CommitMock::start_with(|state| {
+            state.faults = [("UpdateItems", Fault::Busy), ("EndCommit", Fault::Busy)].into();
+        });
+        let client = KiCadIpcClient::new(&mock.address);
+        client.get_board_document().unwrap();
+        let error = client
+            .run_commit("first", |c| c.update_items(vec![track_any("a")]))
+            .unwrap_err();
+        assert!(error.is::<IpcOutcomeUnknown>(), "{error:#}");
+        assert!(ApiStatusError::refused_before_any_change(&error).is_none());
+        mock
+    }
+
+    #[test]
+    fn busy_drop_survives_the_client_and_precedes_the_next_snapshot() {
+        let mock = busy_drop();
+        let reader = KiCadIpcClient::new(&mock.address);
+        reader.save_verified_board_snapshot_in(dummy_doc()).unwrap();
+        let other = CommitMock::start();
+        KiCadIpcClient::new(&other.address)
+            .run_commit("independent", |_| Ok(()))
+            .unwrap();
+
+        let client = KiCadIpcClient::new(&mock.address);
+        // A client without the old binding cannot authorize a drop.
+        assert!(client
+            .run_commit("unbound", |_| Ok(()))
+            .unwrap_err()
+            .is::<IpcOutcomeUnknown>());
+        let doc = client.get_board_document().unwrap();
+        assert!(client
+            .update_items(vec![track_any("blocked")])
+            .unwrap_err()
+            .is::<IpcOutcomeUnknown>());
+        client
+            .run_commit_recovering_checked_in(doc, "second", |c| {
+                c.update_items(vec![track_any("b")])
+            })
+            .unwrap();
+        client.update_items(vec![track_any("after")]).unwrap();
+        for error in [
+            reader
+                .update_items_in(dummy_doc(), vec![track_any("stale")])
+                .unwrap_err(),
+            reader.run_commit("stale", |_| Ok(())).unwrap_err(),
+        ] {
+            assert!(
+                error.is::<IpcOutcomeUnknown>()
+                    && error.to_string().contains("staged changes from commit c1"),
+                "{error:#}"
+            );
+        }
+        let state = mock.state.lock().unwrap();
+        assert_eq!(
+            state.events,
+            [
+                "begin:c1",
+                "busy:UpdateItems",
+                "busy:EndCommit",
+                "snapshot",
+                "drop:c1",
+                "snapshot",
+                "begin:c2",
+                "update:b",
+                "commit:c2",
+                "update:after"
+            ]
+        );
+        assert_eq!(state.published[0].item_uuids, ["b"]);
+    }
+
+    #[test]
+    fn a_late_busy_drop_is_still_an_explicit_refusal() {
+        let mock = CommitMock::start_with(|state| {
+            state.faults = [
+                ("EndCommit", Fault::LateBusy),
+                ("UpdateItems", Fault::LateBusy),
+            ]
+            .into();
+        });
+        let client = KiCadIpcClient::new(&mock.address);
+        let error = client
+            .run_commit_recovering_with_limits::<()>(
+                dummy_doc(),
+                "first",
+                |_| anyhow::bail!("operation refused"),
+                Duration::from_secs(1),
+                Duration::from_secs(3),
+                true,
+            )
+            .unwrap_err();
+        assert!(error.is::<IpcOutcomeUnknown>(), "{error:#}");
+        // A late batch command, unlike the drop, still needs snapshot recovery.
+        let error = client
+            .run_commit_recovering_with_limits(
+                dummy_doc(),
+                "second",
+                |c| c.update_items_in(dummy_doc(), vec![track_any("b")]),
+                Duration::from_secs(1),
+                Duration::from_secs(3),
+                true,
+            )
+            .unwrap_err();
+        assert!(error.is::<IpcBatchRecovered>(), "{error:#}");
+        assert_eq!(
+            mock.state.lock().unwrap().events,
+            [
+                "snapshot",
+                "begin:c1",
+                "busy:EndCommit",
+                "drop:c1",
+                "snapshot",
+                "begin:c2",
+                "busy:UpdateItems",
+                "drop:c2",
+                "snapshot"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_untyped_retry_ends_permission_to_drop() {
+        let mock = busy_drop();
+        mock.state
+            .lock()
+            .unwrap()
+            .faults
+            .push_back(("EndCommit", Fault::WrongType));
+        let client = KiCadIpcClient::new(&mock.address);
+        client.get_board_document().unwrap();
+        let error = client
+            .run_commit_checked("blocked", |_| Ok(()))
+            .unwrap_err();
+        assert!(error.is::<IpcOutcomeUnknown>(), "{error:#}");
+        client.run_commit("fresh", |_| Ok(())).unwrap();
+        assert_eq!(
+            mock.state.lock().unwrap().events,
+            [
+                "begin:c1",
+                "busy:UpdateItems",
+                "busy:EndCommit",
+                "drop:c1",
+                "begin:c2",
+                "commit:c2"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_nonbusy_drop_refusal_never_authorizes_another_drop() {
+        let mock = CommitMock::start_with(|state| {
+            state.faults = [("EndCommit", Fault::Busy), ("EndCommit", Fault::Refused)].into();
+        });
+        let client = KiCadIpcClient::new(&mock.address);
+        for _ in 0..2 {
+            let error = client.run_commit_checked("test", |_| Ok(())).unwrap_err();
+            assert!(error.is::<IpcOutcomeUnknown>(), "{error:#}");
+        }
+        assert_eq!(
+            mock.state.lock().unwrap().events,
+            [
+                "begin:c1",
+                "busy:EndCommit",
+                "refused:EndCommit",
+                "begin refused"
+            ]
+        );
+    }
+
+    #[test]
+    fn unresolved_begin_blocks_writes_but_busy_begin_does_not() {
+        let mock = CommitMock::start_with(|state| {
+            state.faults = [
+                ("BeginCommit", Fault::Busy),
+                ("BeginCommit", Fault::MissingStatus),
+            ]
+            .into();
+        });
+        let client = KiCadIpcClient::new(&mock.address);
+        let begin = || client.run_commit("test", |_| Ok(())).unwrap_err();
+        assert!(ApiStatusError::refused_before_any_change(&begin()).is_some());
+        client
+            .update_items_in(dummy_doc(), vec![track_any("before")])
+            .unwrap();
+        assert!(begin().is::<IpcOutcomeUnknown>());
+        let error = client
+            .update_items_in(dummy_doc(), vec![track_any("blocked")])
+            .unwrap_err();
+        assert!(error.is::<IpcOutcomeUnknown>(), "{error:#}");
+        assert_eq!(
+            mock.state.lock().unwrap().events,
+            ["busy:BeginCommit", "update:before", "begin:c1"]
+        );
+    }
+
+    #[test]
+    fn unknown_publish_allows_inspection_and_only_a_typed_fresh_begin_unlocks_writes() {
+        let mock = CommitMock::start_with(|state| {
+            state.faults = [
+                ("EndCommit", Fault::WrongType),
+                ("BeginCommit", Fault::WrongType),
+            ]
+            .into();
+        });
+        let error = KiCadIpcClient::new(&mock.address)
+            .run_commit("first", |c| {
+                c.update_items_in(dummy_doc(), vec![track_any("a")])
+            })
+            .unwrap_err();
+        assert!(error.is::<IpcOutcomeUnknown>(), "{error:#}");
+        let client = KiCadIpcClient::new(&mock.address);
+        // Seeing a token for the first time is not evidence of a restart.
+        mock.state.lock().unwrap().instance = "first";
+        client.save_verified_board_snapshot_in(dummy_doc()).unwrap();
+        let write = || client.update_items_in(dummy_doc(), vec![track_any("blocked")]);
+        assert!(write().unwrap_err().is::<IpcOutcomeUnknown>());
+        assert!(client
+            .run_commit("mistyped", |_| Ok(()))
+            .unwrap_err()
+            .is::<IpcOutcomeUnknown>());
+        let blocked = write().unwrap_err();
+        assert!(
+            blocked.is::<IpcOutcomeUnknown>() && blocked.to_string().contains("c1"),
+            "{blocked:#}"
+        );
+        assert_eq!(
+            mock.state.lock().unwrap().events,
+            ["begin:c1", "update:a", "commit:c1", "snapshot", "begin:c2"]
+        );
+    }
+
+    #[test]
+    fn refused_begin_does_not_clear_an_unknown_batch_but_a_new_instance_does() {
+        let mock = CommitMock::start_with(|state| {
+            state.instance = "first";
+            state
+                .faults
+                .push_back(("UpdateItems", Fault::MissingStatus));
+        });
+        let client = KiCadIpcClient::new(&mock.address);
+        let write = || client.update_items_in(dummy_doc(), vec![track_any("a")]);
+        assert!(client
+            .run_commit_checked("first", |_| write())
+            .unwrap_err()
+            .is::<IpcOutcomeUnknown>());
+        let error = client.run_commit("second", |_| Ok(())).unwrap_err();
+        assert!(
+            error.is::<IpcOutcomeUnknown>() && error.to_string().contains("c1"),
+            "{error:#}"
+        );
+        mock.state.lock().unwrap().instance = "";
+        assert!(client.ping().unwrap());
+        assert!(write().unwrap_err().is::<IpcOutcomeUnknown>());
+        {
+            let mut state = mock.state.lock().unwrap();
+            state.open_by_client.clear();
+            state.instance = "restarted";
+        }
+        assert!(client.ping().unwrap());
+        write().unwrap();
+        mock.state
+            .lock()
+            .unwrap()
+            .faults
+            .push_back(("Ping", Fault::Busy));
+        let error = client
+            .send_command(
+                &kiapi::common::commands::Ping {},
+                "kiapi.common.commands.Ping",
+            )
+            .unwrap_err();
+        assert!(ApiStatusError::refused_before_any_change(&error).is_none());
+        assert_eq!(
+            mock.state.lock().unwrap().events,
+            [
+                "begin:c1",
+                "update:a",
+                "begin refused",
+                "ping",
+                "ping",
+                "update:a",
+                "busy:Ping"
+            ]
+        );
     }
 
     #[test]
@@ -1754,6 +2176,10 @@ mod concurrency_tests {
         snap_entered_rx
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
+
+        // Looking up another endpoint must not evict this active gate.
+        let other = CommitMock::start();
+        assert!(KiCadIpcClient::new(&other.address).ping().unwrap());
 
         // Another caller targeting the same endpoint must block at the outer
         // commit gate and fail with CommitGateTimeout before dialing NNG.

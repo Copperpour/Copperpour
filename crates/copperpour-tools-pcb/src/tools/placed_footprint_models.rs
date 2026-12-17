@@ -353,6 +353,9 @@ fn snapshot_result(
 }
 
 fn footprint_error(error: Error, reference: &str) -> CallToolResult {
+    if error.is::<copperpour_ipc::client::CommitBlocked>() {
+        return crate::tools::ipc_failure_result(crate::tools::classify_ipc_error(error));
+    }
     if let Some(target) = error.downcast_ref::<FootprintTargetError>() {
         return match target {
             FootprintTargetError::Missing { .. } => CallToolResult::error_kind(
@@ -754,14 +757,26 @@ mod tests {
         for (busy_at, drop_fails, readback_fails, kind) in [
             ("UpdateItems", false, false, "editor_unavailable"),
             ("EndCommit", false, false, "editor_unavailable"),
+            ("EndCommit", true, false, "mutation_outcome_uncertain"),
             ("UpdateItems", true, false, "handler_error"),
             ("UpdateItems", true, true, "mutation_outcome_uncertain"),
         ] {
             let drop_attempted = Cell::new(false);
+            let staged = std::cell::RefCell::new(None);
             let kicad = Kicad::answering(move |name, command| {
                 let busy = || kicad_reply(AsBusy, BUSY);
                 Some(match name {
                     "GetItems" if drop_attempted.get() && readback_fails => busy(),
+                    "GetItems" if drop_attempted.get() && drop_fails && busy_at == "EndCommit" => {
+                        ok_reply(
+                            &kiapi::common::commands::GetItemsResponse {
+                                items: staged.take().unwrap(),
+                                status: ItemRequestStatus::IrsOk as i32,
+                                ..Default::default()
+                            },
+                            "kiapi.common.commands.GetItemsResponse",
+                        )
+                    }
                     "GetItems" => footprints(),
                     "BeginCommit" => ok_reply(
                         &BeginCommitResponse {
@@ -772,27 +787,34 @@ mod tests {
                         "kiapi.common.commands.BeginCommitResponse",
                     ),
                     "UpdateItems" if busy_at == name => busy(),
-                    "UpdateItems" => ok_reply(
-                        &UpdateItemsResponse {
-                            status: ItemRequestStatus::IrsOk as i32,
-                            updated_items: vec![ItemUpdateResult {
-                                status: Some(ItemStatus {
-                                    code: ItemStatusCode::IscOk as i32,
+                    "UpdateItems" => {
+                        staged.replace(Some(
+                            kiapi::common::commands::UpdateItems::decode(command.value.as_slice())
+                                .unwrap()
+                                .items,
+                        ));
+                        ok_reply(
+                            &UpdateItemsResponse {
+                                status: ItemRequestStatus::IrsOk as i32,
+                                updated_items: vec![ItemUpdateResult {
+                                    status: Some(ItemStatus {
+                                        code: ItemStatusCode::IscOk as i32,
+                                        ..Default::default()
+                                    }),
                                     ..Default::default()
-                                }),
+                                }],
                                 ..Default::default()
-                            }],
-                            ..Default::default()
-                        },
-                        "kiapi.common.commands.UpdateItemsResponse",
-                    ),
+                            },
+                            "kiapi.common.commands.UpdateItemsResponse",
+                        )
+                    }
                     "EndCommit" => {
                         let end = EndCommit::decode(command.value.as_slice()).unwrap();
                         match CommitAction::try_from(end.action).unwrap() {
                             CommitAction::CmaCommit if busy_at == name => busy(),
                             CommitAction::CmaDrop => {
-                                drop_attempted.set(true);
-                                if drop_fails {
+                                let first = !drop_attempted.replace(true);
+                                if first && drop_fails {
                                     busy()
                                 } else {
                                     ok_reply(
@@ -813,14 +835,13 @@ mod tests {
                 .await;
             assert!(!is_error, "{inspected}");
             kicad.sent();
-            let (is_error, body) = kicad
-                .call(json!({
-                    "reference": "R1",
-                    "mode": "remove",
-                    "model_index": 0,
-                    "expected_models_revision": inspected["models_revision"],
-                }))
-                .await;
+            let edit = json!({
+                "reference": "R1",
+                "mode": "remove",
+                "model_index": 0,
+                "expected_models_revision": inspected["models_revision"],
+            });
+            let (is_error, body) = kicad.call(edit.clone()).await;
             assert!(is_error, "{busy_at}: {body}");
             assert_eq!(body["error"]["kind"], kind, "{busy_at}: {body}");
             assert!(body["message"].as_str().unwrap().contains(BUSY), "{body}");
@@ -837,6 +858,25 @@ mod tests {
                 let reports = kicad.reports.captured();
                 assert_eq!(reports.len(), 1, "{reports:?}");
                 assert_eq!(reports[0].error_kind, kind);
+                if busy_at == "UpdateItems" && !readback_fails {
+                    // The next call reads the same model list before cleanup.
+                    let (blocked, result) = kicad.call(edit).await;
+                    assert!(blocked, "{result}");
+                    assert_eq!(result["error"]["kind"], "ipc_outcome_unknown", "{result}");
+                    let message = result["message"].as_str().unwrap();
+                    assert!(
+                        message.contains("staged changes") && !message.contains("KiCad rejected"),
+                        "{message}"
+                    );
+                    assert_eq!(result["recovery"]["retry_safe"], false);
+                    let writes: Vec<_> = kicad
+                        .sent()
+                        .into_iter()
+                        .filter(|cmd| !cmd.starts_with("Get") && cmd != "SaveDocumentToString")
+                        .collect();
+                    assert_eq!(writes, ["EndCommit"]);
+                    assert_eq!(kicad.reports.captured().len(), 1);
+                }
             } else {
                 assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
                 assert_eq!(body["recovery"]["retry_safe"], true, "{body}");

@@ -208,6 +208,9 @@ fn apply(
     };
     let inspect = |reason: String| inspect_these(&ids, reason);
     if let Err(error) = committed {
+        if let Some(result) = super::pcb_via_positions::commit_blocked(&error, &ids) {
+            return Ok(result);
+        }
         if error.downcast_ref::<IpcBatchRecovered>().is_some() {
             return Ok(crate::tools::ipc_recovered_result(&format!("{error:#}")));
         }

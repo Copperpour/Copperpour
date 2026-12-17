@@ -477,9 +477,11 @@ fn uncertain_after_save(
     )
 }
 
-/// `plan_blocked` for `operation` when KiCad refused `error`'s command as
-/// busy or not ready before any change of the call stood (#1282).
-fn unready_refusal(operation: &str, error: &anyhow::Error) -> Option<CallToolResult> {
+/// A pending commit blocked the first command, or KiCad refused it as unready.
+fn initial_refusal(operation: &str, error: &anyhow::Error) -> Option<CallToolResult> {
+    if error.is::<copperpour_ipc::client::CommitBlocked>() {
+        return Some(crate::tools::ipc_uncertain_result(&format!("{error:#}")));
+    }
     let status = copperpour_ipc::client::ApiStatusError::refused_before_any_change(error)?;
     Some(crate::tools::ipc_unready_result(
         operation,
@@ -489,7 +491,7 @@ fn unready_refusal(operation: &str, error: &anyhow::Error) -> Option<CallToolRes
 }
 
 fn classify_sync_failure(board: &Path, refill: bool, error: anyhow::Error) -> CallToolResult {
-    if let Some(refused) = unready_refusal("synchronize_drc_source", &error) {
+    if !refill && let Some(refused) = initial_refusal("synchronize_drc_source", &error) {
         return refused;
     }
     // A save that timed out at the per-endpoint commit gate was never sent.
@@ -759,7 +761,7 @@ pub(crate) async fn refill(
     let path = board.to_path_buf();
     let result = with_bound_board_ipc_classified(ctx, board, move |client, document| {
         Ok(request_refill_and_wait(client, document).map_err(|error| {
-            unready_refusal("refill_zones", &error)
+            initial_refusal("refill_zones", &error)
                 .unwrap_or_else(|| uncertain(&path, "refill_zones", error))
         }))
     })
@@ -806,7 +808,7 @@ pub(crate) async fn run_check(
         let path = board.to_path_buf();
         let synchronized = with_bound_board_ipc_classified(ctx, board, move |client, document| {
             if refill && let Err(error) = client.refill_zones_in(document) {
-                return Ok(Err(unready_refusal("synchronize_drc_source", &error)
+                return Ok(Err(initial_refusal("synchronize_drc_source", &error)
                     .unwrap_or_else(|| {
                         uncertain(&path, "synchronize_drc_source", error)
                     })));

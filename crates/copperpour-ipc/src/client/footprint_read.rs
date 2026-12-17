@@ -907,6 +907,7 @@ impl KiCadIpcClient {
         let readback = self.footprint_3d_model_snapshot_in(document, reference);
 
         match (mutation, readback) {
+            (Err(error), _) if error.is::<CommitBlocked>() => Err(error),
             (Ok(()), Ok(after)) if after.kiid == before.kiid && after.models == expected_models => {
                 Ok(Applied {
                     before,
@@ -914,8 +915,8 @@ impl KiCadIpcClient {
                     changed: true,
                 })
             }
-            (Err(_), Ok(after))
-                if after.kiid == before.kiid && after.models == expected_models =>
+            (Err(error), Ok(after))
+                if !error.is::<IpcOutcomeUnknown>() && after.kiid == before.kiid && after.models == expected_models =>
             {
                 Ok(Applied {
                     before,
