@@ -3184,6 +3184,25 @@ mod package_export_option_tests {
             "{body}"
         );
 
+        // A PCB-only order link builds the same package from the saved board.
+        #[cfg(feature = "jlcpcb")]
+        {
+            let result = call_served(
+                &handler,
+                "generate_jlcpcb_order_link",
+                json!({ "board": missing, "include_assembly": false }),
+            )
+            .await;
+            let body = result_json(&result);
+            assert!(result.is_error, "{body}");
+            assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+            assert_eq!(
+                body["error"]["path"],
+                missing.display().to_string(),
+                "{body}"
+            );
+        }
+
         let result = call_served(
             &handler,
             "export_manufacturing_package",
