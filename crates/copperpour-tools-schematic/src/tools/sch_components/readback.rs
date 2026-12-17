@@ -690,6 +690,15 @@ pub(super) fn component_mutation_readback_from_schematic(
             {
                 let field_rotation = at.rotation.unwrap_or(0.0);
                 let symbol_rotation = symbol.at.rotation.unwrap_or(0.0);
+                // The text style (#919), read as KiCad reads it.
+                let effects = property
+                    .sub_nodes
+                    .iter()
+                    .find(|node| node.tag() == Some("effects"))
+                    .and_then(|node| {
+                        copperpour_sexp::parse_sexp(&cse::sexp::writer::write(node)).ok()
+                    });
+                let style = super::field_style::observe(effects.as_ref());
                 field_placements.insert(
                     property.name.clone(),
                     json!({
@@ -700,7 +709,15 @@ pub(super) fn component_mutation_readback_from_schematic(
                             field_rotation,
                             symbol_rotation,
                         ),
-                        "hide": hidden
+                        "hide": hidden,
+                        "size": style.height,
+                        "width": style.width,
+                        "justify": {
+                            "horizontal": style.horizontal,
+                            "vertical": style.vertical
+                        },
+                        "bold": style.bold,
+                        "italic": style.italic
                     }),
                 );
             }

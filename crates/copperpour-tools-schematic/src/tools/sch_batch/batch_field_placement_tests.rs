@@ -38,6 +38,40 @@ async fn batch(handler: &McpHandler, path: &Path, edits: Value) -> Value {
     body
 }
 
+/// #919: a style without a position reaches every placed unit of a
+/// multi-unit symbol through the batch tool; a size KiCad would clamp is
+/// refused by the schema.
+#[tokio::test]
+async fn batch_restyles_every_unit_and_refuses_a_size_kicad_clamps() {
+    let (_dir, path) = fixture();
+    let handler = handler().await;
+    let body = batch(
+        &handler,
+        &path,
+        json!([{"reference":"U1","field_placements":{"Value":{"size":2.0,"italic":true}}}]),
+    )
+    .await;
+    let units = body["updated"][0]["units"].as_array().unwrap();
+    assert_eq!(units.len(), 3, "{body}");
+    for unit in units {
+        let value = &unit["field_placements"]["Value"];
+        assert_eq!(value["size"], 2.0, "{body}");
+        assert_eq!(value["italic"], true, "{body}");
+    }
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(after.matches("(italic yes)").count(), 3);
+
+    let (error, body) = served(
+        &handler,
+        &path,
+        "batch_edit_schematic_components",
+        json!({"edits":[{"reference":"U1","field_placements":{"Value":{"size":300}}}]}),
+    )
+    .await;
+    assert!(error, "{body}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+}
+
 fn placement(source: &str, reference: &str, unit: u32, field: &str) -> Value {
     let root = parse_sexp(source).unwrap();
     let symbol = root
