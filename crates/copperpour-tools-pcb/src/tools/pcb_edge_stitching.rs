@@ -767,21 +767,110 @@ impl LoopPath {
 
     /// The length along the path to its point nearest `p`, and how far `p` is
     /// from that point.
+    #[cfg(test)]
     fn project(&self, p: P) -> (f64, f64) {
-        let n = self.points.len();
         let mut best = (0.0, f64::INFINITY);
-        for i in 0..n {
-            let (a, b) = (self.points[i], self.points[(i + 1) % n]);
-            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-            let l2 = dx * dx + dy * dy;
-            let t = if l2 > 0.0 {
-                (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let off = dist(p, (a.0 + t * dx, a.1 + t * dy));
+        for i in 0..self.points.len() {
+            let (s, off) = self.project_segment(i, p);
             if off < best.1 {
-                best = (self.cum[i] + t * l2.sqrt(), off);
+                best = (s, off);
+            }
+        }
+        best
+    }
+
+    /// [`LoopPath::project`] onto segment `i` alone.
+    fn project_segment(&self, i: usize, p: P) -> (f64, f64) {
+        let n = self.points.len();
+        let (a, b) = (self.points[i], self.points[(i + 1) % n]);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 > 0.0 {
+            (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let off = dist(p, (a.0 + t * dx, a.1 + t * dy));
+        (self.cum[i] + t * l2.sqrt(), off)
+    }
+}
+
+/// The `plan_blocked` answer for a path [`inset_path`] did not find within
+/// its limits.
+fn inset_limit_refusal(limit: InsetLimit, inset: f64) -> CallToolResult {
+    let budget = InsetBudget::default();
+    let reason = match limit {
+        InsetLimit::Pieces(pieces) => format!(
+            "the path {inset} mm inside the outline takes {pieces} pieces before its loops are \
+             found, more than the {MAX_PATH_PIECES} this tool takes (each corner into the \
+             outline adds an arc)"
+        ),
+        InsetLimit::Tests => format!(
+            "finding the paths {inset} mm inside the outlines takes more than {} comparisons \
+             of their pieces",
+            budget.tests
+        ),
+        InsetLimit::Cuts => format!(
+            "the paths {inset} mm inside the outlines cross themselves more than {} times",
+            budget.cuts / 2
+        ),
+    };
+    CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: "plan_edge_stitching".to_string(),
+            reasons: vec![reason.clone()],
+        },
+        format!("No fence is planned: {reason}. A smaller inset_mm takes fewer."),
+    )
+}
+
+/// The segments of every loop by grid cell, so that a via finds the loop
+/// nearest it by looking only at the segments around it.
+struct LoopSegments {
+    cell: f64,
+    owner: Vec<(usize, usize)>,
+    index: HashMap<(i64, i64), Vec<usize>>,
+}
+
+impl LoopSegments {
+    /// Cells at least `reach` wide, so that a query looks at 3 x 3 of them.
+    fn new(paths: &[LoopPath], reach: f64) -> Self {
+        let cell = reach.max(0.5);
+        let mut segments = Vec::new();
+        let mut owner = Vec::new();
+        for (l, path) in paths.iter().enumerate() {
+            let n = path.points.len();
+            for i in 0..n {
+                segments.push((path.points[i], path.points[(i + 1) % n]));
+                owner.push((l, i));
+            }
+        }
+        let index = segment_index_of(&segments, cell);
+        LoopSegments { cell, owner, index }
+    }
+
+    /// As projecting `p` onto each loop and taking the nearest, with its
+    /// length along that loop, when that loop is less than `reach` from `p`:
+    /// a segment that close passes through a cell round `p`. Ties go to the
+    /// lower loop, then the lower segment, as a scan of every segment would.
+    fn nearest(&self, paths: &[LoopPath], p: P, reach: f64) -> Option<(usize, f64, f64)> {
+        let span = |v: f64| {
+            ((v - reach) / self.cell).floor() as i64..=((v + reach) / self.cell).floor() as i64
+        };
+        let mut candidates: Vec<usize> = span(p.0)
+            .flat_map(|cx| span(p.1).map(move |cy| (cx, cy)))
+            .filter_map(|cell| self.index.get(&cell))
+            .flatten()
+            .copied()
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut best: Option<(usize, f64, f64)> = None;
+        for k in candidates {
+            let (l, i) = self.owner[k];
+            let (s, off) = paths[l].project_segment(i, p);
+            if off < reach && best.is_none_or(|(_, _, b)| off < b) {
+                best = Some((l, s, off));
             }
         }
         best
@@ -1324,35 +1413,7 @@ fn plan_fence(
     {
         let (loops, open) = match inset_path(ring, fence.inset + NM_SLACK_MM, &mut budget) {
             Ok(found) => found,
-            Err(limit) => {
-                let budget = InsetBudget::default();
-                let reason = match limit {
-                    InsetLimit::Pieces(pieces) => format!(
-                        "the path {} mm inside the outline takes {pieces} pieces before its \
-                         loops are found, more than the {MAX_PATH_PIECES} this tool takes \
-                         (each corner into the outline adds an arc)",
-                        fence.inset
-                    ),
-                    InsetLimit::Tests => format!(
-                        "finding the paths {} mm inside the outlines takes more than {} \
-                         comparisons of their pieces",
-                        fence.inset, budget.tests
-                    ),
-                    InsetLimit::Cuts => format!(
-                        "the paths {} mm inside the outlines cross themselves more than {} \
-                         times",
-                        fence.inset,
-                        budget.cuts / 2
-                    ),
-                };
-                return Err(CallToolResult::error_kind(
-                    ToolErrorKind::PlanBlocked {
-                        operation: "plan_edge_stitching".to_string(),
-                        reasons: vec![reason.clone()],
-                    },
-                    format!("No fence is planned: {reason}. A smaller inset_mm takes fewer."),
-                ));
-            }
+            Err(limit) => return Err(inset_limit_refusal(limit, fence.inset)),
         };
         open_paths += open;
         paths.extend(loops.into_iter().map(LoopPath::new));
@@ -1391,18 +1452,11 @@ fn plan_fence(
         .map(|&(count, _)| vec![Vec::new(); count])
         .collect();
     if fence.skip_existing {
+        // Only the loop segments round each via are looked at.
+        let reach = fence.spacing / 2.0;
+        let segments = LoopSegments::new(&paths, reach);
         for &v in &through {
-            let nearest = paths
-                .iter()
-                .enumerate()
-                .map(|(l, path)| {
-                    let (s, off) = path.project(model.vias[v].at);
-                    (l, s, off)
-                })
-                .min_by(|a, b| a.2.total_cmp(&b.2));
-            if let Some((l, s, off)) = nearest
-                && off < fence.spacing / 2.0
-            {
+            if let Some((l, s, _)) = segments.nearest(&paths, model.vias[v].at, reach) {
                 let (count, step) = steps[l];
                 assigned[l][((s / step).round() as usize) % count].push((v, s));
             }

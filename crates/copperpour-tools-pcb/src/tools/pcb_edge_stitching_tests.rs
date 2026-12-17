@@ -1488,6 +1488,76 @@ fn a_narrow_neck_splits_the_path() {
     assert_at_inset(&wide, &loops[0], 1.0, 0.002);
 }
 
+/// The loop segments a via looks at give the same nearest loop, length and
+/// distance as projecting it onto every loop, for every point within reach.
+#[test]
+fn a_via_finds_its_nearest_loop_among_the_segments_round_it() {
+    let ring = vec![
+        (0.0, 0.0),
+        (10.0, 0.0),
+        (10.0, 4.5),
+        (15.0, 4.5),
+        (15.0, 0.0),
+        (25.0, 0.0),
+        (25.0, 10.0),
+        (15.0, 10.0),
+        (15.0, 5.5),
+        (10.0, 5.5),
+        (10.0, 10.0),
+        (0.0, 10.0),
+    ];
+    let paths: Vec<LoopPath> = inset_loops(&ring, 1.0)
+        .into_iter()
+        .map(LoopPath::new)
+        .collect();
+    assert_eq!(paths.len(), 2);
+    for reach in [0.3, 1.0, 2.5] {
+        let segments = LoopSegments::new(&paths, reach);
+        let (mut near, mut far) = (0, 0);
+        for ix in -10..=270 {
+            for iy in -10..=110 {
+                let p = (ix as f64 * 0.1 + 0.013, iy as f64 * 0.1 + 0.007);
+                let scan = paths
+                    .iter()
+                    .enumerate()
+                    .map(|(l, path)| {
+                        let (s, off) = path.project(p);
+                        (l, s, off)
+                    })
+                    .min_by(|a, b| a.2.total_cmp(&b.2))
+                    .filter(|&(_, _, off)| off < reach);
+                assert_eq!(segments.nearest(&paths, p, reach), scan, "{p:?} at {reach}");
+                if scan.is_some() {
+                    near += 1;
+                } else {
+                    far += 1;
+                }
+            }
+        }
+        assert!(near > 1000 && far > 1000, "{near} near, {far} far");
+    }
+}
+
+/// Every limit of the inset path is answered as plan_blocked, naming it.
+#[test]
+fn each_inset_limit_is_plan_blocked() {
+    for (limit, part) in [
+        (InsetLimit::Pieces(250_000), "250000 pieces"),
+        (InsetLimit::Tests, "more than 4000000 comparisons"),
+        (InsetLimit::Cuts, "more than 200000 times"),
+    ] {
+        let result = inset_limit_refusal(limit, 0.81);
+        let body = serde_json::to_value(&result).unwrap();
+        let text = body["content"][0]["text"].as_str().unwrap();
+        let answer: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(answer["error"]["kind"], "plan_blocked", "{answer:#}");
+        assert!(
+            format!("{}", answer["error"]).contains(part),
+            "{part}: {answer:#}"
+        );
+    }
+}
+
 #[test]
 fn a_ring_too_small_has_no_path() {
     let ring = vec![(0.0, 0.0), (1.5, 0.0), (1.5, 1.5), (0.0, 1.5)];
