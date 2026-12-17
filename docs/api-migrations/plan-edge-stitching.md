@@ -15,16 +15,21 @@ diameter. A neck narrower than twice the inset splits the path into several `loo
 cut-outs get no fence of their own. When any Edge.Cuts chain does not close, KiCad
 builds no board outline, so nothing is planned and `status` is `no_outline`.
 
-Each loop gets round(length / `spacing_mm`) evenly spaced positions, at least one. A
-through via of the net within half the spacing of a position stands in for it
-(`existing`; each via for one position). Every other site keeps half the spacing
-from the planned vias, and with `skip_existing` from the existing vias that stand in;
-it is checked as `plan_zone_stitching` checks a proposed via, and must lie on the
-board. A blocked position moves along the path up to `max_shift_mm` (`shifted`, with
-`blocked_by`, or `existing` when it reaches a via of the net), or is `dropped` with
-the item in the way. Planning again
-on a board with the plan applied adds nothing. `gaps` lists the stretches between
-kept positions longer than `max_gap_mm`.
+Each loop gets round(length / `spacing_mm`) evenly spaced positions, at least one.
+With `skip_existing` (the default), a through via of the net within half the spacing
+of the path covers the position nearest to where it projects onto the path
+(`existing`). A site for any other position keeps half the spacing from the planned
+vias, and with `skip_existing` from the through vias of the net; it is checked as
+`plan_zone_stitching` checks a proposed via, and must lie on the board. A blocked
+position moves along the path up to `max_shift_mm` and less than half the step
+between positions (each loop's `shift_limit_mm` says how far) (`shifted`, with
+`blocked_by`), or is `dropped` with the item in
+the way. Each planned via therefore projects back onto its own position: planning
+again with `skip_existing: true` on a board with the plan applied adds nothing. With
+`skip_existing: false`, existing vias cover no position and are only obstacles, so
+planning again over an applied plan drops the positions its vias block instead of
+reusing them. `gaps` lists the stretches between kept vias longer than `max_gap_mm`,
+measured from where each via stands along the path.
 
 `status` is `planned`, `already_stitched` (existing vias cover every position that
 could take one), `nothing_placed`, `no_path` (no room for a path at the inset) or

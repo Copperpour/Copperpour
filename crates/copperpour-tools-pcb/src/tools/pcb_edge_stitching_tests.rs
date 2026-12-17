@@ -205,45 +205,125 @@ async fn planning_again_on_the_stitched_board_adds_nothing() {
     assert!(note.contains("the other 4 have none"), "{note}");
 }
 
-/// At a spacing below twice the largest shift, a via shifted on the first
-/// plan stands more than half the spacing from its position; planning again
-/// still finds it, and each existing via stands in for one position only.
+/// However far max_shift_mm allows, a position moves less than half the step
+/// between positions, so its via projects back onto it; positions that find
+/// no site that close are dropped.
 #[tokio::test]
-async fn planning_again_at_a_small_spacing_adds_nothing() {
-    let arguments = json!({ "spacing_mm": 2.5 });
-    let (_dir, _board, first) = fence(FIXTURE, arguments.clone()).await;
-    assert_eq!(first["status"], "planned", "{first:#}");
-    let far = first["shifted"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| e["shift_mm"].as_f64().unwrap().abs() > 1.25)
-        .count();
-    assert!(far > 0, "a shift beyond half the spacing: {first:#}");
-    let stitched = with_plan(FIXTURE, &first["plan"]);
-    let (_dir, _board, again) = fence(&stitched, arguments).await;
-    assert_eq!(again["planned_count"], 0, "{again:#}");
-    assert_eq!(again["status"], "already_stitched", "{again:#}");
-    // Every via of the first plan stands in for a position again. Which
-    // position a via shifted beyond half the spacing covers may differ from
-    // the first plan, so the dropped ones are compared by count.
-    assert_eq!(
-        again["existing_count"].as_u64().unwrap(),
-        first["planned_count"].as_u64().unwrap() + first["existing_count"].as_u64().unwrap(),
-        "{again:#}"
-    );
-    assert_eq!(again["dropped_count"], first["dropped_count"], "{again:#}");
-    let vias: Vec<P> = again["existing"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| point(&e["via"]))
-        .collect();
-    for (i, a) in vias.iter().enumerate() {
+async fn a_shift_stays_under_half_the_step() {
+    for spacing in [2.5, 5.0] {
+        let (_dir, _board, body) = fence(
+            FIXTURE,
+            json!({ "spacing_mm": spacing, "max_shift_mm": 10.0 }),
+        )
+        .await;
+        let step = body["loops"][0]["step_mm"].as_f64().unwrap();
+        let limit = body["loops"][0]["shift_limit_mm"].as_f64().unwrap();
+        assert!(limit < step / 2.0, "spacing {spacing}: {limit} {step}");
+        let shifts: Vec<f64> = body["shifted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["shift_mm"].as_f64().unwrap())
+            .collect();
+        assert!(!shifts.is_empty(), "spacing {spacing}: {body:#}");
         assert!(
-            !vias[i + 1..].contains(a),
-            "{a:?} covers two positions: {again:#}"
+            shifts.iter().all(|by| by.abs() <= limit + 1e-9),
+            "spacing {spacing}, step {step}: {shifts:?}"
         );
+        assert!(body["dropped_count"].as_u64().unwrap() > 0, "{body:#}");
+    }
+}
+
+/// A fence planned over the vias of another fence, at another spacing, is
+/// planned again unchanged: the existing vias off its positions cover the
+/// positions they project onto, and its own vias project back onto theirs.
+#[tokio::test]
+async fn planning_again_over_another_fence_adds_nothing() {
+    for (before, spacing) in [(3.3, 5.0), (7.5, 2.0), (5.0, 3.0)] {
+        let (_dir, _board, other) = fence(FIXTURE, json!({ "spacing_mm": before })).await;
+        let board = with_plan(FIXTURE, &other["plan"]);
+        let arguments = json!({ "spacing_mm": spacing });
+        let (_dir, _board, first) = fence(&board, arguments.clone()).await;
+        let case = format!("{before} then {spacing}");
+        assert!(
+            first["existing_count"].as_u64().unwrap() > 0,
+            "{case}: {first:#}"
+        );
+        // Each planned via keeps half the spacing from the vias already there.
+        for via in first["plan"]["vias"].as_array().unwrap() {
+            let at = point(&via["position"]);
+            for there in other["plan"]["vias"].as_array().unwrap() {
+                let d = dist(at, point(&there["position"]));
+                assert!(d >= spacing / 2.0, "{case}: {at:?} {d}: {first:#}");
+            }
+        }
+        let stitched = with_plan(&board, &first["plan"]);
+        let (_dir, _board, again) = fence(&stitched, arguments).await;
+        assert_eq!(again["planned_count"], 0, "{case}: {again:#}");
+        assert_eq!(
+            indices(&again, "dropped"),
+            indices(&first, "dropped"),
+            "{case}: {again:#}"
+        );
+    }
+}
+
+/// Gaps are measured from where an existing via stands along the path, not
+/// from the position it covers.
+#[tokio::test]
+async fn a_gap_is_measured_from_the_existing_via() {
+    let (_dir, _board, first) = fence(FIXTURE, json!({})).await;
+    let step = first["loops"][0]["step_mm"].as_f64().unwrap();
+    let top = point(&first["loops"][0]["start"]).1;
+    // A via on the top straight with a neighbour past it, moved 1.5 mm along
+    // the path (+x there): still within half a step of its position.
+    let mut plan = first["plan"].clone();
+    let vias = plan["vias"].as_array_mut().unwrap();
+    let on_top: Vec<usize> = (0..vias.len())
+        .filter(|&i| (point(&vias[i]["position"]).1 - top).abs() < 1e-6)
+        .collect();
+    assert!(on_top.len() >= 3, "{first:#}");
+    let moved = on_top[1];
+    let x = vias[moved]["position"]["x"].as_f64().unwrap() + 1.5;
+    vias[moved]["position"]["x"] = json!(x);
+    let board = with_plan(FIXTURE, &plan);
+    let (_dir, _board, again) = fence(&board, json!({ "max_gap_mm": step + 0.75 })).await;
+    assert_eq!(again["planned_count"], 0, "{again:#}");
+    let to_moved: Vec<&Value> = again["gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|g| dist(point(&g["to"]), (x, top)) < 1e-3)
+        .collect();
+    assert_eq!(to_moved.len(), 1, "{again:#}");
+    let length = to_moved[0]["length_mm"].as_f64().unwrap();
+    assert!((length - (step + 1.5)).abs() < 2e-3, "{length}: {again:#}");
+}
+
+/// Planning again on the board with a plan applied adds nothing and drops
+/// the same positions, whatever the spacing and the shift allowed.
+#[tokio::test]
+async fn planning_again_adds_nothing_for_any_spacing_or_shift() {
+    for spacing in [1.5, 2.0, 2.5, 3.0, 3.3, 4.0, 5.0, 7.5] {
+        for max_shift in [0.5, 2.0, 4.0] {
+            let arguments = json!({ "spacing_mm": spacing, "max_shift_mm": max_shift });
+            let (_dir, _board, first) = fence(FIXTURE, arguments.clone()).await;
+            let stitched = with_plan(FIXTURE, &first["plan"]);
+            let (_dir, _board, again) = fence(&stitched, arguments).await;
+            let case = format!("spacing {spacing}, max_shift {max_shift}");
+            assert_eq!(again["planned_count"], 0, "{case}: {again:#}");
+            assert_eq!(
+                again["existing_count"].as_u64().unwrap(),
+                first["planned_count"].as_u64().unwrap()
+                    + first["existing_count"].as_u64().unwrap(),
+                "{case}: {again:#}"
+            );
+            assert_eq!(
+                indices(&again, "dropped"),
+                indices(&first, "dropped"),
+                "{case}: {again:#}"
+            );
+        }
     }
 }
 
@@ -316,21 +396,20 @@ async fn a_larger_inset_or_spacing_is_followed() {
 
 #[tokio::test]
 async fn a_shifted_via_keeps_half_the_spacing_from_the_planned_ones() {
-    // With 10 mm to search, the positions in the rule area find clear sites
-    // past its ends, where the vias beside it already stand: each keeps
-    // spacing_mm / 2 from every planned via.
-    let (_dir, _board, body) = fence(FIXTURE, json!({ "max_shift_mm": 10.0 })).await;
+    // At a spacing of 3 mm the shifted positions come close to their
+    // neighbours: each keeps spacing_mm / 2 from every planned via.
+    let (_dir, _board, body) =
+        fence(FIXTURE, json!({ "spacing_mm": 3.0, "max_shift_mm": 10.0 })).await;
     let vias: Vec<P> = body["plan"]["vias"]
         .as_array()
         .unwrap()
         .iter()
         .map(|v| point(&v["position"]))
         .collect();
-    let shifted = indices(&body, "shifted");
-    assert!(shifted.contains(&29) || shifted.contains(&30), "{body:#}");
+    assert!(body["shifted_count"].as_u64().unwrap() > 0, "{body:#}");
     for (i, a) in vias.iter().enumerate() {
         for b in &vias[i + 1..] {
-            assert!(dist(*a, *b) >= 2.5, "{a:?} and {b:?}: {body:#}");
+            assert!(dist(*a, *b) >= 1.5, "{a:?} and {b:?}: {body:#}");
         }
     }
 }
@@ -511,29 +590,56 @@ async fn the_plan_passes_apply_copper_request_checks() {
 #[ignore = "needs a real kicad-cli"]
 async fn kicad_drc_finds_no_error_after_the_plan() {
     let cli = std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".into());
-    let errors = |report: &crate::tools::cli::DrcReport| -> Vec<String> {
-        report
-            .violations
+    // kicad-cli runs with a KiCad configuration of its own in a temporary
+    // directory, set for the child process only, so the test neither reads
+    // nor writes the user's KiCad settings (KICAD_CONFIG_HOME replaces the
+    // settings path on every platform: `PATHS::CalculateUserSettingsPath`,
+    // `common/paths.cpp`).
+    let config = tempfile::tempdir().unwrap();
+    let errors = |board: &Path| -> Vec<String> {
+        let report = board.with_extension("drc.json");
+        let status = std::process::Command::new(&cli)
+            .env("KICAD_CONFIG_HOME", config.path())
+            .args([
+                "pcb",
+                "drc",
+                "--format",
+                "json",
+                "--severity-all",
+                "--output",
+            ])
+            .arg(&report)
+            .arg(board)
+            .status()
+            .unwrap();
+        // kicad-cli exits 0 with or without violations (no --exit-code-violations).
+        assert!(status.success(), "kicad-cli: {status}");
+        let report: Value =
+            serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+        report["violations"]
+            .as_array()
+            .unwrap()
             .iter()
-            .filter(|v| v.severity == "error")
+            .filter(|v| v["severity"] == "error")
             .map(|v| {
-                let items: Vec<&str> = v.items.iter().map(|i| i.description.as_str()).collect();
-                format!("{}: {}", v.rule, items.join(" / "))
+                let items: Vec<&str> = v["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| i["description"].as_str().unwrap())
+                    .collect();
+                format!("{}: {}", v["type"].as_str().unwrap(), items.join(" / "))
             })
             .collect()
     };
     let (_dir, board, body) = fence(FIXTURE, json!({})).await;
-    let before = crate::tools::cli::run_drc(&cli, &board, false)
-        .await
-        .unwrap();
-    assert!(errors(&before).is_empty(), "{:#?}", errors(&before));
+    let before = errors(&board);
+    assert!(before.is_empty(), "{before:#?}");
 
     let stitched = with_plan(FIXTURE, &body["plan"]);
     std::fs::write(&board, &stitched).unwrap();
-    let after = crate::tools::cli::run_drc(&cli, &board, false)
-        .await
-        .unwrap();
-    assert!(errors(&after).is_empty(), "{:#?}", errors(&after));
+    let after = errors(&board);
+    assert!(after.is_empty(), "{after:#?}");
 
     // The control: 0.1 mm from J2's pad, and 0.79 mm from the top edge.
     let bad = json!({ "vias": [
@@ -541,10 +647,7 @@ async fn kicad_drc_finds_no_error_after_the_plan() {
         { "position": { "x": 145.0, "y": 50.79 }, "size": 0.6, "drill": 0.3, "net": "GND" },
     ]});
     std::fs::write(&board, with_plan(&stitched, &bad)).unwrap();
-    let control = crate::tools::cli::run_drc(&cli, &board, false)
-        .await
-        .unwrap();
-    let found = errors(&control);
+    let found = errors(&board);
     assert!(
         found
             .iter()
@@ -561,6 +664,48 @@ async fn kicad_drc_finds_no_error_after_the_plan() {
 
 fn loop_length(points: &[P]) -> f64 {
     LoopPath::new(points.to_vec()).length
+}
+
+/// A long slanted segment takes as many cells as its length, not its
+/// bounding box's area, and a clipped one only those inside the box; so a
+/// sharp corner, whose moved edges meet far away, is inset quickly.
+#[test]
+fn a_long_slanted_segment_takes_cells_by_its_length() {
+    let tip = [(0.0, 0.02), (0.02, 0.0), (100.0, 100.0)];
+    let entries: usize = segment_index(&tip, 1.62, None).values().map(Vec::len).sum();
+    // Two sides of about 141 mm, about 87 cells each by length, 3800 by area.
+    assert!(entries < 400, "{entries}");
+    let long = [(0.0, 0.0), (10_000.0, 10_000.0), (0.0, 1.0)];
+    let entries: usize = segment_index(&long, 1.0, Some(((0.0, 0.0), (10.0, 10.0))))
+        .values()
+        .map(Vec::len)
+        .sum();
+    assert!(entries < 100, "{entries}");
+    // The tip is thinner than the inset: no loop, and no 8 m long meeting
+    // point indexed on the way.
+    assert!(inset_path(&tip, 0.81).0.is_empty());
+}
+
+/// A segment on a cell's edge is in the cells on both sides of it, so one
+/// that meets it there shares a cell with it whichever way rounding goes.
+#[test]
+fn a_segment_on_a_cell_edge_is_in_the_cells_on_both_sides() {
+    let ring = [(0.2, 1.0), (0.8, 1.0), (1.0, 0.5)];
+    let index = segment_index(&ring, 1.0, None);
+    let cells_of = |i: usize| -> Vec<(i64, i64)> {
+        let mut cells: Vec<(i64, i64)> = index
+            .iter()
+            .filter(|(_, list)| list.contains(&i))
+            .map(|(cell, _)| *cell)
+            .collect();
+        cells.sort();
+        cells
+    };
+    // y = 1 exactly: rows 0 and 1.
+    assert_eq!(cells_of(0), [(0, 0), (0, 1)]);
+    // Ends at x = 1 exactly: columns 0 and 1.
+    assert!(cells_of(2).contains(&(1, 0)), "{:?}", cells_of(2));
+    assert!(cells_of(2).contains(&(0, 0)), "{:?}", cells_of(2));
 }
 
 /// The closed loops of the inset path, asserting that every chain closes.
