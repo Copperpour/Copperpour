@@ -1623,7 +1623,8 @@ async fn native_profile_same_footprint_both_sides_refuses_collapsed_image_sessio
     )
     .await;
     assert!(error, "{body}");
-    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert_eq!(body["error"]["path"], ses.display().to_string(), "{body}");
     let reason = body["error"]["reason"].as_str().unwrap_or_default();
     assert!(
         reason.contains("SES image for 'U2' changed from 'TO-252-2::1' to 'TO-252-2'"),
