@@ -3,7 +3,9 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::cli;
-use crate::tools::{extension_is, get_path, with_board_ipc_classified, ToolContext};
+use crate::tools::{
+    extension_is, get_path, with_bound_board_ipc_classified, BoardBinding, ToolContext,
+};
 use anyhow::Context;
 use prost::Message;
 use serde_json::json;
@@ -60,7 +62,7 @@ pub(super) async fn handle_plan_specctra_ses_import(
         .canonicalize()
         .with_context(|| format!("resolve board {}", board.display()))?;
     let board_for_ipc = board.clone();
-    let result = with_board_ipc_classified(ctx, &board, move |client, document| {
+    let result = with_bound_board_ipc_classified(ctx, &board, move |client, document| {
         let before = client.save_document_to_string_in(document.clone())?;
         let plan = crate::specctra_ses::parse_import_plan(
             &board_for_ipc,
@@ -76,7 +78,7 @@ pub(super) async fn handle_plan_specctra_ses_import(
     })
     .await?;
     match result {
-        Ok(plan) => Ok(CallToolResult::json(&json!({
+        Ok(BoardBinding::Bound(plan)) => Ok(CallToolResult::json(&json!({
             "success": true,
             "method": "strict_dry_run",
             "board": board,
@@ -95,6 +97,9 @@ pub(super) async fn handle_plan_specctra_ses_import(
             "vias": plan.vias,
             "mutated": false
         }))),
+        Ok(BoardBinding::Unserved { absence, message }) => {
+            Ok(crate::tools::ipc_unserved_result(absence, &message))
+        }
         Err(failure) => {
             if let Some((status, message)) = crate::tools::unready_status(&failure) {
                 return Ok(crate::tools::ipc_unready_result(
@@ -240,7 +245,7 @@ pub(super) async fn handle_apply_specctra_ses(
     let cli_path = ctx.config.kicad_cli.clone();
     let runtime = tokio::runtime::Handle::current();
 
-    let result = with_board_ipc_classified(ctx, &board, move |client, document| {
+    let result = with_bound_board_ipc_classified(ctx, &board, move |client, document| {
         let open_boards = client.get_open_board_paths()?;
         if open_boards.len() != 1 {
             anyhow::bail!(
@@ -451,7 +456,7 @@ pub(super) async fn handle_apply_specctra_ses(
     .await?;
 
     match result {
-        Ok(Ok(evidence)) => {
+        Ok(BoardBinding::Bound(Ok(evidence))) => {
             const DRC_FINDINGS_LIMIT: usize = 50;
             let bounded =
                 crate::tools::BoundedList::new(&evidence.drc_findings, DRC_FINDINGS_LIMIT);
@@ -496,7 +501,10 @@ pub(super) async fn handle_apply_specctra_ses(
                 "zone_refill": zone_refill(&evidence.zones)
             })))
         }
-        Ok(Err(result)) => Ok(result),
+        Ok(BoardBinding::Bound(Err(result))) => Ok(result),
+        Ok(BoardBinding::Unserved { absence, message }) => {
+            Ok(crate::tools::ipc_unserved_result(absence, &message))
+        }
         Err(failure @ copperpour_ipc::IpcFailure::ItemRejected { .. }) => {
             Ok(crate::tools::ipc_failure_result(failure))
         }

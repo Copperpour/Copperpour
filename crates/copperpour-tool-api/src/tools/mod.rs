@@ -1243,17 +1243,6 @@ pub fn ipc_unserved_result(absence: BoardEditorAbsence, message: &str) -> CallTo
     )
 }
 
-pub fn ipc_unserved_handler_error(absence: BoardEditorAbsence, message: String) -> CallToolResult {
-    let recovery = ipc_recovery::for_board_editor_absence(absence, &message);
-    CallToolResult::error_kind_with_recovery(
-        crate::mcp::error::ToolErrorKind::HandlerError {
-            reason: message.clone(),
-        },
-        message,
-        recovery,
-    )
-}
-
 pub fn ipc_uncertain_result(message: &str) -> CallToolResult {
     ipc_uncertain_result_with_recovery(message, ipc_recovery::for_ipc_outcome_unknown(message))
 }
@@ -1270,48 +1259,6 @@ pub fn ipc_uncertain_result_with_recovery(
         },
         format!("{message}. Do not repeat the mutation or edit the saved file. Inspect the requested live board and reconcile any applied work before retrying. Automatic recovery has not been established."),
         recovery,
-    )
-}
-
-/// Run a board-targeted IPC call and remember the requested board as soon as
-/// KiCad positively identifies it. Observation happens before `f`, so a later
-/// command rejection, timeout, or editor crash cannot make the next file
-/// fallback treat this board as never having been live.
-///
-/// `f` receives the document KiCad resolved, exactly as
-/// [`with_bound_board_ipc_classified`] hands it over — asking for it again
-/// costs a second `GetOpenDocuments` (#676). The difference between the two
-/// helpers is only what an endpoint that served no board becomes: here it is
-/// flattened into a rejection, for the callers that had no name for it.
-pub async fn with_board_ipc_classified<T, F>(
-    ctx: &ToolContext<impl ContextFlavor>,
-    board_path: &std::path::Path,
-    f: F,
-) -> anyhow::Result<Result<T, copperpour_ipc::IpcFailure>>
-where
-    T: Send + 'static,
-    F: FnOnce(
-            &copperpour_ipc::client::KiCadIpcClient,
-            copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
-        ) -> anyhow::Result<T>
-        + Send
-        + 'static,
-{
-    Ok(
-        match with_bound_board_ipc_classified(ctx, board_path, f).await? {
-            Ok(BoardBinding::Bound(value)) => Ok(value),
-            // Preserved, not decided. Every caller of this helper saw an
-            // endpoint that served no board as a plain rejection before those
-            // cases were given names, and this does not change what any of
-            // them do with it.
-            Ok(BoardBinding::Unserved { message, .. }) => {
-                Err(copperpour_ipc::IpcFailure::Rejected {
-                    message,
-                    status: None,
-                })
-            }
-            Err(failure) => Err(failure),
-        },
     )
 }
 
@@ -1599,14 +1546,17 @@ fn unresolved_board_candidates(
     copperpour_ipc::IpcFailure::Target { error, message }
 }
 
-/// As [`with_board_ipc_classified`], handing `f` the document KiCad resolved
-/// rather than leaving it to ask again.
+/// Run a board-targeted IPC call and remember the requested board as soon as
+/// KiCad positively identifies it. Observation happens before `f`, so a later
+/// command rejection, timeout, or editor crash cannot make the next file
+/// fallback treat this board as never having been live.
 ///
-/// Targeting is the whole point of this helper, and a closure that re-derives
-/// its own document pays a second `GetOpenDocuments` for the privilege. So
-/// does a `KiCadIpcClient` method with no document argument: it asks again,
-/// then reselects the bound board or fails with `StaleDocument` if that board
-/// has since closed.
+/// `f` receives the document KiCad resolved rather than leaving it to ask
+/// again. Targeting is the whole point of this helper, and a closure that
+/// re-derives its own document pays a second `GetOpenDocuments` for the
+/// privilege. So does a `KiCadIpcClient` method with no document argument:
+/// it asks again, then reselects the bound board or fails with
+/// `StaleDocument` if that board has since closed.
 pub async fn with_bound_board_ipc_classified<T, F>(
     ctx: &ToolContext<impl ContextFlavor>,
     board_path: &std::path::Path,

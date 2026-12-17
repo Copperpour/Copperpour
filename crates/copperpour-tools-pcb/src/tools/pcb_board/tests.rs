@@ -28,9 +28,8 @@ use super::*;
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::live_board::{self};
-#[cfg(test)]
-use crate::tools::with_board_ipc_classified;
 use crate::tools::ToolContext;
+use crate::tools::{with_bound_board_ipc_classified, BoardBinding};
 use copperpour_ipc::builders;
 use copperpour_sexp::{parser::parse_sexp, writer::find_direct_child_blocks, SexpError};
 use serde_json::json;

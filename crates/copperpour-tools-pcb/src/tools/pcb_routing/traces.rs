@@ -199,7 +199,7 @@ pub(super) async fn handle_delete_trace(
     {
         Ok(BoardBinding::Bound(deleted)) => deleted,
         Ok(BoardBinding::Unserved { absence, message }) => {
-            return Ok(crate::tools::ipc_unserved_handler_error(absence, message));
+            return Ok(crate::tools::ipc_unserved_result(absence, &message));
         }
         Err(error) => return Ok(crate::tools::ipc_failure_result(error)),
     };
@@ -323,7 +323,7 @@ pub(super) async fn handle_modify_trace(
     {
         Ok(BoardBinding::Bound(outcome)) => outcome,
         Ok(BoardBinding::Unserved { absence, message }) => {
-            return Ok(crate::tools::ipc_unserved_handler_error(absence, message));
+            return Ok(crate::tools::ipc_unserved_result(absence, &message));
         }
         Err(failure) => return Ok(crate::tools::ipc_failure_result(failure)),
     };

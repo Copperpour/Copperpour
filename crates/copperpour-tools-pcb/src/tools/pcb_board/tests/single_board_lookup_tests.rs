@@ -1,6 +1,6 @@
 //! One board read is one board lookup (#676).
 //!
-//! `with_board_ipc_classified` resolves the requested board before it runs
+//! `with_bound_board_ipc_classified` resolves the requested board before it runs
 //! its closure and hands the document over. A closure that calls
 //! `find_open_board` itself instead would pay a second `GetOpenDocuments`,
 //! each on its own socket, for a document it had already been given. The

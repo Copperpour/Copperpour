@@ -70,7 +70,7 @@ pub(super) enum FootprintPlacementUpdate {
 /// The handlers have to tell a caller's mistake — a reference that is not on
 /// this board — from a board Copperpour declines to edit, from a genuine I/O
 /// failure, and report each differently. Deciding that by matching on the
-/// error's message text is exactly what [`with_board_ipc_classified`]'s contract
+/// error's message text is exactly what [`crate::tools::with_bound_board_ipc_classified`]'s contract
 /// forbids two screens up, and it left every case except the missing
 /// reference surfacing as an unstructured `handler_error` (#194's class).
 #[derive(Debug)]
