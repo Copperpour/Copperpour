@@ -304,6 +304,153 @@ async fn add_layer_refusals_add_no_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+/// #1573: an SVG that cannot be read, or is not SVG text, is refused before
+/// the board is touched and files no report; it used to be a captured
+/// `handler_error`.
+#[tokio::test]
+async fn import_svg_logo_unreadable_or_malformed_svg_adds_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+    let before = std::fs::read_to_string(&board).unwrap();
+    let missing = dir.path().join("missing.svg");
+    let text = dir.path().join("text.svg");
+    std::fs::write(&text, "not an svg at all").unwrap();
+    let png = dir.path().join("logo.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "pcb_board"})).await;
+    assert!(!is_error, "{body}");
+
+    let missing_error = std::fs::read(&missing).unwrap_err();
+    for (svg, kind, message) in [
+        (
+            &missing,
+            "file_not_found",
+            format!(
+                "SVG file '{}' could not be read: {missing_error}. Nothing was written; check \
+                 the path and retry.",
+                missing.display()
+            ),
+        ),
+        (
+            &text,
+            "invalid_argument",
+            format!(
+                "SVG file '{}' cannot be imported (Failed to parse SVG: SVG data parsing failed \
+                 cause unknown token at 1:1); nothing was written. Pass a plain SVG file and retry.",
+                text.display()
+            ),
+        ),
+        (
+            &png,
+            "invalid_argument",
+            format!(
+                "SVG file '{}' cannot be imported (Not UTF-8 text: invalid utf-8 sequence of 1 \
+                 bytes from index 0); nothing was written. Pass a plain SVG file and retry.",
+                png.display()
+            ),
+        ),
+    ] {
+        let arguments = json!({"board": board, "svg": svg, "width_mm": 10.0});
+        let (is_error, body) = call_tool(&handler, "import_svg_logo", arguments).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], kind, "{body}");
+        assert_eq!(body["message"], message, "{body}");
+        if kind == "invalid_argument" {
+            assert_eq!(body["error"]["field"], "svg", "{body}");
+        } else {
+            assert_eq!(body["error"]["path"], missing.display().to_string(), "{body}");
+        }
+        assert!(handler.issue_reporter().list_pending().is_empty());
+    }
+
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), before);
+    assert!(events.lock().unwrap().is_empty());
+}
+
+/// #1573: with no KiCad holding the board, a missing board or a directory
+/// given as the board is refused on the saved-file path and files no report;
+/// both used to be a captured `handler_error`.
+#[tokio::test]
+async fn import_svg_logo_missing_or_directory_board_adds_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let svg = dir.path().join("logo.svg");
+    std::fs::write(
+        &svg,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <path d="M0 0 L100 0 L100 100 L0 100 Z"/>
+        </svg>"##,
+    )
+    .unwrap();
+    let missing = dir.path().join("missing.kicad_pcb");
+    let folder = dir.path().join("board.kicad_pcb");
+    std::fs::create_dir(&folder).unwrap();
+    // No KiCad answers, so the write takes the saved-file path.
+    let (handler, events) = make_handler_with_server_config(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        ServerConfig {
+            ipc_address: format!("ipc://{}", dir.path().join("no-kicad-here.sock").display()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "pcb_board"})).await;
+    assert!(!is_error, "{body}");
+
+    let arguments = json!({"board": missing, "svg": svg, "width_mm": 10.0});
+    let (is_error, body) = call_tool(&handler, "import_svg_logo", arguments).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+    assert_eq!(
+        body["error"]["path"],
+        missing.display().to_string(),
+        "{body}"
+    );
+    assert_eq!(
+        body["message"],
+        format!("Board file not found: '{}'", missing.display()),
+        "{body}"
+    );
+    assert!(!missing.exists());
+
+    let arguments = json!({"board": folder, "svg": svg, "width_mm": 10.0});
+    let (is_error, body) = call_tool(&handler, "import_svg_logo", arguments).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "board", "{body}");
+    assert_eq!(
+        body["message"],
+        format!(
+            "Argument 'board' is invalid: expected a .kicad_pcb file, got a directory: '{}'; \
+             nothing was written",
+            folder.display()
+        ),
+        "{body}"
+    );
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+}
+
 /// #856: a non-boolean `include_schema` is an expected refusal, so with
 /// capture active it files no report.
 #[tokio::test]
