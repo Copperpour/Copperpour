@@ -24,6 +24,8 @@ enum Fault {
     RefuseBegin,
     RefuseCreate,
     RefusePublish,
+    /// Refuse the publish and then the drop.
+    RefusePublishAndDrop,
     /// Answer the publish with `AS_OK` but a reply of the wrong type.
     MistypedPublish,
 }
@@ -85,7 +87,9 @@ async fn outline_over_kicad(fault: Fault) -> (serde_json::Value, bool, Seen) {
                 let end = cmd::EndCommit::decode(command.value.as_slice()).unwrap();
                 log.end_actions.push(end.action);
                 let publish = end.action == CommitAction::CmaCommit as i32;
-                if fault == Fault::RefusePublish && publish {
+                if (fault == Fault::RefusePublish && publish)
+                    || fault == Fault::RefusePublishAndDrop
+                {
                     return answer(ApiStatusCode::AsBadRequest, None);
                 }
                 if fault == Fault::MistypedPublish && publish {
@@ -216,8 +220,9 @@ async fn fails_with(
 }
 
 /// A refusal before the batch, of the whole batch, or of its publication
-/// fails, after a drop request once the commit is open; a publish answered
-/// with a reply of the wrong type is uncertain and is not dropped blindly.
+/// fails, after a drop request once the commit is open. A publish whose drop
+/// is refused too, or one answered with a reply of the wrong type, is
+/// uncertain; the latter is not dropped blindly.
 #[tokio::test]
 async fn a_failed_commit_step_fails_without_touching_the_file() {
     let commit = CommitAction::CmaCommit as i32;
@@ -246,6 +251,14 @@ async fn a_failed_commit_step_fails_without_touching_the_file() {
         &[commit, drop],
         "handler_error",
         "failed to publish KiCad commit; changes dropped",
+    )
+    .await;
+    fails_with(
+        Fault::RefusePublishAndDrop,
+        &published_then_dropped,
+        &[commit, drop],
+        "ipc_outcome_unknown",
+        "publish failed; rollback also failed",
     )
     .await;
     fails_with(
