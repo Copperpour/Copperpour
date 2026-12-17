@@ -1582,10 +1582,12 @@ async fn field_placement_never_rewrites_a_value_that_looks_like_a_placement() {
 
 #[tokio::test]
 async fn field_placement_hides_an_inline_field_without_copying_its_line() {
-    let (_dir, path) = eeschema_fixture();
-    let sheet = std::fs::read_to_string(&path)
-        .unwrap()
-        .replace("\r\n", "\n");
+    use crate::test_support::{read_fixture, temp_file};
+
+    let native = "field_hide_kicad10.kicad_sch";
+    // In the issue's ECC83 sheet, effects immediately follows the position.
+    let demo = "ecc83-pp.kicad_sch";
+    let sheet = read_fixture("ecc83_multiunit.kicad_sch").replace("\r\n", "\n");
     let at = "(at 154.94 127 90)";
     let value = "\n\t\t(property \"Value\" \"1.5K\"";
     let original = format!("{value}\n\t\t\t{at}");
@@ -1596,16 +1598,17 @@ async fn field_placement_hides_an_inline_field_without_copying_its_line() {
     // The private property also shares a line with the previous field's closing ')'.
     let private = format!("{before} (property private \"Note\" \"bench\" {at}){original}{after}");
     let handler = served_edit_handler().await;
-    for (field, input, prefix, separator) in [
-        ("Value", format!("{inline}{after}"), "\n\t\t\t", ""),
-        ("Value", spaced, "\n    ", ""),
-        ("Value", compact, "\r\n\t\t\t", "\r\n"),
-        ("Note", private, "\n\t\t\t", "\n"),
+    for (name, field, input, prefix, separator) in [
+        (native, "Value", read_fixture(native), "\n\t\t\t", ""),
+        (demo, "Value", format!("{inline}{after}"), "\n\t\t\t", ""),
+        (demo, "Value", spaced, "\n    ", ""),
+        (demo, "Value", compact, "\r\n\t\t\t", "\r\n"),
+        (demo, "Note", private, "\n\t\t\t", "\n"),
     ] {
         let hidden = input.replacen(at, &format!("{at}{prefix}(hide yes){separator}"), 1);
         // Showing a compact field leaves the new break before the next token.
         let shown = input.replacen(at, &format!("{at}{separator}"), 1);
-        std::fs::write(&path, &input).unwrap();
+        let (_dir, path) = temp_file(name, input);
         for (hide, expected) in [(true, &hidden), (false, &shown), (true, &hidden)] {
             let (failed, result) = call_served_edit(
                 &handler,
@@ -1619,7 +1622,7 @@ async fn field_placement_hides_an_inline_field_without_copying_its_line() {
             let written = std::fs::read_to_string(&path).unwrap();
             assert!(
                 &written == expected,
-                "{field} hide={hide} prefix={prefix:?} separator={separator:?}"
+                "{name} {field} hide={hide} prefix={prefix:?} separator={separator:?}"
             );
         }
     }
