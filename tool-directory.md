@@ -53,7 +53,7 @@ and Windows servers do not.
 
 | Tool | Purpose |
 |------|---------|
-| `get_installation_info` | Report the serving build version and commit, executable path, verified install source, on-disk binary version, cached KiCad CLI and IPC prerequisite health with an explicit refresh option, redacted IPC endpoint provenance, proven stale-process evidence, platform-specific restart guidance, and whether installed skills, agents, and hooks match this build's bundle. |
+| `get_installation_info` | Report the serving build version and commit, executable path, verified install source, on-disk binary version, cached KiCad CLI and IPC prerequisite health with an explicit refresh option, redacted IPC endpoint provenance, proven stale-process evidence, platform-specific restart guidance, and whether installed skills, agents, and hooks match this build's bundle, inspected on each call. |
 
 ### Issue reporting
 
