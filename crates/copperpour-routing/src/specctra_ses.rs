@@ -20,6 +20,60 @@ const UM_PER_MM: f64 = 1_000.0;
 pub const CUSTOM_RULES_NOT_CARRIED: &str = "custom DRC rules are not carried to the \
      router, so Copperpour cannot vouch for routes against them";
 
+/// A refusal of what [`parse_import_plan`] was given, as opposed to a failure
+/// to read the live board: the input at fault, and why. The tools find it by
+/// type, never by its text (#1621).
+#[derive(Debug)]
+pub struct SesImportRefusal {
+    pub input: SesImportInput,
+    pub reason: String,
+}
+
+/// The input a [`SesImportRefusal`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SesImportInput {
+    /// The reverse manifest is malformed, or is not one this import can use.
+    Manifest,
+    /// The session is malformed, or does not fit its manifest.
+    Session,
+    /// The manifest no longer matches the live board or its project.
+    Board,
+}
+
+impl std::fmt::Display for SesImportRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for SesImportRefusal {}
+
+/// `bail!` for a refusal of one input.
+macro_rules! refuse {
+    ($input:ident, $($message:tt)+) => {
+        return Err(SesImportRefusal {
+            input: SesImportInput::$input,
+            reason: format!($($message)+),
+        }
+        .into())
+    };
+}
+
+/// Makes a failure of a step that reads only `input` a refusal of it, unless
+/// the failure already names its own input.
+fn refusal_of(input: SesImportInput) -> impl FnOnce(anyhow::Error) -> anyhow::Error {
+    move |error| {
+        if error.is::<SesImportRefusal>() {
+            return error;
+        }
+        SesImportRefusal {
+            input,
+            reason: format!("{error:#}"),
+        }
+        .into()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SesImportPlan {
     pub board_path: String,
@@ -223,10 +277,24 @@ pub fn parse_import_plan(
     manifest_source: &str,
     ses_source: &str,
 ) -> Result<SesImportPlan> {
-    let manifest: Manifest =
-        serde_json::from_str(manifest_source).context("parse Specctra reverse manifest")?;
+    let manifest: Manifest = serde_json::from_str(manifest_source)
+        .context("parse Specctra reverse manifest")
+        .map_err(refusal_of(SesImportInput::Manifest))?;
     validate_manifest(board_path, board_source, &manifest)?;
+    let expected_base = board_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .context("board path has no UTF-8 file stem")?;
+    plan_session(expected_base, manifest, ses_source).map_err(refusal_of(SesImportInput::Session))
+}
 
+/// The plan `ses_source` gives, read against its validated manifest: every
+/// failure is a refusal of the session unless it names the manifest.
+fn plan_session(
+    expected_base: &str,
+    manifest: Manifest,
+    ses_source: &str,
+) -> Result<SesImportPlan> {
     let root = parse_sexp(ses_source).context("parse Specctra SES")?;
     require_head(&root, "session")?;
     require_direct_shape(&root, 1, &["base_design", "placement", "was_is", "routes"])?;
@@ -234,10 +302,6 @@ pub fn parse_import_plan(
 
     let base_design = one_child(&root, "base_design")?;
     require_direct_shape(base_design, 1, &[])?;
-    let expected_base = board_path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .context("board path has no UTF-8 file stem")?;
     let actual_base = atom(base_design, 1, "base_design name")?;
     // Freerouting's native MCP stores the uploaded DSN under its generated job
     // id and writes that id as both the session name and base_design. The exact
@@ -296,33 +360,40 @@ fn validate_manifest(board_path: &Path, board_source: &str, manifest: &Manifest)
     // Schema 1 predates pad UUIDs; it never had a repeated pad number, so its
     // pins are still checked, by number (#338).
     if !(1..=crate::specctra::MANIFEST_SCHEMA_VERSION).contains(&manifest.schema_version) {
-        bail!(
+        refuse!(
+            Manifest,
             "unsupported Specctra manifest schema {}",
             manifest.schema_version
         );
     }
     if manifest.dsn_pin_names == crate::specctra::DsnPinNames::Kicad && manifest.schema_version < 8
     {
-        bail!(
+        refuse!(
+            Manifest,
             "manifest records KiCad's DSN pin names under schema {}, before 8",
             manifest.schema_version
         );
     }
     if manifest.coordinate_unit != "um" || manifest.resolution != 10 {
-        bail!(
+        refuse!(
+            Manifest,
             "unsupported manifest coordinate system: {} resolution {}",
             manifest.coordinate_unit,
             manifest.resolution
         );
     }
     if manifest.supported_profile.custom_rules {
-        bail!("{CUSTOM_RULES_NOT_CARRIED}: the manifest records custom rules");
+        refuse!(
+            Manifest,
+            "{CUSTOM_RULES_NOT_CARRIED}: the manifest records custom rules"
+        );
     }
     // Rules the export accepted as unbreakable by routing hold only for the
     // file it read: the project's rules file must still have its hash.
     if let Some(recorded) = &manifest.router_invariant_rules {
         if manifest.schema_version < 7 {
-            bail!(
+            refuse!(
+                Manifest,
                 "manifest records custom rules under schema {}, before 7",
                 manifest.schema_version
             );
@@ -332,7 +403,8 @@ fn validate_manifest(board_path: &Path, board_source: &str, manifest: &Manifest)
             .map(|bytes| sha256_hex(&bytes))
             .ok();
         if current.as_deref() != Some(recorded.rules_sha256.as_str()) {
-            bail!(
+            refuse!(
+                Board,
                 "{CUSTOM_RULES_NOT_CARRIED}: the custom rules file {} changed or is gone since \
                  the export, which accepted only rules [{}]",
                 rules_path.display(),
@@ -348,7 +420,10 @@ fn validate_manifest(board_path: &Path, board_source: &str, manifest: &Manifest)
         || manifest.supported_profile.outline.is_empty()
         || manifest.supported_profile.pad_shapes.is_empty()
     {
-        bail!("manifest does not describe the supported first routing profile");
+        refuse!(
+            Manifest,
+            "manifest does not describe the supported first routing profile"
+        );
     }
     let (locked_track_count, locked_via_count) = locked_routing_counts(board_source)?;
     let has_locked_routing = locked_track_count > 0 || locked_via_count > 0;
@@ -356,30 +431,55 @@ fn validate_manifest(board_path: &Path, board_source: &str, manifest: &Manifest)
         || manifest.supported_profile.locked_track_count != locked_track_count
         || manifest.supported_profile.locked_via_count != locked_via_count
     {
-        bail!("manifest locked-routing inventory does not match the live board snapshot");
+        refuse!(
+            Board,
+            "manifest locked-routing inventory does not match the live board snapshot"
+        );
     }
     // Schemas 1 and 2 had no zones; from 3 the inventory is the live board's.
     if manifest.supported_profile.copper_zones == manifest.zones.is_empty()
         || (manifest.schema_version < 3 && !manifest.zones.is_empty())
     {
-        bail!("manifest copper-zone flag does not match its zone inventory");
+        refuse!(
+            Manifest,
+            "manifest copper-zone flag does not match its zone inventory"
+        );
     }
-    if crate::specctra::board_zone_inventory(board_source)? != manifest.zones {
-        bail!("manifest copper-zone inventory does not match the live board snapshot");
+    // The export reads the zones and rule areas the same way, and the board
+    // parsed above, so what these readers refuse the board has gained since.
+    if crate::specctra::board_zone_inventory(board_source)
+        .map_err(refusal_of(SesImportInput::Board))?
+        != manifest.zones
+    {
+        refuse!(
+            Board,
+            "manifest copper-zone inventory does not match the live board snapshot"
+        );
     }
     // Schemas 1 to 4 had no rule areas; from 5 the inventory is the live board's.
     if manifest.supported_profile.rule_areas == manifest.rule_areas.is_empty()
         || (manifest.schema_version < 5 && !manifest.rule_areas.is_empty())
     {
-        bail!("manifest rule-area flag does not match its rule-area inventory");
+        refuse!(
+            Manifest,
+            "manifest rule-area flag does not match its rule-area inventory"
+        );
     }
-    if crate::specctra::board_rule_area_inventory(board_source)? != manifest.rule_areas {
-        bail!("manifest rule-area inventory does not match the live board snapshot");
+    if crate::specctra::board_rule_area_inventory(board_source)
+        .map_err(refusal_of(SesImportInput::Board))?
+        != manifest.rule_areas
+    {
+        refuse!(
+            Board,
+            "manifest rule-area inventory does not match the live board snapshot"
+        );
     }
     let requested = canonical_existing(board_path)?;
-    let recorded = canonical_existing(Path::new(&manifest.board_path))?;
+    let recorded = canonical_existing(Path::new(&manifest.board_path))
+        .map_err(refusal_of(SesImportInput::Board))?;
     if requested != recorded {
-        bail!(
+        refuse!(
+            Board,
             "manifest board '{}' does not match requested board '{}'",
             recorded.display(),
             requested.display()
@@ -387,13 +487,16 @@ fn validate_manifest(board_path: &Path, board_source: &str, manifest: &Manifest)
     }
     let actual_hash = sha256_hex(board_source.as_bytes());
     if actual_hash != manifest.source_sha256 {
-        bail!(
+        refuse!(
+            Board,
             "live board revision does not match routing manifest (expected {}, got {})",
             manifest.source_sha256,
             actual_hash
         );
     }
-    validate_manifest_relations(manifest)?;
+    validate_manifest_relations(manifest).map_err(refusal_of(SesImportInput::Manifest))?;
+    // The board is now the revision the export read, so where its pads and the
+    // manifest differ, the manifest is at fault.
     validate_pins_against_board(board_source, manifest)
 }
 
@@ -422,19 +525,24 @@ fn validate_pins_against_board(board_source: &str, manifest: &Manifest) -> Resul
         )
     };
     if board.len() != manifest.components.len() {
-        bail!("routing manifest pins do not match the live board's footprints");
+        refuse!(
+            Manifest,
+            "routing manifest pins do not match the live board's footprints"
+        );
     }
     for component in &manifest.components {
-        let live = board.get(&component.kiid).with_context(|| {
-            format!(
+        let Some(live) = board.get(&component.kiid) else {
+            refuse!(
+                Manifest,
                 "routing manifest component {} is not on the live board",
                 component.reference
-            )
-        })?;
+            );
+        };
         // The side is an import-owned check: the SES placement is compared
         // with the manifest, and the manifest with the board, in every mode.
         if component.side != live.side {
-            bail!(
+            refuse!(
+                Manifest,
                 "routing manifest places {} on the {} side, the live board on the {} side",
                 component.reference,
                 component.side,
@@ -465,7 +573,8 @@ fn validate_pins_against_board(board_source: &str, manifest: &Manifest) -> Resul
                         .map(|pin| (&pin.pad_number, &pin.dsn_pin)),
                 );
         if expected != recorded || !names_match {
-            bail!(
+            refuse!(
+                Manifest,
                 "routing manifest pins of {} do not match its pads on the live board",
                 component.reference
             );
@@ -483,7 +592,8 @@ fn validate_pins_against_board(board_source: &str, manifest: &Manifest) -> Resul
             .collect::<Vec<_>>();
         recorded.sort();
         if live.non_copper_pads != recorded {
-            bail!(
+            refuse!(
+                Manifest,
                 "routing manifest pads on no copper layer of {} do not match the live board",
                 component.reference
             );
@@ -507,7 +617,8 @@ fn validate_pins_against_board(board_source: &str, manifest: &Manifest) -> Resul
             .collect::<Vec<_>>();
         recorded.sort();
         if live.holes != recorded {
-            bail!(
+            refuse!(
+                Manifest,
                 "routing manifest non-plated holes of {} do not match the live board",
                 component.reference
             );
@@ -528,19 +639,26 @@ fn numbered_names<'a>(
 fn locked_routing_counts(board_source: &str) -> Result<(usize, usize)> {
     let tree =
         parse_sexp(board_source).context("parse KiCad board for locked-routing inventory")?;
+    // The export refuses each of these, so the board has changed since.
     if !tree.find_all("arc").is_empty() {
-        bail!("live board contains an unsupported routed arc");
+        refuse!(Board, "live board contains an unsupported routed arc");
     }
     let tracks = tree.find_all("segment");
     if tracks
         .iter()
         .any(|track| track.find_str("locked") != Some("yes"))
     {
-        bail!("live board contains an existing track segment that is not locked");
+        refuse!(
+            Board,
+            "live board contains an existing track segment that is not locked"
+        );
     }
     let vias = tree.find_all("via");
     if vias.iter().any(|via| via.find_str("locked") != Some("yes")) {
-        bail!("live board contains an existing via that is not locked");
+        refuse!(
+            Board,
+            "live board contains an existing via that is not locked"
+        );
     }
     Ok((tracks.len(), vias.len()))
 }
@@ -820,7 +938,10 @@ fn validate_library(node: &SexpNode, resolution: f64, manifest: &Manifest) -> Re
             || expected.size_x_um != expected.size_y_um
             || expected.drill_um.is_none()
         {
-            bail!("manifest via padstack '{name}' is not a supported round through via");
+            refuse!(
+                Manifest,
+                "manifest via padstack '{name}' is not a supported round through via"
+            );
         }
         if !observed.insert(name.to_string()) {
             bail!("SES library repeats padstack '{name}'");
@@ -1070,7 +1191,11 @@ fn parse_network(
                 padstack_name: padstack_name.to_string(),
                 x_mm,
                 y_mm,
-                drill_mm: padstack.drill_um.context("manifest via has no drill")? as f64
+                drill_mm: padstack
+                    .drill_um
+                    .context("manifest via has no drill")
+                    .map_err(refusal_of(SesImportInput::Manifest))?
+                    as f64
                     / UM_PER_MM,
                 size_mm: padstack.size_x_um as f64 / UM_PER_MM,
             });
@@ -2231,6 +2356,101 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("revision"), "{error}");
+    }
+
+    /// Each refusal names the input at fault, for the tools to type it
+    /// (#1621); a live board whose text does not parse names none.
+    #[test]
+    fn each_refusal_names_the_input_at_fault() {
+        use SesImportInput::{Board, Manifest, Session};
+        fn edited(manifest: &str, edit: impl FnOnce(&mut serde_json::Value)) -> String {
+            let mut manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
+            edit(&mut manifest);
+            manifest.to_string()
+        }
+        fn via_padstacks(manifest: &mut serde_json::Value) -> Vec<&mut serde_json::Value> {
+            let padstacks = manifest["padstacks"].as_array_mut().unwrap().iter_mut();
+            padstacks
+                .filter(|padstack| padstack["purpose"] == "via")
+                .collect()
+        }
+        let (dir, board, source, manifest) = fixture();
+        let repeated = edited(&manifest, |m| {
+            m["padstacks"][1]["name"] = m["padstacks"][0]["name"].clone();
+        });
+        let schema = edited(&manifest, |m| m["schema_version"] = 99.into());
+        // The board is the exported revision, so a pad that differs is the
+        // manifest's.
+        let other_pad = edited(&manifest, |m| {
+            m["components"][0]["pads"][0]["pad_uuid"] =
+                "00000000-0000-0000-0000-000000000000".into();
+        });
+        // Found while the session is read, but the manifest's.
+        let square = edited(&manifest, |m| {
+            via_padstacks(m)
+                .into_iter()
+                .for_each(|v| v["shape"] = "square".into());
+        });
+        let no_drill = edited(&manifest, |m| {
+            via_padstacks(m)
+                .into_iter()
+                .for_each(|v| v["drill_um"] = serde_json::Value::Null);
+        });
+        let sample = sample_ses();
+        let unlisted = format!(
+            "{}(library_out)\n    {}",
+            &sample[..sample.find("(library_out").unwrap()],
+            &sample[sample.find("(network_out").unwrap()..]
+        );
+        // What the export refuses, or what has changed on the board since.
+        // A space after the closing parenthesis, which KiCad never writes:
+        // another revision.
+        let changed = format!("{source} ");
+        let locked = edited(&manifest, |m| {
+            m["supported_profile"]["locked_track_count"] = 1.into();
+        });
+        // KiCad's import of a session, its tracks unlocked.
+        let unlocked = include_str!(
+            "../../copperpour-core/tests/fixtures/specctra_native_circle.native-applied.kicad_pcb"
+        );
+        // A rule area in each of four footprints, no routing.
+        let zoned = include_str!(
+            "../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/footprint_rule_areas_kicad10.kicad_pcb"
+        );
+        let gone = edited(&manifest, |m| {
+            m["board_path"] = dir
+                .path()
+                .join("gone.kicad_pcb")
+                .display()
+                .to_string()
+                .into();
+        });
+        let other = dir.path().join("other.kicad_pcb");
+        std::fs::write(&other, &source).unwrap();
+        let elsewhere = edited(&manifest, |m| {
+            m["board_path"] = other.display().to_string().into();
+        });
+        let (source, manifest) = (source.as_str(), manifest.as_str());
+        for (case, board_source, manifest, ses, input) in [
+            ("JSON", source, "{", sample, Some(Manifest)),
+            ("padstack", source, &repeated, sample, Some(Manifest)),
+            ("schema", source, &schema, sample, Some(Manifest)),
+            ("pad", source, &other_pad, sample, Some(Manifest)),
+            ("via shape", source, &square, sample, Some(Manifest)),
+            ("via drill", source, &no_drill, &unlisted, Some(Manifest)),
+            ("revision", &changed, manifest, sample, Some(Board)),
+            ("locked count", source, &locked, sample, Some(Board)),
+            ("unlocked", unlocked, manifest, sample, Some(Board)),
+            ("zone", zoned, manifest, sample, Some(Board)),
+            ("board gone", source, &gone, sample, Some(Board)),
+            ("other board", source, &elsewhere, sample, Some(Board)),
+            ("session text", source, manifest, "(session", Some(Session)),
+            ("board text", "(kicad_pcb", manifest, sample, None),
+        ] {
+            let error = parse_import_plan(&board, board_source, manifest, ses).unwrap_err();
+            let refused = error.downcast_ref::<SesImportRefusal>();
+            assert_eq!(refused.map(|r| r.input), input, "{case}: {error:#}");
+        }
     }
 
     /// KiCad 10.0.8's board with footprints at -90, 0, -45 and 180 degrees

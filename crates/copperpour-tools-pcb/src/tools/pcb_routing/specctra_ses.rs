@@ -21,9 +21,41 @@ fn invalid_specctra_argument(name: &str, reason: &str) -> CallToolResult {
     )
 }
 
+/// The typed result for what `parse_import_plan` refused (#1621): a manifest
+/// or a session it cannot use is `malformed_file` on that file, and a manifest
+/// the live board no longer matches is `stale_target` on the board. Any other
+/// failure stays an error.
+fn ses_input_refusal(
+    error: anyhow::Error,
+    board_path: &std::path::Path,
+    manifest_path: &std::path::Path,
+    ses_path: &std::path::Path,
+) -> anyhow::Result<CallToolResult> {
+    use crate::specctra_ses::{SesImportInput, SesImportRefusal};
+
+    let SesImportRefusal { input, reason } = error.downcast::<SesImportRefusal>()?;
+    let message = format!("Specctra SES import refused: {reason}");
+    let kind = match input {
+        SesImportInput::Manifest => ToolErrorKind::MalformedFile {
+            path: manifest_path.display().to_string(),
+            reason,
+        },
+        SesImportInput::Session => ToolErrorKind::MalformedFile {
+            path: ses_path.display().to_string(),
+            reason,
+        },
+        SesImportInput::Board => ToolErrorKind::StaleTarget {
+            target: board_path.display().to_string(),
+            reason,
+        },
+    };
+    Ok(CallToolResult::error_kind(kind, message))
+}
+
 async fn read_specctra_inputs(
     args: &serde_json::Value,
-) -> anyhow::Result<Result<(std::path::PathBuf, String, String), CallToolResult>> {
+) -> anyhow::Result<Result<(std::path::PathBuf, std::path::PathBuf, String, String), CallToolResult>>
+{
     let ses_path = get_path(args, "ses_path")?;
     let manifest_path = get_path(args, "manifest_path")?;
     if !extension_is(&ses_path, "ses") {
@@ -40,7 +72,7 @@ async fn read_specctra_inputs(
     }
     let ses_source = tokio::fs::read_to_string(&ses_path).await?;
     let manifest_source = tokio::fs::read_to_string(&manifest_path).await?;
-    Ok(Ok((ses_path, ses_source, manifest_source)))
+    Ok(Ok((ses_path, manifest_path, ses_source, manifest_source)))
 }
 
 pub(super) async fn handle_plan_specctra_ses_import(
@@ -54,31 +86,38 @@ pub(super) async fn handle_plan_specctra_ses_import(
             "must have the .kicad_pcb extension",
         ));
     }
-    let (_ses_path, ses_source, manifest_source) = match read_specctra_inputs(args).await? {
-        Ok(inputs) => inputs,
-        Err(error) => return Ok(error),
-    };
+    let (ses_path, manifest_path, ses_source, manifest_source) =
+        match read_specctra_inputs(args).await? {
+            Ok(inputs) => inputs,
+            Err(error) => return Ok(error),
+        };
     let board = board
         .canonicalize()
         .with_context(|| format!("resolve board {}", board.display()))?;
     let board_for_ipc = board.clone();
     let result = with_bound_board_ipc_classified(ctx, &board, move |client, document| {
         let before = client.save_document_to_string_in(document.clone())?;
-        let plan = crate::specctra_ses::parse_import_plan(
+        let plan = match crate::specctra_ses::parse_import_plan(
             &board_for_ipc,
             &before,
             &manifest_source,
             &ses_source,
-        )?;
+        ) {
+            Ok(plan) => plan,
+            Err(error) => {
+                return ses_input_refusal(error, &board_for_ipc, &manifest_path, &ses_path)
+                    .map(Err)
+            }
+        };
         let after = client.save_document_to_string_in(document)?;
         if before != after {
             anyhow::bail!("KiCad board changed while the SES import was planned; retry from a stable editor revision");
         }
-        Ok(plan)
+        Ok(Ok(plan))
     })
     .await?;
     match result {
-        Ok(BoardBinding::Bound(plan)) => Ok(CallToolResult::json(&json!({
+        Ok(BoardBinding::Bound(Ok(plan))) => Ok(CallToolResult::json(&json!({
             "success": true,
             "method": "strict_dry_run",
             "board": board,
@@ -97,6 +136,7 @@ pub(super) async fn handle_plan_specctra_ses_import(
             "vias": plan.vias,
             "mutated": false
         }))),
+        Ok(BoardBinding::Bound(Err(result))) => Ok(result),
         Ok(BoardBinding::Unserved { absence, message }) => {
             Ok(crate::tools::ipc_unserved_result(absence, &message))
         }
@@ -233,10 +273,11 @@ pub(super) async fn handle_apply_specctra_ses(
     {
         tokio::fs::create_dir_all(parent).await?;
     }
-    let (_ses_path, ses_source, manifest_source) = match read_specctra_inputs(args).await? {
-        Ok(inputs) => inputs,
-        Err(error) => return Ok(error),
-    };
+    let (ses_path, manifest_path, ses_source, manifest_source) =
+        match read_specctra_inputs(args).await? {
+            Ok(inputs) => inputs,
+            Err(error) => return Ok(error),
+        };
     let board = board
         .canonicalize()
         .with_context(|| format!("resolve board {}", board.display()))?;
@@ -259,12 +300,18 @@ pub(super) async fn handle_apply_specctra_ses(
             );
         }
         let before = client.save_document_to_string_in(document.clone())?;
-        let plan = crate::specctra_ses::parse_import_plan(
+        let plan = match crate::specctra_ses::parse_import_plan(
             &board_for_ipc,
             &before,
             &manifest_source,
             &ses_source,
-        )?;
+        ) {
+            Ok(plan) => plan,
+            Err(error) => {
+                return ses_input_refusal(error, &board_for_ipc, &manifest_path, &ses_path)
+                    .map(Err)
+            }
+        };
 
         use copperpour_ipc::proto::kiapi::common::types::KiCadObjectType as ObjectType;
         let existing_tracks = client.get_items_in(document.clone(), ObjectType::KotPcbTrace)?;
