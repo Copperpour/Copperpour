@@ -2357,7 +2357,7 @@ fn decoupling_check(
             continue;
         }
         let Some(value) = values.get(reference) else {
-            continue; // no Value property — cannot classify a family
+            continue; // no value to classify
         };
         let Some(limit_mm) = decoupling_limit_mm(value) else {
             continue; // not a decoupling family (22pF, 47u, …)
@@ -2676,22 +2676,19 @@ fn decoupling_limit_mm(value: &str) -> Option<f64> {
 
 // ─── Small helpers ───────────────────────────────────────────────────────────
 
-/// Per-footprint `Value` property, keyed by reference. First occurrence wins
-/// for a duplicated reference — all KiCad-authored duplicates (multi-unit
-/// parts) share one value.
+/// First value per reference. KiCad 7 and earlier stored it in `fp_text`.
 fn footprint_values(tree: &SexpNode) -> HashMap<String, String> {
     let mut map: HashMap<String, String> = HashMap::new();
     for fp in footprints(tree) {
-        let mut reference = None;
-        let mut value = None;
-        for prop in fp.find_all("property") {
-            match prop.get(1).and_then(|n| n.as_str()) {
-                Some("Reference") => reference = prop.get(2).and_then(|n| n.as_str()),
-                Some("Value") => value = prop.get(2).and_then(|n| n.as_str()),
-                _ => {}
-            }
-        }
-        if let (Some(r), Some(v)) = (reference, value) {
+        let field = |tag, name: &str| {
+            fp.find_all(tag)
+                .into_iter()
+                .rfind(|node| node.get(1).and_then(SexpNode::as_str) == Some(name))
+        };
+        let value = field("property", "Value")
+            .or_else(|| field("fp_text", "value"))
+            .and_then(|node| node.get(2)?.as_str());
+        if let (Some(r), Some(v)) = (footprint_reference_str(fp), value) {
             map.entry(r.to_string()).or_insert_with(|| v.to_string());
         }
     }
@@ -2920,6 +2917,38 @@ mod tests {
 
         // No live KiCad in this test — the saved file is the disclosed source.
         assert_eq!(response["source"], "saved_file");
+    }
+
+    #[tokio::test]
+    async fn score_reads_legacy_capacitor_values_on_a_kicad_7_board() {
+        let board = std::path::Path::new(FIXTURE).with_file_name("legacy_values.kicad_pcb");
+        let response = score(&board).await;
+
+        // C35 is in the 1 uF family, C37 (10N) isn't. Neither has a matching IC.
+        assert_eq!(response["uncoupled_caps"], json!(["C35"]));
+        assert_eq!(
+            response["unproven_decoupling_caps"],
+            json!([{
+                "reference": "C35",
+                "value": "1µ",
+                "reason": "no IC shares a non-ground, low-fanout rail with the capacitor"
+            }])
+        );
+    }
+
+    #[test]
+    fn legacy_reference_and_value_fall_back_independently() {
+        let tree = copperpour_sexp::parse_sexp(
+            r#"(kicad_pcb
+                (footprint "C" (fp_text reference "C1")
+                    (fp_text value "100nF") (property "Value" ""))
+                (footprint "C" (property "Reference" "C2")
+                    (fp_text value "1uF") (fp_text user "10uF")))"#,
+        )
+        .unwrap();
+        let values = footprint_values(&tree);
+        assert_eq!(values["C1"], "");
+        assert_eq!(values["C2"], "1uF");
     }
 
     /// #754: a global ground rail is connectivity, not evidence that this
