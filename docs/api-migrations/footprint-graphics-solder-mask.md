@@ -34,3 +34,6 @@ Now:
   whatever the selector, until it is fixed in KiCad (open and save the footprint).
 - The masked syntax is written whatever the footprint's `(version …)`. KiCad 10 reads it in
   any version; KiCad releases older than the 20241010 format refuse it.
+- A footprint with `solder_mask` copper cannot be put on a board yet: `place_component`,
+  `update_footprints_from_library` and `flip_component` on a closed board still refuse it.
+  Reading and writing that copper on the board is part 2 of #1187.

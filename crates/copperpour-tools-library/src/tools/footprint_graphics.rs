@@ -229,7 +229,9 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          margin, solder_mask_margin_mm (a value, or 'inherited') on each one with solder_mask \
          true, or it is invalid_argument. A copper graphic with any other layer list, or \
          with both layer and layers, is refused by name, and blocks every selector on its \
-         footprint.",
+         footprint. A footprint with solder_mask copper cannot be put on a board yet: \
+         place_component, update_footprints_from_library and flip_component on a closed board \
+         still refuse it.",
         json!({
             "type": "object",
             "properties": {
