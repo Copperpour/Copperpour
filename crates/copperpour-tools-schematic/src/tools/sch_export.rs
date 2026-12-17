@@ -640,7 +640,11 @@ fn pdf_export_refusal(
         && let Some(io) = error.downcast_ref::<std::io::Error>()
         && matches!(
             io.kind(),
-            ErrorKind::PermissionDenied | ErrorKind::NotADirectory | ErrorKind::AlreadyExists
+            ErrorKind::PermissionDenied
+                | ErrorKind::NotADirectory
+                | ErrorKind::AlreadyExists
+                | ErrorKind::ReadOnlyFilesystem
+                | ErrorKind::NotFound
         )
     {
         return Some(invalid_arg(

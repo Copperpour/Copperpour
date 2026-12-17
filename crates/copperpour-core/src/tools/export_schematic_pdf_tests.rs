@@ -249,6 +249,75 @@ async fn blocked_output_directory_refuses_before_cli() {
     case.assert_preserved();
 }
 
+#[cfg(target_os = "linux")]
+fn mounted_with_option(path: &str, filesystem: &str, option: &str) -> bool {
+    fs::read_to_string("/proc/self/mounts").is_ok_and(|mounts| {
+        mounts.lines().any(|line| {
+            let mut fields = line.split_whitespace().skip(1);
+            fields.next() == Some(path)
+                && fields.next() == Some(filesystem)
+                && fields
+                    .next()
+                    .is_some_and(|options| options.split(',').any(|value| value == option))
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+async fn assert_uncreatable_output_refused(case: &Case, output: &Path, cause: &str) {
+    let cli = case.cli(3, "Failed to load schematic");
+    let body = refusal(
+        &cli,
+        json!(case.schematic),
+        json!(output),
+        "invalid_argument",
+        "Choose an output path in a writable directory.",
+    )
+    .await;
+    assert_eq!(body["error"]["field"], "output", "{body}");
+    let reason = body["error"]["reason"].as_str().unwrap();
+    assert!(reason.contains(output.to_str().unwrap()), "{body}");
+    assert!(reason.contains(cause), "{body}");
+    assert!(!case.dir.path().join("ran").exists());
+    assert!(!output.exists());
+    case.assert_preserved();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_missing_output_directory_on_procfs_is_an_output_refusal() {
+    if !mounted_with_option("/proc", "proc", "rw") {
+        eprintln!("Writable procfs is unavailable; cannot exercise the native refusal");
+        return;
+    }
+
+    let case = Case::new();
+    let parent = Path::new("/proc").join(format!("copperpour-{}", uuid::Uuid::new_v4()));
+    let native_error = fs::create_dir(&parent).unwrap_err();
+    assert_eq!(native_error.kind(), std::io::ErrorKind::NotFound);
+    assert_uncreatable_output_refused(&case, &parent.join("sheet.pdf"), &native_error.to_string())
+        .await;
+    assert!(!parent.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_read_only_filesystem_is_an_output_refusal() {
+    if !mounted_with_option("/sys", "sysfs", "ro") {
+        eprintln!("Read-only sysfs is unavailable; cannot exercise the native refusal");
+        return;
+    }
+
+    let case = Case::new();
+    let parent = Path::new("/sys").join(format!("copperpour-{}", uuid::Uuid::new_v4()));
+    let native_error = fs::create_dir(&parent).unwrap_err();
+    assert_eq!(native_error.kind(), std::io::ErrorKind::ReadOnlyFilesystem);
+    let cause = native_error.to_string();
+    assert_uncreatable_output_refused(&case, &parent.join("sheet.pdf"), &cause).await;
+    assert_uncreatable_output_refused(&case, &parent.with_extension("pdf"), &cause).await;
+    assert!(!parent.exists());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn output_symlink_loop_stays_reportable_with_the_os_diagnostic() {

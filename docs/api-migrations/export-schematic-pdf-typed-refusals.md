@@ -13,9 +13,10 @@ report. Parent directories created while preparing an export may remain.
   path and the server account's access.
 - An `output` without a filename, with a NUL or trailing slash or backslash,
   or naming an existing directory returns `invalid_argument` on `output`.
-  The same kind is returned when a file or permissions prevent creating or
-  using the output directory, or kicad-cli exits with code 4 because it
-  cannot prepare its output directory. Choose a file in a writable directory.
+  The same kind is returned when a file, permissions, a read-only filesystem,
+  or a missing output root prevents preparing the staging directory, or
+  kicad-cli exits with code 4 because it cannot prepare its output directory.
+  Choose a file in a writable directory.
 - When starting kicad-cli reports that the executable was not found, the tool
   returns `plan_blocked`. Install KiCad 10 or point the Copperpour `kicad_cli`
   setting to the executable.
