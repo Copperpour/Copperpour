@@ -22,6 +22,15 @@ const CIRCLE_DSN: &str = include_str!(
 const SES: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_native_circle.native-kicad-10.freerouting-2.5.0.ses"
 );
+/// The circle board with its right edge ending 1 mm short of the bottom edge: the Rust
+/// writer refuses the open outline, which the mocked native export does not read.
+fn open_outline() -> &'static str {
+    Box::leak(
+        CIRCLE
+            .replacen("(end 130 70)", "(end 130 71)", 1)
+            .into_boxed_str(),
+    )
+}
 const APPLIED: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_native_circle.native-applied.kicad_pcb"
 );
@@ -396,14 +405,14 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 let (error, body, count, dsn, manifest) = scenario(
                     &root,
                     "circle-disabled",
-                    CIRCLE,
+                    open_outline(),
                     Some(CIRCLE_DSN),
                     "disable",
                     None,
                     false,
                 )
                 .await;
-                assert!(error && body.to_string().contains("gr_circle"), "{body}");
+                assert!(error && body.to_string().contains("degree"), "{body}");
                 // An unexpected Rust writer failure stays reportable.
                 assert_eq!(body["error"]["kind"], "handler_error", "{body}");
                 assert_eq!(count, 0);
@@ -413,7 +422,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 let (error, body, _, dsn, manifest) = scenario(
                     &root,
                     "circle-required-unavailable",
-                    CIRCLE,
+                    open_outline(),
                     None,
                     "require",
                     None,
@@ -430,14 +439,14 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
                 assert_eq!(body["error"]["operation"], "export_specctra_dsn", "{body}");
                 assert_eq!(body["error"]["reasons"], json!([reason]), "{body}");
-                assert!(!body.to_string().contains("gr_circle"));
+                assert!(!body.to_string().contains("degree"));
                 assert!(!dsn && !manifest);
             }
             "fallback" => {
                 let (error, body, _, dsn, manifest) = scenario(
                     &root,
                     "circle-preferred-unavailable",
-                    CIRCLE,
+                    open_outline(),
                     None,
                     "prefer",
                     None,
@@ -447,7 +456,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 assert!(
                     error
                         && body.to_string().contains("Rust fallback refused")
-                        && body.to_string().contains("gr_circle"),
+                        && body.to_string().contains("degree"),
                     "{body}"
                 );
                 assert!(!dsn && !manifest);
@@ -662,6 +671,34 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 )
                 .unwrap();
                 assert!(written.get("router_invariant_rules").is_none(), "{written}");
+            }
+            "outline-classes" => {
+                // The class follows what KiCad writes: a board outline it builds and the
+                // Rust writer cannot (two outlines) is `plan_blocked`, and one it replaces
+                // with the bounding box (a stray line) is the plain `handler_error`.
+                let close = CIRCLE.rfind(')').unwrap();
+                let with = |shape: &str| -> &'static str {
+                    Box::leak(
+                        format!("{}{shape}\n{}", &CIRCLE[..close], &CIRCLE[close..])
+                            .into_boxed_str(),
+                    )
+                };
+                let edge = "(stroke (width 0.05) (type default)) (layer \"Edge.Cuts\")";
+                let two = with(&format!("(gr_rect (start 200 100) (end 210 110) {edge})"));
+                let stray = with(&format!("(gr_line (start 150 90) (end 150.004 90) {edge})"));
+                for (label, board, kind, text) in [
+                    ("outline-two-loops", two, "plan_blocked", "more than one loop"),
+                    ("outline-stray-line", stray, "handler_error", "bounding box"),
+                ] {
+                    let (error, body, count, dsn, manifest) =
+                        scenario(&root, label, board, Some(CIRCLE_DSN), "disable", None, false)
+                            .await;
+                    assert!(error, "{body}");
+                    assert_eq!(body["error"]["kind"], kind, "{label}: {body}");
+                    assert!(body["message"].as_str().unwrap().contains(text), "{body}");
+                    assert_eq!(count, 0);
+                    assert!(!dsn && !manifest);
+                }
             }
             "revision" => {
                 let (error, body, count, dsn, manifest) = scenario(
@@ -1172,6 +1209,13 @@ fn native_profile_pad_only_rules_export_and_bind_the_manifest() {
 #[test]
 fn native_profile_source_revision_is_rechecked() {
     run_isolated_native_profile("native_profile_source_revision_is_rechecked", "revision");
+}
+#[test]
+fn native_profile_outline_errors_follow_what_kicad_writes() {
+    run_isolated_native_profile(
+        "native_profile_outline_errors_follow_what_kicad_writes",
+        "outline-classes",
+    );
 }
 
 #[test]

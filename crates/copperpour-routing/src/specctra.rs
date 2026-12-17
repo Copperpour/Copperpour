@@ -60,7 +60,7 @@ use board::{
     board_zones_and_rule_areas, copper_layers, footprints, locked_routing, power_layers,
     top_level_net_table,
 };
-use outline::{outline_arc_error_um, simple_closed_outline};
+use outline::{board_boundary, project_arc_error_um};
 use writer::{build_manifest, build_pcb, component_side, serialize_and_validate};
 
 use crate::hex::sha256_hex;
@@ -765,10 +765,7 @@ impl RoutingSnapshot {
             ))
             .into());
         }
-        let outline = simple_closed_outline(
-            &self.tree,
-            outline_arc_error_um(&self.board_path, &self.tree)?,
-        )?;
+        let boundary = board_boundary(&self.tree, || project_arc_error_um(&self.board_path))?;
         let hole_clearance_um = if self.footprints.iter().any(|f| !f.holes.is_empty()) {
             hole_clearance_um(&self.board_path)?
         } else {
@@ -778,7 +775,7 @@ impl RoutingSnapshot {
             &self.board_path,
             &self.copper_layers,
             &self.power_layers,
-            &outline,
+            &boundary,
             &self.footprints,
             &self.net_pins,
             &self.class_nets,
@@ -835,7 +832,7 @@ impl RoutingSnapshot {
     }
 }
 
-const RUST_OUTLINE: &str = "one closed loop of Edge.Cuts lines and circular arcs, with arcs flattened within board max_error";
+const RUST_OUTLINE: &str = "one closed loop of Edge.Cuts shapes, with curves flattened within board max_error, and the loops inside it as keep-outs";
 
 /// A board design rule in millimetres from the saved project file beside the
 /// board, at `board.design_settings.rules.<key>`, with the label its
@@ -933,15 +930,6 @@ fn point_um(node: &SexpNode, tag: &str) -> Result<(i64, i64)> {
         .checked_neg()
         .with_context(|| format!("{tag} is outside the supported coordinate range"))?;
     Ok((finite_um(point.get_f64(1), tag)?, y))
-}
-
-fn point_um_f64(node: &SexpNode, tag: &str) -> Result<(f64, f64)> {
-    let point = node.find(tag).with_context(|| format!("missing '{tag}'"))?;
-    let y = -finite_um_f64(point.get_f64(2), tag)?;
-    if y >= I64_UPPER_EXCLUSIVE {
-        bail!("{tag} is outside the supported coordinate range");
-    }
-    Ok((finite_um_f64(point.get_f64(1), tag)?, y))
 }
 
 fn finite_number(value: Option<f64>, label: &str) -> Result<f64> {

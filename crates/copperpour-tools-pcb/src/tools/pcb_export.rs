@@ -371,8 +371,19 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              and DRC enforce it after apply. A full keep-out that KiCad's native exporter writes for \
              such an area is removed and counted in `native_keepouts_dropped`. Locked \
              straight tracks and through vias are preserved. The default 'disable' uses only the \
-             Rust writer, requiring one closed Edge.Cuts loop of lines/circular arcs (flattened \
-             within board max_error), and no custom-shape pad (refused as `plan_blocked`); \
+             Rust writer, requiring one closed Edge.Cuts loop, chained as KiCad chains the shapes \
+             the board and its footprints draw (lines, arcs, rectangles, circles, polygons and \
+             curves, flattened within board max_error, a polygon's own arcs at 1 um); a loop \
+             inside it, and a footprint's closed loop with a pad outside it, is written as a \
+             keep-out. What it refuses follows what KiCad's export writes. Where KiCad writes only \
+             the bounding box of the Edge.Cuts shapes in place of the board (an outline that is \
+             open or crosses itself, a loop of fewer than three points or of no area), the \
+             refusal is a plain error, as the native exporter would write that box and not the \
+             board. Where KiCad builds the board's outline and the Rust writer cannot match it \
+             (more than one outline, loops that cross or touch, an outline through one vertex \
+             twice, an edge shorter than the DSN's micrometre, and a trapezoid or \
+             non-normal-padstack pad in a footprint's loop), the refusal is `plan_blocked`, and so \
+             is a custom-shape pad; \
              the native exporter writes custom pads, and adoption checks that each is one \
              polygon on each of its layers. A non-plated slot is a keep-out of the Rust writer's \
              DSN only: adoption does not read the keep-outs KiCad writes for holes, so it \
@@ -381,8 +392,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              save the project after a Board Setup change. On KiCad 10, 'prefer'/'require' first \
              try the \
              authenticated ActionPlugin native exporter and validate its identities against the \
-             snapshot model, without running Rust outline checks. Native boundaries may contain \
-             circular cutouts. 'prefer' falls back to Rust only if native is unavailable or fails \
+             snapshot model, without running Rust outline checks. Native boundaries may carry \
+             what Rust refuses. 'prefer' falls back to Rust only if native is unavailable or fails \
              semantic validation; Rust writer limits then apply. 'require' never falls back. \
              Source revision and manifest validation remain mandatory for either writer.",
             json!({

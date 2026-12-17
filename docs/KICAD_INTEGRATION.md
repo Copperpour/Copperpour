@@ -270,13 +270,16 @@ gone, and the candidate DRC still checks every rule.
 | `require` | Authenticated native bridge and semantic validation; a native-path refusal if unusable, with no Rust fallback. |
 
 The snapshot model builds the manifest and expected identities independently of
-DSN generation. Only the Rust writer requires one closed loop of Edge.Cuts lines
-and circular arcs (flattened within board `max_error`). A KiCad-native DSN can
-therefore retain circular cutouts that the Rust writer cannot emit. It is still
-correlated against the same snapshot’s components, pad shapes, nets, layer types,
-classes/vias and planes; the live revision must remain unchanged after export.
-The native manifest labels its boundary as KiCad-native, rather than claiming it
-was flattened by Rust. SES parsing and apply retain their source/hash binding.
+DSN generation. Only the Rust writer requires one outline loop of the Edge.Cuts shapes
+of the board and its footprints (lines, arcs, rectangles, circles, polygons and
+curves, chained as KiCad chains them, curves flattened within board `max_error`),
+and writes the loops inside it as keep-outs. A KiCad-native DSN can therefore
+retain what the Rust writer refuses: more than one outline, loops that cross or touch,
+and an outline through one vertex twice. It is still correlated against the same
+snapshot’s components, pad shapes, nets, layer types, classes/vias and planes; the live
+revision must remain unchanged after export. The native manifest labels its boundary as
+KiCad-native, rather than claiming it was flattened by Rust. SES parsing and apply retain
+their source/hash binding.
 The Rust writer reads `max_error` and `min_hole_clearance` from the saved
 `.kicad_pro`, not the live editor, so a Board Setup change reaches its export
 only after the project is saved.

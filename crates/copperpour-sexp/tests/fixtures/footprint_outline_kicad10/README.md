@@ -146,3 +146,9 @@ contour CURVE1's lines close in `curve_outline`, where its Bézier ends on their
 `crates/copperpour-tools-pcb/src/tools/placement.rs`: `score_placement` on
 `mech1`, `mech1_back`, `open_outline`, `slot_only`, `split_outline` and
 `card_edge`.
+
+`crates/copperpour-routing/src/specctra/tests.rs`: the Rust Specctra writer's outline and
+holes from the eleven boards KiCad builds an outline from
+(`footprint_outlines_give_the_outline_and_holes_kicad_builds`, against the tables above);
+the refusals on `open_outline` and `gap_outline`; and no outline from `slot_only`,
+`slot_back` and `two_slots_only`, whose loops are all holes.
