@@ -488,7 +488,7 @@ pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>(
                         settings_checked is false when the settings could not be read back from Freerouting (no get_effective_settings): the routing then runs unchecked." },
                     "job_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Freerouting's own job limit. A job that reaches it ends TIMED_OUT and Freerouting refuses its output: the routing is lost. To bound the optimizer, use optimize_seconds." },
                     "optimize_seconds": { "type": "integer", "minimum": 0, "maximum": 86399, "description": "Once routing is complete and the optimizer has started (optimizer_enabled), let it run this many seconds, then keep the best board found so far and stop the job (final_state OPTIMIZATION_STOPPED). Detection reads Freerouting's log; without it the optimizer runs to its end. overall_timeout_seconds still bounds the whole call (see there); its default leaves 900 s for routing on top of optimize_seconds. At most 86399: overall_timeout_seconds is at most 86400 and must exceed it." },
-                    "overall_timeout_seconds": { "type": "integer", "minimum": 10, "maximum": 86400, "description": "Hard limit on the whole call, routing and optimizer together. At every poll while the job runs, the call takes the board Freerouting has last published. A job that ends before the limit is returned as usual; if the limit is reached first, the call returns the last board taken, written to ses_output_path, and the job is killed: success false, final_state OVERALL_TIMEOUT, since the call did not get the job's final output. That board can be older than the router's latest pass: when Freerouting restores an earlier board while routing (every fourth pass from the eighth, or on a strict_drc rejection), the published board stops advancing until that pass loop ends; and when a loop stops incomplete, Freerouting's fallback attempts (on by default; router_settings autorouter.fallback_strategies \"none\" turns them off) start again from the input, so the last board taken can be an early board of an attempt, worse than one taken before. unrouted_connections and last_activity come from Freerouting's log when the board was taken and can differ from it; poll_count is the poll that took it, elapsed_seconds the time at the limit. If no board had been taken by then (Freerouting had published none, or every download was refused or failed), the call fails. Default 900, plus optimize_seconds when that is given, at most 86400. With optimize_seconds, it must exceed optimize_seconds, whether or not the optimizer runs (optimizer_enabled), since the optimizer window opens only once routing is done; a call that breaks this is refused before Java starts." }
+                    "overall_timeout_seconds": { "type": "integer", "minimum": 10, "maximum": 86400, "description": "Hard limit on the whole call, routing and optimizer together. At every poll while the job runs, the call takes the board Freerouting has last published. A job that ends before the limit is returned as usual; if the limit is reached first, the call returns the last board taken, written to ses_output_path, and the job is killed: success false, final_state OVERALL_TIMEOUT, since the call did not get the job's final output. That board can be older than the router's latest pass: when Freerouting restores an earlier board while routing (every fourth pass from the eighth, or on a strict_drc rejection), the published board stops advancing until that pass loop ends; and when a loop stops incomplete, Freerouting's fallback attempts (on by default; router_settings autorouter.fallback_strategies \"none\" turns them off) start again from the input, so the last board taken can be an early board of an attempt, worse than one taken before. unrouted_connections and last_activity come from Freerouting's log when the board was taken and can differ from it; poll_count is the poll that took it, elapsed_seconds the time at the limit. If no board was held at the limit, the call returns plan_blocked with no SES. Default 900, plus optimize_seconds when that is given, at most 86400. With optimize_seconds, it must exceed optimize_seconds, whether or not the optimizer runs (optimizer_enabled), since the optimizer window opens only once routing is done; a call that breaks this is refused before Java starts." }
                 },
                 "required": ["dsn_path", "ses_output_path"]
             }),
@@ -1004,8 +1004,22 @@ pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
 /// Settings Freerouting did not apply are the caller's to fix, so they come
 /// back as `invalid_argument` on `router_settings`, found by downcasting. So
 /// do refused DSN and SES paths and confirmed Java prerequisite failures.
-/// Unexpected startup and job failures stay reportable.
+/// An overall timeout without a board is retryable. Unexpected startup and
+/// job failures stay reportable.
 fn routing_failed(error: anyhow::Error) -> anyhow::Result<CallToolResult> {
+    if let Some(timeout) = error.downcast_ref::<mcp::NoBoardAtTimeout>() {
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::PlanBlocked {
+                operation: "route_specctra_dsn".to_string(),
+                reasons: vec![timeout.to_string()],
+            },
+            format!(
+                "{timeout}\nNo SES was delivered. Check the diagnostics and retry with a new \
+                 ses_output_path. If the job needs more time, increase overall_timeout_seconds \
+                 up to 86400."
+            ),
+        ));
+    }
     if let Some(refused) = mcp::InputRefused::in_error(&error) {
         return Ok(CallToolResult::error_kind(
             refused.kind.clone(),
