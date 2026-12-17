@@ -42,6 +42,9 @@ transport because KiCad may already hold or have changed the target document.
    `STARTER_KIT` if it belongs in the default set. Classify new tools in
    `crates/copperpour-tool-api/src/router/call_tool_policy.rs` and update `tool-directory.md`.
 
+Keep batches within their domain toolset when they operate on one domain; use
+`sch_batch` for cross-domain schematic operations.
+
 For an IPC write that accepts a layer name, use `try_layer_from_name` so an
 unknown layer is refused before it becomes an invalid KiCad message.
 

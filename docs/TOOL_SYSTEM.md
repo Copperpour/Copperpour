@@ -40,7 +40,9 @@ accepts either one name or an array; a successful change causes
 
 This distinction lets a client recover from an unloaded tool without confusing
 it with a misspelled or removed public API. Neither refusal runs another tool.
-Which clients see tools loaded after their first `tools/list` is recorded in
+Both `auto_load_toolsets` and `eager_toolsets` (pre-loading every toolset for
+the first `tools/list`) default to `false`. Which clients see tools loaded
+after their first `tools/list` is recorded in
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md#which-clients-see-a-loaded-toolset).
 
 ### `call_tool`
@@ -72,8 +74,10 @@ consulted. A test fails for a registered tool that is on no list.
 enforces it before invoking a domain handler or meta-tool. This covers required
 fields, present-value types, integer semantics, declared bounds, nested unions
 and arrays, and unknown keys only where an object declares
-`additionalProperties: false`. Failures return structured `invalid_argument`
-responses naming the nested field.
+`additionalProperties: false`. For a required top-level argument of a domain
+tool, an explicit `null` counts as absent; nested fields and meta-tool arguments
+(such as `call_tool`'s `name`) skip that check and follow their schemas.
+Failures return structured `invalid_argument` responses naming the nested field.
 
 Handlers must still use checked helpers from `crates/copperpour-tool-api/src/tools/mod.rs`.
 Most unit tests and some internal paths call handlers directly, so dispatch validation
