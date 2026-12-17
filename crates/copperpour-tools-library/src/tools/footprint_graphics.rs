@@ -224,10 +224,12 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          selector finds it, and an F.Mask selector does not. A shape on F.Cu or B.Cu takes \
          optional solder_mask (default false) and solder_mask_margin_mm (with solder_mask \
          true), written as KiCad writes them; elsewhere solder_mask is invalid_argument. A \
-         replace of copper whose mask is open needs solder_mask on each replacement shape \
+         replace of copper whose mask is open takes shapes only, each with solder_mask \
          (true keeps an opening, false closes it), and, when that copper has its own mask \
          margin, solder_mask_margin_mm (a value, or 'inherited') on each one with solder_mask \
-         true, or it is invalid_argument.",
+         true, or it is invalid_argument. A copper graphic with any other layer list, or \
+         with both layer and layers, is refused by name, and blocks every selector on its \
+         footprint.",
         json!({
             "type": "object",
             "properties": {
@@ -553,8 +555,15 @@ struct GraphicLayer {
 /// in `pcb_io_kicad_sexpr.cpp`, when `PCB_SHAPE::GetLayerSet` has more than one
 /// layer) and reads it back as the copper layer plus that flag
 /// (`PCB_SHAPE::SetLayerSet`, `pcbnew/pcb_shape.cpp`), on F.Cu and B.Cu only
-/// (#1187). Any other layer list is refused by name.
+/// (#1187). Any other layer list is refused by name, and so is a graphic with
+/// both clauses: KiCad takes the mask from `layers` whatever `layer` says.
 fn graphic_layer(node: &copperpour_sexp::SexpNode) -> Result<GraphicLayer, FootprintGraphicsError> {
+    if node.find("layer").is_some() && node.find("layers").is_some() {
+        return Err(invalid(
+            "footprint_path",
+            "graphic has both a layer and a layers clause",
+        ));
+    }
     if let Some(layer) = node.find_str("layer") {
         return Ok(GraphicLayer {
             layer: layer.to_string(),
@@ -595,22 +604,32 @@ fn graphic_layer(node: &copperpour_sexp::SexpNode) -> Result<GraphicLayer, Footp
     })
 }
 
+/// A masked graphic's own solder mask margin, as KiCad reads it: clamped to
+/// the board units it keeps and rounded to the nanometre (`parseBoardUnits`).
+/// None when its mask is closed or it sets no margin. The inspection and the
+/// selectors both read it here, so a replace sees the margin that is listed.
+fn graphic_solder_mask_margin(
+    node: &copperpour_sexp::SexpNode,
+    solder_mask: bool,
+) -> Result<Option<f64>, FootprintGraphicsError> {
+    if !solder_mask || node.find("solder_mask_margin").is_none() {
+        return Ok(None);
+    }
+    let margin = node
+        .find_f64("solder_mask_margin")
+        .filter(|margin| margin.is_finite())
+        .ok_or_else(|| invalid("footprint_path", "graphic solder_mask_margin is invalid"))?;
+    let limit = super::solder_margins::BOARD_UNIT_LIMIT as f64;
+    let nm = (margin * 1e6).clamp(-limit, limit).round();
+    Ok(Some(copperpour_ipc::builders::nm_to_mm(nm as i64)))
+}
+
 fn graphic_info_base(
     graphic_type: &str,
     node: &copperpour_sexp::SexpNode,
 ) -> Result<FootprintGraphicInfo, FootprintGraphicsError> {
     let GraphicLayer { layer, solder_mask } = graphic_layer(node)?;
-    let solder_mask_margin_mm = match node.find("solder_mask_margin") {
-        Some(_) if !solder_mask => None,
-        Some(_) => Some(
-            node.find_f64("solder_mask_margin")
-                .filter(|margin| margin.is_finite())
-                .ok_or_else(|| {
-                    invalid("footprint_path", "graphic solder_mask_margin is invalid")
-                })?,
-        ),
-        None => None,
-    };
+    let solder_mask_margin_mm = graphic_solder_mask_margin(node, solder_mask)?;
     let item_id = extract_id_tag(node).map(|tag| tag.value().to_string());
     Ok(FootprintGraphicInfo {
         graphic_type: graphic_type.to_string(),
@@ -1613,7 +1632,7 @@ fn prepare_mutation(
                 Some(item_layer) => item_layer,
                 None => graphic_layer(&node)?,
             };
-            let solder_mask_margin = node.find_f64("solder_mask_margin").filter(|_| solder_mask);
+            let solder_mask_margin = graphic_solder_mask_margin(&node, solder_mask)?;
             selected.push(SelectedGraphic {
                 range,
                 id_tag,
@@ -1707,8 +1726,9 @@ fn prepare_mutation(
         return Err(invalid(
             "graphics",
             format!(
-                "{name} on {} has its solder mask open; give each replacement shape \
-                 solder_mask (true keeps an opening over it, false closes it)",
+                "{name} on {} has its solder mask open; replace it with shapes only, each with \
+                 solder_mask (true keeps an opening over it, false closes it): a text takes \
+                 no solder_mask",
                 masked.layer
             ),
         ));
@@ -2764,6 +2784,106 @@ mod tests {
         assert!(selected.contains("\"B.Mask\""), "{selected}");
     }
 
+    /// A graphic with both `layer` and `layers`: KiCad takes the mask from
+    /// `layers`, so it is refused rather than read as plain copper.
+    #[test]
+    fn a_graphic_with_layer_and_layers_is_refused() {
+        let source = MASKED_COPPER.replacen(
+            "(layers \"B.Cu\" \"B.Mask\")",
+            "(layer \"B.Cu\")\r\n\t\t(layers \"B.Cu\" \"B.Mask\")",
+            1,
+        );
+        assert_ne!(source, MASKED_COPPER, "the edit must land");
+        let reason = |error: FootprintGraphicsError| error.to_string();
+        let inspected = reason(inspect_graphics(&source, None).expect_err("refused"));
+        assert!(
+            inspected.contains("both a layer and a layers"),
+            "{inspected}"
+        );
+        let selected = reason(
+            prepare_mutation(
+                &source,
+                GraphicsSelector::ItemId(MASKED_B_CU),
+                GraphicsMode::Delete,
+                &[],
+            )
+            .expect_err("refused"),
+        );
+        assert!(selected.contains("both a layer and a layers"), "{selected}");
+    }
+
+    /// Masked copper's margin is read once, as KiCad reads it: clamped to the
+    /// board units it keeps and rounded to the nanometre. One that is not a
+    /// number is refused by the inspection and by a selector that reaches it,
+    /// so a replace cannot drop it unasked.
+    #[test]
+    fn a_masked_graphics_margin_reads_as_kicad_reads_it() {
+        let with_margin = |margin: &str| {
+            let source = MASKED_COPPER.replacen(
+                "(solder_mask_margin 0.05)",
+                &format!("(solder_mask_margin {margin})"),
+                1,
+            );
+            assert_ne!(source, MASKED_COPPER, "the edit must land");
+            source
+        };
+        let listed =
+            |source: &str| inspect_graphics(source, Some("B.Cu")).unwrap()[0].solder_mask_margin_mm;
+        let keep_opening = parse_graphics(&json!([{
+            "type": "rect", "start": {"x": 0, "y": 0}, "end": {"x": 1, "y": 1},
+            "stroke_width_mm": 0, "fill": "solid", "solder_mask": true
+        }]))
+        .unwrap();
+        let replace = |source: &str| {
+            prepare_mutation(
+                source,
+                GraphicsSelector::ItemId(MASKED_B_CU),
+                GraphicsMode::Replace,
+                &keep_opening,
+            )
+            .map(|_| ())
+            .expect_err("refused")
+            .to_string()
+        };
+
+        for (margin, read) in [
+            ("5000", 2147.483637),
+            ("-5000", -2147.483637),
+            ("0.0500006", 0.050001),
+        ] {
+            let source = with_margin(margin);
+            assert_eq!(listed(&source), Some(read), "{margin}");
+            let reason = replace(&source);
+            assert!(
+                reason.contains(&format!("({} mm)", fmt_f64(read))),
+                "{margin}: {reason}"
+            );
+        }
+        // The margin the refusal names is one a replacement may give.
+        let kept = parse_graphics(&json!([{
+            "type": "rect", "start": {"x": 0, "y": 0}, "end": {"x": 1, "y": 1},
+            "stroke_width_mm": 0, "fill": "solid", "solder_mask": true,
+            "solder_mask_margin_mm": 2147.483637
+        }]));
+        assert!(kept.is_ok(), "{kept:?}");
+
+        for margin in ["nan", "0,05", "inf"] {
+            let source = with_margin(margin);
+            let inspected = inspect_graphics(&source, None)
+                .expect_err("refused")
+                .to_string();
+            assert!(
+                inspected.contains("solder_mask_margin is invalid"),
+                "{margin}: {inspected}"
+            );
+            let reason = replace(&source);
+            assert!(
+                reason.contains("solder_mask_margin is invalid"),
+                "{margin}: {reason}"
+            );
+        }
+    }
+
     #[test]
     fn inspects_old_and_new_footprint_graphic_syntax() {
         let source = r#"(footprint "Inspect" (version 20240108) (generator "pcbnew")
@@ -3167,7 +3287,7 @@ mod tests {
                 json!({"item_id": MASKED_B_CU}),
                 "replace",
                 rect(json!({})),
-                "has its solder mask open",
+                "has its solder mask open; replace it with shapes only",
             ),
             (
                 &path,
