@@ -2132,8 +2132,11 @@ fn schematic_pdf_args<'a>(
 
 /// Context attached only to failures preparing the PDF's staging directory.
 #[derive(Debug, thiserror::Error)]
-#[error("cannot prepare the output directory for {}", .0.display())]
-pub struct PdfOutputPreparationError(PathBuf);
+#[error("cannot prepare the output directory for {}: {cause}", .output.display())]
+pub struct PdfOutputPreparationError {
+    output: PathBuf,
+    cause: String,
+}
 
 /// KiCAD 10: `sch export pdf --output <path> [--black-and-white]
 /// [--pages 1] <input>`
@@ -2149,7 +2152,13 @@ pub async fn export_schematic_pdf(
         "schematic PDF",
         "schematic PDF output has no file name",
     )
-    .with_context(|| PdfOutputPreparationError(output.to_owned()))?;
+    .map_err(|error| {
+        let context = PdfOutputPreparationError {
+            output: output.to_owned(),
+            cause: format!("{error:#}"),
+        };
+        error.context(context)
+    })?;
     let args = schematic_pdf_args(
         staged.path.to_str().unwrap(),
         schematic.to_str().unwrap(),

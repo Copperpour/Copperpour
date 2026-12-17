@@ -645,7 +645,7 @@ fn pdf_export_refusal(
     {
         return Some(invalid_arg(
             "output",
-            format!("{stage}: {io}. Choose an output path in a writable directory."),
+            format!("{stage}. Choose an output path in a writable directory."),
         ));
     }
     if let Some(error) = error.downcast_ref::<cli::CliSpawnError>()

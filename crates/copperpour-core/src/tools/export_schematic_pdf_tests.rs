@@ -249,6 +249,58 @@ async fn blocked_output_directory_refuses_before_cli() {
     case.assert_preserved();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn output_symlink_loop_stays_reportable_with_the_os_diagnostic() {
+    let case = Case::new();
+    let cli = case.cli(3, "Failed to load schematic");
+    let loop_path = case.dir.path().join("loop");
+    std::os::unix::fs::symlink("loop", &loop_path).unwrap();
+    // Traversing the loop to create its child exercises mkdir's traversal error.
+    let parent = loop_path.join("child");
+    let output = parent.join("sheet.pdf");
+    let native_cause = fs::create_dir(&parent).unwrap_err().to_string();
+    let entries_before = fs::read_dir(case.dir.path()).unwrap().count();
+
+    let (body, captured) = served(
+        &cli,
+        json!({"schematic": case.schematic, "output": output}),
+        true,
+    )
+    .await;
+
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    let expected_reason = format!(
+        "cannot prepare the output directory for {}: {native_cause}",
+        output.display()
+    );
+    assert_eq!(body["error"]["reason"], expected_reason, "{body}");
+    assert_eq!(
+        body["message"],
+        format!("Tool error: {expected_reason}"),
+        "{body}"
+    );
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].count, 1);
+    assert_eq!(
+        captured[0].payload.error_kind.as_deref(),
+        Some("handler_error")
+    );
+    let report = serde_json::to_string(&captured[0]).unwrap();
+    assert!(!report.contains(&native_cause), "{report}");
+    assert!(
+        !report.contains(case.dir.path().to_str().unwrap()),
+        "{report}"
+    );
+    assert_eq!(
+        fs::read_dir(case.dir.path()).unwrap().count(),
+        entries_before
+    );
+    assert_eq!(fs::read_link(&loop_path).unwrap(), Path::new("loop"));
+    assert!(!case.dir.path().join("ran").exists());
+    case.assert_preserved();
+}
+
 #[tokio::test]
 async fn missing_cli_blocks_export_but_other_spawn_failures_stay_reported() {
     let case = Case::new();

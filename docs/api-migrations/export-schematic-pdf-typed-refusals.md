@@ -25,4 +25,6 @@ report. Parent directories created while preparing an export may remain.
 
 Unexpected failures such as other exit codes, timeouts, missing artifacts
 after a successful CLI exit and rename failures remain reportable.
+Unexpected output preparation failures include the destination and the cause
+in the caller's diagnostic.
 Successful responses keep their existing fields.
