@@ -134,7 +134,10 @@ async fn the_fence_follows_the_outline_and_reports_each_case() {
     assert_eq!(body["max_gap_mm"], 10.0);
     assert_eq!(
         body["outline"],
-        json!({ "outline_count": 1, "cutout_count": 1, "open_chain_count": 0 })
+        json!({
+            "outline_count": 1, "cutout_count": 1, "open_chain_count": 0,
+            "self_crossing_count": 0, "crossing_pair_count": 0, "unreadable_piece_count": 0
+        })
     );
     let loops = body["loops"].as_array().unwrap();
     assert_eq!(loops.len(), 1, "{body:#}");
@@ -544,7 +547,10 @@ async fn an_outline_that_does_not_close_plans_nothing() {
     assert_eq!(body["loops"], json!([]), "{body:#}");
     assert_eq!(
         body["outline"],
-        json!({ "outline_count": 1, "cutout_count": 1, "open_chain_count": 1 })
+        json!({
+            "outline_count": 1, "cutout_count": 1, "open_chain_count": 1,
+            "self_crossing_count": 0, "crossing_pair_count": 0, "unreadable_piece_count": 0
+        })
     );
     assert!(
         body["note"].as_str().unwrap().contains("do not close"),
@@ -617,6 +623,273 @@ async fn refusals_name_the_argument() {
         let reason = body["error"]["reason"].as_str().unwrap();
         assert!(reason.contains(reason_part), "{reason_part}: {body:#}");
     }
+}
+
+/// The fixture with top-level `items` (one per line) added before
+/// `(embedded_fonts …)`.
+fn with_items(items: &[&str]) -> String {
+    let text = lf(FIXTURE);
+    let at = text.find("\n\t(embedded_fonts").unwrap() + 1;
+    let mut added = String::new();
+    for (i, item) in items.iter().enumerate() {
+        added += &format!(
+            "\t{} (stroke (width 0.05) (type default)) (layer \"Edge.Cuts\") \
+             (uuid \"6a3c1b0e-0000-4000-8000-0000000001{i:02}\"))\n",
+            item.strip_suffix(')')
+                .expect("an item ends in its closing parenthesis")
+        );
+    }
+    format!("{}{added}{}", &text[..at], &text[at..])
+}
+
+/// The served answer for `text` with `arguments` (board and saved source
+/// added), and a project beside the board when `project` is given.
+async fn answer(text: &str, arguments: Value, project: Option<Value>) -> (bool, Value) {
+    let (_dir, board) = board_in_temp_dir(text);
+    if let Some(project) = project {
+        std::fs::write(board.with_extension("kicad_pro"), project.to_string()).unwrap();
+    }
+    let mut arguments = arguments;
+    arguments["board"] = json!(board);
+    arguments["board_source"] = json!("saved");
+    served(arguments).await
+}
+
+/// KiCad's project for the netclass fixture (GND in the Default class, via
+/// 0.6 / 0.3 mm), its via minimums set to 0, then `edit`.
+fn project_without_via_minimums(edit: impl FnOnce(&mut Value)) -> Value {
+    let mut project: Value = serde_json::from_str(include_str!(
+        "../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
+    ))
+    .unwrap();
+    let rules = &mut project["board"]["design_settings"]["rules"];
+    for key in [
+        "min_through_hole_diameter",
+        "min_via_diameter",
+        "min_via_annular_width",
+    ] {
+        rules[key] = json!(0.0);
+    }
+    edit(&mut project);
+    project
+}
+
+/// An Edge.Cuts piece the model cannot read (a Bézier curve, which KiCad
+/// chains into the outline): the outline is unknown, so nothing is planned.
+#[tokio::test]
+async fn an_outline_with_an_unreadable_piece_plans_nothing() {
+    let text = with_items(&["(gr_curve (pts (xy 140 75) (xy 143 72) (xy 146 78) (xy 140 75)))"]);
+    let (_dir, _board, body) = fence(&text, json!({})).await;
+    assert_eq!(body["status"], "unsupported_outline", "{body:#}");
+    assert_eq!(body["plan"]["vias"], json!([]), "{body:#}");
+    assert_eq!(body["loops"], json!([]), "{body:#}");
+    assert_eq!(body["outline"]["unreadable_piece_count"], 1, "{body:#}");
+    assert!(
+        body["note"].as_str().unwrap().contains("cannot be read"),
+        "{body:#}"
+    );
+    assert_eq!(
+        body["coverage"]["gaps"],
+        json!(["skipped_items"]),
+        "{body:#}"
+    );
+}
+
+/// A ring that crosses itself: KiCad builds no board outline from it.
+#[tokio::test]
+async fn a_ring_that_crosses_itself_plans_nothing() {
+    // A bow tie with lobes of different size, inside the board.
+    let text = with_items(&[
+        "(gr_line (start 135 62) (end 145 68))",
+        "(gr_line (start 145 68) (end 145 62))",
+        "(gr_line (start 145 62) (end 135 65))",
+        "(gr_line (start 135 65) (end 135 62))",
+    ]);
+    let (_dir, _board, body) = fence(&text, json!({})).await;
+    assert_eq!(body["status"], "no_outline", "{body:#}");
+    assert_eq!(body["plan"]["vias"], json!([]), "{body:#}");
+    assert_eq!(body["outline"]["self_crossing_count"], 1, "{body:#}");
+    assert_eq!(body["outline"]["crossing_pair_count"], 0, "{body:#}");
+    assert!(
+        body["note"].as_str().unwrap().contains("cross themselves"),
+        "{body:#}"
+    );
+    assert_eq!(
+        body["coverage"]["gaps"],
+        json!(["crossing_outline"]),
+        "{body:#}"
+    );
+}
+
+/// A cut-out across the outline, which KiCad subtracts from the board and
+/// this tool does not model.
+#[tokio::test]
+async fn a_cutout_across_the_outline_plans_nothing() {
+    let text = with_items(&["(gr_rect (start 155 72) (end 165 76) (fill no))"]);
+    let (_dir, _board, body) = fence(&text, json!({})).await;
+    assert_eq!(body["status"], "unsupported_outline", "{body:#}");
+    assert_eq!(body["plan"]["vias"], json!([]), "{body:#}");
+    assert_eq!(body["outline"]["crossing_pair_count"], 1, "{body:#}");
+    assert_eq!(body["outline"]["self_crossing_count"], 0, "{body:#}");
+    assert!(
+        body["note"].as_str().unwrap().contains("cross each other"),
+        "{body:#}"
+    );
+    assert_eq!(
+        body["coverage"]["gaps"],
+        json!(["crossing_outline"]),
+        "{body:#}"
+    );
+
+    // Touching the outline at a corner of the cut-out is no crossing.
+    let text = with_items(&["(gr_rect (start 150 70) (end 160 76) (fill no))"]);
+    let (_dir, _board, body) = fence(&text, json!({})).await;
+    assert_eq!(body["outline"]["crossing_pair_count"], 0, "{body:#}");
+}
+
+/// The handler's own refusals besides invalid_argument, each with the
+/// board or rules that cause it.
+#[tokio::test]
+async fn refusals_of_the_board_and_its_rules_have_their_kind() {
+    let spacing = json!({ "spacing_mm": 5 });
+    // A saved board that does not parse.
+    let (is_error, body) = answer("(kicad_pcb (version", spacing.clone(), None).await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body:#}");
+
+    // An Edge.Cuts point KiCad cannot hold.
+    let text = with_items(&["(gr_line (start 200 0) (end 3000 0))"]);
+    let (is_error, body) = answer(&text, spacing.clone(), None).await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body:#}");
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("(3000, 0) mm is outside KiCad's coordinate range"),
+        "{body:#}"
+    );
+
+    // More outline than the tool plans along: four nested 4 m squares.
+    let text = with_items(&[
+        "(gr_rect (start -2000 -2000) (end 2000 2000) (fill no))",
+        "(gr_rect (start -1900 -1900) (end 1900 1900) (fill no))",
+        "(gr_rect (start -1800 -1800) (end 1800 1800) (fill no))",
+        "(gr_rect (start -1700 -1700) (end 1700 1700) (fill no))",
+    ]);
+    let (is_error, body) = answer(&text, spacing.clone(), None).await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
+    assert!(
+        format!("{}", body["error"]).contains("mm long in all"),
+        "{body:#}"
+    );
+
+    // The net class's via breaks the board's minimum through hole.
+    let project = project_without_via_minimums(|p| {
+        p["board"]["design_settings"]["rules"]["min_through_hole_diameter"] = json!(0.35);
+    });
+    let (is_error, body) = answer(FIXTURE, spacing.clone(), Some(project)).await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
+    assert!(
+        format!("{}", body["error"]).contains("net class 'Default'"),
+        "{body:#}"
+    );
+
+    // A drill that rounds to 0 nm, from the net class and as an argument.
+    let project = project_without_via_minimums(|p| {
+        for class in p["net_settings"]["classes"].as_array_mut().unwrap() {
+            class["via_drill"] = json!(0.0000001);
+        }
+    });
+    let (is_error, body) = answer(FIXTURE, spacing.clone(), Some(project)).await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
+    assert!(
+        format!("{}", body["error"]).contains("rounds to 0 nm"),
+        "{body:#}"
+    );
+    let (is_error, body) = answer(
+        FIXTURE,
+        json!({ "spacing_mm": 5, "via_drill_mm": 0.0000001 }),
+        Some(project_without_via_minimums(|_| {})),
+    )
+    .await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body:#}");
+    assert_eq!(body["error"]["field"], "via_drill_mm", "{body:#}");
+    assert!(
+        format!("{}", body["error"]).contains("rounds to 0 nm"),
+        "{body:#}"
+    );
+}
+
+/// A spacing that gives more positions than one plan takes is refused with
+/// the spacing that fits; the work grows with the positions.
+#[tokio::test]
+async fn too_many_positions_are_refused_by_spacing() {
+    let tiny = json!({ "spacing_mm": 0.004, "via_diameter_mm": 0.004, "via_drill_mm": 0.002 });
+    let (is_error, body) = answer(FIXTURE, tiny, Some(project_without_via_minimums(|_| {}))).await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body:#}");
+    assert_eq!(body["error"]["field"], "spacing_mm", "{body:#}");
+    let reason = body["error"]["reason"].as_str().unwrap();
+    assert!(reason.contains("plans at most 20000"), "{reason}");
+}
+
+/// At a spacing as small as the via, planned vias stand closer than the
+/// via's copper clearance unless the site check sees each planned via near
+/// it: every pair keeps the clearances, as plan_zone_stitching checks them.
+#[tokio::test]
+async fn planned_vias_keep_their_clearances_at_the_smallest_spacing() {
+    let (_dir, _board, body) = fence(FIXTURE, json!({ "spacing_mm": 0.6 })).await;
+    let rules = &body["rules"];
+    let (d, h) = (
+        rules["via_diameter_mm"].as_f64().unwrap(),
+        rules["via_drill_mm"].as_f64().unwrap(),
+    );
+    let least = (d + rules["clearance_mm"].as_f64().unwrap())
+        .max(h + rules["hole_to_hole_mm"].as_f64().unwrap());
+    let vias: Vec<P> = body["plan"]["vias"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| point(&v["position"]))
+        .collect();
+    assert!(vias.len() > 100, "{body:#}");
+    for (i, a) in vias.iter().enumerate() {
+        for b in &vias[i + 1..] {
+            assert!(
+                dist(*a, *b) >= least - 1e-6,
+                "{a:?} and {b:?} closer than {least}"
+            );
+        }
+    }
+}
+
+/// A blocker only a shifted site reaches: the items a position's search
+/// sees reach as far as the shift does. Position 3 shifts 0.8 mm past pad
+/// J1.1; a VCC track 0.55 mm beyond that site, outside what the position
+/// itself reaches, sends the shift to the other side.
+#[tokio::test]
+async fn a_shifted_site_sees_the_items_near_it() {
+    let text = lf(FIXTURE);
+    let anchor = "(uuid \"af747551-78d8-43a0-84a8-cda36c0af2b2\")\n\t)\n";
+    let at = text.find(anchor).expect("the SIG track") + anchor.len();
+    let track = "\t(segment\n\t\t(start 119.44 50.3)\n\t\t(end 119.44 53)\n\t\t(width 0.25)\n\
+                 \t\t(layer \"F.Cu\")\n\t\t(net \"VCC\")\n\
+                 \t\t(uuid \"6a3c1b0e-0000-4000-8000-000000000201\")\n\t)\n";
+    let text = format!("{}{track}{}", &text[..at], &text[at..]);
+    let (_dir, _board, body) = fence(&text, json!({})).await;
+    let third = body["shifted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["index"] == 3)
+        .expect("position 3 shifted");
+    assert_eq!(third["shift_mm"], -0.8, "{body:#}");
+    assert_eq!(third["blocked_by"]["pad"], "J1.1", "{body:#}");
 }
 
 /// What the schema refuses before the handler runs, the handler's own

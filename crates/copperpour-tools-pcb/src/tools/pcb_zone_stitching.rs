@@ -3100,11 +3100,12 @@ impl<'a> Planner<'a> {
             .vias
             .iter()
             .map(|&i| (&self.model.vias[i], Blocker::Via(i)));
-        let planned = self
-            .planned
-            .iter()
-            .enumerate()
-            .map(|(i, via)| (via, Blocker::Planned(i)));
+        // Every planned via, unless the caller narrowed them to those near.
+        let planned: Box<dyn Iterator<Item = usize> + '_> = match &near.planned {
+            Some(near_planned) => Box::new(near_planned.iter().copied()),
+            None => Box::new(0..self.planned.len()),
+        };
+        let planned = planned.map(|i| (&self.planned[i], Blocker::Planned(i)));
         for (via, blocker) in existing.chain(planned) {
             // The new via is on every layer: the other's widest copper. Of
             // another net, each hole also keeps hole clearance from the
@@ -3240,8 +3241,8 @@ impl<'a> Planner<'a> {
         true
     }
 
-    /// Items whose copper can matter within `area`.
-    fn near(&self, area: BBox) -> Near {
+    /// The area around `area` within which an item's copper can matter.
+    fn reach(&self, area: BBox) -> BBox {
         let max_clearance = self
             .clearance_by_net
             .values()
@@ -3250,9 +3251,15 @@ impl<'a> Planner<'a> {
             .max(self.rules.hole_clearance)
             .max(self.rules.hole_to_hole)
             .max(self.rules.copper_edge_clearance);
-        let q = area.inflate(self.via_r + self.track_width + max_clearance + 0.1);
+        area.inflate(self.via_r + self.track_width + max_clearance + 0.1)
+    }
+
+    /// Items whose copper can matter within `area`.
+    fn near(&self, area: BBox) -> Near {
+        let q = self.reach(area);
         let m = self.model;
         Near {
+            planned: None,
             pads: (0..m.pads.len())
                 .filter(|&i| {
                     m.pads[i]
@@ -3502,6 +3509,10 @@ impl<'a> Planner<'a> {
 }
 
 struct Near {
+    /// The planned vias that can matter, in planning order; `None` for all
+    /// of them. Only a caller that plans no via while it uses this `Near`
+    /// may narrow them (`plan_edge_stitching`, position by position).
+    planned: Option<Vec<usize>>,
     pads: Vec<usize>,
     vias: Vec<usize>,
     tracks: Vec<usize>,

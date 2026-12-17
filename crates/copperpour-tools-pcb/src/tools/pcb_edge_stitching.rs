@@ -58,6 +58,21 @@ const MAX_GAP_MM: f64 = 10_000.0;
 
 const DEFAULT_MAX_SHIFT_MM: f64 = 2.0;
 
+/// KiCad keeps coordinates as nanometres in an `i32`
+/// (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp`, `parseBoardUnits`
+/// clamps to that range), so no board KiCad loads has an Edge.Cuts point
+/// farther from the origin than this, in millimetres.
+const KICAD_COORD_LIMIT_MM: f64 = i32::MAX as f64 / 1e6;
+
+/// The most Edge.Cuts length, in millimetres, this tool plans along: its grids
+/// take cells in proportion to that length. KiCad's largest square board has
+/// about 17 m of outline.
+const MAX_EDGE_LENGTH_MM: f64 = 50_000.0;
+
+/// The most positions one plan takes. Each position is checked against the
+/// board's items, so the work grows with their number.
+const MAX_POSITIONS: usize = 20_000;
+
 pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "plan_edge_stitching",
@@ -65,9 +80,11 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          The path is the board outline (Edge.Cuts lines, arcs, circles, rectangles and polygons, \
          the board's and footprints') moved inside by inset_mm: corners into the board stay \
          sharp, corners into the outline become arcs, and a neck narrower than twice the inset \
-         splits the path into loops. Cut-outs get no fence of their own, and when an Edge.Cuts \
-         chain does not close KiCad builds no board outline, so nothing is planned \
-         ('no_outline'). Each loop gets round(length / spacing_mm) evenly spaced positions, at \
+         splits the path into loops. Cut-outs get no fence of their own. When an Edge.Cuts \
+         chain does not close or a ring crosses itself, KiCad builds no board outline, so \
+         nothing is planned ('no_outline'); nor when KiCad builds one this tool cannot model, \
+         from an Edge.Cuts Bezier curve or with a cut-out across the outline \
+         ('unsupported_outline'). Each loop gets round(length / spacing_mm) evenly spaced positions, at \
          least one, so the fence closes without a short gap. With skip_existing (default true) a \
          through via of the net within spacing_mm / 2 of the path covers the position nearest \
          to where it projects onto the path ('existing'). A site for any other position keeps \
@@ -88,11 +105,15 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          drawn as chords within that), rounded up to 0.01 mm; a smaller one is \
          invalid_argument. Other nets' zone fills are not obstacles (a refill pours them around \
          new copper) and .kicad_dru custom rules are not evaluated. 'coverage' is 'partial', \
-         naming each gap, when an Edge.Cuts chain does not close ('open_outline'), part of the \
+         naming each gap, when an Edge.Cuts chain does not close ('open_outline'), rings cross \
+         ('crossing_outline'), part of the \
          inset path does not close ('open_path'), an item does not read, a pad outline is \
          approximated, or the plan adds vias on a board with copper text. Refusals are those of \
-         plan_zone_stitching, and a spacing_mm below the via diameter or a spacing_mm, \
-         inset_mm, max_shift_mm or max_gap_mm out of range is invalid_argument. The result is a \
+         plan_zone_stitching, and: invalid_argument for a spacing_mm below the via diameter or \
+         giving more than 20000 positions, a via_drill_mm that rounds to 0 nm, or a spacing_mm, \
+         inset_mm, max_shift_mm or max_gap_mm out of range; plan_blocked when the net class's \
+         drill rounds to 0 nm or its via breaks the board minimums, or the Edge.Cuts pieces are \
+         over 50 m long; malformed_file for an Edge.Cuts point outside KiCad's coordinate range. The result is a \
          proposal: dry-run 'plan' with apply_copper, apply it with dry_run false and that dry \
          run's plan_revision as expected_plan_revision, then refill_zones, and run_drc with \
          sync_live_board true to verify it. An empty plan has nothing to apply.",
@@ -241,6 +262,59 @@ fn on_board(rings: &[Vec<P>], p: P) -> bool {
     rings.iter().filter(|r| ring_contains(r, p)).count() % 2 == 1
 }
 
+/// How many rings cross themselves, and how many pairs of rings cross each
+/// other. KiCad builds no board outline from a ring that crosses itself
+/// (`checkSelfIntersections`, `pcbnew/convert_shape_list_to_polygon.cpp`), and
+/// subtracts a cut-out that crosses the outline from the board
+/// (`addHolesToPolygon`). A touch at a segment's end is no crossing, as for
+/// KiCad (`SEG::Intersect` with its ends ignored).
+fn ring_crossings(rings: &[Vec<P>]) -> (usize, usize) {
+    let mut segments: Vec<(P, P)> = Vec::new();
+    // Each segment's ring, its index in the ring, and the ring's length.
+    let mut owner: Vec<(usize, usize, usize)> = Vec::new();
+    for (r, ring) in rings.iter().enumerate() {
+        let n = ring.len();
+        for i in 0..n {
+            segments.push((ring[i], ring[(i + 1) % n]));
+            owner.push((r, i, n));
+        }
+    }
+    let index = segment_index_of(&segments, 0.5);
+    let mut selves: BTreeSet<usize> = BTreeSet::new();
+    let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let inside = |t: f64| t > 1e-9 && t < 1.0 - 1e-9;
+    for list in index.values() {
+        for (x, &j) in list.iter().enumerate() {
+            for &k in &list[x + 1..] {
+                let ((rj, ij, n), (rk, ik, _)) = (owner[j], owner[k]);
+                let pair = (rj.min(rk), rj.max(rk));
+                let known = if rj == rk {
+                    // Neighbours in a ring share an end.
+                    let apart = ij.abs_diff(ik);
+                    apart <= 1 || apart == n - 1 || selves.contains(&rj)
+                } else {
+                    pairs.contains(&pair)
+                };
+                if known {
+                    continue;
+                }
+                let ((a, b), (c, d)) = (segments[j], segments[k]);
+                if let Some((t, u)) = crossing(a, b, c, d)
+                    && inside(t)
+                    && inside(u)
+                {
+                    if rj == rk {
+                        selves.insert(rj);
+                    } else {
+                        pairs.insert(pair);
+                    }
+                }
+            }
+        }
+    }
+    (selves.len(), pairs.len())
+}
+
 // ─── Inset ───────────────────────────────────────────────────────────────────
 
 /// Where segments `a`–`b` and `c`–`d` cross, as the parameters along each, or
@@ -299,9 +373,14 @@ fn near_ring_dist(
 /// cell beside it.
 fn segment_index(points: &[P], cell: f64) -> HashMap<(i64, i64), Vec<usize>> {
     let n = points.len();
+    let segments: Vec<(P, P)> = (0..n).map(|i| (points[i], points[(i + 1) % n])).collect();
+    segment_index_of(&segments, cell)
+}
+
+/// [`segment_index`] of separate segments, by their index in `segments`.
+fn segment_index_of(segments: &[(P, P)], cell: f64) -> HashMap<(i64, i64), Vec<usize>> {
     let mut index: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-    for i in 0..n {
-        let (a, b) = (points[i], points[(i + 1) % n]);
+    for (i, &(a, b)) in segments.iter().enumerate() {
         let (x_lo, x_hi) = (a.0.min(b.0), a.0.max(b.0));
         let y_at = |x: f64| {
             if b.0 == a.0 {
@@ -580,6 +659,50 @@ impl LoopPath {
     }
 }
 
+/// Vias by grid cell, so that those near a point are found without looking
+/// at every via: each position would otherwise scan all the vias planned
+/// before it.
+struct ViaGrid {
+    cell: f64,
+    cells: HashMap<(i64, i64), Vec<usize>>,
+}
+
+impl ViaGrid {
+    fn new(cell: f64) -> Self {
+        ViaGrid {
+            cell,
+            cells: HashMap::new(),
+        }
+    }
+
+    fn key(&self, p: P) -> (i64, i64) {
+        (
+            (p.0 / self.cell).floor() as i64,
+            (p.1 / self.cell).floor() as i64,
+        )
+    }
+
+    fn insert(&mut self, i: usize, p: P) {
+        let key = self.key(p);
+        self.cells.entry(key).or_default().push(i);
+    }
+
+    /// The vias in the cells `area` touches, in ascending order: a superset
+    /// of those inside it.
+    fn in_area(&self, area: &BBox) -> Vec<usize> {
+        let (x0, y0) = self.key((area.min_x, area.min_y));
+        let (x1, y1) = self.key((area.max_x, area.max_y));
+        let mut found: Vec<usize> = (x0..=x1)
+            .flat_map(|x| (y0..=y1).map(move |y| (x, y)))
+            .filter_map(|key| self.cells.get(&key))
+            .flatten()
+            .copied()
+            .collect();
+        found.sort_unstable();
+        found
+    }
+}
+
 /// `p` on the nanometre `apply_copper` writes it at.
 fn on_nm_point(p: P) -> P {
     (on_nm(p.0), on_nm(p.1))
@@ -770,6 +893,47 @@ async fn handle_plan_edge_stitching(
         BoardRead::Refused(refusal) => return Ok(refusal),
     };
 
+    // The outline's extent and length bound the work and the grids below:
+    // refuse a board KiCad could not hold, and more outline than they take.
+    let out_of_range = |p: &P| p.0.abs().max(p.1.abs()) > KICAD_COORD_LIMIT_MM;
+    if let Some(p) = model
+        .edges
+        .iter()
+        .flat_map(|e| [e.a, e.b])
+        .find(out_of_range)
+    {
+        let reason = format!(
+            "the Edge.Cuts point ({}, {}) mm is outside KiCad's coordinate range \
+             (±{KICAD_COORD_LIMIT_MM} mm)",
+            p.0, p.1
+        );
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::MalformedFile {
+                path: board_path.display().to_string(),
+                reason: reason.clone(),
+            },
+            format!(
+                "The board {} cannot be planned on: {reason}, so KiCad cannot load it.",
+                board_path.display()
+            ),
+        ));
+    }
+    let edge_length: f64 = model.edges.iter().map(|e| dist(e.a, e.b)).sum();
+    if edge_length > MAX_EDGE_LENGTH_MM {
+        let reason = format!(
+            "the Edge.Cuts pieces are {} mm long in all, more than the {MAX_EDGE_LENGTH_MM} mm \
+             this tool plans along",
+            round3(edge_length)
+        );
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::PlanBlocked {
+                operation: "plan_edge_stitching".to_string(),
+                reasons: vec![reason.clone()],
+            },
+            format!("No fence is planned: {reason}."),
+        ));
+    }
+
     let net = input.net.clone();
     if !model.nets.contains(&net) {
         let known: Vec<&str> = model.nets.iter().take(40).map(String::as_str).collect();
@@ -815,9 +979,28 @@ async fn handle_plan_edge_stitching(
         };
         return Ok(invalid_arg(field, &sizes));
     }
+    // A drill under half a nanometre rounds to none, which apply_copper
+    // refuses. The checks above compare the rounded sizes and pass it when
+    // the board's minimum through hole is 0.
+    if mm_to_nm(via_drill_mm) <= 0 {
+        let reason = format!("the via drill ({via_drill_mm} mm) rounds to 0 nm");
+        if input.via_drill.is_none() {
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::PlanBlocked {
+                    operation: "plan_edge_stitching".to_string(),
+                    reasons: vec![format!("net class '{}': {reason}", resolved.class)],
+                },
+                format!(
+                    "Net '{net}' takes its via drill from net class '{}', and {reason}. Fix the \
+                     class in Board Setup, or pass via_drill_mm.",
+                    resolved.class
+                ),
+            ));
+        }
+        return Ok(invalid_arg("via_drill_mm", &reason));
+    }
 
-    // Vias closer than their diameter would overlap; it also bounds the
-    // number of positions a loop gets.
+    // Vias closer than their diameter would overlap.
     if input.spacing < via_diameter_mm {
         return Ok(invalid_arg(
             "spacing_mm",
@@ -852,7 +1035,7 @@ async fn handle_plan_edge_stitching(
         None => (min_inset * 100.0 - 1e-9).ceil() / 100.0,
     };
 
-    let body = tokio::task::spawn_blocking(move || {
+    let planned = tokio::task::spawn_blocking(move || {
         plan_fence(
             &model,
             &rules,
@@ -875,7 +1058,10 @@ async fn handle_plan_edge_stitching(
         )
     })
     .await?;
-    Ok(CallToolResult::json(&body))
+    Ok(match planned {
+        Ok(body) => CallToolResult::json(&body),
+        Err(refusal) => refusal,
+    })
 }
 
 struct Fence<'a> {
@@ -891,7 +1077,8 @@ struct Fence<'a> {
     skip_existing: bool,
 }
 
-/// The fence for `model`'s outline, as the tool's answer.
+/// The fence for `model`'s outline, as the tool's answer, or the refusal of a
+/// spacing that gives more positions than [`MAX_POSITIONS`].
 fn plan_fence(
     model: &Model,
     rules: &Rules,
@@ -900,9 +1087,15 @@ fn plan_fence(
     board_path: &Path,
     board_from: &'static str,
     evidence: Value,
-) -> Value {
+) -> Result<Value, CallToolResult> {
     let net = fence.net;
     let (rings, open_chains) = chain_rings(&model.edges);
+    let (self_crossing, crossing_pairs) = ring_crossings(&rings);
+    // Edge.Cuts pieces the model cannot read (a Bézier curve), which KiCad
+    // chains into the outline.
+    let unreadable = model.skipped.get("board edge").copied().unwrap_or(0);
+    let outline_sound =
+        open_chains == 0 && self_crossing == 0 && crossing_pairs == 0 && unreadable == 0;
     let roles = outline_roles(&rings);
     let outline_count = roles.iter().filter(|o| **o).count();
     let mut planner = Planner::new(
@@ -920,6 +1113,14 @@ fn plan_fence(
             via.net.as_deref() == Some(net) && via.layers.len() == model.copper.len()
         })
         .collect();
+    // Cells as wide as half the spacing and as the reach of a via's copper,
+    // so that a search looks at a few cells round a point.
+    let cell = (fence.spacing / 2.0)
+        .max(planner.reach(BBox::of([(0.0, 0.0)]).expect("point")).max_x + planner.via_r);
+    let (mut through_grid, mut planned_grid) = (ViaGrid::new(cell), ViaGrid::new(cell));
+    for &v in &through {
+        through_grid.insert(v, model.vias[v].at);
+    }
 
     let mut loops_json = Vec::new();
     let mut plan_vias = Vec::new();
@@ -929,13 +1130,17 @@ fn plan_fence(
     let mut open_paths = 0usize;
     // KiCad builds no board outline when any chain stays open
     // (`doConvertOutlineToPolygon` returns false on an open contour,
-    // `pcbnew/convert_shape_list_to_polygon.cpp`), so neither is a fence
-    // planned: a closed cut-out would otherwise be fenced as an outline.
+    // `pcbnew/convert_shape_list_to_polygon.cpp`) or a ring crosses itself
+    // (`checkSelfIntersections`), so neither is a fence planned: a closed
+    // cut-out would otherwise be fenced as an outline. Nor is one on an
+    // outline KiCad builds but this tool cannot model: with pieces it cannot
+    // read, or with a cut-out across the outline, which KiCad subtracts from
+    // the board (`addHolesToPolygon`).
     let mut paths: Vec<LoopPath> = Vec::new();
     for (ring, _) in rings
         .iter()
         .zip(&roles)
-        .filter(|(_, outline)| **outline && open_chains == 0)
+        .filter(|(_, outline)| **outline && outline_sound)
     {
         let (loops, open) = inset_path(ring, fence.inset);
         open_paths += open;
@@ -949,6 +1154,21 @@ fn plan_fence(
             (count, path.length / count as f64)
         })
         .collect();
+    let positions: usize = steps.iter().map(|&(count, _)| count).sum();
+    if positions > MAX_POSITIONS {
+        let length: f64 = paths.iter().map(|path| path.length).sum();
+        return Err(invalid_arg(
+            "spacing_mm",
+            format!(
+                "{} mm gives {positions} positions on {} loop(s) {} mm long in all, and this \
+                 tool plans at most {MAX_POSITIONS}: use a spacing of about {} mm or more",
+                fence.spacing,
+                paths.len(),
+                round3(length),
+                (length / MAX_POSITIONS as f64 * 1000.0).ceil() / 1000.0
+            ),
+        ));
+    }
     // With skip_existing, each through via of the net within half the spacing
     // of a loop stands in for the position nearest to where it projects onto
     // the loop nearest it (with its length along that loop). A planned via is
@@ -1000,19 +1220,42 @@ fn plan_fence(
                 kept.extend(covering.iter().map(|&(_, s)| s));
                 continue;
             }
-            let near = planner.near(BBox::of([p0]).expect("point").inflate(fence.max_shift));
+            // The items that can matter to a site within the shift limit,
+            // the planned vias among them through the grid.
+            let area = BBox::of([p0])
+                .expect("point")
+                .inflate(tries as f64 * SHIFT_STEP_MM + PATH_EPSILON_MM);
+            let mut near = planner.near(area);
+            let reach = planner.reach(area);
+            near.planned = Some(
+                planned_grid
+                    .in_area(&reach.inflate(planner.via_r))
+                    .into_iter()
+                    .filter(|&i| {
+                        let via = &planner.planned[i];
+                        BBox::of([via.at])
+                            .expect("point")
+                            .inflate(via.r_max())
+                            .overlaps(&reach)
+                    })
+                    .collect(),
+            );
             // A site keeps half the spacing from the planned vias and, with
             // skip_existing, from the through vias of the net, and must be
             // on the board and clear.
             let site = |planner: &Planner<'_>, p: P| -> Site {
+                let half = BBox::of([p]).expect("point").inflate(fence.spacing / 2.0);
                 if fence.skip_existing
-                    && let Some(&v) = through
-                        .iter()
-                        .find(|v| dist(model.vias[**v].at, p) < fence.spacing / 2.0)
+                    && let Some(v) = through_grid
+                        .in_area(&half)
+                        .into_iter()
+                        .find(|&v| dist(model.vias[v].at, p) < fence.spacing / 2.0)
                 {
                     return Site::Blocked(SiteBlock::Item(Blocker::Via(v)));
                 }
-                if let Some(i) = (0..planner.planned.len())
+                if let Some(i) = planned_grid
+                    .in_area(&half)
+                    .into_iter()
                     .find(|&i| dist(planner.planned[i].at, p) < fence.spacing / 2.0)
                 {
                     return Site::Blocked(SiteBlock::Item(Blocker::Planned(i)));
@@ -1048,6 +1291,7 @@ fn plan_fence(
                             "blocked_by": block_json(model, &planner, block),
                         }));
                     }
+                    planned_grid.insert(planner.planned.len(), p);
                     planner.planned.push(Via::uniform(
                         p,
                         planner.via_r,
@@ -1097,8 +1341,12 @@ fn plan_fence(
         loop_index += 1;
     }
 
-    let status = if outline_count == 0 || open_chains > 0 {
+    let status = if unreadable > 0 {
+        "unsupported_outline"
+    } else if outline_count == 0 || open_chains > 0 || self_crossing > 0 {
         "no_outline"
+    } else if crossing_pairs > 0 {
+        "unsupported_outline"
     } else if loops_json.is_empty() {
         "no_path"
     } else if !plan_vias.is_empty() {
@@ -1109,6 +1357,23 @@ fn plan_fence(
         "nothing_placed"
     };
     let note = match status {
+        "unsupported_outline" if unreadable > 0 => format!(
+            "{unreadable} Edge.Cuts piece(s) cannot be read here (a Bézier curve, see \
+             'skipped_items'). KiCad joins them into the board outline, so the outline is not \
+             known and no fence is planned. Draw those pieces as lines and arcs, or place the \
+             fence by hand."
+        ),
+        "unsupported_outline" => format!(
+            "{crossing_pairs} pair(s) of Edge.Cuts rings cross each other. KiCad cuts such a \
+             cut-out out of the board's edge, which this tool does not model, so no fence is \
+             planned. Draw the cut-out inside the outline or as part of it \
+             (replace_board_outline), or place the fence by hand."
+        ),
+        "no_outline" if self_crossing > 0 && open_chains == 0 => format!(
+            "{self_crossing} Edge.Cuts ring(s) cross themselves, and KiCad builds no board \
+             outline from one, so no fence is planned. Redraw the outline so that it does not \
+             cross itself (replace_board_outline) and plan again."
+        ),
         "no_outline" if open_chains > 0 => format!(
             "{open_chains} chain(s) of Edge.Cuts pieces do not close, and KiCad builds no board \
              outline from an open one, so no fence is planned. Close the outline \
@@ -1165,6 +1430,9 @@ fn plan_fence(
     if open_chains > 0 {
         coverage_gaps.push("open_outline");
     }
+    if self_crossing > 0 || crossing_pairs > 0 {
+        coverage_gaps.push("crossing_outline");
+    }
     if open_paths > 0 {
         coverage_gaps.push("open_path");
     }
@@ -1205,6 +1473,9 @@ fn plan_fence(
             "outline_count": outline_count,
             "cutout_count": rings.len() - outline_count,
             "open_chain_count": open_chains,
+            "self_crossing_count": self_crossing,
+            "crossing_pair_count": crossing_pairs,
+            "unreadable_piece_count": unreadable,
         },
         "loops": loops_json,
         "planned_count": plan_vias.len(),
@@ -1235,7 +1506,7 @@ fn plan_fence(
         }),
         evidence,
     );
-    body
+    Ok(body)
 }
 
 #[cfg(test)]
