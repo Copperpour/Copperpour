@@ -10,7 +10,7 @@ use anyhow::Context;
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::transform::readable_text_angle;
 use copperpour_sexp::layers::CopperStack;
-use copperpour_sexp::writer::read_consistent;
+use copperpour_sexp::writer::read_consistent_with_stage;
 use copperpour_sexp::writer::{apply_edits, find_balanced_block, find_block_starts, new_uuid};
 use copperpour_sexp::SexpEdit;
 use prost::Message;
@@ -917,7 +917,7 @@ pub(super) fn replace_footprint_layer(content: &str, layer: &str) -> String {
 /// `.kicad_pcb`, and no reader in this workspace understands them either, so
 /// the assumption is at least consistent.
 pub(super) fn insert_into_board(board_path: &Path, blocks: &[String]) -> anyhow::Result<()> {
-    let content = read_consistent(board_path)?;
+    let content = read_consistent_with_stage(board_path)?;
     let existing_references = footprint_references(&content)?;
     let mut inserted_references = HashSet::new();
     for block in blocks {

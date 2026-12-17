@@ -47,7 +47,8 @@ typed. Line breaks are written as `\n`, carriage returns dropped.
   is not one string per column (`rows[i]`), a non-boolean line flag, a directory given
   as `schematic`, or an edit `uuid` that names an item other than a table. Nothing is
   written.
-- `file_not_found`: the sheet, or a sheet file of its hierarchy, does not exist.
+- `file_not_found`: the sheet, or a sheet file of its hierarchy, does not exist,
+  or access to the target sheet was denied. Check the message before retrying.
 - `malformed_file`: the sheet or a sheet of its hierarchy is not UTF-8, cannot be parsed
   or walked, or holds a table without cells, a cell without its text, position, size or
   uuid, or column widths and row heights that do not match its cells.

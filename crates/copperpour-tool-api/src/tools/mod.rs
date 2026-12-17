@@ -2186,9 +2186,30 @@ pub fn malformed_file_refusal(
     )
 }
 
+/// An access refusal is not evidence that an optional file can be created.
+fn file_access_refusal(path: &std::path::Path, error: &std::io::Error) -> Option<CallToolResult> {
+    let remedy = match error.kind() {
+        #[cfg(windows)]
+        _ if error.raw_os_error() == Some(32) => "Close the program holding the file and retry.",
+        std::io::ErrorKind::PermissionDenied => "Check read permissions and retry.",
+        _ => return None,
+    };
+    // Resolving an inaccessible parent can fail before we know the file exists.
+    let state = match path.metadata() {
+        Ok(metadata) if metadata.is_dir() => return None,
+        Ok(_) => "exists but could not be read",
+        Err(_) => "could not be read; do not assume it is missing",
+    };
+    Some(CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::file_not_found(path),
+        format!("File '{}' {state}: {error}. {remedy}", path.display()),
+    ))
+}
+
 /// Read a KiCad text file via
 /// [`copperpour_sexp::writer::read_consistent_with_stage`], returning
-/// `Ok(Ok(None))` when the file does not exist and
+/// `Ok(Ok(None))` when the file does not exist, `file_not_found` on
+/// permission denial or a Windows sharing violation, and
 /// `Ok(Err(malformed_file))` when it holds non-UTF-8 bytes
 /// (`ErrorKind::InvalidData`).
 ///
@@ -2248,13 +2269,18 @@ fn classify_optional_file_read(
                 error.to_string(),
             )))
         }
+        Err(copperpour_sexp::SexpError::Io(error)) => match file_access_refusal(path, &error) {
+            Some(refusal) => Ok(Err(refusal)),
+            None => Err(copperpour_sexp::SexpError::Io(error).into()),
+        },
         Err(error) => Err(error.into()),
     }
 }
 
 /// Read a required KiCad text file via
 /// [`copperpour_sexp::writer::read_consistent_with_stage`], classifying
-/// missing files as `file_not_found` and non-UTF-8 files
+/// missing or access-denied files (including Windows sharing violations)
+/// as `file_not_found` and non-UTF-8 files
 /// (`ErrorKind::InvalidData`) as `malformed_file`.
 ///
 /// Only `Document`-stage failures are classified: a `Lock`-stage failure
@@ -2310,7 +2336,9 @@ pub fn classify_required_file_read(
 }
 
 /// Classify a [`copperpour_sexp::SexpError::Io`] anywhere in `error`'s cause
-/// chain as `file_not_found` (`NotFound`) or `malformed_file` (`InvalidData`).
+/// chain as `file_not_found` (missing, permission denied or Windows sharing
+/// violation) or `malformed_file` (`InvalidData`). Pass only document reads,
+/// never errors from preparing a lock or writing the document.
 ///
 /// Returns `None` for any other error so the caller can keep handling
 /// conflicts, readback mismatches, parse errors, or generic `handler_error`.
@@ -2345,7 +2373,7 @@ pub fn sexp_read_refusal_in_chain(
                         io_err.to_string(),
                     ));
                 }
-                _ => {}
+                _ => return file_access_refusal(path, io_err),
             }
         }
     }

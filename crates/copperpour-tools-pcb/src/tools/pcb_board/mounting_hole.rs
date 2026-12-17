@@ -160,14 +160,10 @@ pub(super) fn insert_mounting_hole_file(
                 "add_mounting_hole",
             ));
         }
-        if let Some(refusal) = crate::tools::sexp_read_refusal_in_chain(
-            &error,
-            board_path,
-            "Board file",
-            "Cannot read board",
-        ) {
-            return Err(refusal);
-        }
+        let error = match crate::tools::pcb_components::board_read_refusal(error, board_path) {
+            Ok(refusal) => return Err(refusal),
+            Err(error) => error,
+        };
         let kind = match error.downcast_ref::<copperpour_sexp::SexpError>() {
             Some(copperpour_sexp::SexpError::Conflict { path, .. }) => ToolErrorKind::Conflict {
                 paths: vec![path.display().to_string()],

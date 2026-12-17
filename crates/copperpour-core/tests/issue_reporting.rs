@@ -1589,11 +1589,14 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
         File::open(&directory).unwrap_err().kind(),
         ErrorKind::PermissionDenied
     );
-    let (handler, events) = make_handler(
+    let (handler, events) = make_handler_with_server_config(
         IssueReportingConfig::default(),
         fixture.join("reports"),
         None,
-        None,
+        ServerConfig {
+            ipc_address: format!("ipc://{}", fixture.join("no-kicad.sock").display()),
+            ..Default::default()
+        },
     )
     .await;
     let config = handler.issue_reporter().effective_config();
@@ -1657,19 +1660,36 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
     );
     assert!(handler.issue_reporter().list_pending().is_empty());
 
-    let (is_error, body) =
-        call_tool(&handler, "list_schematic_wires", json!({"schematic": file})).await;
-    assert!(is_error, "{body}");
-    assert_eq!(
-        body["error"]["kind"], "handler_error",
-        "regular file: {body}"
-    );
-    let pending = handler.issue_reporter().list_pending();
-    assert_eq!(pending.iter().map(|report| report.count).sum::<u32>(), 1);
-    assert!(pending.iter().all(|report| {
-        report.payload.tool.as_deref() == Some("list_schematic_wires")
-            && report.payload.error_kind.as_deref() == Some("handler_error")
-    }));
+    let board = fixture.join("board.kicad_pcb");
+    let original = include_bytes!("fixtures/specctra_two_resistors.kicad_pcb");
+    fs::write(&board, original).unwrap();
+    fs::set_permissions(&board, Permissions::from_mode(0o000)).unwrap();
+    for toolset in ["pcb_components", "pcb_board"] {
+        let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": toolset})).await;
+        assert!(!is_error, "{body}");
+    }
+    let move_args = json!({"board": board, "reference": "R1", "x": 10, "y": 20});
+    for (tool, path, args) in [
+        ("list_schematic_wires", &file, json!({"schematic": file})),
+        ("move_component", &board, move_args.clone()),
+        (
+            "add_mounting_hole",
+            &board,
+            json!({"board": board, "x": 10, "y": 20, "drill_diameter": 2.2, "reference": "H1"}),
+        ),
+    ] {
+        let (is_error, body) = call_tool(&handler, tool, args).await;
+        assert!(is_error, "{tool}: {body}");
+        assert_eq!(body["error"]["kind"], "file_not_found", "{tool}: {body}");
+        assert_eq!(body["error"]["path"], json!(path));
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("exists but could not be read"), "{body}");
+        assert!(message.contains("read permissions"), "{body}");
+        assert!(handler.issue_reporter().list_pending().is_empty());
+    }
+    fs::set_permissions(&board, Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(&board).unwrap(), original);
+
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/project_connectivity_kicad10");
     let sheets = ["channels.kicad_sch", "cell.kicad_sch", "gate.kicad_sch"];
@@ -1678,7 +1698,10 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
     }
     let root = directory.join("channels.kicad_sch");
     let child = directory.join("cell.kicad_sch");
-    for (deny, failed, count) in [(&child, &child, 1), (&directory, &root, 2)] {
+    for (deny, failed, state) in [
+        (&child, &child, "exists but could not be read"),
+        (&directory, &root, "do not assume it is missing"),
+    ] {
         let permissions = fs::metadata(deny).unwrap().permissions();
         fs::set_permissions(deny, Permissions::from_mode(0o000)).unwrap();
         let (is_error, body) = call_tool(
@@ -1689,26 +1712,13 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
         .await;
         fs::set_permissions(deny, permissions).unwrap();
         assert!(is_error, "{body}");
-        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+        assert_eq!(body["error"]["path"], json!(failed));
         let message = body["message"].as_str().unwrap();
-        assert!(message.contains("Permission denied"), "{body}");
+        assert!(message.contains(state), "{body}");
+        assert!(message.contains("read permissions"), "{body}");
         assert!(message.contains(failed.to_str().unwrap()), "{body}");
-        let pending = handler.issue_reporter().list_pending();
-        assert_eq!(
-            pending.iter().map(|report| report.count).sum::<u32>(),
-            count + 1
-        );
-        assert_eq!(
-            pending
-                .iter()
-                .filter(|report| {
-                    report.payload.tool.as_deref() == Some("find_single_pin_nets")
-                        && report.payload.error_kind.as_deref() == Some("handler_error")
-                })
-                .map(|report| report.count)
-                .sum::<u32>(),
-            count
-        );
+        assert!(handler.issue_reporter().list_pending().is_empty());
     }
     for name in sheets {
         assert_eq!(
@@ -1716,10 +1726,23 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
             fs::read(source.join(name)).unwrap()
         );
     }
+
+    // Deny the lock file itself, not the document or lock directory.
+    for entry in fs::read_dir(&locks).unwrap() {
+        fs::set_permissions(entry.unwrap().path(), Permissions::from_mode(0o000)).unwrap();
+    }
+    let (is_error, body) = call_tool(&handler, "move_component", move_args).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    assert_eq!(fs::read(&board).unwrap(), original);
+    let pending = handler.issue_reporter().list_pending();
+    assert_eq!(pending.iter().map(|report| report.count).sum::<u32>(), 1);
+    assert!(pending.iter().all(|report| {
+        report.payload.tool.as_deref() == Some("move_component")
+            && report.payload.error_kind.as_deref() == Some("handler_error")
+    }));
     assert!(events.lock().unwrap().is_empty());
-    println!(
-        "Verified directory refusal, lock-directory conflict, and captured permission failure"
-    );
+    println!("Verified document refusals, lock-directory conflict and captured lock-file denial");
 }
 
 #[tokio::test]

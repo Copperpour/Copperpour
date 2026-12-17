@@ -720,16 +720,27 @@ where
     let symbol_desc = format!("{} [Source: {}]", description, EASYEDA_ATTRIBUTION);
     let footprint_id = format!("{library_name}:{footprint_name}");
 
-    // If symbol already exists in library, delete it cleanly first
+    let mut removed = false;
     if sym_lib_path.is_file() {
-        let _ = crate::tools::library::handle_delete_symbol(
+        let deletion = crate::tools::library::handle_delete_symbol(
             &json!({
                 "library_path": sym_lib_path.display().to_string(),
                 "symbol_name": symbol_name
             }),
             ctx,
         )
-        .await;
+        .await?;
+        if deletion.is_error {
+            // We supplied a string, so only an absent symbol fails this field.
+            let error = &body_of(&deletion)["error"];
+            if error["kind"] != "invalid_argument" || error["field"] != "symbol_name" {
+                return Ok(deletion);
+            }
+        } else {
+            removed = true;
+        }
+        #[cfg(test)]
+        tests::apply_import_fault("before_create", &sym_lib_path);
     }
 
     let sym_graphics = parse_easyeda_symbol_graphics(&sym_shapes, sym_head_x, sym_head_y);
@@ -757,6 +768,15 @@ where
 
     let sym_res = crate::tools::library::handle_create_symbol(&sym_args, ctx).await?;
     if sym_res.is_error {
+        if removed {
+            let mut body = body_of(&sym_res);
+            body["message"] = json!(format!(
+                "Removed symbol '{symbol_name}' from '{}'. Inspect the library before retrying. {}",
+                sym_lib_path.display(),
+                body["message"].as_str().unwrap_or_default()
+            ));
+            return Ok(CallToolResult::error(body.to_string()));
+        }
         return Ok(sym_res);
     }
 
@@ -786,6 +806,16 @@ where
     )
     .await?;
     if fp_res.is_error {
+        let mut body = body_of(&fp_res);
+        if body["error"]["kind"] == "file_not_found" {
+            body["message"] = json!(format!(
+                "Symbol '{symbol_name}' was written to '{}', but the footprint was not replaced. \
+                 Inspect the symbol before retrying the import. {}",
+                sym_lib_path.display(),
+                body["message"].as_str().unwrap_or_default()
+            ));
+            return Ok(import_partial_failure(body, &sym_lib_path, None, None));
+        }
         return Ok(fp_res);
     }
     // Report the layer the footprint writer used for the source body.
@@ -809,7 +839,7 @@ where
     let mut batches = footprint_graphics.into_iter();
     while let Some((layer, graphics)) = batches.next() {
         #[cfg(test)]
-        tests::apply_graphics_write_fault(layer, &fp_path);
+        tests::apply_import_fault(layer, &fp_path);
         // Keep generated silk visible until the same write installs its
         // source replacement. Append fabrication art alongside the outline.
         let mode = if matches!(layer, "F.SilkS" | "B.SilkS") {
@@ -841,7 +871,7 @@ where
             return Ok(import_partial_failure(
                 body,
                 &sym_lib_path,
-                &fp_path,
+                Some(&fp_path),
                 body_report.as_ref(),
             ));
         }
@@ -894,7 +924,7 @@ where
                 return Ok(import_partial_failure(
                     body_of(&result),
                     &sym_lib_path,
-                    &fp_path,
+                    Some(&fp_path),
                     body_report.as_ref(),
                 ))
             }
@@ -1452,7 +1482,7 @@ fn graphics_write_error(error: anyhow::Error) -> CallToolResult {
 fn import_partial_failure(
     mut body: serde_json::Value,
     symbol_path: &std::path::Path,
-    footprint_path: &std::path::Path,
+    footprint_path: Option<&std::path::Path>,
     body_outline: Option<&serde_json::Value>,
 ) -> CallToolResult {
     body["success"] = json!(false);
@@ -1461,7 +1491,7 @@ fn import_partial_failure(
     }
     body["imported"] = json!({
         "symbol_path": symbol_path.display().to_string(),
-        "footprint_path": footprint_path.display().to_string(),
+        "footprint_path": footprint_path.map(|path| path.display().to_string()),
         "rollback_attempted": false,
         "placement": "not_attempted"
     });
@@ -1947,19 +1977,161 @@ mod tests {
         items
     }
 
-    type GraphicsWriteFault = (&'static str, fn(&std::path::Path));
+    type ImportFault = (&'static str, fn(&std::path::Path));
 
     thread_local! {
-        static GRAPHICS_WRITE_FAULT: std::cell::Cell<Option<GraphicsWriteFault>> = const { std::cell::Cell::new(None) };
+        static IMPORT_FAULT: std::cell::Cell<Option<ImportFault>> = const { std::cell::Cell::new(None) };
     }
 
-    pub(super) fn apply_graphics_write_fault(layer: &str, path: &std::path::Path) {
-        GRAPHICS_WRITE_FAULT.with(|pending| {
-            if let Some((_, fault)) = pending.get().filter(|(target, _)| *target == layer) {
+    pub(super) fn apply_import_fault(stage: &str, path: &std::path::Path) {
+        IMPORT_FAULT.with(|pending| {
+            if let Some((_, fault)) = pending.get().filter(|(target, _)| *target == stage) {
                 pending.set(None);
                 fault(path);
             }
         });
+    }
+
+    #[tokio::test]
+    async fn served_import_stops_at_uncertain_symbol_deletion() {
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path();
+        let library = path.join("test_jlc.kicad_sym");
+        let mut other = mock_bundle("https://example.com/mock.pdf");
+        other["dataStr"]["head"]["c_para"]["Manufacturer Part"] = json!("OTHER");
+        assert!(
+            !served_import_bundle(path, "C9999980", other, None)
+                .await
+                .is_error
+        );
+        // Add a new symbol to an existing library, then replace it normally.
+        for _ in 0..2 {
+            let result = served_import_shapes(path, "C9999981", &[], None).await;
+            assert!(!result.is_error, "{result:?}");
+            let saved = std::fs::read_to_string(&library).unwrap();
+            assert!(saved.contains("OTHER"));
+            assert_eq!(saved.matches("(symbol \"MOCK-PART-40P\"").count(), 1);
+        }
+
+        copperpour_sexp::writer::test_hooks::fail_directory_sync_after_replace(&library);
+        let result =
+            served_import_shapes(path, "C9999981", &[], Some("mutation_outcome_uncertain")).await;
+        assert!(result.is_error);
+        let body = body_of(&result);
+        assert_eq!(body["error"]["kind"], "mutation_outcome_uncertain");
+        assert_eq!(body["error"]["path"], json!(library));
+        assert!(body["message"]
+            .as_str()
+            .unwrap()
+            .contains("reload and inspect"));
+        let saved = std::fs::read_to_string(&library).unwrap();
+        assert!(saved.contains("OTHER"));
+        assert!(!saved.contains("MOCK-PART-40P"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn served_import_distinguishes_denial_before_and_after_deletion() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path();
+        let library = path.join("test_jlc.kicad_sym");
+        let import = || served_import_shapes(path, "C9999979", &[], None);
+        assert!(!import().await.is_error);
+        let original = std::fs::read(&library).unwrap();
+        let mode = library.metadata().unwrap().permissions();
+        let deny = |path: &std::path::Path| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        };
+        deny(&library);
+        if std::fs::File::open(&library).is_ok() {
+            return; // Privileged users can still read mode 000.
+        }
+        let result = import().await;
+        assert!(result.is_error);
+        let body = body_of(&result);
+        assert_eq!(body["error"]["kind"], "file_not_found");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("exists but could not be read"));
+        assert!(!message.contains("Removed symbol"));
+        std::fs::set_permissions(&library, mode.clone()).unwrap();
+        assert_eq!(std::fs::read(&library).unwrap(), original);
+
+        IMPORT_FAULT.set(Some(("before_create", deny)));
+        let result = import().await;
+        assert!(result.is_error);
+        let body = body_of(&result);
+        assert_eq!(body["error"]["kind"], "file_not_found");
+        assert_eq!(body["error"]["path"], json!(library));
+        assert_ne!(body["success"], true);
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("Removed symbol 'MOCK-PART-40P'"));
+        assert!(message.contains("Inspect the library before retrying"));
+        assert!(message.contains("exists but could not be read"));
+        std::fs::set_permissions(&library, mode).unwrap();
+        assert!(!std::fs::read_to_string(library)
+            .unwrap()
+            .contains("MOCK-PART-40P"));
+
+        // The same refusal with no previous symbol must not claim a deletion.
+        IMPORT_FAULT.set(Some(("before_create", deny)));
+        let result = import().await;
+        assert!(result.is_error);
+        let body = body_of(&result);
+        assert_eq!(body["error"]["kind"], "file_not_found");
+        assert!(!body["message"].as_str().unwrap().contains("Removed symbol"));
+    }
+
+    #[tokio::test]
+    async fn served_import_preserves_the_delete_refusal_for_a_wrong_library_root() {
+        let project = tempfile::tempdir().unwrap();
+        let library = project.path().join("test_jlc.kicad_sym");
+        let sheet =
+            include_bytes!("../../../copperpour-core/tests/fixtures/derived_lib_name.kicad_sch");
+        std::fs::write(&library, sheet).unwrap();
+        let result = served_import_shapes(project.path(), "C9999978", &[], None).await;
+        assert!(result.is_error);
+        let body = body_of(&result);
+        assert_eq!(body["error"]["kind"], "malformed_file");
+        assert!(body["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing was deleted"));
+        assert_eq!(std::fs::read(library).unwrap(), sheet);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn served_import_reports_symbol_when_footprint_read_is_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = tempfile::tempdir().unwrap();
+        let symbol = project.path().join("test_jlc.kicad_sym");
+        let footprint = project
+            .path()
+            .join("test_jlc.pretty/MOCK-PKG-40P.kicad_mod");
+        std::fs::create_dir(footprint.parent().unwrap()).unwrap();
+        std::fs::File::create(&footprint).unwrap();
+        std::fs::set_permissions(&footprint, std::fs::Permissions::from_mode(0o000)).unwrap();
+        match std::fs::File::open(&footprint) {
+            Ok(_) => return, // Privileged users can still read mode 000.
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied),
+        }
+        let result = served_import_shapes(project.path(), "C9999982", &[], None).await;
+        assert!(result.is_error);
+        let body = body_of(&result);
+        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+        assert_eq!(body["error"]["path"], json!(footprint));
+        assert!(body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Inspect the symbol before retrying"));
+        assert_eq!(body["imported"]["symbol_path"], json!(symbol));
+        assert_eq!(body["imported"]["footprint_path"], json!(null));
+        assert_eq!(body["imported"]["placement"], "not_attempted");
+        assert!(std::fs::read_to_string(symbol)
+            .unwrap()
+            .contains("MOCK-PART-40P"));
+        assert_eq!(footprint.metadata().unwrap().len(), 0);
     }
 
     #[tokio::test]
@@ -1970,7 +2142,7 @@ mod tests {
         let table_path = project.path().join("fp-lib-table");
         let table_before = std::fs::read(&table_path).unwrap();
 
-        GRAPHICS_WRITE_FAULT.with(|pending| {
+        IMPORT_FAULT.with(|pending| {
             pending.set(Some(("F.Fab", |path| {
                 use std::io::Write;
                 let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
@@ -2051,7 +2223,7 @@ mod tests {
         use copperpour_sexp::writer::test_hooks::fail_directory_sync_after_replace;
 
         let project = tempfile::tempdir().unwrap();
-        GRAPHICS_WRITE_FAULT.with(|pending| {
+        IMPORT_FAULT.with(|pending| {
             pending.set(Some(("F.Fab", fail_directory_sync_after_replace)));
         });
         let result = served_import_shapes(

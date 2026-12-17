@@ -16,9 +16,9 @@ field and document their `error.field` contract:
   schematic read, all four bus tools now return `file_not_found` (with `path`
   and `absolute_path`) when the read fails with `NotFound` and `malformed_file`
   when it fails with `InvalidData` (non-UTF-8 bytes), instead of generic
-  `handler_error`. Other I/O errors (such as permission denials or lock-file
-  errors) remain `handler_error`, and an unavailable lock directory is
-  `conflict`, as for the other schematic tools. Check the schematic path or
+  `handler_error`. Denied file reads and Windows sharing violations also return
+  `file_not_found`. Lock-file I/O errors remain `handler_error`, and an unavailable
+  lock directory is `conflict`, as for the other schematic tools. Check the path or
   repair the file before retrying.
 - **`add_bus_entry` and `connect_pins_to_bus` use the shared schematic
   loader:** both read and parse the sheet as the other schematic tools do,

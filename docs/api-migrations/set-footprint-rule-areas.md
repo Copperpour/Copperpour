@@ -37,7 +37,8 @@ All validation and file-read refusals occur before any write and leave disk unto
   `append`/`replace`, non-empty `rule_areas` in `delete`, unknown layer, both or neither
   of `points`/`rect`, zero-area or degenerate geometry, invalid `hatch`/`hatch_pitch_mm`,
   negative/fractional `priority`, or NUL in `name`. Fix the flagged argument and retry.
-- `file_not_found`: footprint file does not exist. Verify the `.kicad_mod` path.
+- `file_not_found`: footprint file missing or access denied. Check the `.kicad_mod`
+  path and read permissions.
 - `malformed_file`: non-UTF-8 bytes, invalid S-expression (reason bounded), or non-
   `(footprint ...)` root (legacy `(module ...)` suggests `kicad-cli fp upgrade`).
 - `stale_target`: `item_id` matches no rule area (including when it names a copper zone).
