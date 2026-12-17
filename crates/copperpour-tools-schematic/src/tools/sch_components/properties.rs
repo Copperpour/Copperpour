@@ -973,6 +973,13 @@ fn parse_field_style(
     }
 }
 
+/// Indent one level past the property's line, ignoring any tokens before it.
+fn property_child_indent(content: &str, prop_start: usize) -> String {
+    let line_start = content[..prop_start].rfind('\n').map_or(0, |nl| nl + 1);
+    let line = &content[line_start..prop_start];
+    format!("{}\t", &line[..line.len() - line.trim_start().len()])
+}
+
 /// Rewrite one field's `(effects …)` with `style`, laid out as KiCad lays it
 /// out and indented as the block it replaces (#919).
 pub(super) fn set_property_style(
@@ -1045,11 +1052,7 @@ pub(super) fn set_property_style(
                 // hand-written files can lack it. The block goes after the
                 // property's last child, one level deeper than the property,
                 // so a `)` on its own line keeps that line.
-                // The property's own line indentation, not text before it on
-                // that line (a symbol written on one line).
-                let line_start = content[..prop_start].rfind('\n').map_or(0, |nl| nl + 1);
-                let line = &content[line_start..prop_start];
-                let indent = format!("{}\t", &line[..line.len() - line.trim_start().len()]);
+                let indent = property_child_indent(content, prop_start);
                 let close = prop_end - 1;
                 let before_close = content[..close].trim_end_matches([' ', '\t']);
                 let at = match before_close.strip_suffix('\n') {
@@ -1122,7 +1125,7 @@ pub(super) fn set_property_placement(
                 continue;
             }
         }
-        let ((_prop_start, prop_end), body_start) =
+        let ((prop_start, prop_end), body_start) =
             field_property(content, (start, end), reference, field)?;
 
         // Everything below searches for tokens *after* the property's value
@@ -1214,16 +1217,17 @@ pub(super) fn set_property_placement(
             let existing_hide = property.find("(hide ").map(|rel| body_start + rel);
             match (hide, existing_hide) {
                 (true, None) => {
-                    // Match the indentation of the (at …) it follows, so the
-                    // file keeps the shape its writer gave it (#210).
-                    let line_start = content[..at_start].rfind('\n').map_or(0, |nl| nl + 1);
-                    let indent = &content[line_start..at_start];
+                    let indent = indent_before(content, at_start)
+                        .unwrap_or_else(|| property_child_indent(content, prop_start));
+                    let mut text = format!("\n{indent}(hide yes)");
+                    // A sibling or the property's closing ')' may share the line.
+                    let rest = content[at_end..prop_end].trim_start_matches([' ', '\t']);
+                    if !rest.starts_with(['\n', '\r']) {
+                        text.push('\n');
+                    }
                     edits.push(SexpEdit::insert(
                         at_end,
-                        copperpour_sexp::writer::as_written_into(
-                            &format!("\n{indent}(hide yes)"),
-                            content,
-                        ),
+                        copperpour_sexp::writer::as_written_into(&text, content),
                     ));
                 }
                 (false, Some(at)) => {
