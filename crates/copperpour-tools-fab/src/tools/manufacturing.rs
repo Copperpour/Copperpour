@@ -304,12 +304,35 @@ pub(crate) async fn build_package(
     // Establish native geometry before creating/publishing any output. Keep the
     // staging owner alive for every CLI board export, not just CPL.
     let snapshot = match assembly.capture(ctx, &board, include_assembly).await? {
-        Ok(super::BoardBinding::Bound(snapshot)) => snapshot,
+        Ok(super::BoardBinding::Bound(Some(snapshot))) => Some(snapshot),
+        // Exported from the saved board, which must be there (#1571). Any
+        // other failure to look at it surfaces where the board is used.
+        Ok(super::BoardBinding::Bound(None)) => {
+            if matches!(board.try_exists(), Ok(false)) {
+                return Ok(Err(CallToolResult::error_kind(
+                    crate::mcp::error::ToolErrorKind::file_not_found(&board),
+                    format!(
+                        "Board file not found: {}. Nothing was exported; pass the path of a saved .kicad_pcb file.",
+                        board.display()
+                    ),
+                )));
+            }
+            None
+        }
         Ok(super::BoardBinding::Unserved { absence, message }) => {
             return Ok(Err(midpoint_binding_refusal(absence, &message)))
         }
         Err(error) => return Ok(Err(midpoint_failure(error))),
     };
+    if let Some(file) = existing_non_directory(&output_dir.join("gerbers")) {
+        return Ok(Err(invalid_arg(
+            "output_dir",
+            format!(
+                "'{}' is a file, not a folder, so the package cannot be written there; choose another output_dir or move that file. Nothing was exported",
+                file.display()
+            ),
+        )));
+    }
     let explicit_gerber_layers = !requested_gerber_layers.is_empty();
     let gerber_layers = if requested_gerber_layers.is_empty() {
         let board_source = match &snapshot {
@@ -762,6 +785,18 @@ async fn split_hand_fitted_bom(
     cli::publish_verified_bytes(hand_bom, split.hand_fitted.as_bytes(), "hand-fitted BOM").await?;
     cli::publish_verified_bytes(bom, split.assembly.as_bytes(), "JLCPCB BOM").await?;
     Ok(Some(split.designators))
+}
+
+/// The deepest existing entry at or above `dir` when it is not a directory:
+/// the file that keeps `dir` from being created.
+fn existing_non_directory(dir: &std::path::Path) -> Option<&std::path::Path> {
+    dir.ancestors()
+        .find_map(|path| {
+            std::fs::metadata(path)
+                .ok()
+                .map(|meta| (path, meta.is_dir()))
+        })
+        .and_then(|(path, is_dir)| (!is_dir).then_some(path))
 }
 
 /// Removes the hand-fitted list an earlier export wrote at `hand_bom`, if
@@ -3085,6 +3120,134 @@ mod package_export_option_tests {
             other => panic!("expected text result, got {other:?}"),
         };
         assert!(text.contains("requires fab_house='jlcpcb'"));
+    }
+
+    /// #1571: a missing saved board and an output_dir that is a file are
+    /// expected refusals, served before kicad-cli runs or anything is written.
+    #[tokio::test]
+    async fn a_missing_board_or_a_file_as_output_dir_is_refused_before_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("order.kicad_pcb");
+        std::fs::write(
+            &board,
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+            ),
+        )
+        .unwrap();
+        let missing = dir.path().join("missing.kicad_pcb");
+        let occupied = dir.path().join("occupied");
+        std::fs::write(&occupied, "not a folder").unwrap();
+        let output = dir.path().join("package");
+        let launched = dir.path().join("cli-started");
+        let cli = crate::tools::cli::test_support::write_script(
+            dir.path(),
+            "start-probe",
+            &format!("#!/bin/sh\n: > '{}'\nexit 1\n", launched.display()),
+            &format!(
+                "@echo off\r\ntype nul > \"{}\"\r\nexit /b 1\r\n",
+                launched.display()
+            ),
+        );
+        let handler = crate::test_handler(crate::tools::ServerConfig {
+            kicad_cli: cli.display().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+
+        let result = call_served(
+            &handler,
+            "export_manufacturing_package",
+            json!({ "board": missing, "output_dir": output, "include_assembly": false,
+                    "gerber_layers": ["F.Cu"] }),
+        )
+        .await;
+        let body = result_json(&result);
+        assert!(result.is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+        assert_eq!(
+            body["error"]["path"],
+            missing.display().to_string(),
+            "{body}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Board file not found: "),
+            "{body}"
+        );
+
+        // A PCB-only order link builds the same package from the saved board.
+        #[cfg(feature = "jlcpcb")]
+        {
+            let result = call_served(
+                &handler,
+                "generate_jlcpcb_order_link",
+                json!({ "board": missing, "include_assembly": false }),
+            )
+            .await;
+            let body = result_json(&result);
+            assert!(result.is_error, "{body}");
+            assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+            assert_eq!(
+                body["error"]["path"],
+                missing.display().to_string(),
+                "{body}"
+            );
+        }
+
+        let result = call_served(
+            &handler,
+            "export_manufacturing_package",
+            json!({ "board": board, "output_dir": format!("{}/", occupied.display()),
+                    "include_assembly": false }),
+        )
+        .await;
+        let body = result_json(&result);
+        assert!(result.is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "output_dir", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("'{}' is a file", occupied.display())),
+            "{body}"
+        );
+
+        // An existing output_dir holding a file where the Gerber folder goes.
+        let holder = dir.path().join("holder");
+        std::fs::create_dir(&holder).unwrap();
+        let gerbers = holder.join("gerbers");
+        std::fs::write(&gerbers, "not a folder").unwrap();
+        let result = call_served(
+            &handler,
+            "export_manufacturing_package",
+            json!({ "board": board, "output_dir": holder, "include_assembly": false }),
+        )
+        .await;
+        let body = result_json(&result);
+        assert!(result.is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "output_dir", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("'{}' is a file", gerbers.display())),
+            "{body}"
+        );
+        assert_eq!(std::fs::read_to_string(&gerbers).unwrap(), "not a folder");
+        assert_eq!(std::fs::read_dir(&holder).unwrap().count(), 1);
+
+        assert!(reporter.captured().is_empty(), "{:?}", reporter.captured());
+        assert!(!launched.exists(), "kicad-cli started before the refusal");
+        assert!(!output.exists());
+        assert_eq!(std::fs::read_to_string(&occupied).unwrap(), "not a folder");
     }
 }
 
