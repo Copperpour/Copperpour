@@ -54,7 +54,7 @@ pub(super) async fn query(
         Err(StagedHierarchyError::Resolve { path, error }) => {
             return read_failure(&path, DocumentReadError::Document(error.into()))
         }
-        Err(StagedHierarchyError::Read { path, error }) => return read_failure(&path, error),
+        Err(StagedHierarchyError::Read { path, error }) => return read_failure(&path, *error),
         Err(StagedHierarchyError::Structure(error)) => {
             return Ok(Some(match error {
                 SavedHierarchyError::Invalid { path, reason } => {

@@ -105,7 +105,7 @@ pub enum StagedHierarchyError {
     },
     Read {
         path: PathBuf,
-        error: DocumentReadError,
+        error: Box<DocumentReadError>,
     },
 }
 
@@ -250,7 +250,7 @@ fn load_saved_sheet_file(
     }
     let content = read_consistent_with_stage(path).map_err(|error| StagedHierarchyError::Read {
         path: path.to_path_buf(),
-        error,
+        error: Box::new(error),
     })?;
     let tree = parse_sexp(&content).map_err(|error| invalid_sheet(path, error.to_string()))?;
     files.push(SavedSheetFile {
