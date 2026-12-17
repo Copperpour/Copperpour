@@ -11,13 +11,14 @@ pub fn wildcard_matches(pattern: &str, name: &str) -> bool {
     let (mut star, mut retry) = (None, 0usize);
 
     while t < txt.len() {
-        if p < pat.len() && (pat[p] == '?' || pat[p] == txt[t]) {
-            p += 1;
-            t += 1;
-        } else if p < pat.len() && pat[p] == '*' {
+        // A `*` in the pattern is a wildcard even where the name has a `*`.
+        if p < pat.len() && pat[p] == '*' {
             star = Some(p);
             retry = t;
             p += 1;
+        } else if p < pat.len() && (pat[p] == '?' || pat[p] == txt[t]) {
+            p += 1;
+            t += 1;
         } else if let Some(s) = star {
             p = s + 1;
             retry += 1;
@@ -124,4 +125,16 @@ pub fn pcb_diff_pair_peer(name: &str) -> Option<(bool, String)> {
         positive,
         format!("{prefix}{opposite}{}", &name[tail.len()..]),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wildcard_matches;
+
+    #[test]
+    fn a_star_matches_a_name_that_contains_a_star() {
+        assert!(wildcard_matches("CS*", "CS*_FLASH"));
+        assert!(wildcard_matches("*?", "*"));
+        assert!(wildcard_matches("*B", "*AB"));
+    }
 }
