@@ -1750,6 +1750,186 @@ async fn net_lengths_refusals_add_no_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+/// #1575: a saved board path `delete_graphics` cannot read as a board, and a
+/// live graphic it cannot name for deletion, are expected refusals made before
+/// anything is deleted, so with capture active they file no report.
+#[tokio::test]
+async fn delete_graphics_refusals_add_no_report() {
+    use copperpour_ipc::builders::{any_type_name, board_segment, pack_any};
+    use copperpour_ipc::proto::kiapi::common::{commands::GetItemsResponse, types};
+    use copperpour_tool_api::test_support::board_mock::spawn_kicad_holding_board;
+
+    let dir = tempfile::tempdir().unwrap();
+    // A socket nothing listens on, so the saved board is what gets read.
+    let (handler, events) = make_handler_with_server_config(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        ServerConfig {
+            ipc_address: format!("ipc://{}", dir.path().join("no-kicad.sock").display()),
+            eager_toolsets: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+
+    let missing = dir.path().join("missing.kicad_pcb");
+    let (is_error, body) = call_tool(
+        &handler,
+        "delete_graphics",
+        json!({"board": missing, "layer": "Edge.Cuts"}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+    assert_eq!(
+        body["message"],
+        format!(
+            "Nothing was deleted: board file not found: '{}'. Check the path and retry.",
+            missing.display()
+        ),
+        "{body}"
+    );
+    assert!(!missing.exists());
+    assert!(handler.issue_reporter().list_pending().is_empty());
+
+    let folder = dir.path().join("project");
+    std::fs::create_dir(&folder).unwrap();
+    let (is_error, body) = call_tool(
+        &handler,
+        "delete_graphics",
+        json!({"board": folder, "layer": "Edge.Cuts"}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "board", "{body}");
+    assert_eq!(
+        body["message"],
+        format!(
+            "Nothing was deleted: expected a .kicad_pcb file, got a directory: '{}'. Pass the \
+             board file and retry.",
+            folder.display()
+        ),
+        "{body}"
+    );
+    assert!(handler.issue_reporter().list_pending().is_empty());
+
+    let (is_error, body) = call_tool(
+        &handler,
+        "delete_graphics",
+        json!({"board": "", "layer": "Edge.Cuts"}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "board", "{body}");
+    assert_eq!(
+        body["message"],
+        "Nothing was deleted: expected a .kicad_pcb file, got an empty path. Pass the board \
+         file and retry.",
+        "{body}"
+    );
+    assert!(handler.issue_reporter().list_pending().is_empty());
+
+    let binary = dir.path().join("binary.kicad_pcb");
+    let bytes = b"(kicad_pcb \xff)\n";
+    std::fs::write(&binary, bytes).unwrap();
+    let (is_error, body) = call_tool(
+        &handler,
+        "delete_graphics",
+        json!({"board": binary, "layer": "Edge.Cuts"}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert_eq!(body["error"]["path"], json!(binary.display().to_string()));
+    assert_eq!(
+        body["message"],
+        format!(
+            "Nothing was deleted: cannot read board '{}': stream did not contain valid UTF-8. \
+             Restore a good copy of the board and retry.",
+            binary.display()
+        ),
+        "{body}"
+    );
+    assert_eq!(std::fs::read(&binary).unwrap(), bytes);
+    assert!(handler.issue_reporter().list_pending().is_empty());
+
+    // KiCad lists a matching graphic without a KIID beside one it can name:
+    // the refusal comes before DeleteItems, so neither is deleted.
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+    let before = std::fs::read_to_string(&board).unwrap();
+    let mut named = board_segment("Edge.Cuts", 0.05, 0.0, 0.0, 10.0, 0.0);
+    named.id = Some(types::Kiid {
+        value: "named-edge".to_string(),
+    });
+    let shapes = vec![
+        pack_any(&named, "kiapi.board.types.BoardGraphicShape"),
+        pack_any(
+            &board_segment("Edge.Cuts", 0.05, 10.0, 0.0, 10.0, 10.0),
+            "kiapi.board.types.BoardGraphicShape",
+        ),
+    ];
+    let deletes = Arc::new(Mutex::new(0));
+    let seen = deletes.clone();
+    let kicad = spawn_kicad_holding_board(&board, move |command| match any_type_name(command) {
+        "kiapi.common.commands.GetItems" => Some(pack_any(
+            &GetItemsResponse {
+                header: None,
+                status: types::ItemRequestStatus::IrsOk as i32,
+                items: shapes.clone(),
+            },
+            "kiapi.common.commands.GetItemsResponse",
+        )),
+        "kiapi.common.commands.DeleteItems" => {
+            *seen.lock().unwrap() += 1;
+            None
+        }
+        _ => None,
+    });
+    let (live, live_events) = make_handler_with_server_config(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        ServerConfig {
+            ipc_address: kicad.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (is_error, body) = call_tool(
+        &live,
+        "delete_graphics",
+        json!({"board": board, "layer": "Edge.Cuts"}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert_eq!(
+        body["message"],
+        "The graphic deletion was not written: KiCad returned a line on Edge.Cuts with no \
+         identifier, so it cannot be deleted; nothing was deleted. Delete it in KiCad, or \
+         narrow the filter so it does not match. The board file was not modified.",
+        "{body}"
+    );
+    assert_eq!(*deletes.lock().unwrap(), 0);
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), before);
+    assert!(live.issue_reporter().list_pending().is_empty());
+
+    assert!(events.lock().unwrap().is_empty());
+    assert!(live_events.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn report_issue_refuses_when_disabled_and_sends_nothing() {
     let dir = tempfile::tempdir().unwrap();

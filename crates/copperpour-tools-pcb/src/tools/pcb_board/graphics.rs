@@ -8,10 +8,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::{get_path, opt_str_list, ToolContext};
 use copperpour_sexp::{
     parser::parse_sexp,
-    writer::{
-        find_block_with_leading_whitespace, find_direct_child_blocks, new_uuid, read_consistent,
-        SexpEdit,
-    },
+    writer::{find_block_with_leading_whitespace, find_direct_child_blocks, new_uuid, SexpEdit},
 };
 use serde_json::json;
 
@@ -181,6 +178,56 @@ pub(in crate::tools) fn graphic_json(
     })
 }
 
+/// The saved board's text, or the refusal for a board path that cannot be
+/// read as one. Only the document read is classified: a failure to take
+/// Copperpour's own lock propagates, as in `read_file_or_refusal`.
+fn read_saved_board(board: &std::path::Path) -> anyhow::Result<Result<String, CallToolResult>> {
+    use copperpour_sexp::{DocumentReadError, SexpError};
+    let error = match copperpour_sexp::read_consistent_with_stage(board) {
+        Ok(content) => return Ok(Ok(content)),
+        Err(DocumentReadError::Lock(error)) => return Err(error.into()),
+        Err(DocumentReadError::Document(error)) => error,
+    };
+    let shown = board.display();
+    let not_a_file = if board.is_dir() {
+        Some(format!(
+            "expected a .kicad_pcb file, got a directory: '{shown}'"
+        ))
+    } else if board.as_os_str().is_empty() {
+        Some("expected a .kicad_pcb file, got an empty path".to_string())
+    } else {
+        None
+    };
+    let (kind, cause, recovery) = match (&error, not_a_file) {
+        (_, Some(reason)) => (
+            ToolErrorKind::InvalidArgument {
+                field: "board".to_string(),
+                reason: reason.clone(),
+            },
+            reason,
+            "Pass the board file and retry.",
+        ),
+        (SexpError::Io(io), None) if io.kind() == std::io::ErrorKind::NotFound => (
+            ToolErrorKind::file_not_found(board),
+            format!("board file not found: '{shown}'"),
+            "Check the path and retry.",
+        ),
+        (SexpError::Io(io), None) if io.kind() == std::io::ErrorKind::InvalidData => (
+            ToolErrorKind::MalformedFile {
+                path: shown.to_string(),
+                reason: io.to_string(),
+            },
+            format!("cannot read board '{shown}': {io}"),
+            "Restore a good copy of the board and retry.",
+        ),
+        _ => return Err(error.into()),
+    };
+    Ok(Err(CallToolResult::error_kind(
+        kind,
+        format!("Nothing was deleted: {cause}. {recovery}"),
+    )))
+}
+
 pub(super) async fn handle_delete_graphics(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
@@ -248,12 +295,13 @@ pub(super) async fn handle_delete_graphics(
             .collect();
         if !dry_run {
             if let Some(anonymous) = matched.iter().find(|g| g.uuid.is_empty()) {
-                anyhow::bail!(
+                return Err(copperpour_ipc::PreflightRefusal::check_failed(format!(
                     "KiCad returned a {} on {} with no identifier, so it cannot be deleted; \
-                     nothing was deleted",
-                    anonymous.kind,
-                    anonymous.layer
-                );
+                     nothing was deleted. Delete it in KiCad, or narrow the filter so it \
+                     does not match",
+                    anonymous.kind, anonymous.layer
+                ))
+                .into());
             }
             c.delete_items_in(document, matched.iter().map(|g| g.uuid.clone()).collect())?;
         }
@@ -279,7 +327,10 @@ pub(super) async fn handle_delete_graphics(
         ),
         BoardWrite::Refused(result) => return Ok(result),
         BoardWrite::File(reason) => {
-            let content = read_consistent(&board_path)?;
+            let content = match read_saved_board(&board_path)? {
+                Ok(content) => content,
+                Err(refusal) => return Ok(refusal),
+            };
             let matched: Vec<FileGraphic> = read_file_graphics(&content)
                 .into_iter()
                 .filter(|g| filter.matches(&g.uuid, g.kind, &g.layer))
