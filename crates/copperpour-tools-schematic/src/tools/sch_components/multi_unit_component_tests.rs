@@ -1580,6 +1580,54 @@ async fn field_placement_never_rewrites_a_value_that_looks_like_a_placement() {
     );
 }
 
+#[tokio::test]
+async fn field_placement_hides_an_inline_field_without_copying_its_line() {
+    use crate::test_support::{read_fixture, temp_file};
+
+    let native = "field_hide_kicad10.kicad_sch";
+    // In the issue's ECC83 sheet, effects immediately follows the position.
+    let demo = "ecc83-pp.kicad_sch";
+    let sheet = read_fixture("ecc83_multiunit.kicad_sch").replace("\r\n", "\n");
+    let at = "(at 154.94 127 90)";
+    let value = "\n\t\t(property \"Value\" \"1.5K\"";
+    let original = format!("{value}\n\t\t\t{at}");
+    let (before, after) = sheet.split_once(&original).unwrap();
+    let inline = format!("{before}{value} {at}");
+    let spaced = format!("{before}{value}\n    {at}  {after}");
+    let compact = crate::test_support::crlf(&format!("{inline} {}", after.trim_start()));
+    // The private property also shares a line with the previous field's closing ')'.
+    let private = format!("{before} (property private \"Note\" \"bench\" {at}){original}{after}");
+    let handler = served_edit_handler().await;
+    for (name, field, input, prefix, separator) in [
+        (native, "Value", read_fixture(native), "\n\t\t\t", ""),
+        (demo, "Value", format!("{inline}{after}"), "\n\t\t\t", ""),
+        (demo, "Value", spaced, "\n    ", ""),
+        (demo, "Value", compact, "\r\n\t\t\t", "\r\n"),
+        (demo, "Note", private, "\n\t\t\t", "\n"),
+    ] {
+        let hidden = input.replacen(at, &format!("{at}{prefix}(hide yes){separator}"), 1);
+        // Showing a compact field leaves the new break before the next token.
+        let shown = input.replacen(at, &format!("{at}{separator}"), 1);
+        let (_dir, path) = temp_file(name, input);
+        for (hide, expected) in [(true, &hidden), (false, &shown), (true, &hidden)] {
+            let (failed, result) = call_served_edit(
+                &handler,
+                json!({
+                    "schematic": path, "reference": "R2", "field_placements": {field: {"hide": hide}}
+                }),
+            )
+            .await;
+            assert!(!failed, "{result}");
+            assert_eq!(result["units"][0]["field_placements"][field]["hide"], hide);
+            let written = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                &written == expected,
+                "{name} {field} hide={hide} prefix={prefix:?} separator={separator:?}"
+            );
+        }
+    }
+}
+
 /// Removing the hide token must not take whatever shares its line. Files
 /// are not all written one node per line — this fixture is deliberately
 /// not KiCad's own layout, because the hazard only exists in layouts KiCad
