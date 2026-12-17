@@ -677,6 +677,24 @@ async fn refusals_name_the_argument() {
     }
 }
 
+/// An explicit via size the board's minimums refuse names the argument the
+/// caller gave, served.
+#[tokio::test]
+async fn an_explicit_via_below_the_board_minimum_names_its_argument() {
+    let project = project_without_via_minimums(|p| {
+        p["board"]["design_settings"]["rules"]["min_via_diameter"] = json!(0.5);
+    });
+    let (is_error, body) = answer(
+        FIXTURE,
+        json!({ "spacing_mm": 5, "via_diameter_mm": 0.45, "via_drill_mm": 0.2 }),
+        Some(project),
+    )
+    .await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body:#}");
+    assert_eq!(body["error"]["field"], "via_diameter_mm", "{body:#}");
+}
+
 /// The fixture with top-level `items` (one per line) added before
 /// `(embedded_fonts …)`.
 fn with_items(items: &[&str]) -> String {
