@@ -1244,7 +1244,10 @@ fn a_long_slanted_segment_takes_cells_by_its_length() {
     // Two sides of about 141 mm, about 87 cells each by length, 3800 by area.
     assert!(entries < 400, "{entries}");
     // The tip is thinner than the inset: no loop.
-    assert!(inset_path(&tip, 0.81).unwrap().0.is_empty());
+    assert!(inset_path(&tip, 0.81, &mut InsetBudget::default())
+        .unwrap()
+        .0
+        .is_empty());
 }
 
 /// A segment on a cell's edge is in the cells on both sides of it, so one
@@ -1271,7 +1274,7 @@ fn a_segment_on_a_cell_edge_is_in_the_cells_on_both_sides() {
 
 /// The closed loops of the inset path, asserting that every chain closes.
 fn inset_loops(ring: &[P], d: f64) -> Vec<Vec<P>> {
-    let (loops, open) = inset_path(ring, d).unwrap();
+    let (loops, open) = inset_path(ring, d, &mut InsetBudget::default()).unwrap();
     assert_eq!(open, 0, "an inset chain did not close");
     loops
 }
@@ -1421,6 +1424,41 @@ fn a_narrow_neck_splits_the_path() {
     ];
     let loops = inset_loops(&ring, 1.0);
     assert_eq!(loops.len(), 2, "{loops:?}");
+
+    // Splitting the path at the neck spends the request's budget, and stops
+    // when either part of it runs out.
+    let mut budget = InsetBudget::default();
+    inset_path(&ring, 1.0, &mut budget).unwrap();
+    let full = InsetBudget::default();
+    assert!(
+        budget.tests < full.tests && budget.cuts < full.cuts,
+        "{budget:?}"
+    );
+    let spent = InsetBudget {
+        tests: full.tests - budget.tests,
+        cuts: full.cuts - budget.cuts,
+    };
+    let mut exact = spent;
+    assert!(inset_path(&ring, 1.0, &mut exact).is_ok());
+    for (short, limit) in [
+        (
+            InsetBudget {
+                tests: spent.tests - 1,
+                ..spent
+            },
+            InsetLimit::Tests,
+        ),
+        (
+            InsetBudget {
+                cuts: spent.cuts - 1,
+                ..spent
+            },
+            InsetLimit::Cuts,
+        ),
+    ] {
+        let mut short = short;
+        assert_eq!(inset_path(&ring, 1.0, &mut short), Err(limit));
+    }
     // Each square's path bulges into the neck's mouth: two 30° arcs of
     // radius 1 round the mouth's corners replace 1 mm of the straight side.
     let want = 31.0 + std::f64::consts::FRAC_PI_3;

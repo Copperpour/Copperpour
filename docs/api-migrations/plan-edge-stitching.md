@@ -58,7 +58,9 @@ Refusals are those of `plan_zone_stitching`, and: `invalid_argument` for a
 minimums, when the Edge.Cuts pieces are more than 50 m long in all or more than 20000
 (an arc counts as its chords), when checking them for crossings takes more than
 4000000 comparisons of nearby pieces, when the path takes more than 200000 pieces before
-its loops are found (a smaller `inset_mm` takes fewer), and when the copper to edge
+its loops are found (a smaller `inset_mm` takes fewer), when finding the paths inside all
+outlines takes more than 4000000 comparisons of their pieces or more than 200000
+crossings, and when the copper to edge
 clearance puts the least inset beyond 100 mm (KiCad's Board Setup takes at most
 25 mm); `malformed_file` for an Edge.Cuts point outside KiCad's coordinate range
 (±2147.483647 mm).

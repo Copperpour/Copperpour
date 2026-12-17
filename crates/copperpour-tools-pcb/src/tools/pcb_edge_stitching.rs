@@ -93,6 +93,33 @@ const INSET_TOLERANCE_MM: f64 = 1e-9;
 /// found: each corner into the outline adds an arc of chords.
 const MAX_PATH_PIECES: usize = 200_000;
 
+/// What finding the paths inside all outlines of one request may spend:
+/// comparisons of raw path pieces that share a cell, and the cuts where they
+/// cross, which become pieces to test. Real outlines need far less.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct InsetBudget {
+    tests: usize,
+    cuts: usize,
+}
+
+impl Default for InsetBudget {
+    fn default() -> Self {
+        InsetBudget {
+            tests: 4_000_000,
+            cuts: 400_000,
+        }
+    }
+}
+
+/// Why a path was not found: more raw pieces than [`MAX_PATH_PIECES`], or the
+/// request's [`InsetBudget`] spent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum InsetLimit {
+    Pieces(usize),
+    Tests,
+    Cuts,
+}
+
 /// A site is checked on the nanometre, up to half a nanometre off the path
 /// on each axis: the path runs this much farther inside than the inset, so
 /// that a site at the least inset keeps the copper to edge clearance.
@@ -140,7 +167,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          inset_mm, max_shift_mm or max_gap_mm out of range; plan_blocked when the net class's \
          drill rounds to 0 nm or its via breaks the board minimums, the Edge.Cuts pieces are \
          over 50 m long or more than 20000 or too dense to check for crossings, the path takes \
-         more than 200000 pieces, or the \
+         more than 200000 pieces or too much work to split, or the \
          copper to edge clearance puts the inset beyond 100 mm; malformed_file for an Edge.Cuts point outside KiCad's coordinate range. The result is a \
          proposal: dry-run 'plan' with apply_copper, apply it with dry_run false and that dry \
          run's plan_revision as expected_plan_revision, then refill_zones, and run_drc with \
@@ -503,9 +530,13 @@ fn segment_index_of(segments: &[(P, P)], cell: f64) -> HashMap<(i64, i64), Vec<u
 /// and inside it. Each loop runs the ring's way round after the ring is made
 /// positive (clockwise on screen, KiCad's y pointing down). The count is of
 /// the kept pieces' chains that do not close: they are left out, and the
-/// answer says so. `Err` carries the raw offset's piece count when it is more
-/// than [`MAX_PATH_PIECES`].
-fn inset_path(ring: &[P], d: f64) -> Result<(Vec<Vec<P>>, usize), usize> {
+/// answer says so. Splitting the raw offset where it crosses itself spends
+/// `budget`, shared by the outlines of one request.
+fn inset_path(
+    ring: &[P],
+    d: f64,
+    budget: &mut InsetBudget,
+) -> Result<(Vec<Vec<P>>, usize), InsetLimit> {
     let mut ring: Vec<P> = ring.to_vec();
     ring.dedup_by(|b, a| dist(*a, *b) < PATH_EPSILON_MM);
     while ring.len() > 1 && dist(ring[0], ring[ring.len() - 1]) < PATH_EPSILON_MM {
@@ -580,7 +611,7 @@ fn inset_path(ring: &[P], d: f64) -> Result<(Vec<Vec<P>>, usize), usize> {
         return Ok((Vec::new(), 0));
     }
     if m > MAX_PATH_PIECES {
-        return Err(m);
+        return Err(InsetLimit::Pieces(m));
     }
 
     // Split the raw offset where it crosses itself. Cells of a fixed size, so
@@ -590,11 +621,13 @@ fn inset_path(ring: &[P], d: f64) -> Result<(Vec<Vec<P>>, usize), usize> {
     for list in raw_index.values() {
         for (x, &i) in list.iter().enumerate() {
             for &k in &list[x + 1..] {
+                budget.tests = budget.tests.checked_sub(1).ok_or(InsetLimit::Tests)?;
                 let (i, k) = (i.min(k), i.max(k));
                 if k == i || k == i + 1 || (i == 0 && k == m - 1) {
                     continue;
                 }
                 if let Some((t, u)) = crossing(raw[i], raw[(i + 1) % m], raw[k], raw[(k + 1) % m]) {
+                    budget.cuts = budget.cuts.checked_sub(2).ok_or(InsetLimit::Cuts)?;
                     cuts[i].push(t);
                     cuts[k].push(u);
                 }
@@ -1283,20 +1316,35 @@ fn plan_fence(
     // read, or with a cut-out across the outline, which KiCad subtracts from
     // the board (`addHolesToPolygon`).
     let mut paths: Vec<LoopPath> = Vec::new();
+    let mut budget = InsetBudget::default();
     for (ring, _) in rings
         .iter()
         .zip(&roles)
         .filter(|(_, outline)| **outline && outline_sound)
     {
-        let (loops, open) = match inset_path(ring, fence.inset + NM_SLACK_MM) {
+        let (loops, open) = match inset_path(ring, fence.inset + NM_SLACK_MM, &mut budget) {
             Ok(found) => found,
-            Err(pieces) => {
-                let reason = format!(
-                    "the path {} mm inside the outline takes {pieces} pieces before its loops \
-                     are found, more than the {MAX_PATH_PIECES} this tool takes (each corner \
-                     into the outline adds an arc)",
-                    fence.inset
-                );
+            Err(limit) => {
+                let budget = InsetBudget::default();
+                let reason = match limit {
+                    InsetLimit::Pieces(pieces) => format!(
+                        "the path {} mm inside the outline takes {pieces} pieces before its \
+                         loops are found, more than the {MAX_PATH_PIECES} this tool takes \
+                         (each corner into the outline adds an arc)",
+                        fence.inset
+                    ),
+                    InsetLimit::Tests => format!(
+                        "finding the paths {} mm inside the outlines takes more than {} \
+                         comparisons of their pieces",
+                        fence.inset, budget.tests
+                    ),
+                    InsetLimit::Cuts => format!(
+                        "the paths {} mm inside the outlines cross themselves more than {} \
+                         times",
+                        fence.inset,
+                        budget.cuts / 2
+                    ),
+                };
                 return Err(CallToolResult::error_kind(
                     ToolErrorKind::PlanBlocked {
                         operation: "plan_edge_stitching".to_string(),
