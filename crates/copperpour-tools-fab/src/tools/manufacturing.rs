@@ -324,7 +324,7 @@ pub(crate) async fn build_package(
         }
         Err(error) => return Ok(Err(midpoint_failure(error))),
     };
-    if let Some(file) = existing_non_directory(&output_dir) {
+    if let Some(file) = existing_non_directory(&output_dir.join("gerbers")) {
         return Ok(Err(invalid_arg(
             "output_dir",
             format!(
@@ -790,10 +790,7 @@ async fn split_hand_fitted_bom(
 /// The deepest existing entry at or above `dir` when it is not a directory:
 /// the file that keeps `dir` from being created.
 fn existing_non_directory(dir: &std::path::Path) -> Option<&std::path::Path> {
-    // Without a trailing separator, so a file named `out/` is checked itself.
-    dir.components()
-        .as_path()
-        .ancestors()
+    dir.ancestors()
         .find_map(|path| {
             std::fs::metadata(path)
                 .ok()
@@ -3221,6 +3218,31 @@ mod package_export_option_tests {
                 .contains(&format!("'{}' is a file", occupied.display())),
             "{body}"
         );
+
+        // An existing output_dir holding a file where the Gerber folder goes.
+        let holder = dir.path().join("holder");
+        std::fs::create_dir(&holder).unwrap();
+        let gerbers = holder.join("gerbers");
+        std::fs::write(&gerbers, "not a folder").unwrap();
+        let result = call_served(
+            &handler,
+            "export_manufacturing_package",
+            json!({ "board": board, "output_dir": holder, "include_assembly": false }),
+        )
+        .await;
+        let body = result_json(&result);
+        assert!(result.is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "output_dir", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("'{}' is a file", gerbers.display())),
+            "{body}"
+        );
+        assert_eq!(std::fs::read_to_string(&gerbers).unwrap(), "not a folder");
+        assert_eq!(std::fs::read_dir(&holder).unwrap().count(), 1);
 
         assert!(reporter.captured().is_empty(), "{:?}", reporter.captured());
         assert!(!launched.exists(), "kicad-cli started before the refusal");
