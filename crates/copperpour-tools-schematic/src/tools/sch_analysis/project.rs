@@ -64,10 +64,8 @@ pub(super) async fn query(
             }))
         }
     };
-    let mut answer = match project_answer(&ctx.config.kicad_cli, root, &hierarchy, query).await {
-        Ok(answer) => answer,
-        Err(refusal) => return Ok(Some(refusal)),
-    };
+    let result = project_answer(&ctx.config.kicad_cli, root, &hierarchy, query).await;
+    // A save during export can also invalidate a missing-target diagnostic.
     for file in &hierarchy.files {
         let current = match copperpour_sexp::read_consistent_with_stage(&file.path) {
             Ok(content) => content,
@@ -80,6 +78,10 @@ pub(super) async fn query(
             )));
         }
     }
+    let mut answer = match result {
+        Ok(answer) => answer,
+        Err(refusal) => return Ok(Some(refusal)),
+    };
     answer["scope"] = json!("project");
     answer["source"] = json!("saved_kicad_netlist");
     answer["schematic"] = json!(root);

@@ -530,19 +530,29 @@ async fn unavailable_and_partial_exports_are_not_empty_findings() {
 
 #[tokio::test]
 async fn concurrent_save_cannot_mix_old_paths_with_new_connectivity() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = channels(dir.path());
-    for (change, kind) in [
+    let save = r#"cp "$dir/changed.kicad_sch" "$dir/gate.kicad_sch""#;
+    for (tool, mut args, script, kind) in [
         (
-            r#"cp "$dir/changed.kicad_sch" "$dir/gate.kicad_sch""#,
+            "get_net_connections",
+            json!({"net":"C"}),
+            format!("{EXPORT}\n{save}"),
             "conflict",
         ),
         (
-            r#"mv "$dir/gate.kicad_sch" "$dir/removed""#,
+            "find_single_pin_nets",
+            json!({}),
+            format!("{save}\n{EXPORT}"),
+            "conflict",
+        ),
+        (
+            "find_single_pin_nets",
+            json!({}),
+            format!("{EXPORT}\nmv \"$dir/gate.kicad_sch\" \"$dir/removed\""),
             "file_not_found",
         ),
     ] {
-        let script = format!("{change}\ncp \"$dir/after.xml\" \"$5\"");
+        let dir = tempfile::tempdir().unwrap();
+        let root = channels(dir.path());
         let h = handler(dir.path(), &script).await;
         let reports = RecordingCaptureSink::install(&h);
         let mut expected = snapshot(dir.path());
@@ -553,12 +563,9 @@ async fn concurrent_save_cannot_mix_old_paths_with_new_connectivity() {
             let removed = expected.remove(&gate).unwrap();
             expected.insert(dir.path().join("removed"), removed);
         }
-        let result = served_call(
-            &h,
-            "find_single_pin_nets",
-            json!({"schematic":root,"scope":"project"}),
-        )
-        .await;
+        args["schematic"] = json!(root);
+        args["scope"] = json!("project");
+        let result = served_call(&h, tool, args).await;
         assert!(result.is_error);
         let body = result_json(&result);
         assert_eq!(body["error"]["kind"], kind);

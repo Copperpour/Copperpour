@@ -10,6 +10,10 @@ For project scope, save and annotate the hierarchy and pass its single root as
 A missing sheet, unresolved instance, failed export or incomplete sheet or pin
 coverage returns an error instead of a partial answer.
 
+Avoid saving while a query runs. Copperpour compares the saved sheets again before
+returning the export result. If the contents differ, retry after the save finishes.
+This check is not an atomic snapshot. It cannot detect edits reverted before it runs.
+
 Use the annotated `reference` and `pin_number`, or KiCad's exact `net` name. For
 example, `/Left/LOCAL` and `/Right/LOCAL` are separate nets. If no exact name
 matches, a bare name must identify one net. `ambiguous_target` lists the matching
