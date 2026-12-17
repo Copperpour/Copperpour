@@ -26,5 +26,8 @@ position beyond the board's range) is no longer passed over in silence:
   `partial`; the fills of the footprint's zones, in board coordinates, are
   still read.
 
-KiCad writes none of these placements, so KiCad 10 boards read as before;
-nothing for callers to change.
+KiCad 10 boards read as before. KiCad 10.99 writes a non-unit `(scale …)` for a
+footprint scaled in the editor, so a scaled footprint that owns Edge.Cuts causes
+`replace_board_outline` to refuse with `plan_blocked` and causes `plan_zone_stitching`
+to report `partial` coverage while skipping its pads, shapes, and rule areas; reset the
+footprint's scale to `1` in KiCad to clear the refusal or restore full coverage.
