@@ -1055,30 +1055,56 @@ mod tests {
             );
         }
 
+        /// The project file moves, then the filesystem rejects the schematic's
+        /// move, and the project file is moved back.
         #[tokio::test]
         async fn filesystem_rejected_rename() {
             let dir = tempfile::tempdir().unwrap();
-            let source = dir.path().join("old.kicad_pro");
-            std::fs::write(&source, PROJECT).unwrap();
-            // The NUL passes the separator check but the filesystem rejects the rename.
-            let new_name = "new\0name";
+            let source_project = dir.path().join("old.kicad_pro");
+            let source_schematic = dir.path().join("old.kicad_sch");
+            std::fs::write(&source_project, PROJECT).unwrap();
+            std::fs::write(&source_schematic, SCHEMATIC).unwrap();
+            // Taken after the checks. No platform renames a file onto a
+            // non-empty directory.
+            let blocker = dir.path().join("new.kicad_sch");
+            rename_rewrite_hook::set_before_renames({
+                let blocker = blocker.clone();
+                move |_| {
+                    std::fs::create_dir(&blocker).unwrap();
+                    std::fs::write(blocker.join("keep"), "keep").unwrap();
+                }
+            });
             let result = call(
                 dir.path(),
                 "rename_project",
-                json!({"project": source, "new_name": new_name}),
+                json!({"project": source_project, "new_name": "new"}),
             )
             .await;
-            let error = &body(&result)["error"];
-            assert_eq!(error["kind"], "plan_blocked");
+            let body = body(&result);
+            let error = &body["error"];
+            assert_eq!(error["kind"], "plan_blocked", "{body}");
             assert_eq!(error["operation"], "rename_project");
-            assert!(error["reasons"][0].as_str().unwrap().contains(
-                dir.path()
-                    .join(format!("{new_name}.kicad_pro"))
-                    .to_str()
+            let reason = error["reasons"][0].as_str().unwrap();
+            let failed_on = format!("Rename failed on {} (", blocker.display());
+            assert!(reason.starts_with(&failed_on), "{reason}");
+            assert!(
+                body["message"]
+                    .as_str()
                     .unwrap()
-            ));
-            assert_eq!(std::fs::read_to_string(source).unwrap(), PROJECT);
-            assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+                    .ends_with("; rolled back, nothing was changed."),
+                "{body}"
+            );
+            assert_eq!(std::fs::read_to_string(source_project).unwrap(), PROJECT);
+            assert_eq!(
+                std::fs::read_to_string(source_schematic).unwrap(),
+                SCHEMATIC
+            );
+            assert!(!dir.path().join("new.kicad_pro").exists());
+            assert_eq!(
+                std::fs::read_to_string(blocker.join("keep")).unwrap(),
+                "keep"
+            );
+            assert_eq!(dir.path().read_dir().unwrap().count(), 3);
         }
 
         #[tokio::test]
@@ -2469,6 +2495,8 @@ async fn handle_rename_project(
     }
 
     if !dry_run {
+        #[cfg(test)]
+        rename_rewrite_hook::run_before_renames(&dir);
         // Rename the set, undoing what landed if one fails: a half-renamed
         // project is one KiCad cannot open at all.
         for (i, (from, to)) in planned_files.iter().enumerate() {
@@ -2561,7 +2589,8 @@ async fn handle_rename_project(
 }
 
 /// Runs a test's edit between the renames and the rewrite, where KiCad or
-/// another writer could save one of the files.
+/// another writer could save one of the files, or after the checks and before
+/// the first rename, where another writer could take a destination.
 #[cfg(test)]
 mod rename_rewrite_hook {
     use std::cell::RefCell;
@@ -2571,6 +2600,17 @@ mod rename_rewrite_hook {
 
     thread_local! {
         static HOOK: RefCell<Option<Hook>> = RefCell::new(None);
+        static BEFORE_RENAMES: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    pub(super) fn set_before_renames(hook: impl FnOnce(&Path) + 'static) {
+        BEFORE_RENAMES.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn run_before_renames(dir: &Path) {
+        if let Some(hook) = BEFORE_RENAMES.with(|slot| slot.borrow_mut().take()) {
+            hook(dir);
+        }
     }
 
     pub(super) fn set(hook: impl FnOnce(&Path) + 'static) {
