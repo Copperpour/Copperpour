@@ -78,9 +78,9 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::ToolContext;
 #[cfg(test)]
 use closed_board::{
-    direct_children_with_tags, flip_footprint_block, indent_block,
+    closed_board_dry_run, direct_children_with_tags, flip_footprint_block, indent_block,
     prepare_closed_board_footprint_side, prepare_closed_board_footprint_update,
-    FootprintPlacementUpdate,
+    update_footprint_placement, FootprintPlacementUpdate,
 };
 #[cfg(test)]
 use copperpour_sexp::layers::CopperStack;

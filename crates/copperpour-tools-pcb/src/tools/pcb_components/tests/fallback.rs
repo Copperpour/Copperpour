@@ -1005,3 +1005,771 @@ async fn a_reachable_kicad_that_rejects_never_touches_the_file() {
         "a reachable KiCAD that says no must never trigger the file fallback"
     );
 }
+
+// ─── Closed-board batch indexing (#1486) ─────────────────────────────────
+
+/// Exact pre-#1486 root-pose scan kept as a test oracle.
+fn footprint_root_at_before_1486(content: &str, reference: &str) -> Option<(f64, f64, f64)> {
+    copperpour_sexp::writer::find_direct_child_blocks(content, "kicad_pcb")
+        .into_iter()
+        .filter_map(|(start, end)| copperpour_sexp::parse_sexp(&content[start..end]).ok())
+        .filter(|node| node.head() == Some("footprint"))
+        .find(|node| {
+            copperpour_sexp::board::footprint_reference(node).as_deref() == Some(reference)
+        })
+        .and_then(|node| copperpour_sexp::board::footprint_placement(&node).ok())
+}
+
+/// Exact pre-#1486 single-footprint board updater kept as a test oracle.
+fn prepare_closed_board_footprint_update_before_1486(
+    content: &str,
+    reference: &str,
+    update: FootprintPlacementUpdate,
+) -> Result<String, ClosedBoardError> {
+    if let Err(reason) = check_single_board_form(content) {
+        return Err(ClosedBoardError::Unusable(reason.to_string()));
+    }
+
+    let mut matched = None;
+    for (start, end) in copperpour_sexp::writer::find_direct_child_blocks(content, "kicad_pcb") {
+        let block = &content[start..end];
+        let footprint = match copperpour_sexp::parse_sexp(block) {
+            Ok(node) if node.head() == Some("footprint") => node,
+            _ => continue,
+        };
+        if copperpour_sexp::board::footprint_reference(&footprint).as_deref() == Some(reference)
+            && matched.replace((start, end)).is_some()
+        {
+            return Err(ClosedBoardError::ReferenceAmbiguous(reference.to_string()));
+        }
+    }
+
+    let (start, end) =
+        matched.ok_or_else(|| ClosedBoardError::ReferenceNotFound(reference.to_string()))?;
+    let replacement = update_footprint_placement(&content[start..end], update)
+        .map_err(|error| ClosedBoardError::Unusable(format!("{error:#}")))?;
+    let updated = copperpour_sexp::writer::apply_edits(
+        content.to_string(),
+        vec![copperpour_sexp::SexpEdit::replace(
+            start,
+            end,
+            copperpour_sexp::writer::as_written_into(&replacement, content),
+        )],
+    );
+    if let Err(reason) = check_single_board_form(&updated) {
+        return Err(ClosedBoardError::Unusable(format!(
+            "updating '{reference}' would have produced {reason}"
+        )));
+    }
+    Ok(updated)
+}
+
+/// Exact pre-#1486 batch updater kept as a test oracle.
+fn place_closed_board_footprints_before_1486(
+    content: &str,
+    placements: &[copperpour_ipc::types::IpcFootprintPlacement],
+) -> Result<(String, Vec<copperpour_ipc::types::IpcFootprintPlacement>), ClosedBoardError> {
+    let mut updated = content.to_string();
+    for placement in placements {
+        updated = prepare_closed_board_footprint_update_before_1486(
+            &updated,
+            &placement.reference,
+            FootprintPlacementUpdate::Set {
+                x: placement.x,
+                y: placement.y,
+                rotation: placement.rotation,
+            },
+        )?;
+    }
+    let mut applied = Vec::with_capacity(placements.len());
+    for placement in placements {
+        let root_at =
+            footprint_root_at_before_1486(&updated, &placement.reference).ok_or_else(|| {
+                ClosedBoardError::Unusable(format!(
+                    "footprint '{}' was updated but cannot be read back from the updated board",
+                    placement.reference
+                ))
+            })?;
+        applied.push(copperpour_ipc::types::IpcFootprintPlacement {
+            reference: placement.reference.clone(),
+            x: root_at.0,
+            y: root_at.1,
+            rotation: root_at.2,
+        });
+    }
+    Ok((updated, applied))
+}
+
+fn closed_board_error_shape(error: ClosedBoardError) -> (&'static str, String) {
+    match error {
+        ClosedBoardError::ReferenceNotFound(r) => ("ReferenceNotFound", r),
+        ClosedBoardError::ReferenceAmbiguous(r) => ("ReferenceAmbiguous", r),
+        ClosedBoardError::Unusable(reason) => ("Unusable", reason),
+        ClosedBoardError::AmbiguousTarget {
+            reference, reason, ..
+        } => ("AmbiguousTarget", format!("{reference}: {reason}")),
+        ClosedBoardError::StaleTarget { target, reason } => {
+            ("StaleTarget", format!("{target}: {reason}"))
+        }
+        ClosedBoardError::FlipBlocked(reason) => ("FlipBlocked", reason),
+        ClosedBoardError::Io(e) => ("Io", format!("{e:#}")),
+    }
+}
+
+fn append_before_board_close(board: &str, extra: &str) -> String {
+    let close = board.rfind(')').expect("board closing paren");
+    let mut out = String::with_capacity(board.len() + extra.len() + 2);
+    out.push_str(&board[..close]);
+    out.push_str(extra);
+    out.push_str(&board[close..]);
+    out
+}
+
+fn collect_unique_references(content: &str) -> Vec<String> {
+    let mut counts = std::collections::HashMap::<String, usize>::new();
+    let mut order = Vec::new();
+    for (start, end) in
+        copperpour_sexp::writer::direct_children_with_tag(content, "kicad_pcb", "footprint")
+    {
+        if let Ok(fp) = copperpour_sexp::parse_sexp(&content[start..end])
+            && let Some(reference) = copperpour_sexp::board::footprint_reference(&fp)
+        {
+            let count = counts.entry(reference.clone()).or_insert(0);
+            *count += 1;
+            if *count == 1 {
+                order.push(reference);
+            }
+        }
+    }
+    order
+        .into_iter()
+        .filter(|r| counts.get(r).copied() == Some(1))
+        .collect()
+}
+
+fn assert_line_ending_pure(label: &str, text: &str, expect_crlf: bool) {
+    if expect_crlf {
+        let bare_lf = text
+            .match_indices('\n')
+            .filter(|(i, _)| *i == 0 || text.as_bytes()[i - 1] != b'\r')
+            .count();
+        assert_eq!(
+            bare_lf, 0,
+            "{label}: expected pure CRLF, found {bare_lf} bare LF"
+        );
+    } else {
+        assert!(!text.contains('\r'), "{label}: expected pure LF, found CR");
+    }
+}
+
+#[test]
+fn closed_board_batch_matches_pre_1486_output_and_poses() {
+    use copperpour_ipc::types::IpcFootprintPlacement;
+
+    let extra_footprints = concat!(
+        "\t(footprint \"Test:Dup\"\n",
+        "\t\t(layer \"F.Cu\")\n",
+        "\t\t(at 1 2 0)\n",
+        "\t\t(property \"Reference\" \"REF**\" (at 0 -1 0) (layer \"F.SilkS\"))\n",
+        "\t)\n",
+        "\t(footprint \"Test:Dup\"\n",
+        "\t\t(layer \"F.Cu\")\n",
+        "\t\t(at 3 4 0)\n",
+        "\t\t(property \"Reference\" \"REF**\" (at 0 -1 0) (layer \"F.SilkS\"))\n",
+        "\t)\n",
+        "\t(footprint \"Test:NoRef\"\n",
+        "\t\t(layer \"F.Cu\")\n",
+        "\t\t(at 5 6 0)\n",
+        "\t)\n",
+    );
+
+    let fixtures = [
+        (
+            "pic_programmer",
+            include_str!("../../../../../copperpour-sexp/tests/fixtures/pic_programmer.kicad_pcb"),
+        ),
+        (
+            "pic_programmer_10_99",
+            include_str!(
+                "../../../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/pic_programmer.kicad_pcb"
+            ),
+        ),
+    ];
+
+    for (name, raw) in fixtures {
+        let with_extras = append_before_board_close(raw, extra_footprints);
+        let refs = collect_unique_references(&with_extras);
+        assert!(
+            refs.len() >= 6,
+            "{name}: expected at least 6 unique footprints"
+        );
+        // Non-file-order batch with angle normalization and a repeated reference.
+        let batch = vec![
+            IpcFootprintPlacement {
+                reference: refs[4].clone(),
+                x: 111.5,
+                y: 222.25,
+                rotation: 270.0,
+            },
+            IpcFootprintPlacement {
+                reference: refs[1].clone(),
+                x: 33.0,
+                y: 44.0,
+                rotation: 360.0,
+            },
+            IpcFootprintPlacement {
+                reference: refs[3].clone(),
+                x: 55.0,
+                y: 66.0,
+                rotation: 45.0,
+            },
+            // Repeated reference in the same batch overrides the first entry.
+            IpcFootprintPlacement {
+                reference: refs[4].clone(),
+                x: 77.5,
+                y: 88.25,
+                rotation: 180.0,
+            },
+            IpcFootprintPlacement {
+                reference: refs[0].clone(),
+                x: 99.0,
+                y: 12.5,
+                rotation: 270.0,
+            },
+        ];
+
+        for (eol_label, expect_crlf, board) in [
+            ("lf", false, lf(&with_extras)),
+            ("crlf", true, crlf(&with_extras)),
+        ] {
+            let label = format!("{name}/{eol_label}");
+            let (before_updated, before_applied) =
+                place_closed_board_footprints_before_1486(&board, &batch)
+                    .unwrap_or_else(|e| panic!("{label} before: {e:?}"));
+            let (after_updated, after_applied) = place_closed_board_footprints(&board, &batch)
+                .unwrap_or_else(|e| panic!("{label} after: {e:?}"));
+
+            assert_eq!(after_updated, before_updated, "{label}: board bytes differ");
+            assert_eq!(
+                after_applied, before_applied,
+                "{label}: applied poses differ"
+            );
+            assert_line_ending_pure(&label, &after_updated, expect_crlf);
+            assert!(check_single_board_form(&after_updated).is_ok());
+
+            // 270.0 -> -90.0, 360.0 -> 0.0, repeated reference holds second update.
+            assert_eq!(after_applied[4].rotation, -90.0, "{label}");
+            assert_eq!(after_applied[1].rotation, 0.0, "{label}");
+            assert_eq!(after_applied[0].x, 77.5, "{label}");
+            assert_eq!(after_applied[0].y, 88.25, "{label}");
+            assert_eq!(after_applied[0].rotation, 180.0, "{label}");
+            assert_eq!(after_applied[3].x, 77.5, "{label}");
+            assert_eq!(after_applied[3].rotation, 180.0, "{label}");
+        }
+    }
+}
+
+#[test]
+fn closed_board_errors_match_pre_1486() {
+    use copperpour_ipc::types::IpcFootprintPlacement;
+
+    let base_board = concat!(
+        "(kicad_pcb (version 20241229) (generator \"pcbnew\")\n",
+        "\t(footprint \"Test:R\" (layer \"F.Cu\") (at 10 20 30)\n",
+        "\t\t(property \"Reference\" \"R1\" (at 0 -1 30) (layer \"F.SilkS\"))\n",
+        "\t\t(pad \"1\" smd roundrect (at -0.5 0 30) (size 1 1) (layers \"F.Cu\"))\n",
+        "\t)\n",
+        "\t(footprint \"Test:Dup\" (layer \"F.Cu\") (at 1 2 0)\n",
+        "\t\t(property \"Reference\" \"D1\" (at 0 -1 0) (layer \"F.SilkS\"))\n",
+        "\t)\n",
+        "\t(footprint \"Test:Dup\" (layer \"F.Cu\") (at 3 4 0)\n",
+        "\t\t(property \"Reference\" \"D1\" (at 0 -1 0) (layer \"F.SilkS\"))\n",
+        "\t)\n",
+        "\t(footprint \"Test:NoAt\" (layer \"F.Cu\")\n",
+        "\t\t(property \"Reference\" \"BAD1\" (at 0 -1 0) (layer \"F.SilkS\"))\n",
+        "\t)\n",
+        ")\n",
+    );
+
+    let cases = [
+        (
+            "missing_reference",
+            base_board,
+            vec![IpcFootprintPlacement {
+                reference: "R404".to_string(),
+                x: 1.0,
+                y: 2.0,
+                rotation: 0.0,
+            }],
+        ),
+        (
+            "ambiguous_reference",
+            base_board,
+            vec![IpcFootprintPlacement {
+                reference: "D1".to_string(),
+                x: 1.0,
+                y: 2.0,
+                rotation: 0.0,
+            }],
+        ),
+        (
+            "malformed_board",
+            "(kicad_pcb (version 20241229)",
+            vec![IpcFootprintPlacement {
+                reference: "R1".to_string(),
+                x: 1.0,
+                y: 2.0,
+                rotation: 0.0,
+            }],
+        ),
+        (
+            "malformed_footprint_precedes_missing_reference",
+            base_board,
+            vec![
+                IpcFootprintPlacement {
+                    reference: "BAD1".to_string(),
+                    x: 1.0,
+                    y: 2.0,
+                    rotation: 0.0,
+                },
+                IpcFootprintPlacement {
+                    reference: "R404".to_string(),
+                    x: 3.0,
+                    y: 4.0,
+                    rotation: 0.0,
+                },
+            ],
+        ),
+    ];
+
+    for (label, board, placements) in cases {
+        let before = place_closed_board_footprints_before_1486(board, &placements)
+            .expect_err("before must error");
+        let after =
+            place_closed_board_footprints(board, &placements).expect_err("after must error");
+        assert_eq!(
+            closed_board_error_shape(after),
+            closed_board_error_shape(before),
+            "{label}: error mismatch"
+        );
+    }
+
+    // Single-footprint Move and Rotate parity (both success and error).
+    for (label, reference, update) in [
+        (
+            "move_ok",
+            "R1",
+            FootprintPlacementUpdate::Move { x: 40.0, y: 50.0 },
+        ),
+        (
+            "rotate_ok",
+            "R1",
+            FootprintPlacementUpdate::Rotate { rotation: 270.0 },
+        ),
+        (
+            "move_missing",
+            "R404",
+            FootprintPlacementUpdate::Move { x: 40.0, y: 50.0 },
+        ),
+        (
+            "rotate_ambiguous",
+            "D1",
+            FootprintPlacementUpdate::Rotate { rotation: 90.0 },
+        ),
+    ] {
+        let before =
+            prepare_closed_board_footprint_update_before_1486(base_board, reference, update);
+        let after = prepare_closed_board_footprint_update(base_board, reference, update);
+        match (before, after) {
+            (Ok(b), Ok(a)) => assert_eq!(a, b, "{label}: output mismatch"),
+            (Err(b), Err(a)) => assert_eq!(
+                closed_board_error_shape(a),
+                closed_board_error_shape(b),
+                "{label}: error mismatch"
+            ),
+            (b, a) => panic!("{label}: result mismatch before={b:?} after={a:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn closed_board_dry_run_matches_apply_and_refuses_invalid_inputs() {
+    use copperpour_ipc::types::IpcFootprintPlacement;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let fixture = include_str!(
+        "../../../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/pic_programmer.kicad_pcb"
+    );
+    let board_path = tmp.path().join("pic_programmer_10_99.kicad_pcb");
+    std::fs::write(&board_path, fixture).unwrap();
+
+    let refs = collect_unique_references(fixture);
+    assert!(refs.len() >= 3);
+    let (r0, r1, r2) = (refs[0].clone(), refs[1].clone(), refs[2].clone());
+    let before_pose = |r: &str| footprint_root_at_before_1486(fixture, r).expect("initial pose");
+
+    // 1. Batch set dry run.
+    let batch_placements = vec![
+        IpcFootprintPlacement {
+            reference: r2.clone(),
+            x: 120.5,
+            y: 45.25,
+            rotation: 270.0,
+        },
+        IpcFootprintPlacement {
+            reference: r0.clone(),
+            x: 80.0,
+            y: 90.0,
+            rotation: 360.0,
+        },
+    ];
+    let (expected_updated, expected_applied) =
+        place_closed_board_footprints(fixture, &batch_placements).unwrap();
+    let dry_batch = handle_set_component_placements(
+        &json!({
+            "board": board_path.to_string_lossy(),
+            "dry_run": true,
+            "placements": [
+                {"reference": r2, "x": 120.5, "y": 45.25, "rotation": 270.0},
+                {"reference": r0, "x": 80.0, "y": 90.0, "rotation": 360.0}
+            ]
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!dry_batch.is_error, "{:?}", dry_batch.content);
+    let out: serde_json::Value = serde_json::from_str(&result_text(&dry_batch)).unwrap();
+    assert_eq!(out["dry_run"], true);
+    assert_eq!(out["source"], "file");
+    assert_eq!(out["copper_check"]["status"], "not_run");
+    assert_eq!(out["count"], 2);
+    let expected_targets = [(120.5, 45.25, -90.0), (80.0, 90.0, 0.0)];
+    for (idx, (applied, (exp_x, exp_y, exp_rot))) in
+        expected_applied.iter().zip(expected_targets).enumerate()
+    {
+        let initial = before_pose(&applied.reference);
+        let entry = &out["placements"][idx];
+        assert_eq!(entry["reference"], applied.reference);
+        assert_eq!(entry["current"]["x"], initial.0);
+        assert_eq!(entry["current"]["y"], initial.1);
+        assert_eq!(entry["current"]["rotation"], initial.2);
+        assert_eq!(entry["target"]["x"], exp_x);
+        assert_eq!(entry["target"]["y"], exp_y);
+        assert_eq!(entry["target"]["rotation"], exp_rot);
+        assert_eq!(entry["target"]["x"], applied.x);
+        assert_eq!(entry["target"]["y"], applied.y);
+        assert_eq!(entry["target"]["rotation"], applied.rotation);
+    }
+    assert_eq!(
+        footprint_root_at_before_1486(&expected_updated, &r2).map(|p| p.2),
+        Some(-90.0)
+    );
+    assert_eq!(std::fs::read_to_string(&board_path).unwrap(), fixture);
+
+    // 2. Move dry run.
+    let initial_r1 = before_pose(&r1);
+    let dry_move = handle_move_component(
+        &json!({
+            "board": board_path.to_string_lossy(),
+            "dry_run": true,
+            "reference": r1,
+            "x": 15.5,
+            "y": 25.5
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!dry_move.is_error, "{:?}", dry_move.content);
+    let move_out: serde_json::Value = serde_json::from_str(&result_text(&dry_move)).unwrap();
+    assert_eq!(move_out["source"], "file");
+    assert_eq!(move_out["copper_check"]["status"], "not_run");
+    assert_eq!(move_out["placements"][0]["current"]["x"], initial_r1.0);
+    assert_eq!(move_out["placements"][0]["current"]["y"], initial_r1.1);
+    assert_eq!(
+        move_out["placements"][0]["current"]["rotation"],
+        initial_r1.2
+    );
+    assert_eq!(move_out["placements"][0]["target"]["x"], 15.5);
+    assert_eq!(move_out["placements"][0]["target"]["y"], 25.5);
+    assert_eq!(
+        move_out["placements"][0]["target"]["rotation"],
+        initial_r1.2
+    );
+    assert_eq!(std::fs::read_to_string(&board_path).unwrap(), fixture);
+
+    // 3. Rotate dry run.
+    let dry_rotate = handle_rotate_component(
+        &json!({
+            "board": board_path.to_string_lossy(),
+            "dry_run": true,
+            "reference": r1,
+            "rotation": 270.0
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!dry_rotate.is_error, "{:?}", dry_rotate.content);
+    let rot_out: serde_json::Value = serde_json::from_str(&result_text(&dry_rotate)).unwrap();
+    assert_eq!(rot_out["source"], "file");
+    assert_eq!(rot_out["copper_check"]["status"], "not_run");
+    assert_eq!(
+        rot_out["placements"][0]["current"]["rotation"],
+        initial_r1.2
+    );
+    assert_eq!(rot_out["placements"][0]["target"]["x"], initial_r1.0);
+    assert_eq!(rot_out["placements"][0]["target"]["y"], initial_r1.1);
+    assert_eq!(rot_out["placements"][0]["target"]["rotation"], -90.0);
+    assert_eq!(std::fs::read_to_string(&board_path).unwrap(), fixture);
+
+    // 3b. Repeated reference with Move followed by Rotate must chain from the
+    // staged replacement block so the final pose keeps both changes.
+    let chained_updates = vec![
+        (
+            r1.clone(),
+            FootprintPlacementUpdate::Move { x: 142.5, y: 63.25 },
+        ),
+        (
+            r1.clone(),
+            FootprintPlacementUpdate::Rotate { rotation: 270.0 },
+        ),
+    ];
+    let chained_before = closed_board_dry_run_before_1486(&board_path, &chained_updates).unwrap();
+    let chained_res = closed_board_dry_run(
+        &board_path,
+        &chained_updates,
+        &crate::tools::pcb_board::NoLiveBoard::Unreachable,
+    )
+    .unwrap();
+    assert!(!chained_res.is_error, "{:?}", chained_res.content);
+    let chained_out: serde_json::Value = serde_json::from_str(&result_text(&chained_res)).unwrap();
+    assert_eq!(chained_out["source"], "file");
+    assert_eq!(chained_out["copper_check"]["status"], "not_run");
+    assert_eq!(
+        chained_out["placements"],
+        serde_json::Value::Array(chained_before)
+    );
+    for idx in 0..2 {
+        let entry = &chained_out["placements"][idx];
+        assert_eq!(entry["reference"], r1);
+        assert_eq!(entry["current"]["x"], initial_r1.0);
+        assert_eq!(entry["current"]["y"], initial_r1.1);
+        assert_eq!(entry["current"]["rotation"], initial_r1.2);
+        assert_eq!(entry["target"]["x"], 142.5);
+        assert_eq!(entry["target"]["y"], 63.25);
+        assert_eq!(entry["target"]["rotation"], -90.0);
+    }
+    assert_eq!(std::fs::read_to_string(&board_path).unwrap(), fixture);
+
+    // 4. Structured refusals on missing, ambiguous, and malformed inputs.
+    let missing = handle_move_component(
+        &json!({
+            "board": board_path.to_string_lossy(),
+            "dry_run": true,
+            "reference": "MISSING404",
+            "x": 1.0,
+            "y": 2.0
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(missing.is_error);
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&missing).as_deref(),
+        Some("invalid_argument")
+    );
+    let missing_text = result_text(&missing);
+    assert!(
+        missing_text.contains("MISSING404") && missing_text.contains("not modified"),
+        "missing refusal diagnostic: {missing_text}"
+    );
+
+    let dup_board = tmp.path().join("dup.kicad_pcb");
+    std::fs::write(
+        &dup_board,
+        append_before_board_close(
+            fixture,
+            "\t(footprint \"Test:Dup\" (layer \"F.Cu\") (at 1 2 0)\n\t\t(property \"Reference\" \"DUP1\" (at 0 -1 0) (layer \"F.SilkS\"))\n\t)\n\t(footprint \"Test:Dup\" (layer \"F.Cu\") (at 3 4 0)\n\t\t(property \"Reference\" \"DUP1\" (at 0 -1 0) (layer \"F.SilkS\"))\n\t)\n",
+        ),
+    )
+    .unwrap();
+    let ambiguous = handle_rotate_component(
+        &json!({
+            "board": dup_board.to_string_lossy(),
+            "dry_run": true,
+            "reference": "DUP1",
+            "rotation": 90.0
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(ambiguous.is_error);
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&ambiguous).as_deref(),
+        Some("invalid_argument")
+    );
+    let ambiguous_text = result_text(&ambiguous);
+    assert!(
+        ambiguous_text.contains("DUP1")
+            && ambiguous_text.contains("more than once")
+            && ambiguous_text.contains("not modified"),
+        "ambiguous refusal diagnostic: {ambiguous_text}"
+    );
+
+    let bad_board = tmp.path().join("bad.kicad_pcb");
+    std::fs::write(&bad_board, "(kicad_pcb (version 20241229)").unwrap();
+    let malformed = handle_set_component_placements(
+        &json!({
+            "board": bad_board.to_string_lossy(),
+            "dry_run": true,
+            "placements": [{"reference": "R1", "x": 1.0, "y": 2.0, "rotation": 0.0}]
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(malformed.is_error);
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&malformed).as_deref(),
+        Some("malformed_file")
+    );
+    let malformed_text = result_text(&malformed);
+    assert!(
+        malformed_text.contains("Refusing to edit") && malformed_text.contains("not modified"),
+        "malformed refusal diagnostic: {malformed_text}"
+    );
+    assert_eq!(std::fs::read_to_string(&board_path).unwrap(), fixture);
+}
+
+fn closed_board_dry_run_before_1486(
+    board_path: &Path,
+    updates: &[(String, FootprintPlacementUpdate)],
+) -> Result<Vec<serde_json::Value>, ClosedBoardError> {
+    let content = read_closed_board(board_path)?;
+    let mut updated = content.clone();
+    for (reference, update) in updates {
+        updated = prepare_closed_board_footprint_update_before_1486(&updated, reference, *update)?;
+    }
+    updates
+        .iter()
+        .map(|(reference, _)| {
+            let pose = |text: &str| {
+                footprint_root_at_before_1486(text, reference)
+                    .map(|(x, y, rotation)| json!({ "x": x, "y": y, "rotation": rotation }))
+            };
+            match (pose(&content), pose(&updated)) {
+                (Some(current), Some(target)) => Ok(json!({
+                    "reference": reference,
+                    "current": current,
+                    "target": target,
+                })),
+                _ => Err(ClosedBoardError::Unusable(format!(
+                    "footprint '{reference}' has no readable root placement"
+                ))),
+            }
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "timing: set COPPERPOUR_CLOSED_BOARD_BENCH to a .kicad_pcb file and build with --release"]
+fn closed_board_placement_timing() {
+    use copperpour_ipc::types::IpcFootprintPlacement;
+    use std::time::Instant;
+
+    let path_str = std::env::var("COPPERPOUR_CLOSED_BOARD_BENCH")
+        .expect("set COPPERPOUR_CLOSED_BOARD_BENCH to a .kicad_pcb path");
+    let board_path = std::path::PathBuf::from(&path_str);
+    let content = std::fs::read_to_string(&board_path).expect("read benchmark board");
+    let refs = collect_unique_references(&content);
+    assert!(!refs.is_empty(), "benchmark board has no unique footprints");
+
+    let mut counts: Vec<usize> = [1, 10, 50].into_iter().map(|c| c.min(refs.len())).collect();
+    counts.dedup();
+
+    let reason = crate::tools::pcb_board::NoLiveBoard::Unreachable;
+    println!(
+        "### Board: `{path_str}` ({} bytes, {} unique footprints)\n",
+        content.len(),
+        refs.len()
+    );
+    println!("| Mode | Count | Before (ms) | After (ms) | Speedup |");
+    println!("|---|---:|---:|---:|---:|");
+
+    for count in counts {
+        let placements: Vec<IpcFootprintPlacement> = refs[..count]
+            .iter()
+            .enumerate()
+            .map(|(i, reference)| IpcFootprintPlacement {
+                reference: reference.clone(),
+                x: 100.0 + i as f64 * 1.5,
+                y: 50.0 + i as f64 * 0.75,
+                rotation: if i % 2 == 0 { 270.0 } else { 45.0 },
+            })
+            .collect();
+        let dry_updates: Vec<(String, FootprintPlacementUpdate)> = placements
+            .iter()
+            .map(|p| {
+                (
+                    p.reference.clone(),
+                    FootprintPlacementUpdate::Set {
+                        x: p.x,
+                        y: p.y,
+                        rotation: p.rotation,
+                    },
+                )
+            })
+            .collect();
+
+        // Apply timing + byte-identity check.
+        let t0 = Instant::now();
+        let (before_updated, before_applied) =
+            place_closed_board_footprints_before_1486(&content, &placements).unwrap();
+        let before_apply_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = Instant::now();
+        let (after_updated, after_applied) =
+            place_closed_board_footprints(&content, &placements).unwrap();
+        let after_apply_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(
+            after_updated, before_updated,
+            "apply bytes differ at count={count}"
+        );
+        assert_eq!(
+            after_applied, before_applied,
+            "apply poses differ at count={count}"
+        );
+
+        println!(
+            "| apply | {count} | {before_apply_ms:.2} | {after_apply_ms:.2} | {:.1}x |",
+            before_apply_ms / after_apply_ms.max(1e-6)
+        );
+
+        // Dry-run timing + pose-parity check.
+        let t2 = Instant::now();
+        let before_dry = closed_board_dry_run_before_1486(&board_path, &dry_updates).unwrap();
+        let before_dry_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+        let t3 = Instant::now();
+        let after_dry_res = closed_board_dry_run(&board_path, &dry_updates, &reason).unwrap();
+        let after_dry_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        assert!(!after_dry_res.is_error, "{:?}", after_dry_res.content);
+        let after_dry_json: serde_json::Value =
+            serde_json::from_str(&result_text(&after_dry_res)).unwrap();
+        assert_eq!(
+            after_dry_json["placements"],
+            serde_json::Value::Array(before_dry),
+            "dry-run poses differ at count={count}"
+        );
+
+        println!(
+            "| dry-run | {count} | {before_dry_ms:.2} | {after_dry_ms:.2} | {:.1}x |",
+            before_dry_ms / after_dry_ms.max(1e-6)
+        );
+    }
+}
