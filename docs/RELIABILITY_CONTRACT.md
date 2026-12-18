@@ -21,9 +21,9 @@ for merge requirements.
    until KiCad confirms a drop, accepts a fresh commit for the same board, or
    reports a change of instance since the commit attempt. If `BeginCommit`
    returned no usable instance token, the first later token establishes a
-   baseline, not a restart. Only a drop explicitly refused as busy
-   can be retried, never a drop after an uncertain publish. A client that read
-   board contents while that drop was pending cannot use them for a later write.
+   baseline, not a restart. Only a drop explicitly refused as busy can be
+   retried, never a drop after an uncertain publish. A client that read board
+   contents while a commit was unresolved cannot use them for a later write.
 2. Inspect the complete response, including errors, warnings, per-item results and
    coverage. A successful transport or `isError: false` alone does not establish
    that every requested item was applied or every required check ran.

@@ -63,11 +63,14 @@ commit attempt. After a lost `BeginCommit` reply, the first inspection can
 establish which instance is running, but cannot prove it restarted. If the
 old commit stays open, reconcile unsaved work before restarting KiCad.
 Check the board again afterwards. A cleared block does not prove rollback.
-If a tool read board data while a busy drop was pending, Copperpour stops
+If a tool read board data while a commit was unresolved, Copperpour stops
 the edit before writing or confirming that no change is needed. A via can
 appear at its requested position or a footprint on its requested side until
-rollback moves it back. Inspect the board again and prepare the edit from
-a fresh read.
+rollback moves it back. Tools that read the board before committing cannot
+send a fresh `BeginCommit` while a non-busy commit remains unresolved. Once
+the earlier commit is resolved (after busy-drop cleanup or reconciling
+unsaved work and restarting KiCad), inspect the board again and prepare the
+edit from a fresh read.
 
 ## KiCad rejected items during an IPC write
 

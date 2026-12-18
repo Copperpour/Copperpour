@@ -467,17 +467,19 @@ impl KiCadIpcClient {
         Ok(())
     }
 
-    /// Reject edits and "already applied" results based on a read that a
-    /// deferred rollback can invalidate, even if another client has since run it.
+    /// Reject edits and "already applied" results based on a read taken while
+    /// a commit was unresolved, even if another client has since resolved it.
     pub fn check_staged_read(&self, command: &str) -> Result<()> {
         if let Some(id) = self.staged_read.get() {
             return Err(
                 anyhow::Error::new(CommitBlocked).context(IpcOutcomeUnknown {
                     command: command.into(),
                     reason: format!(
-                    "the read may include staged changes from commit {id} subject to rollback. \
-                     Inspect the live board again and prepare a fresh edit"
-                ),
+                        "the read may include staged changes from commit {id} whose outcome is \
+                         unresolved. Once that commit is resolved (or after reconciling unsaved \
+                         work and restarting KiCad), inspect the live board again and prepare a \
+                         fresh edit"
+                    ),
                 }),
             );
         }
@@ -1732,10 +1734,19 @@ mod concurrency_tests {
         client.save_verified_board_snapshot_in(dummy_doc()).unwrap();
         let write = || client.update_items_in(dummy_doc(), vec![track_any("blocked")]);
         assert!(write().unwrap_err().is::<IpcOutcomeUnknown>());
-        assert!(client
-            .run_commit("mistyped", |_| Ok(()))
-            .unwrap_err()
-            .is::<IpcOutcomeUnknown>());
+        let staged = client.run_commit("from-staged", |_| Ok(())).unwrap_err();
+        assert!(
+            staged.is::<CommitBlocked>() && staged.to_string().contains("staged changes"),
+            "{staged:#}"
+        );
+        let fresh = KiCadIpcClient::new(&mock.address);
+        let mistyped = fresh.run_commit("mistyped", |_| Ok(())).unwrap_err();
+        assert!(
+            mistyped.is::<IpcOutcomeUnknown>()
+                && !mistyped.is::<CommitBlocked>()
+                && mistyped.is::<UnexpectedCommitReply>(),
+            "{mistyped:#}"
+        );
         let blocked = write().unwrap_err();
         assert!(
             blocked.is::<IpcOutcomeUnknown>() && blocked.to_string().contains("c1"),
@@ -1807,7 +1818,14 @@ mod concurrency_tests {
             state.instance = "third";
         }
         assert!(client.ping().unwrap());
-        client
+        let stale = client
+            .update_items_in(dummy_doc(), vec![track_any("stale")])
+            .unwrap_err();
+        assert!(
+            stale.is::<CommitBlocked>() && stale.to_string().contains("staged changes"),
+            "{stale:#}"
+        );
+        KiCadIpcClient::new(&mock.address)
             .update_items_in(dummy_doc(), vec![track_any("after")])
             .unwrap();
         assert_eq!(
@@ -1868,7 +1886,9 @@ mod concurrency_tests {
             .is::<IpcOutcomeUnknown>());
         let error = client.run_commit("second", |_| Ok(())).unwrap_err();
         assert!(
-            error.is::<IpcOutcomeUnknown>() && error.to_string().contains("c1"),
+            error.is::<IpcOutcomeUnknown>()
+                && error.is::<CommitBlocked>()
+                && error.to_string().contains("c1"),
             "{error:#}"
         );
         mock.state.lock().unwrap().instance = "";

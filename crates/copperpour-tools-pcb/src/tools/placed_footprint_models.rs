@@ -353,7 +353,9 @@ fn snapshot_result(
 }
 
 fn footprint_error(error: Error, reference: &str) -> CallToolResult {
-    if error.is::<copperpour_ipc::client::CommitBlocked>() {
+    if error.is::<copperpour_ipc::client::CommitBlocked>()
+        || error.is::<copperpour_ipc::client::IpcOutcomeUnknown>()
+    {
         return crate::tools::ipc_failure_result(crate::tools::classify_ipc_error(error));
     }
     if let Some(target) = error.downcast_ref::<FootprintTargetError>() {
@@ -758,7 +760,7 @@ mod tests {
             ("UpdateItems", false, false, "editor_unavailable"),
             ("EndCommit", false, false, "editor_unavailable"),
             ("EndCommit", true, false, "mutation_outcome_uncertain"),
-            ("UpdateItems", true, false, "handler_error"),
+            ("UpdateItems", true, false, "ipc_outcome_unknown"),
             ("UpdateItems", true, true, "mutation_outcome_uncertain"),
         ] {
             let drop_attempted = Cell::new(false);
@@ -855,16 +857,25 @@ mod tests {
             assert!(sent.ends_with(&expected), "{sent:?}");
             if drop_fails {
                 assert_ne!(body["recovery"]["retry_safe"], true, "{body}");
+                let message = body["message"].as_str().unwrap();
                 assert!(
-                    !body["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains("KiCad rejected the 3D-model edit"),
+                    !message.contains("KiCad rejected the 3D-model edit"),
                     "{body}"
                 );
+                if busy_at == "EndCommit" && !readback_fails {
+                    assert!(
+                        message.contains("matched the requested 3D-model list")
+                            && message.contains("does not confirm publication or rollback")
+                            && !message.contains("did not prove either"),
+                        "{body}"
+                    );
+                }
                 let reports = kicad.reports.captured();
-                assert_eq!(reports.len(), 1, "{reports:?}");
-                assert_eq!(reports[0].error_kind, kind);
+                let expected_reports = usize::from(kind == "mutation_outcome_uncertain");
+                assert_eq!(reports.len(), expected_reports, "{reports:?}");
+                if expected_reports == 1 {
+                    assert_eq!(reports[0].error_kind, kind);
+                }
                 if busy_at == "UpdateItems" && !readback_fails {
                     let mut model = inspected["models"][0]["model"].clone();
                     model["path"] = model.as_object_mut().unwrap().remove("filename").unwrap();
@@ -897,7 +908,7 @@ mod tests {
                         .filter(|cmd| !cmd.starts_with("Get") && cmd != "SaveDocumentToString")
                         .collect();
                     assert_eq!(writes, ["EndCommit"]);
-                    assert_eq!(kicad.reports.captured().len(), 1);
+                    assert!(kicad.reports.captured().is_empty());
                 }
             } else {
                 assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
@@ -905,5 +916,70 @@ mod tests {
                 assert!(kicad.reports.captured().is_empty());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn wrong_type_publish_with_old_model_readback_stays_ipc_outcome_unknown_and_reports() {
+        use kiapi::common::commands::{
+            BeginCommitResponse, ItemStatus, ItemStatusCode, ItemUpdateResult, UpdateItemsResponse,
+        };
+        use kiapi::common::types::{ItemRequestStatus, Kiid};
+        let kicad = Kicad::answering(|name, _| {
+            Some(match name {
+                "GetItems" => footprints(),
+                "BeginCommit" => ok_reply(
+                    &BeginCommitResponse {
+                        id: Some(Kiid {
+                            value: "commit".into(),
+                        }),
+                    },
+                    "kiapi.common.commands.BeginCommitResponse",
+                ),
+                "UpdateItems" => ok_reply(
+                    &UpdateItemsResponse {
+                        status: ItemRequestStatus::IrsOk as i32,
+                        updated_items: vec![ItemUpdateResult {
+                            status: Some(ItemStatus {
+                                code: ItemStatusCode::IscOk as i32,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    "kiapi.common.commands.UpdateItemsResponse",
+                ),
+                "EndCommit" => ok_reply(
+                    &kiapi::common::commands::GetVersionResponse::default(),
+                    "kiapi.common.commands.GetVersionResponse",
+                ),
+                _ => return None,
+            })
+        })
+        .await;
+        let (is_error, inspected) = kicad
+            .call(json!({"reference": "R1", "mode": "inspect"}))
+            .await;
+        assert!(!is_error, "{inspected}");
+        let (is_error, body) = kicad
+            .call(json!({
+                "reference": "R1",
+                "mode": "remove",
+                "model_index": 0,
+                "expected_models_revision": inspected["models_revision"],
+            }))
+            .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "ipc_outcome_unknown", "{body}");
+        assert_eq!(body["recovery"]["retry_safe"], false, "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            message.contains("publish reply did not carry")
+                && !message.contains("KiCad rejected the 3D-model edit"),
+            "{body}"
+        );
+        let reports = kicad.reports.captured();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert_eq!(reports[0].error_kind, "ipc_outcome_unknown");
     }
 }

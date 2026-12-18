@@ -20,11 +20,14 @@ Neither a fresh commit nor a restart proves whether the old changes landed.
 Copperpour never replays the original batch or tries to drop an uncertain publish.
 
 Reads remain available for inspection. They can show unpublished edits.
-If an edit used board data read while a busy drop was pending, the client
+If an edit used board data read while a commit was unresolved, the client
 refuses it even after cleanup. This includes edits that appear unnecessary
-only because the board shows the requested state before rollback. For
-example, `flip_component` cannot confirm the requested side from such a
-read. `update_footprints_from_library` and `repair_corrupted_footprints`
-still allow previews but cannot confirm an empty plan on apply. Start a fresh
-tool call to read the board again before preparing a new edit.
-Embedders should use a new IPC client.
+only because the board shows the requested state or hides a target before
+rollback. For example, `flip_component` cannot confirm the requested side
+from such a read. `update_footprints_from_library` and
+`repair_corrupted_footprints` still allow previews but cannot confirm an
+empty plan on apply. Tools that read the board before committing cannot send
+a fresh `BeginCommit` while a non-busy commit remains unresolved; start a
+fresh tool call once the earlier commit is resolved (after busy-drop cleanup
+or reconciling unsaved work and restarting KiCad). Embedders should use a
+new IPC client.

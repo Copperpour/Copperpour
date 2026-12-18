@@ -917,13 +917,25 @@ impl KiCadIpcClient {
                 })
             }
             (Err(error), Ok(after))
-                if !error.is::<IpcOutcomeUnknown>() && after.kiid == before.kiid && after.models == expected_models =>
+                if after.kiid == before.kiid && after.models == expected_models =>
             {
-                Ok(Applied {
-                    before,
-                    after,
-                    changed: true,
-                })
+                if error.is::<IpcOutcomeUnknown>() {
+                    Ok(Uncertain {
+                        reference: reference.to_string(),
+                        kiid: before.kiid,
+                        expected_models,
+                        observed_models: Some(after.models),
+                        reason: format!(
+                            "the parent-footprint update outcome is unknown; fresh readback matched the requested 3D-model list, which does not confirm publication or rollback: {error:#}"
+                        ),
+                    })
+                } else {
+                    Ok(Applied {
+                        before,
+                        after,
+                        changed: true,
+                    })
+                }
             }
             (Err(error), Ok(after)) if after.kiid == before.kiid && after.models == before.models => {
                 Err(super::text_edit::readback_error(

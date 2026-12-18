@@ -313,9 +313,7 @@ impl KiCadIpcClient {
                         anyhow::Error::new(CommitBlocked).context(pending.blocked(type_name))
                     );
                 }
-                if pending.busy_drop
-                    && !matches!(command_kind, "Ping" | "GetOpenDocuments" | "GetVersion")
-                {
+                if !matches!(command_kind, "Ping" | "GetOpenDocuments" | "GetVersion") {
                     let _ = self.staged_read.set(pending.id);
                 }
             } else if !read {

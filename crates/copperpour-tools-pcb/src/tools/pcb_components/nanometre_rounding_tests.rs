@@ -337,6 +337,126 @@ async fn a_duplicate_cannot_copy_a_staged_rotation_across_clients() {
     assert!(reports.captured().is_empty());
 }
 
+#[tokio::test]
+async fn a_duplicate_refuses_a_staged_missing_source_as_uncertain() {
+    use crate::test_support::{result_json, served_call, MockIpcServer, RecordingCaptureSink};
+    use crate::tools::pcb_board::board_mock::{board_document, item_responder};
+    use crate::tools::pcb_routing_items::tests::busy_reply;
+    use kiapi::common::{
+        commands::GetOpenDocumentsResponse, ApiResponse, ApiResponseStatus, ApiStatusCode,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let board = super::tests::fallback_fixture(dir.path());
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (failed, text) = served(
+        &board,
+        store.clone(),
+        "place_component",
+        json!({
+            "board": board, "footprint": "Resistor_SMD:R_0805_2012Metric",
+            "reference": "R1", "x": 10.0, "y": 20.0
+        }),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    let items = item_responder(vec![], store.clone(), |_| {}, |_, _| None);
+    let documents = pack_any(
+        &GetOpenDocumentsResponse {
+            documents: vec![board_document(&board.to_string_lossy())],
+        },
+        "kiapi.common.commands.GetOpenDocumentsResponse",
+    );
+    let hide_r1 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hide_for_server = hide_r1.clone();
+    let server = MockIpcServer::spawn("duplicate-missing", move |request| {
+        let cmd = request.message.unwrap();
+        if cmd.type_url.ends_with("EndCommit") {
+            return busy_reply();
+        }
+        let message = if cmd.type_url.ends_with("GetOpenDocuments") {
+            Some(documents.clone())
+        } else if cmd.type_url.ends_with("GetItems")
+            && hide_for_server.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            Some(pack_any(
+                &kiapi::common::commands::GetItemsResponse {
+                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                    items: Vec::new(),
+                    ..Default::default()
+                },
+                "kiapi.common.commands.GetItemsResponse",
+            ))
+        } else {
+            items(&cmd)
+        };
+        ApiResponse {
+            message,
+            status: Some(ApiResponseStatus {
+                status: ApiStatusCode::AsOk as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    });
+    let client = copperpour_ipc::KiCadIpcClient::new(server.address());
+    client.find_open_board(&board).unwrap();
+    let handler = crate::test_handler(crate::tools::ServerConfig {
+        ipc_address: server.address().into(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let reports = RecordingCaptureSink::install(&handler);
+    // Clean miss without any unresolved commit stays a missing-footprint refusal.
+    let clean_miss = served_call(
+        &handler,
+        "duplicate_component",
+        json!({"board": board, "reference": "R99", "new_reference": "R100", "x": 30.0, "y": 20.0}),
+    )
+    .await;
+    let clean_body = result_json(&clean_miss);
+    assert!(clean_miss.is_error, "{clean_body}");
+    assert_eq!(
+        clean_body["recovery"]["cause"], "preflight_refusal",
+        "{clean_body}"
+    );
+    assert_eq!(
+        clean_body["message"], "Footprint 'R99' not found",
+        "{clean_body}"
+    );
+    let reports_before = reports.captured().len();
+
+    // Leave a busy drop pending and hide R1 as a staged rename/deletion.
+    let error = client
+        .run_commit("rotate", |c| c.rotate_footprint("R1", 90.0))
+        .unwrap_err();
+    assert!(error.to_string().contains("AS_BUSY"), "{error:#}");
+    hide_r1.store(true, std::sync::atomic::Ordering::SeqCst);
+    let staged_miss = served_call(
+        &handler,
+        "duplicate_component",
+        json!({"board": board, "reference": "R1", "new_reference": "R2", "x": 30.0, "y": 20.0}),
+    )
+    .await;
+    let staged_body = result_json(&staged_miss);
+    assert!(staged_miss.is_error, "{staged_body}");
+    assert_eq!(
+        staged_body["error"]["kind"], "ipc_outcome_unknown",
+        "{staged_body}"
+    );
+    assert!(
+        staged_body["message"]
+            .as_str()
+            .unwrap()
+            .contains("staged changes"),
+        "{staged_body}"
+    );
+    assert_eq!(staged_body["recovery"]["retry_safe"], false);
+    assert_eq!(reports.captured().len(), reports_before);
+}
+
 /// #949: `duplicate_component` builds the copy from the library as placement
 /// does, so a duplicate of the PQFN-8 notes the new reference, and a
 /// duplicate of the R_0805 carries no note.

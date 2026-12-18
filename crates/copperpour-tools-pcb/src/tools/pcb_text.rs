@@ -2273,6 +2273,53 @@ mod tests {
         assert_eq!(std::fs::read(&scene.board).unwrap(), saved);
     }
 
+    #[tokio::test]
+    async fn staged_read_without_busy_drop_cannot_confirm_unchanged_text() {
+        let scene = LiveScene::new(false).await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+        {
+            let mut held = scene.held.lock().unwrap();
+            held.status_at = Some(("EndCommit", kiapi::common::ApiStatusCode::AsBusy));
+            held.unverified_drop = true;
+        }
+        let (failed, first) = scene
+            .call(
+                "edit_board_text",
+                json!({"uuid": "title", "mirrored": true}),
+            )
+            .await;
+        assert!(failed, "{first}");
+        assert_eq!(first["error"]["kind"], "ipc_outcome_unknown", "{first}");
+        {
+            let mut held = scene.held.lock().unwrap();
+            held.status_at = None;
+            held.unverified_drop = false;
+            // KiCad still exposes the staged mirror change after the unverified drop.
+            *mirror_flag(&mut held.texts[0]) = true;
+        }
+        let reports_before = reporter.captured().len();
+        let (refused, repeated) = scene
+            .call(
+                "edit_board_text",
+                json!({"uuid": "title", "mirrored": true}),
+            )
+            .await;
+        assert!(refused, "{repeated}");
+        assert_eq!(
+            repeated["error"]["kind"], "ipc_outcome_unknown",
+            "{repeated}"
+        );
+        assert!(
+            repeated["message"]
+                .as_str()
+                .unwrap()
+                .contains("staged changes"),
+            "{repeated}"
+        );
+        assert_eq!(repeated["recovery"]["retry_safe"], false);
+        assert_eq!(reporter.captured().len(), reports_before);
+    }
+
     /// Only publish is busy. The readback sees the old text, but cannot prove
     /// that KiCad acknowledged the drop.
     #[tokio::test]
