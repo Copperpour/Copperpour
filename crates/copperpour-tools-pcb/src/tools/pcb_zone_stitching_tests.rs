@@ -1431,6 +1431,7 @@ fn default_rules() -> Rules {
         min_via_annular_width: DEFAULT_MIN_VIA_ANNULAR_WIDTH,
         min_track_width: DEFAULT_MIN_TRACK_WIDTH,
         copper_edge_clearance: DEFAULT_COPPER_EDGE_CLEARANCE,
+        max_error: DEFAULT_MAX_ERROR,
     }
 }
 
@@ -3658,6 +3659,62 @@ fn copper_shapes_and_text_are_read_from_kicads_live_board() {
     // field or the hidden value.
     assert_eq!(model.copper_text, 4);
     assert!(model.skipped.is_empty(), "{:?}", model.skipped);
+}
+
+/// A live Edge.Cuts polygon's edges carry its arcs' largest chord error, as
+/// a saved `gr_poly`'s do: the radius 1000 mm arc over 330° capped at
+/// [`MAX_ARC_CHORDS`] about 0.004 mm, more than its small closing arc; a
+/// polygon of straight sides none.
+#[test]
+fn a_live_edge_polygon_keeps_its_arcs_chord_error() {
+    use kiapi::board::types as board;
+    use kiapi::common::types as common;
+    let v = |x: f64, y: f64| common::Vector2 {
+        x_nm: (x * 1e6).round() as i64,
+        y_nm: (y * 1e6).round() as i64,
+    };
+    let arc = |s: (f64, f64), m: (f64, f64), e: (f64, f64)| common::PolyLineNode {
+        geometry: Some(common::poly_line_node::Geometry::Arc(
+            common::ArcStartMidEnd {
+                start: Some(v(s.0, s.1)),
+                mid: Some(v(m.0, m.1)),
+                end: Some(v(e.0, e.1)),
+            },
+        )),
+    };
+    let point = |x: f64, y: f64| common::PolyLineNode {
+        geometry: Some(common::poly_line_node::Geometry::Point(v(x, y))),
+    };
+    let edge_polygon = |nodes: Vec<common::PolyLineNode>| board::BoardGraphicShape {
+        layer: board::BoardLayer::BlEdgeCuts as i32,
+        shape: Some(common::GraphicShape {
+            attributes: None,
+            geometry: Some(common::graphic_shape::Geometry::Polygon(common::PolySet {
+                polygons: vec![common::PolygonWithHoles {
+                    outline: Some(common::PolyLine {
+                        nodes,
+                        closed: true,
+                    }),
+                    holes: Vec::new(),
+                }],
+            })),
+        }),
+        ..Default::default()
+    };
+    let (s, e) = ((965.9258263, 258.8190451), (965.9258263, -258.8190451));
+    let curved = edge_polygon(vec![arc(s, (-1000.0, 0.0), e), arc(e, (980.0, 0.0), s)]);
+    let mut model = Model::default();
+    live_graphic(&mut model, &curved);
+    assert!(model.edges.len() > 1000, "{}", model.edges.len());
+    let sag = model.edges[0].sag;
+    assert!(sag > 0.003, "{sag}");
+    assert!(model.edges.iter().all(|e| e.sag == sag));
+
+    let straight = edge_polygon(vec![point(0.0, 0.0), point(10.0, 0.0), point(10.0, 10.0)]);
+    let mut model = Model::default();
+    live_graphic(&mut model, &straight);
+    assert_eq!(model.edges.len(), 3);
+    assert!(model.edges.iter().all(|e| e.sag == 0.0));
 }
 
 #[test]

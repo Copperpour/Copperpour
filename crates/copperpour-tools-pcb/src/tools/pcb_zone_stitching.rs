@@ -1202,6 +1202,54 @@ fn pts_ring(pts: &SexpNode) -> Option<Vec<P>> {
     (ring.len() >= 3).then_some(ring)
 }
 
+/// The chord error a polygon's edges carry: none for straight sides only,
+/// else its arcs' largest, at least [`ARC_TOLERANCE_MM`]. An arc capped at
+/// [`MAX_ARC_CHORDS`] (a radius of hundreds of mm) has more.
+fn polygon_sag(arcs: Option<f64>) -> f64 {
+    arcs.map_or(0.0, |sag| sag.max(ARC_TOLERANCE_MM))
+}
+
+fn most_sag(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The largest chord error of the arcs in `pts`, as [`pts_ring`] flattens
+/// them; `Some(None)` when it has none, `None` when an arc does not read.
+fn pts_arc_sag(pts: &SexpNode) -> Option<Option<f64>> {
+    let mut most = None;
+    for child in pts.children()?.iter().skip(1) {
+        if child.head() == Some("arc") {
+            let (_, sag) = arc_chords(
+                child.find("start")?.finite_pair()?,
+                child.find("mid")?.finite_pair()?,
+                child.find("end")?.finite_pair()?,
+            );
+            most = most_sag(most, Some(sag));
+        }
+    }
+    Some(most)
+}
+
+/// [`pts_arc_sag`] for a live polyline, as [`polyline_ring`] flattens it.
+fn polyline_arc_sag(line: &kiapi::common::types::PolyLine) -> Option<Option<f64>> {
+    use kiapi::common::types::poly_line_node::Geometry;
+    let mut most = None;
+    for node in &line.nodes {
+        if let Some(Geometry::Arc(arc)) = node.geometry.as_ref() {
+            let (_, sag) = arc_chords(
+                v2(arc.start.as_ref())?,
+                v2(arc.mid.as_ref())?,
+                v2(arc.end.as_ref())?,
+            );
+            most = most_sag(most, Some(sag));
+        }
+    }
+    Some(most)
+}
+
 fn saved_model(content: &str, net: &str) -> anyhow::Result<Model> {
     let tree = parse_sexp(content)
         .map_err(|error| anyhow::anyhow!("board S-expression is malformed: {error}"))?;
@@ -1385,12 +1433,12 @@ fn saved_outline(node: &SexpNode, kind: &str, place: &dyn Fn(P) -> P) -> Option<
             Some((edges, true))
         }
         "poly" => {
-            let ring: Vec<P> = pts_ring(node.find("pts")?)?
-                .into_iter()
-                .map(place)
-                .collect();
-            // Its arcs, if any, are chords within the arc tolerance.
-            Some((chain_edges(&ring, true, ARC_TOLERANCE_MM), true))
+            let pts = node.find("pts")?;
+            let ring: Vec<P> = pts_ring(pts)?.into_iter().map(place).collect();
+            Some((
+                chain_edges(&ring, true, polygon_sag(pts_arc_sag(pts)?)),
+                true,
+            ))
         }
         _ => None,
     }
@@ -2420,8 +2468,14 @@ fn live_graphic(model: &mut Model, shape: &kiapi::board::types::BoardGraphicShap
             Geometry::Polygon(set) => {
                 let mut rings = Vec::new();
                 for polygon in &set.polygons {
+                    // As a saved `gr_poly`: chords only where it has arcs.
+                    let mut arcs = None;
+                    for line in std::iter::once(polygon.outline.as_ref()?).chain(&polygon.holes) {
+                        arcs = most_sag(arcs, polyline_arc_sag(line)?);
+                    }
+                    let sag = polygon_sag(arcs);
                     for (k, ring) in polygon_rings(polygon)?.into_iter().enumerate() {
-                        rings.push((chain_edges(&ring, true, ARC_TOLERANCE_MM), true, k == 0));
+                        rings.push((chain_edges(&ring, true, sag), true, k == 0));
                     }
                 }
                 Some(rings)
@@ -2601,6 +2655,13 @@ const DEFAULT_MIN_VIA_ANNULAR_WIDTH: f64 = 0.1;
 /// `m_CopperEdgeClearance`).
 const DEFAULT_MIN_TRACK_WIDTH: f64 = 0.2;
 const DEFAULT_COPPER_EDGE_CLEARANCE: f64 = 0.5;
+/// How far KiCad lets a polygon made from an arc or circle stray from it
+/// (`rules.max_error`, `BOARD_DESIGN_SETTINGS::m_MaxError`, default
+/// `ARC_HIGH_DEF`, `include/base_units.h`); a project value outside
+/// [`MAX_ERROR_RANGE`] is replaced by this default
+/// (`pcbnew/board_design_settings.cpp`, `PARAM_SCALED::Load`).
+const DEFAULT_MAX_ERROR: f64 = 0.005;
+const MAX_ERROR_RANGE: std::ops::RangeInclusive<f64> = 0.0001..=1.0;
 
 #[derive(Debug, Clone)]
 struct NetClass {
@@ -2627,6 +2688,7 @@ struct Rules {
     min_via_annular_width: f64,
     min_track_width: f64,
     copper_edge_clearance: f64,
+    max_error: f64,
 }
 
 /// What a net resolves to: each setting from its highest-priority class that
@@ -2661,6 +2723,7 @@ impl Rules {
             min_via_annular_width: DEFAULT_MIN_VIA_ANNULAR_WIDTH,
             min_track_width: DEFAULT_MIN_TRACK_WIDTH,
             copper_edge_clearance: DEFAULT_COPPER_EDGE_CLEARANCE,
+            max_error: DEFAULT_MAX_ERROR,
         };
         let text = match super::read_optional_file_or_refusal(&project, "Cannot read project file")?
         {
@@ -2730,6 +2793,13 @@ impl Rules {
         }
         if let Some(v) = number(&board_rules["min_copper_edge_clearance"]) {
             rules.copper_edge_clearance = v;
+        }
+        if let Some(v) = number(&board_rules["max_error"]) {
+            rules.max_error = if MAX_ERROR_RANGE.contains(&v) {
+                v
+            } else {
+                DEFAULT_MAX_ERROR
+            };
         }
         let net_settings = &settings["net_settings"];
         for class in net_settings["classes"].as_array().into_iter().flatten() {
@@ -3029,6 +3099,27 @@ fn groups(model: &Model, net: &str) -> Vec<Group> {
 
 // ─── Proposals ───────────────────────────────────────────────────────────────
 
+/// The first item that keeps a proposed via out of a site, as
+/// [`Planner::via_site_blocker`] finds it; each holds the item's index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Blocker {
+    /// A rule area that keeps vias out.
+    Keepout(usize),
+    /// A pad: its copper (`hole: false`) or its drill (`hole: true`).
+    Pad { pad: usize, hole: bool },
+    /// An existing via.
+    Via(usize),
+    /// A via proposed earlier in the same plan, by its index in
+    /// `Planner::planned`.
+    Planned(usize),
+    /// A track, or the outline of a copper shape.
+    Track(usize),
+    /// The board's edge.
+    Edge(usize),
+    /// The inside of a filled copper shape.
+    Area(usize),
+}
+
 struct Planner<'a> {
     model: &'a Model,
     net: &'a str,
@@ -3109,14 +3200,20 @@ impl<'a> Planner<'a> {
     /// Whether a via at `p` keeps every clearance to the board's other copper,
     /// holes and via keep-outs. Fill is checked by the caller.
     fn via_site_clear(&self, p: P, near: &Near) -> bool {
+        self.via_site_blocker(p, near).is_none()
+    }
+
+    /// The first item that keeps a via at `p` out, in the order the checks
+    /// run, or `None` when the site is clear. Fill is checked by the caller.
+    fn via_site_blocker(&self, p: P, near: &Near) -> Option<Blocker> {
         let (rv, rd) = (self.via_r, self.drill_r);
         let net = Some(self.net.to_string());
-        for k in &near.keepouts {
-            let k = &self.model.keepouts[*k];
+        for k_index in &near.keepouts {
+            let k = &self.model.keepouts[*k_index];
             // A keep-out drawn with arcs is chords, up to the arc tolerance
             // inside its true edge.
             if k.vias && ring_point_dist(&k.ring, p) < rv + ARC_TOLERANCE_MM {
-                return false;
+                return Some(Blocker::Keepout(*k_index));
             }
         }
         for &i in &near.pads {
@@ -3128,25 +3225,33 @@ impl<'a> Planner<'a> {
                 if d < rv + self.clearance(&pad.net)
                     || pad.net != net && d < rd + self.rules.hole_clearance
                 {
-                    return false;
+                    return Some(Blocker::Pad {
+                        pad: i,
+                        hole: false,
+                    });
                 }
             }
             if let Some(hole_r) = pad.hole_r {
                 let d = dist(p, pad.center);
                 if d < rd + hole_r + self.rules.hole_to_hole {
-                    return false;
+                    return Some(Blocker::Pad { pad: i, hole: true });
                 }
                 if pad.net != net && d < rv + hole_r + self.rules.hole_clearance {
-                    return false;
+                    return Some(Blocker::Pad { pad: i, hole: true });
                 }
             }
         }
-        for via in near
+        let existing = near
             .vias
             .iter()
-            .map(|i| &self.model.vias[*i])
-            .chain(self.planned.iter())
-        {
+            .map(|&i| (&self.model.vias[i], Blocker::Via(i)));
+        // Every planned via, unless the caller narrowed them to those near.
+        let planned: Box<dyn Iterator<Item = usize> + '_> = match &near.planned {
+            Some(near_planned) => Box::new(near_planned.iter().copied()),
+            None => Box::new(0..self.planned.len()),
+        };
+        let planned = planned.map(|i| (&self.planned[i], Blocker::Planned(i)));
+        for (via, blocker) in existing.chain(planned) {
             // The new via is on every layer: the other's widest copper. Of
             // another net, each hole also keeps hole clearance from the
             // other's copper.
@@ -3157,7 +3262,7 @@ impl<'a> Planner<'a> {
                     && (d < rd + via.r_max() + self.rules.hole_clearance
                         || d < rv + via.drill_r + self.rules.hole_clearance)
             {
-                return false;
+                return Some(blocker);
             }
         }
         for &i in &near.tracks {
@@ -3167,14 +3272,14 @@ impl<'a> Planner<'a> {
             }
             let d = point_segment_distance(p, t.a, t.b) - t.half_width - t.sag;
             if d < rv + self.clearance(&t.net) || d < rd + self.rules.hole_clearance {
-                return false;
+                return Some(Blocker::Track(i));
             }
         }
         // The board edge, an arc's chord up to its sagitta inside the edge.
         for &i in &near.edges {
             let e = &self.model.edges[i];
             if point_segment_distance(p, e.a, e.b) < rv + self.rules.copper_edge_clearance + e.sag {
-                return false;
+                return Some(Blocker::Edge(i));
             }
         }
         // The inside of another net's filled copper shape (its outline is a
@@ -3186,10 +3291,10 @@ impl<'a> Planner<'a> {
             }
             let d = ring_point_dist(&area.ring, p);
             if d < rv + self.clearance(&area.net) || d < rd + self.rules.hole_clearance {
-                return false;
+                return Some(Blocker::Area(i));
             }
         }
-        true
+        None
     }
 
     /// Whether a via at `p` sits wholly inside main fill on a layer other
@@ -3281,8 +3386,8 @@ impl<'a> Planner<'a> {
         true
     }
 
-    /// Items whose copper can matter within `area`.
-    fn near(&self, area: BBox) -> Near {
+    /// The area around `area` within which an item's copper can matter.
+    fn reach(&self, area: BBox) -> BBox {
         let max_clearance = self
             .clearance_by_net
             .values()
@@ -3291,9 +3396,15 @@ impl<'a> Planner<'a> {
             .max(self.rules.hole_clearance)
             .max(self.rules.hole_to_hole)
             .max(self.rules.copper_edge_clearance);
-        let q = area.inflate(self.via_r + self.track_width + max_clearance + 0.1);
+        area.inflate(self.via_r + self.track_width + max_clearance + 0.1)
+    }
+
+    /// Items whose copper can matter within `area`.
+    fn near(&self, area: BBox) -> Near {
+        let q = self.reach(area);
         let m = self.model;
         Near {
+            planned: None,
             pads: (0..m.pads.len())
                 .filter(|&i| {
                     m.pads[i]
@@ -3543,6 +3654,10 @@ impl<'a> Planner<'a> {
 }
 
 struct Near {
+    /// The planned vias that can matter, in planning order; `None` for all
+    /// of them. Only a caller that plans no via while it uses this `Near`
+    /// may narrow them (`plan_edge_stitching`, position by position).
+    planned: Option<Vec<usize>>,
     pads: Vec<usize>,
     vias: Vec<usize>,
     tracks: Vec<usize>,
@@ -4127,6 +4242,12 @@ fn plan(
     );
     body
 }
+
+// `plan_edge_stitching` (#1600) reads the board with this module's model,
+// rules and via checks, so it lives below it.
+#[path = "pcb_edge_stitching.rs"]
+mod edge_stitching;
+pub(crate) use edge_stitching::tool as edge_stitching_tool;
 
 #[cfg(test)]
 #[path = "pcb_zone_stitching_tests.rs"]

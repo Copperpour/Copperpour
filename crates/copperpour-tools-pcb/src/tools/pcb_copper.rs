@@ -10,6 +10,8 @@
 //! `delete_routing` deletes them and returns a restore plan for `apply_copper` (#95).
 //! `plan_zone_stitching` finds cut-off pieces of a net's pours and proposes
 //! stitching in `apply_copper`'s shape, without writing.
+//! `plan_edge_stitching` proposes a via fence along the board edge, also
+//! without writing (#1600).
 
 use crate::tools::ToolDef;
 
@@ -22,6 +24,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         super::pcb_item_transform::tool(),
         super::pcb_item_query::tool(),
         super::pcb_zone_stitching::tool(),
+        super::pcb_zone_stitching::edge_stitching_tool(),
     ];
     tools.extend(super::pcb_teardrops::tools());
     tools
