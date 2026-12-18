@@ -167,13 +167,15 @@ pub(super) fn stale(path: &Path, noun: &str) -> CallToolResult {
 pub(super) fn commit_blocked(error: &anyhow::Error, ids: &[String]) -> Option<CallToolResult> {
     error
         .is::<copperpour_ipc::client::CommitBlocked>()
-        .then(|| {
-            with_key(
-                crate::tools::ipc_uncertain_result(&format!("{error:#}")),
-                "uuids",
-                json!(ids),
-            )
-        })
+        .then(|| blocked_plan(error, ids))
+}
+
+pub(super) fn blocked_plan(error: &anyhow::Error, ids: &[String]) -> CallToolResult {
+    with_key(
+        crate::tools::ipc_uncertain_result(&format!("{error:#}")),
+        "uuids",
+        json!(ids),
+    )
 }
 
 /// `operation`'s unconfirmed outcome, naming the `noun` UUIDs to inspect.
@@ -478,6 +480,9 @@ fn apply(
         return Ok(stale(path, "via"));
     }
     if before == after {
+        if let Err(error) = client.check_staged_read(OPERATION) {
+            return Ok(blocked_plan(&error, &ids));
+        }
         return Ok(CallToolResult::json(
             &json!({"dry_run": false, "unchanged": true,
             "via_count": before.len(), "vias": rows(&before), "source": "ipc_readback"}),

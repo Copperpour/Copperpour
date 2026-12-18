@@ -2101,6 +2101,10 @@ fn apply(
             .iter()
             .all(|(id, was)| after.get(id) == Some(&was.as_sent()))
     {
+        if let Err(error) = client.check_staged_read(TOOL) {
+            let ids: Vec<_> = before.into_keys().collect();
+            return Ok(super::pcb_via_positions::blocked_plan(&error, &ids));
+        }
         return Ok(report(
             &before,
             None,

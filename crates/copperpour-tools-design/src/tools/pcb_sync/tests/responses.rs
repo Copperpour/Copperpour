@@ -530,6 +530,38 @@ async fn sync_cannot_verify_a_footprint_missing_after_the_commit() {
 }
 
 #[tokio::test]
+async fn a_staged_addition_cannot_confirm_a_noop_sync() {
+    let served = ServedSync::new().await;
+    let reporter = isolated_sync_reporter(&served);
+    let netlist = additions(1);
+    let plan = served.dry_run(&netlist).await;
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::CommandUnready(
+        "EndCommit",
+        ApiStatusCode::AsBusy,
+    ));
+    let apply = |plan: &serde_json::Value| json!({"dry_run":false, "expected_plan_revision":plan["plan_revision"]});
+    let (failed, first) = served.sync(&netlist, apply(&plan)).await;
+    assert!(failed, "{first}");
+    let after = served.dry_run(&netlist).await;
+    assert_eq!(after["status"], "noop", "{after}");
+    let count = reporter.captured().len();
+    let (failed, blocked) = served.sync(&netlist, apply(&after)).await;
+    assert!(failed, "{blocked}");
+    assert!(blocked["message"]
+        .as_str()
+        .unwrap()
+        .contains("staged changes"));
+    assert_eq!(blocked["error"]["kind"], "ipc_outcome_unknown", "{blocked}");
+    assert_eq!(blocked["plan_revision"], after["plan_revision"]);
+    assert_eq!(blocked["update_started"], false);
+    assert_eq!(blocked["outcome"]["retry"]["safe"], false);
+    assert_eq!(reporter.captured().len(), count);
+    assert_eq!(served.sent("BeginCommit"), 1);
+    assert_eq!(served.sent("CreateItems"), 1);
+    assert_eq!(served.sent("EndCommit"), 2);
+}
+
+#[tokio::test]
 async fn sync_distinguishes_an_invalid_recovery_snapshot_from_an_unknown_commit() {
     let netlist = additions(1);
     for (fault, began, started) in [

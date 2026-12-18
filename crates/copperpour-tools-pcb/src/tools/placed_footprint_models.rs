@@ -859,6 +859,21 @@ mod tests {
                 assert_eq!(reports.len(), 1, "{reports:?}");
                 assert_eq!(reports[0].error_kind, kind);
                 if busy_at == "UpdateItems" && !readback_fails {
+                    let mut model = inspected["models"][0]["model"].clone();
+                    model["path"] = model.as_object_mut().unwrap().remove("filename").unwrap();
+                    let (blocked, result) = kicad
+                        .call(json!({
+                            "reference":"R1", "mode":"replace", "model_index":0, "model":model,
+                            "expected_models_revision": inspected["models_revision"],
+                        }))
+                        .await;
+                    assert!(blocked, "{result}");
+                    assert_eq!(result["error"]["kind"], "ipc_outcome_unknown", "{result}");
+                    assert!(result["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("staged changes"));
+                    assert_eq!(result["recovery"]["retry_safe"], false);
                     // The next call reads the same model list before cleanup.
                     let (blocked, result) = kicad.call(edit).await;
                     assert!(blocked, "{result}");

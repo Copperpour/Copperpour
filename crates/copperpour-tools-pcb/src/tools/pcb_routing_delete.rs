@@ -356,6 +356,9 @@ fn apply(
         return Ok(stale(path, "routing deletion"));
     }
     if ids.is_empty() {
+        if let Err(error) = client.check_staged_read(OPERATION) {
+            return Ok(super::pcb_via_positions::blocked_plan(&error, &ids));
+        }
         let mut result = body(false, "ipc_readback");
         result["unchanged"] = json!(true);
         return Ok(CallToolResult::json(&result));

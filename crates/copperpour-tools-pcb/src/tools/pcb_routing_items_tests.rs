@@ -610,6 +610,64 @@ impl Scene {
 }
 
 #[tokio::test]
+async fn staged_routing_cannot_prove_an_apply_is_unchanged() {
+    let mut state = fixture();
+    state.busy_drop = true;
+    let before = state.items.clone();
+    let mut via = before[GND_VIA].clone();
+    let Item::Via(moved) = &mut via else {
+        unreachable!()
+    };
+    moved.position = point(20, 30);
+    let locked = before[GND_TRACK_1].with_locked(LockedState::LsLocked);
+    let scene = Scene::new(state).await;
+    let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+    let client = KiCadIpcClient::new(scene._server.address());
+    client.find_open_board(&scene.path).unwrap();
+    let error = client
+        .run_commit::<()>("previous", |c| {
+            c.update_items(vec![via.pack(), locked.pack()])?;
+            c.delete_items(vec![ROW1_TRACK.into(), ROW1_ARC.into()])?;
+            anyhow::bail!("operation refused")
+        })
+        .unwrap_err();
+    assert!(error.is::<IpcOutcomeUnknown>(), "{error:#}");
+    for (tool, args, targets) in [
+        (
+            "set_via_positions",
+            json!({"placements":[{"uuid":GND_VIA,"x":20,"y":30}]}),
+            json!([GND_VIA]),
+        ),
+        (
+            "set_routing_lock",
+            json!({"locked":true,"uuids":[GND_TRACK_1]}),
+            json!([GND_TRACK_1]),
+        ),
+        (
+            "delete_routing",
+            json!({"nets":["ROW1"],"item_types":["track","arc"]}),
+            json!([]),
+        ),
+    ] {
+        let (_, failed, body) = scene.plan_and_apply(tool, args).await;
+        assert!(failed, "{tool}: {body}");
+        assert_eq!(body["uuids"], targets, "{tool}: {body}");
+        assert!(body["message"].as_str().unwrap().contains("staged changes"));
+        assert_eq!(
+            body["error"]["kind"], "ipc_outcome_unknown",
+            "{tool}: {body}"
+        );
+        assert_eq!(body["outcome"]["status"], "uncertain");
+        assert_eq!(body["outcome"]["retry"]["safe"], false);
+    }
+    assert!(reporter.captured().is_empty());
+    client.run_commit("cleanup", |_| Ok(())).unwrap();
+    assert_eq!(scene.items(), before);
+    assert_eq!(scene.writes(), (1, 1));
+    assert_eq!(scene.state.lock().unwrap().drops, 1);
+}
+
+#[tokio::test]
 async fn cleanup_blocks_routing_plans_read_before_the_drop_without_a_new_report() {
     for (tool, args, uuid) in [
         (

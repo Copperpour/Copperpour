@@ -439,13 +439,13 @@ impl KiCadIpcClient {
         let reply = self
             .end_commit_reply(commit_id, action, message)
             .inspect_err(|error| {
-                if action == CmaDrop {
-                    guard.set_pending(Some(PendingCommit {
-                        id: commit_id.into(),
-                        header: self.commit_header(),
-                        busy_drop: ApiStatusError::from_error(error)
-                            .is_some_and(|s| s.code == kiapi::common::ApiStatusCode::AsBusy as i32),
-                    }));
+                // A reply from a different KiCad instance retired the old commit.
+                if action == CmaDrop
+                    && let Some(mut pending) = guard.pending()
+                {
+                    pending.busy_drop = ApiStatusError::from_error(error)
+                        .is_some_and(|s| s.code == kiapi::common::ApiStatusCode::AsBusy as i32);
+                    guard.set_pending(Some(pending));
                 }
             })?;
         let _: kiapi::common::commands::EndCommitResponse = unpack_typed(
@@ -466,13 +466,15 @@ impl KiCadIpcClient {
         Ok(())
     }
 
-    pub(super) fn check_staged_read(&self, command: &str) -> Result<()> {
+    /// Reject edits and "already applied" results based on a read that a
+    /// deferred rollback can invalidate, even if another client has since run it.
+    pub fn check_staged_read(&self, command: &str) -> Result<()> {
         if let Some(id) = self.staged_read.get() {
             return Err(
                 anyhow::Error::new(CommitBlocked).context(IpcOutcomeUnknown {
                     command: command.into(),
                     reason: format!(
-                    "the read may include staged changes from commit {id} that no longer hold. \
+                    "the read may include staged changes from commit {id} subject to rollback. \
                      Inspect the live board again and prepare a fresh edit"
                 ),
                 }),
@@ -552,21 +554,21 @@ impl KiCadIpcClient {
         checked: bool,
     ) -> Result<T> {
         let guard = self.acquire_commit_gate()?;
-        let previous = guard.pending();
         // A fresh, accepted BeginCommit proves the previous commit is no
         // longer open. It says nothing about whether that commit published.
         let commit_id = self
-            .begin_commit_with_reply_policy(checked || previous.is_some())
+            .begin_commit_with_reply_policy(checked || guard.pending().is_some())
             .map_err(|error| {
-                if previous.is_none() && error.is::<IpcOutcomeUnknown>() {
+                // The reply header may already have identified a new instance.
+                if let Some(previous) = guard.pending() {
+                    return previous.recovery_error("BeginCommit", error);
+                }
+                if error.is::<IpcOutcomeUnknown>() {
                     guard.set_pending(Some(PendingCommit {
                         id: "(unknown ID)".into(),
                         header: self.commit_header(),
                         busy_drop: false,
                     }));
-                }
-                if let Some(previous) = previous {
-                    return previous.recovery_error("BeginCommit", error);
                 }
                 error
             })?;
@@ -1717,6 +1719,111 @@ mod concurrency_tests {
         assert_eq!(
             mock.state.lock().unwrap().events,
             ["begin:c1", "update:a", "commit:c1", "snapshot", "begin:c2"]
+        );
+    }
+
+    #[test]
+    fn a_malformed_begin_on_a_restarted_instance_blocks_its_own_writes() {
+        let mock = CommitMock::start_with(|state| {
+            state.instance = "first";
+            state.faults = [
+                ("EndCommit", Fault::WrongType),
+                ("BeginCommit", Fault::WrongType),
+            ]
+            .into();
+        });
+        let client = KiCadIpcClient::new(&mock.address);
+        assert!(client
+            .run_commit("first", |_| Ok(()))
+            .unwrap_err()
+            .is::<IpcOutcomeUnknown>());
+        mock.state.lock().unwrap().instance = "restarted";
+        let error = client.run_commit("second", |_| Ok(())).unwrap_err();
+        assert!(error.is::<IpcOutcomeUnknown>(), "{error:#}");
+        let blocked = KiCadIpcClient::new(&mock.address)
+            .update_items_in(dummy_doc(), vec![track_any("blocked")])
+            .unwrap_err();
+        assert!(
+            blocked.is::<IpcOutcomeUnknown>() && blocked.to_string().contains("(unknown ID)"),
+            "{blocked:#}"
+        );
+        assert_eq!(
+            mock.state.lock().unwrap().events,
+            ["begin:c1", "commit:c1", "begin:c2"]
+        );
+    }
+
+    #[test]
+    fn inspection_after_an_unanswered_begin_cannot_prove_a_restart() {
+        let mock = CommitMock::start_with(|state| {
+            state.faults = [
+                ("EndCommit", Fault::WrongType),
+                ("BeginCommit", Fault::MissingStatus),
+            ]
+            .into();
+        });
+        for instance in ["first", "second"] {
+            mock.state.lock().unwrap().instance = instance;
+            let error = KiCadIpcClient::new(&mock.address)
+                .run_commit(instance, |_| Ok(()))
+                .unwrap_err();
+            assert!(error.is::<IpcOutcomeUnknown>(), "{error:#}");
+        }
+        let client = KiCadIpcClient::new(&mock.address);
+        client.save_verified_board_snapshot_in(dummy_doc()).unwrap();
+        let blocked = client
+            .update_items_in(dummy_doc(), vec![track_any("blocked")])
+            .unwrap_err();
+        assert!(blocked.is::<IpcOutcomeUnknown>(), "{blocked:#}");
+        {
+            let mut state = mock.state.lock().unwrap();
+            assert_eq!(state.open_by_client.len(), 1);
+            state.open_by_client.clear();
+            state.instance = "third";
+        }
+        assert!(client.ping().unwrap());
+        client
+            .update_items_in(dummy_doc(), vec![track_any("after")])
+            .unwrap();
+        assert_eq!(
+            mock.state.lock().unwrap().events,
+            [
+                "begin:c1",
+                "commit:c1",
+                "begin:c2",
+                "snapshot",
+                "ping",
+                "update:after"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_refused_drop_on_a_restarted_instance_cannot_revive_the_old_commit() {
+        let mock = busy_drop();
+        mock.state.lock().unwrap().instance = "first";
+        let client = KiCadIpcClient::new(&mock.address);
+        client.get_board_document().unwrap();
+        {
+            let mut state = mock.state.lock().unwrap();
+            state.open_by_client.clear();
+            state.instance = "restarted";
+            state.faults.push_back(("EndCommit", Fault::Busy));
+        }
+        let error = client.run_commit("second", |_| Ok(())).unwrap_err();
+        assert!(error.is::<IpcOutcomeUnknown>(), "{error:#}");
+        client
+            .update_items_in(dummy_doc(), vec![track_any("after")])
+            .unwrap();
+        assert_eq!(
+            mock.state.lock().unwrap().events,
+            [
+                "begin:c1",
+                "busy:UpdateItems",
+                "busy:EndCommit",
+                "busy:EndCommit",
+                "update:after"
+            ]
         );
     }
 

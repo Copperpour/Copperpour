@@ -1326,6 +1326,9 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 return default_capture(respond(&plan, "conflict"));
             }
             if plan.status == PlanStatus::Noop {
+                if let Err(error) = client.check_staged_read("update_pcb_from_schematic") {
+                    return Ok(sync_commit_failure(error, &ipc_board, &plan, options.limit, false));
+                }
                 return default_capture(sync_response(
                     &plan, "noop", hierarchy.len(), &options, &ipc_board,
                     if omissions { SyncExecution::Omitted } else { SyncExecution::Preview },

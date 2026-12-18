@@ -865,6 +865,7 @@ impl KiCadIpcClient {
         apply_field_edit(field, edit)?;
         let expected = slot_view(&edited, slot).context("the edited field has no view")?;
         if footprint_mismatches(&footprint, &edited).is_empty() {
+            self.check_staged_read("Edit footprint field")?;
             return Ok(IpcTextEditOutcome::Unchanged { current: before });
         }
 
@@ -1046,6 +1047,7 @@ impl KiCadIpcClient {
             .map(|(_, edited, _)| crate::builders::pack_any(edited, FOOTPRINT_INSTANCE))
             .collect();
         if to_send.is_empty() {
+            self.check_staged_read("Set footprint field style")?;
             let fields = planned
                 .iter()
                 .flat_map(|(original, _, slots)| views(original, slots))
@@ -1153,6 +1155,7 @@ impl KiCadIpcClient {
         apply_text_edit(&mut edited, edit)?;
         let expected = board_text_view(&edited);
         if board_text_mismatches(&before, &expected).is_empty() {
+            self.check_staged_read("Edit board text")?;
             return Ok(IpcTextEditOutcome::Unchanged { current: before });
         }
 

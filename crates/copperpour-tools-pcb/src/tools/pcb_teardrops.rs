@@ -1928,6 +1928,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn staged_teardrops_cannot_confirm_unchanged_settings() {
+        use crate::test_support::{served_call, RecordingCaptureSink};
+        use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
+        use crate::tools::pcb_routing_items::tests::{busy_reply, leave_busy_drop};
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("teardrops_kicad10.kicad_pcb");
+        std::fs::write(&board, BOARD).unwrap();
+        let held = Arc::new(Mutex::new(fixture(Some((10, 0, 8)))));
+        let state = held.clone();
+        let server = spawn_kicad_holding_board_with_reply_override(
+            &board,
+            vec![],
+            |command| command.type_url.ends_with("EndCommit").then(busy_reply),
+            move |command| answer(&mut state.lock().unwrap(), command),
+        );
+        let handler = crate::test_handler(crate::tools::ServerConfig {
+            ipc_address: server.address().into(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let reports = RecordingCaptureSink::install(&handler);
+        leave_busy_drop(&server, &board);
+        let (failed, result) = body(
+            served_call(
+                &handler,
+                "set_teardrop_settings",
+                json!({"board":board, "targets":{"vias":[VIA]}, "settings":{"enabled":true}}),
+            )
+            .await,
+        );
+        assert!(failed, "{result}");
+        assert_eq!(result["error"]["kind"], "ipc_outcome_unknown", "{result}");
+        assert!(result["message"]
+            .as_str()
+            .unwrap()
+            .contains("staged changes"));
+        assert_eq!(result["recovery"]["retry_safe"], false);
+        assert!(reports.captured().is_empty());
+        assert_eq!(held.lock().unwrap().writes(), ["BeginCommit"]);
+    }
+
+    #[tokio::test]
     async fn settings_that_already_hold_send_no_commit() {
         let scene = scene(fixture(Some((10, 0, 8))));
         let (error, body) = scene

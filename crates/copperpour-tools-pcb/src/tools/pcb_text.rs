@@ -2115,6 +2115,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn staged_footprint_reads_cannot_confirm_unchanged_edits() {
+        use copperpour_ipc::builders::pack_any;
+        let scene = LiveScene::new(false).await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+        {
+            let mut held = scene.held.lock().unwrap();
+            let fp = &mut held.footprints[0];
+            let mut field = fp.value_field.clone().unwrap();
+            field.name = "Rating".into();
+            field.id = None;
+            let pad = kiapi::board::types::Pad {
+                number: "1".into(),
+                ..Default::default()
+            };
+            fp.definition.as_mut().unwrap().items = vec![
+                pack_any(&field, "kiapi.board.types.Field"),
+                pack_any(&pad, "kiapi.board.types.Pad"),
+            ];
+            held.busy_at = Some("EndCommit");
+        }
+        crate::tools::pcb_routing_items::tests::leave_busy_drop(&scene._kicad, &scene.board);
+        for (tool, args) in [
+            ("edit_component", json!({"reference":"R1","value":"10k"})),
+            (
+                "edit_footprint_field",
+                json!({"reference":"R1","visible":true}),
+            ),
+            ("set_footprint_field_style", json!({"visible":true})),
+            (
+                "set_footprint_field",
+                json!({"reference":"R1","name":"Rating","value":"10k"}),
+            ),
+            (
+                "set_pad_net",
+                json!({"reference":"R1","pad_number":"1","net_name":""}),
+            ),
+        ] {
+            let (failed, result) = scene.call(tool, args).await;
+            assert!(failed, "{tool}: {result}");
+            assert!(result["message"]
+                .as_str()
+                .unwrap()
+                .contains("staged changes"));
+            assert_eq!(
+                result["error"]["kind"], "ipc_outcome_unknown",
+                "{tool}: {result}"
+            );
+            assert_eq!(result["recovery"]["retry_safe"], false);
+        }
+        let held = scene.held.lock().unwrap();
+        assert_eq!((held.commits, held.updates, held.drops), (1, 0, 0));
+        assert!(reporter.captured().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_second_text_edit_cannot_republish_a_dropped_mirror_flag() {
         let scene = LiveScene::new(false).await;
         let saved = std::fs::read(&scene.board).unwrap();
@@ -2129,12 +2184,17 @@ mod tests {
             held.busy_at = None;
             held.busy = false;
         }
+        let (refused, repeated) = scene
+            .call("edit_board_text", json!({"uuid":"title","mirrored":true}))
+            .await;
+        assert!(refused, "{repeated}");
         let (blocked, second) = scene
             .call("edit_board_text", json!({"uuid":"title","bold":true}))
             .await;
         assert!(failed && blocked, "{first} {second}");
         for (result, diagnostic) in [
             (&first, "rollback also failed"),
+            (&repeated, "staged changes from commit text-commit"),
             (&second, "staged changes from commit text-commit"),
         ] {
             assert_eq!(result["error"]["kind"], "ipc_outcome_unknown", "{result}");

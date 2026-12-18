@@ -893,6 +893,7 @@ impl KiCadIpcClient {
 
         let expected_models = Self::footprint_3d_models(&footprint)?;
         if expected_models == before.models {
+            self.check_staged_read("Edit placed footprint 3D models")?;
             return Ok(Applied {
                 before: before.clone(),
                 after: before,

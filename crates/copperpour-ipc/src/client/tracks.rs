@@ -672,6 +672,7 @@ impl KiCadIpcClient {
             });
         }
         if changes.iter().all(|change| change.previous_net == net_name) {
+            self.check_staged_read("Set pad net")?;
             return Ok(IpcPadNetOutcome::Applied {
                 kiid,
                 changes,

@@ -421,6 +421,9 @@ impl KiCadIpcClient {
                 format!("NNG send failed: {error}"),
             )
         })?;
+        // Compare the old token only with the Begin reply. If it is lost,
+        // the next token may identify the instance that accepted Begin.
+        let before_begin = (command_kind == "BeginCommit").then(|| gate.take_instance());
 
         // NNG cancels a req0 request when recv times out; a second recv would
         // be IncorrectState. Keep ONE receive alive through both windows and
@@ -486,7 +489,7 @@ impl KiCadIpcClient {
         let code = kiapi::common::ApiStatusCode::try_from(status.status)
             .map_err(|_| malformed("unknown response status code".to_string()))?;
         if let Some(header) = response.header.filter(|h| !h.kicad_token.is_empty()) {
-            gate.observe_instance(&header.kicad_token);
+            gate.observe_instance(&header.kicad_token, before_begin.as_deref());
         }
         // A late AS_BUSY still proves KiCad refused EndCommit before acting.
         if late && !(command_kind == "EndCommit" && code == kiapi::common::ApiStatusCode::AsBusy) {

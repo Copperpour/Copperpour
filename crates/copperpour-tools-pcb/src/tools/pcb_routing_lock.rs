@@ -179,6 +179,10 @@ fn apply(
         return Ok(stale(path, "routing lock"));
     }
     if after.is_empty() {
+        if let Err(error) = client.check_staged_read(OPERATION) {
+            let ids: Vec<_> = unchanged.into_keys().collect();
+            return Ok(super::pcb_via_positions::blocked_plan(&error, &ids));
+        }
         let mut body = summary(false, "ipc_readback");
         body["unchanged"] = json!(true);
         return Ok(CallToolResult::json(&body));

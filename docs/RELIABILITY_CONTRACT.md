@@ -19,7 +19,9 @@ for merge requirements.
    `stale_target`. After an uncertain commit returns, reads remain available
    for inspection and can show staged changes. Standalone writes stay blocked
    until KiCad confirms a drop, accepts a fresh commit for the same board, or
-   reports a different instance token. Only a drop explicitly refused as busy
+   reports a change of instance since the commit attempt. If `BeginCommit`
+   returned no usable instance token, the first later token establishes a
+   baseline, not a restart. Only a drop explicitly refused as busy
    can be retried, never a drop after an uncertain publish. A client that read
    board contents while that drop was pending cannot use them for a later write.
 2. Inspect the complete response, including errors, warnings, per-item results and

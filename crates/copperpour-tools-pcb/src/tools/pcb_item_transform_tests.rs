@@ -3237,6 +3237,12 @@ async fn cleanup_blocks_a_transform_prepared_before_the_drop() {
     let scene = Scene::new(state).await;
     let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
     super::super::pcb_routing_items::tests::leave_busy_drop(&scene._server, &scene.path);
+    let (failed, noop) = scene.apply(whole_board(json!({"x": 0, "y": 0}))).await;
+    assert!(failed, "{noop}");
+    assert_eq!(noop["error"]["kind"], "ipc_outcome_unknown", "{noop}");
+    assert!(noop["message"].as_str().unwrap().contains("staged changes"));
+    assert!(noop["uuids"].as_array().unwrap().contains(&json!(R1)));
+    assert_eq!(noop["outcome"]["retry"]["safe"], false);
     let (error, body) = scene.apply(whole_board(json!({"x": 1, "y": 2}))).await;
     assert!(error, "{body}");
     assert_eq!(body["error"]["kind"], "ipc_outcome_unknown", "{body}");

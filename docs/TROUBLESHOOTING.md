@@ -58,11 +58,16 @@ result does not establish that an undo will reverse a pending, unpublished commi
 If the diagnostic names an unresolved previous commit, you can still read the
 live board. Standalone writes on that endpoint are blocked. The next commit
 on the same board retries a drop only if KiCad explicitly refused it as busy.
-Otherwise KiCad must accept a new commit or report a new instance token. If
-the old commit stays open, reconcile unsaved work before restarting KiCad.
+Otherwise KiCad must accept a new commit or show that it restarted since the
+commit attempt. After a lost `BeginCommit` reply, the first inspection can
+establish which instance is running, but cannot prove it restarted. If the
+old commit stays open, reconcile unsaved work before restarting KiCad.
 Check the board again afterwards. A cleared block does not prove rollback.
-If the next tool read staged data before cleanup, Copperpour stops it before
-writing. Inspect the board again and prepare the edit from a fresh read.
+If a tool read board data while a busy drop was pending, Copperpour stops
+the edit before writing or confirming that no change is needed. A via can
+appear at its requested position or a footprint on its requested side until
+rollback moves it back. Inspect the board again and prepare the edit from
+a fresh read.
 
 ## KiCad rejected items during an IPC write
 

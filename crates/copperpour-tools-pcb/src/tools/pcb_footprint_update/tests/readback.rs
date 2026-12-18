@@ -473,6 +473,80 @@ async fn assert_unconfirmed_publish(fault: FaultyReply) {
 }
 
 #[tokio::test]
+async fn staged_inventory_cannot_confirm_a_footprint_noop() {
+    let (_temp, board) = issue_85_project();
+    let mock = spawn_planner_mock(
+        &board,
+        builders::pack_any(
+            &decode_captured_footprint(ISSUE_85_AFTER_NT1),
+            "kiapi.board.types.FootprintInstance",
+        ),
+        false,
+    );
+    let handler = served(mock.kicad.address()).await;
+    let reports = crate::test_support::RecordingCaptureSink::install(&handler);
+    for pending in [false, true] {
+        if pending {
+            *mock.faulty_reply.lock().unwrap() = Some(FaultyReply::RefusedUpdateAndDrop(
+                kiapi::common::ApiStatusCode::AsBusy,
+            ));
+            crate::tools::pcb_routing_items::tests::leave_busy_drop(&mock.kicad, &board);
+        }
+        for tool in [
+            "update_footprints_from_library",
+            "repair_corrupted_footprints",
+        ] {
+            let preview =
+                crate::test_support::served_call(&handler, tool, json!({"board":board})).await;
+            let plan = result_json(&preview);
+            assert!(
+                !preview.is_error && plan["status"] == "noop",
+                "{tool}: {plan}"
+            );
+            let response = crate::test_support::served_call(
+                &handler,
+                tool,
+                json!({
+                    "board":board, "dry_run":false, "expected_plan_revision":plan["plan_revision"]
+                }),
+            )
+            .await;
+            let body = result_json(&response);
+            if !pending {
+                assert!(
+                    !response.is_error && body["status"] == "noop",
+                    "{tool}: {body}"
+                );
+                continue;
+            }
+            assert!(response.is_error, "{tool}: {body}");
+            assert_eq!(
+                body["error"]["kind"], "ipc_outcome_unknown",
+                "{tool}: {body}"
+            );
+            assert!(body["message"].as_str().unwrap().contains("staged changes"));
+            assert_eq!(body["recovery"]["retry_safe"], false);
+            if tool == "update_footprints_from_library" {
+                assert_eq!(body["plan_revision"], plan["plan_revision"]);
+                assert_eq!(body["update_started"], false);
+                assert_eq!(body["outcome"]["status"], "uncertain");
+                assert_eq!(body["outcome"]["requested"], 1);
+                assert_eq!(body["outcome"]["completed"], 0);
+                assert_eq!(body["outcome"]["retry"]["safe"], false);
+            }
+        }
+    }
+    let capture = mock.capture.lock().unwrap();
+    assert_eq!(capture.begin_count, 1);
+    assert_eq!(
+        capture.commit_actions,
+        [kiapi::common::commands::CommitAction::CmaDrop]
+    );
+    assert!(capture.update_batches.is_empty());
+    assert!(reports.captured().is_empty());
+}
+
+#[tokio::test]
 async fn refresh_refuses_missing_inventory_but_accepts_a_typed_empty_list() {
     let (_temp, board, _) = plan_fixture();
     let before = std::fs::read(&board).unwrap();

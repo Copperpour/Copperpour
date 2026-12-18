@@ -509,6 +509,7 @@ impl KiCadIpcClient {
         }
         let zones_before = self.get_teardrop_zones_in(document.clone())?;
         if edits.is_empty() {
+            self.check_staged_read("Set teardrop settings")?;
             return Ok(IpcTeardropApplyOutcome::Applied(IpcTeardropApplied {
                 readback: Vec::new(),
                 zones_after: zones_before.clone(),

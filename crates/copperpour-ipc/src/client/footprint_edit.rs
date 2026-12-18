@@ -417,6 +417,7 @@ impl KiCadIpcClient {
         apply_footprint_edit(&mut edited, edit)?;
         let expected = footprint_state(&edited);
         if expected == before {
+            self.check_staged_read("Edit footprint")?;
             return Ok(IpcFootprintEditOutcome::Unchanged { current: before });
         }
 
@@ -542,6 +543,7 @@ impl KiCadIpcClient {
         let created = previous.is_none();
         if let Some((old_value, old_visible)) = &previous {
             if old_value == value && visible.is_none_or(|visible| visible == *old_visible) {
+                self.check_staged_read("Set footprint field")?;
                 return Ok(IpcFootprintFieldOutcome::Applied(IpcFootprintFieldChange {
                     reference: reference.to_string(),
                     kiid,

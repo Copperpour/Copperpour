@@ -79,9 +79,15 @@ impl EndpointGate {
             .clone()
     }
 
-    pub(super) fn observe_instance(&self, token: &str) {
+    pub(super) fn take_instance(&self) -> String {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.instance.is_empty() && state.instance != token {
+        std::mem::take(&mut state.instance)
+    }
+
+    pub(super) fn observe_instance(&self, token: &str, before_begin: Option<&str>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = before_begin.unwrap_or(&state.instance);
+        if !previous.is_empty() && previous != token {
             state.pending = None;
         }
         token.clone_into(&mut state.instance);

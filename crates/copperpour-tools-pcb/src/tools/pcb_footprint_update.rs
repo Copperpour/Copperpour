@@ -229,7 +229,20 @@ pub(crate) async fn handle_update_footprints_from_library(
                 plan.prepared_items.clear();
                 return Ok(plan_response(&plan, Reply::Preview, &ipc_board_path));
             }
+            let uncertain = |error: &anyhow::Error, started| {
+                unverified_refresh(
+                    crate::tools::ipc_uncertain_result(&format!("{error:#}")),
+                    &ipc_board_path,
+                    &plan,
+                    started,
+                    false,
+                    &[],
+                )
+            };
             if plan.status == PlanStatus::Noop {
+                if let Err(error) = client.check_staged_read(operation) {
+                    return Ok(uncertain(&error, false));
+                }
                 return Ok(plan_response(&plan, Reply::NothingToApply, &ipc_board_path));
             }
 
@@ -242,14 +255,7 @@ pub(crate) async fn handle_update_footprints_from_library(
             });
             if let Err(error) = commit {
                 if error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
-                    return Ok(unverified_refresh(
-                        crate::tools::ipc_uncertain_result(&format!("{error:#}")),
-                        &ipc_board_path,
-                        &plan,
-                        update_started,
-                        false,
-                        &[],
-                    ));
+                    return Ok(uncertain(&error, update_started));
                 }
                 return Ok(refused_refresh(
                     with_skips(
@@ -498,7 +504,8 @@ fn unverified_refresh(
 ) -> CallToolResult {
     // The skips were never attempted, so they are requested and failed
     // whatever the commit did, as in an applied reply.
-    let requested = plan.changes.len() + plan.skipped_footprints.len();
+    // A no-op with no skips counts as one request, as in plan_response.
+    let requested = (plan.changes.len() + plan.skipped_footprints.len()).max(1);
     let failed: std::collections::BTreeSet<_> = failures.iter().map(|(index, _)| *index).collect();
     let mut verified_footprints = Vec::new();
     let mut unverified_footprints = Vec::new();

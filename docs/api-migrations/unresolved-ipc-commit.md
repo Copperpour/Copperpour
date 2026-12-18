@@ -12,10 +12,17 @@ Inspect the live board and reconcile staged or applied changes before deciding
 what to repeat. A new commit on the same board retries a drop only if KiCad
 explicitly refused the drop as busy. Otherwise, a successful new `BeginCommit`
 or a changed KiCad instance token establishes that the old commit is no longer
-open. Neither proves whether the old changes landed. Copperpour never replays
+open. If the `BeginCommit` reply is lost or lacks a usable token, the first
+token seen afterwards cannot prove a restart. Neither a fresh commit nor a
+restart proves whether the old changes landed. Copperpour never replays
 the original batch or tries to drop an uncertain publish.
 
 Reads remain available for inspection. They can show unpublished edits.
-If a write used board data read while a busy drop was pending, the client
-refuses it even after cleanup. Start a fresh tool call to read the board
-again before preparing a new edit. Embedders should use a new IPC client.
+If an edit used board data read while a busy drop was pending, the client
+refuses it even after cleanup. This includes edits that appear unnecessary
+only because the board shows the requested state before rollback. For
+example, `flip_component` cannot confirm the requested side from such a
+read. `update_footprints_from_library` and `repair_corrupted_footprints`
+still allow previews but cannot confirm an empty plan on apply. Start a fresh
+tool call to read the board again before preparing a new edit.
+Embedders should use a new IPC client.
