@@ -1596,6 +1596,7 @@ mod tests {
         /// Items received in `UpdateItems`, and commits begun.
         pub(super) updates: usize,
         pub(super) commits: usize,
+        deletes: usize,
         /// The copper layer count `GetBoardEnabledLayers` reports; 0 means 2.
         pub(super) copper_layers: u32,
         /// `GetBoardEnabledLayers` requests received.
@@ -1670,6 +1671,7 @@ mod tests {
         let asked = held.clone();
         let busy = move |command: &prost_types::Any| {
             let mut held = asked.lock().unwrap();
+            held.deletes += usize::from(command.type_url.ends_with("DeleteItems"));
             if held.busy_at == Some("EndCommit") && !command.type_url.ends_with("EndCommit") {
                 return None;
             }
@@ -2166,6 +2168,66 @@ mod tests {
         }
         let held = scene.held.lock().unwrap();
         assert_eq!((held.commits, held.updates, held.drops), (1, 0, 0));
+        assert!(reporter.captured().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_staged_layer_change_cannot_hide_text_from_delete_graphics() {
+        let scene = LiveScene::new(false).await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+        let filter =
+            |layer, dry_run| json!({"layer": layer, "types": ["text"], "dry_run": dry_run});
+        let (failed, empty) = scene
+            .call("delete_graphics", filter("F.SilkS", false))
+            .await;
+        assert!(!failed && empty["deleted"] == 0, "{empty}");
+
+        scene.held.lock().unwrap().busy_at = Some("EndCommit");
+        let (failed, edit) = scene
+            .call(
+                "edit_board_text",
+                json!({"uuid": "title", "layer": "F.SilkS"}),
+            )
+            .await;
+        assert!(
+            failed && edit["error"]["kind"] == "ipc_outcome_unknown",
+            "{edit}"
+        );
+        {
+            let mut held = scene.held.lock().unwrap();
+            held.busy_at = None;
+            held.busy = false;
+        }
+        let (failed, preview) = scene.call("delete_graphics", filter("F.SilkS", true)).await;
+        assert!(
+            !failed && preview["graphics"][0]["uuid"] == "title",
+            "{preview}"
+        );
+        let (failed, body) = scene
+            .call("delete_graphics", filter("B.SilkS", false))
+            .await;
+        assert!(failed, "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("staged changes from commit text-commit"),
+            "{body}"
+        );
+        assert_eq!(body["error"]["kind"], "ipc_outcome_unknown");
+        assert_eq!(body["error"]["retry_safe"], false);
+        assert_eq!(body["recovery"]["retry_safe"], false);
+
+        let client = copperpour_ipc::KiCadIpcClient::new(scene._kicad.address());
+        client.find_open_board(&scene.board).unwrap();
+        client.run_commit("cleanup", |_| Ok(())).unwrap();
+        let (failed, restored) = scene.call("delete_graphics", filter("B.SilkS", true)).await;
+        assert!(
+            !failed && restored["graphics"][0]["uuid"] == "title",
+            "{restored}"
+        );
+        let held = scene.held.lock().unwrap();
+        assert_eq!((held.drops, held.deletes), (1, 0));
         assert!(reporter.captured().is_empty());
     }
 
