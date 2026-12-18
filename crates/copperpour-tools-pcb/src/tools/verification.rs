@@ -272,7 +272,14 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly),
         tool!(
             "set_layer_constraints",
-            "Set per-layer design constraints (e.g. min trace width, clearance) in the sibling .kicad_dru custom rules file.",
+            "Set per-layer design constraints (e.g. min trace width, clearance) in the sibling \
+             .kicad_dru custom rules file. When updating constraints (min_clearance or \
+             min_trace_width provided), a missing, empty, or whitespace-only rules file starts \
+             with (version 1), and the tool refuses without writing if the existing file has an \
+             unclosed string or unbalanced parentheses (malformed_file), if the built-in KiCad 10 \
+             rule check reports any fault in the resulting file (plan_blocked; kicad-cli is not \
+             run, so text variables are refused and runtime property names are not checked), or if \
+             an existing .kicad_pcb cannot be read or parsed for layer names.",
             json!({
                 "type": "object",
                 "properties": {
@@ -586,9 +593,8 @@ fn upsert_layer_rule(
     }
 
     let mut result = content.trim_end().to_string();
-    let separator = if result.is_empty() { "" } else { "\n\n" };
     result.push_str(&super::custom_rules::as_written_into_rules(
-        &format!("{separator}{rule}\n"),
+        &format!("\n\n{rule}\n"),
         content,
     ));
     Ok(result)
@@ -2134,6 +2140,37 @@ pub(crate) fn commit_routing_copy(
 
 // ─── Layer constraints ───────────────────────────────────────────────────────
 
+fn board_user_layers(board: &Path) -> anyhow::Result<Result<Vec<String>, CallToolResult>> {
+    if board.is_dir() {
+        return Ok(Err(invalid_arg(
+            "board",
+            format!(
+                "expected a .kicad_pcb file, got a directory: '{}'",
+                board.display()
+            ),
+        )));
+    }
+    let text = match crate::tools::read_optional_file_or_refusal(board, "Cannot read board file")? {
+        Ok(Some(text)) => text,
+        Ok(None) => return Ok(Ok(Vec::new())),
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let tree = match parse_sexp(&text) {
+        Ok(tree) => tree,
+        Err(error) => {
+            return Ok(Err(crate::tools::malformed_file_refusal(
+                board,
+                "Cannot read board layers",
+                error.to_string(),
+            )));
+        }
+    };
+    Ok(Ok(copperpour_sexp::layers::layers(&tree)
+        .into_iter()
+        .filter_map(|layer| layer.user_name)
+        .collect()))
+}
+
 async fn handle_set_layer_constraints(
     args: &serde_json::Value,
     _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
@@ -2153,6 +2190,19 @@ async fn handle_set_layer_constraints(
         "Layer name contains unsupported characters"
     );
     let rules_path = sibling_custom_rules_path(&board);
+    let min_clearance = args["min_clearance"].as_f64();
+    let min_trace_width = args["min_trace_width"].as_f64();
+    if min_clearance.is_none() && min_trace_width.is_none() {
+        return Ok(CallToolResult::text(
+            serde_json::to_string(&json!({
+                "success": true,
+                "layer": layer,
+                "rules_file": rules_path,
+                "changed": Vec::<String>::new()
+            }))
+            .unwrap(),
+        ));
+    }
     // `None` when there is no rules file yet: the write must then create one,
     // never replace a file that appeared in the meantime.
     let read = match tokio::fs::read_to_string(&rules_path).await {
@@ -2160,10 +2210,10 @@ async fn handle_set_layer_constraints(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
-    let mut content = read.as_deref().unwrap_or("(version 1)\n").to_owned();
+    let mut content = super::custom_rules::rules_base(read.as_deref());
     let mut changed = Vec::new();
 
-    if let Some(clearance) = args["min_clearance"].as_f64() {
+    if let Some(clearance) = min_clearance {
         let rule_name = format!("copperpour:{layer}:clearance");
         let legacy_name = format!("konnect:{layer}:clearance");
         content = match upsert_layer_rule(
@@ -2178,7 +2228,7 @@ async fn handle_set_layer_constraints(
         changed.push(format!("clearance = {} on {}", clearance, layer));
     }
 
-    if let Some(trace_width) = args["min_trace_width"].as_f64() {
+    if let Some(trace_width) = min_trace_width {
         let rule_name = format!("copperpour:{layer}:track_width");
         let legacy_name = format!("konnect:{layer}:track_width");
         content = match upsert_layer_rule(
@@ -2194,6 +2244,19 @@ async fn handle_set_layer_constraints(
     }
 
     if !changed.is_empty() {
+        let user_layers = match board_user_layers(&board)? {
+            Ok(layers) => layers,
+            Err(refusal) => return Ok(refusal),
+        };
+        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&content, &user_layers);
+        if let Some(refusal) = super::custom_rules::rules_fault_refusal(
+            "set_layer_constraints",
+            &rules_path,
+            &checked,
+            "with these layer constraints",
+        ) {
+            return Ok(refusal);
+        }
         let refusal = crate::tools::write_if_unchanged(
             &rules_path,
             "custom rules file",
@@ -3271,6 +3334,279 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn set_layer_constraints_starts_empty_and_whitespace_rules_files_with_version() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+        for (label, initial, expected_eol) in [
+            ("empty", "", "\n"),
+            ("lf whitespace", "  \n\t\n", "\n"),
+            ("crlf whitespace", " \r\n\t\r\n", "\r\n"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = dir.path().join("board.kicad_pcb");
+            std::fs::copy(&fixture, &board).unwrap();
+            let rules_path = dir.path().join("board.kicad_dru");
+            tokio::fs::write(&rules_path, initial).await.unwrap();
+
+            let result = handle_set_layer_constraints(
+                &json!({ "board": board, "layer": "F.Cu", "min_clearance": 0.4 }),
+                &test_ctx(),
+            )
+            .await
+            .unwrap();
+            assert!(!result.is_error, "{label}: {}", text_of(&result));
+
+            let written = tokio::fs::read_to_string(&rules_path).await.unwrap();
+            assert!(
+                written.starts_with(&format!("(version 1){expected_eol}{expected_eol}")),
+                "{label}: {written:?}"
+            );
+            if expected_eol == "\r\n" {
+                let bytes = written.as_bytes();
+                let bare_lf = (0..bytes.len())
+                    .filter(|&i| bytes[i] == b'\n' && (i == 0 || bytes[i - 1] != b'\r'))
+                    .count();
+                assert_eq!(bare_lf, 0, "{label}: {written:?}");
+            }
+            let checked = copperpour_tool_api::tools::dru_rules::check_rules(&written, &[]);
+            assert!(
+                checked.faults.is_empty(),
+                "{label}: {:?}\n{written}",
+                checked.faults
+            );
+            assert!(
+                written.contains("(rule \"copperpour:F.Cu:clearance\""),
+                "{label}: {written:?}"
+            );
+            assert!(
+                written.contains("(constraint clearance (min 0.4mm))"),
+                "{label}: {written:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn set_layer_constraints_refuses_comment_only_and_invalid_rules_files_without_writing() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+        for (label, initial, layer, expected_reason) in [
+            (
+                "comment only",
+                "# notes\n",
+                "F.Cu",
+                "the file must open with (version 1)",
+            ),
+            (
+                "rule without version",
+                "(rule \"existing\" (constraint clearance (min 0.2mm)))\n",
+                "F.Cu",
+                "the file must open with (version 1)",
+            ),
+            (
+                "versioned invalid rule",
+                "(version 1)\n\n(rule \"bad\" (constraint bogus (min 1mm)))\n",
+                "F.Cu",
+                "bogus",
+            ),
+            (
+                "unknown requested layer",
+                "(version 1)\n",
+                "NotALayer",
+                "NotALayer",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = dir.path().join("board.kicad_pcb");
+            std::fs::copy(&fixture, &board).unwrap();
+            let rules_path = dir.path().join("board.kicad_dru");
+            tokio::fs::write(&rules_path, initial).await.unwrap();
+
+            let result = handle_set_layer_constraints(
+                &json!({ "board": board, "layer": layer, "min_clearance": 0.4 }),
+                &test_ctx(),
+            )
+            .await
+            .unwrap();
+            assert!(result.is_error, "{label}: {}", text_of(&result));
+            let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{label}: {body}");
+            assert_eq!(
+                body["error"]["operation"], "set_layer_constraints",
+                "{label}: {body}"
+            );
+            let reasons = body["error"]["reasons"].as_array().unwrap();
+            assert!(
+                reasons
+                    .iter()
+                    .filter_map(|reason| reason.as_str())
+                    .any(|reason| reason.contains(expected_reason)),
+                "{label}: expected {expected_reason:?} in {reasons:?}"
+            );
+            assert_eq!(
+                tokio::fs::read(&rules_path).await.unwrap(),
+                initial.as_bytes(),
+                "{label}: rules file changed"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn set_layer_constraints_accepts_board_user_layers_and_refuses_malformed_board() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+        let silk_rules = "\
+(version 1)
+
+(rule \"silk\"
+  (layer \"F.Silkscreen\")
+  (constraint silk_clearance (min 0.2mm)))
+";
+
+        // (a) Valid board defining user layer "F.Silkscreen".
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::copy(&fixture, &board).unwrap();
+        let rules_path = dir.path().join("board.kicad_dru");
+        tokio::fs::write(&rules_path, silk_rules).await.unwrap();
+
+        let result = handle_set_layer_constraints(
+            &json!({ "board": board, "layer": "F.Cu", "min_clearance": 0.4 }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(!result.is_error, "{}", text_of(&result));
+        let written = tokio::fs::read_to_string(&rules_path).await.unwrap();
+        assert!(written.contains("(layer \"F.Silkscreen\")"), "{written}");
+        assert!(
+            written.contains("(rule \"copperpour:F.Cu:clearance\""),
+            "{written}"
+        );
+
+        // (b) Non-UTF-8 board.kicad_pcb returns malformed_file without touching .kicad_dru.
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        tokio::fs::write(&board, b"(kicad_pcb \xff\xfe)")
+            .await
+            .unwrap();
+        let rules_path = dir.path().join("board.kicad_dru");
+        tokio::fs::write(&rules_path, "(version 1)\n")
+            .await
+            .unwrap();
+
+        let result = handle_set_layer_constraints(
+            &json!({ "board": board, "layer": "F.Cu", "min_clearance": 0.4 }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_error, "non-UTF-8 board: {}", text_of(&result));
+        let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+        assert_eq!(body["error"]["path"], board.display().to_string(), "{body}");
+        assert!(
+            !body["error"]["reason"].as_str().unwrap_or("").is_empty(),
+            "{body}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Cannot read board file"),
+            "{body}"
+        );
+        assert_eq!(
+            tokio::fs::read_to_string(&rules_path).await.unwrap(),
+            "(version 1)\n"
+        );
+
+        // (c) Malformed S-expression board.kicad_pcb returns malformed_file without touching .kicad_dru.
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        tokio::fs::write(&board, "(kicad_pcb").await.unwrap();
+        let rules_path = dir.path().join("board.kicad_dru");
+        tokio::fs::write(&rules_path, "(version 1)\n")
+            .await
+            .unwrap();
+
+        let result = handle_set_layer_constraints(
+            &json!({ "board": board, "layer": "F.Cu", "min_clearance": 0.4 }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_error, "malformed board: {}", text_of(&result));
+        let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+        assert_eq!(body["error"]["path"], board.display().to_string(), "{body}");
+        assert!(
+            !body["error"]["reason"].as_str().unwrap_or("").is_empty(),
+            "{body}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Cannot read board layers"),
+            "{body}"
+        );
+        assert_eq!(
+            tokio::fs::read_to_string(&rules_path).await.unwrap(),
+            "(version 1)\n"
+        );
+
+        // (d) Directory passed as board returns invalid_argument without touching .kicad_dru.
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::create_dir(&board).unwrap();
+        let rules_path = board.with_extension("kicad_dru");
+        tokio::fs::write(&rules_path, "(version 1)\n")
+            .await
+            .unwrap();
+
+        let result = handle_set_layer_constraints(
+            &json!({ "board": board, "layer": "F.Cu", "min_clearance": 0.4 }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_error, "directory board: {}", text_of(&result));
+        let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "board", "{body}");
+        assert!(
+            body["message"].as_str().unwrap_or("").contains("directory"),
+            "{body}"
+        );
+        assert_eq!(
+            tokio::fs::read(&rules_path).await.unwrap(),
+            b"(version 1)\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_layer_constraints_without_constraints_skips_file_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        let rules_path = dir.path().join("board.kicad_dru");
+        let bad_board = b"(kicad_pcb";
+        let bad_rules = b"\xff\xfe";
+        tokio::fs::write(&board, bad_board).await.unwrap();
+        tokio::fs::write(&rules_path, bad_rules).await.unwrap();
+
+        let result =
+            handle_set_layer_constraints(&json!({ "board": board, "layer": "F.Cu" }), &test_ctx())
+                .await
+                .unwrap();
+        assert!(!result.is_error, "{}", text_of(&result));
+        let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+        assert_eq!(body["success"], true, "{body}");
+        assert_eq!(body["changed"], json!([]), "{body}");
+        assert_eq!(tokio::fs::read(&board).await.unwrap(), bad_board);
+        assert_eq!(tokio::fs::read(&rules_path).await.unwrap(), bad_rules);
     }
 
     /// #410 stage 1: the number is the distance between two placement
