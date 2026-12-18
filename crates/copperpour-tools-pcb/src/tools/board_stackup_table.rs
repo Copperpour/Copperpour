@@ -306,7 +306,13 @@ async fn handle_add_stackup_table(
         .and_then(|after| verify_saved_table(&after, &table_uuid, &table))
     {
         Ok(observed) => observed,
-        Err(reason) => return Ok(mutation_outcome_uncertain(&board_path, OPERATION, reason)),
+        Err(reason) => {
+            return Ok(mutation_outcome_uncertain(
+                &board_path,
+                OPERATION,
+                format!("table {table_uuid}: {reason}"),
+            ));
+        }
     };
 
     let mut body = observed.to_json(&board_path, units, "file", true);
@@ -486,7 +492,9 @@ fn place_live(
     };
     match verify_live_table(&readback, &uuid, &table) {
         Ok(observed) => Ok(LiveOutcome::Created(observed)),
-        Err(reason) => Ok(LiveOutcome::Uncertain(reason)),
+        Err(reason) => Ok(LiveOutcome::Uncertain(format!(
+            "table {uuid} was committed, but readback did not match: {reason}"
+        ))),
     }
 }
 

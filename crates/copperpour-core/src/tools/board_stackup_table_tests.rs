@@ -820,6 +820,7 @@ async fn live_ipc_success_unsupported_busy_disabled_mismatch_and_fallback() {
         json!({ "layer": "Dwgs.User", "x": 10, "y": 20 }),
     )
     .await;
+    assert_refusal(&res, "mutation_outcome_uncertain", "table-uuid-908");
     assert_refusal(&res, "mutation_outcome_uncertain", "WRONG");
     assert_refusal(&res, "mutation_outcome_uncertain", "open board");
     assert_refusal(&res, "mutation_outcome_uncertain", "in KiCad");
