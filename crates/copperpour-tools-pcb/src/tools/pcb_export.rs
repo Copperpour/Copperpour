@@ -8,7 +8,8 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    extension_is, get_path, invalid_arg, require_array, with_ipc, ToolContext, ToolDef,
+    extension_is, get_path, invalid_arg, require_array, with_bound_board_ipc_classified,
+    BoardBinding, ToolContext, ToolDef,
 };
 use anyhow::Context;
 use serde_json::json;
@@ -354,7 +355,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "export_specctra_dsn",
             "Export a revision-bound Specctra DSN plus reverse manifest from the exact live \
              KiCad PCB editor revision. Requires the named board open with IPC enabled. Shared \
-             import-safety checks run first in every mode: an even 2-32-layer copper stack, \
+             import-safety checks run first in every mode (`plan_blocked` on unsupported \
+             boards or rules): an even 2-32-layer copper stack, \
              representable SMD and all-copper through-hole pads on either side (non-plated \
              holes become image keep-outs), complete \
              effective routing rules, no custom DRC rule a route could break (a .kicad_dru \
@@ -379,12 +381,13 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              keep-out. What it refuses follows what KiCad's export writes. Where KiCad writes only \
              the bounding box of the Edge.Cuts shapes in place of the board (an outline that is \
              open or crosses itself, a loop of fewer than three points or of no area), the \
-             refusal is a plain error, as the native exporter would write that box and not the \
-             board. Where KiCad builds the board's outline and the Rust writer cannot match it \
+             refusal is `plan_blocked`: fix the outline, as the native exporter would write \
+             that box and not the board. Where KiCad builds the outline and Rust cannot match it \
              (more than one outline, loops that cross or touch, an outline through one vertex \
              twice, an edge shorter than the DSN's micrometre, and a trapezoid or \
-             non-normal-padstack pad in a footprint's loop), the refusal is `plan_blocked`, and so \
-             is a custom-shape pad; \
+             non-normal-padstack pad in a footprint's loop), the refusal is `plan_blocked`. \
+             Native export can help only after the shared checks pass. A custom-shape pad \
+             is also `plan_blocked` in Rust; \
              the native exporter writes custom pads, and adoption checks that each is one \
              polygon on each of its layers. A non-plated slot is a keep-out of the Rust writer's \
              DSN only: adoption does not read the keep-outs KiCad writes for holes, so it \
@@ -1085,6 +1088,76 @@ fn specctra_export_blocked(message: String, reasons: Vec<String>) -> CallToolRes
     )
 }
 
+fn specctra_board_result<T>(
+    result: Result<BoardBinding<T>, copperpour_ipc::IpcFailure>,
+) -> Result<T, CallToolResult> {
+    match result {
+        Ok(BoardBinding::Bound(value)) => Ok(value),
+        Ok(BoardBinding::Unserved { absence, message }) => {
+            Err(crate::tools::ipc_unserved_result(absence, &message))
+        }
+        Err(copperpour_ipc::IpcFailure::Uncertain(message)) => {
+            // Both IPC calls only read the board, even the check after native export.
+            let reason = message.replace(
+                copperpour_ipc::client::IpcOutcomeUnknown::MUTATION_RETRY_ADVICE,
+                "",
+            );
+            Err(crate::tools::handler_error_result(format!(
+                "Could not read the live board for Specctra export: {reason}"
+            )))
+        }
+        Err(failure) => {
+            if let Some((status, message)) = crate::tools::unready_status(&failure) {
+                return Err(crate::tools::ipc_unready_result(
+                    "export_specctra_dsn",
+                    status,
+                    message,
+                ));
+            }
+            Err(crate::tools::ipc_failure_result(failure))
+        }
+    }
+}
+
+fn specctra_input_error(
+    board_path: &Path,
+    error: anyhow::Error,
+    diagnostics: &[String],
+) -> CallToolResult {
+    use crate::specctra::ExportRefusal;
+    let reason = if diagnostics.is_empty() {
+        format!("{error:#}")
+    } else {
+        format!(
+            "Rust fallback refused: {error:#}; native bridge: {}",
+            diagnostics.join("; ")
+        )
+    };
+    let message = format!("Specctra export refused: {reason}");
+    let recovery = match error.downcast_ref::<ExportRefusal>() {
+        Some(ExportRefusal::Profile(_)) => {
+            "Check the named board feature or net class in KiCad. \
+            If the board needs that feature, route it in KiCad instead."
+        }
+        Some(ExportRefusal::Outline(_)) => {
+            "Check the board and footprint Edge.Cuts and the \
+            saved Board Setup max_error before retrying."
+        }
+        Some(ExportRefusal::Project(cause)) if !cause.is::<std::io::Error>() => {
+            return crate::tools::malformed_file_refusal(
+                &board_path.with_extension("kicad_pro"),
+                "Correct the project settings and save before retrying Specctra export",
+                reason,
+            );
+        }
+        None if error.is::<crate::specctra::NativeExportOnly>() => {
+            return specctra_export_blocked(message, vec![reason]);
+        }
+        _ => return CallToolResult::error_kind(ToolErrorKind::HandlerError { reason }, message),
+    };
+    specctra_export_blocked(format!("{message}. {recovery}"), vec![reason])
+}
+
 async fn handle_export_specctra_dsn(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
@@ -1105,6 +1178,12 @@ async fn handle_export_specctra_dsn(
     }
     if !extension_is(&output_path, "dsn") {
         return Ok(invalid_arg("output", "must have the .dsn extension"));
+    }
+    if manifest_output_path.as_os_str().is_empty() {
+        return Ok(invalid_arg(
+            "manifest_output_path",
+            "must be a non-empty path",
+        ));
     }
     if output_path == manifest_output_path {
         return Ok(invalid_arg(
@@ -1130,17 +1209,38 @@ async fn handle_export_specctra_dsn(
             ),
         ));
     }
-    let board_path = board_path
-        .canonicalize()
-        .with_context(|| format!("resolve board {}", board_path.display()))?;
+    let board_path = match board_path.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::file_not_found(&board_path),
+                format!(
+                    "Board not found: {}. Save the board and open it in KiCad before exporting.",
+                    board_path.display()
+                ),
+            ));
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("resolve board {}", board_path.display()))
+        }
+    };
     // Custom rules are not carried to the router. A file whose every rule
     // binds only pads, holes or silkscreen that routing never creates is
     // accepted and bound to the manifest by its hash; any other is refused.
     let custom_rules_path = board_path.with_extension("kicad_dru");
     let mut router_invariant_rules = None;
     if custom_rules_path.is_file() {
-        let text = std::fs::read_to_string(&custom_rules_path)
-            .with_context(|| format!("read {}", custom_rules_path.display()))?;
+        let text = match crate::tools::classify_required_file_read(
+            std::fs::read_to_string(&custom_rules_path).map_err(copperpour_sexp::SexpError::Io),
+            &custom_rules_path,
+            "Custom rules file",
+            "Save the custom rules as UTF-8 before exporting",
+        )
+        .with_context(|| format!("read {}", custom_rules_path.display()))?
+        {
+            Ok(text) => text,
+            Err(refusal) => return Ok(refusal),
+        };
         match super::custom_rules::router_invariant_rules(&text) {
             Ok(names) => {
                 router_invariant_rules = Some(json!({
@@ -1149,49 +1249,37 @@ async fn handle_export_specctra_dsn(
                 }));
             }
             Err(why) => {
-                return Ok(CallToolResult::error_kind(
-                    ToolErrorKind::HandlerError {
-                        reason: format!(
-                            "{}: {} ({why})",
-                            crate::specctra_ses::CUSTOM_RULES_NOT_CARRIED,
-                            custom_rules_path.display()
-                        ),
-                    },
-                    format!(
-                        "Specctra export refused: {}; native export cannot bypass this check \
-                         ({}: {why})",
-                        crate::specctra_ses::CUSTOM_RULES_NOT_CARRIED,
-                        custom_rules_path.display()
-                    ),
+                let reason = format!(
+                    "{}: {} ({why})",
+                    crate::specctra_ses::CUSTOM_RULES_NOT_CARRIED,
+                    custom_rules_path.display()
+                );
+                return Ok(specctra_export_blocked(
+                    format!("Specctra export refused: {reason}; native export cannot bypass this check. Fix any parse errors first. For valid rules the router cannot carry, route in KiCad."),
+                    vec![reason],
                 ));
             }
         }
     }
     let board_for_ipc = board_path.clone();
-    let export = with_ipc(ctx.ipc_endpoint(), move |client| {
-        let document = client.find_open_board(&board_for_ipc)?;
+    let export = with_bound_board_ipc_classified(ctx, &board_path, move |client, document| {
         let before = client.save_document_to_string_in(document.clone())?;
         let rules = client.get_effective_routing_rules_in(document.clone())?;
         let after = client.save_document_to_string_in(document)?;
         if before != after {
-            anyhow::bail!(
+            return Ok(Err(CallToolResult::error_kind(
+                ToolErrorKind::Conflict { paths: vec![board_for_ipc.display().to_string()] },
                 "KiCad board changed while routing rules were captured; retry from a stable editor revision"
-            );
+            )));
         }
-        let export = crate::specctra::prepare_export(&board_for_ipc, &before, &rules)?;
-        Ok((export, before))
+        Ok(crate::specctra::prepare_export(&board_for_ipc, &before, &rules)
+            .map(|export| (export, before))
+            .map_err(|error| specctra_input_error(&board_for_ipc, error, &[])))
     })
     .await?;
-    let (snapshot, source_snapshot) = match export {
+    let (snapshot, source_snapshot) = match specctra_board_result(export).flatten() {
         Ok(export) => export,
-        Err(reason) => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::HandlerError {
-                    reason: reason.clone(),
-                },
-                format!("Specctra export refused: {reason}"),
-            ));
-        }
+        Err(refusal) => return Ok(refusal),
     };
     // Preserve the method string shipped with the Rust exporter so existing
     // callers do not break when the optional native path is introduced.
@@ -1200,22 +1288,9 @@ async fn handle_export_specctra_dsn(
     let mut bridge_protocol_version = None;
     let mut bridge_diagnostics = Vec::new();
     let rust_export = |diagnostics: &[String]| {
-        snapshot.export_rust().map_err(|error| {
-            let reason = if diagnostics.is_empty() {
-                format!("{error:#}")
-            } else {
-                format!(
-                    "Rust fallback refused: {error:#}; native bridge: {}",
-                    diagnostics.join("; ")
-                )
-            };
-            let message = format!("Specctra export refused: {reason}");
-            // An expected refusal the caller can act on, not a defect to report.
-            if error.is::<crate::specctra::NativeExportOnly>() {
-                return specctra_export_blocked(message, vec![reason]);
-            }
-            CallToolResult::error_kind(ToolErrorKind::HandlerError { reason }, message)
-        })
+        snapshot
+            .export_rust()
+            .map_err(|error| specctra_input_error(&board_path, error, diagnostics))
     };
     let export = if native_bridge_mode == "disable" {
         match rust_export(&[]) {
@@ -1226,22 +1301,13 @@ async fn handle_export_specctra_dsn(
         let attempt = crate::native_specctra_bridge::try_export(&board_path).await;
         bridge_diagnostics = attempt.diagnostics;
         if let Some(native) = attempt.export {
-            let board_for_stability = board_path.clone();
-            let stable = with_ipc(ctx.ipc_endpoint(), move |client| {
-                let document = client.find_open_board(&board_for_stability)?;
+            let stable = with_bound_board_ipc_classified(ctx, &board_path, |client, document| {
                 client.save_document_to_string_in(document)
             })
             .await?;
-            let stable = match stable {
+            let stable = match specctra_board_result(stable) {
                 Ok(stable) => stable,
-                Err(reason) => {
-                    return Ok(CallToolResult::error_kind(
-                        ToolErrorKind::HandlerError {
-                            reason: reason.clone(),
-                        },
-                        format!("Specctra export refused after native bridge call: {reason}"),
-                    ));
-                }
+                Err(refusal) => return Ok(refusal),
             };
             if stable != source_snapshot {
                 return Ok(CallToolResult::error_kind(
@@ -1623,6 +1689,7 @@ mod new_export_format_tests {
             "{text}"
         );
         assert!(text.contains("the rules file does not parse"), "{text}");
+        assert!(text.contains("Fix any parse errors first"), "{text}");
     }
 
     #[tokio::test]
@@ -2653,6 +2720,7 @@ mod specctra_padstack_served_tests {
         .await
         .unwrap();
 
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
         for mode in ["disable", "prefer", "require"] {
             let result = handler
                 .handle_message(json!({"jsonrpc": "2.0", "id": 842, "method": "tools/call",
@@ -2667,9 +2735,14 @@ mod specctra_padstack_served_tests {
             let text = result["content"][0]["text"].as_str().unwrap();
             assert_eq!(result["isError"], true, "{mode}: {text}");
             let error: Value = serde_json::from_str(text).unwrap();
-            assert_eq!(error["error"]["kind"], "handler_error", "{mode}: {text}");
+            assert_eq!(error["error"]["kind"], "plan_blocked", "{mode}: {text}");
+            assert_eq!(error["error"]["operation"], "export_specctra_dsn");
+            assert!(error["message"]
+                .as_str()
+                .unwrap()
+                .contains("route it in KiCad"));
             assert!(
-                error["error"]["reason"]
+                error["error"]["reasons"][0]
                     .as_str()
                     .unwrap()
                     .contains("pad J1-1 has a 'front_inner_back' padstack"),
@@ -2677,6 +2750,7 @@ mod specctra_padstack_served_tests {
             );
             assert!(!output.exists(), "{mode}");
             assert!(!manifest.exists(), "{mode}");
+            assert!(reporter.captured().is_empty(), "{mode}: {text}");
         }
     }
 

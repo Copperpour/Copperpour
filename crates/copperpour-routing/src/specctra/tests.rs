@@ -2356,15 +2356,37 @@ fn zero_positive_rule_values_are_refused() {
 }
 
 #[test]
+fn boards_without_routable_pads_are_profile_refusals() {
+    for (source, reason) in [
+        (include_str!("../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/board_polygon_closing_kicad10.kicad_pcb"), "at least one footprint"),
+        (include_str!("../../../copperpour-core/tests/fixtures/board_outline_kicad10.kicad_pcb"), "at least one connected pad"),
+    ] {
+        let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap_err();
+        assert!(matches!(error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(text)) if text.contains(reason)), "{error:#}");
+    }
+}
+
+#[test]
 fn incomplete_effective_rules_are_refused() {
     let source =
         include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
     let mut rules = rules();
-    rules.get_mut("GND").unwrap().via_drill_mm = None;
-    let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("via drill"), "{error}");
+    for (drill, expected) in [
+        (None, "missing via drill"),
+        (
+            Some(0.6),
+            "via drill 600 um not smaller than diameter 600 um",
+        ),
+    ] {
+        rules.get_mut("GND").unwrap().via_drill_mm = drill;
+        let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules).unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(text)) if text.contains(expected)),
+            "{error:#}"
+        );
+    }
 }
 
 /// `rules()` with every net's track width and clearance at 6 mil, 0.1524 mm.
@@ -2523,6 +2545,31 @@ fn locked_tracks_and_vias_are_exported_as_fixed_wiring() {
     assert_eq!(manifest["supported_profile"]["existing_routing"], true);
     assert_eq!(manifest["supported_profile"]["locked_track_count"], 1);
     assert_eq!(manifest["supported_profile"]["locked_via_count"], 1);
+}
+
+#[test]
+fn locked_wiring_outside_the_routing_profile_is_a_refusal() {
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.kicad_pcb"
+    );
+    for (case, expected) in [
+        ("track", "locked track uses unknown routing net 'isolated'"),
+        ("via", "locked via uses unknown routing net 'isolated'"),
+        ("diameter", "but its effective via rule is"),
+    ] {
+        let mut snapshot = prepare_export(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
+        match case {
+            "track" => snapshot.locked_routing.tracks[0].net = "isolated".into(),
+            "via" => snapshot.locked_routing.vias[0].net = "isolated".into(),
+            _ => snapshot.locked_routing.vias[0].diameter_um = 800,
+        }
+        let error = snapshot.export_rust().unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(reason)) if reason.contains(expected)),
+            "{error:#}"
+        );
+    }
 }
 
 #[test]
@@ -4659,9 +4706,13 @@ fn copper_layers_run_top_to_bottom_whatever_the_file_order() {
         r#"(0 "F.Cu" signal)"#,
         r#"(9 "F.Adhes" user)"#,
     ] {
-        let error = copper_of(table).unwrap_err().to_string();
+        let board = format!("(kicad_pcb (layers {table}))");
+        let error = export_dsn(Path::new("board.kicad_pcb"), &board, &rules()).unwrap_err();
+        assert!(error.is::<ExportRefusal>(), "{table}: {error}");
         assert!(
-            error.contains("copper layers must be F.Cu, In1.Cu..In<N-2>.Cu and B.Cu"),
+            error
+                .to_string()
+                .contains("copper layers must be F.Cu, In1.Cu..In<N-2>.Cu and B.Cu"),
             "{table}: {error}"
         );
     }
@@ -5353,9 +5404,12 @@ fn zones_the_planes_cannot_describe_are_refused() {
             &board,
             &native_fixture_rules(),
         )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains(expected), "{name}: {error}");
+        .unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(text)) if text.contains(expected)),
+            "{name}: {error:#}"
+        );
     }
     // `*.Cu` covers every copper layer, top to bottom.
     let all = ZONES.replacen(plane, "(layers \"*.Cu\")\n\t\t(uuid", 1);

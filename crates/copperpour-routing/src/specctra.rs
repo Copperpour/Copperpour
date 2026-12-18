@@ -165,6 +165,26 @@ impl std::fmt::Display for NativeExportOnly {
 
 impl std::error::Error for NativeExportOnly {}
 
+/// A restriction on the export inputs, distinct from a broken IPC snapshot
+/// or a failure to serialize or validate the generated DSN.
+#[derive(Debug)]
+pub enum ExportRefusal {
+    Profile(String),
+    Outline(String),
+    Project(anyhow::Error),
+}
+
+impl std::fmt::Display for ExportRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Profile(reason) | Self::Outline(reason) => formatter.write_str(reason),
+            Self::Project(error) => write!(formatter, "{error:#}"),
+        }
+    }
+}
+
+impl std::error::Error for ExportRefusal {}
+
 #[derive(Debug, Clone)]
 struct PadModel {
     /// KiCad's pad number, which several pads of a footprint may share.
@@ -653,14 +673,18 @@ pub fn prepare_export(
         bail!("KiCad IPC snapshot root is not 'kicad_pcb'");
     }
 
-    let copper_layers = copper_layers(&tree)?;
+    let profile = |error: anyhow::Error| ExportRefusal::Profile(format!("{error:#}"));
+    let copper_layers = copper_layers(&tree).map_err(profile)?;
     let power_layers = power_layers(&tree);
     let net_table = top_level_net_table(&tree);
-    let locked_routing = locked_routing(&tree, &net_table, &copper_layers)?;
-    let (zones, rule_areas) = board_zones_and_rule_areas(&tree, &net_table, &copper_layers)?;
-    let footprints = footprints(&tree, &net_table, &copper_layers)?;
+    let locked_routing = locked_routing(&tree, &net_table, &copper_layers).map_err(profile)?;
+    let (zones, rule_areas) =
+        board_zones_and_rule_areas(&tree, &net_table, &copper_layers).map_err(profile)?;
+    let footprints = footprints(&tree, &net_table, &copper_layers).map_err(profile)?;
     if footprints.is_empty() {
-        bail!("supported routing profile requires at least one footprint");
+        bail!(ExportRefusal::Profile(
+            "supported routing profile requires at least one footprint".into()
+        ));
     }
 
     let mut net_pins: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -675,7 +699,9 @@ pub fn prepare_export(
         }
     }
     if net_pins.is_empty() {
-        bail!("supported routing profile requires at least one connected pad");
+        bail!(ExportRefusal::Profile(
+            "supported routing profile requires at least one connected pad".into()
+        ));
     }
     for pins in net_pins.values_mut() {
         pins.sort();
@@ -683,10 +709,10 @@ pub fn prepare_export(
     }
     // A plane names a DSN net, and the DSN only has nets with pads.
     if let Some(zone) = zones.iter().find(|zone| !net_pins.contains_key(&zone.net)) {
-        bail!(
+        bail!(ExportRefusal::Profile(format!(
             "unsupported routing profile: copper zone on net '{}', which has no pad",
             zone.net
-        );
+        )));
     }
 
     let (class_nets, net_classes) = normalize_rules(&net_pins, effective_rules)?;
@@ -765,9 +791,18 @@ impl RoutingSnapshot {
             ))
             .into());
         }
-        let boundary = board_boundary(&self.tree, || project_arc_error_um(&self.board_path))?;
+        let boundary = board_boundary(&self.tree, || {
+            Ok(project_arc_error_um(&self.board_path).map_err(ExportRefusal::Project)?)
+        })
+        .map_err(|error| {
+            if error.is::<NativeExportOnly>() || error.is::<ExportRefusal>() {
+                error
+            } else {
+                ExportRefusal::Outline(format!("{error:#}")).into()
+            }
+        })?;
         let hole_clearance_um = if self.footprints.iter().any(|f| !f.holes.is_empty()) {
-            hole_clearance_um(&self.board_path)?
+            hole_clearance_um(&self.board_path).map_err(ExportRefusal::Project)?
         } else {
             0
         };
@@ -887,28 +922,39 @@ fn class_name(index: usize) -> String {
     format!("copperpour_class_{:04}", index + 1)
 }
 
+fn rule_key(rules: &copperpour_ipc::IpcRoutingRules) -> Result<RuleKey> {
+    let key = RuleKey {
+        track_width_nm: positive(rule_nm(rules.track_width_mm, "track width")?, "track width")?,
+        clearance_nm: non_negative(rule_nm(rules.clearance_mm, "clearance")?, "clearance")?,
+        via_diameter_um: positive_um(rules.via_diameter_mm, "via diameter")?,
+        via_drill_um: positive_um(rules.via_drill_mm, "via drill")?,
+    };
+    if key.via_drill_um >= key.via_diameter_um {
+        bail!(
+            "via drill {} um not smaller than diameter {} um",
+            key.via_drill_um,
+            key.via_diameter_um
+        );
+    }
+    Ok(key)
+}
+
 fn normalize_rules(
     net_pins: &BTreeMap<String, Vec<String>>,
     effective_rules: &IpcEffectiveRoutingRules,
 ) -> Result<(RuleGroups, NetClassNames)> {
     let mut class_nets: BTreeMap<RuleKey, Vec<String>> = BTreeMap::new();
     for net in net_pins.keys() {
+        // A missing net contradicts the IPC snapshot. A present class can lack a setting.
         let rules = effective_rules.get(net).with_context(|| {
             format!("KiCad returned no effective routing rules for net '{net}'")
         })?;
-        let key = RuleKey {
-            track_width_nm: positive(rule_nm(rules.track_width_mm, "track width")?, "track width")?,
-            clearance_nm: non_negative(rule_nm(rules.clearance_mm, "clearance")?, "clearance")?,
-            via_diameter_um: positive_um(rules.via_diameter_mm, "via diameter")?,
-            via_drill_um: positive_um(rules.via_drill_mm, "via drill")?,
-        };
-        if key.via_drill_um >= key.via_diameter_um {
-            bail!(
-                "net '{net}' has via drill {} um not smaller than diameter {} um",
-                key.via_drill_um,
-                key.via_diameter_um
-            );
-        }
+        let key = rule_key(rules).map_err(|error| {
+            ExportRefusal::Profile(format!(
+                "net '{net}', effective net class '{}': {error:#}",
+                rules.class_name
+            ))
+        })?;
         class_nets.entry(key).or_default().push(net.clone());
     }
     for nets in class_nets.values_mut() {

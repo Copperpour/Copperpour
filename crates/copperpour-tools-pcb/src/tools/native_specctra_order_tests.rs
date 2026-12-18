@@ -2,7 +2,7 @@
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::tools::pcb_board::board_mock::{
-    spawn_kicad_holding_board, spawn_kicad_holding_items, ItemStore,
+    spawn_kicad_holding_board_with_reply_override, spawn_kicad_holding_items, ItemStore,
 };
 use crate::tools::ServerConfig;
 use copperpour_ipc::builders::{distance, net, pack_any, vec2};
@@ -251,6 +251,36 @@ async fn scenario(
     custom_rules: Option<&str>,
     unstable: bool,
 ) -> (bool, Value, usize, bool, bool) {
+    let change = if unstable {
+        Snapshot::ChangedAfterBridge
+    } else {
+        Snapshot::Stable
+    };
+    let (result, captured) =
+        serve_export(root, label, source, dsn, mode, custom_rules, change).await;
+    assert_eq!(captured, 0, "{label}: {result:?}");
+    result
+}
+
+enum Snapshot {
+    Stable,
+    ChangedDuringRules,
+    ChangedAfterBridge,
+    BusyAfterBridge,
+    Invalid,
+    MissingNet,
+    MissingWidth,
+}
+
+async fn serve_export(
+    root: &Path,
+    label: &str,
+    source: &str,
+    dsn: Option<&'static str>,
+    mode: &str,
+    custom_rules: Option<&str>,
+    snapshot: Snapshot,
+) -> ((bool, Value, usize, bool, bool), usize) {
     let registration = root.join("bridge-test.json");
     if registration.exists() {
         std::fs::remove_file(registration).unwrap();
@@ -269,38 +299,69 @@ async fn scenario(
         None => None,
     };
     let observed = calls.clone();
+    let busy = matches!(snapshot, Snapshot::BusyAfterBridge);
     let ipc_source = source.to_string();
-    let ipc = spawn_kicad_holding_board(&board, move |command| {
-        Some(match command.type_url.rsplit('.').next().unwrap() {
-            "SaveDocumentToString" => pack_any(
-                &kiapi::common::commands::SavedDocumentResponse {
-                    contents: if unstable && observed.load(Ordering::SeqCst) > 0 {
-                        format!("{ipc_source}\n")
-                    } else {
-                        ipc_source.clone()
+    let nets: &[&str] = if matches!(snapshot, Snapshot::MissingNet) {
+        &["GND"]
+    } else {
+        &["GND", "VCC"]
+    };
+    let reads = AtomicUsize::new(0);
+    let ipc = spawn_kicad_holding_board_with_reply_override(
+        &board,
+        vec![],
+        move |_| {
+            (busy && observed.load(Ordering::SeqCst) != 0).then(|| kiapi::common::ApiResponse {
+                status: Some(kiapi::common::ApiResponseStatus {
+                    status: kiapi::common::ApiStatusCode::AsBusy as i32,
+                    error_message: "busy after bridge".into(),
+                }),
+                ..Default::default()
+            })
+        },
+        move |command| {
+            Some(match command.type_url.rsplit('.').next().unwrap() {
+                "SaveDocumentToString" => pack_any(
+                    &kiapi::common::commands::SavedDocumentResponse {
+                        contents: match (&snapshot, reads.fetch_add(1, Ordering::SeqCst)) {
+                            (Snapshot::Invalid, _) => "(".into(),
+                            (Snapshot::ChangedDuringRules, 1)
+                            | (Snapshot::ChangedAfterBridge, 2) => format!("{ipc_source}\n"),
+                            _ => ipc_source.clone(),
+                        },
+                        document: None,
                     },
-                    document: None,
-                },
-                "kiapi.common.commands.SavedDocumentResponse",
-            ),
-            "GetNets" => pack_any(
-                &kiapi::board::commands::NetsResponse {
-                    nets: vec![net("GND", 1), net("VCC", 2)],
-                },
-                "kiapi.board.commands.NetsResponse",
-            ),
-            "GetNetClassForNets" => pack_any(
-                &kiapi::board::commands::NetClassForNetsResponse {
-                    classes: ["GND", "VCC"]
-                        .into_iter()
-                        .map(|n| (n.into(), default_class()))
-                        .collect(),
-                },
-                "kiapi.board.commands.NetClassForNetsResponse",
-            ),
-            _ => return None,
-        })
-    });
+                    "kiapi.common.commands.SavedDocumentResponse",
+                ),
+                "GetNets" => pack_any(
+                    &kiapi::board::commands::NetsResponse {
+                        nets: (1..)
+                            .zip(nets)
+                            .map(|(code, name)| net(name, code))
+                            .collect(),
+                    },
+                    "kiapi.board.commands.NetsResponse",
+                ),
+                "GetNetClassForNets" => pack_any(
+                    &kiapi::board::commands::NetClassForNetsResponse {
+                        classes: nets
+                            .iter()
+                            .copied()
+                            .map(|n| {
+                                let mut class = default_class();
+                                if matches!(snapshot, Snapshot::MissingWidth) && n == "VCC" {
+                                    class.board.as_mut().unwrap().track_width = None;
+                                }
+                                (n.into(), class)
+                            })
+                            .collect(),
+                    },
+                    "kiapi.board.commands.NetClassForNetsResponse",
+                ),
+                _ => return None,
+            })
+        },
+    );
     let handler = crate::test_handler(ServerConfig {
         ipc_address: ipc.address().into(),
         auto_load_toolsets: true,
@@ -315,12 +376,6 @@ async fn scenario(
         json!({"board":board,"output":output,"native_bridge_mode":mode}),
     )
     .await;
-    // Only an unexpected failure is reported, never a typed refusal.
-    assert_eq!(
-        reporter.captured().len(),
-        usize::from(body["error"]["kind"] == "handler_error"),
-        "{body}"
-    );
     let manifest = output.with_extension("dsn.copperpour.json");
     if !error {
         assert_eq!(
@@ -346,13 +401,14 @@ async fn scenario(
         task.abort();
         let _ = task.await;
     }
-    (
+    let result = (
         error,
         body,
         calls.load(Ordering::SeqCst),
         output.exists(),
         manifest.exists(),
-    )
+    );
+    (result, reporter.captured().len())
 }
 
 fn run_isolated_native_profile(test_name: &str, group: &str) {
@@ -413,8 +469,9 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 )
                 .await;
                 assert!(error && body.to_string().contains("degree"), "{body}");
-                // An unexpected Rust writer failure stays reportable.
-                assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+                assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+                assert!(body["message"].as_str().unwrap().contains("Check the board and footprint Edge.Cuts"));
+                assert!(!body["error"]["reasons"][0].as_str().unwrap().contains("native bridge:"), "{body}");
                 assert_eq!(count, 0);
                 assert!(!dsn && !manifest);
             }
@@ -459,6 +516,8 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                         && body.to_string().contains("degree"),
                     "{body}"
                 );
+                assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+                assert!(body["error"]["reasons"][0].as_str().unwrap().contains("no enabled KiCad 10 native bridge"));
                 assert!(!dsn && !manifest);
                 let (error, body, _, dsn, manifest) = scenario(
                     &root,
@@ -538,6 +597,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                         "{body}"
                     );
                     assert_eq!(count, 0, "bridge must not export an unsupported snapshot");
+                    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
                     assert!(!dsn && !manifest);
                     assert_eq!(
                         std::fs::read_to_string(
@@ -583,8 +643,9 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     )
                     .await;
                     assert!(error, "{body}");
-                    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
-                    for text in [&body["message"], &body["error"]["reason"]] {
+                    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+                    assert!(body["message"].as_str().unwrap().contains("route in KiCad"));
+                    for text in [&body["message"], &body["error"]["reasons"][0]] {
                         let text = text.as_str().unwrap();
                         assert!(text.contains(NOT_CARRIED), "{body}");
                         assert!(
@@ -607,6 +668,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 )
                 .await;
                 assert!(error && body.to_string().contains("not locked"), "{body}");
+                assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
                 assert_eq!(count, 0);
                 assert!(!dsn && !manifest);
             }
@@ -673,9 +735,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 assert!(written.get("router_invariant_rules").is_none(), "{written}");
             }
             "outline-classes" => {
-                // The class follows what KiCad writes: a board outline it builds and the
-                // Rust writer cannot (two outlines) is `plan_blocked`, and one it replaces
-                // with the bounding box (a stray line) is the plain `handler_error`.
+                // Both are expected refusals. Only the two-loop board can use native export.
                 let close = CIRCLE.rfind(')').unwrap();
                 let with = |shape: &str| -> &'static str {
                     Box::leak(
@@ -686,21 +746,75 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 let edge = "(stroke (width 0.05) (type default)) (layer \"Edge.Cuts\")";
                 let two = with(&format!("(gr_rect (start 200 100) (end 210 110) {edge})"));
                 let stray = with(&format!("(gr_line (start 150 90) (end 150.004 90) {edge})"));
-                for (label, board, kind, text) in [
-                    ("outline-two-loops", two, "plan_blocked", "more than one loop"),
-                    ("outline-stray-line", stray, "handler_error", "bounding box"),
+                for (label, board, text, fix_outline) in [
+                    ("outline-two-loops", two, "more than one loop", false),
+                    ("outline-stray-line", stray, "bounding box", true),
                 ] {
                     let (error, body, count, dsn, manifest) =
                         scenario(&root, label, board, Some(CIRCLE_DSN), "disable", None, false)
                             .await;
                     assert!(error, "{body}");
-                    assert_eq!(body["error"]["kind"], kind, "{label}: {body}");
+                    assert_eq!(body["error"]["kind"], "plan_blocked", "{label}: {body}");
                     assert!(body["message"].as_str().unwrap().contains(text), "{body}");
+                    assert_eq!(body["message"].as_str().unwrap().contains("Check the board and footprint Edge.Cuts"), fix_outline, "{body}");
+                    assert_eq!(count, 0);
+                    assert!(!dsn && !manifest);
+                }
+            }
+            "project" => {
+                let rounded = include_str!("../../../copperpour-core/tests/fixtures/specctra_rounded_outline.kicad_pcb");
+                for (label, source, kind, diagnostic) in [
+                    ("bad-arc-project", rounded, "malformed_file", "parse project"),
+                    ("bad-hole-project", SLOTTED_HOLES, "malformed_file", "parse project"),
+                    ("unreadable-project", rounded, "handler_error", "read project"),
+                    ("grid", rounded, "plan_blocked", "max_error is smaller than the DSN coordinate resolution"),
+                ] {
+                    let case = root.join(label);
+                    std::fs::create_dir(&case).unwrap();
+                    let project = case.join("board.kicad_pro");
+                    if label == "unreadable-project" {
+                        std::fs::create_dir(&project).unwrap();
+                    } else if label == "grid" {
+                        let mut settings: Value = serde_json::from_str(include_str!(
+                            "../../../copperpour-core/tests/fixtures/specctra_rounded_outline.kicad_pro"
+                        )).unwrap();
+                        settings["board"]["design_settings"]["rules"]["max_error"] = json!(0.0005);
+                        std::fs::write(&project, settings.to_string()).unwrap();
+                    } else {
+                        std::fs::File::create(&project).unwrap();
+                    }
+                    let mode = if label == "bad-hole-project" { "disable" } else { "prefer" };
+                    let ((error, body, count, dsn, manifest), captured) =
+                        serve_export(&root, label, source, None, mode, None, Snapshot::Stable).await;
+                    assert_eq!(captured, usize::from(kind == "handler_error"), "{body}");
+                    assert!(error && body["message"].as_str().unwrap().contains(diagnostic), "{body}");
+                    assert_eq!(body["message"].as_str().unwrap().contains("native bridge:"), mode == "prefer", "{body}");
+                    assert_eq!(body["error"]["kind"], kind, "{body}");
+                    if kind == "malformed_file" {
+                        assert_eq!(body["error"]["path"], project.to_str().unwrap());
+                        assert_eq!(body["error"]["reason"].as_str().unwrap().contains("native bridge:"), mode == "prefer", "{body}");
+                    }
                     assert_eq!(count, 0);
                     assert!(!dsn && !manifest);
                 }
             }
             "revision" => {
+                for (label, snapshot, kind, diagnostic, exports) in [
+                    ("malformed", Snapshot::Invalid, "handler_error", "parse KiCad IPC board snapshot", 0),
+                    ("missing-net", Snapshot::MissingNet, "handler_error", "no effective routing rules for net 'VCC'", 0),
+                    ("missing-width", Snapshot::MissingWidth, "plan_blocked", "net 'VCC', effective net class 'Default': missing track width", 0),
+                    ("during-rules", Snapshot::ChangedDuringRules, "conflict", "routing rules were captured", 0),
+                    ("busy-after-bridge", Snapshot::BusyAfterBridge, "plan_blocked", "busy", 1),
+                ] {
+                    let ((error, body, count, dsn, manifest), captured) = serve_export(
+                        &root, label, CIRCLE, Some(CIRCLE_DSN), "prefer", None, snapshot,
+                    ).await;
+                    assert_eq!(captured, usize::from(kind == "handler_error"), "{body}");
+                    assert!(error && body["message"].as_str().unwrap().contains(diagnostic), "{body}");
+                    assert_eq!(body["error"]["kind"], kind, "{body}");
+                    assert_eq!(count, exports);
+                    assert!(!dsn && !manifest);
+                }
                 let (error, body, count, dsn, manifest) = scenario(
                     &root,
                     "changed-revision",
@@ -1209,6 +1323,13 @@ fn native_profile_pad_only_rules_export_and_bind_the_manifest() {
 #[test]
 fn native_profile_source_revision_is_rechecked() {
     run_isolated_native_profile("native_profile_source_revision_is_rechecked", "revision");
+}
+#[test]
+fn native_profile_fallback_distinguishes_project_data_from_io_failures() {
+    run_isolated_native_profile(
+        "native_profile_fallback_distinguishes_project_data_from_io_failures",
+        "project",
+    );
 }
 #[test]
 fn native_profile_outline_errors_follow_what_kicad_writes() {

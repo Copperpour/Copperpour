@@ -3,8 +3,8 @@
 use super::board::{rule_area_inventory, zone_inventory};
 use super::outline::{closed_outline, Boundary};
 use super::{
-    class_name, CopperZoneModel, DsnPinNames, FootprintModel, LockedRouting, Manifest,
-    ManifestComponent, ManifestHole, ManifestLayer, ManifestNet, ManifestNonCopperPad,
+    class_name, CopperZoneModel, DsnPinNames, ExportRefusal, FootprintModel, LockedRouting,
+    Manifest, ManifestComponent, ManifestHole, ManifestLayer, ManifestNet, ManifestNonCopperPad,
     ManifestPadstack, ManifestPin, PadShape, PadstackKey, RuleAreaModel, RuleKey, Side,
     SupportedProfile, DSN_RESOLUTION, MANIFEST_SCHEMA_VERSION, NM_PER_UM,
 };
@@ -205,7 +205,10 @@ pub(super) fn build_pcb(
         .iter()
         .map(|track| {
             if !net_rules.contains_key(&track.net) {
-                bail!("locked track uses unknown routing net '{}'", track.net);
+                bail!(ExportRefusal::Profile(format!(
+                    "locked track uses unknown routing net '{}'",
+                    track.net
+                )));
             }
             Ok(dsn::Wire {
                 path: dsn::Path {
@@ -231,18 +234,14 @@ pub(super) fn build_pcb(
         .vias
         .iter()
         .map(|via| {
-            let rule = net_rules
-                .get(&via.net)
-                .with_context(|| format!("locked via uses unknown routing net '{}'", via.net))?;
+            let rule = net_rules.get(&via.net).with_context(|| {
+                ExportRefusal::Profile(format!("locked via uses unknown routing net '{}'", via.net))
+            })?;
             if via.diameter_um != rule.via_diameter_um || via.drill_um != rule.via_drill_um {
-                bail!(
+                bail!(ExportRefusal::Profile(format!(
                     "locked via on net '{}' is {}:{} um, but its effective via rule is {}:{} um",
-                    via.net,
-                    via.diameter_um,
-                    via.drill_um,
-                    rule.via_diameter_um,
-                    rule.via_drill_um
-                );
+                    via.net, via.diameter_um, via.drill_um, rule.via_diameter_um, rule.via_drill_um
+                )));
             }
             Ok(dsn::Via {
                 name: via_names[*rule].clone(),
