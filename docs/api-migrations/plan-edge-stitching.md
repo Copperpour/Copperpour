@@ -19,7 +19,9 @@ crosses itself, KiCad builds no board outline, so nothing is planned and `status
 `no_outline`. When KiCad builds an outline this tool cannot model, from an Edge.Cuts
 piece it cannot read (a Bézier curve) or with a cut-out across or touching the outline
 (at a vertex or along a side; KiCad cuts it out of the board's edge), nothing is
-planned either and `status` is `unsupported_outline`.
+planned either and `status` is `unsupported_outline`. A cut-out with a corner on a
+corner of the outline joins the outline's chain of pieces, which then does not close:
+`no_outline`.
 
 Each loop gets round(length / `spacing_mm`) evenly spaced positions, at least one.
 With `skip_existing` (the default), a through via of the net within half the spacing

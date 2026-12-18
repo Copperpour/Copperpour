@@ -817,10 +817,11 @@ async fn a_cutout_across_the_outline_plans_nothing() {
     // A cut-out that only meets the outline is one too: KiCad merges the two
     // areas and its DRC reports the outline as invalid. Along a side (flush),
     // at the vertices of a circle's chords on the right edge (x = 160), and at
-    // a single point.
+    // a single point; and a circle whose chord vertex at 0° touches the edge.
     for item in [
         "(gr_rect (start 155 72) (end 160 76) (fill no))",
         "(gr_circle (center 160 75) (end 164 75) (fill no))",
+        "(gr_circle (center 156 75) (end 160 75) (fill no))",
         "(gr_poly (pts (xy 155 70) (xy 160 72) (xy 155 74)) (fill no))",
     ] {
         let (_dir, _board, body) = fence(&with_items(&[item]), json!({ "spacing_mm": 2 })).await;
@@ -836,6 +837,19 @@ async fn a_cutout_across_the_outline_plans_nothing() {
             "{item}: {body:#}"
         );
     }
+
+    // A cut-out with a corner on a corner of the outline joins its chain of
+    // Edge.Cuts pieces, which then does not close: no outline at all.
+    let text = with_items(&["(gr_poly (pts (xy 125 84) (xy 122 80) (xy 128 80)) (fill no))"]);
+    let (_dir, _board, body) = fence(&text, json!({ "spacing_mm": 2 })).await;
+    assert_eq!(body["status"], "no_outline", "{body:#}");
+    assert_eq!(body["plan"]["vias"], json!([]), "{body:#}");
+    assert_eq!(body["outline"]["crossing_pair_count"], 0, "{body:#}");
+    assert_eq!(
+        body["coverage"]["gaps"],
+        json!(["open_outline"]),
+        "{body:#}"
+    );
 
     // 0.1 mm inside the edge, the same rectangle is a cut-out of its own,
     // beside the fixture's.
@@ -1721,6 +1735,25 @@ fn rings_that_touch_count_as_a_pair() {
     assert_eq!(ring_crossings(&[outline.clone(), at_a_vertex]), Ok((0, 1)));
     assert_eq!(ring_crossings(&[outline.clone(), along_a_side]), Ok((0, 1)));
     assert_eq!(ring_crossings(&[outline.clone(), near]), Ok((0, 0)));
+    // KiCad's points are whole nanometres: rings 1 nm apart do not meet,
+    // 0.4 nm is the same point.
+    let apart = |gap: f64| {
+        vec![
+            (10.0 + gap, 4.0),
+            (12.0, 4.0),
+            (12.0, 6.0),
+            (10.0 + gap, 6.0),
+        ]
+    };
+    assert_eq!(ring_crossings(&[outline.clone(), apart(1e-6)]), Ok((0, 0)));
+    assert_eq!(
+        ring_crossings(&[outline.clone(), apart(0.6e-6)]),
+        Ok((0, 0))
+    );
+    assert_eq!(
+        ring_crossings(&[outline.clone(), apart(0.4e-6)]),
+        Ok((0, 1))
+    );
     // A figure eight touching itself at (5, 5): one ring, no crossing.
     let eight = vec![
         (0.0, 0.0),

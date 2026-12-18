@@ -43,6 +43,11 @@ const CHAIN_EPSILON_MM: f64 = 0.01;
 /// Points of the inset path closer than this are one point.
 const PATH_EPSILON_MM: f64 = 1e-6;
 
+/// Two Edge.Cuts rings closer than this meet: under half of KiCad's
+/// nanometre, so rings a whole nanometre apart, which KiCad keeps apart,
+/// do not, whatever the rounding of the distance.
+const CONTACT_MM: f64 = 0.5e-6;
+
 /// The step of the search along the path for a clear site.
 const SHIFT_STEP_MM: f64 = 0.1;
 
@@ -375,7 +380,7 @@ fn on_board(rings: &BandIndex, p: P) -> bool {
 /// itself (`checkSelfIntersections`, `pcbnew/convert_shape_list_to_polygon.cpp`);
 /// within one ring a touch at a segment's end is no crossing, as for KiCad
 /// (`SEG::Intersect` with its ends ignored). Two different rings count as a
-/// pair when they meet at all, within [`PATH_EPSILON_MM`]: across, at a
+/// pair when they meet at all, within [`CONTACT_MM`]: across, at a
 /// vertex, or along part of a side. KiCad subtracts such a cut-out from the
 /// board (`addHolesToPolygon`), as a notch or by merging the two areas, and
 /// its DRC reports the board's outline as invalid. The counts stop at
@@ -420,7 +425,7 @@ fn ring_crossings(rings: &[Vec<P>]) -> Result<(usize, usize), usize> {
                 let meet = if rj == rk {
                     crossing(a, b, c, d).is_some_and(|(t, u)| inside(t) && inside(u))
                 } else {
-                    segment_gap(a, b, c, d) <= PATH_EPSILON_MM
+                    segment_gap(a, b, c, d) < CONTACT_MM
                 };
                 if meet {
                     if rj == rk {
