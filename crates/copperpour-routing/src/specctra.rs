@@ -673,14 +673,12 @@ pub fn prepare_export(
         bail!("KiCad IPC snapshot root is not 'kicad_pcb'");
     }
 
-    let profile = |error: anyhow::Error| ExportRefusal::Profile(format!("{error:#}"));
-    let copper_layers = copper_layers(&tree).map_err(profile)?;
+    let copper_layers = copper_layers(&tree)?;
     let power_layers = power_layers(&tree);
     let net_table = top_level_net_table(&tree);
-    let locked_routing = locked_routing(&tree, &net_table, &copper_layers).map_err(profile)?;
-    let (zones, rule_areas) =
-        board_zones_and_rule_areas(&tree, &net_table, &copper_layers).map_err(profile)?;
-    let footprints = footprints(&tree, &net_table, &copper_layers).map_err(profile)?;
+    let locked_routing = locked_routing(&tree, &net_table, &copper_layers)?;
+    let (zones, rule_areas) = board_zones_and_rule_areas(&tree, &net_table, &copper_layers)?;
+    let footprints = footprints(&tree, &net_table, &copper_layers)?;
     if footprints.is_empty() {
         bail!(ExportRefusal::Profile(
             "supported routing profile requires at least one footprint".into()

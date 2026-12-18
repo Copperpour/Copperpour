@@ -2356,6 +2356,28 @@ fn zero_positive_rule_values_are_refused() {
 }
 
 #[test]
+fn malformed_snapshot_structure_stays_untyped() {
+    let missing_layers =
+        export_dsn(Path::new("board.kicad_pcb"), "(kicad_pcb)", &rules()).unwrap_err();
+    assert!(!missing_layers.is::<ExportRefusal>(), "{missing_layers:#}");
+    assert!(
+        missing_layers
+            .to_string()
+            .contains("board has no layers table"),
+        "{missing_layers:#}"
+    );
+
+    let locked = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.kicad_pcb"
+    );
+    let missing_start = locked.replacen("(start 100.5 50)", "", 1);
+    assert_ne!(missing_start, locked);
+    let error = export_dsn(Path::new("board.kicad_pcb"), &missing_start, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(error.to_string().contains("missing 'start'"), "{error:#}");
+}
+
+#[test]
 fn boards_without_routable_pads_are_profile_refusals() {
     for (source, reason) in [
         (include_str!("../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/board_polygon_closing_kicad10.kicad_pcb"), "at least one footprint"),
@@ -3777,7 +3799,13 @@ fn a_self_crossing_outline_is_refused() {
     )
     .unwrap_err();
     assert!(!error.is::<NativeExportOnly>(), "{error:#}");
-    assert!(error.to_string().contains("intersects itself"), "{error:#}");
+    assert!(
+        matches!(
+            error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Outline(reason)) if reason.contains("intersects itself")
+        ),
+        "{error:#}"
+    );
 }
 
 /// Where KiCad draws a boundary when it builds no outline: the bounding box of the

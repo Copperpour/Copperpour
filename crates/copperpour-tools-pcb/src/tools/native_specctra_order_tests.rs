@@ -268,6 +268,7 @@ enum Snapshot {
     ChangedAfterBridge,
     BusyAfterBridge,
     Invalid,
+    MissingLayers,
     MissingNet,
     MissingWidth,
 }
@@ -325,6 +326,7 @@ async fn serve_export(
                     &kiapi::common::commands::SavedDocumentResponse {
                         contents: match (&snapshot, reads.fetch_add(1, Ordering::SeqCst)) {
                             (Snapshot::Invalid, _) => "(".into(),
+                            (Snapshot::MissingLayers, _) => "(kicad_pcb)".into(),
                             (Snapshot::ChangedDuringRules, 1)
                             | (Snapshot::ChangedAfterBridge, 2) => format!("{ipc_source}\n"),
                             _ => ipc_source.clone(),
@@ -735,7 +737,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 assert!(written.get("router_invariant_rules").is_none(), "{written}");
             }
             "outline-classes" => {
-                // Both are expected refusals. Only the two-loop board can use native export.
+                // All are expected refusals. Only the two-loop board can use native export.
                 let close = CIRCLE.rfind(')').unwrap();
                 let with = |shape: &str| -> &'static str {
                     Box::leak(
@@ -746,15 +748,31 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 let edge = "(stroke (width 0.05) (type default)) (layer \"Edge.Cuts\")";
                 let two = with(&format!("(gr_rect (start 200 100) (end 210 110) {edge})"));
                 let stray = with(&format!("(gr_line (start 150 90) (end 150.004 90) {edge})"));
+                let degenerate =
+                    with(&format!("(gr_rect (start 200 100) (end 200 110) {edge})"));
+                let bowtie = include_str!(
+                    "../../../copperpour-core/tests/fixtures/specctra_outline_bowtie.kicad_pcb"
+                );
                 for (label, board, text, fix_outline) in [
                     ("outline-two-loops", two, "more than one loop", false),
                     ("outline-stray-line", stray, "bounding box", true),
+                    ("outline-bowtie", bowtie, "intersects itself", true),
+                    ("outline-degenerate", degenerate, "has no area", true),
                 ] {
                     let (error, body, count, dsn, manifest) =
                         scenario(&root, label, board, Some(CIRCLE_DSN), "disable", None, false)
                             .await;
                     assert!(error, "{body}");
                     assert_eq!(body["error"]["kind"], "plan_blocked", "{label}: {body}");
+                    assert_eq!(
+                        body["error"]["operation"], "export_specctra_dsn",
+                        "{label}: {body}"
+                    );
+                    let reasons = body["error"]["reasons"].as_array().unwrap();
+                    assert!(
+                        reasons.iter().any(|r| r.as_str().unwrap_or("").contains(text)),
+                        "{label}: {body}"
+                    );
                     assert!(body["message"].as_str().unwrap().contains(text), "{body}");
                     assert_eq!(body["message"].as_str().unwrap().contains("Check the board and footprint Edge.Cuts"), fix_outline, "{body}");
                     assert_eq!(count, 0);
@@ -801,6 +819,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
             "revision" => {
                 for (label, snapshot, kind, diagnostic, exports) in [
                     ("malformed", Snapshot::Invalid, "handler_error", "parse KiCad IPC board snapshot", 0),
+                    ("missing-layers", Snapshot::MissingLayers, "handler_error", "board has no layers table", 0),
                     ("missing-net", Snapshot::MissingNet, "handler_error", "no effective routing rules for net 'VCC'", 0),
                     ("missing-width", Snapshot::MissingWidth, "plan_blocked", "net 'VCC', effective net class 'Default': missing track width", 0),
                     ("during-rules", Snapshot::ChangedDuringRules, "conflict", "routing rules were captured", 0),
