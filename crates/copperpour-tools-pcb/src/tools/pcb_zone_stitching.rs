@@ -1202,6 +1202,54 @@ fn pts_ring(pts: &SexpNode) -> Option<Vec<P>> {
     (ring.len() >= 3).then_some(ring)
 }
 
+/// The chord error a polygon's edges carry: none for straight sides only,
+/// else its arcs' largest, at least [`ARC_TOLERANCE_MM`]. An arc capped at
+/// [`MAX_ARC_CHORDS`] (a radius of hundreds of mm) has more.
+fn polygon_sag(arcs: Option<f64>) -> f64 {
+    arcs.map_or(0.0, |sag| sag.max(ARC_TOLERANCE_MM))
+}
+
+fn most_sag(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The largest chord error of the arcs in `pts`, as [`pts_ring`] flattens
+/// them; `Some(None)` when it has none, `None` when an arc does not read.
+fn pts_arc_sag(pts: &SexpNode) -> Option<Option<f64>> {
+    let mut most = None;
+    for child in pts.children()?.iter().skip(1) {
+        if child.head() == Some("arc") {
+            let (_, sag) = arc_chords(
+                child.find("start")?.finite_pair()?,
+                child.find("mid")?.finite_pair()?,
+                child.find("end")?.finite_pair()?,
+            );
+            most = most_sag(most, Some(sag));
+        }
+    }
+    Some(most)
+}
+
+/// [`pts_arc_sag`] for a live polyline, as [`polyline_ring`] flattens it.
+fn polyline_arc_sag(line: &kiapi::common::types::PolyLine) -> Option<Option<f64>> {
+    use kiapi::common::types::poly_line_node::Geometry;
+    let mut most = None;
+    for node in &line.nodes {
+        if let Some(Geometry::Arc(arc)) = node.geometry.as_ref() {
+            let (_, sag) = arc_chords(
+                v2(arc.start.as_ref())?,
+                v2(arc.mid.as_ref())?,
+                v2(arc.end.as_ref())?,
+            );
+            most = most_sag(most, Some(sag));
+        }
+    }
+    Some(most)
+}
+
 fn saved_model(content: &str, net: &str) -> anyhow::Result<Model> {
     let tree = parse_sexp(content)
         .map_err(|error| anyhow::anyhow!("board S-expression is malformed: {error}"))?;
@@ -1386,15 +1434,10 @@ fn saved_outline(node: &SexpNode, kind: &str, place: &dyn Fn(P) -> P) -> Option<
         "poly" => {
             let pts = node.find("pts")?;
             let ring: Vec<P> = pts_ring(pts)?.into_iter().map(place).collect();
-            // Its arcs, if any, are chords within the arc tolerance; a
-            // polygon of straight sides is exact.
-            let curved = pts
-                .children()
-                .into_iter()
-                .flatten()
-                .any(|child| child.head() == Some("arc"));
-            let sag = if curved { ARC_TOLERANCE_MM } else { 0.0 };
-            Some((chain_edges(&ring, true, sag), true))
+            Some((
+                chain_edges(&ring, true, polygon_sag(pts_arc_sag(pts)?)),
+                true,
+            ))
         }
         _ => None,
     }
@@ -2351,17 +2394,11 @@ fn live_graphic(model: &mut Model, shape: &kiapi::board::types::BoardGraphicShap
                 let mut rings = Vec::new();
                 for polygon in &set.polygons {
                     // As a saved `gr_poly`: chords only where it has arcs.
-                    let curved = std::iter::once(polygon.outline.as_ref())
-                        .flatten()
-                        .chain(&polygon.holes)
-                        .flat_map(|line| &line.nodes)
-                        .any(|node| {
-                            matches!(
-                                node.geometry,
-                                Some(kiapi::common::types::poly_line_node::Geometry::Arc(_))
-                            )
-                        });
-                    let sag = if curved { ARC_TOLERANCE_MM } else { 0.0 };
+                    let mut arcs = None;
+                    for line in std::iter::once(polygon.outline.as_ref()?).chain(&polygon.holes) {
+                        arcs = most_sag(arcs, polyline_arc_sag(line)?);
+                    }
+                    let sag = polygon_sag(arcs);
                     for (k, ring) in polygon_rings(polygon)?.into_iter().enumerate() {
                         rings.push((chain_edges(&ring, true, sag), true, k == 0));
                     }

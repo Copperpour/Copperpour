@@ -1819,6 +1819,63 @@ fn a_curve_meets_a_ring_within_kicads_max_error() {
     assert_eq!(ring_crossings(&rings, &sags, DEFAULT_MAX_ERROR), Ok((0, 1)));
 }
 
+/// A polygon arc too long for [`MAX_ARC_CHORDS`] chords within the arc
+/// tolerance keeps its own, larger chord error (CodeRabbit 4978105495): a
+/// `gr_poly` arc of radius 1000 mm over 330° is 1024 chords about 0.004 mm
+/// inside it. A square whose side touches the true arc at a chord's middle
+/// meets that ring even with the least `max_error` KiCad takes.
+#[test]
+fn a_polygon_arc_beyond_the_chord_cap_keeps_its_chord_error() {
+    // Closed by a small arc after the large one: the polygon takes the
+    // larger chord error of the two.
+    let arc = "(gr_poly (pts (arc (start 965.9258263 258.8190451) (mid -1000 0) \
+               (end 965.9258263 -258.8190451)) (arc (start 965.9258263 -258.8190451) \
+               (mid 980 0) (end 965.9258263 258.8190451))) (fill no))";
+    let model = saved_model(&with_items(&[arc]), "GND").unwrap();
+    let widest = model
+        .edges
+        .iter()
+        .max_by(|a, b| a.sag.total_cmp(&b.sag))
+        .unwrap();
+    assert!(widest.sag > 0.003, "{widest:?}");
+    // The chord nearest (-1000, 0), and the arc's point over its middle.
+    let chord = model
+        .edges
+        .iter()
+        .min_by(|a, b| {
+            let d = |e: &Edge| {
+                dist(
+                    ((e.a.0 + e.b.0) / 2.0, (e.a.1 + e.b.1) / 2.0),
+                    (-1000.0, 0.0),
+                )
+            };
+            d(a).total_cmp(&d(b))
+        })
+        .unwrap();
+    let mid = ((chord.a.0 + chord.b.0) / 2.0, (chord.a.1 + chord.b.1) / 2.0);
+    let length = mid.0.hypot(mid.1);
+    let u = (mid.0 / length, mid.1 / length);
+    let t = (-u.1, u.0);
+    let at = (1000.0 * u.0, 1000.0 * u.1);
+    let corner = |s: f64, r: f64| (at.0 + s * t.0 + r * u.0, at.1 + s * t.1 + r * u.1);
+    let square = vec![
+        corner(-0.5, 0.0),
+        corner(0.5, 0.0),
+        corner(0.5, 1.0),
+        corner(-0.5, 1.0),
+    ];
+    let (mut rings, mut sags, open) = chain_rings(&model.edges);
+    assert_eq!(open, 0);
+    rings.push(square);
+    sags.push(vec![0.0; 4]);
+    assert_eq!(
+        ring_crossings(&rings, &sags, 0.0001).map(|(_, pairs)| pairs),
+        Ok(1)
+    );
+    assert_eq!(polygon_sag(None), 0.0);
+    assert_eq!(polygon_sag(Some(0.0002)), ARC_TOLERANCE_MM);
+}
+
 /// The project's `rules.max_error` is read as KiCad reads it: a value outside
 /// 0.0001 to 1 mm is KiCad's default, 0.005 mm.
 #[test]
