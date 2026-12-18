@@ -14,6 +14,11 @@ struct Page {
     token: String,
 }
 
+/// Parallel tests each spawn a settings process, and a loaded Windows CI
+/// runner can stall one request for many seconds (WSAETIMEDOUT on
+/// `read_to_end`), so the harness waits generously instead of failing.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
 impl Page {
     fn launch(path: &Path) -> Self {
         Self::launch_with(path, &[])
@@ -65,13 +70,9 @@ impl Page {
     }
 
     fn connect(&self) -> TcpStream {
-        let socket = TcpStream::connect_timeout(&self.endpoint, Duration::from_secs(5)).unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        socket
-            .set_write_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        let socket = TcpStream::connect_timeout(&self.endpoint, REQUEST_TIMEOUT).unwrap();
+        socket.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
+        socket.set_write_timeout(Some(REQUEST_TIMEOUT)).unwrap();
         socket
     }
 
@@ -426,7 +427,7 @@ exit 2
         "shutdown closed the accepted save before it received its body"
     );
     assert!(page.child.try_wait().unwrap().is_none());
-    save.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    save.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
     save.write_all(body.as_bytes()).unwrap();
     let (status, _, response) = Page::read_response(save);
     assert_eq!(status, 200);
