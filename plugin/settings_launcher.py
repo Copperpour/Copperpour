@@ -5,6 +5,8 @@ Dispatches to the native Copperpour binary inside the PCM plugin directory so
 one merged multi-platform PCM archive works on Linux, macOS, and Windows.
 """
 
+from __future__ import annotations
+
 import os
 import platform
 import subprocess

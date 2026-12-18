@@ -77,6 +77,17 @@ class ResolveBinaryTests(unittest.TestCase):
         self.assertIsNotNone(kwargs["stderr"])
         self.assertEqual(run.call_args.args[0], [str(fake_bin), "settings", "--no-browser"])
 
+    def test_annotations_are_deferred_for_python_39(self):
+        """KiCad 10 on macOS bundles Python 3.9, which lacks PEP 604 runtime unions."""
+        for func in (settings_launcher.resolve_binary, settings_launcher.main):
+            for name, annotation in func.__annotations__.items():
+                self.assertIsInstance(
+                    annotation,
+                    str,
+                    f"{func.__name__} annotation {name!r} was evaluated at runtime; "
+                    "keep `from __future__ import annotations` for Python 3.9",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
