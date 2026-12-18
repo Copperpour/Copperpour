@@ -791,13 +791,6 @@ impl RoutingSnapshot {
         }
         let boundary = board_boundary(&self.tree, || {
             Ok(project_arc_error_um(&self.board_path).map_err(ExportRefusal::Project)?)
-        })
-        .map_err(|error| {
-            if error.is::<NativeExportOnly>() || error.is::<ExportRefusal>() {
-                error
-            } else {
-                ExportRefusal::Outline(format!("{error:#}")).into()
-            }
         })?;
         let hole_clearance_um = if self.footprints.iter().any(|f| !f.holes.is_empty()) {
             hole_clearance_um(&self.board_path).map_err(ExportRefusal::Project)?

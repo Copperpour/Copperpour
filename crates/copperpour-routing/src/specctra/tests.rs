@@ -2375,6 +2375,36 @@ fn malformed_snapshot_structure_stays_untyped() {
     let error = export_dsn(Path::new("board.kicad_pcb"), &missing_start, &rules()).unwrap_err();
     assert!(!error.is::<ExportRefusal>(), "{error:#}");
     assert!(error.to_string().contains("missing 'start'"), "{error:#}");
+
+    let missing_edge_start = locked.replacen("(start ", "(not_start ", 1);
+    assert_ne!(missing_edge_start, locked);
+    let error =
+        export_dsn(Path::new("board.kicad_pcb"), &missing_edge_start, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(
+        error.to_string().contains("Edge.Cuts line has no start"),
+        "{error:#}"
+    );
+
+    let close = locked.rfind(')').unwrap();
+    let missing_keepout_flag = format!(
+        "{}(zone (layer \"F.Cu\") (keepout (vias allowed)) (polygon (pts (xy 80 30) (xy 90 30) (xy 90 40))))\n{}",
+        &locked[..close],
+        &locked[close..]
+    );
+    let error = export_dsn(
+        Path::new("board.kicad_pcb"),
+        &missing_keepout_flag,
+        &rules(),
+    )
+    .unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(
+        error
+            .to_string()
+            .contains("is missing keepout 'tracks' rule"),
+        "{error:#}"
+    );
 }
 
 #[test]

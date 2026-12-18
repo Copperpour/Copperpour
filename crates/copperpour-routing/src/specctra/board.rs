@@ -353,11 +353,9 @@ fn rule_area_kind(zone: &SexpNode, label: &str) -> Result<RuleAreaKind> {
             }
         }
     }
-    let keepout = zone.find("keepout").ok_or_else(|| {
-        profile_refusal(format!(
-            "unsupported routing profile: {label} has no keepout rules"
-        ))
-    })?;
+    let keepout = zone
+        .find("keepout")
+        .with_context(|| format!("unsupported routing profile: {label} has no keepout rules"))?;
     let flag = |key: &str| -> Result<bool> {
         match keepout.find_str(key) {
             Some("not_allowed") => Ok(true),
@@ -365,9 +363,7 @@ fn rule_area_kind(zone: &SexpNode, label: &str) -> Result<RuleAreaKind> {
             Some(other) => Err(profile_refusal(format!(
                 "unsupported routing profile: {label} has unsupported keepout setting ({key} {other})"
             ))),
-            None => Err(profile_refusal(format!(
-                "unsupported routing profile: {label} is missing keepout '{key}' rule"
-            ))),
+            None => bail!("unsupported routing profile: {label} is missing keepout '{key}' rule"),
         }
     };
     let keepout_tracks = flag("tracks")?;

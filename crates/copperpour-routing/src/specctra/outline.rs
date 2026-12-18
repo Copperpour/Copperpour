@@ -6,7 +6,7 @@
 mod geometry;
 
 use super::{
-    finite_number, project_rule_mm, NativeExportOnly, DEFAULT_OUTLINE_ARC_ERROR_UM,
+    finite_number, project_rule_mm, ExportRefusal, NativeExportOnly, DEFAULT_OUTLINE_ARC_ERROR_UM,
     I64_UPPER_EXCLUSIVE, MAX_OUTLINE_ARC_SEGMENTS, UM_PER_MM,
 };
 use anyhow::{anyhow, bail, Context, Result};
@@ -152,9 +152,9 @@ fn read_shapes(tree: &SexpNode) -> Result<(Vec<Footprint<'_>>, Vec<Shape>)> {
             continue;
         }
         if footprint.find("transform").is_some() {
-            bail!(
+            return Err(outline_refusal(format!(
                 "{name} draws Edge.Cuts with a (transform ...) placement, which is not supported"
-            );
+            )));
         }
         let (x, y, degrees) = footprint_placement(footprint)
             .map_err(|error| anyhow!("{name} draws Edge.Cuts: {error}"))?;
@@ -167,7 +167,18 @@ fn read_shapes(tree: &SexpNode) -> Result<(Vec<Footprint<'_>>, Vec<Shape>)> {
             .into_iter()
             .map(|node| read_shape(node, Some(placement)))
             .collect::<Result<Vec<_>>>()
-            .with_context(|| format!("{name} draws Edge.Cuts"))?;
+            .map_err(|error| match error.downcast::<ExportRefusal>() {
+                Ok(ExportRefusal::Outline(reason)) => {
+                    outline_refusal(format!("{name} draws Edge.Cuts: {reason}"))
+                }
+                Ok(other) => other.into(),
+                Err(error) => match error.downcast::<NativeExportOnly>() {
+                    Ok(NativeExportOnly(reason)) => {
+                        only_native(format!("{name} draws Edge.Cuts: {reason}"))
+                    }
+                    Err(error) => error.context(format!("{name} draws Edge.Cuts")),
+                },
+            })?;
         footprints.push(Footprint {
             name,
             shapes,
@@ -257,10 +268,12 @@ fn read_shape(node: &SexpNode, placement: Option<Placement>) -> Result<Shape> {
                 },
                 // KiCad turns a rectangle off the right angles into a polygon when it
                 // rotates it, and saves the polygon: a file never holds this.
-                Some(_) => bail!(
-                    "Edge.Cuts rectangle in a footprint turned off the right angles, which \
-                     KiCad saves as a polygon"
-                ),
+                Some(_) => {
+                    return Err(outline_refusal(
+                        "Edge.Cuts rectangle in a footprint turned off the right angles, which \
+                         KiCad saves as a polygon",
+                    ));
+                }
             }
         }
         "poly" => {
@@ -624,10 +637,10 @@ fn chain_contour(
 /// other, which `checkSelfIntersections` (`:517-592`) rejects as it does a segment drawn
 /// over another, and the box stands in for what fails (`:1390-1420`).
 fn degenerate(what: &str) -> anyhow::Error {
-    anyhow!(
+    outline_refusal(format!(
         "unsupported outline: {what}, where KiCad's exporter draws the board's bounding box \
          in place of the board"
-    )
+    ))
 }
 
 /// What KiCad builds as the board's own outline but the DSN's micrometre grid cannot hold,
@@ -690,11 +703,11 @@ fn closed_shape(
                 let step = arc_step(radius as f64 / 1000.0, tolerance.um()?)?;
                 let count = ((std::f64::consts::FRAC_PI_2 / step).ceil() as usize).max(1);
                 if count > MAX_OUTLINE_ARC_SEGMENTS / 4 {
-                    bail!(
+                    return Err(outline_refusal(format!(
                         "unsupported outline: Edge.Cuts rectangle's corner needs more than {} \
                          segments",
                         MAX_OUTLINE_ARC_SEGMENTS / 4
-                    );
+                    )));
                 }
                 [
                     (x0 + radius, y0 + radius, 180.0),
@@ -882,6 +895,10 @@ fn copper_outside(footprint: &Footprint<'_>, loops: &Loops) -> Result<bool> {
 
 fn only_native(message: String) -> anyhow::Error {
     NativeExportOnly(message).into()
+}
+
+fn outline_refusal(message: impl Into<String>) -> anyhow::Error {
+    ExportRefusal::Outline(message.into()).into()
 }
 
 /// The copper of a pad as a convex polygon, counter-clockwise, in DSN micrometres
@@ -1090,18 +1107,18 @@ pub(super) fn board_boundary(
     }
     shapes.extend(own);
     if shapes.is_empty() {
-        bail!(
+        return Err(outline_refusal(format!(
             "unsupported outline: no Edge.Cuts shapes{}",
             if cutouts.is_empty() {
                 ""
             } else {
                 ", only the footprints' cut-outs"
             }
-        );
+        )));
     }
     let board = match convert(&shapes, &mut tolerance)? {
         Conversion::Loops(loops) => loops,
-        Conversion::Failed(reason) => bail!("{reason}"),
+        Conversion::Failed(reason) => return Err(outline_refusal(reason)),
     };
     // KiCad subtracts the cut-outs from the outline (`:1440-1441`). Where no loop meets
     // another, a loop stays when the region on its two sides differs.
@@ -1163,7 +1180,8 @@ pub(super) fn board_boundary(
         }
     }
     Ok(Boundary {
-        outline: outline.context("unsupported outline: Edge.Cuts leaves no outline")?,
+        outline: outline
+            .ok_or_else(|| outline_refusal("unsupported outline: Edge.Cuts leaves no outline"))?,
         holes,
     })
 }
@@ -1173,7 +1191,9 @@ pub(super) fn board_boundary(
 fn arc_step(radius_um: f64, max_error_um: f64) -> Result<f64> {
     let chord_error_um = max_error_um - std::f64::consts::FRAC_1_SQRT_2;
     if !chord_error_um.is_finite() || chord_error_um <= 0.0 {
-        bail!("unsupported outline: board max_error is smaller than the DSN coordinate resolution");
+        return Err(outline_refusal(
+            "unsupported outline: board max_error is smaller than the DSN coordinate resolution",
+        ));
     }
     Ok(if chord_error_um >= radius_um {
         std::f64::consts::PI
@@ -1190,7 +1210,9 @@ fn arc_step(radius_um: f64, max_error_um: f64) -> Result<f64> {
 fn circle_points(centre: (f64, f64), radius_um: f64, max_error_um: f64) -> Result<Vec<Um>> {
     let allowance_um = max_error_um - std::f64::consts::FRAC_1_SQRT_2;
     if !allowance_um.is_finite() || allowance_um <= 0.0 {
-        bail!("unsupported outline: board max_error is smaller than the DSN coordinate resolution");
+        return Err(outline_refusal(
+            "unsupported outline: board max_error is smaller than the DSN coordinate resolution",
+        ));
     }
     // The corners move out by `margin_um`, so that a chord whose corners the grid moves in
     // still passes outside the circle; the rest of the allowance is the corner's excess.
@@ -1200,9 +1222,9 @@ fn circle_points(centre: (f64, f64), radius_um: f64, max_error_um: f64) -> Resul
     let step = 2.0 * (radius_um / (radius_um + excess_um)).acos();
     let count = ((std::f64::consts::TAU / step).ceil() as usize).max(3);
     if count > MAX_OUTLINE_ARC_SEGMENTS {
-        bail!(
+        return Err(outline_refusal(format!(
             "unsupported outline: Edge.Cuts circle needs more than {MAX_OUTLINE_ARC_SEGMENTS} segments"
-        );
+        )));
     }
     let corner_um = radius_um / (std::f64::consts::PI / count as f64).cos() + margin_um;
     (0..count)
@@ -1222,7 +1244,9 @@ fn circle_points(centre: (f64, f64), radius_um: f64, max_error_um: f64) -> Resul
 fn bezier_points(control: [(f64, f64); 4], max_error_um: f64) -> Result<Vec<Um>> {
     let tolerance = max_error_um - std::f64::consts::FRAC_1_SQRT_2;
     if !tolerance.is_finite() || tolerance <= 0.0 {
-        bail!("unsupported outline: board max_error is smaller than the DSN coordinate resolution");
+        return Err(outline_refusal(
+            "unsupported outline: board max_error is smaller than the DSN coordinate resolution",
+        ));
     }
     let from_chord = |point: (f64, f64), a: (f64, f64), b: (f64, f64)| {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -1248,9 +1272,9 @@ fn bezier_points(control: [(f64, f64); 4], max_error_um: f64) -> Result<Vec<Um>>
         if flat {
             points.push(curve[3]);
             if points.len() > MAX_OUTLINE_ARC_SEGMENTS {
-                bail!(
+                return Err(outline_refusal(format!(
                     "unsupported outline: Edge.Cuts curve needs more than {MAX_OUTLINE_ARC_SEGMENTS} segments"
-                );
+                )));
             }
             continue;
         }
@@ -1279,7 +1303,7 @@ fn close_outline(mut edges: Vec<Vec<(i64, i64)>>) -> Result<Vec<(i64, i64)>> {
     // that passes through a vertex twice, and the enclosed-area check after the walk
     // refuses two edges that only retrace each other.
     if edges.is_empty() {
-        bail!("unsupported outline: no Edge.Cuts edges");
+        return Err(outline_refusal("unsupported outline: no Edge.Cuts edges"));
     }
 
     // Stable edge order makes the chosen direction deterministic even when
@@ -1318,12 +1342,12 @@ fn close_outline(mut edges: Vec<Vec<(i64, i64)>>) -> Result<Vec<(i64, i64)>> {
             )));
         }
         if incident_edges.len() != 2 {
-            bail!(
+            return Err(outline_refusal(format!(
                 "unsupported outline: vertex ({}, {}) has degree {}, expected 2",
                 point.0,
                 point.1,
                 incident_edges.len()
-            );
+            )));
         }
     }
 
@@ -1336,7 +1360,9 @@ fn close_outline(mut edges: Vec<Vec<(i64, i64)>>) -> Result<Vec<(i64, i64)>> {
             .iter()
             .copied()
             .find(|index| !used_edges.contains(index))
-            .context("unsupported outline: Edge.Cuts is not one closed loop")?;
+            .ok_or_else(|| {
+                outline_refusal("unsupported outline: Edge.Cuts is not one closed loop")
+            })?;
         used_edges.insert(edge_index);
         let points = &edges[edge_index];
         let directed = if points.first() == Some(&current) {
@@ -1344,7 +1370,9 @@ fn close_outline(mut edges: Vec<Vec<(i64, i64)>>) -> Result<Vec<(i64, i64)>> {
         } else if points.last() == Some(&current) {
             points.iter().rev().copied().collect()
         } else {
-            bail!("unsupported outline: Edge.Cuts edge is disconnected");
+            return Err(outline_refusal(
+                "unsupported outline: Edge.Cuts edge is disconnected",
+            ));
         };
         ordered.extend(directed.into_iter().skip(1));
         current = *ordered.last().context("outline has no points")?;
@@ -1353,7 +1381,9 @@ fn close_outline(mut edges: Vec<Vec<(i64, i64)>>) -> Result<Vec<(i64, i64)>> {
         }
     }
     if used_edges.len() != edges.len() {
-        bail!("unsupported outline: Edge.Cuts contains more than one loop");
+        return Err(outline_refusal(
+            "unsupported outline: Edge.Cuts contains more than one loop",
+        ));
     }
     // Two straight lines between the same two points, or one arc drawn twice,
     // walk back over themselves: the loop is closed but encloses nothing.
@@ -1384,14 +1414,18 @@ pub(super) fn outline_arc_points(
     use std::f64::consts::{PI, TAU};
 
     if start == end || start == mid || mid == end {
-        bail!("unsupported outline: Edge.Cuts arc has coincident points");
+        return Err(outline_refusal(
+            "unsupported outline: Edge.Cuts arc has coincident points",
+        ));
     }
     let (bx, by) = (mid.0 - start.0, mid.1 - start.1);
     let (cx, cy) = (end.0 - start.0, end.1 - start.1);
     let cross = bx * cy - by * cx;
     let span = bx.hypot(by).max(cx.hypot(cy)).max((cx - bx).hypot(cy - by));
     if !cross.is_finite() || cross.abs() <= f64::EPSILON * span * span * 16.0 {
-        bail!("unsupported outline: Edge.Cuts arc points are collinear");
+        return Err(outline_refusal(
+            "unsupported outline: Edge.Cuts arc points are collinear",
+        ));
     }
 
     // Circumcentre relative to start; using local coordinates avoids loss of
@@ -1402,7 +1436,9 @@ pub(super) fn outline_arc_points(
     let uy = (bx * c2 - cx * b2) / (2.0 * cross);
     let radius = ux.hypot(uy);
     if !radius.is_finite() || radius <= 0.0 {
-        bail!("unsupported outline: Edge.Cuts arc has no finite radius");
+        return Err(outline_refusal(
+            "unsupported outline: Edge.Cuts arc has no finite radius",
+        ));
     }
 
     let angle = |x: f64, y: f64| (y - uy).atan2(x - ux);
@@ -1416,7 +1452,9 @@ pub(super) fn outline_arc_points(
     };
     let chord_error_um = max_error_um - std::f64::consts::FRAC_1_SQRT_2;
     if !chord_error_um.is_finite() || chord_error_um <= 0.0 {
-        bail!("unsupported outline: board max_error is smaller than the DSN coordinate resolution");
+        return Err(outline_refusal(
+            "unsupported outline: board max_error is smaller than the DSN coordinate resolution",
+        ));
     }
     let max_step = if chord_error_um >= radius {
         PI
@@ -1424,13 +1462,15 @@ pub(super) fn outline_arc_points(
         2.0 * (1.0 - chord_error_um / radius).acos()
     };
     if !max_step.is_finite() || max_step <= 0.0 {
-        bail!("unsupported outline: board max_error cannot represent an Edge.Cuts arc");
+        return Err(outline_refusal(
+            "unsupported outline: board max_error cannot represent an Edge.Cuts arc",
+        ));
     }
     let segment_count = (sweep.abs() / max_step).ceil().max(1.0) as usize;
     if segment_count > MAX_OUTLINE_ARC_SEGMENTS {
-        bail!(
+        return Err(outline_refusal(format!(
             "unsupported outline: Edge.Cuts arc needs more than {MAX_OUTLINE_ARC_SEGMENTS} segments"
-        );
+        )));
     }
 
     let mut points = Vec::with_capacity(segment_count + 1);
@@ -1460,7 +1500,9 @@ fn round_um_i64(value_um: f64) -> Result<i64> {
     let rounded = value_um.round();
     // `i64::MAX as f64` rounds up to 2^63, so the upper bound is exclusive.
     if !rounded.is_finite() || rounded < i64::MIN as f64 || rounded >= I64_UPPER_EXCLUSIVE {
-        bail!("unsupported outline: flattened Edge.Cuts arc exceeds coordinate range");
+        return Err(outline_refusal(
+            "unsupported outline: flattened Edge.Cuts arc exceeds coordinate range",
+        ));
     }
     Ok(rounded as i64)
 }

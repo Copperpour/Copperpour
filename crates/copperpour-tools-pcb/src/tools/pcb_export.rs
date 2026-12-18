@@ -1676,11 +1676,18 @@ mod new_export_format_tests {
                 .expect("unsupported profile is an MCP result");
 
         assert!(result.is_error);
+        assert_eq!(
+            crate::mcp::error::extract_error_kind(&result).as_deref(),
+            Some("plan_blocked")
+        );
         assert!(!output.exists());
         let text = match result.content.first().unwrap() {
             crate::mcp::protocol::ToolContent::Text { text } => text,
             _ => panic!("expected text result"),
         };
+        let body: serde_json::Value = serde_json::from_str(text).expect("structured error json");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(body["error"]["operation"], "export_specctra_dsn", "{body}");
         assert!(
             text.contains(
                 "custom DRC rules are not carried to the router, so Copperpour cannot vouch \
