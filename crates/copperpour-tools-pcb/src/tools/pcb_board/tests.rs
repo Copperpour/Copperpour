@@ -12,6 +12,7 @@ mod board_text_coordinate_tests;
 mod board_text_effects_tests;
 mod board_write_gate_tests;
 mod delete_graphics_tests;
+mod layer_name_tests;
 mod layers_block_tests;
 mod mounting_hole_name_tests;
 mod mounting_hole_tests;

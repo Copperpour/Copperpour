@@ -293,6 +293,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             |args, ctx| async move { handle_set_layer_constraints(args, ctx).await }
         )
         .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly),
+        super::pcb_board::layers::set_board_layer_name_tool(),
         super::custom_rules::tool(),
         super::custom_rules::delete_tool(),
         super::custom_rules::list_tool(),

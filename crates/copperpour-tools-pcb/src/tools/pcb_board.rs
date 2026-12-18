@@ -12,7 +12,7 @@ pub(crate) mod board_mock;
 mod common;
 mod graphics;
 mod info;
-mod layers;
+pub(super) mod layers;
 mod mounting_hole;
 mod outline;
 mod page;
