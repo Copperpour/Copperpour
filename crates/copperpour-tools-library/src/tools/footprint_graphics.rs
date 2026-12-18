@@ -7,7 +7,7 @@ use copperpour_sexp::writer::{
     apply_edits, edits_as_written_into, find_balanced_block, find_block_with_leading_whitespace,
     find_direct_child_blocks, new_uuid, write_atomic_if_unchanged, SexpEdit,
 };
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::{parse_sexp, SexpError, SexpNode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -231,7 +231,9 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          with both layer and layers, is refused by name, and blocks every selector on its \
          footprint. A footprint with solder_mask copper cannot be put on a board yet: \
          place_component, update_footprints_from_library and flip_component on a closed board \
-         still refuse it.",
+         still refuse it. Denied access during inspection returns file_not_found \
+         without proving absence. Access or space limits that prevent replacement \
+         return plan_blocked.",
         json!({
             "type": "object",
             "properties": {
@@ -312,6 +314,19 @@ fn parse_selector(args: &serde_json::Value) -> Result<GraphicsSelector<'_>, Call
     }
 }
 
+fn access_remedy(error: &std::io::Error) -> Option<&'static str> {
+    match error.kind() {
+        #[cfg(windows)]
+        _ if error.raw_os_error() == Some(32) => {
+            Some("Close the program holding the file and retry.")
+        }
+        std::io::ErrorKind::PermissionDenied => {
+            Some("Check file and directory permissions and retry.")
+        }
+        _ => None,
+    }
+}
+
 pub async fn handle_set_footprint_graphics<F: crate::tools::ContextFlavor>(
     args: &serde_json::Value,
     _ctx: &ToolContext<F>,
@@ -333,7 +348,18 @@ pub async fn handle_set_footprint_graphics<F: crate::tools::ContextFlavor>(
                 format!("Footprint file not found: {}", path.display()),
             ));
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => {
+            let Some(remedy) = access_remedy(&error) else {
+                return Err(error.into());
+            };
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::file_not_found(&path),
+                format!(
+                    "Cannot inspect footprint '{}': {error}. Do not assume it is missing. {remedy}",
+                    path.display()
+                ),
+            ));
+        }
     };
     if !metadata.is_file() {
         return Ok(invalid_arg("footprint_path", "must name a regular file"));
@@ -402,9 +428,10 @@ pub async fn handle_set_footprint_graphics<F: crate::tools::ContextFlavor>(
             Ok(source) => source,
             Err(refusal) => return Ok(refusal),
         };
-    let prepared = match apply_graphics_change(&path, &source, selector, mode, &graphics)? {
-        Ok(prepared) => prepared,
-        Err(refusal) => return Ok(refusal),
+    let prepared = match apply_graphics_change(&path, &source, selector, mode, &graphics) {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(refusal)) => return Ok(refusal),
+        Err(error) => return graphics_write_failure(&path, error),
     };
 
     let mut response = json!({
@@ -419,6 +446,37 @@ pub async fn handle_set_footprint_graphics<F: crate::tools::ContextFlavor>(
         response["item_id"] = json!(item_id);
     }
     Ok(CallToolResult::json(&response))
+}
+
+// The revision-checked writer returns ReadbackMismatch, never Io, after replacement.
+fn graphics_write_failure(
+    path: &std::path::Path,
+    error: SexpError,
+) -> anyhow::Result<CallToolResult> {
+    let SexpError::Io(io) = &error else {
+        return Err(error.into());
+    };
+    let remedy = match io.kind() {
+        std::io::ErrorKind::ReadOnlyFilesystem => "Use a writable library and retry.",
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+            "Free space in the library's filesystem and retry."
+        }
+        _ => match access_remedy(io) {
+            Some(remedy) => remedy,
+            None => return Err(error.into()),
+        },
+    };
+    let reason = format!(
+        "Cannot replace footprint '{}': {io}. {remedy}",
+        path.display()
+    );
+    Ok(CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: "set_footprint_graphics".into(),
+            reasons: vec![reason.clone()],
+        },
+        format!("Footprint graphics were not changed. {reason}"),
+    ))
 }
 
 /// Write a validated layer batch to the exact footprint revision produced by the
@@ -450,18 +508,18 @@ fn apply_graphics_change(
     selector: GraphicsSelector<'_>,
     mode: GraphicsMode,
     graphics: &[FootprintItem],
-) -> anyhow::Result<Result<PreparedMutation, CallToolResult>> {
+) -> Result<Result<PreparedMutation, CallToolResult>, SexpError> {
     let prepared = match prepare_mutation(source, selector, mode, graphics) {
         Ok(prepared) => prepared,
         Err(error) => return Ok(Err(error.into_refusal(path))),
     };
     if let Err(error) = persist_replacement(path, source, &prepared.replacement) {
         return match error {
-            copperpour_sexp::SexpError::Conflict { .. } => Ok(Err(conflict_result(
+            SexpError::Conflict { .. } => Ok(Err(conflict_result(
                 path,
                 "footprint changed after it was read",
             ))),
-            other => Err(other.into()),
+            other => Err(other),
         };
     }
 
@@ -1895,6 +1953,45 @@ mod tests {
     use copperpour_tool_api::test_support::test_ctx;
 
     use copperpour_tool_api::test_support::result_json as result_body;
+
+    #[test]
+    fn graphics_write_failure_distinguishes_storage_limits_from_unexpected_io() {
+        use std::io::ErrorKind;
+        let path = std::path::Path::new("Part.kicad_mod");
+        for (kind, remedy) in [
+            (ErrorKind::ReadOnlyFilesystem, "writable library"),
+            (ErrorKind::StorageFull, "Free space"),
+            (ErrorKind::QuotaExceeded, "Free space"),
+        ] {
+            let result = graphics_write_failure(path, SexpError::Io(kind.into())).unwrap();
+            let body = result_body(&result);
+            assert!(result.is_error);
+            assert_eq!(body["error"]["kind"], "plan_blocked");
+            assert!(body["message"].as_str().unwrap().contains(remedy));
+        }
+        let unexpected = SexpError::Io(ErrorKind::Other.into());
+        assert!(graphics_write_failure(path, unexpected).is_err());
+    }
+
+    #[test]
+    fn graphics_write_failure_recognizes_sharing_violations_only_on_windows() {
+        let path = std::path::Path::new("Part.kicad_mod");
+        let error = SexpError::Io(std::io::Error::from_raw_os_error(32));
+        let result = graphics_write_failure(path, error);
+        #[cfg(windows)]
+        {
+            let result = result.unwrap();
+            assert!(result.is_error);
+            let body = result_body(&result);
+            assert_eq!(body["error"]["kind"], "plan_blocked");
+            assert!(body["message"]
+                .as_str()
+                .unwrap()
+                .contains("Close the program"));
+        }
+        #[cfg(not(windows))]
+        assert!(result.is_err());
+    }
 
     #[test]
     fn serializes_every_supported_primitive_as_a_footprint_graphic() {

@@ -1353,6 +1353,137 @@ async fn create_footprint_unsupported_pad_layer_is_refused_without_a_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn footprint_graphics_access_refusals_leave_the_file_and_add_no_report() {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("Parts.pretty");
+    fs::create_dir(&library).unwrap();
+    let path = library.join("Part.kicad_mod");
+    let source = include_bytes!("fixtures/easyeda_mapped_graphics_kicad10.kicad_mod");
+    fs::write(&path, source).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    assert!(!is_error, "{body}");
+    let tool = "set_footprint_graphics";
+    let mut args =
+        json!({"footprint_path": path, "mode": "delete", "selector": {"layer": "B.SilkS"}});
+
+    for (mode, kind, diagnostic) in [
+        (0o000, "file_not_found", "Cannot inspect"),
+        (0o555, "plan_blocked", "Cannot replace"),
+    ] {
+        fs::set_permissions(&library, Permissions::from_mode(mode)).unwrap();
+        if mode == 0 && path.metadata().is_ok() {
+            fs::set_permissions(&library, Permissions::from_mode(0o700)).unwrap();
+            eprintln!("Skipping: this account bypasses directory permissions");
+            return;
+        }
+        let (is_error, body) = call_tool(&handler, tool, args.clone()).await;
+        fs::set_permissions(&library, Permissions::from_mode(0o700)).unwrap();
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], kind, "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains(diagnostic), "{body}");
+        assert!(message.contains(path.to_str().unwrap()), "{body}");
+        assert!(message.contains("permissions"), "{body}");
+        if mode == 0 {
+            assert_eq!(body["error"]["path"], json!(path));
+            assert!(message.contains("Do not assume it is missing"), "{body}");
+        } else {
+            assert_eq!(body["error"]["operation"], tool);
+            assert!(message.contains("not changed"), "{body}");
+        }
+        assert_eq!(fs::read(&path).unwrap(), source);
+        assert!(handler.issue_reporter().list_pending().is_empty());
+    }
+
+    let (is_error, body) = call_tool(&handler, tool, args.clone()).await;
+    assert!(!is_error, "{body}");
+    assert_eq!(body["matched_count"], 1);
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("B.SilkS"));
+    assert!(saved.contains("(pad \"1\""));
+
+    // A symlink loop fails inspection for a reason other than access.
+    let loop_path = library.join("Loop.kicad_mod");
+    symlink(&loop_path, &loop_path).unwrap();
+    args["footprint_path"] = json!(loop_path);
+    let (is_error, body) = call_tool(&handler, tool, args).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    let pending = handler.issue_reporter().list_pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].count, 1);
+    assert_eq!(pending[0].payload.tool.as_deref(), Some(tool));
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn footprint_graphics_held_file_refuses_replacement_on_windows_without_a_report() {
+    use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_SHARE_READ: u32 = 1;
+
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("Parts.pretty");
+    fs::create_dir(&library).unwrap();
+    let path = library.join("Part.kicad_mod");
+    let source = include_bytes!("fixtures/easyeda_mapped_graphics_kicad10.kicad_mod");
+    fs::write(&path, source).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    assert!(!is_error, "{body}");
+    let tool = "set_footprint_graphics";
+    let args = json!({"footprint_path": path, "mode": "delete", "selector": {"layer": "B.SilkS"}});
+
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)
+        .unwrap();
+    let (is_error, body) = call_tool(&handler, tool, args.clone()).await;
+    drop(held);
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert_eq!(body["error"]["operation"], tool, "{body}");
+    let message = body["message"].as_str().unwrap();
+    assert!(message.contains("Cannot replace"), "{body}");
+    assert!(message.contains("not changed"), "{body}");
+    assert!(message.contains(path.to_str().unwrap()), "{body}");
+    assert_eq!(fs::read(&path).unwrap(), source);
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+
+    let (is_error, body) = call_tool(&handler, tool, args).await;
+    assert!(!is_error, "{body}");
+    assert_eq!(body["matched_count"], 1);
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("B.SilkS"));
+    assert!(saved.contains("(pad \"1\""));
+}
+
 /// #1466: a net-tie pad group naming a pad the footprint lacks is the
 /// caller's to correct, refused on its argument before anything is written.
 #[tokio::test]
