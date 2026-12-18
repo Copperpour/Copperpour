@@ -751,13 +751,32 @@ fn flip_graphic_block(block: &str, tag: &str, stack: CopperStack) -> anyhow::Res
             format_xy(point_tag, x, y),
         ));
     }
-    let (layer_start, layer_end) = exactly_one_direct_child(block, tag, "layer")?;
-    edits.push(SexpEdit::replace(
-        layer_start,
-        layer_end,
-        flip_layer_block(&block[layer_start..layer_end], stack)?,
-    ));
+    edits.push(flip_graphic_layer(block, tag, stack)?);
     Ok(apply_edits(block.to_string(), edits))
+}
+
+/// The edit that flips a graphic's layer: its `(layer …)`, or the
+/// `(layers <outer copper> <its mask>)` of copper whose solder mask is open
+/// (#1187), each layer flipped. KiCad's `PCB_SHAPE::Flip` moves the copper to
+/// the other side and keeps the mask flag and margin (`pcbnew/pcb_shape.cpp`),
+/// so the file then lists the other side's copper and mask. Any other layer
+/// list, or a graphic with both clauses, is refused by name.
+fn flip_graphic_layer(block: &str, tag: &str, stack: CopperStack) -> anyhow::Result<SexpEdit> {
+    let node = copperpour_sexp::parse_sexp(block)?;
+    let layer = copperpour_sexp::layers::graphic_layer(&node)
+        .map_err(|reason| anyhow::anyhow!("{tag}: {reason}"))?;
+    let (clause, flip): (_, fn(&str, CopperStack) -> anyhow::Result<String>) = if layer.solder_mask
+    {
+        ("layers", flip_layers_block)
+    } else {
+        ("layer", flip_layer_block)
+    };
+    let (start, end) = exactly_one_direct_child(block, tag, clause)?;
+    Ok(SexpEdit::replace(
+        start,
+        end,
+        flip(&block[start..end], stack)?,
+    ))
 }
 
 fn flip_poly_block(block: &str, stack: CopperStack) -> anyhow::Result<String> {
@@ -774,16 +793,11 @@ fn flip_poly_block(block: &str, stack: CopperStack) -> anyhow::Result<String> {
         point_edits.push(SexpEdit::replace(start, end, format_xy("xy", x, -y)));
     }
     let mirrored_pts = apply_edits(pts.to_string(), point_edits);
-    let (layer_start, layer_end) = exactly_one_direct_child(block, "fp_poly", "layer")?;
     Ok(apply_edits(
         block.to_string(),
         vec![
             SexpEdit::replace(pts_start, pts_end, mirrored_pts),
-            SexpEdit::replace(
-                layer_start,
-                layer_end,
-                flip_layer_block(&block[layer_start..layer_end], stack)?,
-            ),
+            flip_graphic_layer(block, "fp_poly", stack)?,
         ],
     ))
 }

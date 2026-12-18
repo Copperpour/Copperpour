@@ -331,6 +331,64 @@ fn layer_from(node: &SexpNode) -> Option<Layer> {
     })
 }
 
+/// A graphic's own layer, and whether it opens the solder mask over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicLayer {
+    /// The layer KiCad keeps the graphic on.
+    pub layer: String,
+    /// Outer copper whose "Solder mask" is on (#1187).
+    pub solder_mask: bool,
+}
+
+/// The layer of a footprint or board graphic. KiCad writes a copper graphic
+/// whose "Solder mask" is on as `(layers "F.Cu" "F.Mask")` (`format( const
+/// PCB_SHAPE* )` in `pcb_io_kicad_sexpr.cpp`, when `PCB_SHAPE::GetLayerSet` has
+/// more than one layer) and reads it back as the copper layer plus that flag
+/// (`PCB_SHAPE::SetLayerSet`, `pcbnew/pcb_shape.cpp`), on F.Cu and B.Cu only
+/// (#1187). Any other layer list is refused by name, and so is a graphic with
+/// both clauses: KiCad takes the mask from `layers` whatever `layer` says. The
+/// error is a sentence about the graphic, for the caller to place.
+pub fn graphic_layer(node: &SexpNode) -> Result<GraphicLayer, String> {
+    if node.find("layer").is_some() && node.find("layers").is_some() {
+        return Err("graphic has both a layer and a layers clause".to_string());
+    }
+    if let Some(layer) = node.find_str("layer") {
+        return Ok(GraphicLayer {
+            layer: layer.to_string(),
+            solder_mask: false,
+        });
+    }
+    let layers = node
+        .find("layers")
+        .ok_or_else(|| "graphic layer is missing".to_string())?;
+    let names = layers
+        .children()
+        .unwrap_or_default()
+        .iter()
+        .skip(1)
+        .map(|name| name.as_str())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| "graphic layers must be layer names".to_string())?;
+    let copper = match names.as_slice() {
+        ["F.Cu", "F.Mask"] | ["F.Mask", "F.Cu"] => "F.Cu",
+        ["B.Cu", "B.Mask"] | ["B.Mask", "B.Cu"] => "B.Cu",
+        _ => {
+            return Err(format!(
+                "graphic layers ({}) are not an outer copper layer with its solder mask",
+                names
+                    .iter()
+                    .map(|name| format!("\"{name}\""))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ))
+        }
+    };
+    Ok(GraphicLayer {
+        layer: copper.to_string(),
+        solder_mask: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

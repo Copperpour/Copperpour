@@ -3,6 +3,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_schematic_editor::types::fmt_f64;
+use copperpour_sexp::layers::GraphicLayer;
 use copperpour_sexp::writer::{
     apply_edits, edits_as_written_into, find_balanced_block, find_block_with_leading_whitespace,
     find_direct_child_blocks, new_uuid, write_atomic_if_unchanged, SexpEdit,
@@ -603,65 +604,10 @@ fn extract_id_tag(node: &copperpour_sexp::SexpNode) -> Option<IdTag> {
     }
 }
 
-/// A footprint graphic's own layer, and whether it opens the solder mask.
-#[derive(Debug, Clone, PartialEq)]
-struct GraphicLayer {
-    layer: String,
-    solder_mask: bool,
-}
-
-/// The layer of a footprint graphic. KiCad writes a copper graphic whose
-/// "Solder mask" is on as `(layers "F.Cu" "F.Mask")` (`format( const PCB_SHAPE* )`
-/// in `pcb_io_kicad_sexpr.cpp`, when `PCB_SHAPE::GetLayerSet` has more than one
-/// layer) and reads it back as the copper layer plus that flag
-/// (`PCB_SHAPE::SetLayerSet`, `pcbnew/pcb_shape.cpp`), on F.Cu and B.Cu only
-/// (#1187). Any other layer list is refused by name, and so is a graphic with
-/// both clauses: KiCad takes the mask from `layers` whatever `layer` says.
+/// The layer of a footprint graphic, read as KiCad reads it
+/// ([`copperpour_sexp::layers::graphic_layer`], shared with the board tools).
 fn graphic_layer(node: &copperpour_sexp::SexpNode) -> Result<GraphicLayer, FootprintGraphicsError> {
-    if node.find("layer").is_some() && node.find("layers").is_some() {
-        return Err(invalid(
-            "footprint_path",
-            "graphic has both a layer and a layers clause",
-        ));
-    }
-    if let Some(layer) = node.find_str("layer") {
-        return Ok(GraphicLayer {
-            layer: layer.to_string(),
-            solder_mask: false,
-        });
-    }
-    let layers = node
-        .find("layers")
-        .ok_or_else(|| invalid("footprint_path", "graphic layer is missing"))?;
-    let names = layers
-        .children()
-        .unwrap_or_default()
-        .iter()
-        .skip(1)
-        .map(|name| name.as_str())
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| invalid("footprint_path", "graphic layers must be layer names"))?;
-    let copper = match names.as_slice() {
-        ["F.Cu", "F.Mask"] | ["F.Mask", "F.Cu"] => "F.Cu",
-        ["B.Cu", "B.Mask"] | ["B.Mask", "B.Cu"] => "B.Cu",
-        _ => {
-            return Err(invalid(
-                "footprint_path",
-                format!(
-                    "graphic layers ({}) are not an outer copper layer with its solder mask",
-                    names
-                        .iter()
-                        .map(|name| format!("\"{name}\""))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                ),
-            ))
-        }
-    };
-    Ok(GraphicLayer {
-        layer: copper.to_string(),
-        solder_mask: true,
-    })
+    copperpour_sexp::layers::graphic_layer(node).map_err(|reason| invalid("footprint_path", reason))
 }
 
 /// A masked graphic's own solder mask margin, as KiCad reads it: clamped to

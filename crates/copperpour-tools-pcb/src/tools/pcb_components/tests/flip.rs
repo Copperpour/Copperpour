@@ -1207,6 +1207,10 @@ fn footprint_text<'a>(board: &'a str, reference: &str) -> &'a str {
 }
 
 async fn served_flip(board: &Path, layer: &str) -> (bool, String) {
+    served_flip_of(board, "NT1", layer).await
+}
+
+async fn served_flip_of(board: &Path, reference: &str, layer: &str) -> (bool, String) {
     let handler = crate::test_handler(crate::tools::ServerConfig {
         eager_toolsets: true,
         ..Default::default()
@@ -1220,7 +1224,7 @@ async fn served_flip(board: &Path, layer: &str) -> (bool, String) {
             "method": "tools/call",
             "params": {
                 "name": "flip_component",
-                "arguments": { "board": board.to_string_lossy(), "reference": "NT1", "layer": layer }
+                "arguments": { "board": board.to_string_lossy(), "reference": reference, "layer": layer }
             }
         }))
         .await
@@ -1376,4 +1380,88 @@ fn transform_placed_footprints_flip_and_move_like_at_placed_ones() {
     let scaled = nightly.replacen("(scale 1 1)", "(scale -1 1)", 1);
     assert!(flip_footprint_block(&scaled, two_layers()).is_err());
     assert!(super::super::closed_board::update_footprint_placement(&scaled, set).is_err());
+}
+
+const MASKED_FRONT: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/masked_copper_flip_front.kicad_pcb"
+);
+const MASKED_BACK: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/masked_copper_flip_back.kicad_pcb");
+
+/// Each `(solder_mask_margin …)` in footprint `reference`, keyed by the uuid
+/// of the graphic that carries it.
+fn mask_margins_by_uuid(board: &str, reference: &str) -> BTreeMap<String, f64> {
+    let root = copperpour_sexp::parse_sexp(footprint_text(board, reference)).unwrap();
+    root.children()
+        .unwrap()
+        .iter()
+        .filter_map(|graphic| {
+            let margin = graphic.find_f64("solder_mask_margin")?;
+            let uuid = graphic.find("uuid")?.get(1)?.as_str()?;
+            Some((uuid.to_string(), margin))
+        })
+        .collect()
+}
+
+/// #1187: copper whose solder mask is open, `(layers "F.Cu" "F.Mask")`, moves
+/// to the other side with its mask and keeps its own margin, as KiCad's own
+/// flip of the same board does; flipping back restores the board.
+#[tokio::test]
+async fn flip_moves_masked_copper_with_its_mask() {
+    let tmp = tempfile::tempdir().unwrap();
+    let board = tmp.path().join("masked.kicad_pcb");
+    std::fs::write(&board, MASKED_FRONT).unwrap();
+
+    let (is_error, text) = served_flip_of(&board, "TP1", "B.Cu").await;
+    assert!(!is_error, "{text}");
+    let back = std::fs::read_to_string(&board).unwrap();
+    let flipped = layers_by_uuid(&back, "TP1");
+    assert_eq!(flipped, layers_by_uuid(MASKED_BACK, "TP1"));
+    let masked = flipped
+        .values()
+        .filter(|layers| layers.iter().any(|layer| layer.ends_with(".Mask")))
+        .count();
+    assert_eq!(masked, 5, "four masked graphics and the pad: {flipped:?}");
+    assert_eq!(
+        mask_margins_by_uuid(&back, "TP1"),
+        mask_margins_by_uuid(MASKED_BACK, "TP1")
+    );
+    assert_eq!(mask_margins_by_uuid(&back, "TP1").len(), 2);
+
+    let (is_error, text) = served_flip_of(&board, "TP1", "F.Cu").await;
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        copperpour_sexp::parse_sexp(&std::fs::read_to_string(&board).unwrap()).unwrap(),
+        copperpour_sexp::parse_sexp(MASKED_FRONT).unwrap()
+    );
+}
+
+/// A layer list KiCad never writes for a graphic, or a graphic with both
+/// clauses, is refused by name and the board is left as it was.
+#[tokio::test]
+async fn flip_refuses_a_graphic_layer_list_kicad_does_not_write() {
+    let masked = "(layers \"F.Cu\" \"F.Mask\")\r\n\t\t\t(solder_mask_margin 0.02)";
+    assert_eq!(MASKED_FRONT.matches(masked).count(), 1);
+    for (broken, reason) in [
+        (
+            "(layers \"F.Cu\" \"B.Mask\")\r\n\t\t\t(solder_mask_margin 0.02)".to_string(),
+            "fp_rect: graphic layers (\\\"F.Cu\\\" \\\"B.Mask\\\") are not an outer copper layer \
+             with its solder mask",
+        ),
+        (
+            format!("{masked}\r\n\t\t\t(layer \"F.Cu\")"),
+            "fp_rect: graphic has both a layer and a layers clause",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let board = tmp.path().join("broken.kicad_pcb");
+        let before = MASKED_FRONT.replacen(masked, &broken, 1);
+        std::fs::write(&board, &before).unwrap();
+
+        let (is_error, text) = served_flip_of(&board, "TP1", "B.Cu").await;
+
+        assert!(is_error, "{text}");
+        assert!(text.contains(reason), "{reason}: {text}");
+        assert_eq!(std::fs::read_to_string(board).unwrap(), before);
+    }
 }
