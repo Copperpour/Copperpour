@@ -55,7 +55,8 @@ pub(super) fn locked_routing(
         }
         let net = segment
             .find("net")
-            .and_then(|node| resolve_net(node, net_table))
+            .context("locked track segment has no net")?;
+        let net = resolve_net(net, net_table)
             .ok_or_else(|| profile_refusal("locked track segment has no connected net"))?;
         let (start_x_um, start_y_um) = point_um(segment, "start")?;
         let (end_x_um, end_y_um) = point_um(segment, "end")?;
@@ -89,12 +90,15 @@ pub(super) fn locked_routing(
         let layers = via
             .find("layers")
             .and_then(SexpNode::children)
-            .unwrap_or(&[])
+            .context("locked via has no layers")?
             .iter()
             .skip(1)
             .filter_map(SexpNode::as_str)
             .map(str::to_string)
             .collect::<Vec<_>>();
+        if layers.is_empty() {
+            bail!("locked via has no layers");
+        }
         // KiCad writes a through via's span as its two outer layers, on any
         // number of copper layers.
         let through = [
@@ -108,9 +112,8 @@ pub(super) fn locked_routing(
                 through.join(", ")
             )));
         }
-        let net = via
-            .find("net")
-            .and_then(|node| resolve_net(node, net_table))
+        let net = via.find("net").context("locked via has no net")?;
+        let net = resolve_net(net, net_table)
             .ok_or_else(|| profile_refusal("locked via has no connected net"))?;
         let (x_um, y_um) = point_um(via, "at")?;
         refuse_per_layer_padstack(
@@ -290,6 +293,9 @@ fn zone_straight_outline(
     coordinate_um: fn(Option<f64>, &str) -> Result<i64>,
 ) -> Result<Vec<(i64, i64)>> {
     let polygons = zone.find_all("polygon");
+    if polygons.is_empty() {
+        bail!("{label} has no polygon outline");
+    }
     if polygons.len() != 1 {
         let on_net = net.map_or_else(String::new, |net| format!(" on net '{net}'"));
         return Err(profile_refusal(format!(
@@ -455,6 +461,9 @@ pub(super) fn copper_layers(tree: &SexpNode) -> Result<Vec<String>> {
         .filter(copperpour_sexp::layers::Layer::is_copper)
         .map(|layer| layer.name)
         .collect::<Vec<_>>();
+    if copper.is_empty() {
+        bail!("board layers table has no copper layers");
+    }
     let distinct = copper.iter().collect::<BTreeSet<_>>();
     let stack = copperpour_sexp::layers::CopperStack::from_layer_names(
         copper.iter().map(String::as_str),
@@ -698,7 +707,7 @@ pub(super) fn footprints(
             let layers = pad
                 .find("layers")
                 .and_then(SexpNode::children)
-                .unwrap_or(&[])
+                .with_context(|| format!("pad {reference}-{number} has no layers"))?
                 .iter()
                 .skip(1)
                 .filter_map(SexpNode::as_str)
