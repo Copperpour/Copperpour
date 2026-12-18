@@ -45,6 +45,10 @@ carries `solder_mask` with `expose_copper: true`, and `solder_mask_margin` only 
 rectangle (20000 nm) and the masked B.Cu polygon (50000 nm); the plain polygon carries
 none (`PCB_SHAPE::Serialize`).
 
+Captured again with KiCad 10.0.9 on 2026-12-18, both answers are byte for byte the same
+apart from one UUID in the last item (field 17), which KiCad assigns at each load and
+does not keep in the board file.
+
 SHA-256:
 
 - tp1 capture `bfeaac809b8ff088f77e4797758b18a806ff812b8956ec8cb37d84d0bf6592b5`
