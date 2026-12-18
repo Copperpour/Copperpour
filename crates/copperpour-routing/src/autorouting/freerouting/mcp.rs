@@ -943,10 +943,14 @@ async fn run_state_machine(
         // read the settings back, and refuse before start_job a run that
         // would ignore part of what was asked.
         if tools.contains_key("get_effective_settings") {
+            // Before the job starts, Freerouting 2.6.0 reads the whole board
+            // to answer this, which a large board can take longer than a
+            // request's timeout to do: the overall timeout bounds it instead.
             let effective = client
-                .call_tool(
+                .call_tool_within(
                     "get_effective_settings",
                     json!({ "path": { "jobId": job_id } }),
+                    settings.overall_timeout,
                 )
                 .await?;
             if let Some(effective) = effective_settings(&effective) {
@@ -1724,11 +1728,22 @@ impl LocalMcpClient {
     }
 
     async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value> {
+        let limit = self.request_timeout;
+        self.call_tool_within(name, arguments, limit).await
+    }
+
+    /// [`Self::call_tool`], waiting up to `limit` for the answer.
+    async fn call_tool_within(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        limit: Duration,
+    ) -> Result<Value> {
         let result = self
             .request(
                 "tools/call",
                 json!({ "name": name, "arguments": arguments }),
-                self.request_timeout,
+                limit,
             )
             .await
             .with_context(|| format!("call Freerouting MCP tool '{name}'"))?;
@@ -3470,15 +3485,16 @@ done"#,
     /// each tool called to `calls`, the `update_job_settings` request to `sent`.
     #[cfg(unix)]
     fn settings_server(temp: &Path, effective: Value) -> (LocalMcpClient, PathBuf, PathBuf) {
-        settings_server_reading_back(temp, Some(effective))
+        settings_server_reading_back(temp, Some(effective), Duration::ZERO)
     }
 
     /// [`settings_server`], without `get_effective_settings` when `effective`
-    /// is None.
+    /// is None, answering it after `delay`.
     #[cfg(unix)]
     fn settings_server_reading_back(
         temp: &Path,
         effective: Option<Value>,
+        delay: Duration,
     ) -> (LocalMcpClient, PathBuf, PathBuf) {
         let read_back = effective.is_some();
         let temporary = temp.join("board.ses.tmp");
@@ -3518,7 +3534,7 @@ while read -r line; do
     *create_session*) result='{{"sessionId":"s1"}}' ;;
     *enqueue_job*) result='{{"jobId":"job123"}}' ;;
     *update_job_settings*) printf '%s\n' "$line" > '{sent}'; result='{{}}' ;;
-    *get_effective_settings*) result='{effective}' ;;
+    *get_effective_settings*) sleep {delay}; result='{effective}' ;;
     *get_job_details*) result='{{"state":"COMPLETED"}}' ;;
     *download_job_output_to_local_file*) printf '(session board)' > '{output}'; result='{{}}'; last=1 ;;
     *) result='{{}}' ;;
@@ -3530,6 +3546,7 @@ done
                 sent = sent.display(),
                 calls = calls.display(),
                 output = temporary.display(),
+                delay = delay.as_secs_f64(),
             ),
         )
         .unwrap();
@@ -3689,6 +3706,46 @@ done
         );
     }
 
+    /// Before the job starts, Freerouting reads the whole board to answer
+    /// get_effective_settings: an answer later than a request's timeout is
+    /// waited for, and the job runs with its settings checked.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn effective_settings_answered_after_the_request_timeout_are_waited_for() {
+        let temp = tempfile::tempdir().unwrap();
+        let dsn = temp.path().join("board.dsn");
+        let temporary = temp.path().join("board.ses.tmp");
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+        let asked = json!({ "autorouter": { "max_passes": 7 } });
+        let (mut client, _sent, calls) = settings_server_reading_back(
+            temp.path(),
+            Some(asked.clone()),
+            Duration::from_millis(500),
+        );
+        client.request_timeout = Duration::from_millis(100);
+
+        let evidence = timeout(
+            Duration::from_secs(20),
+            run_state_machine(
+                &mut client,
+                &dsn,
+                &temporary,
+                &asking_for(Some(asked)),
+                Instant::now(),
+            ),
+        )
+        .await
+        .expect("the scripted job ends")
+        .expect("a late answer to get_effective_settings does not end the job");
+        client.close().await;
+
+        assert_eq!(evidence.final_state, "COMPLETED");
+        assert!(evidence.settings_checked);
+        assert!(std::fs::read_to_string(&calls)
+            .unwrap()
+            .contains("start_job"));
+    }
+
     /// A server without get_effective_settings cannot say what took: the job
     /// runs, misspelt key included, and the evidence says it was not checked.
     #[cfg(unix)]
@@ -3698,7 +3755,8 @@ done
         let dsn = temp.path().join("board.dsn");
         let temporary = temp.path().join("board.ses.tmp");
         std::fs::write(&dsn, "(pcb board)").unwrap();
-        let (mut client, _sent, calls) = settings_server_reading_back(temp.path(), None);
+        let (mut client, _sent, calls) =
+            settings_server_reading_back(temp.path(), None, Duration::ZERO);
 
         let evidence = timeout(
             Duration::from_secs(20),
