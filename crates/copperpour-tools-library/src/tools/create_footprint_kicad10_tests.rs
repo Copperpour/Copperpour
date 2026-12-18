@@ -72,7 +72,8 @@ async fn create_footprint_writes_what_kicad_writes() {
             include_str!("../../../copperpour-core/tests/fixtures/create_footprint_no_pin1_kicad10.kicad_mod"),
         ),
     ];
-    for (case, arguments, kicad) in cases {
+    for (case, mut arguments, kicad) in cases {
+        arguments["fab_reference"] = json!(false);
         let written = created(arguments).await;
         assert_eq!(masked(&written), masked(kicad), "{case}");
         assert!(written.contains("(generator \"copperpour\")"), "{case}");
@@ -101,7 +102,7 @@ async fn create_footprint_back_silkscreen_matches_kicad() {
         ),
     ] {
         let mut arguments = json!({
-            "name": name,
+            "name": name, "fab_reference": false,
             "pads": [
                 {"number": "1", "type": "smd", "shape": "rect",
                  "x": -2, "y": 0, "width": 1, "height": 1, "layers": ["B.Cu", "B.Mask"]},
@@ -116,6 +117,70 @@ async fn create_footprint_back_silkscreen_matches_kicad() {
         let written = created(arguments).await;
         assert_eq!(masked(&written), masked(kicad), "{name}");
     }
+}
+
+#[tokio::test]
+async fn default_fab_reference_matches_kicads_back_side_resave() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("BackFab.kicad_mod");
+    let (error, result, _) = crate::test_support::served_tool(
+        "create_footprint",
+        json!({
+            "output": path, "name": "BackFab", "silkscreen": "none", "pin1_mark": false,
+            "pads": [{"number":"1", "type":"smd", "shape":"rect", "x":3, "y":-2,
+                      "width":2, "height":1, "layers":["B.Cu", "B.Mask"]}]
+        }),
+    )
+    .await;
+    assert!(!error, "{result}");
+    let written = std::fs::read_to_string(path).unwrap();
+    let kicad = include_str!(
+        "../../../copperpour-core/tests/fixtures/create_footprint_fab_reference_kicad10.kicad_mod"
+    );
+    assert_eq!(masked(&written), masked(kicad));
+    validate_supported_children(&parse_sexp(&written).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn fab_reference_is_centred_on_the_body_and_editable_by_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("Mixed.kicad_mod");
+    let (error, result, _) = crate::test_support::served_tool(
+        "create_footprint",
+        json!({
+            "name": "Mixed", "output": path, "fab_reference": true,
+            "body_width": 8, "body_height": 5,
+            "pads": [
+                {"number":"1", "type":"smd", "shape":"rect", "x":1, "y":1, "width":2, "height":2},
+                {"number":"2", "type":"smd", "shape":"rect", "x":5, "y":3, "width":1, "height":2, "layers":["B.Cu"]}
+            ]
+        }),
+    )
+    .await;
+    assert!(!error, "{result}");
+    let written = std::fs::read_to_string(&path).unwrap();
+    let root = parse_sexp(&written).unwrap();
+    let texts = root.find_all("fp_text");
+    assert_eq!(texts.len(), 1);
+    let text = texts[0];
+    assert_eq!(text.get(2).unwrap().as_str(), Some("${REFERENCE}"));
+    assert_eq!(text.find_str("layer"), Some("F.Fab"));
+    assert!(text.find("effects").unwrap().find("justify").is_none());
+    // Pad extents run from (0, 0) to (5.5, 4), not centred on the origin.
+    let at = text.find("at").unwrap();
+    assert_eq!((at.get_f64(1), at.get_f64(2)), (Some(2.75), Some(2.0)));
+    let id = text.find_str("uuid").unwrap();
+    assert_eq!(id.len(), 36);
+    assert_eq!(written.matches(id).count(), 1);
+    let (error, result, _) = crate::test_support::served_tool(
+        "set_footprint_graphics",
+        json!({"footprint_path": path, "mode":"delete", "selector":{"item_id":id}}),
+    )
+    .await;
+    assert!(!error, "{result}");
+    let saved = parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert!(saved.find("fp_text").is_none());
+    assert_eq!(saved.find_all("property").len(), 4);
 }
 
 /// Two writes of the same footprint differ in their UUIDs only.
@@ -675,23 +740,38 @@ async fn pin1_only_without_a_pin1_mark_is_refused_before_writing() {
     assert!(!path.exists(), "nothing is written");
 }
 
-/// A direct call is checked as a served one is: a `pin1_mark` that is not a
-/// boolean, null included, is refused, not read as `true`.
+/// Direct calls must reject non-booleans, including explicit null.
 #[tokio::test]
-async fn non_boolean_pin1_mark_is_refused_before_writing() {
+async fn non_boolean_pin1_mark_or_fab_reference_is_refused_before_writing() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("R.kicad_mod");
-    for pin1_mark in [json!("false"), serde_json::Value::Null] {
+    for (key, value) in [
+        ("pin1_mark", json!("false")),
+        ("pin1_mark", json!(null)),
+        ("fab_reference", json!("false")),
+        ("fab_reference", json!(null)),
+    ] {
         let arguments = json!({
-            "output": path, "name": "R", "pin1_mark": pin1_mark,
+            "output": path, "name": "R", (key): value,
             "pads": [{"number": "1", "type": "smd", "shape": "rect", "x": 0, "y": 0, "width": 1, "height": 1}]
         });
         let result = handle_create_footprint(&arguments, &ctx()).await.unwrap();
-        assert!(result.is_error, "{pin1_mark}: {:?}", result.content);
+        assert!(result.is_error, "{key}: {:?}", result.content);
         let refusal = copperpour_tool_api::test_support::result_json(&result);
         assert_eq!(refusal["error"]["kind"], "invalid_argument", "{refusal}");
-        assert_eq!(refusal["error"]["field"], "pin1_mark", "{refusal}");
+        assert_eq!(refusal["error"]["field"], key, "{refusal}");
         assert_eq!(refusal["error"]["reason"], "must be a boolean", "{refusal}");
-        assert!(!path.exists(), "{pin1_mark}: nothing is written");
+        assert!(!path.exists(), "{key}: nothing is written");
+        let (error, body, captured) =
+            crate::test_support::served_tool("create_footprint", arguments).await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument");
+        assert_eq!(body["error"]["field"], key);
+        assert!(body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("boolean"));
+        assert_eq!(captured, 0);
+        assert!(!path.exists());
     }
 }
