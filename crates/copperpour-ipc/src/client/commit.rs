@@ -1928,6 +1928,31 @@ mod concurrency_tests {
     }
 
     #[test]
+    fn a_failed_board_read_does_not_mark_the_client_as_staged() {
+        let mock = busy_drop();
+        mock.state
+            .lock()
+            .unwrap()
+            .faults
+            .push_back(("SaveDocumentToString", Fault::Busy));
+        let reader = KiCadIpcClient::new(&mock.address);
+        let busy = reader
+            .save_verified_board_snapshot_in(dummy_doc())
+            .unwrap_err();
+        assert!(ApiStatusError::refused_before_any_change(&busy).is_some());
+        // Another client bound to the same board drops the pending commit; the
+        // failed read returned no board data, so `reader` can read cleanly and
+        // write afterwards.
+        let cleanup = KiCadIpcClient::new(&mock.address);
+        cleanup.get_board_document().unwrap();
+        cleanup.run_commit("cleanup", |_| Ok(())).unwrap();
+        reader.save_verified_board_snapshot_in(dummy_doc()).unwrap();
+        reader
+            .update_items_in(dummy_doc(), vec![track_any("after")])
+            .unwrap();
+    }
+
+    #[test]
     fn overlapping_commits_on_same_endpoint_do_not_mix_or_collide() {
         let mock = CommitMock::start();
         let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();

@@ -306,6 +306,7 @@ impl KiCadIpcClient {
                 command_kind,
                 "Ping" | "SaveDocumentToString" | "CheckPadstackPresenceOnLayers"
             );
+        let mut staged_pending = None;
         if matches!(request_guard, gate::RequestGuard::Active(_)) {
             if let Some(pending) = gate.pending() {
                 if !read {
@@ -314,7 +315,7 @@ impl KiCadIpcClient {
                     );
                 }
                 if !matches!(command_kind, "Ping" | "GetOpenDocuments" | "GetVersion") {
-                    let _ = self.staged_read.set(pending.id);
+                    staged_pending = Some(pending.id);
                 }
             } else if !read {
                 self.check_staged_read(type_name)?;
@@ -528,6 +529,9 @@ impl KiCadIpcClient {
         }
 
         debug!("[BETA] IPC ← OK");
+        if let Some(id) = staged_pending {
+            let _ = self.staged_read.set(id);
+        }
         // A change staged in an open commit lands only when the commit is
         // published, which `end_commit_reply` records.
         if !self.commit_open.load(std::sync::atomic::Ordering::SeqCst)
