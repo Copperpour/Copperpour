@@ -1226,18 +1226,25 @@ async fn field_placements_refuse_a_symbol_with_two_fields_of_one_name() {
         style,
         ..Default::default()
     };
+    let uuids = [cse::Schematic::load(&path)
+        .unwrap()
+        .symbols
+        .get(0)
+        .unwrap()
+        .uuid
+        .clone()];
     for (why, step) in [
         (
             "position",
-            set_property_placement(&content, "R1", "Reference", &position, None),
+            set_property_placement(&content, &uuids, "R1", "Reference", &position, None),
         ),
         (
             "style through the placement step",
-            set_property_placement(&content, "R1", "Reference", &styled, None),
+            set_property_placement(&content, &uuids, "R1", "Reference", &styled, None),
         ),
         (
             "style",
-            set_property_style(&content, "R1", "Reference", &style, None),
+            set_property_style(&content, &uuids, "R1", "Reference", &style, None),
         ),
     ] {
         match step {

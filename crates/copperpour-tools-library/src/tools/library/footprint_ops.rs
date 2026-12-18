@@ -282,6 +282,7 @@ pub const SILK_PAD_CLEARANCE: f64 = 0.2;
 /// Reference and Value go.
 pub struct FootprintOutlines {
     pub(super) graphics: Vec<footprint_kicad10::Graphic>,
+    fab_center: (f64, f64),
     pub(super) reference_at: (f64, f64),
     pub(super) value_at: (f64, f64),
 }
@@ -611,6 +612,7 @@ pub fn build_footprint_graphics(
     // Reference above the courtyard, value below it.
     FootprintOutlines {
         graphics,
+        fab_center: (cx, cy),
         reference_at: (cx, cmin_y - 1.0),
         value_at: (cx, cmax_y + 1.0),
     }
@@ -721,6 +723,11 @@ pub async fn create_footprint_with_source(
                 ));
             }
         },
+    };
+    let fab_reference = match args.get("fab_reference") {
+        None => true,
+        Some(serde_json::Value::Bool(value)) => *value,
+        _ => return Ok(invalid_arg("fab_reference", "must be a boolean")),
     };
     // Only an omitted `pin1_mark` defaults; an explicit null is malformed.
     let pin1_mark = match args.get("pin1_mark") {
@@ -1002,6 +1009,7 @@ pub async fn create_footprint_with_source(
     text.push_str(&format!(
         " (attr {attr}) (duplicate_pad_numbers_are_jumpers no)"
     ));
+    let fab_center = outlines.as_ref().map(|o| o.fab_center);
     let mut graphics = outlines.map(|o| o.graphics).unwrap_or_default();
     // Use the source body in place of the generated fabrication outline, the
     // only graphic on the fab layer. When every copper pad is on the back,
@@ -1022,6 +1030,16 @@ pub async fn create_footprint_with_source(
     for graphic in &graphics {
         text.push(' ');
         text.push_str(&graphic.sexp(&new_uuid()));
+    }
+    if fab_reference && let Some(at) = fab_center {
+        text.push(' ');
+        text.push_str(&footprint_kicad10::text_sexp(
+            r#"fp_text user "${REFERENCE}""#,
+            at,
+            layers.fab,
+            false,
+            text_font,
+        ));
     }
     let nm = mm_to_nm;
     pads.sort_by(|a, b| {

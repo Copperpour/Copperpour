@@ -207,6 +207,38 @@ fn kind(body: &Value) -> &str {
 }
 
 #[tokio::test]
+async fn project_connectivity_refuses_a_second_top_level_sheet() {
+    use crate::test_support::{result_json, served_call, RecordingCaptureSink};
+    use crate::tools::sch_transfer::test_support::snapshot;
+
+    let project = Project::new(Some(both(NIL, NIL)));
+    let before = snapshot(project.dir.path());
+    let h = crate::test_handler(ServerConfig {
+        eager_toolsets: true,
+        kicad_cli: String::new(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let reports = RecordingCaptureSink::install(&h);
+    let result = served_call(
+        &h,
+        "find_single_pin_nets",
+        json!({"schematic":project.file("toplevel.kicad_sch"),"scope":"project"}),
+    )
+    .await;
+    let body = result_json(&result);
+    assert!(result.is_error, "{body}");
+    assert_eq!(kind(&body), "plan_blocked", "{body}");
+    let message = body["message"].as_str().unwrap();
+    for part in ["top-level sheets", "toplevel.kicad_sch", "second.kicad_sch"] {
+        assert!(message.contains(part), "{message}");
+    }
+    assert_eq!(snapshot(project.dir.path()), before);
+    assert!(reports.captured().is_empty());
+}
+
+#[tokio::test]
 async fn a_project_that_lists_no_second_sheet_still_refuses_it() {
     for sheets in [
         None,

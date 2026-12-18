@@ -25,13 +25,16 @@ poll, if one was taken; if none was, the call fails as below.
 
 A download that returns nothing (Freerouting has published no board yet) or fails never
 fails the call: the board taken before stands, and the next poll tries again. If no board
-had been taken when the limit is reached, the call fails as before, and its error now says
-why the last download gave no board. A board held that cannot be moved at the limit
-stays in `.copperpour-<uuid>.held.tmp.ses` beside `ses_output_path`, and the error names
-it. A limit of any length
-returns the last board taken, if there is one. A child that exits, a job that ends
-`FAILED` or `TIMED_OUT`, ten missed polls and a failed download at the `optimize_seconds`
-bound end the call as before, without the board held; a download that never returns
+was held at the limit, the call now returns `plan_blocked` instead of `handler_error`.
+It names the limit and, when known, why the last download gave no board. No SES was
+delivered. Check the diagnostics and retry with a new `ses_output_path`, increasing
+`overall_timeout_seconds` if needed (up to 86400). A board held that cannot be moved
+at the limit stays in `.copperpour-<uuid>.held.tmp.ses` beside `ses_output_path`, and
+the error names it.
+
+A child that exits, a job that ends `FAILED` or `TIMED_OUT`, ten missed polls and
+a failed download at the `optimize_seconds` bound end the call as before, without
+the board held; a download that never returns
 makes the polls after it missed polls. The limit is reached at `overall_timeout_seconds`;
 the call then waits up to three seconds for Freerouting to exit before it returns, as it
 did for the error. `job_timeout_seconds` is unchanged: a job that reaches it ends

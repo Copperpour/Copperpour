@@ -85,6 +85,8 @@ enum ItemFailure {
     },
     /// KiCad answers `AS_BUSY` to everything but the board lookup.
     Busy,
+    /// KiCad serves the live board as text that does not parse.
+    UnreadableBoard,
 }
 
 /// Serves `apply_specctra_ses` on a source project whose `.kicad_dru`
@@ -315,7 +317,9 @@ async fn serve_with_manifest_edit(
                 return None;
             }
             // The live board, with the routed items once they exist.
-            let contents = if held.creates == 0 {
+            let contents = if matches!(failure, ItemFailure::UnreadableBoard) {
+                "(kicad_pcb".to_string()
+            } else if held.creates == 0 {
                 SAVED.to_string()
             } else {
                 format!("{SAVED}\n")
@@ -509,7 +513,8 @@ async fn ses_cleanup_drop_does_not_prove_that_the_import_was_rolled_back() {
 
 /// #75: a manifest that records custom rules is refused before any
 /// route transaction, candidate or DRC, with the reason that the rules
-/// never reached the router.
+/// never reached the router: `malformed_file` on the manifest, not
+/// reported (#1621).
 #[tokio::test]
 async fn a_manifest_recording_custom_rules_is_refused_before_apply() {
     let applied = apply_with_manifest_edit(
@@ -522,8 +527,10 @@ async fn a_manifest_recording_custom_rules_is_refused_before_apply() {
     .await;
     let body = &applied.body;
     assert!(applied.result.is_error, "{body}");
-    assert_eq!(body["error"]["kind"], "handler_error");
-    assert_eq!(applied.reports, 1, "{body}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    let path = body["error"]["path"].as_str().unwrap();
+    assert!(path.ends_with("board.dsn.copperpour.json"), "{body}");
+    assert_eq!(applied.reports, 0, "{body}");
     for text in [&body["message"], &body["error"]["reason"]] {
         let text = text.as_str().unwrap();
         assert!(
@@ -538,6 +545,103 @@ async fn a_manifest_recording_custom_rules_is_refused_before_apply() {
     assert!(applied.writes.is_empty(), "{:?}", applied.writes);
     assert!(!applied.candidate_written);
     assert!(applied.checked.is_none(), "kicad-cli never ran");
+}
+
+/// A manifest that names a padstack twice, and a session that does not
+/// parse, are `malformed_file` on that file for the plan and the apply,
+/// before any route transaction, candidate or DRC, and neither is
+/// reported (#1621).
+#[tokio::test]
+async fn a_malformed_manifest_or_session_is_malformed_file_on_that_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = dir.path().join("broken.ses");
+    std::fs::write(&broken, "(session board").unwrap();
+    for tool in ["plan_specctra_ses_import", "apply_specctra_ses"] {
+        let repeated = serve_with_manifest_edit(
+            tool,
+            RULES,
+            Some(RULES),
+            json!({}),
+            r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#,
+            ItemFailure::None,
+            |manifest| manifest["padstacks"][1]["name"] = manifest["padstacks"][0]["name"].clone(),
+            true,
+        )
+        .await;
+        let body = &repeated.body;
+        assert_eq!(body["error"]["kind"], "malformed_file", "{tool}: {body}");
+        let path = body["error"]["path"].as_str().unwrap();
+        assert!(
+            path.ends_with("board.dsn.copperpour.json"),
+            "{tool}: {body}"
+        );
+        assert_eq!(
+            body["error"]["reason"], "manifest contains an empty or duplicate padstack name",
+            "{tool}: {body}"
+        );
+
+        let unparsed = serve_with_manifest_edit(
+            tool,
+            RULES,
+            Some(RULES),
+            json!({ "ses_path": broken }),
+            r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#,
+            ItemFailure::None,
+            |_| {},
+            true,
+        )
+        .await;
+        let body = &unparsed.body;
+        assert_eq!(body["error"]["kind"], "malformed_file", "{tool}: {body}");
+        assert_eq!(body["error"]["path"], broken.display().to_string());
+        let reason = body["error"]["reason"].as_str().unwrap();
+        assert!(reason.starts_with("parse Specctra SES: "), "{tool}: {body}");
+
+        for served in [repeated, unparsed] {
+            let body = &served.body;
+            assert!(served.result.is_error, "{tool}: {body}");
+            let message = body["message"].as_str().unwrap();
+            assert!(
+                message.starts_with("Specctra SES import refused: "),
+                "{tool}: {body}"
+            );
+            assert_eq!(served.reports, 0, "{tool}: {body}");
+            assert!(served.writes.is_empty(), "{tool}: {:?}", served.writes);
+            assert!(!served.candidate_written, "{tool}");
+            assert!(served.checked.is_none(), "{tool}: kicad-cli never ran");
+        }
+    }
+}
+
+/// A live board KiCad serves that does not parse is no refusal of an
+/// input: it stays `handler_error`, reported, for the plan and the apply
+/// (#1621).
+#[tokio::test]
+async fn an_unreadable_live_board_stays_a_reported_handler_error() {
+    for tool in ["plan_specctra_ses_import", "apply_specctra_ses"] {
+        let served = serve_with_manifest_edit(
+            tool,
+            RULES,
+            Some(RULES),
+            json!({}),
+            r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#,
+            ItemFailure::UnreadableBoard,
+            |_| {},
+            true,
+        )
+        .await;
+        let body = &served.body;
+        assert!(served.result.is_error, "{tool}: {body}");
+        assert_eq!(body["error"]["kind"], "handler_error", "{tool}: {body}");
+        let reason = body["error"]["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("parse KiCad board for locked-routing inventory"),
+            "{tool}: {body}"
+        );
+        assert_eq!(served.reports, 1, "{tool}: {body}");
+        assert!(served.writes.is_empty(), "{tool}: {:?}", served.writes);
+        assert!(served.checked.is_none(), "{tool}: kicad-cli never ran");
+    }
 }
 
 /// Pad-only custom rules, as `export_specctra_dsn` accepts them.
@@ -588,7 +692,8 @@ async fn recorded_pad_only_rules_plan_and_apply_with_the_full_candidate_drc() {
 }
 
 /// A rules file changed since the export, or gone, refuses the plan and
-/// the apply before any route transaction, candidate or DRC.
+/// the apply before any route transaction, candidate or DRC: `stale_target`
+/// on the board, not reported (#1621).
 #[tokio::test]
 async fn recorded_pad_only_rules_refuse_a_changed_or_missing_rules_file() {
     let changed = format!("{PAD_ONLY_RULES}(rule \"wide\" (constraint clearance (min 0.3mm)))\n");
@@ -597,7 +702,10 @@ async fn recorded_pad_only_rules_refuse_a_changed_or_missing_rules_file() {
             let served = serve_pad_only(tool, rules_at_call).await;
             let body = &served.body;
             assert!(served.result.is_error, "{tool}: {body}");
-            assert_eq!(body["error"]["kind"], "handler_error", "{tool}: {body}");
+            assert_eq!(body["error"]["kind"], "stale_target", "{tool}: {body}");
+            let target = body["error"]["target"].as_str().unwrap();
+            assert!(target.ends_with("board.kicad_pcb"), "{tool}: {body}");
+            assert_eq!(served.reports, 0, "{tool}: {body}");
             for text in [&body["message"], &body["error"]["reason"]] {
                 let text = text.as_str().unwrap();
                 assert!(

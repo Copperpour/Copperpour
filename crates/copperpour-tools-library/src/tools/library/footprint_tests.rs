@@ -2748,7 +2748,8 @@ mod required_argument_tests {
         )
         .await;
         assert!(!result.is_error, "an explicit empty pad list is a request");
-        assert!(path.exists());
+        let saved = parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert!(saved.find("fp_text").is_none());
     }
 
     #[tokio::test]

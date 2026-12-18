@@ -1,7 +1,7 @@
 //! #1567: an IPC endpoint without a PCB editor (or without `GetOpenDocuments`)
 //! must return `editor_unavailable` (`no_pcb_editor_at_endpoint` / `unknown`)
 //! with no issue report across every board-bound tool, rather than `handler_error`.
-//! `get_component_list`, `get_teardrop_settings`, and `set_teardrop_settings`
+//! `get_component_list`, `set_pad_net`, `get_teardrop_settings`, and `set_teardrop_settings`
 //! must also turn `AS_BUSY` / `AS_NOT_READY` before any standing change into
 //! retry-safe `plan_blocked` with no issue report.
 
@@ -249,6 +249,7 @@ enum TeardropFault {
     Open(ApiStatusCode),
     Version(ApiStatusCode),
     BeginCommit(ApiStatusCode),
+    BusyFromBegin,
     Refill(ApiStatusCode),
     ZoneReadAfterRefill(ApiStatusCode),
     RefillAfterEdit(ApiStatusCode),
@@ -342,6 +343,10 @@ fn spawn_teardrop_kicad(
         }
 
         let fault = held.fault;
+        if matches!(fault, TeardropFault::BusyFromBegin) && !held.writes.lock().unwrap().is_empty()
+        {
+            return status_reply(ApiStatusCode::AsBusy, &name);
+        }
         let ok_reply = |message: Option<prost_types::Any>| kiapi::common::ApiResponse {
             status: Some(kiapi::common::ApiResponseStatus {
                 status: ApiStatusCode::AsOk as i32,
@@ -559,6 +564,34 @@ async fn get_component_list_unready_kicad_is_plan_blocked_without_report() {
             "{status:?} must not report: {reports:?}"
         );
     }
+}
+
+/// A busy readback does not erase the refusal to open the commit.
+#[tokio::test]
+async fn a_busy_begin_blocks_the_served_pad_net_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("teardrops_kicad10.kicad_pcb");
+    std::fs::write(&board, TEARDROP_PCB).unwrap();
+    let (server, writes) = spawn_teardrop_kicad(&board, TeardropFault::BusyFromBegin);
+    let (is_error, body, reports) = served_call(
+        server.address(),
+        "set_pad_net",
+        json!({"board": board, "reference": "R1", "pad_number": "2", "net_name": "VCC"}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("KiCad is busy (AS_BUSY), so nothing was applied"),
+        "{body}"
+    );
+    assert!(message.contains("BeginCommit"), "{body}");
+    assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
+    assert_eq!(body["recovery"]["retry_safe"], true, "{body}");
+    assert!(reports.is_empty(), "{reports:?}");
+    assert_eq!(*writes.lock().unwrap(), ["BeginCommit"]);
+    assert_eq!(std::fs::read_to_string(board).unwrap(), TEARDROP_PCB);
 }
 
 #[tokio::test]

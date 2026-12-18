@@ -408,20 +408,31 @@ fn command_output(output: &std::process::Output) -> String {
         .join("\n")
 }
 
+/// Budget for `java -version`, which starts the JVM without loading a JAR.
+const JAVA_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Budget for `check_freerouting`'s `-help` JAR probe. Booting the full
+/// Freerouting fat JAR needs the same startup budget as the MCP server
+/// itself, not the short `java -version` budget (#1622).
+const FREEROUTING_PROBE_TIMEOUT: std::time::Duration = mcp::STARTUP_TIMEOUT;
+
 async fn run_java_command(
     command: &mut tokio::process::Command,
+    timeout: std::time::Duration,
 ) -> anyhow::Result<std::process::Output> {
     command.kill_on_drop(true);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(10), command.output())
+    let output = tokio::time::timeout(timeout, command.output())
         .await
-        .map_err(|_| anyhow::anyhow!("Java command timed out after 10 seconds"))??;
+        .map_err(|_| {
+            anyhow::anyhow!("Java command timed out after {} seconds", timeout.as_secs())
+        })??;
     Ok(output)
 }
 
 async fn java_version(
     command: &mut tokio::process::Command,
 ) -> anyhow::Result<std::process::Output> {
-    run_java_command(command.arg("-version")).await
+    run_java_command(command.arg("-version"), JAVA_VERSION_TIMEOUT).await
 }
 
 fn old_java_message(java: &Path, found: u32, required: u32) -> String {
@@ -477,7 +488,7 @@ pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>(
                         settings_checked is false when the settings could not be read back from Freerouting (no get_effective_settings): the routing then runs unchecked." },
                     "job_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Freerouting's own job limit. A job that reaches it ends TIMED_OUT and Freerouting refuses its output: the routing is lost. To bound the optimizer, use optimize_seconds." },
                     "optimize_seconds": { "type": "integer", "minimum": 0, "maximum": 86399, "description": "Once routing is complete and the optimizer has started (optimizer_enabled), let it run this many seconds, then keep the best board found so far and stop the job (final_state OPTIMIZATION_STOPPED). Detection reads Freerouting's log; without it the optimizer runs to its end. overall_timeout_seconds still bounds the whole call (see there); its default leaves 900 s for routing on top of optimize_seconds. At most 86399: overall_timeout_seconds is at most 86400 and must exceed it." },
-                    "overall_timeout_seconds": { "type": "integer", "minimum": 10, "maximum": 86400, "description": "Hard limit on the whole call, routing and optimizer together. At every poll while the job runs, the call takes the board Freerouting has last published. A job that ends before the limit is returned as usual; if the limit is reached first, the call returns the last board taken, written to ses_output_path, and the job is killed: success false, final_state OVERALL_TIMEOUT, since the call did not get the job's final output. That board can be older than the router's latest pass: when Freerouting restores an earlier board while routing (every fourth pass from the eighth, or on a strict_drc rejection), the published board stops advancing until that pass loop ends; and when a loop stops incomplete, Freerouting's fallback attempts (on by default; router_settings autorouter.fallback_strategies \"none\" turns them off) start again from the input, so the last board taken can be an early board of an attempt, worse than one taken before. unrouted_connections and last_activity come from Freerouting's log when the board was taken and can differ from it; poll_count is the poll that took it, elapsed_seconds the time at the limit. If no board had been taken by then (Freerouting had published none, or every download was refused or failed), the call fails. Default 900, plus optimize_seconds when that is given, at most 86400. With optimize_seconds, it must exceed optimize_seconds, whether or not the optimizer runs (optimizer_enabled), since the optimizer window opens only once routing is done; a call that breaks this is refused before Java starts." }
+                    "overall_timeout_seconds": { "type": "integer", "minimum": 10, "maximum": 86400, "description": "Hard limit on the whole call, routing and optimizer together. At every poll while the job runs, the call takes the board Freerouting has last published. A job that ends before the limit is returned as usual; if the limit is reached first, the call returns the last board taken, written to ses_output_path, and the job is killed: success false, final_state OVERALL_TIMEOUT, since the call did not get the job's final output. That board can be older than the router's latest pass: when Freerouting restores an earlier board while routing (every fourth pass from the eighth, or on a strict_drc rejection), the published board stops advancing until that pass loop ends; and when a loop stops incomplete, Freerouting's fallback attempts (on by default; router_settings autorouter.fallback_strategies \"none\" turns them off) start again from the input, so the last board taken can be an early board of an attempt, worse than one taken before. unrouted_connections and last_activity come from Freerouting's log when the board was taken and can differ from it; poll_count is the poll that took it, elapsed_seconds the time at the limit. If no board was held at the limit, the call returns plan_blocked with no SES. Default 900, plus optimize_seconds when that is given, at most 86400. With optimize_seconds, it must exceed optimize_seconds, whether or not the optimizer runs (optimizer_enabled), since the optimizer window opens only once routing is done; a call that breaks this is refused before Java starts." }
                 },
                 "required": ["dsn_path", "ses_output_path"]
             }),
@@ -490,6 +501,13 @@ pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>(
 pub async fn check_freerouting<F: copperpour_tool_api::tools::ContextFlavor>(
     args: &serde_json::Value,
     _ctx: &copperpour_tool_api::tools::ToolContext<F>,
+) -> anyhow::Result<CallToolResult> {
+    check_freerouting_with_probe_timeout(args, FREEROUTING_PROBE_TIMEOUT).await
+}
+
+async fn check_freerouting_with_probe_timeout(
+    args: &serde_json::Value,
+    probe_timeout: std::time::Duration,
 ) -> anyhow::Result<CallToolResult> {
     match resolve_freerouting_jar(args) {
         FreeroutingJar::SuppliedPathIsNotAFile(path) => Ok(CallToolResult::json(&json!({
@@ -573,7 +591,7 @@ pub async fn check_freerouting<F: copperpour_tool_api::tools::ContextFlavor>(
                 // logs the version first.
                 FREEROUTING_PROBE_ARG,
             ]);
-            let freerouting = run_java_command(&mut freerouting_command).await;
+            let freerouting = run_java_command(&mut freerouting_command, probe_timeout).await;
             let (version_checked, version_output) = match freerouting {
                 Ok(output) => (output.status.success(), command_output(&output)),
                 Err(error) => (false, error.to_string()),
@@ -986,8 +1004,22 @@ pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
 /// Settings Freerouting did not apply are the caller's to fix, so they come
 /// back as `invalid_argument` on `router_settings`, found by downcasting. So
 /// do refused DSN and SES paths and confirmed Java prerequisite failures.
-/// Unexpected startup and job failures stay reportable.
+/// An overall timeout without a board is retryable. Unexpected startup and
+/// job failures stay reportable.
 fn routing_failed(error: anyhow::Error) -> anyhow::Result<CallToolResult> {
+    if let Some(timeout) = error.downcast_ref::<mcp::NoBoardAtTimeout>() {
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::PlanBlocked {
+                operation: "route_specctra_dsn".to_string(),
+                reasons: vec![timeout.to_string()],
+            },
+            format!(
+                "{timeout}\nNo SES was delivered. Check the diagnostics and retry with a new \
+                 ses_output_path. If the job needs more time, increase overall_timeout_seconds \
+                 up to 86400."
+            ),
+        ));
+    }
     if let Some(refused) = mcp::InputRefused::in_error(&error) {
         return Ok(CallToolResult::error_kind(
             refused.kind.clone(),
@@ -2784,11 +2816,93 @@ mod freerouting_tests {
             .await
             .unwrap();
         let body = response_json(&result);
-        assert_eq!(body["available"], true);
-        assert_eq!(body["engine_found"], true);
-        assert_eq!(body["native_mcp_available"], true);
-        assert_eq!(body["bridge_available"], true);
-        assert!(body["native_mcp_tool_count"].as_u64().unwrap() >= 6);
-        assert!(body["server_protocol_version"].as_str().is_some());
+        assert_eq!(body["available"], true, "{body}");
+        assert_eq!(body["engine_found"], true, "{body}");
+        assert_eq!(body["native_mcp_available"], true, "{body}");
+        assert_eq!(body["bridge_available"], true, "{body}");
+        assert!(
+            body["native_mcp_tool_count"].as_u64().unwrap() >= 6,
+            "{body}"
+        );
+        assert!(body["server_protocol_version"].as_str().is_some(), "{body}");
+    }
+
+    #[test]
+    fn freerouting_probe_timeout_matches_startup_budget() {
+        // Externally promised budgets (#1622): 10s for bare `java -version`,
+        // 30s for booting the Freerouting JAR with `-help` (matching MCP startup).
+        assert_eq!(JAVA_VERSION_TIMEOUT, std::time::Duration::from_secs(10));
+        assert_eq!(
+            FREEROUTING_PROBE_TIMEOUT,
+            std::time::Duration::from_secs(30)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_freerouting_honors_the_jar_probe_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _env = crate::java_runtime::JAVA_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        let jar = java_25_jar(temp.path());
+        let bin = temp.path().join("jdk").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let java = bin.join("java");
+        std::fs::write(
+            &java,
+            "#!/bin/sh\n\
+             if [ \"$1\" = -version ]; then echo 'openjdk version \"25.0.1\" 2025-10-21' >&2; exit 0; fi\n\
+             for last; do :; done\n\
+             if [ \"$last\" = -help ]; then\n\
+               sleep 2\n\
+               echo '2026-11-28 07:58:17.477 INFO   Freerouting v2.6.0 (build-date: 2026-11-25)'; exit 0\n\
+             fi\n\
+             exit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let previous = std::env::var_os("JAVA_HOME");
+        // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test.
+        unsafe { std::env::set_var("JAVA_HOME", temp.path().join("jdk")) };
+        let args = json!({ "jar_path": jar });
+        let timed_out = block_on(check_freerouting_with_probe_timeout(
+            &args,
+            std::time::Duration::from_secs(1),
+        ));
+        let succeeded = block_on(check_freerouting_with_probe_timeout(
+            &args,
+            std::time::Duration::from_secs(5),
+        ));
+        match previous {
+            // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test.
+            Some(value) => unsafe { std::env::set_var("JAVA_HOME", value) },
+            // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test.
+            None => unsafe { std::env::remove_var("JAVA_HOME") },
+        }
+
+        let timed_out_body = response_json(&timed_out.unwrap());
+        assert_eq!(timed_out_body["available"], false, "{timed_out_body}");
+        assert_eq!(timed_out_body["java_available"], true, "{timed_out_body}");
+        assert_eq!(timed_out_body["version_checked"], false, "{timed_out_body}");
+        assert_eq!(
+            timed_out_body["version_output"], "Java command timed out after 1 seconds",
+            "{timed_out_body}"
+        );
+        let note = timed_out_body["note"].as_str().unwrap();
+        assert!(note.contains("-help"), "{timed_out_body}");
+        assert!(note.contains("did not run"), "{timed_out_body}");
+
+        let succeeded_body = response_json(&succeeded.unwrap());
+        assert_eq!(succeeded_body["available"], true, "{succeeded_body}");
+        assert_eq!(succeeded_body["version_checked"], true, "{succeeded_body}");
+        assert_eq!(
+            succeeded_body["freerouting_version"], "2.6.0",
+            "{succeeded_body}"
+        );
+        assert!(succeeded_body.get("note").is_none(), "{succeeded_body}");
     }
 }

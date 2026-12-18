@@ -11,8 +11,8 @@ use anyhow::Context;
 use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::layers::{flip_layer, CopperStack, FlipLayerError};
 use copperpour_sexp::writer::{
-    apply_edits, as_written_into, find_balanced_block, find_direct_child_blocks, read_consistent,
-    write_atomic_if_unchanged,
+    apply_edits, as_written_into, find_balanced_block, find_direct_child_blocks,
+    read_consistent_with_stage, write_atomic_if_unchanged,
 };
 use copperpour_sexp::SexpEdit;
 use serde_json::json;
@@ -35,11 +35,15 @@ pub(super) fn footprint_references(content: &str) -> anyhow::Result<HashSet<Stri
         .collect())
 }
 
+pub(crate) fn read_closed_board(path: &Path) -> Result<String, ClosedBoardError> {
+    read_consistent_with_stage(path).map_err(|error| ClosedBoardError::Io(error.into()))
+}
+
 pub(super) fn board_contains_reference(
     board_path: &Path,
     reference: &str,
 ) -> Result<bool, ClosedBoardError> {
-    let content = read_consistent(board_path).map_err(|e| ClosedBoardError::Io(e.into()))?;
+    let content = read_closed_board(board_path)?;
     if let Err(reason) = check_single_board_form(&content) {
         return Err(ClosedBoardError::Unusable(reason.to_string()));
     }
@@ -97,13 +101,22 @@ pub(crate) enum ClosedBoardError {
     Io(anyhow::Error),
 }
 
+/// Only a staged document read can justify a read refusal. The same I/O
+/// error can also come from the lock file or the replacement writer.
+pub(crate) fn board_read_refusal(
+    error: anyhow::Error,
+    path: &Path,
+) -> anyhow::Result<CallToolResult> {
+    use copperpour_sexp::DocumentReadError;
+    let error = match error.downcast::<DocumentReadError>()? {
+        DocumentReadError::Lock(error) => return Err(error.into()),
+        DocumentReadError::Document(error) => anyhow::Error::new(error),
+    };
+    crate::tools::sexp_read_refusal_in_chain(&error, path, "Board file", "Cannot read board")
+        .ok_or(error)
+}
+
 impl ClosedBoardError {
-    /// The result to hand back: something the caller can act on, with the
-    /// board untouched. Missing (`NotFound`) and non-UTF-8 (`InvalidData`)
-    /// board reads return an `Ok` refusal (`file_not_found` / `malformed_file`);
-    /// remaining read, parse, writer and I/O errors return `Err` so dispatch
-    /// classifies readback mismatches, revision conflicts, KiCad editor locks,
-    /// and other I/O failures the same way as for other board writers.
     pub(crate) fn into_result(self, board_path: &Path) -> anyhow::Result<CallToolResult> {
         Ok(match self {
             Self::ReferenceNotFound(reference) => CallToolResult::error_kind(
@@ -157,23 +170,7 @@ impl ClosedBoardError {
                 },
                 format!("Refusing to flip: {reason}. The board file was not modified."),
             ),
-            // Missing or non-UTF-8 board files are a caller-actionable refusal
-            // before any write. Remaining writer and I/O errors go back to
-            // dispatch so it classifies readback mismatches, revision
-            // conflicts, KiCad editor locks, and other I/O failures uniformly
-            // (#418, #419, #1025, #1127).
-            Self::Io(error) => {
-                if let Some(refusal) = crate::tools::sexp_read_refusal_in_chain(
-                    &error,
-                    board_path,
-                    "Board file",
-                    "Cannot read board",
-                ) {
-                    refusal
-                } else {
-                    return Err(error);
-                }
-            }
+            Self::Io(error) => return board_read_refusal(error, board_path),
         })
     }
 }
@@ -183,7 +180,7 @@ pub(super) fn update_closed_board_footprint(
     reference: &str,
     update: FootprintPlacementUpdate,
 ) -> Result<(), ClosedBoardError> {
-    let content = read_consistent(board_path).map_err(|e| ClosedBoardError::Io(e.into()))?;
+    let content = read_closed_board(board_path)?;
     let updated = prepare_closed_board_footprint_update(&content, reference, update)?;
     persist_board_replacement(board_path, &content, &updated)
         .map_err(|e| ClosedBoardError::Io(e.into()))?;
@@ -194,8 +191,7 @@ pub(crate) fn update_closed_board_footprints(
     board_path: &Path,
     placements: &[copperpour_ipc::types::IpcFootprintPlacement],
 ) -> Result<Vec<copperpour_ipc::types::IpcFootprintPlacement>, ClosedBoardError> {
-    let content =
-        read_consistent(board_path).map_err(|error| ClosedBoardError::Io(error.into()))?;
+    let content = read_closed_board(board_path)?;
     let (updated, applied) = place_closed_board_footprints(&content, placements)?;
     persist_board_replacement(board_path, &content, &updated)
         .map_err(|error| ClosedBoardError::Io(error.into()))?;
@@ -261,33 +257,31 @@ pub(super) fn closed_board_dry_run(
     updates: &[(String, FootprintPlacementUpdate)],
     reason: &NoLiveBoard,
 ) -> anyhow::Result<CallToolResult> {
-    let planned = read_consistent(board_path)
-        .map_err(|error| ClosedBoardError::Io(error.into()))
-        .and_then(|content| {
-            let mut updated = content.clone();
-            for (reference, update) in updates {
-                updated = prepare_closed_board_footprint_update(&updated, reference, *update)?;
-            }
-            updates
-                .iter()
-                .map(|(reference, _)| {
-                    let pose = |text: &str| {
-                        footprint_root_at(text, reference)
-                            .map(|(x, y, rotation)| json!({ "x": x, "y": y, "rotation": rotation }))
-                    };
-                    match (pose(&content), pose(&updated)) {
-                        (Some(current), Some(target)) => Ok(json!({
-                            "reference": reference,
-                            "current": current,
-                            "target": target,
-                        })),
-                        _ => Err(ClosedBoardError::Unusable(format!(
-                            "footprint '{reference}' has no readable root placement"
-                        ))),
-                    }
-                })
-                .collect::<Result<Vec<_>, _>>()
-        });
+    let planned = read_closed_board(board_path).and_then(|content| {
+        let mut updated = content.clone();
+        for (reference, update) in updates {
+            updated = prepare_closed_board_footprint_update(&updated, reference, *update)?;
+        }
+        updates
+            .iter()
+            .map(|(reference, _)| {
+                let pose = |text: &str| {
+                    footprint_root_at(text, reference)
+                        .map(|(x, y, rotation)| json!({ "x": x, "y": y, "rotation": rotation }))
+                };
+                match (pose(&content), pose(&updated)) {
+                    (Some(current), Some(target)) => Ok(json!({
+                        "reference": reference,
+                        "current": current,
+                        "target": target,
+                    })),
+                    _ => Err(ClosedBoardError::Unusable(format!(
+                        "footprint '{reference}' has no readable root placement"
+                    ))),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()
+    });
     match planned {
         Ok(placements) => Ok(CallToolResult::json(&json!({
             "dry_run": true,
@@ -311,11 +305,9 @@ pub(super) fn closed_board_flip_dry_run(
     target_layer: &str,
     reason: &NoLiveBoard,
 ) -> anyhow::Result<CallToolResult> {
-    let changed = read_consistent(board_path)
-        .map_err(|error| ClosedBoardError::Io(error.into()))
-        .and_then(|content| {
-            prepare_closed_board_footprint_side(&content, reference, kiid, target_layer)
-        });
+    let changed = read_closed_board(board_path).and_then(|content| {
+        prepare_closed_board_footprint_side(&content, reference, kiid, target_layer)
+    });
     match changed {
         Ok((_, changed)) => Ok(CallToolResult::json(&json!({
             "dry_run": true,
@@ -1090,7 +1082,7 @@ pub(super) fn set_closed_board_footprint_side(
     kiid: Option<&str>,
     target_layer: &str,
 ) -> Result<bool, ClosedBoardError> {
-    let content = read_consistent(board_path).map_err(|e| ClosedBoardError::Io(e.into()))?;
+    let content = read_closed_board(board_path)?;
     let (updated, changed) =
         prepare_closed_board_footprint_side(&content, reference, kiid, target_layer)?;
     if changed {

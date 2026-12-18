@@ -85,7 +85,8 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          deleted and returns a plan_revision; apply with dry_run=false and that \
          plan_revision as expected_plan_revision. Before writing it refuses a contour that \
          does not close exactly, a line or arc of 0.001 mm or less, and primitives that \
-         cross or touch other than at their shared joint. A contour inside an outline is a \
+         cross or touch other than at their shared joint, and any plan while a \
+         footprint's Edge.Cuts cannot be placed. A contour inside an outline is a \
          cut-out; 'contours' gives each contour's role and the references of the \
          footprints that close it. \
          Edge.Cuts shapes owned by footprints are left alone and counted; those that close \
@@ -1001,6 +1002,9 @@ struct EdgeCuts {
     footprint_edges: Vec<FootprintEdge>,
     /// The curves among them, which no contour's way on may meet.
     footprint_curves: Vec<FootprintCurve>,
+    /// Footprints owning Edge.Cuts shapes whose placement does not read, each
+    /// with the reason: their shapes are in neither list above.
+    unplaced_footprints: Vec<String>,
 }
 
 /// A line or an arc a footprint owns on Edge.Cuts, where KiCad places it on
@@ -1047,20 +1051,27 @@ fn on_edge_cuts(node: &SexpNode) -> bool {
 
 /// Where KiCad places a footprint-local point when it reads the board: turned
 /// by the footprint's angle, then moved to its position (`parsePCB_SHAPE`).
-fn footprint_place(footprint: &SexpNode) -> Option<impl Fn(Point) -> Point + use<>> {
-    let at = footprint.find("at")?;
-    let (x, y) = (mm_to_nm(at.get_f64(1)?), mm_to_nm(at.get_f64(2)?));
-    let angle = at.get_f64(3).unwrap_or(0.0);
-    Some(move |(px, py): Point| {
+/// The placement is `(at x y [rot])`, or KiCad 10.99's `(transform …)`; one
+/// this cannot follow, or beyond the board's range, is refused with its reason.
+fn footprint_place(footprint: &SexpNode) -> Result<impl Fn(Point) -> Point + use<>, String> {
+    let (x, y, angle) =
+        copperpour_sexp::board::footprint_placement(footprint).map_err(|e| e.to_string())?;
+    let nm = |mm: f64| board_coordinate_nm(mm).ok_or_else(|| beyond_board_limit(mm));
+    let (x, y) = (nm(x)?, nm(y)?);
+    Ok(move |(px, py): Point| {
         let (px, py) = rotate_point(px, py, angle);
-        (px + x, py + y)
+        (px.saturating_add(x), py.saturating_add(y))
     })
 }
 
-/// A footprint's Edge.Cuts line or arc where KiCad places it when it reads
-/// the board. `None` for another shape.
-fn footprint_edge(footprint: &SexpNode, shape: &SexpNode) -> Option<FootprintEdge> {
-    let geometry = shape_geometry(shape)?.map(footprint_place(footprint)?);
+/// A footprint's Edge.Cuts line or arc, `place`d where KiCad places it when it
+/// reads the board. `None` for another shape.
+fn footprint_edge(
+    footprint: &SexpNode,
+    shape: &SexpNode,
+    place: &impl Fn(Point) -> Point,
+) -> Option<FootprintEdge> {
+    let geometry = shape_geometry(shape)?.map(place);
     Some(FootprintEdge {
         reference: footprint_reference(footprint).unwrap_or_default(),
         uuid: shape.find_str("uuid").unwrap_or_default().to_string(),
@@ -1071,7 +1082,11 @@ fn footprint_edge(footprint: &SexpNode, shape: &SexpNode) -> Option<FootprintEdg
 /// A footprint's Edge.Cuts curve by its ends, the first and last of its four
 /// `pts` (`parsePCB_SHAPE`), where KiCad places them. `None` for another
 /// shape.
-fn footprint_curve(footprint: &SexpNode, shape: &SexpNode) -> Option<FootprintCurve> {
+fn footprint_curve(
+    footprint: &SexpNode,
+    shape: &SexpNode,
+    place: &impl Fn(Point) -> Point,
+) -> Option<FootprintCurve> {
     if shape.head()? != "fp_curve" {
         return None;
     }
@@ -1080,7 +1095,6 @@ fn footprint_curve(footprint: &SexpNode, shape: &SexpNode) -> Option<FootprintCu
         return None;
     };
     let point = |xy: &SexpNode| Some((mm_to_nm(xy.get_f64(1)?), mm_to_nm(xy.get_f64(2)?)));
-    let place = footprint_place(footprint)?;
     Some(FootprintCurve {
         reference: footprint_reference(footprint).unwrap_or_default(),
         uuid: shape.find_str("uuid").unwrap_or_default().to_string(),
@@ -1095,6 +1109,7 @@ fn read_edge_cuts(content: &str) -> EdgeCuts {
     let mut footprint_shapes = 0;
     let mut footprint_edges = Vec::new();
     let mut footprint_curves = Vec::new();
+    let mut unplaced_footprints = Vec::new();
     for (start, end) in find_direct_child_blocks(content, "kicad_pcb") {
         let block = &content[start..end];
         if !block.contains(EDGE_CUTS) {
@@ -1105,16 +1120,34 @@ fn read_edge_cuts(content: &str) -> EdgeCuts {
         };
         if tag == "footprint" {
             if let Ok(footprint) = parse_sexp(block) {
-                for child in footprint.children().unwrap_or_default() {
-                    if child
-                        .head()
-                        .is_some_and(|head| FOOTPRINT_SHAPE_TAGS.contains(&head))
-                        && on_edge_cuts(child)
-                    {
-                        footprint_shapes += 1;
-                        footprint_edges.extend(footprint_edge(&footprint, child));
-                        footprint_curves.extend(footprint_curve(&footprint, child));
+                let edges: Vec<&SexpNode> = footprint
+                    .children()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|child| {
+                        child
+                            .head()
+                            .is_some_and(|head| FOOTPRINT_SHAPE_TAGS.contains(&head))
+                            && on_edge_cuts(child)
+                    })
+                    .collect();
+                footprint_shapes += edges.len();
+                if edges.is_empty() {
+                    continue;
+                }
+                match footprint_place(&footprint) {
+                    Ok(place) => {
+                        for child in edges {
+                            footprint_edges.extend(footprint_edge(&footprint, child, &place));
+                            footprint_curves.extend(footprint_curve(&footprint, child, &place));
+                        }
                     }
+                    Err(reason) => unplaced_footprints.push(format!(
+                        "footprint {} owns Edge.Cuts shapes but its placement does not read: {reason}",
+                        footprint_reference(&footprint)
+                            .as_deref()
+                            .unwrap_or("without a reference")
+                    )),
                 }
             }
             continue;
@@ -1141,7 +1174,29 @@ fn read_edge_cuts(content: &str) -> EdgeCuts {
         footprint_shapes,
         footprint_edges,
         footprint_curves,
+        unplaced_footprints,
     }
+}
+
+/// The refusal when a footprint's Edge.Cuts shapes could not be placed: a
+/// contour checked without them could cross them.
+fn unplaced_footprints_refusal(existing: &EdgeCuts) -> Option<CallToolResult> {
+    if existing.unplaced_footprints.is_empty() {
+        return None;
+    }
+    let reasons = existing.unplaced_footprints.clone();
+    let message = format!(
+        "{}. A new outline cannot be checked against Edge.Cuts that are not placed; \
+         nothing was planned or written.",
+        reasons.join("; ")
+    );
+    Some(CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: "replace_board_outline".to_string(),
+            reasons,
+        },
+        message,
+    ))
 }
 
 /// What a dry run promises an apply: the board's Edge.Cuts shapes as read
@@ -1412,6 +1467,9 @@ fn replace_live(
 ) -> anyhow::Result<CallToolResult> {
     let before = client.save_document_to_string_in(document.clone())?;
     let existing = read_edge_cuts(&before);
+    if let Some(refusal) = unplaced_footprints_refusal(&existing) {
+        return Ok(refusal);
+    }
     let checked = match check_contours(
         contours,
         &existing.footprint_edges,
@@ -1517,6 +1575,9 @@ fn replace_in_file(
 ) -> anyhow::Result<CallToolResult> {
     let content = read_consistent(board_path)?;
     let existing = read_edge_cuts(&content);
+    if let Some(refusal) = unplaced_footprints_refusal(&existing) {
+        return Ok(refusal);
+    }
     let checked = match check_contours(
         contours,
         &existing.footprint_edges,
@@ -2208,6 +2269,14 @@ mod tests {
     const MECH1_BACK: &str = include_str!(
         "../../../copperpour-sexp/tests/fixtures/footprint_outline_kicad10/mech1_back.kicad_pcb"
     );
+    /// The same two boards re-saved by KiCad 10.99, which places a footprint
+    /// with `(transform …)` (`kicad_10_99_footprint_frame/README.md`).
+    const MECH1_ROTATED_10_99: &str = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/mech1_rotated.kicad_pcb"
+    );
+    const MECH1_BACK_10_99: &str = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/mech1_back.kicad_pcb"
+    );
     /// CURVE1 alone at (100, 100): its Edge.Cuts are a 20 mm square whose left
     /// side is a Bézier, from (90, 110) to (90, 90).
     const CURVE_OUTLINE: &str = include_str!(
@@ -2454,6 +2523,18 @@ mod tests {
             (
                 "flipped and turned",
                 MECH1_BACK,
+                (15.476298, 22.796806, 184.523701, 177.203193),
+                (97.852725, 114.118624, 121.788291, 131.862136),
+            ),
+            (
+                "turned, KiCad 10.99",
+                MECH1_ROTATED_10_99,
+                (15.476298, 22.796806, 184.523702, 177.203194),
+                (78.21171, 114.118624, 102.147274, 131.862137),
+            ),
+            (
+                "flipped and turned, KiCad 10.99",
+                MECH1_BACK_10_99,
                 (15.476298, 22.796806, 184.523701, 177.203193),
                 (97.852725, 114.118624, 121.788291, 131.862136),
             ),
@@ -2897,7 +2978,7 @@ mod tests {
         board: std::path::PathBuf,
         held: Arc<Mutex<Held>>,
         log: Arc<Mutex<Vec<String>>>,
-        _server: crate::test_support::MockIpcServer,
+        server: crate::test_support::MockIpcServer,
         ctx: ToolContext,
     }
 
@@ -2919,7 +3000,7 @@ mod tests {
             board,
             held,
             log,
-            _server: server,
+            server,
             ctx,
         }
     }
@@ -3165,5 +3246,136 @@ mod tests {
             "{}",
             body(&result)
         );
+    }
+
+    /// MECH1 as KiCad 10.99 saved it, its placement made one the tool cannot
+    /// follow, each with the reason the refusal gives.
+    fn mech1_unplaced() -> [(&'static str, String, &'static str); 7] {
+        let transform = "\t\t(transform\n\t\t\t(translate 100 100)\n\t\t\t(rotate 30)\n\t\t\t(scale 1 1)\n\t\t)\n";
+        let edit = |from: &str, to: &str| {
+            assert_eq!(MECH1_ROTATED_10_99.matches(from).count(), 1, "{from}");
+            MECH1_ROTATED_10_99.replace(from, to)
+        };
+        [
+            (
+                "a stretch",
+                edit("(scale 1 1)", "(scale 2 1)"),
+                "MECH1 owns Edge.Cuts shapes but its placement does not read: footprint transform scale 2 1 is not supported",
+            ),
+            (
+                "beyond the board's range",
+                edit("(translate 100 100)", "(translate 1e300 100)"),
+                "mm is beyond the",
+            ),
+            (
+                "not a number",
+                edit("(translate 100 100)", "(translate nan 100)"),
+                "MECH1 owns Edge.Cuts shapes but its placement does not read: footprint x is not a finite number",
+            ),
+            (
+                "no placement",
+                edit(transform, ""),
+                "MECH1 owns Edge.Cuts shapes but its placement does not read: footprint has no position",
+            ),
+            (
+                "a flip",
+                edit(transform, &format!("{transform}\t\t(flip yes)\n")),
+                "MECH1 owns Edge.Cuts shapes but its placement does not read: footprint (flip ...) placement is not supported",
+            ),
+            (
+                "both forms",
+                edit(transform, &format!("\t\t(at 100 100 30)\n{transform}")),
+                "MECH1 owns Edge.Cuts shapes but its placement does not read: footprint has both (at ...) and (transform ...)",
+            ),
+            (
+                "no reference",
+                edit("(property \"Reference\" \"MECH1\"", "(property \"Ref\" \"MECH1\"")
+                    .replace("(scale 1 1)", "(scale 2 1)"),
+                "footprint without a reference owns Edge.Cuts shapes but its placement does not read",
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn footprint_edge_cuts_whose_placement_does_not_read_refuse_the_plan() {
+        for (case, edited, reason) in mech1_unplaced() {
+            let existing = read_edge_cuts(&edited);
+            assert_eq!(existing.footprint_shapes, 27, "{case}");
+            assert!(existing.footprint_edges.is_empty(), "{case}");
+            assert_eq!(existing.unplaced_footprints.len(), 1, "{case}");
+
+            let (_dir, board) = board_file(&edited);
+            let (is_error, answer, captured) = crate::test_support::served_tool(
+                "replace_board_outline",
+                json!({"board": board, "contours": [half_disc(0.0, 100.0, 0.0)]}),
+            )
+            .await;
+            assert!(is_error, "{case}: {answer}");
+            assert_eq!(answer["error"]["kind"], "plan_blocked", "{case}: {answer}");
+            assert!(answer.to_string().contains(reason), "{case}: {answer}");
+            assert_eq!(captured, 0, "{case}: {answer}");
+            assert_eq!(std::fs::read_to_string(&board).unwrap(), edited, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_footprint_unplaced_after_the_dry_run_refuses_the_apply() {
+        let live = live_holding(MECH1_ROTATED_10_99, 0);
+        let handler = crate::test_handler(copperpour_tool_api::tools::ServerConfig {
+            ipc_address: live.server.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .expect("handler builds");
+        let capture_sink = crate::test_support::RecordingCaptureSink::install(&handler);
+        let contours = json!([half_disc(0.0, 100.0, 0.0)]);
+        let plan = crate::test_support::served_call(
+            &handler,
+            "replace_board_outline",
+            json!({"board": live.board, "contours": contours}),
+        )
+        .await;
+        let plan_body = body(&plan);
+        assert!(!plan.is_error, "{plan_body}");
+        assert_eq!(plan_body["source"], "ipc", "{plan_body}");
+        assert_eq!(capture_sink.captured().len(), 0);
+        let (_, edited, reason) = mech1_unplaced().into_iter().next().unwrap();
+        live.held.lock().unwrap().text = edited.clone();
+        let result = crate::test_support::served_call(
+            &handler,
+            "replace_board_outline",
+            json!({
+                "board": live.board,
+                "contours": contours,
+                "dry_run": false,
+                "expected_plan_revision": plan_body["plan_revision"]
+            }),
+        )
+        .await;
+        assert!(result.is_error, "{}", body(&result));
+        let answer = body(&result);
+        assert_eq!(answer["error"]["kind"], "plan_blocked", "{answer}");
+        assert!(
+            answer["error"]["reasons"]
+                .as_array()
+                .is_some_and(|reasons| reasons
+                    .iter()
+                    .any(|r| r.as_str().is_some_and(|s| s.contains(reason)))),
+            "{answer}"
+        );
+        assert!(
+            answer["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(reason)),
+            "{answer}"
+        );
+        assert_eq!(capture_sink.captured().len(), 0, "{answer}");
+        let log = live.log.lock().unwrap();
+        assert!(
+            !log.iter().any(|command| command == "BeginCommit"),
+            "{log:?}"
+        );
+        assert_eq!(live.held.lock().unwrap().text, edited);
     }
 }

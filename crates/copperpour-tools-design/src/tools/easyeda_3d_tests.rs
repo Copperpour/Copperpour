@@ -210,11 +210,26 @@ async fn model_missing_metadata_does_not_download_or_write() {
 
 #[tokio::test]
 async fn model_conflict_and_post_write_uncertainty_survive_import_response() {
-    for uncertain in [false, true] {
+    for kind in [
+        "conflict",
+        "mutation_outcome_uncertain",
+        #[cfg(unix)]
+        "file_not_found",
+    ] {
+        let uncertain = kind == "mutation_outcome_uncertain";
         let dir = tempfile::tempdir().unwrap();
         let fp = footprint(dir.path());
         let ctx = ctx();
         let before = std::fs::read(&fp).unwrap();
+        let mode = fp.metadata().unwrap().permissions();
+        #[cfg(unix)]
+        if kind == "file_not_found" {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fp, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::File::open(&fp).is_ok() {
+                continue; // Privileged users can still read mode 000.
+            }
+        }
         let result = attach_easyeda_3d_model_with(
             &shapes(),
             [4000., 3000.],
@@ -226,22 +241,21 @@ async fn model_conflict_and_post_write_uncertainty_survive_import_response() {
                 let ctx = &ctx;
                 let fp = &fp;
                 async move {
-                    if uncertain {
-                        let result =
-                            crate::tools::footprint_models::handle_set_footprint_models(&args, ctx)
-                                .await?;
-                        assert!(!result.is_error);
-                        // Inject the writer's typed readback failure after a real write.
-                        Err(
-                            copperpour_sexp::SexpError::ReadbackMismatch { path: fp.clone() }
-                                .into(),
-                        )
-                    } else {
-                        Ok(crate::tools::revision_conflict_result(
+                    if kind == "conflict" {
+                        return Ok(crate::tools::revision_conflict_result(
                             fp,
                             "test attachment",
-                        ))
+                        ));
                     }
+                    let result =
+                        crate::tools::footprint_models::handle_set_footprint_models(&args, ctx)
+                            .await?;
+                    if !uncertain {
+                        return Ok(result);
+                    }
+                    assert!(!result.is_error);
+                    // Inject the writer's typed readback failure after a real write.
+                    Err(copperpour_sexp::SexpError::ReadbackMismatch { path: fp.clone() }.into())
                 }
             },
         )
@@ -250,19 +264,12 @@ async fn model_conflict_and_post_write_uncertainty_survive_import_response() {
         let final_result = import_partial_failure(
             body_of(&result),
             &dir.path().join("parts.kicad_sym"),
-            &fp,
+            Some(&fp),
             None,
         );
         assert!(final_result.is_error);
         let body = body_of(&final_result);
-        assert_eq!(
-            body["error"]["kind"],
-            if uncertain {
-                "mutation_outcome_uncertain"
-            } else {
-                "conflict"
-            }
-        );
+        assert_eq!(body["error"]["kind"], kind, "{body}");
         assert_eq!(
             body["model_3d"]["status"],
             if uncertain { "uncertain" } else { "error" }
@@ -270,7 +277,13 @@ async fn model_conflict_and_post_write_uncertainty_survive_import_response() {
         assert_eq!(body["success"], false);
         assert_eq!(body["imported"]["placement"], "not_attempted");
         assert_eq!(body["model_3d"]["retry_safe"], false);
+        assert_eq!(body["model_3d"]["asset_state"], "published");
+        assert!(body["model_3d"]["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("Inspect"));
         assert!(PathBuf::from(body["model_3d"]["path"].as_str().unwrap()).is_file());
+        std::fs::set_permissions(&fp, mode).unwrap();
         assert_eq!(std::fs::read(&fp).unwrap() == before, !uncertain);
     }
 }

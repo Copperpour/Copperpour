@@ -104,44 +104,24 @@ pub fn is_directory_read_error(path: &std::path::Path, error: &copperpour_sexp::
 
 /// Read and parse a saved schematic sheet, returning its source and tree
 /// together so both come from the exact revision the caller acts on. A
-/// missing sheet is `file_not_found`, a directory is `invalid_argument` on
+/// missing or access-denied sheet is `file_not_found`, a directory is `invalid_argument` on
 /// `schematic`, and a non-UTF-8, unparseable, or non-`kicad_sch` sheet is
 /// `malformed_file` (#1416). This is the one staged read behind both the
 /// schematic analysis readers and [`load_schematic_or_refusal`], so they
 /// cannot classify the same damaged sheet differently.
 ///
-/// A lock-stage failure propagates as `Err` (`handler_error`, captured),
-/// even when it is `NotFound`: an unusable lock state root (for example
-/// `COPPERPOUR_STATE_DIR` under `/proc`) fails `create_dir_all` with ENOENT
-/// for a sheet that exists, so classifying it would report a missing sheet
-/// that is present and keep the failure out of issue capture. Other I/O
-/// errors propagate the same way, as in [`read_file_or_refusal`].
+/// A lock-stage failure propagates as `Err`, as in [`read_file_or_refusal`].
+/// Dispatch reports an unavailable lock directory as `conflict`.
 ///
 /// Do **not** use this helper for post-write readback: a failure after
 /// replacement must return `mutation_outcome_uncertain`, not a refusal.
 pub fn load_schematic_tree_or_refusal(
     path: &std::path::Path,
 ) -> anyhow::Result<Result<(String, copperpour_sexp::SexpNode), CallToolResult>> {
-    let read = match copperpour_sexp::read_consistent_with_stage(path) {
-        Err(copperpour_sexp::DocumentReadError::Lock(error)) => return Err(error.into()),
-        Err(copperpour_sexp::DocumentReadError::Document(error))
-            if is_directory_read_error(path, &error) =>
-        {
-            return Ok(Err(invalid_arg(
-                "schematic",
-                format!(
-                    "expected a schematic file, got a directory: '{}'",
-                    path.display()
-                ),
-            )));
-        }
-        read => read.map_err(copperpour_sexp::SexpError::from),
+    let content = match copperpour_sexp::read_consistent_with_stage(path) {
+        Ok(content) => content,
+        Err(error) => return Ok(Err(schematic_read_error(path, error)?)),
     };
-    let content =
-        match classify_required_file_read(read, path, "Schematic", "Cannot read schematic")? {
-            Ok(content) => content,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
     let tree = match copperpour_sexp::parse_sexp(&content) {
         Ok(tree) => tree,
         Err(error) => {
@@ -165,6 +145,27 @@ pub fn load_schematic_tree_or_refusal(
         )));
     }
     Ok(Ok((content, tree)))
+}
+
+fn schematic_read_error(
+    path: &std::path::Path,
+    error: copperpour_sexp::DocumentReadError,
+) -> anyhow::Result<CallToolResult> {
+    if let copperpour_sexp::DocumentReadError::Document(error) = &error
+        && is_directory_read_error(path, error)
+    {
+        return Ok(invalid_arg(
+            "schematic",
+            format!(
+                "expected a schematic file, got a directory: '{}'",
+                path.display()
+            ),
+        ));
+    }
+    Ok(
+        classify_staged_required_file_read(Err(error), path, "Schematic", "Cannot read schematic")?
+            .expect_err("a failed read cannot supply content"),
+    )
 }
 
 /// Read and parse a saved schematic sheet for a mutation handler, returning

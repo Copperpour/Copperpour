@@ -382,6 +382,99 @@ async fn import_svg_logo_unreadable_or_malformed_svg_adds_no_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn board_page_fit_refusals_leave_the_report_store_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.kicad_pcb");
+    let empty = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    let wrong = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/page_fit_custom_marked.kicad_wks");
+    let before = std::fs::read(&wrong).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let reporter = handler.issue_reporter();
+    let config = reporter.effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (error, body) = call_tool(&handler, "load_toolset", json!({"name":"pcb_export"})).await;
+    assert!(!error, "{body}");
+    let name = "check_board_page_fit";
+    #[cfg(unix)]
+    {
+        // A symlink loop fails the document read, not the format check.
+        let link = dir.path().join("loop.kicad_pcb");
+        std::os::unix::fs::symlink(&link, &link).unwrap();
+        let (error, body) = call_tool(&handler, name, json!({"board":link})).await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Tool error: IO error:"),
+            "{body}"
+        );
+        assert_eq!(reporter.list_pending().len(), 1);
+    }
+    let reports = || {
+        reporter
+            .list_pending()
+            .into_iter()
+            .map(|r| (r.id, r.count))
+            .collect::<Vec<_>>()
+    };
+    let initial = reports();
+    for (args, kind, message) in [
+        (
+            json!({"board":dir.path()}),
+            "invalid_argument",
+            "expected a .kicad_pcb",
+        ),
+        (
+            json!({"board":""}),
+            "invalid_argument",
+            "expected a .kicad_pcb",
+        ),
+        (
+            json!({"board":missing}),
+            "file_not_found",
+            "missing.kicad_pcb",
+        ),
+        (
+            json!({"board":wrong}),
+            "malformed_file",
+            "expected a kicad_pcb",
+        ),
+        (
+            json!({"board":empty.path()}),
+            "malformed_file",
+            "Cannot check page fit",
+        ),
+        (
+            json!({"board":wrong,"board_source":"live"}),
+            "invalid_argument",
+            "board_source",
+        ),
+    ] {
+        let (error, body) = call_tool(&handler, name, args).await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], kind, "{body}");
+        assert!(
+            body["message"].as_str().unwrap().contains(message),
+            "{body}"
+        );
+        assert_eq!(reports(), initial);
+    }
+    assert!(!missing.exists());
+    assert_eq!(empty.as_file().metadata().unwrap().len(), 0);
+    assert_eq!(std::fs::read(wrong).unwrap(), before);
+    assert!(events.lock().unwrap().is_empty());
+}
+
 /// #1573: with no KiCad holding the board, a missing board or a directory
 /// given as the board is refused on the saved-file path and files no report;
 /// both used to be a captured `handler_error`.
@@ -483,6 +576,188 @@ async fn find_tools_non_boolean_include_schema_adds_no_report() {
         "{body}"
     );
     assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+}
+
+/// #1631: even a late source failure must refuse the earlier edit, not
+/// become a local batch error with successful siblings written to disk.
+#[tokio::test]
+async fn style_from_refusals_neither_write_nor_capture_a_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    for name in ["sch_components", "sch_batch"] {
+        let (error, body) = call_tool(&handler, "load_toolset", json!({"name":name})).await;
+        assert!(!error, "{body}");
+    }
+
+    let ecc83 = dir.path().join("ecc83.kicad_sch");
+    let bank = dir.path().join("bank.kicad_sch");
+    // Inject an instance-only collision and corrupt original placements.
+    // The editor would otherwise turn a bad stored angle into zero on move.
+    let demo = include_str!("fixtures/ecc83_multiunit.kicad_sch");
+    let (_alias_dir, alias) = copperpour_tool_api::test_support::temp_file(
+        "alias.kicad_sch",
+        demo.replacen("(reference \"R3\")", "(reference \"R1\")", 1),
+    );
+    let (_bad_dir, bad_angle) = copperpour_tool_api::test_support::temp_file(
+        "bad_angle.kicad_sch",
+        demo.replacen("(at 157.48 85.09 90)", "(at 157.48 85.09 bad)", 1),
+    );
+    let (_extra_dir, extra) = copperpour_tool_api::test_support::temp_file(
+        "extra.kicad_sch",
+        demo.replacen("(at 157.48 85.09 180)", "(at 157.48 85.09 180 90)", 1),
+    );
+    let (_target_dir, target) = copperpour_tool_api::test_support::temp_file(
+        "target.kicad_sch",
+        demo.replacen("(at 157.48 85.09 180)", "(at 157.48 85.09 bad)", 1),
+    );
+    let (_short_dir, short) = copperpour_tool_api::test_support::temp_file(
+        "truncated.kicad_sch",
+        &demo[..demo.find("(lib_symbols").unwrap()],
+    );
+    let r1 = demo.find("(property \"Reference\" \"R1\"").unwrap();
+    let sizes = ["(size bad 1.1)", "(size -1 1.1)", "(size 1.1 0)"].map(|size| {
+        let changed = demo[r1..].replacen("(size 1.27 1.27)", size, 1);
+        copperpour_tool_api::test_support::temp_file(
+            "size.kicad_sch",
+            format!("{}{changed}", &demo[..r1]),
+        )
+    });
+    std::fs::copy("tests/fixtures/ecc83_multiunit.kicad_sch", &ecc83).unwrap();
+    std::fs::copy(
+        "tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch",
+        &bank,
+    )
+    .unwrap();
+    let cases = [
+        (
+            &short,
+            json!({"reference":"R2","style_from":"R1"}),
+            "malformed_file",
+            "truncated.kicad_sch",
+        ),
+        (
+            &target,
+            json!({"reference":"R1","style_from":"R2"}),
+            "malformed_file",
+            "invalid placement for 'R1'",
+        ),
+        (
+            &alias,
+            json!({"reference":"R2","style_from":"R1"}),
+            "ambiguous_target",
+            "style_from R1",
+        ),
+        (
+            &bad_angle,
+            json!({"reference":"R2","style_from":"R1"}),
+            "malformed_file",
+            "invalid placement for 'Value'",
+        ),
+        (
+            &extra,
+            json!({"reference":"R2","style_from":"R1"}),
+            "malformed_file",
+            "invalid placement for 'R1'",
+        ),
+        (
+            &ecc83,
+            json!({"reference":"R2","style_from":"R99"}),
+            "stale_target",
+            "R99",
+        ),
+        (
+            &ecc83,
+            json!({"reference":"R2","style_from":"U1","unit":1}),
+            "ambiguous_target",
+            "style_from U1",
+        ),
+        (
+            &bank,
+            json!({"reference":"R4","style_from":"R3"}),
+            "ambiguous_target",
+            "sheet instances",
+        ),
+        (
+            &ecc83,
+            json!({"reference":"U1","style_from":"R2"}),
+            "invalid_argument",
+            "target unit",
+        ),
+        (
+            &ecc83,
+            json!({"reference":"U1","style_from":"R2","unit":4}),
+            "invalid_argument",
+            "no placed unit 4",
+        ),
+        (
+            &ecc83,
+            json!({"reference":"R2","style_from":" "}),
+            "invalid_argument",
+            "non-empty reference",
+        ),
+        (
+            &ecc83,
+            json!({"reference":"R2","style_from":null}),
+            "invalid_argument",
+            "style_from",
+        ),
+    ];
+    let bad_sizes = sizes.iter().map(|(_, sheet)| {
+        (
+            sheet,
+            json!({"reference":"R2","style_from":"R1"}),
+            "malformed_file",
+            "invalid text size for 'Reference'",
+        )
+    });
+    for (sheet, mut edit, kind, diagnostic) in cases.into_iter().chain(bad_sizes) {
+        let before = std::fs::read(sheet).unwrap();
+        edit["value"] = json!("must not land");
+        let mut single = edit.clone();
+        single["schematic"] = json!(sheet);
+        let batch = json!({"schematic":sheet, "edits":[
+            {"reference":edit["reference"],"dnp":true}, edit
+        ]});
+        for (tool, args) in [
+            ("edit_schematic_component", single),
+            ("batch_edit_schematic_components", batch),
+        ] {
+            let (error, body) = call_tool(&handler, tool, args).await;
+            assert!(error, "{tool}: {body}");
+            assert_eq!(body["error"]["kind"], kind, "{body}");
+            assert!(
+                body["message"].as_str().unwrap().contains(diagnostic),
+                "{body}"
+            );
+            if kind == "ambiguous_target" {
+                assert!(body["error"]["candidates"].as_array().unwrap().len() > 1);
+            }
+            if kind == "invalid_argument" {
+                let field = if edit["reference"] == "U1" {
+                    "unit"
+                } else {
+                    "style_from"
+                };
+                let prefix = if tool == "edit_schematic_component" {
+                    ""
+                } else {
+                    "edits[1]."
+                };
+                assert_eq!(body["error"]["field"], format!("{prefix}{field}"), "{body}");
+            }
+            assert_eq!(std::fs::read(sheet).unwrap(), before);
+            assert!(handler.issue_reporter().list_pending().is_empty());
+        }
+    }
     assert!(events.lock().unwrap().is_empty());
 }
 
@@ -1428,31 +1703,36 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
     use std::fs::{self, File, Permissions};
     use std::io::ErrorKind;
     use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
 
     // The cooperative reader takes its lock directory from the environment.
     // Set it only for this test's subprocess, outside the parallel test runner.
     const CHILD_FIXTURE: &str = "COPPERPOUR_TEST_SCHEMATIC_PERMISSION_FIXTURE";
     let Some(fixture) = std::env::var_os(CHILD_FIXTURE) else {
         let fixture = tempfile::tempdir().unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "schematic_analysis_permission_denied_distinguishes_document_and_lock",
-                "--nocapture",
-            ])
-            .env(CHILD_FIXTURE, fixture.path())
-            .env("COPPERPOUR_STATE_DIR", fixture.path())
-            .env("HOME", fixture.path())
-            .env("COPPERPOUR_HOME", fixture.path())
-            .env("XDG_CONFIG_HOME", fixture.path())
-            .env("XDG_DATA_HOME", fixture.path())
-            .env("XDG_CACHE_HOME", fixture.path())
-            .env("XDG_STATE_HOME", fixture.path())
-            .env("COPPERPOUR_ISSUE_REPORTING", "1")
-            .env("DO_NOT_TRACK", "1")
-            .output()
-            .unwrap();
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "schematic_analysis_permission_denied_distinguishes_document_and_lock",
+                    "--nocapture",
+                ])
+                .env(CHILD_FIXTURE, fixture.path())
+                .env("COPPERPOUR_STATE_DIR", fixture.path())
+                .env("HOME", fixture.path())
+                .env("COPPERPOUR_HOME", fixture.path())
+                .env("XDG_CONFIG_HOME", fixture.path())
+                .env("XDG_DATA_HOME", fixture.path())
+                .env("XDG_CACHE_HOME", fixture.path())
+                .env("XDG_STATE_HOME", fixture.path())
+                .env("COPPERPOUR_ISSUE_REPORTING", "1")
+                .env("DO_NOT_TRACK", "1")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("permission test subprocess timed out")
+        .unwrap();
         // A failed assertion in the child can leave one of these unreadable.
         for name in ["directory.kicad_sch", "locks"] {
             let path = fixture.path().join(name);
@@ -1491,11 +1771,14 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
         File::open(&directory).unwrap_err().kind(),
         ErrorKind::PermissionDenied
     );
-    let (handler, events) = make_handler(
+    let (handler, events) = make_handler_with_server_config(
         IssueReportingConfig::default(),
         fixture.join("reports"),
         None,
-        None,
+        ServerConfig {
+            ipc_address: format!("ipc://{}", fixture.join("no-kicad.sock").display()),
+            ..Default::default()
+        },
     )
     .await;
     let config = handler.issue_reporter().effective_config();
@@ -1526,7 +1809,23 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
         ErrorKind::PermissionDenied
     );
     let (is_error, body) = call_tool(&handler, "list_schematic_wires", args).await;
+    let (project_error, project) = call_tool(
+        &handler,
+        "find_single_pin_nets",
+        json!({"schematic":file, "scope":"project"}),
+    )
+    .await;
     fs::set_permissions(&locks, Permissions::from_mode(0o700)).unwrap();
+    assert!(project_error, "{project}");
+    assert_eq!(project["error"]["kind"], "conflict", "{project}");
+    assert_eq!(
+        project["error"]["paths"],
+        json!([locks.display().to_string()])
+    );
+    assert!(project["message"]
+        .as_str()
+        .unwrap()
+        .contains("COPPERPOUR_STATE_DIR"));
     assert!(is_error, "{body}");
     assert_eq!(body["error"]["kind"], "conflict", "lock: {body}");
     assert_eq!(
@@ -1543,23 +1842,89 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
     );
     assert!(handler.issue_reporter().list_pending().is_empty());
 
-    let (is_error, body) =
-        call_tool(&handler, "list_schematic_wires", json!({"schematic": file})).await;
+    let board = fixture.join("board.kicad_pcb");
+    let original = include_bytes!("fixtures/specctra_two_resistors.kicad_pcb");
+    fs::write(&board, original).unwrap();
+    fs::set_permissions(&board, Permissions::from_mode(0o000)).unwrap();
+    for toolset in ["pcb_components", "pcb_board"] {
+        let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": toolset})).await;
+        assert!(!is_error, "{body}");
+    }
+    let move_args = json!({"board": board, "reference": "R1", "x": 10, "y": 20});
+    for (tool, path, args) in [
+        ("list_schematic_wires", &file, json!({"schematic": file})),
+        ("move_component", &board, move_args.clone()),
+        (
+            "add_mounting_hole",
+            &board,
+            json!({"board": board, "x": 10, "y": 20, "drill_diameter": 2.2, "reference": "H1"}),
+        ),
+    ] {
+        let (is_error, body) = call_tool(&handler, tool, args).await;
+        assert!(is_error, "{tool}: {body}");
+        assert_eq!(body["error"]["kind"], "file_not_found", "{tool}: {body}");
+        assert_eq!(body["error"]["path"], json!(path));
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("exists but could not be read"), "{body}");
+        assert!(message.contains("read permissions"), "{body}");
+        assert!(handler.issue_reporter().list_pending().is_empty());
+    }
+    fs::set_permissions(&board, Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(&board).unwrap(), original);
+
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/project_connectivity_kicad10");
+    let sheets = ["channels.kicad_sch", "cell.kicad_sch", "gate.kicad_sch"];
+    for name in sheets {
+        fs::copy(source.join(name), directory.join(name)).unwrap();
+    }
+    let root = directory.join("channels.kicad_sch");
+    let child = directory.join("cell.kicad_sch");
+    for (deny, failed, state) in [
+        (&child, &child, "exists but could not be read"),
+        (&directory, &root, "do not assume it is missing"),
+    ] {
+        let permissions = fs::metadata(deny).unwrap().permissions();
+        fs::set_permissions(deny, Permissions::from_mode(0o000)).unwrap();
+        let (is_error, body) = call_tool(
+            &handler,
+            "find_single_pin_nets",
+            json!({"schematic":root, "scope":"project"}),
+        )
+        .await;
+        fs::set_permissions(deny, permissions).unwrap();
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+        assert_eq!(body["error"]["path"], json!(failed));
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains(state), "{body}");
+        assert!(message.contains("read permissions"), "{body}");
+        assert!(message.contains(failed.to_str().unwrap()), "{body}");
+        assert!(handler.issue_reporter().list_pending().is_empty());
+    }
+    for name in sheets {
+        assert_eq!(
+            fs::read(directory.join(name)).unwrap(),
+            fs::read(source.join(name)).unwrap()
+        );
+    }
+
+    // Deny the lock file itself, not the document or lock directory.
+    for entry in fs::read_dir(&locks).unwrap() {
+        fs::set_permissions(entry.unwrap().path(), Permissions::from_mode(0o000)).unwrap();
+    }
+    let (is_error, body) = call_tool(&handler, "move_component", move_args).await;
     assert!(is_error, "{body}");
-    assert_eq!(
-        body["error"]["kind"], "handler_error",
-        "regular file: {body}"
-    );
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    assert_eq!(fs::read(&board).unwrap(), original);
     let pending = handler.issue_reporter().list_pending();
     assert_eq!(pending.iter().map(|report| report.count).sum::<u32>(), 1);
     assert!(pending.iter().all(|report| {
-        report.payload.tool.as_deref() == Some("list_schematic_wires")
+        report.payload.tool.as_deref() == Some("move_component")
             && report.payload.error_kind.as_deref() == Some("handler_error")
     }));
     assert!(events.lock().unwrap().is_empty());
-    println!(
-        "Verified directory refusal, lock-directory conflict, and captured permission failure"
-    );
+    println!("Verified document refusals, lock-directory conflict and captured lock-file denial");
 }
 
 #[tokio::test]

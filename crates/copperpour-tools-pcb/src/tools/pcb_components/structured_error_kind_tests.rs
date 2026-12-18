@@ -493,8 +493,16 @@ async fn place_component_malformed_closed_board_reports_malformed_file() {
 }
 
 #[test]
-fn closed_board_io_not_found_does_not_swallow_readback_or_conflict() {
+fn closed_board_read_refusals_do_not_swallow_writer_errors() {
     let path = Path::new("board.kicad_pcb");
+
+    for kind in [
+        std::io::ErrorKind::NotFound,
+        std::io::ErrorKind::PermissionDenied,
+    ] {
+        let writer = ClosedBoardError::Io(copperpour_sexp::SexpError::Io(kind.into()).into());
+        assert!(writer.into_result(path).is_err(), "writer: {kind}");
+    }
 
     let conflict = ClosedBoardError::Io(
         copperpour_sexp::SexpError::Conflict {

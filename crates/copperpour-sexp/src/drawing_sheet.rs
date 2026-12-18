@@ -24,6 +24,27 @@ impl DrawingArea {
     /// Recognize the conventional repeated frame and explicitly marked title
     /// block. Unmarked rectangles are indistinguishable from arbitrary artwork.
     pub fn custom(paper_mm: (f64, f64), worksheet: &SexpNode) -> Result<Self, &'static str> {
+        let outer = Self::margins(paper_mm, worksheet)?;
+        let frame = Self::frame(worksheet, outer)?;
+        let title_block = Self::title_block(worksheet, outer)?;
+        Self { frame, title_block }.validate()
+    }
+
+    /// Either rectangle alone can prove a conflict, but cannot prove a fit.
+    pub fn custom_rectangles(
+        paper_mm: (f64, f64),
+        worksheet: &SexpNode,
+    ) -> (Option<Bbox>, Option<Bbox>) {
+        let Ok(outer) = Self::margins(paper_mm, worksheet) else {
+            return (None, None);
+        };
+        (
+            Self::frame(worksheet, outer).ok().filter(valid),
+            Self::title_block(worksheet, outer).ok().filter(valid),
+        )
+    }
+
+    fn margins(paper_mm: (f64, f64), worksheet: &SexpNode) -> Result<Bbox, &'static str> {
         if !matches!(worksheet.head(), Some("kicad_wks" | "page_layout")) {
             return Err("invalid_worksheet");
         }
@@ -35,14 +56,16 @@ impl DrawingArea {
                 .filter(|v| v.is_finite() && *v >= 0.0)
                 .ok_or("invalid_worksheet_margin")
         };
-        let outer = (
+        Ok((
             margin("left_margin")?,
             margin("top_margin")?,
             w - margin("right_margin")?,
             h - margin("bottom_margin")?,
-        );
-        let rectangles = worksheet.find_all("rect");
-        let frame = unique(rectangles.iter().filter_map(|rect| {
+        ))
+    }
+
+    fn frame(worksheet: &SexpNode, outer: Bbox) -> Result<Bbox, &'static str> {
+        unique(worksheet.find_all("rect").into_iter().filter_map(|rect| {
             if rect.find("option").is_some()
                 || rect.find_f64("repeat") != Some(2.0)
                 || rectangle(rect, outer, (0.0, 0.0)) != Some(outer)
@@ -56,8 +79,11 @@ impl DrawingArea {
             )?;
             (contains(outer, inner) && inner != outer).then_some(inner)
         }))
-        .ok_or("unrecognized_frame")?;
-        let title = unique(rectangles.into_iter().filter(|rect| {
+        .ok_or("unrecognized_frame")
+    }
+
+    fn title_block(worksheet: &SexpNode, outer: Bbox) -> Result<Bbox, &'static str> {
+        let title = unique(worksheet.find_all("rect").into_iter().filter(|rect| {
             rect.find_str("comment")
                 .is_some_and(|s| s.eq_ignore_ascii_case("rect around the title block"))
         }))
@@ -67,14 +93,12 @@ impl DrawingArea {
         {
             return Err("unrecognized_title_block");
         }
-        let title_block = rectangle(title, outer, (0.0, 0.0)).ok_or("unrecognized_title_block")?;
-        Self { frame, title_block }.validate()
+        rectangle(title, outer, (0.0, 0.0)).ok_or("unrecognized_title_block")
     }
 
     fn validate(self) -> Result<Self, &'static str> {
-        let valid =
-            |(l, t, r, b): Bbox| [l, t, r, b].into_iter().all(f64::is_finite) && l < r && t < b;
-        if valid(self.frame) && valid(self.title_block) && contains(self.frame, self.title_block) {
+        if valid(&self.frame) && valid(&self.title_block) && contains(self.frame, self.title_block)
+        {
             Ok(self)
         } else {
             Err("invalid_worksheet_geometry")
@@ -82,7 +106,12 @@ impl DrawingArea {
     }
 }
 
-fn plotted_size((w, h): (f64, f64)) -> Result<(f64, f64), &'static str> {
+fn valid(&(l, t, r, b): &Bbox) -> bool {
+    [l, t, r, b].into_iter().all(f64::is_finite) && l < r && t < b
+}
+
+/// KiCad plots drawing sheets on a whole-mil page.
+pub fn plotted_size((w, h): (f64, f64)) -> Result<(f64, f64), &'static str> {
     let mils = |mm: f64| (mm / 0.0254).round() * 0.0254;
     let (w, h) = (mils(w), mils(h));
     if [w, h].into_iter().all(|v| v.is_finite() && v > 0.0) {

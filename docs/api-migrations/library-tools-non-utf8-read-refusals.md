@@ -41,4 +41,5 @@ good copy of the library or table (for example from version control or
 a backup), or find and re-encode the invalid bytes as UTF-8, and retry.
 Do not resave a non-UTF-8 file in KiCad without checking the diff:
 KiCad 10.0.8 loads it and silently drops the text holding the invalid
-byte. Other I/O failures still return `handler_error`.
+byte. Denied document reads and Windows sharing violations return
+`file_not_found`; check access before retrying.

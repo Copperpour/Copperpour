@@ -2519,7 +2519,7 @@ async fn verify_with_kicad(plan: &Plan, cli_path: &str) -> Result<Option<Verifie
     }))
 }
 
-fn verify_netlist_sheet_coverage(
+pub(super) fn verify_netlist_sheet_coverage(
     tree: roxmltree::Node<'_, '_>,
     instances: &BTreeMap<String, PathBuf>,
 ) -> Result<()> {
@@ -2696,7 +2696,9 @@ type PinPartition = BTreeSet<(String, String)>;
 type NetNames = BTreeMap<PinPartition, String>;
 type NetlistPartitions = (BTreeMap<(String, String), Vec<String>>, NetNames);
 
-fn netlist_partitions(tree: roxmltree::Node<'_, '_>) -> Result<(NetlistPartitions, NetNames)> {
+pub(super) fn netlist_partitions(
+    tree: roxmltree::Node<'_, '_>,
+) -> Result<(NetlistPartitions, NetNames)> {
     ensure!(tree.has_tag_name("export"), "Unexpected KiCad netlist root");
     let mut components = BTreeMap::new();
     for component in xml_child(tree, "components")

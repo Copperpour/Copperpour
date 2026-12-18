@@ -14,7 +14,9 @@ during board lookup.
   that name it and the item (such as `zone`) for the others.
 - Tools whose failures use the shared IPC result, such as `move_via`,
   `delete_via`, `add_via` and `route_trace`, and reads through it.
-  `error.operation` is `live_board_request`.
+  `error.operation` is `live_board_request`. This also covers `edit_component`,
+  `find_component`, `get_component_list`, `list_board_footprint_graphics`,
+  `edit_board_footprint_graphic`, `delete_component` and `duplicate_component`.
 - `edit_board_text`, `edit_footprint_field`, `plan_specctra_ses_import` and
   `apply_specctra_ses` use their tool names as `error.operation`.
   `set_footprint_field_style` uses its tool name for live edit refusals and

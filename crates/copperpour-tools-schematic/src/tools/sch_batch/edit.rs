@@ -13,6 +13,7 @@ use crate::tools::sch_components::is_dnp_property;
 use crate::tools::sch_components::plan_batch_field_placements;
 use crate::tools::sch_components::set_dnp_attribute;
 use crate::tools::sch_components::set_property_value;
+use crate::tools::sch_components::style_source;
 use crate::tools::sch_components::validate_field_placement_unit_scope;
 use crate::tools::sch_components::verify_component_mutation_intents;
 use crate::tools::sch_components::ComponentMutationIntent;
@@ -70,7 +71,11 @@ pub(super) async fn handle_batch_edit(
     let mut final_fields: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut final_dnp = BTreeMap::new();
 
-    for edit_spec in &edits_arr {
+    for (index, edit_spec) in edits_arr.iter().enumerate() {
+        let source = match style_source(&sch_path, &expected, edit_spec, Some(index)) {
+            Ok(source) => source,
+            Err(error) => return Ok(error),
+        };
         let reference = match edit_spec["reference"].as_str() {
             Some(r) => r,
             None => {
@@ -90,9 +95,8 @@ pub(super) async fn handle_batch_edit(
             continue;
         }
 
-        if edit_spec["field_placements"].is_object()
-            && let Err(error) = field_placement_unit(edit_spec)
-        {
+        let places_fields = edit_spec["field_placements"].is_object() || source.is_some();
+        if places_fields && let Err(error) = field_placement_unit(edit_spec) {
             errors.push(format!(
                 "'{reference}': {}",
                 placement_error_message(&error)
@@ -219,9 +223,15 @@ pub(super) async fn handle_batch_edit(
             }
         }
 
-        if edit_spec["field_placements"].is_object() {
+        if places_fields {
             let mut candidate = content.clone();
-            match plan_batch_field_placements(&sch_path, &mut candidate, reference, edit_spec) {
+            match plan_batch_field_placements(
+                &sch_path,
+                &mut candidate,
+                reference,
+                edit_spec,
+                source,
+            ) {
                 Ok(plan) => {
                     errors.extend(
                         plan.errors

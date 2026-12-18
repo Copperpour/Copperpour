@@ -578,6 +578,28 @@ pub fn board_outline_bbox(tree: &SexpNode) -> Option<(f64, f64, f64, f64)> {
     board_outline_shape(tree).bbox()
 }
 
+/// Like KiCad's `BOARD::ComputeBoundingBox(true)`, merge the stroked boxes of
+/// Edge.Cuts shapes on both the board and its footprints, without chaining them.
+pub fn board_edges_bbox(tree: &SexpNode) -> Option<crate::bounds::Bbox> {
+    use crate::bounds::shape_bbox;
+
+    let mut outline = None;
+    for edge in tree.children()?.iter().filter(|n| {
+        n.head().is_some_and(|tag| EDGE_TAGS.contains(&tag))
+            && n.find_str("layer") == Some("Edge.Cuts")
+    }) {
+        outline = Some(merge_bbox(outline, shape_bbox(edge, None)?));
+    }
+    for fp in footprints(tree) {
+        for edge in fp.children()?.iter().filter(|n| is_footprint_edge_shape(n)) {
+            let (fx, fy, rot) = footprint_root_at(fp)?;
+            let place = |x, y| crate::geometry::transform_pad(x, y, fx, fy, rot);
+            outline = Some(merge_bbox(outline, shape_bbox(edge, Some(&place))?));
+        }
+    }
+    outline
+}
+
 /// Bbox of a single edge graphic; `None` when a load-bearing coordinate is
 /// missing or non-finite.
 fn graphic_bbox(node: &SexpNode, head: &str) -> Option<(f64, f64, f64, f64)> {
@@ -990,6 +1012,23 @@ pub fn footprint_placement(fp: &SexpNode) -> Result<(f64, f64, f64), FootprintPl
             Ok((x, y, rot))
         }
     }
+}
+
+/// The first board file version (KiCad 10.99's `FIRST_FP_AFFINE_TRANSFORM`)
+/// that writes a footprint's own zone outlines and `(point …)`s in the
+/// footprint's frame, as it writes its pads and graphics. Earlier files wrote
+/// them in board coordinates. A zone's `filled_polygon`s are in board
+/// coordinates in both.
+pub const FOOTPRINT_FRAME_ZONES_VERSION: u32 = 20260616;
+
+/// Whether `board`, a parsed `(kicad_pcb …)`, writes its footprints' zone
+/// outlines and points in the footprint's frame
+/// ([`FOOTPRINT_FRAME_ZONES_VERSION`]). A board without a `(version …)` is
+/// read as an older one.
+pub fn footprint_zones_in_footprint_frame(board: &SexpNode) -> bool {
+    board
+        .find_f64("version")
+        .is_some_and(|version| version >= f64::from(FOOTPRINT_FRAME_ZONES_VERSION))
 }
 
 /// Which side the footprint's own `(layer …)` puts it on. A footprint layer

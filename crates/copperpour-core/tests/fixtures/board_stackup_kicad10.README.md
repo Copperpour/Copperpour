@@ -32,7 +32,7 @@ Measured against **KiCad 10.0.6** on Ubuntu 24.04 (Linux).
 
 ## What the tests rely on
 
-Every value above that `set_board_stackup` does not set: the mask's material,
+Every value above that the call leaves out: the mask's material,
 εr and loss tangent, the silkscreen's material, the dielectric's color and
 thickness lock, the edge settings. They stand where a call leaves them; the
 thickness, 0.012 + 0.035 + 1.488 + 0.035 + 0.012 mm, is the stack's sum.

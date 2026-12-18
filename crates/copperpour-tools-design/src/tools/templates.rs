@@ -1064,7 +1064,14 @@ async fn wire_template_connections(
                 format!("nets already written: {}", written.join(", "))
             }
         };
-        let result = match crate::tools::sch_batch::handle_batch_connect_to_net(&args, ctx).await {
+        #[cfg(all(test, unix))]
+        let restore = tests::deny_net_read(sch_path);
+        let result = crate::tools::sch_batch::handle_batch_connect_to_net(&args, ctx).await;
+        #[cfg(all(test, unix))]
+        if let Some(mode) = restore {
+            std::fs::set_permissions(sch_path, mode).unwrap();
+        }
+        let result = match result {
             Ok(result) => result,
             Err(error) => {
                 anyhow::bail!(
@@ -1423,21 +1430,37 @@ mod tests {
         // The child inherits the `KICAD*_DIR` variables other tests set.
         let _guard = KICAD_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        // Drain output to disk so a failing child cannot block on a full pipe.
+        let log = home.path().join("child.log");
+        let output = std::fs::File::create(&log).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture"])
             .env(CHILD, "1")
             .env("APPDATA", home.path())
             .env("HOME", home.path())
             .env(crate::app_dirs::HOME_OVERRIDE, home.path())
             .env("COPPERPOUR_STATE_DIR", home.path().join("state"))
-            .output()
+            .stdout(output.try_clone().unwrap())
+            .stderr(output)
+            .spawn()
             .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "{test} child timed out: {}",
+                    std::fs::read_to_string(log).unwrap()
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let output = std::fs::read_to_string(log).unwrap();
+        assert!(status.success() && output.contains("1 passed"), "{output}");
         false
     }
 
@@ -2013,7 +2036,12 @@ mod tests {
             json!({"template_id": "test_one_resistor", "schematic": schematic}),
         )
         .await;
-        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+        assert_eq!(body["error"]["path"], json!(schematic));
+        assert!(body["message"]
+            .as_str()
+            .unwrap()
+            .contains("read permissions"));
         assert_eq!(
             schematic.metadata().unwrap().permissions().mode() & 0o777,
             0
@@ -2042,6 +2070,58 @@ mod tests {
             .unwrap();
         }
         (dir, schematic)
+    }
+
+    #[cfg(unix)]
+    thread_local! {
+        static DENY_NET_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[cfg(unix)]
+    pub(super) fn deny_net_read(path: &std::path::Path) -> Option<std::fs::Permissions> {
+        use std::os::unix::fs::PermissionsExt;
+        DENY_NET_READ.replace(false).then(|| {
+            let mode = path.metadata().unwrap().permissions();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            mode
+        })
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn apply_template_reports_a_denied_net_read_after_placement() {
+        if !in_isolated_home(
+            "tools::templates::tests::apply_template_reports_a_denied_net_read_after_placement",
+        ) {
+            return;
+        }
+        let (_dir, schematic) = wiring_fixture();
+        DENY_NET_READ.set(true);
+        let mode = deny_net_read(&schematic).unwrap();
+        if std::fs::File::open(&schematic).is_ok() {
+            return; // Privileged users can still read mode 000.
+        }
+        std::fs::set_permissions(&schematic, mode).unwrap();
+        std::fs::write(user_templates_dir().unwrap().join("denied.json"), json!({
+            "id":"test_denied", "components":[{"ref_prefix":"R", "lib_id":"Device:R", "value":"1k"}],
+            "connections":[{"from":"R1.1","to_net":"INPUT"}]
+        }).to_string()).unwrap();
+        DENY_NET_READ.set(true);
+        let result = handle_apply_template(&json!({"schematic":schematic, "template_id":"test_denied", "position_x":180.34, "position_y":101.6}), &test_ctx()).await.unwrap();
+        assert!(!result.is_error, "{result:?}");
+        let body: serde_json::Value =
+            serde_json::from_str(&crate::tools::sch_batch::error_text(&result)).unwrap();
+        assert_eq!(body["components_placed"][0]["reference"], "R3");
+        let failed = &body["connections_unresolved"][0];
+        assert_eq!(failed["net"], "INPUT", "{body}");
+        let reason: serde_json::Value =
+            serde_json::from_str(failed["reason"].as_str().unwrap()).unwrap();
+        assert_eq!(reason["error"]["kind"], "file_not_found");
+        assert_eq!(body["connections_made"][0]["pins"], json!([]));
+        assert_eq!(
+            body["connections_made"][0]["not_connected"],
+            json!(["R3.1"])
+        );
     }
 
     #[tokio::test]

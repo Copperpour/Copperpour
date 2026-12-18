@@ -40,6 +40,11 @@ const OPERATION: &str = "set_board_stackup";
 /// (`BOARD_STACKUP_ITEM::GetMaskDefaultThickness`).
 const MASK_THICKNESS_NM: i64 = 10_000;
 
+/// KiCad saves both numbers once a mask has a material (`BOARD_STACKUP_ITEM`
+/// and `DIELECTRIC_PRMS` constructors).
+const MASK_EPSILON_R: f64 = 3.3;
+const MASK_LOSS_TANGENT: f64 = 0.0;
+
 /// One ounce of copper as KiCad reads `oz` typed into a dimension field:
 /// 1.37 mil (`EDA_UNIT_UTILS::UI::DoubleValueFromString`,
 /// `common/eda_units.cpp`).
@@ -105,9 +110,10 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "set_board_stackup",
         "Replace the physical stackup of a board KiCad does not hold open: each copper \
          layer's thickness, each dielectric's type, thickness, material, εr and loss tangent, \
-         the solder mask's color and thickness, the silkscreen color, the copper finish and \
-         impedance control; a value left out is kept. The board thickness written is the \
-         stack's sum. kicad-cli first loads and saves a copy, and nothing is written unless \
+         solder mask color, thickness, material, εr and loss tangent, silkscreen color and \
+         material, the copper finish and impedance control; a value left out is kept. \
+         The board thickness written is the stack's sum. kicad-cli first loads and saves \
+         a copy, and nothing is written unless \
          KiCad reads back every value; without kicad-cli, nothing is. The copper-layer count \
          is not changed.",
         json!({
@@ -144,13 +150,22 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 },
                 "solder_mask": {
                     "type": "object",
-                    "description": "Both sides. A field left out keeps the board's value, or KiCad's default: 0.01 mm, no color",
-                    "properties": { "color": color, "thickness_mm": thickness }
+                    "description": "Both enabled sides. Omitted fields keep each side's values, else 0.01 mm and no color or material. εr and loss tangent require material on each side, given or already there. With material, missing numbers default to 3.3 and 0.",
+                    "properties": {
+                        "color": color,
+                        "thickness_mm": thickness,
+                        "material": { "type": "string", "minLength": 1, "description": "Epoxy, Liquid Ink, Dry Film or a custom name" },
+                        "epsilon_r": { "type": "number", "exclusiveMinimum": 0 },
+                        "loss_tangent": { "type": "number", "minimum": 0 }
+                    }
                 },
                 "silkscreen": {
                     "type": "object",
-                    "description": "Both sides. A color left out keeps the board's",
-                    "properties": { "color": color }
+                    "description": "Both enabled sides. Omitted fields keep each side's values.",
+                    "properties": {
+                        "color": color,
+                        "material": { "type": "string", "minLength": 1, "description": "Liquid Photo, Direct Printing or a custom name" }
+                    }
                 },
                 "finish": { "type": "string", "enum": FINISHES, "description": "KiCad's finish name; left out, the board's is kept" },
                 "impedance_controlled": { "type": "boolean", "description": "Left out, the board's is kept" },
@@ -326,7 +341,11 @@ struct Request {
     dielectrics: Vec<DielectricArg>,
     mask_color: Option<String>,
     mask_thickness_nm: Option<i64>,
+    mask_material: Option<String>,
+    mask_epsilon_r: Option<f64>,
+    mask_loss_tangent: Option<f64>,
     silk_color: Option<String>,
+    silk_material: Option<String>,
     finish: Option<String>,
     impedance_controlled: Option<bool>,
     board_thickness_nm: Option<i64>,
@@ -365,27 +384,12 @@ impl Request {
             };
             let thickness = number(&layer["thickness_mm"], &field)?
                 .ok_or_else(|| invalid_arg(&field, "thickness_mm is required"))?;
-            let material = string(&layer["material"], &field)?;
-            if material.is_some_and(unspecified) {
-                return Err(invalid_arg(
-                    &field,
-                    "material, when given, names one; KiCad drops an empty or \"Not specified\" one",
-                ));
-            }
-            let epsilon_r = number(&layer["epsilon_r"], &field)?;
-            if epsilon_r.is_some_and(|value| value <= 0.0) {
-                return Err(invalid_arg(&field, "epsilon_r must be more than 0"));
-            }
-            let loss_tangent = number(&layer["loss_tangent"], &field)?;
-            if loss_tangent.is_some_and(|value| value < 0.0) {
-                return Err(invalid_arg(&field, "loss_tangent must not be negative"));
-            }
             dielectrics.push(DielectricArg {
                 kind,
                 thickness_nm: nm(&field, thickness * 1e6)?,
-                material: material.map(str::to_string),
-                epsilon_r,
-                loss_tangent,
+                material: material(layer, &field)?,
+                epsilon_r: epsilon_r(layer, &field)?,
+                loss_tangent: loss_tangent(layer, &field)?,
             });
         }
         let mask = object(&args["solder_mask"], "solder_mask")?;
@@ -409,6 +413,10 @@ impl Request {
             mask_thickness_nm: number(&mask["thickness_mm"], "solder_mask.thickness_mm")?
                 .map(|thickness| nm("solder_mask.thickness_mm", thickness * 1e6))
                 .transpose()?,
+            mask_material: material(mask, "solder_mask.material")?,
+            mask_epsilon_r: epsilon_r(mask, "solder_mask.epsilon_r")?,
+            mask_loss_tangent: loss_tangent(mask, "solder_mask.loss_tangent")?,
+            silk_material: material(silkscreen, "silkscreen.material")?,
             silk_color: string(&silkscreen["color"], "silkscreen.color")?
                 .map(|value| color("silkscreen.color", value))
                 .transpose()?,
@@ -423,6 +431,44 @@ impl Request {
                 .transpose()?,
         })
     }
+}
+
+fn material(layer: &Value, field: &str) -> Result<Option<String>, CallToolResult> {
+    let Some(value) = layer.get("material") else {
+        return Ok(None);
+    };
+    let name = value
+        .as_str()
+        .ok_or_else(|| invalid_arg(field, "material must be a string"))?;
+    if unspecified(name) {
+        return Err(invalid_arg(
+            field,
+            "material, when given, names one; KiCad drops an empty or \"Not specified\" one",
+        ));
+    }
+    Ok(Some(name.to_string()))
+}
+
+fn epsilon_r(layer: &Value, field: &str) -> Result<Option<f64>, CallToolResult> {
+    layer
+        .get("epsilon_r")
+        .map(|v| {
+            v.as_f64()
+                .filter(|n| *n > 0.0)
+                .ok_or_else(|| invalid_arg(field, "epsilon_r must be more than 0"))
+        })
+        .transpose()
+}
+
+fn loss_tangent(layer: &Value, field: &str) -> Result<Option<f64>, CallToolResult> {
+    layer
+        .get("loss_tangent")
+        .map(|v| {
+            v.as_f64()
+                .filter(|n| *n >= 0.0)
+                .ok_or_else(|| invalid_arg(field, "loss_tangent must be a nonnegative number"))
+        })
+        .transpose()
 }
 
 /// An optional number, absent or null when not given; a value of another
@@ -776,15 +822,19 @@ fn build(
         )));
     }
     let enabled = |name: &str| names.iter().any(|n| n == name);
+    let mask_properties = request.mask_epsilon_r.is_some() || request.mask_loss_tangent.is_some();
     for (field, given, layers) in [
         (
             "solder_mask",
-            request.mask_color.is_some() || request.mask_thickness_nm.is_some(),
+            request.mask_color.is_some()
+                || request.mask_thickness_nm.is_some()
+                || request.mask_material.is_some()
+                || mask_properties,
             ["F.Mask", "B.Mask"],
         ),
         (
             "silkscreen",
-            request.silk_color.is_some(),
+            request.silk_color.is_some() || request.silk_material.is_some(),
             ["F.SilkS", "B.SilkS"],
         ),
     ] {
@@ -810,7 +860,7 @@ fn build(
     let mut entries = Vec::new();
     let surface = |name: &str, type_name: &str, kind: Kind, entries: &mut Vec<Entry>| {
         if !enabled(name) {
-            return;
+            return Ok(());
         }
         let held = existing(name);
         let was = held
@@ -819,20 +869,39 @@ fn build(
         let sub = match kind {
             Kind::Silkscreen => Sublayer {
                 color: request.silk_color.clone().or(was.color),
-                material: was.material,
+                material: request.silk_material.clone().or(was.material),
                 ..Sublayer::default()
             },
-            Kind::Mask => Sublayer {
-                color: request.mask_color.clone().or(was.color),
-                thickness_nm: request
-                    .mask_thickness_nm
-                    .or(was.thickness_nm)
-                    .or(Some(MASK_THICKNESS_NM)),
-                epsilon_r: was.material.as_ref().and(was.epsilon_r),
-                loss_tangent: was.material.as_ref().and(was.loss_tangent),
-                material: was.material,
-                ..Sublayer::default()
-            },
+            Kind::Mask => {
+                let material = request.mask_material.clone().or(was.material);
+                if mask_properties && material.is_none() {
+                    return Err(invalid_arg(
+                        "solder_mask.material",
+                        format!("give solder_mask.material: {name} has no material, so KiCad would drop epsilon_r and loss_tangent"),
+                    ));
+                }
+                Sublayer {
+                    color: request.mask_color.clone().or(was.color),
+                    thickness_nm: request
+                        .mask_thickness_nm
+                        .or(was.thickness_nm)
+                        .or(Some(MASK_THICKNESS_NM)),
+                    epsilon_r: material.as_ref().map(|_| {
+                        request
+                            .mask_epsilon_r
+                            .or(was.epsilon_r)
+                            .unwrap_or(MASK_EPSILON_R)
+                    }),
+                    loss_tangent: material.as_ref().map(|_| {
+                        request
+                            .mask_loss_tangent
+                            .or(was.loss_tangent)
+                            .unwrap_or(MASK_LOSS_TANGENT)
+                    }),
+                    material,
+                    ..Sublayer::default()
+                }
+            }
             _ => Sublayer::default(),
         };
         entries.push(Entry {
@@ -843,10 +912,11 @@ fn build(
                 .unwrap_or_else(|| type_name.to_string()),
             sublayers: vec![sub],
         });
+        Ok(())
     };
-    surface("F.SilkS", "Top Silk Screen", Kind::Silkscreen, &mut entries);
-    surface("F.Paste", "Top Solder Paste", Kind::Paste, &mut entries);
-    surface("F.Mask", "Top Solder Mask", Kind::Mask, &mut entries);
+    surface("F.SilkS", "Top Silk Screen", Kind::Silkscreen, &mut entries)?;
+    surface("F.Paste", "Top Solder Paste", Kind::Paste, &mut entries)?;
+    surface("F.Mask", "Top Solder Mask", Kind::Mask, &mut entries)?;
     for (i, (name, &thickness_nm)) in copper.iter().zip(&request.copper_nm).enumerate() {
         entries.push(Entry {
             name: name.clone(),
@@ -890,14 +960,14 @@ fn build(
             }],
         });
     }
-    surface("B.Mask", "Bottom Solder Mask", Kind::Mask, &mut entries);
-    surface("B.Paste", "Bottom Solder Paste", Kind::Paste, &mut entries);
+    surface("B.Mask", "Bottom Solder Mask", Kind::Mask, &mut entries)?;
+    surface("B.Paste", "Bottom Solder Paste", Kind::Paste, &mut entries)?;
     surface(
         "B.SilkS",
         "Bottom Silk Screen",
         Kind::Silkscreen,
         &mut entries,
-    );
+    )?;
 
     Ok(Stack {
         entries,
@@ -1497,25 +1567,135 @@ mod tests {
         assert_eq!(dielectric.color.as_deref(), Some("FR4 natural"));
     }
 
-    /// A mask or silkscreen asked of a board that has none is refused, not
-    /// dropped.
+    #[tokio::test]
+    async fn surface_materials_and_mask_defaults_match_kicads_save() {
+        let (_dir, board) = board("netclass_diff_pair_kicad10.kicad_pcb");
+        let mut request = two_layer(&board);
+        request["solder_mask"] = json!({"material": "Dry Film"});
+        request["silkscreen"] = json!({"material": "Direct Printing"});
+        let body = call(request).await;
+        assert_eq!(body["changed"], true, "{body}");
+        assert_eq!(
+            std::fs::read_to_string(&board).unwrap(),
+            fixture_text("stackup_materials_kicad10.kicad_pcb")
+        );
+    }
+
+    #[tokio::test]
+    async fn both_sides_take_custom_materials_and_mask_properties() {
+        let (_dir, board) = board(WITH_STACKUP);
+        let mut request = two_layer(&board);
+        request["solder_mask"] =
+            json!({"material": "Mask 42", "epsilon_r": 4.1, "loss_tangent": 0.012});
+        request["silkscreen"] = json!({"material": "Silk 3"});
+        let body = call(request).await;
+        assert_eq!(body["changed"], true, "{body}");
+        let (stack, _) = written(&board);
+        for side in ["F", "B"] {
+            let mask = entry(&stack, &format!("{side}.Mask"));
+            assert_eq!(mask.material.as_deref(), Some("Mask 42"));
+            assert_eq!(
+                (mask.epsilon_r, mask.loss_tangent),
+                (Some(4.1), Some(0.012))
+            );
+            assert_eq!(mask.thickness_nm, Some(12_000));
+            assert_eq!(mask.color.as_deref(), Some("Green"));
+            let silk = entry(&stack, &format!("{side}.SilkS"));
+            assert_eq!(silk.material.as_deref(), Some("Silk 3"));
+            assert_eq!(silk.color.as_deref(), Some("White"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_single_mask_property_keeps_each_sides_other_values() {
+        let text = fixture_text(WITH_STACKUP)
+            .replacen("(material \"Epoxy\")", "(material \"Front ink\")", 1)
+            .replacen("(epsilon_r 3.5)", "(epsilon_r 4.2)", 1)
+            .replacen("(loss_tangent 0.025)", "(loss_tangent 0.018)", 1);
+        for (change, front, back) in [
+            (json!({"epsilon_r": 3.9}), (3.9, 0.018), (3.9, 0.025)),
+            (json!({"loss_tangent": 0}), (4.2, 0.0), (3.5, 0.0)),
+        ] {
+            let (_dir, board) = board_from(&text);
+            let mut request = two_layer(&board);
+            request["solder_mask"] = change;
+            let body = call(request).await;
+            assert_eq!(body["changed"], true, "{body}");
+            let (stack, _) = written(&board);
+            for (name, material, (er, loss)) in
+                [("F.Mask", "Front ink", front), ("B.Mask", "Epoxy", back)]
+            {
+                let mask = entry(&stack, name);
+                assert_eq!(mask.material.as_deref(), Some(material));
+                assert_eq!((mask.epsilon_r, mask.loss_tangent), (Some(er), Some(loss)));
+            }
+            assert_eq!(
+                entry(&stack, "F.SilkS").material.as_deref(),
+                Some("Liquid Ink")
+            );
+            assert_eq!(entry(&stack, "B.SilkS").material, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn either_mask_without_material_blocks_the_write() {
+        let text = fixture_text(WITH_STACKUP);
+        let material =
+            "\t\t\t\t(material \"Epoxy\")\n\t\t\t\t(epsilon_r 3.5)\n\t\t\t\t(loss_tangent 0.025)\n";
+        for (side, offset, change) in [
+            ("F.Mask", text.find(material), json!({"epsilon_r": 3.9})),
+            (
+                "B.Mask",
+                text.rfind(material),
+                json!({"loss_tangent": 0.01}),
+            ),
+        ] {
+            let mut missing = text.clone();
+            let start = offset.unwrap();
+            missing.replace_range(start..start + material.len(), "");
+            let (_dir, board) = board_from(&missing);
+            let mut request = two_layer(&board);
+            request["solder_mask"] = change;
+            let body = call(request).await;
+            assert_eq!(body["is_error"], true, "{body}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+            let message = body["message"].as_str().unwrap();
+            assert!(
+                message.contains(side) && message.contains("KiCad would drop"),
+                "{body}"
+            );
+            assert_eq!(std::fs::read_to_string(&board).unwrap(), missing);
+        }
+    }
+
     #[tokio::test]
     async fn a_surface_the_board_lacks_is_refused() {
-        let mut text = fixture_text(TWO_LAYER);
-        for line in ["\t\t(1 \"F.Mask\" user)\n", "\t\t(3 \"B.Mask\" user)\n"] {
-            assert!(text.contains(line));
-            text = text.replace(line, "");
-        }
+        let text = fixture_text(TWO_LAYER)
+            .replace("\t\t(1 \"F.Mask\" user)\n", "")
+            .replace("\t\t(3 \"B.Mask\" user)\n", "")
+            .replace("\t\t(5 \"F.SilkS\" user \"F.Silkscreen\")\n", "")
+            .replace("\t\t(7 \"B.SilkS\" user \"B.Silkscreen\")\n", "");
         let (_dir, board) = board_from(&text);
-        let mut request = two_layer(&board);
-        request["solder_mask"] = json!({"color": "Green"});
-        let body = call(request).await;
-        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
-        assert!(
-            body.to_string().contains("neither F.Mask nor B.Mask"),
-            "{body}"
-        );
-        assert_eq!(std::fs::read_to_string(&board).unwrap(), text);
+        for (field, change, layer) in [
+            ("solder_mask", json!({"color": "Green"}), "Mask"),
+            ("solder_mask", json!({"thickness_mm": 0.02}), "Mask"),
+            ("solder_mask", json!({"material": "Epoxy"}), "Mask"),
+            ("solder_mask", json!({"epsilon_r": 3.9}), "Mask"),
+            ("silkscreen", json!({"color": "White"}), "SilkS"),
+            ("silkscreen", json!({"material": "Liquid Photo"}), "SilkS"),
+        ] {
+            let mut request = two_layer(&board);
+            request[field] = change;
+            let body = call(request).await;
+            assert_eq!(body["is_error"], true, "{body}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+            assert!(
+                body.to_string()
+                    .contains(&format!("neither F.{layer} nor B.{layer}")),
+                "{body}"
+            );
+            assert_eq!(std::fs::read_to_string(&board).unwrap(), text);
+        }
         let body = call(two_layer(&board)).await;
         assert_ne!(body["is_error"], true, "{body}");
     }
@@ -1673,6 +1853,16 @@ mod tests {
     async fn malformed_requests_are_refused_and_write_nothing() {
         let cases: Vec<(&str, Change, &str)> = vec![
             (
+                "unspecified mask material",
+                Box::new(|r| r["solder_mask"] = json!({"material": "Not specified"})),
+                "KiCad drops",
+            ),
+            (
+                "blank silk material",
+                Box::new(|r| r["silkscreen"] = json!({"material": " "})),
+                "KiCad drops",
+            ),
+            (
                 "three copper layers on two",
                 Box::new(|r| r["copper_layers"] = json!(vec![json!({"thickness_mm": 0.035}); 3])),
                 "Board Setup does, to an even count",
@@ -1762,6 +1952,21 @@ mod tests {
     async fn a_direct_call_is_held_to_the_schemas_rules() {
         let ctx = crate::tools::pcb_board::board_mock::ctx_talking_to(String::new());
         let cases: Vec<(&str, Change, &str)> = vec![
+            (
+                "null silk material",
+                Box::new(|r| r["silkscreen"] = json!({"material": null})),
+                "silkscreen.material",
+            ),
+            (
+                "mask εr",
+                Box::new(|r| r["solder_mask"] = json!({"material": "Epoxy", "epsilon_r": 0})),
+                "solder_mask.epsilon_r",
+            ),
+            (
+                "negative mask loss",
+                Box::new(|r| r["solder_mask"] = json!({"material": "Epoxy", "loss_tangent": -0.1})),
+                "solder_mask.loss_tangent",
+            ),
             (
                 "finish",
                 Box::new(|r| r["finish"] = json!("HASL")),
@@ -2030,8 +2235,8 @@ mod tests {
                     {"type": "core", "thickness_mm": 1.065, "material": "FR4 \"TG170\" \\ high\r\nTg", "epsilon_r": 4.6},
                     {"type": "prepreg", "thickness_mm": 0.2104, "epsilon_r": 4.4, "loss_tangent": 0.018}
                 ],
-                "solder_mask": {"color": "#1A5C2ECC", "thickness_mm": 0.015},
-                "silkscreen": {"color": "White"},
+                "solder_mask": {"color": "#1A5C2ECC", "thickness_mm": 0.015, "material": "Mask 42", "epsilon_r": 4.1, "loss_tangent": 0.012},
+                "silkscreen": {"color": "White", "material": "Silk 3"},
                 "finish": "ENIG",
                 "impedance_controlled": true
             })

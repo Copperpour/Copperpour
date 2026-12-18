@@ -7,7 +7,9 @@
 use crate::hex::sha256_hex;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
-use crate::tools::{get_path, placed_pins, placed_pins_by_reference, ToolContext, ToolDef};
+use crate::tools::{
+    get_path, invalid_arg, placed_pins, placed_pins_by_reference, ToolContext, ToolDef,
+};
 use copperpour_sexp::{
     geometry::{point_on_segment, points_coincident, round6},
     parser::{parse_sexp, SexpNode},
@@ -160,12 +162,13 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              object says whether they were corrected for the KiCad versions that \
              report them 100x too small, passed through, or withheld because the \
              KiCad version could not be classified. A report that is not in \
-             kicad-cli's ERC shape is an error, never zero violations.",
+             kicad-cli's ERC shape is an error, never zero violations. If KiCad \
+             rejects the input (exit 3), `malformed_file` includes its diagnostic.",
             json!({
                 "type": "object",
                 "properties": {
                     "schematic": { "type": "string", "description": "Path to .kicad_sch file" },
-                    "output":    { "type": "string", "description": "Optional path to write this tool's response as JSON, violations and coordinate provenance together (not KiCad's own ERC report). The parent directory must already exist." },
+                    "output":    { "type": "string", "description": "Optional file path to write this tool's response as JSON, violations and coordinate provenance together (not KiCad's own ERC report). The parent directory must already exist." },
                     "severity":  {
                         "type": "string",
                         "description": "Minimum severity to report: 'error', 'warning', 'info'",
@@ -546,22 +549,160 @@ async fn handle_export_pdf(
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let output_path = get_path(args, "output")?;
+    if output_path.file_name().is_none() || output_path.as_os_str().as_encoded_bytes().contains(&0)
+    {
+        return Ok(invalid_arg(
+            "output",
+            "must name a PDF file and must not contain NUL",
+        ));
+    }
+    if let Some(refusal) = schematic_source_refusal(&sch_path, "export_schematic_pdf")? {
+        return Ok(refusal);
+    }
     let options = cli::SchematicPdfOptions {
         black_and_white: args["black_and_white"].as_bool().unwrap_or(false),
         all_sheets: args["all_sheets"].as_bool().unwrap_or(true),
     };
 
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
+    let exported =
+        cli::export_schematic_pdf(&ctx.config.kicad_cli, &sch_path, &output_path, &options).await;
+    if let Err(error) = exported {
+        return pdf_export_refusal(&error, &sch_path, &ctx.config.kicad_cli).ok_or(error);
     }
-
-    cli::export_schematic_pdf(&ctx.config.kicad_cli, &sch_path, &output_path, &options).await?;
 
     Ok(CallToolResult::json(&json!({
         "exported": output_path.display().to_string(),
         "black_and_white": options.black_and_white,
         "all_sheets": options.all_sheets
     })))
+}
+
+fn schematic_source_refusal(
+    path: &Path,
+    operation: &str,
+) -> std::io::Result<Option<CallToolResult>> {
+    use std::io::ErrorKind;
+
+    if path.as_os_str().is_empty() {
+        return Ok(Some(invalid_arg("schematic", "must name a schematic file")));
+    }
+    let check = match std::fs::metadata(path) {
+        Ok(metadata) if !metadata.is_file() => {
+            return Ok(Some(invalid_arg(
+                "schematic",
+                format!("'{}' must name a regular file", path.display()),
+            )));
+        }
+        Ok(_) => std::fs::File::open(path).map(drop),
+        Err(error) => Err(error),
+    };
+    match check {
+        Ok(()) => Ok(None),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(Some(CallToolResult::error_kind(
+                ToolErrorKind::file_not_found(path),
+                format!(
+                    "Schematic not found: '{}': {error}. Check the path and retry.",
+                    path.display()
+                ),
+            )))
+        }
+        Err(error) if error.kind() == ErrorKind::InvalidInput => Ok(Some(invalid_arg(
+            "schematic",
+            format!(
+                "cannot open '{}': {error}. Check the path and retry.",
+                path.display()
+            ),
+        ))),
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => Ok(Some(visual_plan_blocked(
+            operation,
+            format!(
+                "Cannot read schematic '{}': {error}. Grant read access or choose a readable copy.",
+                path.display()
+            ),
+        ))),
+        Err(error) => Err(error),
+    }
+}
+
+/// The typed refusal for a PDF export that failed because of its request or
+/// the setup, before anything was written to `output`; `None` for a failure
+/// that stays reportable.
+fn pdf_export_refusal(
+    error: &anyhow::Error,
+    schematic: &Path,
+    kicad_cli: &str,
+) -> Option<CallToolResult> {
+    use std::io::ErrorKind;
+    if let Some(error) = error.downcast_ref::<cli::OutputNotAFileError>() {
+        return Some(invalid_arg(
+            "output",
+            format!("{error}. Pass a file path such as <directory>/<name>.pdf."),
+        ));
+    }
+    if let Some(stage) = error.downcast_ref::<cli::PdfOutputPreparationError>()
+        && let Some(io) = error.downcast_ref::<std::io::Error>()
+        && matches!(
+            io.kind(),
+            ErrorKind::PermissionDenied
+                | ErrorKind::NotADirectory
+                | ErrorKind::AlreadyExists
+                | ErrorKind::ReadOnlyFilesystem
+                | ErrorKind::NotFound
+        )
+    {
+        return Some(invalid_arg(
+            "output",
+            format!("{stage}. Choose an output path in a writable directory."),
+        ));
+    }
+    if let Some(exit_error) = error.downcast_ref::<cli::CliExitError>()
+        && exit_error.code == Some(cli::EXIT_INVALID_OUTPUT_CONFLICT)
+    {
+        return Some(invalid_arg(
+            "output",
+            format!("{exit_error}. Choose an output path in a writable directory."),
+        ));
+    }
+    schematic_cli_refusal(error.as_ref(), schematic, kicad_cli, "export_schematic_pdf")
+}
+
+// Match only the top-level CLI failure. ERC can wrap it in a reportable
+// cleanup error, and its temporary report is not the caller's `output`.
+fn schematic_cli_refusal(
+    error: &(dyn std::error::Error + 'static),
+    schematic: &Path,
+    kicad_cli: &str,
+    operation: &str,
+) -> Option<CallToolResult> {
+    if let Some(error) = error.downcast_ref::<cli::CliSpawnError>()
+        && error.source.kind() == std::io::ErrorKind::NotFound
+    {
+        return Some(visual_plan_blocked(
+            operation,
+            format!(
+                "kicad-cli was not found (configured as '{kicad_cli}'). Nothing was exported. \
+                 Install KiCad 10, or set kicad_cli in the Copperpour configuration to the \
+                 full path of kicad-cli, then retry."
+            ),
+        ));
+    }
+    let exit_error = error.downcast_ref::<cli::CliExitError>()?;
+    if exit_error.code == Some(cli::EXIT_INVALID_INPUT_FILE) {
+        let path = copperpour_sexp::paths::display_path(schematic);
+        let reason = exit_error.to_string();
+        return Some(CallToolResult::error_kind(
+            ToolErrorKind::MalformedFile {
+                path: path.clone(),
+                reason: reason.clone(),
+            },
+            format!(
+                "kicad-cli could not load schematic '{path}' ({reason}). Nothing was exported. \
+                 Open the schematic in KiCad 10 to see why it does not load, then retry."
+            ),
+        ));
+    }
+    None
 }
 
 async fn handle_generate_netlist(
@@ -751,10 +892,32 @@ async fn handle_run_erc(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
-    let sch_path = get_path(args, "schematic")?;
-    let min_severity = args["severity"].as_str().unwrap_or("warning");
-    let output = args["output"].as_str().map(Path::new);
+    use serde_json::Value;
 
+    let sch_path = get_path(args, "schematic")?;
+    let min_severity = match args.get("severity") {
+        None => "warning",
+        Some(Value::String(level)) if matches!(level.as_str(), "error" | "warning" | "info") => {
+            level
+        }
+        Some(_) => {
+            return Ok(invalid_arg(
+                "severity",
+                "expected 'error', 'warning' or 'info'",
+            ))
+        }
+    };
+    let output = match args.get("output") {
+        None => None,
+        Some(Value::String(path)) => Some(Path::new(path)),
+        Some(_) => return Ok(invalid_arg("output", "expected a string")),
+    };
+
+    if let Some(refusal) = schematic_source_refusal(&sch_path, "run_erc")
+        .or_else(|error| erc_filename_error("schematic", error))?
+    {
+        return Ok(refusal);
+    }
     if let Some(refusal) = under_another_top_level_sheet(&sch_path) {
         return Ok(refusal);
     }
@@ -787,12 +950,20 @@ async fn handle_run_erc(
     }
 
     if let Some(output) = output
-        && let Some(refusal) = erc_output_refusal(output)?
+        && let Some(refusal) =
+            erc_output_refusal(output).or_else(|error| erc_filename_error("output", error))?
     {
         return Ok(refusal);
     }
 
-    let report = cli::run_erc(&ctx.config.kicad_cli, &sch_path).await?;
+    let kicad_cli = &ctx.config.kicad_cli;
+    let report = match cli::run_erc(kicad_cli, &sch_path).await {
+        Ok(report) => report,
+        Err(error) => {
+            return schematic_cli_refusal(error.as_ref(), &sch_path, kicad_cli, "run_erc")
+                .ok_or(error);
+        }
+    };
     let response = erc_response(&report, min_severity);
 
     // Optionally write the report to a file. The whole response goes in, not
@@ -806,14 +977,54 @@ async fn handle_run_erc(
     Ok(CallToolResult::json(&response))
 }
 
-/// Refuses an ERC `output` that cannot be written because its parent is
-/// missing or is not a directory. Other inspection errors propagate with
-/// their OS message.
-fn erc_output_refusal(output: &Path) -> anyhow::Result<Option<CallToolResult>> {
-    let Some(parent) = output.parent() else {
-        return Ok(None);
-    };
+fn erc_filename_error(
+    field: &str,
+    error: std::io::Error,
+) -> std::io::Result<Option<CallToolResult>> {
+    if error.kind() == std::io::ErrorKind::InvalidFilename {
+        return Ok(Some(invalid_arg(
+            field,
+            format!("{error}. Choose a shorter, valid filename and retry."),
+        )));
+    }
+    Err(error)
+}
+
+/// Check the requested report path before starting ERC.
+fn erc_output_refusal(output: &Path) -> std::io::Result<Option<CallToolResult>> {
+    use std::io::ErrorKind;
+
+    if output.file_name().is_none()
+        || output.as_os_str().as_encoded_bytes().contains(&0)
+        || output.to_string_lossy().ends_with(std::path::is_separator)
+    {
+        return Ok(Some(invalid_arg(
+            "output",
+            "must name a report file, not a directory, and must not contain NUL",
+        )));
+    }
+    match std::fs::metadata(output) {
+        Ok(metadata) if metadata.is_dir() => {
+            return Ok(Some(invalid_arg(
+                "output",
+                "must name a report file, not a directory",
+            )));
+        }
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+            return Ok(Some(invalid_arg(
+                "output",
+                format!(
+                    "cannot access '{}': {error}. Choose a writable directory.",
+                    output.display()
+                ),
+            )));
+        }
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+        Err(error) => return Err(error),
+    }
     // A bare filename has an empty parent, meaning the working directory.
+    let parent = output.parent().unwrap_or(Path::new("."));
     match std::fs::metadata(Path::new(".").join(parent)) {
         Ok(metadata) if metadata.is_dir() => Ok(None),
         Ok(_) => {
@@ -826,13 +1037,18 @@ fn erc_output_refusal(output: &Path) -> anyhow::Result<Option<CallToolResult>> {
                 reason,
             )))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok(Some(CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(parent),
-                format!("ERC output directory not found: {}", parent.display()),
-            )))
-        }
-        Err(error) => Err(error.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Some(CallToolResult::error_kind(
+            ToolErrorKind::file_not_found(parent),
+            format!("ERC output directory not found: {}", parent.display()),
+        ))),
+        Err(error) if error.kind() == ErrorKind::NotADirectory => Ok(Some(invalid_arg(
+            "output",
+            format!(
+                "'{}' is not a directory: {error}. Choose an existing directory.",
+                parent.display()
+            ),
+        ))),
+        Err(error) => Err(error),
     }
 }
 
@@ -1753,6 +1969,31 @@ mod tests {
     use tempfile::TempDir;
 
     use copperpour_tool_api::test_support::test_ctx as render_ctx;
+
+    #[tokio::test]
+    async fn direct_run_erc_rejects_malformed_options_instead_of_defaulting() {
+        let dir = TempDir::new().unwrap();
+        let schematic = dir.path().join("sheet.kicad_sch");
+        let source =
+            include_bytes!("../../../copperpour-core/tests/fixtures/single_pin_nets.kicad_sch");
+        std::fs::write(&schematic, source).unwrap();
+        let mut ctx = render_ctx();
+        ctx.config.kicad_cli = dir.path().join("absent-cli").display().to_string();
+        for (field, value) in [
+            ("severity", json!("errors")),
+            ("severity", json!(null)),
+            ("output", json!(42)),
+            ("output", json!(null)),
+        ] {
+            let args = json!({"schematic": schematic, (field): value});
+            let result = handle_run_erc(&args, &ctx).await.unwrap();
+            let body = copperpour_tool_api::test_support::result_json(&result);
+            assert!(result.is_error, "{body}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+            assert_eq!(body["error"]["field"], field, "{body}");
+        }
+        assert_eq!(std::fs::read(schematic).unwrap(), source);
+    }
 
     #[tokio::test]
     async fn render_png_refuses_an_out_of_range_width() {

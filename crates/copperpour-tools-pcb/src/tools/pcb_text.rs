@@ -1578,6 +1578,7 @@ mod tests {
     #[derive(Default)]
     pub(super) struct Held {
         pub(super) texts: Vec<kiapi::board::types::BoardText>,
+        texts_before_commit: Vec<kiapi::board::types::BoardText>,
         pub(super) footprints: Vec<kiapi::board::types::FootprintInstance>,
         /// Accept an update but keep each text's mirror flag as it was: the
         /// KiCad behaviour #202 could not rule out.
@@ -1601,7 +1602,7 @@ mod tests {
         pub(super) layer_queries: usize,
         busy: bool,
         busy_at: Option<&'static str>,
-        /// Answer one command (matched by type-name suffix) with this status
+        /// Answer one command (for EndCommit, only publish) with this status
         /// instead of serving it, as a KiCad build without that command does.
         status_at: Option<(&'static str, kiapi::common::ApiStatusCode)>,
         busy_after_publish: bool,
@@ -1671,6 +1672,11 @@ mod tests {
             let mut held = asked.lock().unwrap();
             if let Some((name, status)) = held.status_at
                 && command.type_url.ends_with(name)
+                && (name != "EndCommit"
+                    || commands::EndCommit::decode(command.value.as_slice())
+                        .unwrap()
+                        .action()
+                        == commands::CommitAction::CmaCommit)
             {
                 return Some(kiapi::common::ApiResponse {
                     status: Some(kiapi::common::ApiResponseStatus {
@@ -1742,6 +1748,7 @@ mod tests {
                 }
                 "BeginCommit" => {
                     held.commits += 1;
+                    held.texts_before_commit = held.texts.clone();
                     Some(copperpour_ipc::builders::pack_any(
                         &commands::BeginCommitResponse {
                             id: Some(kiapi::common::types::Kiid {
@@ -1755,6 +1762,9 @@ mod tests {
                     let end = commands::EndCommit::decode(command.value.as_slice()).unwrap();
                     let dropped = end.action() == commands::CommitAction::CmaDrop;
                     held.drops += usize::from(dropped);
+                    if dropped {
+                        held.texts = std::mem::take(&mut held.texts_before_commit);
+                    }
                     let reply_type = if dropped && held.unverified_drop {
                         "kiapi.common.commands.PingResponse"
                     } else {
@@ -2098,6 +2108,53 @@ mod tests {
                 assert_eq!(scene.held.lock().unwrap().updates, 0);
                 assert!(reporter.captured().is_empty(), "{body}");
             }
+        }
+    }
+
+    /// Only publish is busy. The readback sees the old text, but cannot prove
+    /// that KiCad acknowledged the drop.
+    #[tokio::test]
+    async fn a_busy_publish_blocks_the_served_text_edit_only_with_a_confirmed_drop() {
+        for unverified_drop in [false, true] {
+            let scene = LiveScene::new(false).await;
+            let saved = std::fs::read(&scene.board).unwrap();
+            let before = {
+                let mut held = scene.held.lock().unwrap();
+                held.status_at = Some(("EndCommit", kiapi::common::ApiStatusCode::AsBusy));
+                held.unverified_drop = unverified_drop;
+                held.texts.clone()
+            };
+            let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+            let (is_error, body) = scene
+                .call(
+                    "edit_board_text",
+                    json!({"uuid": "title", "mirrored": true}),
+                )
+                .await;
+            assert!(is_error, "{body}");
+            let message = body["message"].as_str().unwrap();
+            if unverified_drop {
+                assert_eq!(body["error"]["kind"], "ipc_outcome_unknown", "{body}");
+                assert!(message.contains("AS_BUSY"), "{body}");
+                assert!(
+                    message.contains("drop reply did not carry an EndCommitResponse"),
+                    "{body}"
+                );
+                assert_eq!(body["recovery"]["mutation_outcome"], "unknown", "{body}");
+            } else {
+                assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+                assert!(
+                    message.starts_with("KiCad is busy (AS_BUSY), so nothing was applied"),
+                    "{body}"
+                );
+                assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
+            }
+            assert_eq!(body["recovery"]["retry_safe"], !unverified_drop, "{body}");
+            assert!(reporter.captured().is_empty(), "{body}");
+            assert_eq!(std::fs::read(&scene.board).unwrap(), saved);
+            let held = scene.held.lock().unwrap();
+            assert_eq!((held.commits, held.updates, held.drops), (1, 1, 1));
+            assert_eq!(held.texts, before);
         }
     }
 

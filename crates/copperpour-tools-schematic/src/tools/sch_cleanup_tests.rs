@@ -1055,6 +1055,8 @@ async fn a_reroute_unblocks_an_earlier_run_in_the_same_preview() {
         (40.0, 36.19),
         (65.0, 63.81),
         (50.0, 26.19),
+        // R4's old pin at y=50 left the shorter R3-R4 run crossing the
+        // R1-R2 route at y=40 without a dot. Ending at y=35 frees that route.
         (55.0, 31.19),
         (40.0, 49.19),
     ]

@@ -292,7 +292,10 @@ async fn batch_place_components_total_failure_sets_is_error() {
     assert_eq!(parsed["outcome"]["status"], "failed");
     assert_eq!(parsed["outcome"]["retry"]["scope"], "whole_request");
     assert_eq!(parsed["failures"][0]["kind"], "plan_blocked", "{parsed}");
-    assert!(parsed.get("error").is_none(), "{parsed}");
+    // #1653: the all-fail refusal is typed, not a kindless `isError`.
+    assert_eq!(parsed["error"]["kind"], "plan_blocked", "{parsed}");
+    assert_eq!(parsed["error"]["operation"], "batch_place_components");
+    assert_eq!(parsed["error"]["reasons"], parsed["errors"], "{parsed}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 

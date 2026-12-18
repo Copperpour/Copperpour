@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 static LAST_CHILD_PID: AtomicU32 = AtomicU32::new(0);
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Polls in a row that may go unanswered before the job is given up. A busy
@@ -272,11 +272,18 @@ pub async fn route_local(
         if SettingsNotApplied::in_error(&error).is_some() {
             return error;
         }
+        // A timeout still needs the diagnostic tail, unlike a settings refusal.
+        let no_board = error.is::<NoBoardAtTimeout>();
         let error = match &diagnostics_error {
             Some(reason) => anyhow::anyhow!("{error:#} (Freerouting stderr not saved: {reason})"),
             None => error,
         };
-        with_stderr_tail(error, &diagnostics, diagnostics_path.as_deref())
+        let error = with_stderr_tail(error, &diagnostics, diagnostics_path.as_deref());
+        if no_board {
+            NoBoardAtTimeout(error.to_string()).into()
+        } else {
+            error
+        }
     });
     let evidence = match result {
         Ok(evidence) => evidence,
@@ -376,6 +383,18 @@ impl Drop for Scratch {
     }
 }
 
+/// Only a timeout without a board, never a failure to deliver one.
+#[derive(Debug)]
+pub(super) struct NoBoardAtTimeout(String);
+
+impl std::fmt::Display for NoBoardAtTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoBoardAtTimeout {}
+
 /// The answer at the overall timeout when the call did not get the job's final
 /// output: the last board taken, moved from `scratch.held` to
 /// `scratch.temporary` for the checks a finished job's output goes through
@@ -410,17 +429,19 @@ fn board_at_overall_timeout(
             }
             Err(error) => {
                 scratch.keep_held = true;
-                message.push_str(&format!(
-                    " and the board held could not be moved to {}: {error}; it stays in {}",
+                bail!(
+                    "{message} and the board held could not be moved to {}: {error}; it stays in {}",
                     scratch.temporary.display(),
                     scratch.held.display()
-                ));
+                );
             }
         }
-    } else if let Some(reason) = board_taken.failure {
-        message.push_str(&format!(" and no board was held: {reason}"));
     }
-    Err(anyhow::anyhow!(message))
+    message.push_str(" and no board was held");
+    if let Some(reason) = board_taken.failure {
+        message.push_str(&format!(": {reason}"));
+    }
+    Err(NoBoardAtTimeout(message).into())
 }
 
 /// `error` first, then the end of Freerouting's stderr: its banner and
@@ -2856,10 +2877,73 @@ done
         )
         .unwrap_err();
 
+        assert!(error.is::<NoBoardAtTimeout>());
         assert_eq!(
             error.to_string(),
-            "Freerouting MCP job exceeded the overall timeout of 900 seconds"
+            "Freerouting MCP job exceeded the overall timeout of 900 seconds and no board was held"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn served_route_blocks_at_the_overall_timeout_without_a_board() {
+        use copperpour_tool_api::test_support::{result_json, served_call, RecordingCaptureSink};
+
+        let temp = tempfile::tempdir().unwrap();
+        let jar = super::super::test_java_25_jar(temp.path());
+        let dsn = temp.path().join("board.dsn");
+        std::fs::write(
+            &dsn,
+            include_bytes!("../../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.native-kicad-10.dsn"),
+        )
+        .unwrap();
+        let ses = temp.path().join("board.ses");
+        // The job keeps running and each download returns an empty file.
+        let server = running_job_server(1_000_000, 0, "0")
+            .replace(r#"printf '(session board %s)' "$downloaded""#, ":");
+        let (result, captured) = with_fake_java(temp.path(), &server, async {
+            let handler = crate::test_handler(crate::tools::ServerConfig {
+                eager_toolsets: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let sink = RecordingCaptureSink::install(&handler);
+            let result = served_call(
+                &handler,
+                "route_specctra_dsn",
+                json!({
+                    "dsn_path": dsn, "ses_output_path": ses, "jar_path": jar,
+                    "overall_timeout_seconds": 10
+                }),
+            )
+            .await;
+            (result, sink.captured())
+        });
+
+        let body = result_json(&result);
+        assert!(result.is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(body["error"]["operation"], "route_specctra_dsn");
+        let reason = body["error"]["reasons"][0].as_str().unwrap();
+        assert!(reason.contains("overall timeout of 10 seconds"), "{reason}");
+        assert!(
+            reason.contains("Freerouting had published no board"),
+            "{reason}"
+        );
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("No SES was delivered"), "{message}");
+        assert!(message.contains("overall_timeout_seconds"), "{message}");
+        assert!(message.contains("new ses_output_path"), "{message}");
+        assert!(message.contains("last stderr line"), "{message}");
+        let log = temp.path().join("board.freerouting.log");
+        assert!(message.contains(&log.display().to_string()), "{message}");
+        assert!(std::fs::read_to_string(log)
+            .unwrap()
+            .contains("banner line 1"));
+        assert!(!ses.exists());
+        assert!(temporary_ses_left(temp.path()).is_empty());
+        assert!(captured.is_empty(), "{captured:?}");
     }
 
     /// A board held that cannot be moved to where the checks read it stays where
@@ -2890,16 +2974,17 @@ done
             Duration::from_secs(30),
             Duration::from_secs(30),
         )
-        .unwrap_err()
-        .to_string();
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(super::super::routing_failed(error).is_err());
         drop(scratch);
 
         assert!(
-            error.starts_with("Freerouting MCP job exceeded the overall timeout of 30 seconds")
-                && error.contains("the board held could not be moved")
-                && error.contains(&board.display().to_string())
-                && !error.contains("an earlier download failed"),
-            "{error}"
+            message.starts_with("Freerouting MCP job exceeded the overall timeout of 30 seconds")
+                && message.contains("the board held could not be moved")
+                && message.contains(&board.display().to_string())
+                && !message.contains("an earlier download failed"),
+            "{message}"
         );
         assert_eq!(std::fs::read_to_string(&board).unwrap(), "(board 2)");
     }
@@ -5775,6 +5860,7 @@ done"#
         .expect_err("a FAILED job is an error");
 
         let message = format!("{error:#}");
+        assert!(super::super::routing_failed(error).is_err());
         let log = diagnostics_path(&ses);
         assert!(
             message.starts_with("Freerouting job job123 ended in state FAILED\n"),

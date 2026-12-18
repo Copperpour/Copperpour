@@ -3,7 +3,7 @@
 
 use super::MAX_HIERARCHY_DEPTH;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
-use copperpour_sexp::{parse_sexp, read_consistent, SexpNode};
+use copperpour_sexp::{parse_sexp, read_consistent_with_stage, DocumentReadError, SexpNode};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -81,13 +81,49 @@ impl SavedHierarchyError {
 /// a repeated sheet uuid, a cycle, or more than [`MAX_HIERARCHY_DEPTH`] levels
 /// is an error, never a skipped subtree.
 pub fn load_saved_hierarchy(root: &Path) -> Result<SavedHierarchy, SavedHierarchyError> {
+    load_saved_hierarchy_with_stage(root).map_err(|error| match error {
+        StagedHierarchyError::Structure(error) => error,
+        StagedHierarchyError::Resolve { path, error } => SavedHierarchyError::Invalid {
+            path,
+            reason: error.to_string(),
+        },
+        StagedHierarchyError::Read { path, error } => SavedHierarchyError::Invalid {
+            path,
+            reason: error.to_string(),
+        },
+    })
+}
+
+/// Keep lock and document I/O errors distinct from hierarchy errors for callers
+/// that classify them at the tool boundary.
+#[derive(Debug)]
+pub enum StagedHierarchyError {
+    Structure(SavedHierarchyError),
+    Resolve {
+        path: PathBuf,
+        error: std::io::Error,
+    },
+    Read {
+        path: PathBuf,
+        error: Box<DocumentReadError>,
+    },
+}
+
+fn invalid_sheet(path: &Path, reason: String) -> StagedHierarchyError {
+    StagedHierarchyError::Structure(SavedHierarchyError::Invalid {
+        path: path.to_path_buf(),
+        reason,
+    })
+}
+
+/// [`load_saved_hierarchy`] with the original failing read stage and path.
+pub fn load_saved_hierarchy_with_stage(
+    root: &Path,
+) -> Result<SavedHierarchy, StagedHierarchyError> {
     let mut files = Vec::new();
     let mut by_canonical = HashMap::new();
     let root_file = load_saved_sheet_file(root, &mut files, &mut by_canonical)?;
-    let invalid = |reason: String| SavedHierarchyError::Invalid {
-        path: root.to_path_buf(),
-        reason,
-    };
+    let invalid = |reason| invalid_sheet(root, reason);
     let tree = &files[root_file].tree;
     let version = tree.find_f64("version").map(|v| v as u64);
     if version.is_none_or(|v| v < SHEET_INSTANCES_IN_SHEETS) {
@@ -192,25 +228,31 @@ fn load_saved_sheet_file(
     path: &Path,
     files: &mut Vec<SavedSheetFile>,
     by_canonical: &mut HashMap<PathBuf, usize>,
-) -> Result<usize, SavedHierarchyError> {
-    let invalid = |reason: String| SavedHierarchyError::Invalid {
-        path: path.to_path_buf(),
-        reason,
-    };
+) -> Result<usize, StagedHierarchyError> {
     let canonical = match path.canonicalize() {
         Ok(canonical) => canonical,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(SavedHierarchyError::Missing {
+            return Err(StagedHierarchyError::Structure(
+                SavedHierarchyError::Missing {
+                    path: path.to_path_buf(),
+                },
+            ))
+        }
+        Err(error) => {
+            return Err(StagedHierarchyError::Resolve {
                 path: path.to_path_buf(),
+                error,
             })
         }
-        Err(error) => return Err(invalid(error.to_string())),
     };
     if let Some(&index) = by_canonical.get(&canonical) {
         return Ok(index);
     }
-    let content = read_consistent(path).map_err(|error| invalid(error.to_string()))?;
-    let tree = parse_sexp(&content).map_err(|error| invalid(error.to_string()))?;
+    let content = read_consistent_with_stage(path).map_err(|error| StagedHierarchyError::Read {
+        path: path.to_path_buf(),
+        error: Box::new(error),
+    })?;
+    let tree = parse_sexp(&content).map_err(|error| invalid_sheet(path, error.to_string()))?;
     files.push(SavedSheetFile {
         path: path.to_path_buf(),
         canonical: canonical.clone(),
@@ -232,13 +274,10 @@ fn walk_saved_sheet(
     files: &mut Vec<SavedSheetFile>,
     by_canonical: &mut HashMap<PathBuf, usize>,
     visits: &mut Vec<(String, usize, Option<String>)>,
-) -> Result<(), SavedHierarchyError> {
+) -> Result<(), StagedHierarchyError> {
     visits.push((path.clone(), file, page));
     let parent = files[file].path.clone();
-    let invalid = |reason: String| SavedHierarchyError::Invalid {
-        path: parent.clone(),
-        reason,
-    };
+    let invalid = |reason| invalid_sheet(&parent, reason);
     let mut children = Vec::new();
     for sheet in files[file].tree.find_all("sheet") {
         let uuid = sheet

@@ -31,7 +31,7 @@ use copperpour_ipc::{PreflightCause, PreflightRefusal};
 pub(crate) use copperpour_sexp::geometry::segment_distance;
 use copperpour_sexp::layers::{flip_layer, CopperStack};
 use kiapi::board::types::BoardLayer;
-use kiapi::common::types::{DocumentSpecifier, Vector2};
+use kiapi::common::types::{DocumentSpecifier, KiCadObjectType as Kot, Kiid, Vector2};
 use prost::Message;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -55,7 +55,10 @@ pub(crate) const DRY_RUN_DESCRIPTION: &str =
 /// The schema description of the `allow_copper_conflicts` argument.
 pub(crate) const ALLOW_COPPER_CONFLICTS_DESCRIPTION: &str =
     "Apply even when a moved pad would overlap a via, track or arc of another net, for a caller \
-     that removes that copper next. The conflicts are still reported. Default false.";
+     that removes that copper next. The conflicts are still reported. This cannot override an \
+     incomplete check: a missing or unreadable inventory or an outline missing a centred pad \
+     blocks even a preview (plan_blocked). The outline test cannot detect stale outlines for \
+     off-centre pads. Default false.";
 
 /// Why the closed-file path reports the check as not run.
 const NO_LIVE_BOARD_DETAIL: &str =
@@ -523,26 +526,31 @@ pub(crate) fn check_live_with_copper(
     ignored: &HashSet<String>,
     moved: Option<&MovedCopper>,
 ) -> anyhow::Result<PlacementCheck> {
-    use kiapi::common::types::KiCadObjectType as Kot;
-
-    let mut footprints = Vec::new();
-    for item in client.get_items_in(document.clone(), Kot::KotPcbFootprint)? {
-        if any_is(&item, "kiapi.board.types.FootprintInstance") {
-            footprints.push(
-                kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
-                    .context("KiCad returned an unreadable footprint")?,
-            );
-        }
-    }
-    let poses = plan_poses(&footprints, requests)?;
-    test_copper(client, document, poses, &footprints, ignored, moved).map_err(|error| {
+    let incomplete = |error: anyhow::Error| {
         // Copperpour's refusal, over the failure it rests on (#240).
         let refusal = PreflightRefusal::check_incomplete(
             "the copper check could not complete, so nothing was moved",
             &error,
         );
         error.context(refusal)
-    })
+    };
+    let footprints = inventory::<kiapi::board::types::FootprintInstance>(
+        client,
+        &document,
+        Kot::KotPcbFootprint,
+        "kiapi.board.types.FootprintInstance",
+        |footprint| footprint.id.as_ref(),
+    )
+    .map_err(|error| {
+        // Let the caller keep KiCad's busy/not-ready retry guidance.
+        if copperpour_ipc::ApiStatusError::refused_before_any_change(&error).is_some() {
+            error
+        } else {
+            incomplete(error)
+        }
+    })?;
+    let poses = plan_poses(&footprints, requests)?;
+    test_copper(client, document, poses, &footprints, ignored, moved).map_err(incomplete)
 }
 
 /// The structured kind of a refusal Copperpour made inside `tool`'s
@@ -579,8 +587,6 @@ fn test_copper(
     ignored: &HashSet<String>,
     moved: Option<&MovedCopper>,
 ) -> anyhow::Result<PlacementCheck> {
-    use kiapi::common::types::KiCadObjectType as Kot;
-
     let mut check = PlacementCheck {
         poses,
         conflicts: Vec::new(),
@@ -614,17 +620,26 @@ fn test_copper(
         "KiCad reported no enabled copper layer on this board"
     );
 
-    let mut vias = decode_all::<kiapi::board::types::Via>(
-        client.get_items_in(document.clone(), Kot::KotPcbVia)?,
+    let mut vias = inventory::<kiapi::board::types::Via>(
+        client,
+        &document,
+        Kot::KotPcbVia,
         "kiapi.board.types.Via",
+        |via| via.id.as_ref(),
     )?;
-    let mut tracks = decode_all::<kiapi::board::types::Track>(
-        client.get_items_in(document.clone(), Kot::KotPcbTrace)?,
+    let mut tracks = inventory::<kiapi::board::types::Track>(
+        client,
+        &document,
+        Kot::KotPcbTrace,
         "kiapi.board.types.Track",
+        |track| track.id.as_ref(),
     )?;
-    let mut arcs = decode_all::<kiapi::board::types::Arc>(
-        client.get_items_in(document.clone(), Kot::KotPcbArc)?,
+    let mut arcs = inventory::<kiapi::board::types::Arc>(
+        client,
+        &document,
+        Kot::KotPcbArc,
         "kiapi.board.types.Arc",
+        |arc| arc.id.as_ref(),
     )?;
     let moving: HashSet<String> = moved.ids().collect();
     let stays = |id: &Option<kiapi::common::types::Kiid>| {
@@ -780,22 +795,19 @@ fn test_copper(
                 ]),
             };
             let obstacles = &obstacles[side];
-            // Right after a native flip KiCad still answers a pad's outline,
-            // and its presence, from before it (`issue_261_flip.README.md`).
-            // Mirrored for a second flip, that outline would be tested where
-            // the pads are, not where they land. Stale presence shows it for
-            // a one-sided pad; for any pad centred on its copper, an outline
-            // that misses the pad does.
+            // After a flip KiCad can return the old outline on the new layer
+            // (`issue_261_flip.README.md`). Check it before any transform.
+            // Off-centre copper need not cover the pad's position.
+            let covered = !pad.centred || {
+                let held = Region::from_polygon(&outline).with_context(|| {
+                    format!(
+                        "KiCad's outline of {} pad {} on {layer_name}",
+                        pose.reference, pad.number
+                    )
+                })?;
+                ring_contains(&held.rings[0], pad.position)
+            };
             if pose.mirror_about_y_nm.is_some() {
-                let covered = !pad.centred || {
-                    let held = Region::from_polygon(&outline).with_context(|| {
-                        format!(
-                            "KiCad's outline of {} pad {} on {layer_name}",
-                            pose.reference, pad.number
-                        )
-                    })?;
-                    ring_contains(&held.rings[0], pad.position)
-                };
                 if stale_presence.contains(&pad.kiid) || !covered {
                     anyhow::bail!(
                         "KiCad still answers {} pad {} on {layer_name} as before an earlier \
@@ -805,6 +817,13 @@ fn test_copper(
                         pad.number
                     );
                 }
+            } else if !covered {
+                anyhow::bail!(
+                    "KiCad's outline of {} pad {} on {layer_name} misses its live position; \
+                     save the board and reopen it in KiCad, then retry",
+                    pose.reference,
+                    pad.number
+                );
             }
             for xform in &pose.xforms {
                 transform_polygon(&mut outline, xform);
@@ -1149,18 +1168,19 @@ fn pads_of(
     Ok(pads)
 }
 
-fn decode_all<M: Message + Default>(
-    items: Vec<prost_types::Any>,
+fn inventory<M: Message + Default>(
+    client: &KiCadIpcClient,
+    document: &DocumentSpecifier,
+    kind: Kot,
     type_name: &str,
+    id: impl Fn(&M) -> Option<&Kiid>,
 ) -> anyhow::Result<Vec<M>> {
-    items
-        .iter()
-        .filter(|item| any_is(item, type_name))
-        .map(|item| {
-            M::decode(item.value.as_slice())
-                .with_context(|| format!("KiCad returned an unreadable {type_name}"))
-        })
-        .collect()
+    Ok(client
+        .read_item_inventory_in_order(document, kind, type_name, id)
+        .with_context(|| format!("cannot read {type_name} inventory"))?
+        .into_iter()
+        .map(|(_, item)| item)
+        .collect())
 }
 
 fn kiid(id: &Option<kiapi::common::types::Kiid>) -> String {
@@ -2976,14 +2996,16 @@ mod served_tests {
     #[tokio::test]
     async fn move_and_rotate_report_a_clear_check_when_they_apply() {
         let kicad = kicad().await;
+        // The replay holds only the original outlines, so rotate a different footprint.
         let (is_error, body) = kicad
             .call(
                 "move_component",
-                json!({ "reference": "R1", "x": 110.0, "y": 90.0 }),
+                json!({ "reference": "R2", "x": 110.0, "y": 90.0 }),
             )
             .await;
         assert!(!is_error, "{body:#}");
         assert_eq!(body["copper_check"]["status"], "clear", "{body:#}");
+        assert_eq!(kicad.held("R2"), (110_000_000, 90_000_000, 0.0));
         let (is_error, body) = kicad
             .call(
                 "rotate_component",
@@ -2993,6 +3015,7 @@ mod served_tests {
         assert!(!is_error, "{body:#}");
         assert_eq!(body["copper_check"]["status"], "clear", "{body:#}");
         assert_eq!(kicad.store.lock().unwrap().updates, 2);
+        assert_eq!(kicad.held("R1"), (110_000_000, 95_000_000, 90.0));
     }
 
     /// A pad KiCad gives no outline for cannot be checked, so the move is
@@ -3062,27 +3085,49 @@ mod served_tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_kicad_status_in_the_copper_check_preserves_the_plan_block() {
-        use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_refusing;
-        use kiapi::common::types::KiCadObjectType as Kot;
+    /// Replace just one GetItems envelope, leaving all earlier reads intact.
+    async fn check_inventory_refusal(
+        capture: &'static Capture,
+        kind: Kot,
+        reply: kiapi::common::ApiResponse,
+        tool: &str,
+        mut arguments: Value,
+        diagnostic: &str,
+    ) -> Value {
+        use crate::test_support::{result_json, served_call, RecordingCaptureSink};
+        use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
+        use kiapi::common::commands::GetItems;
 
         let dir = tempfile::tempdir().unwrap();
-        let board = dir.path().join(ISSUE_96.board_name);
-        std::fs::write(&board, ISSUE_96.board).unwrap();
+        let board = dir.path().join(capture.board_name);
+        std::fs::write(&board, capture.board).unwrap();
         let sent = Arc::new(Mutex::new(Vec::new()));
         let log = sent.clone();
-        let server =
-            spawn_kicad_holding_board_refusing(&board, vec![Kot::KotPcbVia], move |command| {
-                log.lock().unwrap().push(command_name(command));
-                if any_type_name(command) == "kiapi.common.commands.GetItems" {
-                    return Some(pack_any(
-                        &kiapi::common::commands::GetItemsResponse::decode(FOOTPRINTS).unwrap(),
-                        "kiapi.common.commands.GetItemsResponse",
-                    ));
+        let server = spawn_kicad_holding_board_with_reply_override(
+            &board,
+            vec![],
+            move |command| {
+                let name = command_name(command);
+                if name == "GetOpenDocuments" {
+                    return None;
                 }
-                replay(command)
-            });
+                if name == "GetItems"
+                    && GetItems::decode(command.value.as_slice()).unwrap().types == [kind as i32]
+                {
+                    log.lock().unwrap().push("fault".into());
+                    return Some(reply.clone());
+                }
+                log.lock().unwrap().push(name);
+                None
+            },
+            move |command| {
+                replay_from(capture, command).or_else(|| {
+                    (command_name(command) == "GetItems").then(|| {
+                        recorded("kiapi.common.commands.GetItemsResponse", capture.footprints)
+                    })
+                })
+            },
+        );
         let handler = crate::test_handler(crate::tools::ServerConfig {
             ipc_address: server.address().to_string(),
             eager_toolsets: true,
@@ -3090,33 +3135,168 @@ mod served_tests {
         })
         .await
         .unwrap();
-        let result = handler
-            .handle_message(json!({
-                "jsonrpc": "2.0",
-                "id": 96,
-                "method": "tools/call",
-                "params": {
-                    "name": "move_component",
-                    "arguments": { "board": board, "reference": "R1", "x": 110.0, "y": 90.0 }
-                }
-            }))
-            .await
-            .unwrap()
-            .result
-            .unwrap();
-        assert_eq!(result["isError"], true, "{result:#}");
-        let text = result["content"][0]["text"].as_str().unwrap();
-        let body: Value = serde_json::from_str(text).unwrap_or_else(|_| json!(text));
-        assert_eq!(
-            *sent.lock().unwrap(),
-            ["SaveDocumentToString", "GetItems", "GetBoardEnabledLayers"]
-        );
-        assert_eq!(std::fs::read_to_string(&board).unwrap(), ISSUE_96.board);
+        let reporter = RecordingCaptureSink::install(&handler);
+        arguments["board"] = json!(board);
+        let result = served_call(&handler, tool, arguments).await;
+        let body = result_json(&result);
+        assert!(result.is_error, "{kind:?}: {body:#}");
         assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
-        assert_eq!(body["error"]["operation"], "move_component");
-        assert_eq!(body["recovery"]["evidence"]["status"], "AS_BAD_REQUEST");
-        assert_eq!(body["recovery"]["cause"], "preflight_refusal");
-        assert_eq!(body["recovery"]["mutation_outcome"], "none");
+        assert_eq!(body["error"]["operation"], tool);
+        let reason = body["error"]["reasons"][0].as_str().unwrap();
+        assert!(reason.contains(diagnostic), "{kind:?}: {body:#}");
+        assert!(body["message"].as_str().unwrap().contains(reason));
+        assert!(reporter.captured().is_empty(), "{body:#}");
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.last().unwrap(), "fault", "{sent:?}");
+        if kind == Kot::KotPcbVia {
+            assert_eq!(
+                *sent,
+                [
+                    "SaveDocumentToString",
+                    "GetItems",
+                    "GetBoardEnabledLayers",
+                    "fault"
+                ]
+            );
+        }
+        assert!(
+            sent.iter().all(|command| matches!(
+                command.as_str(),
+                "SaveDocumentToString" | "GetItems" | "GetBoardEnabledLayers" | "fault"
+            )),
+            "{sent:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), capture.board);
+        body
+    }
+
+    #[tokio::test]
+    async fn a_kicad_status_in_the_copper_check_preserves_the_plan_block() {
+        use kiapi::common::ApiStatusCode::{AsBadRequest, AsBusy, AsNotReady};
+        use kiapi::common::{ApiResponse, ApiResponseStatus};
+        use Kot::{KotPcbFootprint, KotPcbVia};
+        let rejected = (AsBadRequest, "AS_BAD_REQUEST", "preflight_refusal", false);
+        let busy = (AsBusy, "AS_BUSY", "kicad_api_rejection", true);
+        let starting = (AsNotReady, "AS_NOT_READY", "kicad_not_ready", true);
+        for (kind, (status, expected, cause, retry)) in [
+            (KotPcbVia, rejected),
+            (KotPcbFootprint, rejected),
+            (KotPcbFootprint, busy),
+            (KotPcbFootprint, starting),
+        ] {
+            let body = check_inventory_refusal(
+                &ISSUE_96,
+                kind,
+                ApiResponse {
+                    status: Some(ApiResponseStatus {
+                        status: status as i32,
+                        error_message: "inventory refused".into(),
+                    }),
+                    ..Default::default()
+                },
+                "move_component",
+                json!({ "reference": "R1", "x": 110.0, "y": 90.0 }),
+                "inventory refused",
+            )
+            .await;
+            let recovery = &body["recovery"];
+            assert_eq!(recovery["evidence"]["status"], expected);
+            assert_eq!(recovery["cause"], cause);
+            assert_eq!(recovery["mutation_outcome"], "none");
+            assert_eq!(recovery["retry_safe"], retry);
+            if retry {
+                assert!(recovery["evidence"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("inventory refused"));
+            }
+        }
+    }
+
+    fn ok_reply(message: Option<prost_types::Any>) -> kiapi::common::ApiResponse {
+        use kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
+        ApiResponse {
+            status: Some(ApiResponseStatus {
+                status: ApiStatusCode::AsOk as i32,
+                error_message: String::new(),
+            }),
+            message,
+            header: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_inventory_blocks_even_a_preview_or_override() {
+        const RESPONSE: &str = "kiapi.common.commands.GetItemsResponse";
+        // ARCS is a recorded, valid empty inventory. The same bytes in
+        // another response type are not evidence of an empty inventory.
+        for (capture, kind, x, y) in [
+            (&ISSUE_96, Kot::KotPcbFootprint, 120.825, 100.0),
+            (&ISSUE_96, Kot::KotPcbVia, 120.825, 100.0),
+            (&ISSUE_96, Kot::KotPcbTrace, 125.825, 100.0),
+            (&LAYERS, Kot::KotPcbArc, 155.825, 90.0),
+        ] {
+            let mut preview = r1_to(x, y);
+            preview["dry_run"] = json!(true);
+            let mut allowed = r1_to(x, y);
+            allowed["allow_copper_conflicts"] = json!(true);
+            let unrelated = recorded("kiapi.common.commands.GetOpenDocumentsResponse", ARCS);
+            for (arguments, message, cause) in [
+                (r1_to(x, y), None, "no GetItems response payload"),
+                (
+                    allowed,
+                    Some(unrelated),
+                    "unexpected GetItems response type",
+                ),
+                (
+                    preview,
+                    Some(recorded(RESPONSE, &[0xff])),
+                    "Failed to decode protobuf Any body",
+                ),
+            ] {
+                check_inventory_refusal(
+                    capture,
+                    kind,
+                    ok_reply(message),
+                    "set_component_placements",
+                    arguments,
+                    cause,
+                )
+                .await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_inventory_items_block_the_check_before_target_resolution() {
+        use kiapi::common::commands::GetItemsResponse;
+        let reply = GetItemsResponse::decode(FOOTPRINTS).unwrap();
+        let mut unreadable = reply.items[0].clone();
+        unreadable.value = vec![0xff];
+        let mut no_id = unreadable.clone();
+        no_id.value.clear();
+        for (item, cause) in [
+            (unreadable, "Failed to decode protobuf Any body"),
+            (no_id, "has no readable KIID"),
+            (reply.items[0].clone(), "duplicate KIID"),
+            (
+                GetItemsResponse::decode(VIAS).unwrap().items.remove(0),
+                "unexpected inventory item type",
+            ),
+        ] {
+            let mut invalid = reply.clone();
+            invalid.items.push(item);
+            let message = pack_any(&invalid, "kiapi.common.commands.GetItemsResponse");
+            check_inventory_refusal(
+                &ISSUE_96,
+                Kot::KotPcbFootprint,
+                ok_reply(Some(message)),
+                "set_component_placements",
+                r1_to(110.0, 90.0),
+                cause,
+            )
+            .await;
+        }
     }
 
     /// With no live KiCad the file is still edited, but the check is reported
@@ -4495,6 +4675,57 @@ mod served_tests {
         assert_eq!(body["copper_check"]["status"], "clear", "{body:#}");
         assert_eq!(body["copper_check"]["coverage"]["pad_count"], 0, "{body:#}");
         assert!(!kicad.sent("FlipItems"));
+    }
+
+    /// #1641: after the 45° flip, the old outlines miss both pads. Moving
+    /// R1 to (120.583, 100.583) would put pad 1 on the NET_C via at (120, 100).
+    #[tokio::test]
+    async fn stale_pad_outlines_block_live_placements() {
+        let reason = "the copper check could not complete, so nothing was moved: KiCad's \
+                      outline of R1 pad 1 on B.Cu misses its live position; save the board \
+                      and reopen it in KiCad, then retry";
+        for (tool, what, arguments) in [
+            (
+                "move_component",
+                "move",
+                json!({ "reference": "R1", "x": 120.583, "y": 100.583 }),
+            ),
+            (
+                "set_component_placements",
+                "component placement batch",
+                json!({
+                    "placements": [{ "reference": "R1", "x": 120.583, "y": 100.583, "rotation": -45 }],
+                    "allow_copper_conflicts": true
+                }),
+            ),
+            (
+                "align_components",
+                "alignment",
+                json!({ "references": ["R1"], "axis": "x", "value": 120.583, "dry_run": true }),
+            ),
+            (
+                "rotate_component",
+                "rotation",
+                json!({ "reference": "R1", "rotation": 0, "dry_run": true }),
+            ),
+        ] {
+            let kicad = kicad_holding(&FLIP_261_AFTER, |command| {
+                replay_from(&FLIP_261_AFTER, command)
+            })
+            .await;
+            let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
+            let (is_error, body) = kicad.call(tool, arguments).await;
+            assert!(is_error, "{tool}: {body:#}");
+            assert!(reporter.captured().is_empty(), "{tool}: {body:#}");
+            kicad.assert_own_refusal(
+                &body,
+                what,
+                reason,
+                json!({ "kind": "plan_blocked", "operation": tool, "reasons": [reason] }),
+                &[],
+            );
+            kicad.assert_only_reads();
+        }
     }
 
     /// R1 just flipped to B.Cu: KiCad holds it there, but still answers its

@@ -194,6 +194,32 @@ async fn native_crossings_are_counted_and_native_tees_and_pin_attachments_are_no
 }
 
 #[tokio::test]
+async fn a_native_four_way_junction_joins_the_runs_without_a_crossing_hazard() {
+    let handler = handler().await;
+    for (case, crossings, joined) in [("crossing", 1, false), ("junction", 0, true)] {
+        let sheet = Sheet::input(&format!(
+            "label_attachment_kicad10/{case}/opamp_stage.kicad_sch"
+        ));
+        let result = ok(&handler, &sheet, TOOL, json!({})).await;
+        assert_eq!(
+            result["score"]["undotted_wire_crossings"], crossings,
+            "{case}: {result}"
+        );
+
+        // KiCad's netlist puts J2.1 and J2.2 together only with the dot at (152.4, 88.9).
+        // Check the open ends of both runs too, without joining anything by name.
+        let tree = sheet.tree();
+        let mut graph =
+            crate::tools::sch_connectivity::drawn_net_graph_for(&tree, &extract_wires(&tree), &[]);
+        let pin1 = graph.root_at(190.5, 88.9);
+        let pin2 = graph.root_at(190.5, 91.44);
+        assert_eq!(graph.root_at(134.62, 88.9), pin1, "{case}");
+        assert_eq!(graph.root_at(152.4, 83.82), pin2, "{case}");
+        assert_eq!(pin1 == pin2, joined, "{case}");
+    }
+}
+
+#[tokio::test]
 async fn opt_in_rotation_does_not_apply_a_turn_that_loses_wire_clearance() {
     let handler = handler().await;
     let sheet = Sheet::input("wire_end_junctions_kicad10.kicad_sch");

@@ -114,17 +114,21 @@ const NOT_MEASURED: [(&str, &str); 6] = [
 /// Measure every top-level item of `tree`, a parsed `(kicad_pcb …)`.
 pub fn board_item_bounds(tree: &SexpNode) -> BoardItemBounds {
     let mut out = BoardItemBounds::default();
+    let footprint_frame = crate::board::footprint_zones_in_footprint_frame(tree);
     for child in tree.children().unwrap_or(&[]) {
         let Some(head) = child.head() else { continue };
         let measured = match head {
-            "footprint" => Some((ItemClass::Footprint, footprint_bbox(child, &mut out))),
+            "footprint" => Some((
+                ItemClass::Footprint,
+                footprint_bbox(child, footprint_frame, &mut out),
+            )),
             "gr_line" | "gr_rect" | "gr_circle" | "gr_arc" | "gr_poly" | "gr_curve" => {
                 Some((ItemClass::Shape, shape_bbox(child, None)))
             }
             "segment" => Some((ItemClass::Track, track_bbox(child))),
             "arc" => Some((ItemClass::Arc, arc_track_bbox(child))),
             "via" => Some((ItemClass::Via, via_bbox(child))),
-            "zone" => Some((ItemClass::Zone, zone_bbox(child))),
+            "zone" => Some((ItemClass::Zone, zone_bbox(child, None))),
             "gr_text_box" => Some((ItemClass::TextBox, shape_bbox(child, None))),
             _ => None,
         };
@@ -181,19 +185,23 @@ fn via_bbox(node: &SexpNode) -> Option<Bbox> {
     Some(inflate((x, y, x, y), diameter / 2.0))
 }
 
-/// A zone's outline, arcs included. KiCad stores a footprint's zones in board
-/// coordinates, so the same reading serves both.
-fn zone_bbox(node: &SexpNode) -> Option<Bbox> {
+/// A zone's outline, arcs included. `to_board` places a footprint zone written
+/// in its footprint's frame (see [`crate::board::FOOTPRINT_FRAME_ZONES_VERSION`]);
+/// `None` reads board coordinates, as board zones and older footprint zones are.
+fn zone_bbox(node: &SexpNode, to_board: Option<&dyn Fn(f64, f64) -> (f64, f64)>) -> Option<Bbox> {
     let mut acc = None;
     for polygon in node.find_all("polygon") {
-        acc = Some(merge(acc, pts_bbox(polygon.find("pts")?, None)?));
+        acc = Some(merge(acc, pts_bbox(polygon.find("pts")?, to_board)?));
     }
     acc
 }
 
 /// A `gr_*`, `fp_*` or pad-primitive graphic: its geometry inflated by half
 /// its stroke width. `to_board` places footprint- or pad-local coordinates.
-fn shape_bbox(node: &SexpNode, to_board: Option<&dyn Fn(f64, f64) -> (f64, f64)>) -> Option<Bbox> {
+pub(crate) fn shape_bbox(
+    node: &SexpNode,
+    to_board: Option<&dyn Fn(f64, f64) -> (f64, f64)>,
+) -> Option<Bbox> {
     let place = |p: (f64, f64)| match to_board {
         Some(f) => f(p.0, p.1),
         None => p,
@@ -282,27 +290,85 @@ fn pts_bbox(pts: &SexpNode, to_board: Option<&dyn Fn(f64, f64) -> (f64, f64)>) -
 /// Layers whose footprint graphics KiCad leaves out of a footprint's box.
 const ANNOTATION_LAYERS: [&str; 4] = ["Cmts.User", "Dwgs.User", "Eco1.User", "Eco2.User"];
 
+fn private_layers(fp: &SexpNode) -> Vec<&str> {
+    fp.find("private_layers")
+        .and_then(SexpNode::children)
+        .unwrap_or_default()
+        .iter()
+        .skip(1)
+        .filter_map(SexpNode::as_str)
+        .collect()
+}
+
+/// Page plots can include annotations KiCad leaves out of a footprint's box.
+/// Measure those graphics separately and disclose missing text extents.
+pub fn board_page_bounds(tree: &SexpNode) -> BoardItemBounds {
+    let mut bounds = board_item_bounds(tree);
+    for (tag, key) in [("point", "reference_points"), ("module", "legacy_modules")] {
+        for _ in tree.find_all(tag) {
+            *bounds.not_measured.entry(key).or_default() += 1;
+        }
+    }
+    for fp in crate::board::footprints(tree) {
+        let Ok((fx, fy, rot)) = crate::board::footprint_placement(fp) else {
+            continue; // Already counted as a skipped footprint.
+        };
+        let place = |x, y| crate::geometry::transform_pad(x, y, fx, fy, rot);
+        let private = private_layers(fp);
+        for node in fp.children().unwrap_or_default() {
+            let layer = node.find_str("layer");
+            // KiCad plots Reference and Value before filtering private text.
+            let plot_field = matches!(
+                (node.head(), node.get(1).and_then(SexpNode::as_str)),
+                (Some("property"), Some("Reference" | "Value"))
+                    | (Some("fp_text"), Some("reference" | "value"))
+            );
+            if !plot_field && layer.is_some_and(|l| private.contains(&l)) {
+                continue;
+            }
+            let key = match node.head() {
+                Some("property" | "fp_text") if node.find("at").is_some() => "footprint_text",
+                Some("dimension" | "image" | "barcode" | "table") => "footprint_annotations",
+                Some(
+                    "fp_line" | "fp_rect" | "fp_circle" | "fp_arc" | "fp_poly" | "fp_curve"
+                    | "fp_text_box",
+                ) if layer.is_some_and(|l| ANNOTATION_LAYERS.contains(&l)) => {
+                    let class = match node.head() {
+                        Some("fp_text_box") => ItemClass::TextBox,
+                        _ => ItemClass::Shape,
+                    };
+                    match shape_bbox(node, Some(&place)) {
+                        Some(bbox) => bounds.items.push(ItemBox {
+                            class,
+                            uuid: node.find_str("uuid").map(str::to_owned),
+                            bbox,
+                        }),
+                        None => bounds.skipped += 1,
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if !crate::text_bounds::flag(node, "hide") {
+                *bounds.not_measured.entry(key).or_default() += 1;
+            }
+        }
+    }
+    bounds
+}
+
 /// A footprint's box as `FOOTPRINT::GetBoundingBox(false)` computes it.
 ///
 /// What it cannot reproduce is counted on `out`: a footprint text box, a pad
 /// with per-layer shapes beyond its default one, and a footprint with no
 /// graphic, pad or zone at all (KiCad then measures its text instead).
-fn footprint_bbox(fp: &SexpNode, out: &mut BoardItemBounds) -> Option<Bbox> {
+/// `footprint_frame` says the board writes the footprint's zone outlines and
+/// points in its frame rather than in board coordinates.
+fn footprint_bbox(fp: &SexpNode, footprint_frame: bool, out: &mut BoardItemBounds) -> Option<Bbox> {
     let (fx, fy, rot) = crate::board::footprint_placement(fp).ok()?;
     let to_board = move |x: f64, y: f64| crate::geometry::transform_pad(x, y, fx, fy, rot);
 
-    let private: Vec<&str> = fp
-        .find("private_layers")
-        .map(|layers| {
-            layers
-                .children()
-                .unwrap_or(&[])
-                .iter()
-                .skip(1)
-                .filter_map(SexpNode::as_str)
-                .collect()
-        })
-        .unwrap_or_default();
+    let private = private_layers(fp);
 
     let mut bbox = inflate((fx, fy, fx, fy), 0.25);
     let mut geometry = false;
@@ -330,13 +396,20 @@ fn footprint_bbox(fp: &SexpNode, out: &mut BoardItemBounds) -> Option<Bbox> {
             }
             "zone" => {
                 geometry = true;
-                zone_bbox(child)?
+                let placed: &dyn Fn(f64, f64) -> (f64, f64) = &to_board;
+                zone_bbox(child, footprint_frame.then_some(placed))?
             }
-            // KiCad writes a footprint's points in board coordinates, as it
+            // KiCad 10 writes a footprint's points in board coordinates, as it
             // does its zones: measured against KiCad on pic_programmer, where
             // reading them as footprint-local moves seven footprints by metres.
+            // KiCad 10.99 writes both in the footprint's frame.
             "point" => {
                 let (x, y) = point(child, "at")?;
+                let (x, y) = if footprint_frame {
+                    to_board(x, y)
+                } else {
+                    (x, y)
+                };
                 let size = match child.find("size") {
                     None => 1.0,
                     Some(size) => finite(size.get_f64(1)?)?,

@@ -24,9 +24,9 @@ already used by the component placers and `list_schematic_components`:
 - When Copperpour's document lock directory cannot be prepared, the call
   returns `conflict` naming that directory; fix the directory or
   `COPPERPOUR_STATE_DIR` and retry.
-- Other I/O read failures, such as permission denied or a non-directory path
-  component, propagate as `handler_error`; fix filesystem permissions or path
-  syntax and retry.
+- Permission denial or a Windows sharing violation when reading the sheet
+  returns `file_not_found`. Check read permissions or close the program holding
+  the file and retry. A non-directory path component still gives `handler_error`.
 
 When `rotate_schematic_component` is called with `autoplace_fields: true`, it
 keeps its preview source loader so revision checks still precede decoding. It
@@ -61,8 +61,7 @@ Behavior changes from prior releases:
 - `apply_template` previously returned `file_not_found` for a directory or a
   permission-denied schematic and `plan_blocked` for lock-stage failures. It now
   returns `invalid_argument` on `schematic` for a directory, `conflict` for an
-  unpreparable lock directory, and `handler_error` for other lock or I/O read
-  failures.
+  unpreparable lock directory, and `handler_error` for other lock failures.
 
 Decode the MCP error JSON and branch on `error.kind` (using `message` for
 display). Every refusal happens before any write and leaves the target sheet

@@ -114,11 +114,15 @@ names.
 
 `specctra::RoutingSnapshot` owns the validated live-board model and manifest
 inputs. Rust DSN generation and native DSN adoption consume that same model.
-Native correlation uses the shared snapshot directly. Edge.Cuts outline
-geometry checks run for the Rust writer, including fallback. Source stability,
-identity correlation and strict SES import
-remain shared. The optional native bridge is KiCad-10-only; see
-[selection and safety checks](KICAD_INTEGRATION.md).
+Native correlation uses the shared snapshot directly via `RoutingSnapshot::identity`.
+`specctra::prepare_export` captures the import-owned board model without invoking
+the Rust DSN writer; `export_rust` owns Edge.Cuts outline geometry and flattening
+checks; and `adopt_native` preserves the actual native DSN and rewrites only its
+reverse-manifest identifiers and outline label after validation.
+`handle_export_specctra_dsn` keeps one stable IPC snapshot and rules capture while
+rechecking the live board revision after receiving a native DSN. Source stability,
+identity correlation and strict SES import remain shared. The optional native bridge
+is KiCad-10-only; see [selection and safety checks](KICAD_INTEGRATION.md).
 
 ## Server Startup
 
@@ -145,11 +149,15 @@ Which clients refresh is recorded in
 `copperpour-core::guidance` owns one embedded catalog consumed by both MCP
 endpoints and the standalone skill installer. `initialize` always combines short
 operating rules with the optional drift notice. The always-visible `get_guidance`
-meta-tool and `resources/list` / `resources/read` expose the same immutable
-skill/reference bytes. Resource identities use `copperpour://guidance/` and match
-exactly against the catalog, with no filesystem reads or URL normalization.
-Resources are static for a running build; upgrades require reconnecting to the
-new server. Client-side adoption of guidance is separate from successful delivery.
+meta-tool lists bundle paths or reads one exact path, with Markdown links resolving
+within the skill's resource directory. Together with `resources/list` and
+`resources/read`, it exposes the same immutable skill and reference bytes.
+Resource identities use `copperpour://guidance/` and match exactly against the
+catalog, with no filesystem reads or URL normalization; the static catalog
+advertises `resources: {}` and returns JSON-RPC `-32002` for unknown resources and
+`-32602` for malformed requests or continuation cursors. Resources are static for a
+running build; upgrades require reconnecting to the new server. Client-side adoption
+of guidance is separate from successful delivery.
 
 ## Listing, Loading, And Calling Tools
 

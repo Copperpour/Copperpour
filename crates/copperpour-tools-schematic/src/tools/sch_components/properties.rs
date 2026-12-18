@@ -3,7 +3,7 @@
 use super::deletion::ComponentDeleteTargetError;
 use super::readback::{
     commit_verified_component_mutation, component_target_from_source, copy_component_observation,
-    load_component_mutation_readback, ComponentMutationIntent,
+    load_component_mutation_readback, ComponentMutationIntent, ComponentTarget,
 };
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
@@ -540,7 +540,7 @@ impl FieldPlacementFailure {
 /// A field angle in `[0, 360)`, the form `rotate_schematic_component` writes.
 /// KiCad 10.0.8 keeps `450` as written on resave, so this is our canonical
 /// form, not KiCad's.
-fn normalize_placement_rotation(degrees: f64) -> f64 {
+pub(super) fn normalize_placement_rotation(degrees: f64) -> f64 {
     let wrapped = degrees.rem_euclid(360.0);
     if wrapped == 0.0 || wrapped == 360.0 {
         0.0
@@ -552,15 +552,26 @@ fn normalize_placement_rotation(degrees: f64) -> f64 {
 fn apply_field_placements(
     path: &std::path::Path,
     content: &mut String,
-    reference: &str,
+    target: &ComponentTarget,
     args: &serde_json::Value,
-    unit_count: usize,
+    source: Option<super::style_from::StyleSource>,
 ) -> Result<FieldPlacementEdits, FieldPlacementFailure> {
+    let reference = &target.reference;
+    let unit_count = target.units.len();
     let placements = args["field_placements"].as_object();
     let mut plan = FieldPlacementEdits::default();
-    if let Some(placements) = placements {
+    if placements.is_some() || source.is_some() {
         let only_unit = field_placement_unit(args).map_err(FieldPlacementFailure::local)?;
-        for (name, spec) in placements {
+        let mut requested = match source {
+            Some(symbol) => super::style_from::copied_placements(path, symbol, target, only_unit)
+                .map_err(|error| FieldPlacementFailure {
+                error,
+                abort_batch: true,
+            })?,
+            None => BTreeMap::new(),
+        };
+        for (name, spec) in placements.into_iter().flatten() {
+            let copied = requested.remove(name);
             let Some(spec) = spec.as_object() else {
                 plan.errors
                     .push(format!("{name}: field_placements entries must be objects"));
@@ -649,13 +660,29 @@ fn apply_field_placements(
                     .push(EditErrorKind::InvalidArgument { field: "unit" });
                 continue;
             }
-            let placed = set_property_placement(content, reference, name, &placement, only_unit)
-                .and_then(|(updated, touched)| {
-                    if placement.style.is_empty() {
-                        return Ok((updated, touched));
-                    }
-                    set_property_style(&updated, reference, name, &placement.style, only_unit)
-                });
+            if let Some(copied) = copied {
+                placement.inherit(copied);
+            }
+            requested.insert(name.clone(), placement);
+        }
+        // A rename may have given another symbol the same designator.
+        let uuids = target.uuids();
+        for (name, placement) in requested {
+            let placed =
+                set_property_placement(content, &uuids, reference, &name, &placement, only_unit)
+                    .and_then(|(updated, touched)| {
+                        if placement.style.is_empty() {
+                            return Ok((updated, touched));
+                        }
+                        set_property_style(
+                            &updated,
+                            &uuids,
+                            reference,
+                            &name,
+                            &placement.style,
+                            only_unit,
+                        )
+                    });
             match placed {
                 Ok((updated, touched)) => {
                     *content = updated;
@@ -699,6 +726,7 @@ pub(crate) fn plan_batch_field_placements(
     content: &mut String,
     reference: &str,
     args: &serde_json::Value,
+    source: Option<super::style_from::StyleSource>,
 ) -> Result<BatchFieldPlacements, FieldPlacementFailure> {
     parse_sexp(content).map_err(|error| {
         let reason = error.to_string();
@@ -707,7 +735,7 @@ pub(crate) fn plan_batch_field_placements(
     })?;
     let target = component_target_from_source(path, content, reference)
         .map_err(|error| FieldPlacementFailure::local(error.into_result()))?;
-    let plan = apply_field_placements(path, content, reference, args, target.units.len())?;
+    let plan = apply_field_placements(path, content, &target, args, source)?;
     Ok(BatchFieldPlacements {
         changes: plan.changes,
         errors: plan.errors,
@@ -733,6 +761,7 @@ pub(crate) fn validate_field_placement_unit_scope(
 ) -> Result<(), CallToolResult> {
     if let Some(flag) = whole_part_flag
         && !args["unit"].is_null()
+        && args.get("style_from").is_none()
         && args["field_placements"]
             .as_object()
             .is_none_or(|p| p.is_empty())
@@ -740,7 +769,7 @@ pub(crate) fn validate_field_placement_unit_scope(
         return Err(crate::tools::invalid_arg(
             "unit",
             format!(
-                "selects the unit for field_placements only; {flag} is set on every placed unit"
+                "selects the unit for field_placements or style_from; {flag} is set on every placed unit"
             ),
         ));
     }
@@ -897,7 +926,7 @@ pub(super) fn symbol_unit_from_block(
 /// KiCad clamps text to this range when it loads a sheet
 /// (`TEXT_MIN_SIZE_MM`, `TEXT_MAX_SIZE_MM`, `include/eda_text.h`;
 /// `EDA_TEXT::SetTextSize`, called by `parseEDA_TEXT`, 10.0.9).
-const TEXT_SIZE_MM: std::ops::RangeInclusive<f64> = 0.001..=250.0;
+pub(super) const TEXT_SIZE_MM: std::ops::RangeInclusive<f64> = 0.001..=250.0;
 
 /// Schematic text sizes are whole 100 nm steps (`SCH_IU_PER_MM`), so a size
 /// is rounded to the 0.0001 mm KiCad writes.
@@ -973,10 +1002,18 @@ fn parse_field_style(
     }
 }
 
+/// Indent one level past the property's line, ignoring any tokens before it.
+fn property_child_indent(content: &str, prop_start: usize) -> String {
+    let line_start = content[..prop_start].rfind('\n').map_or(0, |nl| nl + 1);
+    let line = &content[line_start..prop_start];
+    format!("{}\t", &line[..line.len() - line.trim_start().len()])
+}
+
 /// Rewrite one field's `(effects …)` with `style`, laid out as KiCad lays it
 /// out and indented as the block it replaces (#919).
 pub(super) fn set_property_style(
     content: &str,
+    uuids: &[String],
     reference: &str,
     field: &str,
     style: &super::field_style::FieldStyle,
@@ -992,7 +1029,7 @@ pub(super) fn set_property_style(
     };
     let mut edits = Vec::new();
     let mut touched = 0usize;
-    for (start, end) in find_all_symbol_instance_blocks(content, reference) {
+    for (start, end) in symbol_blocks_by_uuid(content, uuids) {
         let block = &content[start..end];
         if let Some(wanted) = only_unit
             && symbol_unit_from_block(block, reference)? != wanted
@@ -1045,11 +1082,7 @@ pub(super) fn set_property_style(
                 // hand-written files can lack it. The block goes after the
                 // property's last child, one level deeper than the property,
                 // so a `)` on its own line keeps that line.
-                // The property's own line indentation, not text before it on
-                // that line (a symbol written on one line).
-                let line_start = content[..prop_start].rfind('\n').map_or(0, |nl| nl + 1);
-                let line = &content[line_start..prop_start];
-                let indent = format!("{}\t", &line[..line.len() - line.trim_start().len()]);
+                let indent = property_child_indent(content, prop_start);
                 let close = prop_end - 1;
                 let before_close = content[..close].trim_end_matches([' ', '\t']);
                 let at = match before_close.strip_suffix('\n') {
@@ -1100,12 +1133,13 @@ fn field_property(
 
 pub(super) fn set_property_placement(
     content: &str,
+    uuids: &[String],
     reference: &str,
     field: &str,
     placement: &FieldPlacement,
     only_unit: Option<u32>,
 ) -> Result<(String, usize), PlacementRefusal> {
-    let blocks = find_all_symbol_instance_blocks(content, reference);
+    let blocks = symbol_blocks_by_uuid(content, uuids);
     if blocks.is_empty() {
         return Err(PlacementRefusal::TargetMissing(format!(
             "symbol '{reference}' not found in this schematic"
@@ -1122,7 +1156,7 @@ pub(super) fn set_property_placement(
                 continue;
             }
         }
-        let ((_prop_start, prop_end), body_start) =
+        let ((prop_start, prop_end), body_start) =
             field_property(content, (start, end), reference, field)?;
 
         // Everything below searches for tokens *after* the property's value
@@ -1214,16 +1248,17 @@ pub(super) fn set_property_placement(
             let existing_hide = property.find("(hide ").map(|rel| body_start + rel);
             match (hide, existing_hide) {
                 (true, None) => {
-                    // Match the indentation of the (at …) it follows, so the
-                    // file keeps the shape its writer gave it (#210).
-                    let line_start = content[..at_start].rfind('\n').map_or(0, |nl| nl + 1);
-                    let indent = &content[line_start..at_start];
+                    let indent = indent_before(content, at_start)
+                        .unwrap_or_else(|| property_child_indent(content, prop_start));
+                    let mut text = format!("\n{indent}(hide yes)");
+                    // A sibling or the property's closing ')' may share the line.
+                    let rest = content[at_end..prop_end].trim_start_matches([' ', '\t']);
+                    if !rest.starts_with(['\n', '\r']) {
+                        text.push('\n');
+                    }
                     edits.push(SexpEdit::insert(
                         at_end,
-                        copperpour_sexp::writer::as_written_into(
-                            &format!("\n{indent}(hide yes)"),
-                            content,
-                        ),
+                        copperpour_sexp::writer::as_written_into(&text, content),
                     ));
                 }
                 (false, Some(at)) => {
@@ -1340,7 +1375,7 @@ pub(super) async fn handle_edit_schematic_component(
             Some(_) => return Ok(crate::tools::invalid_arg(flag, "must be a boolean")),
         }
     }
-    // `unit` scopes field_placements only. Read beside `dnp`, `in_bom` or
+    // `unit` scopes field text only. Read beside `dnp`, `in_bom` or
     // `on_board` alone it looks like a request for one gate, and every unit
     // would change instead.
     let whole_part_flag = requested_dnp
@@ -1369,6 +1404,10 @@ pub(super) async fn handle_edit_schematic_component(
         Ok(loaded) => loaded,
         Err(refusal) => return Ok(refusal),
     };
+    #[cfg(test)]
+    if let Some(snapshot) = super::multi_unit_component_tests::EDIT_SNAPSHOT.take() {
+        content = snapshot;
+    }
     let expected = content.clone();
     let target = match component_target_from_source(&sch_path, &expected, &reference) {
         Ok(target) => target,
@@ -1607,13 +1646,14 @@ pub(super) async fn handle_edit_schematic_component(
     // overloading one argument's value type would make the schema lie about
     // what it accepts.
     let placements = args["field_placements"].as_object();
-    let plan = match apply_field_placements(
-        &sch_path,
-        &mut content,
-        edit_reference,
-        args,
-        target.units.len(),
-    ) {
+    let source = match super::style_source(&sch_path, &expected, args, None) {
+        Ok(source) => source,
+        Err(error) => return Ok(error),
+    };
+    let updated = target
+        .with_fields(&expected_fields)
+        .without_fields(&remove_names);
+    let plan = match apply_field_placements(&sch_path, &mut content, &updated, args, source) {
         Ok(plan) => plan,
         Err(failure) => return Ok(failure.error),
     };
@@ -1673,9 +1713,7 @@ pub(super) async fn handle_edit_schematic_component(
     }
 
     let intent = ComponentMutationIntent::new(
-        target
-            .with_fields(&expected_fields)
-            .without_fields(&remove_names)
+        updated
             .with_dnp(applied_dnp)
             .with_bom_and_board(applied_in_bom, applied_on_board)
             .with_sim_and_pos_files(applied_sim, applied_pos_files),
@@ -1686,12 +1724,16 @@ pub(super) async fn handle_edit_schematic_component(
             Ok(item_ids) => item_ids,
             Err(error) => return Ok(error.into_result()),
         };
-        let command = SchematicCommand::replace_items_from_document(
+        let mut command = SchematicCommand::replace_items_from_document(
             &expected,
             &content,
             item_ids,
             format!("Edit {reference}"),
         )?;
+        // The source and its uniqueness are outside the target UUIDs.
+        if args.get("style_from").is_some() {
+            command = command.requiring_unchanged_document();
+        }
         match commit_verified_component_mutation(
             &sch_path,
             &expected,

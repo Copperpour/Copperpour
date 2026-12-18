@@ -374,6 +374,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "create_footprint",
             "Create a new footprint (.kicad_mod) file at `output` using footprint `name` and a `pads` layout. \
+             With pads, centre `${REFERENCE}` on the fabrication outline unless `fab_reference` is false. \
              With `replace_existing`, an existing output holding non-UTF-8 bytes returns \
              `malformed_file` and is not replaced.",
             json!({
@@ -430,6 +431,11 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                         "enum": ["outline", "pin1_only", "none"],
                         "default": "outline",
                         "description": "Generated silkscreen graphics: outline and pin-1 dot, pin-1 dot only, or neither. With body_width and body_height, the dot is placed outside the body and its silk outline; without them, it requires space inside the pad envelope. In both cases, it is omitted (pin1_marked: false) if no position clears the pads. With pin1_mark false, no dot is drawn and pin1_only is refused. In every mode, a footprint with pads gets a fabrication outline with its corner nearest pin 1 cut unless pin1_mark is false. Reference stays on silkscreen in every mode. Back-only copper uses B.SilkS for both the graphics and mirrored Reference."
+                    },
+                    "fab_reference": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Centre a ${REFERENCE} user text on the fabrication outline, on the same layer and mirrored on B.Fab. Fixed 1 mm text with a 0.15 mm stroke. No text is added without pads. Set to false to omit this text. The Reference field stays on silkscreen."
                     },
                     "pin1_mark": {
                         "type": "boolean",
