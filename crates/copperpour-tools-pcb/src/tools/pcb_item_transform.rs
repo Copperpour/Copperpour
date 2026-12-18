@@ -90,8 +90,9 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          origin {x,y}. Text boxes and rounded rectangles turn by multiples of 90° only. Nothing \
          is rerouted: unselected copper ending on a selected via, track or arc end, or pad is \
          listed in boundary_connections; no pad may land on another net's via, track or arc. \
-         An outline missing a centred pad blocks even a preview (plan_blocked). This test \
-         cannot detect stale outlines for off-centre pads. \
+         A missing or unreadable copper check inventory or an outline missing a centred pad \
+         blocks even a preview (plan_blocked). The outline test cannot detect stale outlines \
+         for off-centre pads. \
          Refused before any write: other types, a group moved in part, teardrop zones, tuning \
          patterns and their tracks, a hatch fill or hatch smoothing KiCad's API would drop, and \
          locked, missing or duplicate targets. Dry run by default; apply needs its \
