@@ -1031,6 +1031,94 @@ async fn place_component_mirrors_a_back_side_part_into_a_closed_board() {
     assert_eq!(count_parens(&written), 0, "board is no longer balanced");
 }
 
+/// The layer list and own solder-mask margin of each graphic in the first
+/// footprint of `board` whose copper has its solder mask open, sorted.
+fn masked_graphics(board: &str) -> Vec<(Vec<String>, Option<String>)> {
+    let root = copperpour_sexp::parse_sexp(board).unwrap();
+    let footprint = root.find_all("footprint").into_iter().next().unwrap();
+    let mut out: Vec<_> = footprint
+        .children()
+        .unwrap()
+        .iter()
+        .filter(|graphic| graphic.head().is_some_and(|head| head.starts_with("fp_")))
+        .filter_map(|graphic| {
+            let layers: Vec<String> = graphic.find("layers")?.children().unwrap()[1..]
+                .iter()
+                .filter_map(|name| name.as_str().map(str::to_string))
+                .collect();
+            let margin = graphic
+                .find_f64("solder_mask_margin")
+                .map(|margin| format!("{margin}"));
+            Some((layers, margin))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// #1187: masked copper placed into a closed board keeps its openings and
+/// margins; on B.Cu each one moves to the other side with its mask, as in
+/// KiCad's own flip of the same footprint (`masked_copper_flip_back.kicad_pcb`).
+#[tokio::test]
+async fn place_component_carries_masked_copper_into_a_closed_board_on_either_side() {
+    const LIBRARY: &str =
+        include_str!("../../../../../copperpour-core/tests/fixtures/masked_copper_tp1.kicad_mod");
+    const KICAD_BACK: &str = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/masked_copper_flip_back.kicad_pcb"
+    );
+    let owned = |pairs: &[(&[&str], Option<&str>)]| -> Vec<(Vec<String>, Option<String>)> {
+        let mut out: Vec<_> = pairs
+            .iter()
+            .map(|(layers, margin)| {
+                (
+                    layers.iter().map(|layer| layer.to_string()).collect(),
+                    margin.map(str::to_string),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let front = owned(&[
+        (&["B.Cu", "B.Mask"], None),
+        (&["B.Cu", "B.Mask"], Some("0.05")),
+        (&["F.Cu", "F.Mask"], None),
+        (&["F.Cu", "F.Mask"], Some("0.02")),
+    ]);
+    let back = owned(&[
+        (&["B.Cu", "B.Mask"], None),
+        (&["B.Cu", "B.Mask"], Some("0.02")),
+        (&["F.Cu", "F.Mask"], None),
+        (&["F.Cu", "F.Mask"], Some("0.05")),
+    ]);
+    assert_eq!(masked_graphics(KICAD_BACK), back, "KiCad's own flip");
+
+    for (layer, expected) in [("F.Cu", &front), ("B.Cu", &back)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let pretty = tmp.path().join("MultiLayer.pretty");
+        std::fs::create_dir_all(&pretty).unwrap();
+        std::fs::write(pretty.join("TP_MaskedCopper.kicad_mod"), LIBRARY).unwrap();
+        let board = library_fixture(tmp.path(), "MultiLayer", &pretty);
+
+        let args = json!({
+            "board": board.to_string_lossy(),
+            "footprint": "MultiLayer:TP_MaskedCopper",
+            "reference": "TP1",
+            "x": 50.0, "y": 60.0,
+            "layer": layer,
+        });
+        let res = handle_place_component(&args, &test_ctx()).await.unwrap();
+        assert!(!res.is_error, "{layer}: {:?}", res.content);
+        let out: serde_json::Value = serde_json::from_str(&result_text(&res)).unwrap();
+        assert_eq!(out["source"], "file");
+        assert_eq!(out["layer"], layer);
+
+        let written = std::fs::read_to_string(&board).unwrap();
+        assert_eq!(&masked_graphics(&written), expected, "{layer}:\n{written}");
+        assert_eq!(count_parens(&written), 0, "board is no longer balanced");
+    }
+}
+
 #[tokio::test]
 async fn a_back_side_mirror_the_closed_board_cannot_make_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();

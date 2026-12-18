@@ -1817,13 +1817,15 @@ pub fn not_carried_10_0_7_reasons(
     }
     let masked = masked_copper_count(graphics);
     if masked > 0 {
-        let noun = if masked == 1 {
-            "copper graphic with its solder mask open requires"
+        // The openings are the subject: they are what an older KiCad drops,
+        // and what callers' "placed without them" refers to.
+        let what = if masked == 1 {
+            "opening on 1 copper graphic requires".to_string()
         } else {
-            "copper graphics with their solder mask open require"
+            format!("openings on {masked} copper graphics require")
         };
         reasons.push(format!(
-            "{masked} {noun} KiCad 10.0.7 or newer to keep the mask (connected KiCad is {})",
+            "the solder mask {what} KiCad 10.0.7 or newer (connected KiCad is {})",
             kicad.full_version
         ));
     }
@@ -3022,6 +3024,45 @@ mod tests {
 
     fn root(source: &str) -> SexpNode {
         copperpour_sexp::parse_sexp(source).unwrap()
+    }
+
+    /// An older KiCad's reason names the mask openings, which it drops, not
+    /// the copper, which it places: one opening, and several.
+    #[test]
+    fn masked_copper_reasons_name_the_openings() {
+        let line = |solder_mask| copperpour_ipc::IpcGraphicDefinition::Line {
+            start: (0.0, 0.0),
+            end: (1.0, 0.0),
+            layer: "F.Cu".to_string(),
+            width: 0.1,
+            line_style: Default::default(),
+            solder_mask,
+        };
+        let open = Some(copperpour_ipc::IpcSolderMask::default());
+        let kicad = copperpour_ipc::IpcKiCadVersion {
+            major: 10,
+            minor: 0,
+            patch: 6,
+            full_version: "10.0.6".to_string(),
+        };
+        let reasons = |graphics: &[copperpour_ipc::IpcGraphicDefinition]| {
+            not_carried_10_0_7_reasons(&[], &[], &[], graphics, &kicad)
+        };
+        assert_eq!(
+            reasons(&[line(open), line(None)]),
+            [
+                "the solder mask opening on 1 copper graphic requires KiCad 10.0.7 or newer \
+              (connected KiCad is 10.0.6)"
+            ]
+        );
+        assert_eq!(
+            reasons(&[line(open), line(open), line(None)]),
+            [
+                "the solder mask openings on 2 copper graphics require KiCad 10.0.7 or newer \
+              (connected KiCad is 10.0.6)"
+            ]
+        );
+        assert!(reasons(&[line(None)]).is_empty());
     }
 
     /// Custom pads are carried by live placement and the typed refresh

@@ -1626,8 +1626,8 @@ async fn repair_corrupted_footprints_carries_the_solder_mask_of_footprint_copper
             (10, 0, 6),
             &unmasked,
             Some(
-                "4 copper graphics with their solder mask open require KiCad 10.0.7 or newer \
-                 to keep the mask (connected KiCad is 10.0.6)",
+                "the solder mask openings on 4 copper graphics require KiCad 10.0.7 or newer \
+                 (connected KiCad is 10.0.6)",
             ),
         ),
     ] {
@@ -2257,7 +2257,7 @@ async fn place_component_before_10_0_7_reports_the_solder_mask_not_carried() {
     assert_eq!(not_carried.len(), 1, "{out}");
     let message = not_carried[0].as_str().unwrap();
     assert!(
-        message.contains("2 copper graphics with their solder mask open")
+        message.contains("the solder mask openings on 2 copper graphics require KiCad 10.0.7")
             && message.contains("10.0.7")
             && message.contains("10.0.6"),
         "{message}"

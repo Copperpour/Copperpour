@@ -3995,6 +3995,33 @@ fn a_replacement_onto_a_net_tie_needs_kicad_10_0_1() {
     assert!(footprint.has_net_ties());
 }
 
+/// Update PCB's replacement onto a footprint with copper whose solder mask
+/// is open is refused before KiCad 10.0.7, as the refresh refuses it, and
+/// read from 10.0.7 with that copper (#1187).
+#[test]
+fn a_replacement_onto_masked_copper_needs_kicad_10_0_7() {
+    let (temp, board_path) = project_with_stock_footprints();
+    std::fs::write(
+        temp.path()
+            .join("Custom_Stock.pretty/TP_MaskedCopper.kicad_mod"),
+        include_str!("../../../../../copperpour-core/tests/fixtures/masked_copper_tp1.kicad_mod"),
+    )
+    .unwrap();
+    let footprint_id = "Custom_Stock:TP_MaskedCopper";
+    let (code, reason) = read_replacement(footprint_id, &board_path, &kicad_10_0(6)).unwrap_err();
+    assert_eq!(code, "unsupported_library_footprint");
+    assert_eq!(
+        reason,
+        "it has copper with its solder mask open, which KiCad's API carries only from \
+             KiCad 10.0.7; this KiCad is 10.0.6"
+    );
+    let footprint = read_replacement(footprint_id, &board_path, &kicad_10_0(7)).unwrap();
+    assert_eq!(
+        footprint.needs_kicad_10_0_7().as_deref(),
+        Some("copper with its solder mask open")
+    );
+}
+
 /// Update PCB adds a net tie with its library group on KiCad 10.0.8. On
 /// 10.0.0 it adds it without, asking KiCad's version once per call, and
 /// says so in a `not_carried` diagnostic.
@@ -4774,7 +4801,7 @@ async fn added_footprint_carries_the_solder_mask_of_its_copper() {
     assert_eq!(not_carried.len(), 1, "{applied:#}");
     let message = not_carried[0]["message"].as_str().unwrap();
     assert!(
-        message.contains("2 copper graphics with their solder mask open")
+        message.contains("the solder mask openings on 2 copper graphics require KiCad 10.0.7")
             && message.contains("10.0.6"),
         "{message}"
     );
