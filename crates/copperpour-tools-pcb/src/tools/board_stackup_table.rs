@@ -271,7 +271,7 @@ async fn handle_add_stackup_table(
             }
             BoardWrite::Ipc(LiveOutcome::Build(err)) => return Ok(err.into_result(&board_path)),
             BoardWrite::Ipc(LiveOutcome::Uncertain(reason)) => {
-                return Ok(mutation_outcome_uncertain(&board_path, OPERATION, reason));
+                return Ok(live_mutation_outcome_uncertain(&board_path, reason));
             }
             BoardWrite::Refused(refusal) => return Ok(refusal),
             BoardWrite::File(reason) => reason,
@@ -313,6 +313,23 @@ async fn handle_add_stackup_table(
     body["fallback_reason"] = fallback_reason.evidence();
     body["warning"] = json!(fallback_reason.warning());
     Ok(CallToolResult::json(&body))
+}
+
+fn live_mutation_outcome_uncertain(board_path: &Path, reason: String) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::MutationOutcomeUncertain {
+            operation: OPERATION.to_string(),
+            path: board_path.display().to_string(),
+            reason: reason.clone(),
+        },
+        format!(
+            "add_stackup_table committed a mutation to the live board in KiCad, but immediate \
+             readback did not prove the requested result. Inspect the open board '{}' in KiCad \
+             before retrying (if committed, it is one KiCad undo step; the saved file on disk \
+             was not modified). {reason}",
+            board_path.display()
+        ),
+    )
 }
 
 fn plan_blocked(message: String) -> CallToolResult {
@@ -536,6 +553,12 @@ fn verify_live_table(
     let mut x_nm = 0;
     let mut y_nm = 0;
     for (idx, (cell, exp)) in table.cells.iter().zip(&expected.cells).enumerate() {
+        if cell.column_span != 1 || cell.row_span != 1 {
+            return Err(format!(
+                "readback cell {idx} has span {}x{}, not 1x1",
+                cell.column_span, cell.row_span
+            ));
+        }
         let board_tb = cell
             .text_box
             .as_ref()
@@ -605,6 +628,11 @@ fn build_from_source(
     units: Units,
 ) -> Result<BuiltTable, BuildError> {
     let tree = parse_sexp(source).map_err(|e| BuildError::Malformed(e.to_string()))?;
+    if tree.head() != Some("kicad_pcb") {
+        return Err(BuildError::Malformed(
+            "the file root is not (kicad_pcb ...)".to_string(),
+        ));
+    }
     if tree.find("layers").is_none() {
         return Err(BuildError::Malformed(
             "the board has no (layers ...) section".to_string(),
@@ -635,12 +663,21 @@ fn build_from_source(
         .collect();
     let display_name = |name: &str| user_names.get(name).copied().unwrap_or(name).to_string();
 
-    let board_thickness_nm = tree
-        .find("general")
-        .and_then(|g| g.find("thickness"))
-        .and_then(|t| t.get_f64(1))
-        .map(mm_to_nm)
-        .unwrap_or(DEFAULT_BOARD_THICKNESS_NM);
+    let board_thickness_nm = match tree.find("general").and_then(|g| g.find("thickness")) {
+        Some(node) => {
+            let mm = node.get_f64(1).ok_or_else(|| {
+                BuildError::Malformed("board (general (thickness ...)) is not a number".to_string())
+            })?;
+            let rounded = (mm * 1_000_000.0).round();
+            if !(1.0..=f64::from(i32::MAX)).contains(&rounded) {
+                return Err(BuildError::Malformed(format!(
+                    "board (general (thickness {mm})) is outside KiCad's positive thickness range"
+                )));
+            }
+            rounded as i64
+        }
+        None => DEFAULT_BOARD_THICKNESS_NM,
+    };
     let cu_count = copper.len() as i64;
     let sm_count =
         i64::from(enabled_set.contains("F.Mask")) + i64::from(enabled_set.contains("B.Mask"));
@@ -1034,6 +1071,9 @@ fn verify_saved_table(
     expected: &BuiltTable,
 ) -> Result<ObservedTable, String> {
     let tree = parse_sexp(content).map_err(|e| format!("the saved board cannot be parsed: {e}"))?;
+    if tree.head() != Some("kicad_pcb") {
+        return Err("the saved board root is not (kicad_pcb ...)".to_string());
+    }
     let node = tree
         .find_all("table")
         .into_iter()
@@ -1111,6 +1151,20 @@ fn verify_saved_table(
                 expected.layer
             ));
         }
+        let span = cell
+            .find("span")
+            .and_then(|n| {
+                let cols = n.get(1)?.as_str()?.parse::<usize>().ok()?;
+                let rows = n.get(2)?.as_str()?.parse::<usize>().ok()?;
+                Some((cols, rows))
+            })
+            .ok_or_else(|| format!("saved table cell {idx} has no (span ...)"))?;
+        if span != (1, 1) {
+            return Err(format!(
+                "saved table cell {idx} has span {}x{}, not 1x1",
+                span.0, span.1
+            ));
+        }
         let start = read_point_nm(cell, "start")
             .ok_or_else(|| format!("saved table cell {idx} has no (start ...)"))?;
         let end = read_point_nm(cell, "end")
@@ -1156,6 +1210,9 @@ fn read_nm_list(node: &SexpNode, tag: &str) -> Result<Vec<i32>, String> {
                 .as_str()
                 .and_then(|s| s.parse::<f64>().ok())
                 .ok_or_else(|| format!("table ({tag} ...) contains a non-number"))?;
+            if !mm.is_finite() {
+                return Err(format!("table ({tag} ...) contains a non-finite number"));
+            }
             i32::try_from(mm_to_nm(mm))
                 .map_err(|_| format!("table ({tag} ...) value {mm} exceeds i32 nm"))
         })
@@ -1164,7 +1221,12 @@ fn read_nm_list(node: &SexpNode, tag: &str) -> Result<Vec<i32>, String> {
 
 fn read_point_nm(node: &SexpNode, tag: &str) -> Option<(i64, i64)> {
     let pt = node.find(tag)?;
-    Some((mm_to_nm(pt.get_f64(1)?), mm_to_nm(pt.get_f64(2)?)))
+    let x = pt.get_f64(1)?;
+    let y = pt.get_f64(2)?;
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    Some((mm_to_nm(x), mm_to_nm(y)))
 }
 
 #[cfg(test)]
@@ -1613,7 +1675,7 @@ mod tests {
         assert!(check(&valid).is_ok());
 
         type TableMutator = fn(&mut kiapi::board::types::Table);
-        let cases: [(&str, TableMutator); 9] = [
+        let cases: [(&str, TableMutator); 11] = [
             ("wrong id", |t| {
                 t.id.as_mut().unwrap().value = "other-id".to_string()
             }),
@@ -1656,6 +1718,8 @@ mod tests {
                     .unwrap()
                     .x_nm += 1
             }),
+            ("wrong cell column_span", |t| t.cells[0].column_span = 2),
+            ("wrong cell row_span", |t| t.cells[0].row_span = 2),
         ];
         for (label, mutate) in cases {
             let mut mutated = valid.clone();
@@ -1754,8 +1818,77 @@ mod tests {
                     1,
                 ),
             ),
+            (
+                "wrong root tag",
+                valid.replacen("(kicad_pcb", "(not_a_board", 1),
+            ),
+            (
+                "wrong cell column_span",
+                valid.replacen("(span 1 1)", "(span 2 1)", 1),
+            ),
+            (
+                "wrong cell row_span",
+                valid.replacen("(span 1 1)", "(span 1 2)", 1),
+            ),
         ];
         for (label, mutated) in cases {
+            assert!(
+                verify_saved_table(&mutated, uuid, &expected).is_err(),
+                "{label} must fail readback"
+            );
+        }
+    }
+
+    #[test]
+    fn board_thickness_validation_rejects_invalid_and_defaults_when_absent() {
+        for bad in ["-10000000000000", "0", "NaN", "3000", "\"bad\""] {
+            let board =
+                MINIMAL_TWO_LAYER.replacen("(thickness 1.6)", &format!("(thickness {bad})"), 1);
+            let err = match build_from_source(&board, "Dwgs.User", 0, 0, Units::Mm) {
+                Err(err) => err,
+                Ok(_) => panic!("thickness {bad} must fail"),
+            };
+            assert!(
+                matches!(err, BuildError::Malformed(_)),
+                "thickness {bad}: {err:?}"
+            );
+        }
+
+        let no_thickness =
+            MINIMAL_TWO_LAYER.replacen("\t(general\n\t\t(thickness 1.6)\n\t)\n", "", 1);
+        let table =
+            build_from_source(&no_thickness, "Dwgs.User", 0, 0, Units::Mm).expect("table builds");
+        let rows = table_rows(&table);
+        assert_eq!(rows[5][0], "Dielectric 1");
+        assert_eq!(rows[5][3], "1.51 mm");
+    }
+
+    #[test]
+    fn verify_saved_table_rejects_non_finite_coordinates_and_widths() {
+        let expected =
+            build_from_source(MINIMAL_TWO_LAYER, "Dwgs.User", 0, 0, Units::Mm).expect("builds");
+        let uuid = "11111111-1111-4111-8111-111111111111";
+        let valid = format!(
+            "(kicad_pcb\n{})\n",
+            format_table_sexp(&expected, uuid, "\t")
+        );
+        assert!(verify_saved_table(&valid, uuid, &expected).is_ok());
+
+        let col_w0 = mm_text(i64::from(expected.column_widths_nm[0]));
+        for (label, mutated) in [
+            (
+                "start NaN x",
+                valid.replacen("(start 0 0)", "(start NaN 0)", 1),
+            ),
+            (
+                "start NaN y",
+                valid.replacen("(start 0 0)", "(start 0 NaN)", 1),
+            ),
+            (
+                "column_widths NaN",
+                valid.replacen(&format!("(column_widths {col_w0}"), "(column_widths NaN", 1),
+            ),
+        ] {
             assert!(
                 verify_saved_table(&mutated, uuid, &expected).is_err(),
                 "{label} must fail readback"

@@ -120,9 +120,11 @@ struct MockKiCad {
 }
 
 fn mock_kicad(board: &Path, open_this_board: bool, live_sexp: String, mode: MockMode) -> MockKiCad {
-    let stored_table = Arc::new(Mutex::new(None::<kiapi::board::types::Table>));
+    let staged_table = Arc::new(Mutex::new(None::<kiapi::board::types::Table>));
+    let published_table = Arc::new(Mutex::new(None::<kiapi::board::types::Table>));
     let commit_actions = Arc::new(Mutex::new(None::<String>));
-    let table_slot = stored_table.clone();
+    let staged_slot = staged_table.clone();
+    let published_slot = published_table.clone();
     let actions_slot = commit_actions.clone();
     let doc = board_document(&board.to_string_lossy());
     let server = MockIpcServer::spawn("stackup-table", move |request| {
@@ -187,12 +189,20 @@ fn mock_kicad(board: &Path, open_this_board: bool, live_sexp: String, mode: Mock
             ),
             "EndCommit" => {
                 let req = kiapi::common::commands::EndCommit::decode(cmd.value.as_slice()).unwrap();
-                let action = kiapi::common::commands::CommitAction::try_from(req.action)
-                    .map(|a| a.as_str_name().to_string())
-                    .unwrap_or_default();
-                *actions_slot.lock().unwrap() = Some(action);
+                let commit_action = kiapi::common::commands::CommitAction::try_from(req.action)
+                    .expect("valid commit action");
+                *actions_slot.lock().unwrap() = Some(commit_action.as_str_name().to_string());
                 if matches!(mode, MockMode::InvalidTypeDropFailed) {
                     return api_response(ApiStatusCode::AsBusy, None);
+                }
+                match commit_action {
+                    kiapi::common::commands::CommitAction::CmaCommit => {
+                        *published_slot.lock().unwrap() = staged_slot.lock().unwrap().take();
+                    }
+                    kiapi::common::commands::CommitAction::CmaDrop => {
+                        *staged_slot.lock().unwrap() = None;
+                    }
+                    _ => {}
                 }
                 kiapi::common::ApiResponse {
                     status: ok_status(),
@@ -247,7 +257,7 @@ fn mock_kicad(board: &Path, open_this_board: bool, live_sexp: String, mode: Mock
                 table.id = Some(kiapi::common::types::Kiid {
                     value: "table-uuid-908".to_string(),
                 });
-                *table_slot.lock().unwrap() = Some(table.clone());
+                *staged_slot.lock().unwrap() = Some(table.clone());
                 api_response(
                     ApiStatusCode::AsOk,
                     Some(pack_any(
@@ -270,7 +280,11 @@ fn mock_kicad(board: &Path, open_this_board: bool, live_sexp: String, mode: Mock
                 if matches!(mode, MockMode::ReadbackBusy) {
                     return api_response(ApiStatusCode::AsBusy, None);
                 }
-                let mut table = table_slot.lock().unwrap().clone().expect("created table");
+                let mut table = published_slot
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .expect("published table");
                 if matches!(mode, MockMode::ReadbackMismatch) {
                     table.cells[0]
                         .text_box
@@ -422,6 +436,40 @@ async fn closed_board_refusals_leave_files_untouched_without_reports() {
     .await;
     assert_refusal(&res, "malformed_file", "wrote nothing");
     assert_eq!(std::fs::read(&malformed).unwrap(), before);
+
+    // Wrong root tag -> malformed_file
+    let wrong_root = dir.path().join("not_a_board.kicad_pcb");
+    std::fs::write(
+        &wrong_root,
+        TWO_LAYER.replacen("(kicad_pcb", "(not_a_board", 1),
+    )
+    .unwrap();
+    let before_root = std::fs::read(&wrong_root).unwrap();
+    let res = call_table(
+        &h,
+        &wrong_root,
+        json!({ "layer": "Dwgs.User", "x": 0, "y": 0 }),
+    )
+    .await;
+    assert_refusal(&res, "malformed_file", "kicad_pcb");
+    assert_eq!(std::fs::read(&wrong_root).unwrap(), before_root);
+
+    // Invalid (general (thickness ...)) -> malformed_file
+    let bad_thickness = dir.path().join("bad_thickness.kicad_pcb");
+    std::fs::write(
+        &bad_thickness,
+        TWO_LAYER.replacen("(thickness 1.582)", "(thickness -10000000000000)", 1),
+    )
+    .unwrap();
+    let before_thickness = std::fs::read(&bad_thickness).unwrap();
+    let res = call_table(
+        &h,
+        &bad_thickness,
+        json!({ "layer": "Dwgs.User", "x": 0, "y": 0 }),
+    )
+    .await;
+    assert_refusal(&res, "malformed_file", "thickness");
+    assert_eq!(std::fs::read(&bad_thickness).unwrap(), before_thickness);
 
     // Old format version -> plan_blocked
     let old_ver = dir.path().join("old.kicad_pcb");
@@ -576,8 +624,10 @@ async fn live_ipc_success_unsupported_busy_disabled_mismatch_and_fallback() {
     let board = write_board(dir.path(), TWO_LAYER);
     let before = std::fs::read(&board).unwrap();
 
-    // Success + readback
-    let kicad = mock_kicad(&board, true, TWO_LAYER.to_string(), MockMode::Success);
+    // Success + readback uses the live snapshot, not the saved file on disk.
+    let live_two_layer = TWO_LAYER.replacen("(thickness 0.035)", "(thickness 0.07)", 1);
+    assert_ne!(live_two_layer, TWO_LAYER);
+    let kicad = mock_kicad(&board, true, live_two_layer, MockMode::Success);
     let h = handler(kicad.server.address()).await;
     let res = call_table(
         &h,
@@ -595,6 +645,13 @@ async fn live_ipc_success_unsupported_busy_disabled_mismatch_and_fallback() {
     assert_eq!(out["column_count"], 7);
     assert_eq!(out["row_count"], 10);
     assert_eq!(out["rows"][0][0], "Layer Name");
+    let fcu = out["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row[0] == "F.Cu")
+        .expect("F.Cu row");
+    assert_eq!(fcu[3], "0.07 mm");
     assert_eq!(
         kicad.commit_action.lock().unwrap().as_deref(),
         Some("CMA_COMMIT")
@@ -734,6 +791,8 @@ async fn live_ipc_success_unsupported_busy_disabled_mismatch_and_fallback() {
     )
     .await;
     assert_refusal(&res, "mutation_outcome_uncertain", "table-uuid-908");
+    assert_refusal(&res, "mutation_outcome_uncertain", "open board");
+    assert_refusal(&res, "mutation_outcome_uncertain", "in KiCad");
     assert_eq!(
         kicad.commit_action.lock().unwrap().as_deref(),
         Some("CMA_COMMIT")
@@ -762,6 +821,8 @@ async fn live_ipc_success_unsupported_busy_disabled_mismatch_and_fallback() {
     )
     .await;
     assert_refusal(&res, "mutation_outcome_uncertain", "WRONG");
+    assert_refusal(&res, "mutation_outcome_uncertain", "open board");
+    assert_refusal(&res, "mutation_outcome_uncertain", "in KiCad");
     #[cfg(feature = "issue-reporting")]
     {
         assert_eq!(reporter.list_pending().len(), 1);
