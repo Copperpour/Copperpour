@@ -55,7 +55,9 @@ pub(crate) const DRY_RUN_DESCRIPTION: &str =
 /// The schema description of the `allow_copper_conflicts` argument.
 pub(crate) const ALLOW_COPPER_CONFLICTS_DESCRIPTION: &str =
     "Apply even when a moved pad would overlap a via, track or arc of another net, for a caller \
-     that removes that copper next. The conflicts are still reported. Default false.";
+     that removes that copper next. The conflicts are still reported. This cannot override an \
+     incomplete check: an outline missing a centred pad blocks even a preview (plan_blocked). \
+     This test cannot detect stale outlines for off-centre pads. Default false.";
 
 /// Why the closed-file path reports the check as not run.
 const NO_LIVE_BOARD_DETAIL: &str =
@@ -780,22 +782,19 @@ fn test_copper(
                 ]),
             };
             let obstacles = &obstacles[side];
-            // Right after a native flip KiCad still answers a pad's outline,
-            // and its presence, from before it (`issue_261_flip.README.md`).
-            // Mirrored for a second flip, that outline would be tested where
-            // the pads are, not where they land. Stale presence shows it for
-            // a one-sided pad; for any pad centred on its copper, an outline
-            // that misses the pad does.
+            // After a flip KiCad can return the old outline on the new layer
+            // (`issue_261_flip.README.md`). Check it before any transform.
+            // Off-centre copper need not cover the pad's position.
+            let covered = !pad.centred || {
+                let held = Region::from_polygon(&outline).with_context(|| {
+                    format!(
+                        "KiCad's outline of {} pad {} on {layer_name}",
+                        pose.reference, pad.number
+                    )
+                })?;
+                ring_contains(&held.rings[0], pad.position)
+            };
             if pose.mirror_about_y_nm.is_some() {
-                let covered = !pad.centred || {
-                    let held = Region::from_polygon(&outline).with_context(|| {
-                        format!(
-                            "KiCad's outline of {} pad {} on {layer_name}",
-                            pose.reference, pad.number
-                        )
-                    })?;
-                    ring_contains(&held.rings[0], pad.position)
-                };
                 if stale_presence.contains(&pad.kiid) || !covered {
                     anyhow::bail!(
                         "KiCad still answers {} pad {} on {layer_name} as before an earlier \
@@ -805,6 +804,13 @@ fn test_copper(
                         pad.number
                     );
                 }
+            } else if !covered {
+                anyhow::bail!(
+                    "KiCad's outline of {} pad {} on {layer_name} misses its live position; \
+                     save the board and reopen it in KiCad, then retry",
+                    pose.reference,
+                    pad.number
+                );
             }
             for xform in &pose.xforms {
                 transform_polygon(&mut outline, xform);
@@ -2976,14 +2982,16 @@ mod served_tests {
     #[tokio::test]
     async fn move_and_rotate_report_a_clear_check_when_they_apply() {
         let kicad = kicad().await;
+        // The replay holds only the original outlines, so rotate a different footprint.
         let (is_error, body) = kicad
             .call(
                 "move_component",
-                json!({ "reference": "R1", "x": 110.0, "y": 90.0 }),
+                json!({ "reference": "R2", "x": 110.0, "y": 90.0 }),
             )
             .await;
         assert!(!is_error, "{body:#}");
         assert_eq!(body["copper_check"]["status"], "clear", "{body:#}");
+        assert_eq!(kicad.held("R2"), (110_000_000, 90_000_000, 0.0));
         let (is_error, body) = kicad
             .call(
                 "rotate_component",
@@ -2993,6 +3001,7 @@ mod served_tests {
         assert!(!is_error, "{body:#}");
         assert_eq!(body["copper_check"]["status"], "clear", "{body:#}");
         assert_eq!(kicad.store.lock().unwrap().updates, 2);
+        assert_eq!(kicad.held("R1"), (110_000_000, 95_000_000, 90.0));
     }
 
     /// A pad KiCad gives no outline for cannot be checked, so the move is
@@ -4495,6 +4504,57 @@ mod served_tests {
         assert_eq!(body["copper_check"]["status"], "clear", "{body:#}");
         assert_eq!(body["copper_check"]["coverage"]["pad_count"], 0, "{body:#}");
         assert!(!kicad.sent("FlipItems"));
+    }
+
+    /// #1641: after the 45° flip, the old outlines miss both pads. Moving
+    /// R1 to (120.583, 100.583) would put pad 1 on the NET_C via at (120, 100).
+    #[tokio::test]
+    async fn stale_pad_outlines_block_live_placements() {
+        let reason = "the copper check could not complete, so nothing was moved: KiCad's \
+                      outline of R1 pad 1 on B.Cu misses its live position; save the board \
+                      and reopen it in KiCad, then retry";
+        for (tool, what, arguments) in [
+            (
+                "move_component",
+                "move",
+                json!({ "reference": "R1", "x": 120.583, "y": 100.583 }),
+            ),
+            (
+                "set_component_placements",
+                "component placement batch",
+                json!({
+                    "placements": [{ "reference": "R1", "x": 120.583, "y": 100.583, "rotation": -45 }],
+                    "allow_copper_conflicts": true
+                }),
+            ),
+            (
+                "align_components",
+                "alignment",
+                json!({ "references": ["R1"], "axis": "x", "value": 120.583, "dry_run": true }),
+            ),
+            (
+                "rotate_component",
+                "rotation",
+                json!({ "reference": "R1", "rotation": 0, "dry_run": true }),
+            ),
+        ] {
+            let kicad = kicad_holding(&FLIP_261_AFTER, |command| {
+                replay_from(&FLIP_261_AFTER, command)
+            })
+            .await;
+            let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
+            let (is_error, body) = kicad.call(tool, arguments).await;
+            assert!(is_error, "{tool}: {body:#}");
+            assert!(reporter.captured().is_empty(), "{tool}: {body:#}");
+            kicad.assert_own_refusal(
+                &body,
+                what,
+                reason,
+                json!({ "kind": "plan_blocked", "operation": tool, "reasons": [reason] }),
+                &[],
+            );
+            kicad.assert_only_reads();
+        }
     }
 
     /// R1 just flipped to B.Cu: KiCad holds it there, but still answers its

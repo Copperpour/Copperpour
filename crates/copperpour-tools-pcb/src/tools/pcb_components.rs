@@ -246,7 +246,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              not checked) and refuses as plan_blocked, flipping nothing, if one would. \
              allow_copper_conflicts applies anyway; dry_run only reports. When KiCad still answers \
              a pad as before an earlier flip (its padstack presence contradicts its layers, or \
-             its outline misses the pad), until the board is reopened, the flip cannot be checked \
+             its outline misses a centred pad), until the board is reopened, the flip cannot be checked \
              and is refused as plan_blocked. The closed-file path cannot run the check and reports \
              copper_check.status not_run; its dry run reports whether the flip would change the \
              file and writes nothing.",
