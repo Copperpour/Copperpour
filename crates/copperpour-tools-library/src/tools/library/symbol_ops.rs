@@ -564,7 +564,7 @@ fn emit_pin(
     hide: bool,
 ) -> String {
     format!(
-        "\n    (pin {} {} (at {} {} {})\n      (length {}){}\n      (name \"{}\" (effects (font (size {} {}))))\n      (number \"{}\" (effects (font (size {} {}))))\n    )",
+        "\n    (pin {} {} (at {} {} {})\n      (length {}){}\n      (name {} (effects (font (size {} {}))))\n      (number {} (effects (font (size {} {}))))\n    )",
         pin_type,
         style,
         fmt_f64(x),
@@ -572,10 +572,10 @@ fn emit_pin(
         fmt_f64(angle),
         fmt_f64(length),
         if hide { "\n      (hide yes)" } else { "" },
-        name,
+        quote_string(name),
         name_font,
         name_font,
-        number,
+        quote_string(number),
         PIN_TEXT,
         PIN_TEXT
     )
