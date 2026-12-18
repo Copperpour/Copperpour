@@ -198,7 +198,10 @@ fn zone_bbox(node: &SexpNode, to_board: Option<&dyn Fn(f64, f64) -> (f64, f64)>)
 
 /// A `gr_*`, `fp_*` or pad-primitive graphic: its geometry inflated by half
 /// its stroke width. `to_board` places footprint- or pad-local coordinates.
-fn shape_bbox(node: &SexpNode, to_board: Option<&dyn Fn(f64, f64) -> (f64, f64)>) -> Option<Bbox> {
+pub(crate) fn shape_bbox(
+    node: &SexpNode,
+    to_board: Option<&dyn Fn(f64, f64) -> (f64, f64)>,
+) -> Option<Bbox> {
     let place = |p: (f64, f64)| match to_board {
         Some(f) => f(p.0, p.1),
         None => p,
@@ -287,6 +290,73 @@ fn pts_bbox(pts: &SexpNode, to_board: Option<&dyn Fn(f64, f64) -> (f64, f64)>) -
 /// Layers whose footprint graphics KiCad leaves out of a footprint's box.
 const ANNOTATION_LAYERS: [&str; 4] = ["Cmts.User", "Dwgs.User", "Eco1.User", "Eco2.User"];
 
+fn private_layers(fp: &SexpNode) -> Vec<&str> {
+    fp.find("private_layers")
+        .and_then(SexpNode::children)
+        .unwrap_or_default()
+        .iter()
+        .skip(1)
+        .filter_map(SexpNode::as_str)
+        .collect()
+}
+
+/// Page plots can include annotations KiCad leaves out of a footprint's box.
+/// Measure those graphics separately and disclose missing text extents.
+pub fn board_page_bounds(tree: &SexpNode) -> BoardItemBounds {
+    let mut bounds = board_item_bounds(tree);
+    for (tag, key) in [("point", "reference_points"), ("module", "legacy_modules")] {
+        for _ in tree.find_all(tag) {
+            *bounds.not_measured.entry(key).or_default() += 1;
+        }
+    }
+    for fp in crate::board::footprints(tree) {
+        let Ok((fx, fy, rot)) = crate::board::footprint_placement(fp) else {
+            continue; // Already counted as a skipped footprint.
+        };
+        let place = |x, y| crate::geometry::transform_pad(x, y, fx, fy, rot);
+        let private = private_layers(fp);
+        for node in fp.children().unwrap_or_default() {
+            let layer = node.find_str("layer");
+            // KiCad plots Reference and Value before filtering private text.
+            let plot_field = matches!(
+                (node.head(), node.get(1).and_then(SexpNode::as_str)),
+                (Some("property"), Some("Reference" | "Value"))
+                    | (Some("fp_text"), Some("reference" | "value"))
+            );
+            if !plot_field && layer.is_some_and(|l| private.contains(&l)) {
+                continue;
+            }
+            let key = match node.head() {
+                Some("property" | "fp_text") if node.find("at").is_some() => "footprint_text",
+                Some("dimension" | "image" | "barcode" | "table") => "footprint_annotations",
+                Some(
+                    "fp_line" | "fp_rect" | "fp_circle" | "fp_arc" | "fp_poly" | "fp_curve"
+                    | "fp_text_box",
+                ) if layer.is_some_and(|l| ANNOTATION_LAYERS.contains(&l)) => {
+                    let class = match node.head() {
+                        Some("fp_text_box") => ItemClass::TextBox,
+                        _ => ItemClass::Shape,
+                    };
+                    match shape_bbox(node, Some(&place)) {
+                        Some(bbox) => bounds.items.push(ItemBox {
+                            class,
+                            uuid: node.find_str("uuid").map(str::to_owned),
+                            bbox,
+                        }),
+                        None => bounds.skipped += 1,
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if !crate::text_bounds::flag(node, "hide") {
+                *bounds.not_measured.entry(key).or_default() += 1;
+            }
+        }
+    }
+    bounds
+}
+
 /// A footprint's box as `FOOTPRINT::GetBoundingBox(false)` computes it.
 ///
 /// What it cannot reproduce is counted on `out`: a footprint text box, a pad
@@ -298,18 +368,7 @@ fn footprint_bbox(fp: &SexpNode, footprint_frame: bool, out: &mut BoardItemBound
     let (fx, fy, rot) = crate::board::footprint_placement(fp).ok()?;
     let to_board = move |x: f64, y: f64| crate::geometry::transform_pad(x, y, fx, fy, rot);
 
-    let private: Vec<&str> = fp
-        .find("private_layers")
-        .map(|layers| {
-            layers
-                .children()
-                .unwrap_or(&[])
-                .iter()
-                .skip(1)
-                .filter_map(SexpNode::as_str)
-                .collect()
-        })
-        .unwrap_or_default();
+    let private = private_layers(fp);
 
     let mut bbox = inflate((fx, fy, fx, fy), 0.25);
     let mut geometry = false;

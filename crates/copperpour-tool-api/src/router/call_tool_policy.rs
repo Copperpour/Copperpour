@@ -135,6 +135,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "list_footprint_courtyards",
     "score_placement",
     // pcb_export
+    "check_board_page_fit",
     "check_3d_models",
     // library
     "get_footprint_info",
