@@ -224,6 +224,37 @@ async fn create_symbol_refuses_a_name_the_library_has_in_the_other_spelling() {
 }
 
 #[tokio::test]
+async fn create_symbol_preserves_quotes_and_backslashes_in_pin_names_and_numbers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("PinText.kicad_sym");
+    let args = json!({
+        "library_path": lib, "name": "PinText", "reference_prefix": "U",
+        "pins": [
+            {"name": r#"SENSE"\n"#, "number": r#"A"\t"#, "type": "passive"},
+            {"name": "OUT", "number": "2", "type": "passive"}
+        ]
+    });
+    let (is_error, body, _) = crate::test_support::served_tool("create_symbol", args).await;
+    assert!(!is_error, "{body}");
+
+    let written = std::fs::read_to_string(lib).unwrap();
+    let resaved = include_str!(
+        "../../../../copperpour-core/tests/fixtures/create_symbol_pin_text_kicad10.kicad_sym"
+    );
+    for source in [written.as_str(), resaved] {
+        let root = parse_sexp(source).unwrap();
+        let unit = root.find("symbol").unwrap().find("symbol").unwrap();
+        let mut pins: Vec<_> = unit
+            .find_all("pin")
+            .into_iter()
+            .map(|p| (p.find_str("name").unwrap(), p.find_str("number").unwrap()))
+            .collect();
+        pins.sort_unstable(); // KiCad reorders the pins on save.
+        assert_eq!(pins, [("OUT", "2"), (r#"SENSE"\n"#, r#"A"\t"#)]);
+    }
+}
+
+#[tokio::test]
 async fn create_symbol_emits_body_and_shows_pins() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = tmp.path().join("test.kicad_sym");
