@@ -772,6 +772,7 @@ where
         "name": footprint_name,
         "description": fp_desc,
         "pads": pads,
+        "fab_reference": false,
         "replace_existing": true
     });
 
@@ -2299,6 +2300,7 @@ mod tests {
                 copperpour_sexp::parse_sexp(&std::fs::read_to_string(baseline_path).unwrap())
                     .unwrap();
             let generated = baseline_saved.find_all("fp_poly");
+            assert!(baseline_saved.find("fp_text").is_none());
             assert_eq!(generated.len(), 1);
             assert_eq!(generated[0].find_str("layer"), Some("F.Fab"));
             assert_eq!(generated[0].find("pts").unwrap().find_all("xy").len(), 5);
@@ -2333,6 +2335,7 @@ mod tests {
             let saved =
                 copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
             let polygons = saved.find_all("fp_poly");
+            assert!(saved.find("fp_text").is_none());
             assert_eq!(polygons.len(), 1, "{lcsc_id}");
             let outline = polygons[0];
             assert_eq!(outline.find_str("layer"), Some("F.Fab"));

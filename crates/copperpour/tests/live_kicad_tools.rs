@@ -862,6 +862,7 @@ fn footprint_library_update_apply_then_dry_run_is_noop() {
             "output": footprint_path,
             "name": "RefreshFixture",
             "description": "revision A",
+            "fab_reference": false,
             "pads": [
                 {
                     "number": "1",

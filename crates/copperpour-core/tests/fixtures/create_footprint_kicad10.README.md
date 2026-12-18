@@ -104,6 +104,7 @@ For `BackOutline`, use the `Back` arguments with `name` changed and omit
 
 ## Regenerating
 
+Pass `fab_reference: false` to reproduce these files from before #1559.
 Call `create_footprint` with each argument set above into a `.pretty`
 directory with the output filename matching the footprint name. Then run
 `kicad-cli fp upgrade --force -o <out>.pretty <that>.pretty`.

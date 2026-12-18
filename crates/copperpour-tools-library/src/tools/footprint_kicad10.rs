@@ -190,15 +190,30 @@ pub fn field_sexp(
     hidden: bool,
     font: &str,
 ) -> String {
+    text_sexp(
+        &format!("property {} {}", quote_string(name), quote_string(text)),
+        at,
+        layer,
+        hidden,
+        font,
+    )
+}
+
+/// Fields and user texts share the same position, layer, UUID and effects.
+pub(super) fn text_sexp(
+    header: &str,
+    at: (f64, f64),
+    layer: &str,
+    hidden: bool,
+    font: &str,
+) -> String {
     let justify = if layer.starts_with("B.") {
         " (justify mirror)"
     } else {
         ""
     };
     format!(
-        "(property {} {} (at {} {} 0) (layer \"{layer}\"){} (uuid \"{}\") (effects (font {font}){justify}))",
-        quote_string(name),
-        quote_string(text),
+        "({header} (at {} {} 0) (layer \"{layer}\"){} (uuid \"{}\") (effects (font {font}){justify}))",
         mm(at.0),
         mm(at.1),
         if hidden { " (hide yes)" } else { "" },
