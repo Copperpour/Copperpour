@@ -552,3 +552,95 @@ async fn connect_tools_unreadable_schematic_is_typed() {
         }
     }
 }
+
+/// #1653: every entry refused by the placement itself — here an
+/// unresolvable symbol — carries `plan_blocked` with the per-entry
+/// reasons, as `batch_connect_to_net` does since #1417, not the
+/// dispatch fallback `handler_error` a kindless `isError` gets. The
+/// sheet keeps its project name: placement validates the instance
+/// metadata's project against the file stem.
+#[tokio::test]
+async fn batch_place_components_with_no_placable_symbol_is_plan_blocked() {
+    let handler = served_handler().await;
+    let dir = tempfile::tempdir().unwrap();
+    let sheet = dir.path().join("pin_contact.kicad_sch");
+    std::fs::write(
+        &sheet,
+        include_bytes!(
+            "../../../../copperpour-core/tests/fixtures/pin_contact_kicad10/pin_contact.kicad_sch"
+        ),
+    )
+    .unwrap();
+    let before = std::fs::read(&sheet).unwrap();
+    let (is_error, body) = serve_tool(
+        &handler,
+        "batch_place_components",
+        &sheet,
+        json!({"components": [
+            {"lib_id": "NoSuchLibrary:Foo", "x": 100.0, "y": 100.0},
+            {"lib_id": "NoSuchLibrary:Bar", "x": 110.0, "y": 100.0}
+        ]}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert_eq!(
+        body["error"]["operation"], "batch_place_components",
+        "{body}"
+    );
+    assert_eq!(body["error"]["reasons"], body["errors"], "{body}");
+    let failures = body["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 2, "{body}");
+    assert_eq!(failures[0]["kind"], "plan_blocked", "{body}");
+    assert_eq!(failures[1]["kind"], "plan_blocked", "{body}");
+    assert_eq!(
+        std::fs::read(&sheet).unwrap(),
+        before,
+        "nothing was written"
+    );
+}
+
+/// #1653: a mixed all-fail batch — one unresolvable symbol and one entry
+/// holding a reserved field — is the same typed refusal, not
+/// `handler_error`.
+#[tokio::test]
+async fn batch_place_components_with_mixed_all_fail_kinds_is_plan_blocked() {
+    let handler = served_handler().await;
+    let dir = tempfile::tempdir().unwrap();
+    let sheet = dir.path().join("pin_contact.kicad_sch");
+    std::fs::write(
+        &sheet,
+        include_bytes!(
+            "../../../../copperpour-core/tests/fixtures/pin_contact_kicad10/pin_contact.kicad_sch"
+        ),
+    )
+    .unwrap();
+    let before = std::fs::read(&sheet).unwrap();
+    let (is_error, body) = serve_tool(
+        &handler,
+        "batch_place_components",
+        &sheet,
+        json!({"components": [
+            {"lib_id": "NoSuchLibrary:Foo", "x": 100.0, "y": 100.0},
+            {"lib_id": "Device:R", "x": 120.0, "y": 100.0,
+             "fields": {"DNP": "yes"}}
+        ]}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert_eq!(
+        body["error"]["operation"], "batch_place_components",
+        "{body}"
+    );
+    assert_eq!(body["error"]["reasons"], body["errors"], "{body}");
+    let failures = body["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 2, "{body}");
+    assert_eq!(failures[0]["kind"], "plan_blocked", "{body}");
+    assert_eq!(failures[1]["kind"], "invalid_argument", "{body}");
+    assert_eq!(
+        std::fs::read(&sheet).unwrap(),
+        before,
+        "nothing was written"
+    );
+}
