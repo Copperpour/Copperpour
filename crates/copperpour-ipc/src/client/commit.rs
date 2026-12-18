@@ -22,12 +22,13 @@ pub(super) struct PendingCommit {
 
 impl PendingCommit {
     fn recovery_error(&self, command: &str, error: anyhow::Error) -> anyhow::Error {
-        // A refusal blocks this edit. A lost or malformed reply is itself reportable.
-        let error = if ApiStatusError::from_error(&error).is_some() {
-            error.context(CommitBlocked)
-        } else {
-            error
-        };
+        // A refusal or failed dial blocks this edit. A lost or malformed reply is itself reportable.
+        let error =
+            if ApiStatusError::from_error(&error).is_some() || is_transport_unreachable(&error) {
+                error.context(CommitBlocked)
+            } else {
+                error
+            };
         error.context(self.blocked(command))
     }
 
@@ -1618,7 +1619,9 @@ mod concurrency_tests {
         drop(mock);
         let error = client.run_commit("offline", |_| Ok(())).unwrap_err();
         assert!(
-            is_transport_unreachable(&error) && error.is::<IpcOutcomeUnknown>(),
+            is_transport_unreachable(&error)
+                && error.is::<CommitBlocked>()
+                && error.is::<IpcOutcomeUnknown>(),
             "{error:#}"
         );
 

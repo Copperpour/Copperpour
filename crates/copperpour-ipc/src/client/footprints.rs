@@ -236,7 +236,8 @@ impl KiCadIpcClient {
         });
 
         if let Err(error) = commit_result {
-            if let Some(status) = ApiStatusError::from_error(&error)
+            if !error.is::<IpcOutcomeUnknown>()
+                && let Some(status) = ApiStatusError::from_error(&error)
                 && status.is_unsupported()
             {
                 let kicad_version = self.get_kicad_version().ok();

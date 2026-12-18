@@ -1042,8 +1042,7 @@ fn set_live(
         }
         Err(error)
             if edits.is_empty()
-                && (error.is::<copperpour_ipc::client::CommitBlocked>()
-                    || copperpour_ipc::ApiStatusError::refused_before_any_change(&error).is_some()) =>
+                && copperpour_ipc::ApiStatusError::refused_before_any_change(&error).is_some() =>
         {
             Err(error)
         }

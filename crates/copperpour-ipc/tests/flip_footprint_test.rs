@@ -151,6 +151,9 @@ enum FlipBehavior {
     /// KiCad answers AS_UNHANDLED for the whole request — authoritative
     /// "this KiCad predates FlipItems" evidence.
     Unhandled,
+    /// KiCad answers AS_UNHANDLED for FlipItems and then AS_BUSY for the drop,
+    /// leaving the commit unresolved.
+    UnhandledWithBusyDrop,
     /// FlipItems reports success and updates the mock's layer, but a
     /// SEPARATE bug leaves the readback (GetItems) layer unchanged — proves
     /// the readback guard, not the mutation response, is load-bearing.
@@ -234,6 +237,14 @@ fn spawn_flip_mock_holding(
                 .unwrap()
                 .commit_actions
                 .push(end.action);
+            if behavior == FlipBehavior::UnhandledWithBusyDrop
+                && end.action == kiapi::common::commands::CommitAction::CmaDrop as i32
+            {
+                return Some(error_response(
+                    kiapi::common::ApiStatusCode::AsBusy,
+                    "editor is busy",
+                ));
+            }
             Some(reply_with(builders::pack_any(
                 &kiapi::common::commands::EndCommitResponse {},
                 "kiapi.common.commands.EndCommitResponse",
@@ -243,10 +254,12 @@ fn spawn_flip_mock_holding(
             state_in_mock.lock().unwrap().flip_calls.push(flip.clone());
 
             match behavior {
-                FlipBehavior::Unhandled => Some(error_response(
-                    kiapi::common::ApiStatusCode::AsUnhandled,
-                    "FlipItems is not handled by this endpoint",
-                )),
+                FlipBehavior::Unhandled | FlipBehavior::UnhandledWithBusyDrop => {
+                    Some(error_response(
+                        kiapi::common::ApiStatusCode::AsUnhandled,
+                        "FlipItems is not handled by this endpoint",
+                    ))
+                }
                 FlipBehavior::OkButEmpty => Some(reply_with(builders::pack_any(
                     &kiapi::board::commands::FlipItemsResponse {
                         header: None,
@@ -589,6 +602,23 @@ fn as_unhandled_is_reported_as_unsupported_with_the_observed_version() {
         }
         other => panic!("expected Unsupported, got {other:?}"),
     }
+}
+
+#[test]
+fn as_unhandled_with_a_busy_drop_is_an_unknown_outcome_not_unsupported() {
+    let fp = mk_footprint("U1-kiid", kiapi::board::types::BoardLayer::BlFCu);
+    let (mock, state) = spawn_flip_mock(fp, FlipBehavior::UnhandledWithBusyDrop);
+    let client = KiCadIpcClient::new(&mock.url);
+
+    let error = client.flip_footprint("U1", None, "B.Cu").unwrap_err();
+    assert!(
+        error.is::<copperpour_ipc::client::IpcOutcomeUnknown>(),
+        "{error:#}"
+    );
+    assert_eq!(
+        *state.lock().unwrap().commit_actions,
+        [kiapi::common::commands::CommitAction::CmaDrop as i32]
+    );
 }
 
 #[test]

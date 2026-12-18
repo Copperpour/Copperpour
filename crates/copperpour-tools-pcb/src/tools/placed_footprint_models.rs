@@ -353,9 +353,7 @@ fn snapshot_result(
 }
 
 fn footprint_error(error: Error, reference: &str) -> CallToolResult {
-    if error.is::<copperpour_ipc::client::CommitBlocked>()
-        || error.is::<copperpour_ipc::client::IpcOutcomeUnknown>()
-    {
+    if error.is::<copperpour_ipc::client::IpcOutcomeUnknown>() {
         return crate::tools::ipc_failure_result(crate::tools::classify_ipc_error(error));
     }
     if let Some(target) = error.downcast_ref::<FootprintTargetError>() {
