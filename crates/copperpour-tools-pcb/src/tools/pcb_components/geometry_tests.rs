@@ -228,6 +228,14 @@ mod board_footprint_graphics_tests {
             true,
             &[vec![(10.0, 18.0), (11.0, 18.0), (10.0, 17.0)]],
         );
+        kicad_holding_u1_with(board, vec![shape])
+    }
+
+    /// A KiCad holding U1 at (10, 20) mm turned 90 degrees, with `shapes`.
+    fn kicad_holding_u1_with(
+        board: &std::path::Path,
+        shapes: Vec<kiapi::board::types::BoardGraphicShape>,
+    ) -> crate::test_support::MockIpcServer {
         let footprint = kiapi::board::types::FootprintInstance {
             position: Some(copperpour_ipc::builders::vec2(10.0, 20.0)),
             orientation: Some(kiapi::common::types::Angle {
@@ -244,7 +252,10 @@ mod board_footprint_graphics_tests {
                 ..Default::default()
             }),
             definition: Some(kiapi::board::types::Footprint {
-                items: vec![pack_any(&shape, "kiapi.board.types.BoardGraphicShape")],
+                items: shapes
+                    .iter()
+                    .map(|shape| pack_any(shape, "kiapi.board.types.BoardGraphicShape"))
+                    .collect(),
                 ..Default::default()
             }),
             ..Default::default()
@@ -349,6 +360,75 @@ mod board_footprint_graphics_tests {
         .await;
         assert_eq!(named["coordinates"], "footprint", "{named:#}");
         close(points(&named), [(2.0, 0.0), (2.0, 1.0), (3.0, 0.0)]);
+    }
+
+    /// #1187: copper whose solder mask is open lists `solder_mask: true`, and
+    /// its own margin when it has one; other graphics list neither key. The
+    /// shapes carry the mask as `PCB_SHAPE::Serialize` sends it (KiCad
+    /// 10.0.7+, `pcbnew/pcb_shape.cpp`): only when it is open, with the margin
+    /// only when the shape sets its own.
+    #[tokio::test]
+    async fn masked_copper_lists_its_mask_and_own_margin() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("graphic.kicad_pcb");
+        // A bare board KiCad never writes: it only names the board KiCad holds.
+        std::fs::write(&board, "(kicad_pcb\n  (version 20260206)\n)\n").unwrap();
+        // `expose`: the `solder_mask` sent, if any, with its `expose_copper`.
+        let square = |layer: &str, margin_nm: Option<i64>, expose: Option<bool>| {
+            let mut shape = copperpour_ipc::builders::board_polygon(
+                layer,
+                0.0,
+                true,
+                &[vec![(10.0, 18.0), (11.0, 18.0), (11.0, 17.0), (10.0, 17.0)]],
+            );
+            shape.solder_mask =
+                expose.map(|expose_copper| kiapi::board::types::SolderMaskOverrides {
+                    solder_mask_margin: margin_nm
+                        .map(|value_nm| kiapi::common::types::Distance { value_nm }),
+                    expose_copper,
+                });
+            shape
+        };
+        let server = kicad_holding_u1_with(
+            &board,
+            vec![
+                square("F.Cu", Some(50_000), Some(true)),
+                square("B.Cu", None, Some(true)),
+                square("F.Cu", None, None),
+                // KiCad never sends this; its `Deserialize` reads it as closed.
+                square("B.Cu", Some(10_000), Some(false)),
+            ],
+        );
+
+        let (body, _) = list_u1_graphics(
+            server.address(),
+            json!({ "board": board, "reference": "U1" }),
+        )
+        .await;
+
+        let graphics = body["graphics"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{body:#}"));
+        assert_eq!(graphics.len(), 4, "{body:#}");
+        assert_eq!(graphics[0]["layer"], "F.Cu", "{body:#}");
+        assert_eq!(graphics[0]["solder_mask"], true, "{body:#}");
+        assert_eq!(graphics[0]["solder_mask_margin_mm"], 0.05, "{body:#}");
+        assert_eq!(graphics[1]["layer"], "B.Cu", "{body:#}");
+        assert_eq!(graphics[1]["solder_mask"], true, "{body:#}");
+        assert!(
+            graphics[1].get("solder_mask_margin_mm").is_none(),
+            "{body:#}"
+        );
+        assert!(graphics[2].get("solder_mask").is_none(), "{body:#}");
+        assert!(
+            graphics[2].get("solder_mask_margin_mm").is_none(),
+            "{body:#}"
+        );
+        assert!(graphics[3].get("solder_mask").is_none(), "{body:#}");
+        assert!(
+            graphics[3].get("solder_mask_margin_mm").is_none(),
+            "{body:#}"
+        );
     }
 
     /// An unknown `coordinates` is the caller's mistake: it is refused as an

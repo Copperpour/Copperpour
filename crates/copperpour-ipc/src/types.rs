@@ -815,6 +815,15 @@ pub struct IpcFootprintGraphic {
     /// Whether `edit_board_footprint_graphic` can address this item: a
     /// single-outline polygon with no holes, carrying a UUID.
     pub editable: bool,
+    /// `true` for copper whose solder mask is open over it (#1187), as KiCad
+    /// 10.0.7 and newer report it in `BoardGraphicShape.solder_mask`; absent
+    /// otherwise, and on an older KiCad, which does not report the mask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solder_mask: Option<bool>,
+    /// The graphic's own solder mask margin in mm, when its mask is open and
+    /// it sets one; absent when it takes the footprint's or the board's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solder_mask_margin_mm: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

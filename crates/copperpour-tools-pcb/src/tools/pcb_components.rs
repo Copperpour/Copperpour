@@ -379,7 +379,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         super::pcb_footprint_update::tool(),
         tool!(
             "list_board_footprint_graphics",
-            "List the graphic items inside a footprint placed on the board — silkscreen, fabrication, and courtyard artwork — with the UUID needed to edit one. Points are footprint-local millimetres, as the .kicad_mod shows them; coordinates 'board' gives them as KiCad holds them, in board-absolute millimetres, which edit_board_footprint_graphic does not take. Each item reports 'editable', plus 'outlines' and 'holes' for polygons: 'points' covers the first outline only, so an item with more than one outline or any holes is reported but cannot be edited here. Requires KiCAD running with the board open.",
+            "List the graphic items inside a footprint placed on the board — silkscreen, fabrication, and courtyard artwork — with the UUID needed to edit one. Points are footprint-local millimetres, as the .kicad_mod shows them; coordinates 'board' gives them as KiCad holds them, in board-absolute millimetres, which edit_board_footprint_graphic does not take. Each item reports 'editable', plus 'outlines' and 'holes' for polygons: 'points' covers the first outline only, so an item with more than one outline or any holes is reported but cannot be edited here. Copper whose solder mask is open over it reports 'solder_mask': true, and 'solder_mask_margin_mm' when it sets its own margin; KiCad reports the mask from 10.0.7, so an older KiCad lists such copper without it. Requires KiCAD running with the board open.",
             json!({
                 "type": "object",
                 "properties": {

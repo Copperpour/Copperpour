@@ -528,7 +528,15 @@ impl KiCadIpcClient {
                 .unwrap_or_default();
             let kind = geometry_kind(geometry).to_string();
             let (outlines, holes) = polygon_extent(geometry);
+            // `PCB_SHAPE::Serialize` sends `solder_mask` only when the mask is
+            // open, with the margin only when the shape has its own
+            // (`pcbnew/pcb_shape.cpp`, KiCad 10.0.7+).
+            let mask = shape.solder_mask.as_ref().filter(|mask| mask.expose_copper);
             out.push(IpcFootprintGraphic {
+                solder_mask: mask.map(|_| true),
+                solder_mask_margin_mm: mask
+                    .and_then(|mask| mask.solder_mask_margin.as_ref())
+                    .map(|margin| crate::builders::nm_to_mm(margin.value_nm)),
                 editable: kind == "polygon" && outlines == 1 && holes == 0 && !uuid.is_empty(),
                 uuid,
                 kind,
