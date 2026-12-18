@@ -100,3 +100,23 @@ millimetres.
 | circle r 2.5 by the title-block corner | bounding box reaches it, ink does not | no finding, `fits: true` |
 
 [#814 review]: https://github.com/Copperpour/Copperpour/pull/814#pullrequestreview-6075032806
+
+## Inverted output on a 74LS00
+
+Copy [the gate fixture](wire_end_junctions_kicad10.README.md) and its child sheet
+to an empty directory. Plot `wire_end_junctions_kicad10.kicad_sch` with KiCad 10.0.9
+using `kicad-cli sch export svg --exclude-drawing-sheet`. U1 pin 3 has an unfilled
+circle centred at `(194.945, 101.6)` with radius 0.635 and stroke width 0.1524 mm.
+The stem runs from `(195.58, 101.6)` to `(198.12, 101.6)`, leaving the centre empty.
+The sheet fits.
+
+For each row, use `move_region` on a fresh copy with `include: all`, `(x1, y1)` =
+`(180, 90)` and `(x2, y2)` = `(200, 115)`. Only U1 moves. Plot again and compare
+the ink with the title block's top left corner at `(177.0022, 166.0072)` and the
+right frame at x = 285.0022. All distances are in millimetres.
+
+| dx, dy | SVG measurement | Expected result |
+| --- | --- | --- |
+| −18.49, 64 | Circle centre `(176.455, 165.6)` is 0.6821 from the corner, inside the outer radius of 0.7112. | Only the circle's stroke enters the title block. |
+| −18.58, 64 | Centre `(176.365, 165.6)` is 0.7562 from the corner. | The bounding box overlaps but the ink clears it. |
+| 87.63, 0 | The stem ends at x = 285.75. Its round cap reaches 285.8262. | Right overflow 0.824. |
