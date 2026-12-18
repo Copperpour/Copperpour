@@ -1,9 +1,9 @@
 ### Typed placement and the library refresh carry custom pad stacks (minor release)
 
 `update_footprints_from_library`, `update_pcb_from_schematic`, `place_component`,
-`place_component_array`, `duplicate_component` and front-side repairs by
-`repair_corrupted_footprints` now carry a library pad's `(padstack (mode custom) …)`:
-each named copper layer's shape, size, offset, trapezoid delta, rounding and chamfer.
+`place_component_array`, `duplicate_component` and `repair_corrupted_footprints` now
+carry a library pad's `(padstack (mode custom) …)`: each named copper layer's shape,
+size, offset, trapezoid delta, rounding and chamfer.
 Placement used to refuse such a footprint as `malformed_file`, and the refresh and the
 sync's replacement with `pad stack mode 'custom' is not supported by typed library
 refresh`. The refresh now plans it, and a changed layer plans `pads`.

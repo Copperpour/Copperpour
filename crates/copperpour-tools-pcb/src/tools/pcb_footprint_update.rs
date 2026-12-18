@@ -26,6 +26,7 @@ pub use shared::{apply_library_fields, zone_net, zone_net_from_settings, ZoneNet
 
 pub use apply::replace_footprint;
 pub(in crate::tools) use apply::transform_library_property;
+pub(crate) use apply::{mirror_graphic, mirror_pad};
 pub use library_footprint::ReplacementFootprint;
 pub use normalize::normalized_rule_areas;
 #[cfg(test)]

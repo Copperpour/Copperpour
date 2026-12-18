@@ -333,8 +333,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              shapes rewritten as anonymous pads with empty layer sets. Resolves each affected \
              footprint from its library, restores its pads and drawing shapes while preserving \
              placement, identity and pad nets, and applies every requested repair in one KiCad \
-             undo commit. Defaults to a non-mutating dry run; apply requires the exact returned \
-             plan revision. Requires KiCAD running with the requested board open.",
+             undo commit. Back-side footprints mirror library pads and drawing shapes onto back \
+             layers using the board's copper layer stack inside the same commit. Defaults to a \
+             non-mutating dry run; apply requires the exact returned plan revision. Requires \
+             KiCAD running with the requested board open.",
             json!({
                 "type": "object",
                 "properties": {

@@ -38,9 +38,3 @@ Now:
   `set_footprint_graphics`, and `flip_component` on a closed board refuses a board
   graphic that repeats its `layer` or `layers`. KiCad never writes a repeat, and its
   parser would read the last clause where these tools read the first.
-
-Known limit: `repair_corrupted_footprints` rebuilds a footprint on `B.Cu` with its pads
-and graphics on the front layers. This predates this change and applies to every
-footprint; it is tracked in #1657. Until it is fixed, the repair refuses a footprint on
-`B.Cu` with copper whose solder mask is open as `unsupported_library_footprint`, so that
-copper is not moved to the other side.
