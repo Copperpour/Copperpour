@@ -10,6 +10,8 @@ const CUSTOM: &str = "schematic_page_fit_custom_sheet_kicad10.kicad_sch";
 const MARKED: &str = "page_fit_custom_marked.kicad_wks";
 const UNMARKED: &str = "page_fit_custom_unmarked.kicad_wks";
 const COVERAGE: &str = "schematic_page_fit_coverage_kicad10.kicad_sch";
+const GATE: &str = "wire_end_junctions_kicad10.kicad_sch";
+const U1: &str = "f4efd464-4a35-4257-8991-7a46a28929dd";
 
 struct Sheet {
     dir: tempfile::TempDir,
@@ -505,6 +507,87 @@ async fn a_circles_bounding_box_can_reach_the_title_block_without_any_ink_there(
     let body = sheet.report().await;
     assert_complete(&body, 5, true);
     assert_eq!(body["findings"], json!([]));
+}
+
+// KiCad 10.0.9 plots in schematic_page_fit_kicad10.README.md.
+#[tokio::test]
+async fn inverted_pin_ink_at_the_title_corner_and_frame() {
+    for (dx, dy, intrusion, right) in [
+        (-18.49, 64.0, true, 0.0),
+        (-18.58, 64.0, false, 0.0),
+        (87.63, 0.0, false, 0.824),
+    ] {
+        let sheet = Sheet::new(GATE).await;
+        copy_fixture(sheet.dir.path(), "wire_end_junctions_child.kicad_sch");
+        let moved = sheet
+            .setup(
+                "move_region",
+                json!({"include":"all", "x1":180, "y1":90, "x2":200, "y2":115, "dx":dx, "dy":dy}),
+            )
+            .await;
+        assert_eq!(moved["moved"], json!(["U1"]));
+        let body = sheet.report().await;
+        let fits = !intrusion && right == 0.0;
+        assert_complete(&body, 5, fits);
+        assert_eq!(
+            body["findings"].as_array().unwrap().len(),
+            usize::from(!fits)
+        );
+        if !fits {
+            let gate = finding(&body, U1);
+            assert_eq!(gate["title_block_intrusion"], intrusion);
+            assert_eq!(
+                gate["frame_overflow_mm"],
+                json!({"left":0.0,"right":right,"top":0.0,"bottom":0.0})
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn inverted_pin_coverage_stays_specific_to_page_fit_and_default_settings() {
+    let sheet = Sheet::new(GATE).await;
+    copy_fixture(sheet.dir.path(), "wire_end_junctions_child.kicad_sch");
+    assert_complete(&sheet.report().await, 5, true);
+    let (_, tree) = read_schematic(&sheet.path).unwrap();
+    let library = tree.find("lib_symbols").unwrap().find_all("symbol");
+    let gate = tree
+        .find_all("symbol")
+        .into_iter()
+        .find(|s| s.find_str("uuid") == Some(U1))
+        .unwrap();
+    let page = SheetBounds::new(&sheet.path, &tree).unwrap();
+    let missing = "pin_decoration_not_measured";
+    assert_eq!(page.item(gate, &library).unwrap_err(), missing);
+
+    let instance = symbol_instance(gate).unwrap();
+    let lib = find_lib_symbol(&library, &instance).unwrap();
+    let mut pin = copperpour_sexp::schematic::extract_lib_pins_for_unit(lib, 1)
+        .into_iter()
+        .find(|pin| pin.number == "3")
+        .unwrap();
+    let measure = |pin: &LibPin, shape, drawing| {
+        let project = json!({"schematic":{"drawing":drawing}});
+        let plot = PlotSettings::from_project(project.as_object().unwrap());
+        let mut measured = Measurement::default();
+        // A rectangle wholly inside the plotted ring must not hit a full-length stem.
+        let hole = SymbolBounds::spanning((194.9, 101.55), (195.0, 101.65));
+        let result = measured.include_pin(pin, Some(shape), instance.pin_transform(), &plot, hole);
+        (result, measured.intrudes)
+    };
+    assert_eq!(
+        measure(&pin, "inverted", json!({"pin_symbol_size":25})),
+        (Ok(()), false)
+    );
+    for drawing in [
+        json!({"pin_symbol_size":30}),
+        json!({"default_line_thickness":8}),
+    ] {
+        assert_eq!(measure(&pin, "inverted", drawing).0, Err(missing));
+    }
+    assert_eq!(measure(&pin, "clock", json!({})).0, Err(missing));
+    pin.electrical_type = "no_connect".into();
+    assert_eq!(measure(&pin, "inverted", json!({})).0, Err(missing));
 }
 
 #[tokio::test]
