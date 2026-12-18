@@ -7,6 +7,7 @@ use crate::tools::saved_hierarchy::{
     load_saved_hierarchy_with_stage, SavedHierarchy, SavedHierarchyError, StagedHierarchyError,
 };
 use crate::tools::sch_transfer::{netlist_partitions, verify_netlist_sheet_coverage};
+use crate::tools::symbol_pins::{stacked, Stacked};
 use crate::tools::{
     cli, resolve_schematic_ownership, revision_conflict_result, same_schematic_document,
     schematic_read_error, ContextFlavor, ToolContext,
@@ -139,7 +140,7 @@ async fn project_answer(
     };
     let paths = pin_paths(hierarchy, root_uuid)?;
     let xml = export(cli_path, root).await.map_err(unavailable)?;
-    let nets = project_nets(&xml, hierarchy, &paths).map_err(unavailable)?;
+    let nets = project_nets(&xml, hierarchy, paths).map_err(unavailable)?;
     nets.answer(query)
 }
 
@@ -261,17 +262,48 @@ fn pin_paths(hierarchy: &SavedHierarchy, root_uuid: &str) -> Result<PinPaths, Ca
     Ok(paths)
 }
 
-struct ProjectNets<'a> {
-    paths: &'a PinPaths,
+// KiCad exports a separate node for each number of a stacked pin.
+fn verified_pin_paths(mut paths: PinPaths, exported: BTreeSet<&Pin>) -> anyhow::Result<PinPaths> {
+    let stacks: Vec<_> = paths
+        .extract_if(.., |(_, number), _| number.starts_with('['))
+        .collect();
+    for ((reference, number), sheets) in stacks {
+        let mut add = |pin| {
+            paths
+                .entry((reference.clone(), pin))
+                .or_default()
+                .extend(sheets.iter().cloned());
+        };
+        for part in stacked(&number) {
+            match part {
+                Stacked::One(pin) => add(pin),
+                Stacked::Run(prefix, first, last) => {
+                    // One more distinct number than the export guarantees a mismatch.
+                    for n in (first..=last).take(exported.len() + 1) {
+                        add(format!("{prefix}{n}"));
+                    }
+                }
+            }
+        }
+    }
+    ensure!(
+        exported == paths.keys().collect(),
+        "KiCad netlist pin coverage differs from the saved hierarchy; check annotation"
+    );
+    Ok(paths)
+}
+
+struct ProjectNets {
+    paths: PinPaths,
     nets: BTreeMap<String, BTreeSet<Pin>>,
     no_connect: BTreeSet<String>,
 }
 
-fn project_nets<'a>(
+fn project_nets(
     xml: &str,
     hierarchy: &SavedHierarchy,
-    paths: &'a PinPaths,
-) -> anyhow::Result<ProjectNets<'a>> {
+    paths: PinPaths,
+) -> anyhow::Result<ProjectNets> {
     let document = roxmltree::Document::parse(xml).context("Invalid KiCad XML netlist")?;
     let tree = document.root_element();
     let instances = hierarchy
@@ -289,11 +321,7 @@ fn project_nets<'a>(
             "Repeated KiCad net name {name}"
         );
     }
-    let exported: BTreeSet<_> = nets.values().flatten().collect();
-    ensure!(
-        exported == paths.keys().collect(),
-        "KiCad netlist pin coverage differs from the saved hierarchy; check annotation"
-    );
+    let paths = verified_pin_paths(paths, nets.values().flatten().collect())?;
     let no_connect = tree
         .descendants()
         .filter(|n| n.has_tag_name("node"))
@@ -322,7 +350,7 @@ fn missing(target: String) -> CallToolResult {
     )
 }
 
-impl ProjectNets<'_> {
+impl ProjectNets {
     fn pin(&self, key: &Pin) -> Value {
         let paths = &self.paths[key];
         // A common pin drawn on units on different sheets has no single path.

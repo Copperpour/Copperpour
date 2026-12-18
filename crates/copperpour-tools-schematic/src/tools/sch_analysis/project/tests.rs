@@ -352,6 +352,27 @@ async fn ambiguous_and_unknown_selectors_never_pick_a_first_match() {
 }
 
 #[test]
+fn stacked_pin_numbers_keep_their_sheet_and_require_every_exported_node() {
+    // J2 GND in pin_net_names_kicad10.README.md, plus a prefixed range.
+    let key = |number: &str| ("J2".to_owned(), number.to_owned());
+    let saved =
+        |number: &str| super::PinPaths::from([(key(number), [format!("{ROOT}/{LEFT}")].into())]);
+    for (number, pins) in [
+        ("[2,5,8,11,16]", &["2", "5", "8", "11", "16"][..]),
+        ("[A1-A3]", &["A1", "A2", "A3"][..]),
+    ] {
+        let expected = pins.iter().map(|n| key(n)).collect::<Vec<_>>();
+        let paths = super::verified_pin_paths(saved(number), expected.iter().collect()).unwrap();
+        for pin in &expected {
+            assert_eq!(paths[pin], [format!("{ROOT}/{LEFT}")].into());
+        }
+        let incomplete = expected[..expected.len() - 1].iter().collect();
+        let err = super::verified_pin_paths(saved(number), incomplete).unwrap_err();
+        assert!(err.to_string().contains("pin coverage"));
+    }
+}
+
+#[test]
 fn a_pin_drawn_on_multiple_sheets_has_no_unique_path() {
     let key = ("U1".to_string(), "5".to_string());
     let paths = super::PinPaths::from([(
@@ -359,7 +380,7 @@ fn a_pin_drawn_on_multiple_sheets_has_no_unique_path() {
         [ROOT.to_owned(), format!("{ROOT}/{GATE}")].into(),
     )]);
     let nets = super::ProjectNets {
-        paths: &paths,
+        paths,
         nets: Default::default(),
         no_connect: Default::default(),
     };
