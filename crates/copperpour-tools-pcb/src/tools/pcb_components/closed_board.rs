@@ -11,12 +11,13 @@ use anyhow::Context;
 use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::layers::{flip_layer, CopperStack, FlipLayerError};
 use copperpour_sexp::writer::{
-    apply_edits, as_written_into, find_balanced_block, find_direct_child_blocks,
-    read_consistent_with_stage, write_atomic_if_unchanged,
+    apply_edits, as_written_into, direct_children_with_tag, edits_as_written_into,
+    find_balanced_block, find_direct_child_blocks, read_consistent_with_stage,
+    write_atomic_if_unchanged,
 };
 use copperpour_sexp::SexpEdit;
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 pub(super) fn footprint_references(content: &str) -> anyhow::Result<HashSet<String>> {
@@ -198,30 +199,140 @@ pub(crate) fn update_closed_board_footprints(
     Ok(applied)
 }
 
+type FootprintSpan = (usize, usize);
+type FootprintPose = (f64, f64, f64);
+
+enum IndexedFootprint {
+    Unique {
+        span: FootprintSpan,
+        placement: Option<FootprintPose>,
+    },
+    Ambiguous,
+}
+
+fn index_closed_board_footprints(content: &str) -> HashMap<String, IndexedFootprint> {
+    let mut index = HashMap::new();
+    for span in direct_children_with_tag(content, "kicad_pcb", "footprint") {
+        let Ok(footprint) = copperpour_sexp::parse_sexp(&content[span.0..span.1]) else {
+            continue;
+        };
+        let Some(reference) = footprint_reference(&footprint) else {
+            continue;
+        };
+        match index.entry(reference) {
+            Entry::Vacant(slot) => {
+                let placement = copperpour_sexp::board::footprint_placement(&footprint).ok();
+                slot.insert(IndexedFootprint::Unique { span, placement });
+            }
+            Entry::Occupied(mut slot) => {
+                slot.insert(IndexedFootprint::Ambiguous);
+            }
+        }
+    }
+    index
+}
+
+struct PreparedClosedBoardBatch {
+    updated: String,
+    poses: Vec<(Option<FootprintPose>, Option<FootprintPose>)>,
+}
+
+fn prepare_closed_board_footprint_updates(
+    content: &str,
+    updates: &[(&str, FootprintPlacementUpdate)],
+) -> Result<PreparedClosedBoardBatch, ClosedBoardError> {
+    if let Err(reason) = check_single_board_form(content) {
+        return Err(ClosedBoardError::Unusable(reason.to_string()));
+    }
+
+    let index = index_closed_board_footprints(content);
+    let mut replacements: BTreeMap<FootprintSpan, String> = BTreeMap::new();
+    let mut target_poses: HashMap<FootprintSpan, Option<FootprintPose>> = HashMap::new();
+    let mut resolved: Vec<(FootprintSpan, Option<FootprintPose>)> =
+        Vec::with_capacity(updates.len());
+
+    for &(reference, update) in updates {
+        let (span, current_pose) = match index.get(reference) {
+            Some(IndexedFootprint::Unique { span, placement }) => (*span, *placement),
+            Some(IndexedFootprint::Ambiguous) => {
+                return Err(ClosedBoardError::ReferenceAmbiguous(reference.to_string()));
+            }
+            None => return Err(ClosedBoardError::ReferenceNotFound(reference.to_string())),
+        };
+        let current_block = replacements
+            .get(&span)
+            .map(String::as_str)
+            .unwrap_or(&content[span.0..span.1]);
+        let (replacement, parsed) = update_footprint_placement_parsed(current_block, update)
+            .map_err(|error| ClosedBoardError::Unusable(format!("{error:#}")))?;
+        target_poses.insert(
+            span,
+            copperpour_sexp::board::footprint_placement(&parsed).ok(),
+        );
+        replacements.insert(span, replacement);
+        resolved.push((span, current_pose));
+    }
+
+    // A KiCad 10.99 `(transform …)` spans lines: in the board's line ending,
+    // as `write_board_edits` writes (#1513).
+    let edits: Vec<SexpEdit> = replacements
+        .into_iter()
+        .map(|((start, end), replacement)| SexpEdit::replace(start, end, replacement))
+        .collect();
+    let edits = edits_as_written_into(edits, content);
+    let updated = apply_edits(content.to_string(), edits);
+
+    // Defensive, and deliberately kept despite having no reachable trigger:
+    // `update_footprint_placement` already refuses anything whose root is not
+    // a `footprint`, and `apply_edits` swaps one balanced block for another,
+    // so there is no input that reaches here with a broken board. Neutering it
+    // changes no test, which is the honest state of affairs — it exists to
+    // make "we never write a board we did not just re-validate" true by
+    // construction rather than by tracing every caller.
+    if let Err(reason) = check_single_board_form(&updated) {
+        let what = match updates {
+            [(reference, _)] => format!("updating '{reference}'"),
+            _ => "updating footprints".to_string(),
+        };
+        return Err(ClosedBoardError::Unusable(format!(
+            "{what} would have produced {reason}"
+        )));
+    }
+
+    let poses = resolved
+        .into_iter()
+        .map(|(span, current_pose)| (current_pose, target_poses.get(&span).copied().flatten()))
+        .collect();
+
+    Ok(PreparedClosedBoardBatch { updated, poses })
+}
+
 /// The board text `content` with each footprint set to its placement, and
 /// the placements as that text holds them. Nothing is read or written.
 pub(crate) fn place_closed_board_footprints(
     content: &str,
     placements: &[copperpour_ipc::types::IpcFootprintPlacement],
 ) -> Result<(String, Vec<copperpour_ipc::types::IpcFootprintPlacement>), ClosedBoardError> {
-    let mut updated = content.to_string();
-    for placement in placements {
-        updated = prepare_closed_board_footprint_update(
-            &updated,
-            &placement.reference,
-            FootprintPlacementUpdate::Set {
-                x: placement.x,
-                y: placement.y,
-                rotation: placement.rotation,
-            },
-        )?;
-    }
+    let updates: Vec<(&str, FootprintPlacementUpdate)> = placements
+        .iter()
+        .map(|placement| {
+            (
+                placement.reference.as_str(),
+                FootprintPlacementUpdate::Set {
+                    x: placement.x,
+                    y: placement.y,
+                    rotation: placement.rotation,
+                },
+            )
+        })
+        .collect();
+    let prepared = prepare_closed_board_footprint_updates(content, &updates)?;
     // Report what was written, not what was asked: the file path normalizes
     // the root angle to KiCad's (-180, 180] (a requested 270 is stored as
     // -90), and the response has to say the number the file now holds.
     let mut applied = Vec::with_capacity(placements.len());
-    for placement in placements {
-        let root_at = footprint_root_at(&updated, &placement.reference).ok_or_else(|| {
+    for (placement, (_, target_pose)) in placements.iter().zip(prepared.poses) {
+        let root_at = target_pose.ok_or_else(|| {
             ClosedBoardError::Unusable(format!(
                 "footprint '{}' was updated but cannot be read back from the updated board",
                 placement.reference
@@ -234,17 +345,7 @@ pub(crate) fn place_closed_board_footprints(
             rotation: root_at.2,
         });
     }
-    Ok((updated, applied))
-}
-
-/// The root `(at x y angle)` of the footprint `reference` in a board's text.
-pub(super) fn footprint_root_at(content: &str, reference: &str) -> Option<(f64, f64, f64)> {
-    find_direct_child_blocks(content, "kicad_pcb")
-        .into_iter()
-        .filter_map(|(start, end)| copperpour_sexp::parse_sexp(&content[start..end]).ok())
-        .filter(|node| node.head() == Some("footprint"))
-        .find(|node| footprint_reference(node).as_deref() == Some(reference))
-        .and_then(|node| copperpour_sexp::board::footprint_placement(&node).ok())
+    Ok((prepared.updated, applied))
 }
 
 /// A dry run on the closed-file path: the updates are prepared exactly as an
@@ -258,28 +359,26 @@ pub(super) fn closed_board_dry_run(
     reason: &NoLiveBoard,
 ) -> anyhow::Result<CallToolResult> {
     let planned = read_closed_board(board_path).and_then(|content| {
-        let mut updated = content.clone();
-        for (reference, update) in updates {
-            updated = prepare_closed_board_footprint_update(&updated, reference, *update)?;
-        }
+        let borrowed: Vec<(&str, FootprintPlacementUpdate)> = updates
+            .iter()
+            .map(|(reference, update)| (reference.as_str(), *update))
+            .collect();
+        let prepared = prepare_closed_board_footprint_updates(&content, &borrowed)?;
         updates
             .iter()
-            .map(|(reference, _)| {
-                let pose = |text: &str| {
-                    footprint_root_at(text, reference)
-                        .map(|(x, y, rotation)| json!({ "x": x, "y": y, "rotation": rotation }))
-                };
-                match (pose(&content), pose(&updated)) {
+            .zip(prepared.poses)
+            .map(
+                |((reference, _), (current, target))| match (current, target) {
                     (Some(current), Some(target)) => Ok(json!({
                         "reference": reference,
-                        "current": current,
-                        "target": target,
+                        "current": { "x": current.0, "y": current.1, "rotation": current.2 },
+                        "target": { "x": target.0, "y": target.1, "rotation": target.2 },
                     })),
                     _ => Err(ClosedBoardError::Unusable(format!(
                         "footprint '{reference}' has no readable root placement"
                     ))),
-                }
-            })
+                },
+            )
             .collect::<Result<Vec<_>, _>>()
     });
     match planned {
@@ -327,57 +426,22 @@ pub(super) fn prepare_closed_board_footprint_update(
     reference: &str,
     update: FootprintPlacementUpdate,
 ) -> Result<String, ClosedBoardError> {
-    if let Err(reason) = check_single_board_form(content) {
-        return Err(ClosedBoardError::Unusable(reason.to_string()));
-    }
-
-    let mut matched = None;
-    for (start, end) in find_direct_child_blocks(content, "kicad_pcb") {
-        let block = &content[start..end];
-        let footprint = match copperpour_sexp::parse_sexp(block) {
-            Ok(node) if node.head() == Some("footprint") => node,
-            _ => continue,
-        };
-        if footprint_reference(&footprint).as_deref() == Some(reference)
-            && matched.replace((start, end)).is_some()
-        {
-            return Err(ClosedBoardError::ReferenceAmbiguous(reference.to_string()));
-        }
-    }
-
-    let (start, end) =
-        matched.ok_or_else(|| ClosedBoardError::ReferenceNotFound(reference.to_string()))?;
-    let replacement = update_footprint_placement(&content[start..end], update)
-        .map_err(|error| ClosedBoardError::Unusable(format!("{error:#}")))?;
-    // A KiCad 10.99 `(transform …)` spans lines: in the board's line ending,
-    // as `write_board_edits` writes (#1513).
-    let updated = apply_edits(
-        content.to_string(),
-        vec![SexpEdit::replace(
-            start,
-            end,
-            as_written_into(&replacement, content),
-        )],
-    );
-    // Defensive, and deliberately kept despite having no reachable trigger:
-    // `update_footprint_placement` already refuses anything whose root is not
-    // a `footprint`, and `apply_edits` swaps one balanced block for another,
-    // so there is no input that reaches here with a broken board. Neutering it
-    // changes no test, which is the honest state of affairs — it exists to
-    // make "we never write a board we did not just re-validate" true by
-    // construction rather than by tracing every caller.
-    if let Err(reason) = check_single_board_form(&updated) {
-        return Err(ClosedBoardError::Unusable(format!(
-            "updating '{reference}' would have produced {reason}"
-        )));
-    }
-    Ok(updated)
+    prepare_closed_board_footprint_updates(content, &[(reference, update)])
+        .map(|prepared| prepared.updated)
 }
 
+#[cfg(test)]
 pub(super) fn update_footprint_placement(
     footprint: &str,
     update: FootprintPlacementUpdate,
 ) -> anyhow::Result<String> {
+    Ok(update_footprint_placement_parsed(footprint, update)?.0)
+}
+
+fn update_footprint_placement_parsed(
+    footprint: &str,
+    update: FootprintPlacementUpdate,
+) -> anyhow::Result<(String, copperpour_sexp::SexpNode)> {
     // The root placement is `(at ...)`, or `(transform ...)` in KiCad 10.99 files (#74).
     let at_ranges: Vec<_> = find_direct_child_blocks(footprint, "footprint")
         .into_iter()
@@ -456,7 +520,7 @@ pub(super) fn update_footprint_placement(
     if parsed.head() != Some("footprint") {
         anyhow::bail!("placement update changed the footprint root");
     }
-    Ok(updated)
+    Ok((updated, parsed))
 }
 
 pub(super) fn direct_children_with_tags(
