@@ -4727,12 +4727,14 @@ fn per_layer_padstacks_are_refused() {
             include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_custom.kicad_pcb"),
         ),
     ] {
-        let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules())
-            .unwrap_err()
-            .to_string();
+        let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap_err();
         assert!(
-            error.contains(&format!("pad J1-1 has a '{mode}' padstack")),
-            "{error}"
+            matches!(
+                error.downcast_ref::<ExportRefusal>(),
+                Some(ExportRefusal::Profile(reason))
+                    if reason.contains(&format!("pad J1-1 has a '{mode}' padstack"))
+            ),
+            "{error:?}"
         );
     }
 }
@@ -4743,11 +4745,12 @@ fn padstack_without_a_mode_is_refused() {
     let source =
         include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_custom.kicad_pcb")
             .replacen("(mode custom)", "", 1);
-    let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules())
-        .unwrap_err()
-        .to_string();
+    let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:?}");
     assert!(
-        error.contains("pad J1-1 has a padstack with no mode"),
+        error
+            .to_string()
+            .contains("pad J1-1 has a padstack with no mode"),
         "{error}"
     );
 }
@@ -4774,12 +4777,14 @@ fn locked_via_with_a_per_layer_padstack_is_refused() {
     let source = include_str!(
         "../../../copperpour-core/tests/fixtures/specctra_padstack_locked_via.kicad_pcb"
     );
-    let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules())
-        .unwrap_err()
-        .to_string();
+    let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap_err();
     assert!(
-        error.contains("locked via at (105, 50) mm has a 'front_inner_back' padstack"),
-        "{error}"
+        matches!(
+            error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(reason))
+                if reason.contains("locked via at (105, 50) mm has a 'front_inner_back' padstack")
+        ),
+        "{error:?}"
     );
 }
 

@@ -1182,8 +1182,8 @@ fn refuse_per_layer_padstack(item: &SexpNode, label: &str) -> Result<()> {
         Some(Some(mode)) => Err(profile_refusal(format!(
             "unsupported first routing profile: {label} has a '{mode}' padstack, which can shape copper layers differently"
         ))),
-        Some(None) => Err(profile_refusal(format!(
-            "unsupported first routing profile: {label} has a padstack with no mode"
-        ))),
+        Some(None) => {
+            bail!("unsupported first routing profile: {label} has a padstack with no mode")
+        }
     }
 }
