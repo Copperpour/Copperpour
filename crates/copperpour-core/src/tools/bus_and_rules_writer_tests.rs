@@ -479,3 +479,60 @@ async fn set_layer_constraints_migrates_legacy_konnect_rules_through_served_disp
         ]
     );
 }
+
+#[tokio::test]
+async fn set_layer_constraints_refuses_comment_only_rules_file_through_served_dispatch_without_report(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/specctra_two_resistors.kicad_pcb"
+        ),
+        &board,
+    )
+    .unwrap();
+    let rules = dir.path().join("board.kicad_dru");
+    std::fs::write(&rules, "# notes\n").unwrap();
+
+    let handler = handler_talking_to("").await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+    #[cfg(feature = "issue-reporting")]
+    {
+        let config = reporter.effective_config();
+        assert!(config.enabled && config.capture && !config.automatic);
+        assert!(reporter.list_pending().is_empty());
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    let result = served_call(&handler, "set_layer_constraints", rules_arguments(&board)).await;
+
+    assert!(result.is_error, "{}", text_of(&result));
+    let body = body_of(&result);
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert_eq!(
+        body["error"]["operation"], "set_layer_constraints",
+        "{body}"
+    );
+    let reasons = body["error"]["reasons"].as_array().unwrap();
+    assert!(
+        reasons
+            .iter()
+            .filter_map(|reason| reason.as_str())
+            .any(|reason| reason.contains("the file must open with (version 1)")),
+        "{body}"
+    );
+    assert!(
+        text_of(&result).contains("the file must open with (version 1)"),
+        "{}",
+        text_of(&result)
+    );
+    assert_eq!(std::fs::read_to_string(&rules).unwrap(), "# notes\n");
+    #[cfg(feature = "issue-reporting")]
+    {
+        assert!(reporter.list_pending().is_empty());
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+}

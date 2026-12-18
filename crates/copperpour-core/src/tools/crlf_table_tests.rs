@@ -509,9 +509,9 @@ async fn rule_writers_keep_a_crlf_rules_file_crlf() {
     }
 }
 
-/// A rules file holding only a CRLF line break gets the rule, and the header
-/// `set_custom_rule` starts it with, in CRLF; without a rules file both tools
-/// write LF.
+/// A rules file holding only a CRLF line break gets KiCad's `(version 1)`
+/// header and the rule in CRLF from both writers; without a rules file both
+/// tools write LF.
 #[tokio::test]
 async fn rule_writers_keep_a_blank_crlf_rules_file_crlf() {
     let handler = McpHandler::new(ServerConfig {
@@ -546,6 +546,7 @@ async fn rule_writers_keep_a_blank_crlf_rules_file_crlf() {
         let result = call(&handler, tool, arguments).await;
         assert_ne!(result["isError"], json!(true), "{tool}: {result}");
         let after = std::fs::read_to_string(&rules).unwrap();
+        assert!(after.starts_with("(version 1)"), "{tool}: {after:?}");
         assert!(after.contains("(rule \""), "{tool}: {after:?}");
         if file.is_some() {
             assert_eq!(breaks_other_than_crlf(&after), 0, "{tool}: {after:?}");

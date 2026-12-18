@@ -347,12 +347,7 @@ async fn handle_set_custom_rule(
             Ok(text) => text,
             Err(refusal) => return Ok(refusal),
         };
-    // A new file, or one holding only whitespace, starts with KiCad's header,
-    // in the line ending of what was read (#1513); a new file is LF.
-    let base = match &read {
-        Some(text) if !text.trim().is_empty() => text.clone(),
-        _ => as_written_into_rules("(version 1)\n", read.as_deref().unwrap_or("")),
-    };
+    let base = rules_base(read.as_deref());
 
     let named: Vec<RuleSpan> = check_rules(&base, &user_layers)
         .rules
@@ -701,6 +696,41 @@ fn ambiguous_name(
     )
 }
 
+/// A new file, or one holding only whitespace, starts with KiCad's header,
+/// in the line ending of what was read (#1513); a new file is LF.
+pub(super) fn rules_base(read: Option<&str>) -> String {
+    match read {
+        Some(text) if !text.trim().is_empty() => text.to_owned(),
+        _ => as_written_into_rules("(version 1)\n", read.unwrap_or("")),
+    }
+}
+
+/// The `plan_blocked` refusal when `checked` reports any fault KiCad 10's rule
+/// parser would reject.
+pub(super) fn rules_fault_refusal(
+    operation: &str,
+    rules_path: &Path,
+    checked: &Checked,
+    change: &str,
+) -> Option<CallToolResult> {
+    if checked.faults.is_empty() {
+        return None;
+    }
+    Some(CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: operation.to_string(),
+            reasons: checked.faults.clone(),
+        },
+        format!(
+            "{operation} wrote nothing: {change}, KiCad would report errors in '{}': \
+             {}. kicad-cli drops a rules file it cannot parse and checks against its \
+             implicit rules alone.",
+            rules_path.display(),
+            checked.faults.join("; ")
+        ),
+    ))
+}
+
 /// The refusal when `next`, the file a call would write, is not one KiCad 10
 /// loads: `checked`, its check, found a fault, or, on a board with an item,
 /// kicad-cli does not load it. `change` says what the call does to the file.
@@ -714,20 +744,8 @@ async fn refusal_to_write(
     change: &str,
 ) -> anyhow::Result<Option<CallToolResult>> {
     let rules_path = sibling_custom_rules_path(board);
-    if !checked.faults.is_empty() {
-        return Ok(Some(CallToolResult::error_kind(
-            ToolErrorKind::PlanBlocked {
-                operation: operation.to_string(),
-                reasons: checked.faults.clone(),
-            },
-            format!(
-                "{operation} wrote nothing: {change}, KiCad would report errors in '{}': \
-                 {}. kicad-cli drops a rules file it cannot parse and checks against its \
-                 implicit rules alone.",
-                rules_path.display(),
-                checked.faults.join("; ")
-            ),
-        )));
+    if let Some(refusal) = rules_fault_refusal(operation, &rules_path, checked, change) {
+        return Ok(Some(refusal));
     }
     // With no item on the board the probe could not tell a loaded file from a
     // dropped one, and no rule acts on anything yet.
