@@ -1679,6 +1679,59 @@ async fn repair_corrupted_footprints_carries_the_solder_mask_of_footprint_copper
     }
 }
 
+/// A back-side footprint with copper whose solder mask is open is refused by
+/// the repair, which would rebuild it with the library's front-side layers
+/// (#1657): KiCad's own back-side TP1 (`masked_copper_tp1_back.ipc.bin`),
+/// corrupted as above, plans `conflict` and KiCad's footprint is left as it
+/// was.
+#[tokio::test]
+async fn repair_corrupted_footprints_refuses_masked_copper_on_the_back() {
+    const TP1_MOD: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/masked_copper_tp1.kicad_mod");
+    let mut back = FootprintInstance::decode(
+        include_bytes!("../../../../copperpour-core/tests/fixtures/masked_copper_tp1_back.ipc.bin")
+            .as_slice(),
+    )
+    .unwrap();
+    let definition = back.definition.as_mut().unwrap();
+    definition.id.as_mut().unwrap().library_nickname = "MultiLayer".to_string();
+    let capture = back.encode_to_vec();
+
+    let (_dir, board, store, _server, handler) =
+        corrupted_footprint_kicad_on((10, 0, 8), None, Some((TP1_MOD, &capture))).await;
+    let held = held_footprint(&store);
+    let response = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "repair_corrupted_footprints",
+                "arguments": { "board": board.to_string_lossy(), "dry_run": true }
+            }
+        }))
+        .await
+        .unwrap();
+    let out: Value = serde_json::from_str(
+        response.result.unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out["status"], "conflict", "{out}");
+    assert_eq!(out["applied"], false, "{out}");
+    assert_eq!(
+        out["diagnostics"][0]["code"], "unsupported_library_footprint",
+        "{out}"
+    );
+    assert!(
+        out["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("copper with its solder mask open"),
+        "{out}"
+    );
+    assert_eq!(held_footprint(&store), held);
+}
+
 /// `repair_corrupted_footprints` gives the pads it rebuilds their
 /// library's solder margins: the stock PQFN-8's paste margin on pads 1 to
 /// 4, on both outer layers (`issue_300_ipc.README.md`), on KiCad 10.0.6

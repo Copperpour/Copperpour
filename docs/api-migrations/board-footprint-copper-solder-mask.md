@@ -13,7 +13,10 @@ Now:
   KiCad's API carries the mask from KiCad 10.0.7. On an older KiCad the footprint is
   placed with that copper but without the mask, and `not_carried` says so: "the solder
   mask openings on N copper graphics require KiCad 10.0.7 or newer (connected KiCad is
-  …)", or "the solder mask opening on 1 copper graphic requires …".
+  …)", or "the solder mask opening on 1 copper graphic requires …". A footprint that
+  `update_pcb_from_schematic` added so keeps its library id, so a later sync does not
+  restore the mask; on KiCad 10.0.7 or newer, `update_footprints_from_library` (or
+  KiCad's Update Footprints from Library) does, as the sync's `not_carried` says.
 - `place_component` on a closed board writes such copper with its mask and margin; on
   `B.Cu` each shape moves to the other side with its mask, as KiCad's flip does.
 - `update_pcb_from_schematic` replaces a footprint with one that has such copper on
@@ -31,4 +34,6 @@ Now:
 
 Known limit: `repair_corrupted_footprints` rebuilds a footprint on `B.Cu` with its pads
 and graphics on the front layers. This predates this change and applies to every
-footprint, with or without masked copper; it is tracked in #1657.
+footprint; it is tracked in #1657. Until it is fixed, the repair refuses a footprint on
+`B.Cu` with copper whose solder mask is open as `unsupported_library_footprint`, so that
+copper is not moved to the other side.

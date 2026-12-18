@@ -1461,6 +1461,8 @@ async fn flip_refuses_a_graphic_layer_list_kicad_does_not_write() {
         let (is_error, text) = served_flip_of(&board, "TP1", "B.Cu").await;
 
         assert!(is_error, "{text}");
+        let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["error"]["kind"], "malformed_file", "{text}");
         assert!(text.contains(reason), "{reason}: {text}");
         assert_eq!(std::fs::read_to_string(board).unwrap(), before);
     }

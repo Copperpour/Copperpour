@@ -446,6 +446,17 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     }));
                     continue;
                 }
+                // The rebuild below keeps the library's front-side layers on a
+                // back-side footprint (#1657): masked copper would come back on
+                // the other side with its opening, so it is refused until then.
+                if summary.layer == "B.Cu" && masked_copper {
+                    diagnostics.push(json!({
+                        "reference": reference,
+                        "code": "unsupported_library_footprint",
+                        "message": "repair cannot yet rebuild a back-side footprint's copper with its solder mask open on its side (#1657)"
+                    }));
+                    continue;
+                }
                 let mut clean = KiCadIpcClient::build_footprint_item(
                     &summary.footprint,
                     &summary.reference,
