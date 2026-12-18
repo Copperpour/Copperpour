@@ -974,6 +974,685 @@ async fn labelled_bypass_does_not_guess_which_power_input_is_the_return() {
     );
 }
 
+fn edit_lib_pin(
+    tree: &mut SexpNode,
+    lib_id: &str,
+    pin_number: &str,
+    new_name: &str,
+    new_electrical_type: Option<&str>,
+) {
+    fn visit(
+        node: &mut SexpNode,
+        pin_number: &str,
+        new_name: &str,
+        new_type: Option<&str>,
+    ) -> bool {
+        let SexpNode::List(items) = node else {
+            return false;
+        };
+        if matches!(items.first(), Some(SexpNode::Atom(tag)) if tag == "pin")
+            && items
+                .iter()
+                .find(|child| child.head() == Some("number"))
+                .and_then(|child| child.get(1))
+                .and_then(SexpNode::as_str)
+                == Some(pin_number)
+        {
+            if let Some(electrical_type) = new_type {
+                items[1] = SexpNode::Atom(electrical_type.to_owned());
+            }
+            let name_node = items
+                .iter_mut()
+                .find(|child| child.head() == Some("name"))
+                .expect("pin name node");
+            let SexpNode::List(name_items) = name_node else {
+                unreachable!()
+            };
+            name_items[1] = SexpNode::Str(new_name.to_owned());
+            return true;
+        }
+        items
+            .iter_mut()
+            .any(|child| visit(child, pin_number, new_name, new_type))
+    }
+    let SexpNode::List(root) = tree else {
+        unreachable!()
+    };
+    let lib_symbols = root
+        .iter_mut()
+        .find(|node| node.head() == Some("lib_symbols"))
+        .expect("lib_symbols");
+    let SexpNode::List(libs) = lib_symbols else {
+        unreachable!()
+    };
+    let lib = libs
+        .iter_mut()
+        .find(|node| {
+            node.head() == Some("symbol") && node.get(1).and_then(SexpNode::as_str) == Some(lib_id)
+        })
+        .expect("target lib symbol");
+    assert!(
+        visit(lib, pin_number, new_name, new_electrical_type),
+        "pin {pin_number} in {lib_id}"
+    );
+}
+
+async fn rename_net_on_sheet(sheet: &Sheet, old: &str, new: &str) {
+    let result = Sheet::dispatch(
+        "rename_schematic_net_label",
+        json!({
+            "schematic": sheet.path,
+            "net": old,
+            "scope": "sheet",
+            "new_name": new,
+            "allow_merge": true,
+        }),
+    )
+    .await;
+    assert_ne!(result["isError"], true, "{result}");
+}
+
+async fn assert_labelled_bypass_blocked(sheet: Sheet, reason: &str) {
+    let preview = sheet.serve(labelled_bypass_request(&sheet, "5")).await;
+    assert_eq!(preview["status"], "blocked", "{preview}");
+    assert!(preview["plan"].is_null(), "{preview}");
+    assert_eq!(preview["blockers"], json!([format!("C2: {reason}")]));
+    // A blocked candidate must not be suggested in the membership preview.
+    let mut membership = labelled_bypass_request(&sheet, "5");
+    membership["members"] = json!([]);
+    membership.as_object_mut().unwrap().remove("assignments");
+    let m = sheet.serve(membership).await;
+    let suggestions = m["suggestions"].as_array().unwrap();
+    assert!(!suggestions.is_empty(), "{m}");
+    for suggestion in suggestions {
+        assert_eq!(suggestion["suggested"], false, "{m}");
+        assert_eq!(suggestion["reason"], reason, "{m}");
+    }
+}
+
+#[tokio::test]
+async fn labelled_bypass_accepts_return_pin_evidence_for_non_gnd_suffix_labels() {
+    // Unmodified stock 74xGxx:74LVC1G07 from shared_rail has VCC (pin 5, power_in)
+    // and GND (pin 3, power_in). Convert to label-only +3V3 and AGND rails.
+    let shared = Sheet::fixture("shared_rail");
+    let shared_inventory = Inventory::new(&shared.tree).unwrap();
+    let keep_symbols = [
+        by_reference(&shared_inventory, "U1").id.uuid,
+        by_reference(&shared_inventory, "C1").id.uuid,
+    ];
+    let keep_wires = [
+        ((96.52, 66.04), (96.52, 63.5)),
+        ((96.52, 86.36), (96.52, 88.9)),
+        ((144.78, 127.0), (144.78, 124.46)),
+        ((144.78, 134.62), (144.78, 137.16)),
+    ];
+    let mut delete_uuids: Vec<String> = Vec::new();
+    for node in shared.tree.children().into_iter().flatten() {
+        let Some(uuid) = node.find_str("uuid") else {
+            continue;
+        };
+        let keep = match node.head() {
+            Some("symbol") => keep_symbols.contains(&uuid),
+            Some("wire") => extract_wires(&shared.tree)
+                .into_iter()
+                .find(|w| w.uuid.as_deref() == Some(uuid))
+                .is_some_and(|w| {
+                    let [a, b] = w.ends();
+                    keep_wires
+                        .iter()
+                        .any(|&(p, q)| (a == p && b == q) || (a == q && b == p))
+                }),
+            Some("no_connect") => uuid == "e02adc59-964e-47b9-8e71-2524ad626749",
+            Some("junction") => false,
+            _ => true,
+        };
+        if !keep {
+            delete_uuids.push(uuid.to_owned());
+        }
+    }
+    let result = Sheet::dispatch(
+        "batch_delete",
+        json!({"schematic": shared.path, "uuids": delete_uuids}),
+    )
+    .await;
+    assert_ne!(result["isError"], true, "{result}");
+    let result = Sheet::dispatch(
+        "batch_add_schematic_net_label",
+        json!({
+            "schematic": shared.path,
+            "labels": [
+                {"net": "+3V3", "x": 96.52, "y": 63.5, "rotation": 0},
+                {"net": "AGND", "x": 96.52, "y": 88.9, "rotation": 0},
+                {"net": "+3V3", "x": 144.78, "y": 124.46, "rotation": 0},
+                {"net": "AGND", "x": 144.78, "y": 137.16, "rotation": 0},
+            ]
+        }),
+    )
+    .await;
+    assert_ne!(result["isError"], true, "{result}");
+    let (_, shared_saved) = read_saved_sheet(&shared.path).unwrap();
+    let shared = shared.with_tree(shared_saved);
+    let shared_request = json!({
+        "schematic": shared.path,
+        "anchor": shared.id("U1"),
+        "members": [shared.id("C1")],
+        "assignments": [{"member": shared.id("C1"), "anchor_pin": "5"}],
+    });
+    let preview = shared.serve(shared_request.clone()).await;
+    assert!(
+        matches!(
+            preview["status"].as_str(),
+            Some("improved" | "grouping_adds_wire")
+        ),
+        "{preview}"
+    );
+    let replay = shared.replay(&preview["plan"]);
+    shared.export_named_fixture_pair(std::ffi::OsStr::new("labelled_bypass_agnd"), &replay);
+    let replay_inv = Inventory::new(&replay).unwrap();
+    assert_eq!(
+        by_reference(&replay_inv, "C1").pin("1").unwrap().drawn,
+        by_reference(&replay_inv, "U1").pin("5").unwrap().drawn
+    );
+    assert_eq!(replay.find_all("label"), shared.tree.find_all("label"));
+    let mut shared_membership = shared_request;
+    shared_membership["members"] = json!([]);
+    shared_membership
+        .as_object_mut()
+        .unwrap()
+        .remove("assignments");
+    let membership_preview = shared.serve(shared_membership).await;
+    assert_eq!(
+        membership_preview["suggestions"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(membership_preview["suggestions"][0]["suggested"], false);
+    assert_eq!(
+        membership_preview["suggestions"][0]["anchor_pins"],
+        json!([{"uuid": shared.id("U1")["uuid"], "unit": 1, "reference": "U1", "pin": "5"}])
+    );
+
+    // On labelled_bypass, pin 2 ("V-" -> "GND" or "VSS"/"VSSA") accepts AGND,
+    // DGND, PGND, GNDA, and VSS return labels, while assigning pin 2 blocks.
+    for (pin_name, label_name) in [
+        ("GND", "AGND"),
+        ("GND", "DGND"),
+        ("GND", "PGND"),
+        ("GND", "GNDA"),
+        ("GND", "VSS"),
+        ("VSS", "VSS"),
+        ("VSSA", "AGND"),
+        ("vss", "VSS"),
+        ("Gnd", "AGND"),
+    ] {
+        let base = Sheet::fixture("labelled_bypass");
+        let mut tree = base.tree.clone();
+        edit_lib_pin(
+            &mut tree,
+            "Amplifier_Operational:MCP6001-OT",
+            "2",
+            pin_name,
+            None,
+        );
+        let sheet = base.with_tree(tree);
+        rename_net_on_sheet(&sheet, "MB_GND", label_name).await;
+        let (_, saved) = read_saved_sheet(&sheet.path).unwrap();
+        let sheet = sheet.with_tree(saved);
+        let req = labelled_bypass_request(&sheet, "5");
+        let preview = sheet.serve(req.clone()).await;
+        assert!(
+            matches!(
+                preview["status"].as_str(),
+                Some("improved" | "grouping_adds_wire")
+            ),
+            "{pin_name}/{label_name}: {preview}"
+        );
+        let replay = sheet.replay(&preview["plan"]);
+        let inv = Inventory::new(&replay).unwrap();
+        assert_eq!(
+            by_reference(&inv, "C2").pin("1").unwrap().drawn,
+            by_reference(&inv, "U1").pin("5").unwrap().drawn
+        );
+        assert_eq!(replay.find_all("label"), sheet.tree.find_all("label"));
+        let mut membership = req;
+        membership["members"] = json!([]);
+        membership.as_object_mut().unwrap().remove("assignments");
+        let m = sheet.serve(membership).await;
+        assert_eq!(m["suggestions"][0]["suggested"], false);
+        assert_eq!(
+            m["suggestions"][0]["anchor_pins"],
+            json!([{"uuid": sheet.id("U1")["uuid"], "unit": 1, "reference": "U1", "pin": "5"}])
+        );
+        if pin_name == "GND" && label_name == "AGND" {
+            let bad_assign = sheet.serve(labelled_bypass_request(&sheet, "2")).await;
+            assert_eq!(bad_assign["status"], "blocked", "{bad_assign}");
+            assert!(bad_assign["plan"].is_null());
+            assert_eq!(
+                bad_assign["blockers"],
+                json!(["C2: the member does not reach the assigned pin"])
+            );
+        }
+    }
+
+    // Reversed capacitor pin order: rotate C2 180 deg so C2.1 is on AGND and C2.2 is on +3V3.
+    let base = Sheet::fixture("labelled_bypass");
+    let mut tree = base.tree.clone();
+    edit_lib_pin(
+        &mut tree,
+        "Amplifier_Operational:MCP6001-OT",
+        "2",
+        "GND",
+        None,
+    );
+    let c2_uuid = base.id("C2")["uuid"].as_str().unwrap().to_owned();
+    let SexpNode::List(items) = &mut tree else {
+        unreachable!()
+    };
+    let c2_node = items
+        .iter_mut()
+        .find(|n| n.find_str("uuid") == Some(&c2_uuid))
+        .unwrap();
+    poses::set_at(c2_node, (114.3, 68.58, 180.0)).unwrap();
+    let sheet = base.with_tree(tree);
+    rename_net_on_sheet(&sheet, "MB_GND", "AGND").await;
+    let (_, saved) = read_saved_sheet(&sheet.path).unwrap();
+    let sheet = sheet.with_tree(saved);
+    let preview = sheet.serve(labelled_bypass_request(&sheet, "5")).await;
+    assert!(
+        matches!(
+            preview["status"].as_str(),
+            Some("improved" | "grouping_adds_wire")
+        ),
+        "reversed C2 pins: {preview}"
+    );
+    let replay = sheet.replay(&preview["plan"]);
+    let inv = Inventory::new(&replay).unwrap();
+    assert_eq!(
+        by_reference(&inv, "C2").pin("2").unwrap().drawn,
+        by_reference(&inv, "U1").pin("5").unwrap().drawn
+    );
+    assert_ne!(
+        by_reference(&inv, "C2").pin("1").unwrap().drawn,
+        by_reference(&inv, "U1").pin("5").unwrap().drawn
+    );
+
+    // Two consistent return power_in pins on AGND (pin 2 "GND", pin 3 "AGND") still preview.
+    let base = Sheet::fixture("labelled_bypass");
+    let mut tree = base.tree.clone();
+    edit_lib_pin(
+        &mut tree,
+        "Amplifier_Operational:MCP6001-OT",
+        "2",
+        "GND",
+        None,
+    );
+    edit_lib_pin(
+        &mut tree,
+        "Amplifier_Operational:MCP6001-OT",
+        "3",
+        "AGND",
+        Some("power_in"),
+    );
+    let sheet = base.with_tree(tree);
+    let signal = extract_labels(&sheet.tree)
+        .into_iter()
+        .find(|l| (l.x, l.y) == (116.84, 86.36))
+        .unwrap();
+    let del = Sheet::dispatch(
+        "batch_delete",
+        json!({"schematic": sheet.path, "uuids": [signal.uuid.unwrap()]}),
+    )
+    .await;
+    assert_ne!(del["isError"], true, "{del}");
+    let add = Sheet::dispatch(
+        "batch_add_schematic_net_label",
+        json!({
+            "schematic": sheet.path,
+            "labels": [{"net": "AGND", "x": signal.x, "y": signal.y, "rotation": 180}]
+        }),
+    )
+    .await;
+    assert_ne!(add["isError"], true, "{add}");
+    rename_net_on_sheet(&sheet, "MB_GND", "AGND").await;
+    let (_, saved) = read_saved_sheet(&sheet.path).unwrap();
+    let sheet = sheet.with_tree(saved);
+    let preview = sheet.serve(labelled_bypass_request(&sheet, "5")).await;
+    assert!(
+        matches!(
+            preview["status"].as_str(),
+            Some("improved" | "grouping_adds_wire")
+        ),
+        "two consistent return pins on AGND: {preview}"
+    );
+}
+
+#[tokio::test]
+async fn labelled_bypass_keeps_non_return_pin_blocked_on_unmatched_return_labels() {
+    for label_name in ["AGND", "VSS"] {
+        let sheet = Sheet::fixture("labelled_bypass");
+        rename_net_on_sheet(&sheet, "MB_GND", label_name).await;
+        let (_, saved) = read_saved_sheet(&sheet.path).unwrap();
+        let sheet = sheet.with_tree(saved);
+        assert_labelled_bypass_blocked(
+            sheet,
+            "the bypass needs a labelled ground net reaching an anchor power input",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn labelled_bypass_rejects_ambiguous_return_evidence() {
+    // 1. Both capacitor legs qualify as labelled returns (AGND/DGND via pin names).
+    let base = Sheet::fixture("labelled_bypass");
+    let mut tree = base.tree.clone();
+    edit_lib_pin(
+        &mut tree,
+        "Amplifier_Operational:MCP6001-OT",
+        "5",
+        "AGND",
+        None,
+    );
+    edit_lib_pin(
+        &mut tree,
+        "Amplifier_Operational:MCP6001-OT",
+        "2",
+        "DGND",
+        None,
+    );
+    let sheet = base.with_tree(tree);
+    rename_net_on_sheet(&sheet, "+3V3", "AGND").await;
+    rename_net_on_sheet(&sheet, "MB_GND", "DGND").await;
+    let (_, saved) = read_saved_sheet(&sheet.path).unwrap();
+    assert_labelled_bypass_blocked(
+        sheet.with_tree(saved),
+        "the bypass needs one supply and one return net",
+    )
+    .await;
+
+    // 1b. Both legs qualify via mixed evidence (label *_GND + pin-name GND).
+    let base = Sheet::fixture("labelled_bypass");
+    let mut tree = base.tree.clone();
+    edit_lib_pin(
+        &mut tree,
+        "Amplifier_Operational:MCP6001-OT",
+        "2",
+        "GND",
+        None,
+    );
+    let sheet = base.with_tree(tree);
+    rename_net_on_sheet(&sheet, "MB_GND", "AGND").await;
+    rename_net_on_sheet(&sheet, "+3V3", "MB_GND").await;
+    let (_, saved) = read_saved_sheet(&sheet.path).unwrap();
+    assert_labelled_bypass_blocked(
+        sheet.with_tree(saved),
+        "the bypass needs one supply and one return net",
+    )
+    .await;
+
+    // 2. Conflicting power_in pins on AGND in both pin orders so neither
+    // first-wins nor last-wins passes.
+    for (pin2_name, pin3_name) in [("GND", "VDD_AUX"), ("VDD_AUX", "GND")] {
+        let base = Sheet::fixture("labelled_bypass");
+        let mut tree = base.tree.clone();
+        edit_lib_pin(
+            &mut tree,
+            "Amplifier_Operational:MCP6001-OT",
+            "2",
+            pin2_name,
+            None,
+        );
+        edit_lib_pin(
+            &mut tree,
+            "Amplifier_Operational:MCP6001-OT",
+            "3",
+            pin3_name,
+            Some("power_in"),
+        );
+        let sheet = base.with_tree(tree);
+        let signal = extract_labels(&sheet.tree)
+            .into_iter()
+            .find(|l| (l.x, l.y) == (116.84, 86.36))
+            .unwrap();
+        let del = Sheet::dispatch(
+            "batch_delete",
+            json!({"schematic": sheet.path, "uuids": [signal.uuid.unwrap()]}),
+        )
+        .await;
+        assert_ne!(del["isError"], true, "{del}");
+        let add = Sheet::dispatch(
+            "batch_add_schematic_net_label",
+            json!({
+                "schematic": sheet.path,
+                "labels": [{"net": "AGND", "x": signal.x, "y": signal.y, "rotation": 180}]
+            }),
+        )
+        .await;
+        assert_ne!(add["isError"], true, "{add}");
+        rename_net_on_sheet(&sheet, "MB_GND", "AGND").await;
+        let (_, saved) = read_saved_sheet(&sheet.path).unwrap();
+        assert_labelled_bypass_blocked(
+            sheet.with_tree(saved),
+            "the bypass needs a labelled ground net reaching an anchor power input",
+        )
+        .await;
+    }
+
+    // 2b. Mixed power_in pins on AGND paired with a qualifying return net (MB_GND)
+    // must still block rather than promoting AGND to a supply rail.
+    // Test both C2 orientations so both (Return, Ambiguous) and (Ambiguous, Return)
+    // leg pairs are exercised.
+    for (pin2_name, pin3_name) in [("GND", "VDD_AUX"), ("VDD_AUX", "GND")] {
+        for rotate_c2 in [false, true] {
+            let base = Sheet::fixture("labelled_bypass");
+            let mut tree = base.tree.clone();
+            edit_lib_pin(
+                &mut tree,
+                "Amplifier_Operational:MCP6001-OT",
+                "2",
+                pin2_name,
+                None,
+            );
+            edit_lib_pin(
+                &mut tree,
+                "Amplifier_Operational:MCP6001-OT",
+                "3",
+                pin3_name,
+                Some("power_in"),
+            );
+            if rotate_c2 {
+                let c2_uuid = base.id("C2")["uuid"].as_str().unwrap().to_owned();
+                let SexpNode::List(items) = &mut tree else {
+                    unreachable!()
+                };
+                let c2_node = items
+                    .iter_mut()
+                    .find(|n| n.find_str("uuid") == Some(&c2_uuid))
+                    .unwrap();
+                poses::set_at(c2_node, (114.3, 68.58, 180.0)).unwrap();
+            }
+            let sheet = base.with_tree(tree);
+            let signal = extract_labels(&sheet.tree)
+                .into_iter()
+                .find(|l| (l.x, l.y) == (116.84, 86.36))
+                .unwrap();
+            let del = Sheet::dispatch(
+                "batch_delete",
+                json!({"schematic": sheet.path, "uuids": [signal.uuid.unwrap()]}),
+            )
+            .await;
+            assert_ne!(del["isError"], true, "{del}");
+            let add = Sheet::dispatch(
+                "batch_add_schematic_net_label",
+                json!({
+                    "schematic": sheet.path,
+                    "labels": [{"net": "AGND", "x": signal.x, "y": signal.y, "rotation": 180}]
+                }),
+            )
+            .await;
+            assert_ne!(add["isError"], true, "{add}");
+            rename_net_on_sheet(&sheet, "MB_GND", "AGND").await;
+            rename_net_on_sheet(&sheet, "+3V3", "MB_GND").await;
+            let (_, saved) = read_saved_sheet(&sheet.path).unwrap();
+            assert_labelled_bypass_blocked(
+                sheet.with_tree(saved),
+                "the bypass needs a labelled ground net reaching an anchor power input",
+            )
+            .await;
+        }
+    }
+
+    // 3. A return-named non-power_in pin ("GND" with electrical_type = "input") does not qualify.
+    let base = Sheet::fixture("labelled_bypass");
+    let mut tree = base.tree.clone();
+    edit_lib_pin(
+        &mut tree,
+        "Amplifier_Operational:MCP6001-OT",
+        "3",
+        "GND",
+        None,
+    );
+    let sheet = base.with_tree(tree);
+    let signal = extract_labels(&sheet.tree)
+        .into_iter()
+        .find(|l| (l.x, l.y) == (116.84, 86.36))
+        .unwrap();
+    let old_return = extract_labels(&sheet.tree)
+        .into_iter()
+        .find(|l| l.net == "MB_GND" && l.x == 124.46)
+        .unwrap();
+    let del = Sheet::dispatch(
+        "batch_delete",
+        json!({"schematic": sheet.path, "uuids": [signal.uuid.unwrap(), old_return.uuid.unwrap()]}),
+    )
+    .await;
+    assert_ne!(del["isError"], true, "{del}");
+    let add = Sheet::dispatch(
+        "batch_add_schematic_net_label",
+        json!({
+            "schematic": sheet.path,
+            "labels": [{"net": "AGND", "x": signal.x, "y": signal.y, "rotation": 180}]
+        }),
+    )
+    .await;
+    assert_ne!(add["isError"], true, "{add}");
+    rename_net_on_sheet(&sheet, "MB_GND", "AGND").await;
+    let (_, saved) = read_saved_sheet(&sheet.path).unwrap();
+    assert_labelled_bypass_blocked(
+        sheet.with_tree(saved),
+        "the bypass needs a labelled ground net reaching an anchor power input",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn labelled_bypass_blocked_cap_drawn_on_anchor_pin_is_not_suggested() {
+    // Replay the AGND plan so C2 is wired to U1 (local = true via shared
+    // drawn net roots), then rename pin 2 away from a return name so the
+    // bypass becomes blocked. Without the `blocked_reason.is_none() &&` term
+    // in `suggested`, this cap would be suggested. The membership preview
+    // must report suggested: false with the blocker as the reason.
+    let base = Sheet::fixture("labelled_bypass");
+    let mut tree = base.tree.clone();
+    edit_lib_pin(
+        &mut tree,
+        "Amplifier_Operational:MCP6001-OT",
+        "2",
+        "GND",
+        None,
+    );
+    let sheet = base.with_tree(tree);
+    rename_net_on_sheet(&sheet, "MB_GND", "AGND").await;
+    let (_, saved) = read_saved_sheet(&sheet.path).unwrap();
+    let sheet = sheet.with_tree(saved);
+    let preview = sheet.serve(labelled_bypass_request(&sheet, "5")).await;
+    assert!(
+        matches!(
+            preview["status"].as_str(),
+            Some("improved" | "grouping_adds_wire")
+        ),
+        "{preview}"
+    );
+    let replay = sheet.replay(&preview["plan"]);
+    let sheet = sheet.with_tree(replay);
+    // After replay, C2.1.drawn == U1.5.drawn (local = true).
+    let inv = Inventory::new(&sheet.tree).unwrap();
+    let c2_pin1 = by_reference(&inv, "C2").pin("1").unwrap();
+    let u1_pin5 = by_reference(&inv, "U1").pin("5").unwrap();
+    assert_eq!(
+        c2_pin1.drawn, u1_pin5.drawn,
+        "after replay C2.1 and U1.5 must share a drawn net root"
+    );
+    // Now rename pin 2 from "GND" to "VDD_AUX" (still power_in) so AGND no
+    // longer has a return power_in and the bypass becomes blocked.
+    let mut tree = sheet.tree.clone();
+    edit_lib_pin(
+        &mut tree,
+        "Amplifier_Operational:MCP6001-OT",
+        "2",
+        "VDD_AUX",
+        None,
+    );
+    let sheet = sheet.with_tree(tree);
+    // Verify the bypass preview is now blocked.
+    let preview = sheet.serve(labelled_bypass_request(&sheet, "5")).await;
+    assert_eq!(preview["status"], "blocked", "{preview}");
+    // Membership preview: C2 is drawn on U1 (local=true) but the bypass is
+    // blocked, so suggested must be false with the blocker reason.
+    let mut membership = labelled_bypass_request(&sheet, "5");
+    membership["members"] = json!([]);
+    membership.as_object_mut().unwrap().remove("assignments");
+    let m = sheet.serve(membership).await;
+    let suggestions = m["suggestions"].as_array().unwrap();
+    let c2 = suggestions
+        .iter()
+        .find(|s| s["reference"] == "C2")
+        .unwrap_or_else(|| panic!("C2 not in suggestions: {m}"));
+    assert_eq!(c2["suggested"], false, "{m}");
+    assert_eq!(
+        c2["reason"], "the bypass needs a labelled ground net reaching an anchor power input",
+        "{m}"
+    );
+}
+
+#[tokio::test]
+async fn membership_shorted_labelled_cap_is_not_treated_as_bypass() {
+    // Short C2's two pins together with a wire so both land on one net.
+    // The same-net guard in classify_labelled_bypass must return NotCandidate,
+    // so the cap falls through to regular membership instead of being blocked
+    // as a bypass.
+    let sheet = Sheet::fixture("labelled_bypass");
+    // C2.1 tip is at (114.3, 64.77), C2.2 tip at (114.3, 72.39).
+    let result = Sheet::dispatch(
+        "batch_add_wire",
+        json!({
+            "schematic": sheet.path,
+            "wires": [{"x1": 114.3, "y1": 64.77, "x2": 114.3, "y2": 72.39}]
+        }),
+    )
+    .await;
+    assert_ne!(result["isError"], true, "{result}");
+    let (_, saved) = read_saved_sheet(&sheet.path).unwrap();
+    let sheet = sheet.with_tree(saved);
+    // Membership preview: C2 should appear with a regular membership reason,
+    // not a bypass blocker.
+    let mut membership = labelled_bypass_request(&sheet, "5");
+    membership["members"] = json!([]);
+    membership.as_object_mut().unwrap().remove("assignments");
+    let m = sheet.serve(membership).await;
+    let suggestions = m["suggestions"].as_array().unwrap();
+    let c2 = suggestions
+        .iter()
+        .find(|s| s["reference"] == "C2")
+        .unwrap_or_else(|| panic!("C2 not in suggestions: {m}"));
+    // The reason must NOT be a bypass blocker; it should be a regular
+    // membership reason.
+    let reason = c2["reason"].as_str().unwrap();
+    assert!(
+        !reason.contains("bypass") && !reason.contains("labelled ground net"),
+        "C2 reason should not be a bypass blocker: {reason} in {m}"
+    );
+}
+
 #[tokio::test]
 async fn opamp_preview_is_an_improvement_without_writing() {
     let sheet = Sheet::fixture("opamp_stage");
