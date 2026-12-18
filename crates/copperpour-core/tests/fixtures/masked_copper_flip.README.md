@@ -31,17 +31,19 @@ The script printed, after the flip (shape, layer, mask, own margin in nm):
 
 ## The capture
 
-`masked_copper_tp1.ipc.bin` is the `Any.value` of KiCad 10.0.8's `GetItems` answer for `TP1`,
-byte for byte: the front board opened in KiCad 10.0.8's PCB editor on Ubuntu 26.04 (WSL, a
-virtual display, the API server on), read with Copperpour's `KiCadIpcClient::get_items_in`
-(`KotPcbFootprint`) and written unchanged. Its library id has no nickname (`FootprintLoad`
-leaves it empty when the board is built), only the entry `TP_MaskedCopper`; a test that needs
-a library gives it one. Its printable strings are UUIDs, type names and the
-stock footprint's own text only. `masked_copper_tp1_back.ipc.bin` is the same capture of
-`masked_copper_flip_back.kicad_pcb` (2026-12-18), with the same kinds of strings: KiCad's flip
-keeps each mask and margin and moves the copper to the other side. Each masked shape carries `solder_mask` with
-`expose_copper: true`, and `solder_mask_margin` only on the rectangle (20000 nm) and the masked
-B.Cu polygon (50000 nm); the plain polygon carries none (`PCB_SHAPE::Serialize`).
+`masked_copper_tp1.ipc.bin` is the `Any.value` of KiCad 10.0.8's `GetItems` answer for
+`TP1`, byte for byte: the front board opened in KiCad 10.0.8's PCB editor on Ubuntu 26.04
+(WSL, a virtual display, the API server on), read with Copperpour's
+`KiCadIpcClient::get_items_in` (`KotPcbFootprint`) and written unchanged. Its library id
+has no nickname (`FootprintLoad` leaves it empty when the board is built), only the entry
+`TP_MaskedCopper`; a test that needs a library gives it one. Its printable strings are
+UUIDs, type names and the stock footprint's own text only.
+`masked_copper_tp1_back.ipc.bin` is the same capture of
+`masked_copper_flip_back.kicad_pcb` (2026-12-18), with the same kinds of strings: KiCad's
+flip keeps each mask and margin and moves the copper to the other side. Each masked shape
+carries `solder_mask` with `expose_copper: true`, and `solder_mask_margin` only on the
+rectangle (20000 nm) and the masked B.Cu polygon (50000 nm); the plain polygon carries
+none (`PCB_SHAPE::Serialize`).
 
 SHA-256:
 
