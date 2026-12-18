@@ -521,7 +521,7 @@ pub(super) fn footprints(
         let reference = footprint
             .property_value("Reference")
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| profile_refusal("footprint has no Reference property"))?
+            .context("footprint has no Reference property")?
             .to_string();
         if !references.insert(reference.clone()) {
             return Err(profile_refusal(format!(

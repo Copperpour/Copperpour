@@ -2405,6 +2405,67 @@ fn malformed_snapshot_structure_stays_untyped() {
             .contains("is missing keepout 'tracks' rule"),
         "{error:#}"
     );
+
+    let missing_reference = locked.replacen(
+        r#"(property "Reference" "R1""#,
+        r#"(property "Other" "R1""#,
+        1,
+    );
+    assert_ne!(missing_reference, locked);
+    let error = export_dsn(Path::new("board.kicad_pcb"), &missing_reference, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(
+        error
+            .to_string()
+            .contains("footprint has no Reference property"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn footprint_and_pad_profile_restrictions_are_profile_refusals() {
+    let base =
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+    for (source, expected) in [
+        (
+            base.replacen("(at 100 50)", "(at 100 50)\n\t\t(clearance 0.3)", 1),
+            "footprint has a local clearance override",
+        ),
+        (
+            base.replacen(
+                r#"(property "Reference" "R2""#,
+                r#"(property "Reference" "R1""#,
+                1,
+            ),
+            "duplicate footprint reference 'R1'",
+        ),
+        (
+            base.replacen(
+                r#"(layers "F.Cu" "F.Mask" "F.Paste")"#,
+                "(layers \"F.Cu\" \"F.Mask\" \"F.Paste\")\n\t\t\t(clearance 0.3)",
+                1,
+            ),
+            "has a local clearance override",
+        ),
+        (
+            base.replacen(
+                r#"(layers "F.Cu" "F.Mask" "F.Paste")"#,
+                "(layers \"F.Cu\" \"F.Mask\" \"F.Paste\")\n\t\t\t(remove_unused_layers yes)",
+                1,
+            ),
+            "removes copper on unused layers",
+        ),
+    ] {
+        assert_ne!(source, base);
+        let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules()).unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<ExportRefusal>(),
+                Some(ExportRefusal::Profile(reason)) if reason.contains(expected)
+            ),
+            "{expected}: {error:#}"
+        );
+    }
 }
 
 #[test]
