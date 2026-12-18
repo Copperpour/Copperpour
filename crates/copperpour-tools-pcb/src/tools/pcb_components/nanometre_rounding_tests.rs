@@ -1356,13 +1356,24 @@ async fn array_and_duplicate_carry_pad_properties_and_zone_settings() {
 async fn corrupted_footprint_kicad(
     saved: Option<fn(&str) -> String>,
     fixture: Option<(&str, &[u8])>,
-) -> (
+) -> CorruptedFootprintKiCad {
+    corrupted_footprint_kicad_on((10, 0, 8), saved, fixture).await
+}
+
+type CorruptedFootprintKiCad = (
     tempfile::TempDir,
     std::path::PathBuf,
     std::sync::Arc<std::sync::Mutex<crate::tools::pcb_board::board_mock::ItemStore>>,
     crate::test_support::MockIpcServer,
     crate::mcp::handler::McpHandler,
-) {
+);
+
+/// [`corrupted_footprint_kicad`] on KiCad `major.minor.patch`.
+async fn corrupted_footprint_kicad_on(
+    (major, minor, patch): (u32, u32, u32),
+    saved: Option<fn(&str) -> String>,
+    fixture: Option<(&str, &[u8])>,
+) -> CorruptedFootprintKiCad {
     use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
     use copperpour_ipc::builders::{any_is, pack_any};
     use copperpour_ipc::proto::kiapi;
@@ -1406,7 +1417,7 @@ async fn corrupted_footprint_kicad(
         ..Default::default()
     }));
     let server = spawn_kicad_holding_items(&board, vec![], store.clone(), |_| {}, {
-        let version = kicad_version_responder(10, 0, 8);
+        let version = kicad_version_responder(major, minor, patch);
         let saved = saved.map(|saved| saved(&super::footprint_instance_reference(&corrupted)));
         move |command: &prost_types::Any, store: &mut ItemStore| {
             version(command, store).or_else(|| {
@@ -1562,6 +1573,110 @@ async fn repair_corrupted_footprints_carries_pad_properties_and_zone_settings() 
             .count(),
         2
     );
+}
+
+/// #1187: `repair_corrupted_footprints` rebuilds footprint copper with the
+/// solder mask its library gives it. TP1 as KiCad 10.0.8 sends it
+/// (`masked_copper_flip.README.md`) is stripped of every mask first, so the
+/// masks can only come from the library: on 10.0.8 the repair gives back the
+/// capture's own, on 10.0.6 it rebuilds the copper without them and says so.
+#[tokio::test]
+async fn repair_corrupted_footprints_carries_the_solder_mask_of_footprint_copper() {
+    use kiapi::board::types::BoardGraphicShape;
+
+    const TP1_MOD: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/masked_copper_tp1.kicad_mod");
+    let captured = FootprintInstance::decode(
+        include_bytes!("../../../../copperpour-core/tests/fixtures/masked_copper_tp1.ipc.bin")
+            .as_slice(),
+    )
+    .unwrap();
+    let masked = held_copper_masks(&captured);
+    assert_eq!(
+        masked,
+        [
+            ("B.Cu".to_string(), Some((true, None))),
+            ("B.Cu".to_string(), Some((true, Some(50_000)))),
+            ("F.Cu".to_string(), None),
+            ("F.Cu".to_string(), Some((true, None))),
+            ("F.Cu".to_string(), Some((true, Some(20_000)))),
+        ]
+    );
+    let unmasked: Vec<(String, SentMask)> = masked
+        .iter()
+        .map(|(layer, _)| (layer.clone(), None))
+        .collect();
+
+    // The board's TP1 has no library nickname (the README): give it one.
+    let mut stripped = captured.clone();
+    let definition = stripped.definition.as_mut().unwrap();
+    definition.id.as_mut().unwrap().library_nickname = "MultiLayer".to_string();
+    for item in &mut definition.items {
+        if any_is(item, "kiapi.board.types.BoardGraphicShape") {
+            let mut shape = BoardGraphicShape::decode(item.value.as_slice()).unwrap();
+            shape.solder_mask = None;
+            *item = pack_any(&shape, "kiapi.board.types.BoardGraphicShape");
+        }
+    }
+    let capture = stripped.encode_to_vec();
+
+    for (version, expected, not_carried) in [
+        ((10, 0, 8), &masked, None),
+        (
+            (10, 0, 6),
+            &unmasked,
+            Some(
+                "4 copper graphics with their solder mask open require KiCad 10.0.7 or newer \
+                 to keep the mask (connected KiCad is 10.0.6)",
+            ),
+        ),
+    ] {
+        let (_dir, board, store, _server, handler) =
+            corrupted_footprint_kicad_on(version, None, Some((TP1_MOD, &capture))).await;
+        let mut plan_revision = None;
+        for id in [1, 2] {
+            let mut arguments = json!({ "board": board.to_string_lossy(), "dry_run": id == 1 });
+            if let Some(revision) = &plan_revision {
+                arguments["expected_plan_revision"] = json!(revision);
+            }
+            let response = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": "repair_corrupted_footprints", "arguments": arguments }
+                }))
+                .await
+                .unwrap();
+            let out: Value = serde_json::from_str(
+                response.result.unwrap()["content"][0]["text"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            if id == 1 {
+                assert_eq!(out["status"], "ready", "{version:?}: {out}");
+                assert_eq!(out["candidates"][0]["drawing_shapes_restored"], 1, "{out}");
+                let reported: Vec<&str> = out["not_carried"]
+                    .as_array()
+                    .map(|reasons| reasons.iter().map(|r| r.as_str().unwrap()).collect())
+                    .unwrap_or_default();
+                match not_carried {
+                    Some(reason) => assert!(
+                        reported.iter().any(|r| r.ends_with(reason)),
+                        "{version:?}: {out}"
+                    ),
+                    None => assert!(reported.is_empty(), "{version:?}: {out}"),
+                }
+                plan_revision = Some(out["plan_revision"].as_str().unwrap().to_string());
+            } else {
+                assert_eq!(out["status"], "applied", "{version:?}: {out}");
+            }
+        }
+        assert_eq!(
+            &held_copper_masks(&held_footprint(&store)),
+            expected,
+            "{version:?}"
+        );
+    }
 }
 
 /// `repair_corrupted_footprints` gives the pads it rebuilds their

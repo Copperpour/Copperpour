@@ -1,0 +1,216 @@
+(footprint "TP_MaskedCopper"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(descr "SMD rectangular pad as test Point, square 2.0mm side length")
+	(tags "test point SMD pad rectangle square")
+	(property "Reference" "TP1"
+		(at 0 -1.998 0)
+		(layer "F.SilkS")
+		(uuid "d871f61f-51f7-4d30-8ab4-4429d1229269")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "TestPoint_Pad_2.0x2.0mm"
+		(at 0 2.05 0)
+		(layer "F.Fab")
+		(uuid "22185f6d-4e5e-49a2-aa94-c6fb2d86fe59")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "d0de8b7b-0559-4ce2-970a-21cc635704fc")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "9b774639-6b4b-447d-88db-cf88e3f404bc")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(attr exclude_from_pos_files exclude_from_bom)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_rect
+		(start -1 -3)
+		(end 1 -2)
+		(stroke
+			(width 0.1)
+			(type default)
+		)
+		(fill no)
+		(layers "F.Cu" "F.Mask")
+		(solder_mask_margin 0.02)
+		(uuid "b03f32ab-d211-48a5-a811-ff5e6e76cf22")
+	)
+	(fp_poly
+		(pts
+			(xy -1 2) (xy 1 2) (xy 1 3) (xy -1 3)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(fill yes)
+		(layer "F.Cu")
+		(uuid "bff799f1-96dd-4a94-90de-28da01a33188")
+	)
+	(fp_poly
+		(pts
+			(xy 2 -1) (xy 4 -1) (xy 4 1) (xy 2 1)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(fill yes)
+		(layers "F.Cu" "F.Mask")
+		(uuid "0cddf724-c0aa-42fa-bd65-04ca255f88c4")
+	)
+	(fp_arc
+		(start -2 2)
+		(mid -2.5 3)
+		(end -3 2)
+		(stroke
+			(width 0.2)
+			(type default)
+		)
+		(layers "B.Cu" "B.Mask")
+		(uuid "94a18de8-5873-407c-a5d2-085845f195de")
+	)
+	(fp_poly
+		(pts
+			(xy -4 -1) (xy -2 -1) (xy -2 1) (xy -4 1)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(fill yes)
+		(layers "B.Cu" "B.Mask")
+		(solder_mask_margin 0.05)
+		(uuid "86260a19-4c79-4220-938b-195ca1a4c2b3")
+	)
+	(fp_line
+		(start -1.2 -1.2)
+		(end 1.2 -1.2)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "70ba23c7-58f3-4344-8d16-40b866d8aeba")
+	)
+	(fp_line
+		(start -1.2 1.2)
+		(end -1.2 -1.2)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "9406c273-b094-4a2c-a368-2dbb61bb942c")
+	)
+	(fp_line
+		(start 1.2 -1.2)
+		(end 1.2 1.2)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "716d75d3-9559-4992-b965-180d61492ff0")
+	)
+	(fp_line
+		(start 1.2 1.2)
+		(end -1.2 1.2)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "9519f8c6-2cc2-4e4e-9e26-451a75dd7e64")
+	)
+	(fp_line
+		(start -1.5 -1.5)
+		(end -1.5 1.5)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(layer "F.CrtYd")
+		(uuid "f87eb530-5808-4dc2-8945-b39aaca49587")
+	)
+	(fp_line
+		(start -1.5 -1.5)
+		(end 1.5 -1.5)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(layer "F.CrtYd")
+		(uuid "06b79752-8276-4992-9c5c-3d7a8c0eab13")
+	)
+	(fp_line
+		(start 1.5 1.5)
+		(end -1.5 1.5)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(layer "F.CrtYd")
+		(uuid "aaa39c16-0be8-4f61-bc16-ee4d91a6d10f")
+	)
+	(fp_line
+		(start 1.5 1.5)
+		(end 1.5 -1.5)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(layer "F.CrtYd")
+		(uuid "0d8b1acc-97be-428e-b082-9944ed25f504")
+	)
+	(fp_text user "${REFERENCE}"
+		(at 0 -2 0)
+		(layer "F.Fab")
+		(uuid "39be29b2-2dbb-4d38-a66e-3da0ab0535fd")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(pad "1" smd rect
+		(at 0 0)
+		(size 2 2)
+		(layers "F.Cu" "F.Mask")
+		(uuid "3e9250aa-fa4a-4908-83cc-9d47f31f8b48")
+	)
+	(embedded_fonts no)
+)
