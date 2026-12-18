@@ -3495,52 +3495,247 @@ mod erc_report_shape_dispatch_tests {
     }
 
     #[cfg(feature = "issue-reporting")]
-    async fn assert_erc_preflight_refusal(
-        dir: &std::path::Path,
+    async fn assert_erc_failure(
+        cli: &std::path::Path,
         arguments: Value,
         kind: &str,
         diagnostic: &str,
     ) -> Value {
-        use crate::issue_reporting::{IssueReporter, IssueReportingConfig};
-
-        let cli = erc_cli_writing(
-            dir,
-            "fake-kicad-cli",
-            r#"{"sheets":[{"path":"/","violations":[]}]}"#,
-        );
-        let handler = erc_handler(&cli).await;
-        let reporter = Arc::new(IssueReporter::with_overrides(
-            IssueReportingConfig {
-                enabled: true,
-                capture: true,
-                automatic: false,
-            },
-            None,
-            Some(dir.join("pending-reports")),
-            None,
-            None,
-            "stdio".into(),
-            None,
-        ));
-        let config = reporter.effective_config();
-        assert!(config.enabled && config.capture && !config.automatic);
-        handler.set_issue_reporter(reporter.clone());
-
-        let (is_error, text) = call_erc(&handler, arguments).await;
+        let handler = erc_handler(cli).await;
+        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+        let (is_error, text) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            call_erc(&handler, arguments),
+        )
+        .await
+        .expect("ERC tools/call completed");
         let body: Value = serde_json::from_str(&text).unwrap();
-        let started = std::path::PathBuf::from(format!("{}.started", cli.display()));
-        assert!(
-            !started.exists(),
-            "invalid request started kicad-cli: {body}"
-        );
         assert!(is_error, "{body}");
         assert_eq!(body["error"]["kind"], kind, "{body}");
         assert!(
             body["message"].as_str().unwrap().contains(diagnostic),
             "{body}"
         );
-        assert!(reporter.list_pending().is_empty());
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let pending = reporter.list_pending();
+        if kind == "handler_error" {
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].count, 1);
+            assert_eq!(pending[0].payload.tool.as_deref(), Some("run_erc"));
+            assert_eq!(pending[0].payload.error_kind.as_deref(), Some(kind));
+        } else {
+            assert!(pending.is_empty(), "{pending:?}");
+        }
         body
+    }
+
+    #[cfg(feature = "issue-reporting")]
+    async fn assert_erc_preflight_refusal(
+        dir: &std::path::Path,
+        arguments: Value,
+        kind: &str,
+        diagnostic: &str,
+    ) -> Value {
+        let cli = erc_cli_writing(
+            dir,
+            "fake-kicad-cli",
+            r#"{"sheets":[{"path":"/","violations":[]}]}"#,
+        );
+        let body = assert_erc_failure(&cli, arguments, kind, diagnostic).await;
+        let started = std::path::PathBuf::from(format!("{}.started", cli.display()));
+        assert!(
+            !started.exists(),
+            "invalid request started kicad-cli: {body}"
+        );
+        body
+    }
+
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn run_erc_checks_schematic_before_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("erc.json");
+        std::fs::write(&output, "previous").unwrap();
+        let missing = dir.path().join("missing.kicad_sch");
+        let body = assert_erc_preflight_refusal(
+            dir.path(),
+            json!({"schematic": missing, "output": output}),
+            "file_not_found",
+            "Schematic not found",
+        )
+        .await;
+        assert_eq!(body["error"]["path"], json!(missing));
+        for (input, message) in [
+            (json!(""), "must name a schematic file"),
+            (json!(dir.path()), "must name a regular file"),
+            (json!("bad\0name"), "cannot open"),
+            #[cfg(unix)]
+            (json!(dir.path().join("a".repeat(300))), "Choose a shorter"),
+        ] {
+            let body = assert_erc_preflight_refusal(
+                dir.path(),
+                json!({"schematic": input, "output": output}),
+                "invalid_argument",
+                message,
+            )
+            .await;
+            assert_eq!(body["error"]["field"], "schematic");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let link = dir.path().join("loop.kicad_sch");
+            std::os::unix::fs::symlink("loop.kicad_sch", &link).unwrap();
+            let cause = std::fs::metadata(&link).unwrap_err().to_string();
+            assert_erc_preflight_refusal(
+                dir.path(),
+                json!({"schematic": link, "output": output}),
+                "handler_error",
+                &cause,
+            )
+            .await;
+
+            let schematic = erc_schematic(dir.path());
+            std::fs::set_permissions(&schematic, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::File::open(&schematic).is_err() {
+                let body = assert_erc_preflight_refusal(
+                    dir.path(),
+                    json!({"schematic": schematic, "output": output}),
+                    "plan_blocked",
+                    "Grant read access",
+                )
+                .await;
+                assert_eq!(body["error"]["operation"], "run_erc");
+            }
+        }
+        assert_eq!(std::fs::read_to_string(output).unwrap(), "previous");
+    }
+
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn run_erc_rejects_invalid_report_paths_before_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let schematic = erc_schematic(dir.path());
+        let reports = dir.path().join("reports");
+        std::fs::create_dir(&reports).unwrap();
+        for (output, message) in [
+            (json!(""), "must name a report file"),
+            (json!("bad\0name"), "must not contain NUL"),
+            (json!(dir.path().join("new/")), "must name a report file"),
+            (json!(reports), "must name a report file"),
+            #[cfg(unix)]
+            (json!(reports.join("a".repeat(300))), "Choose a shorter"),
+            #[cfg(unix)]
+            (json!(schematic.join("sub/erc.json")), "is not a directory"),
+        ] {
+            let body = assert_erc_preflight_refusal(
+                dir.path(),
+                json!({"schematic": schematic, "output": output}),
+                "invalid_argument",
+                message,
+            )
+            .await;
+            assert_eq!(body["error"]["field"], "output");
+        }
+        assert!(!dir.path().join("new").exists());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("loop");
+            std::os::unix::fs::symlink("loop", &link).unwrap();
+            let cause = std::fs::metadata(&link).unwrap_err().to_string();
+            assert_erc_preflight_refusal(
+                dir.path(),
+                json!({"schematic": schematic, "output": link}),
+                "handler_error",
+                &cause,
+            )
+            .await;
+        }
+        assert_eq!(std::fs::read_dir(reports).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_to_string(schematic).unwrap(),
+            KICAD_AUTHORED_SCHEMATIC
+        );
+    }
+
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn run_erc_distinguishes_load_and_setup_refusals_from_cli_faults() {
+        let dir = tempfile::tempdir().unwrap();
+        let schematic = erc_schematic(dir.path());
+        let output = dir.path().join("erc.json");
+        std::fs::write(&output, "previous").unwrap();
+        let args = json!({"schematic": schematic, "output": output});
+        let missing = dir.path().join("missing-cli");
+        let body =
+            assert_erc_failure(&missing, args.clone(), "plan_blocked", "Install KiCad 10").await;
+        assert_eq!(body["error"]["operation"], "run_erc");
+        assert!(body["message"]
+            .as_str()
+            .unwrap()
+            .contains(missing.to_str().unwrap()));
+
+        let failing_cli = |code, message: &str| {
+            crate::tools::cli::test_support::write_script(
+                dir.path(),
+                &format!("fake-cli-{code}"),
+                &format!("#!/bin/sh\necho '{message}' >&2\nexit {code}\n"),
+                &format!("@echo off\r\necho {message} 1>&2\r\nexit /b {code}\r\n"),
+            )
+        };
+        let cli = failing_cli(3, "Failed to load schematic");
+        let body =
+            assert_erc_failure(&cli, args.clone(), "malformed_file", "Open the schematic").await;
+        assert_eq!(body["error"]["path"], json!(schematic));
+        assert_eq!(
+            body["error"]["reason"],
+            "kicad-cli exited with 3:\nstderr:\nFailed to load schematic"
+        );
+
+        // KiCad writes a temporary report, not the caller's output file.
+        let cli = failing_cli(4, "Cannot create temporary report");
+        assert_erc_failure(
+            &cli,
+            args,
+            "handler_error",
+            "Cannot create temporary report",
+        )
+        .await;
+        assert_eq!(std::fs::read_to_string(output).unwrap(), "previous");
+        assert_eq!(
+            std::fs::read_to_string(schematic).unwrap(),
+            KICAD_AUTHORED_SCHEMATIC
+        );
+    }
+
+    #[cfg(all(unix, feature = "issue-reporting"))]
+    #[tokio::test]
+    async fn run_erc_refuses_an_inaccessible_report_path_before_cli() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let schematic = erc_schematic(dir.path());
+        let restricted = dir.path().join("restricted");
+        let output = restricted.join("reports/erc.json");
+        std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+        std::fs::write(&output, "previous").unwrap();
+        let original = std::fs::metadata(&restricted).unwrap().permissions();
+        std::fs::set_permissions(&restricted, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::metadata(&output).is_err() {
+            let body = assert_erc_preflight_refusal(
+                dir.path(),
+                json!({"schematic": schematic, "output": output}),
+                "invalid_argument",
+                "Choose a writable",
+            )
+            .await;
+            assert_eq!(body["error"]["field"], "output");
+            assert!(body["message"]
+                .as_str()
+                .unwrap()
+                .contains(output.to_str().unwrap()));
+        }
+        std::fs::set_permissions(&restricted, original).unwrap();
+        assert_eq!(std::fs::read_to_string(output).unwrap(), "previous");
     }
 
     #[cfg(feature = "issue-reporting")]
