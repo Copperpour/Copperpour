@@ -1431,6 +1431,7 @@ fn default_rules() -> Rules {
         min_via_annular_width: DEFAULT_MIN_VIA_ANNULAR_WIDTH,
         min_track_width: DEFAULT_MIN_TRACK_WIDTH,
         copper_edge_clearance: DEFAULT_COPPER_EDGE_CLEARANCE,
+        max_error: DEFAULT_MAX_ERROR,
     }
 }
 

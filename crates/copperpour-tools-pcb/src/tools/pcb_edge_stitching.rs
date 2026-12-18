@@ -230,19 +230,20 @@ fn cluster_points(points: &[P], eps: f64) -> (Vec<usize>, Vec<P>) {
     (of, nodes)
 }
 
-/// The board's Edge.Cuts pieces joined into closed rings, and how many
-/// connected chains of pieces close no ring (an open or branching outline,
-/// which KiCad refuses too). Chains, not pieces: an arc arrives here as many
-/// short segments.
-fn chain_rings(edges: &[Edge]) -> (Vec<Vec<P>>, usize) {
+/// The board's Edge.Cuts pieces joined into closed rings, each segment's
+/// chord error (`sag`, 0 for a straight piece; segment `i` runs from point
+/// `i` to the next), and how many connected chains of pieces close no ring
+/// (an open or branching outline, which KiCad refuses too). Chains, not
+/// pieces: an arc arrives here as many short segments.
+fn chain_rings(edges: &[Edge]) -> (Vec<Vec<P>>, Vec<Vec<f64>>, usize) {
     let ends: Vec<P> = edges.iter().flat_map(|e| [e.a, e.b]).collect();
     let (of, nodes) = cluster_points(&ends, CHAIN_EPSILON_MM);
     // Each piece as a pair of nodes; one shorter than the tolerance joins
     // nothing.
-    let links: Vec<(usize, usize)> = (0..edges.len())
-        .map(|i| (of[2 * i], of[2 * i + 1]))
-        .filter(|(a, b)| a != b)
-        .collect();
+    let (links, link_sag): (Vec<(usize, usize)>, Vec<f64>) = (0..edges.len())
+        .map(|i| ((of[2 * i], of[2 * i + 1]), edges[i].sag))
+        .filter(|((a, b), _)| a != b)
+        .unzip();
     let mut at: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
     for (i, &(a, b)) in links.iter().enumerate() {
         at[a].push(i);
@@ -250,6 +251,7 @@ fn chain_rings(edges: &[Edge]) -> (Vec<Vec<P>>, usize) {
     }
     let mut used = vec![false; links.len()];
     let mut rings = Vec::new();
+    let mut sags = Vec::new();
     let mut open = 0usize;
     for first in 0..links.len() {
         if used[first] {
@@ -283,6 +285,7 @@ fn chain_rings(edges: &[Edge]) -> (Vec<Vec<P>>, usize) {
         // Walk the cycle.
         let (start, mut node) = links[first];
         let mut ring = vec![nodes[start]];
+        let mut ring_sags = vec![link_sag[first]];
         let mut came = first;
         while node != start {
             ring.push(nodes[node]);
@@ -291,17 +294,19 @@ fn chain_rings(edges: &[Edge]) -> (Vec<Vec<P>>, usize) {
                 .copied()
                 .find(|&i| i != came)
                 .expect("a ring node joins two pieces");
+            ring_sags.push(link_sag[next]);
             let (a, b) = links[next];
             node = if a == node { b } else { a };
             came = next;
         }
         if ring_signed_area(&ring).abs() > PATH_EPSILON_MM {
             rings.push(ring);
+            sags.push(ring_sags);
         } else {
             open += 1;
         }
     }
-    (rings, open)
+    (rings, sags, open)
 }
 
 /// Ring segments by horizontal band, so that an even-odd test looks only at
@@ -380,24 +385,48 @@ fn on_board(rings: &BandIndex, p: P) -> bool {
 /// itself (`checkSelfIntersections`, `pcbnew/convert_shape_list_to_polygon.cpp`);
 /// within one ring a touch at a segment's end is no crossing, as for KiCad
 /// (`SEG::Intersect` with its ends ignored). Two different rings count as a
-/// pair when they meet at all, within [`CONTACT_MM`]: across, at a
-/// vertex, or along part of a side. KiCad subtracts such a cut-out from the
-/// board (`addHolesToPolygon`), as a notch or by merging the two areas, and
-/// its DRC reports the board's outline as invalid. The counts stop at
-/// [`MAX_CROSSINGS_COUNTED`] in all; `Err` carries the comparisons made when
-/// they pass [`MAX_CROSSING_TESTS`].
-fn ring_crossings(rings: &[Vec<P>]) -> Result<(usize, usize), usize> {
+/// pair when they meet at all: across, at a vertex, or along part of a
+/// side, within [`CONTACT_MM`] for straight pieces. KiCad subtracts such a
+/// cut-out from the board (`addHolesToPolygon`), as a notch or by merging the
+/// two areas, and its DRC reports the board's outline as invalid.
+///
+/// A piece of an arc or circle (its `sags` entry above 0) is a chord inside
+/// the true curve by up to that sag, and KiCad's own polygon of the curve
+/// may stray from it by up to `max_error` (the project's `rules.max_error`).
+/// So such a piece meets another ring within its sag, the other's, and
+/// `max_error`: KiCad 10.0.9's DRC calls a circle 1.5 µm clear of a slanted
+/// side `invalid_outline` (2 µm clear passes), which counting the chords
+/// alone missed. Rings 2 µm to `max_error` apart are refused although KiCad
+/// may accept them; no outline KiCad refuses is planned. A ring without a
+/// `sags` entry is straight.
+///
+/// The counts stop at [`MAX_CROSSINGS_COUNTED`] in all; `Err` carries the
+/// comparisons made when they pass [`MAX_CROSSING_TESTS`].
+fn ring_crossings(
+    rings: &[Vec<P>],
+    sags: &[Vec<f64>],
+    max_error: f64,
+) -> Result<(usize, usize), usize> {
     let mut segments: Vec<(P, P)> = Vec::new();
     // Each segment's ring, its index in the ring, and the ring's length.
     let mut owner: Vec<(usize, usize, usize)> = Vec::new();
+    let mut sag: Vec<f64> = Vec::new();
     for (r, ring) in rings.iter().enumerate() {
         let n = ring.len();
         for i in 0..n {
             segments.push((ring[i], ring[(i + 1) % n]));
             owner.push((r, i, n));
+            sag.push(sags.get(r).and_then(|s| s.get(i)).copied().unwrap_or(0.0));
         }
     }
-    let index = segment_index_of(&segments, 0.5);
+    // Segments as far apart as the widest contact share a cell.
+    let widest = sag.iter().copied().fold(0.0, f64::max);
+    let reach = if widest > 0.0 {
+        2.0 * widest + max_error
+    } else {
+        PATH_EPSILON_MM
+    };
+    let index = segment_index_padded(&segments, 0.5, reach);
     let mut selves: BTreeSet<usize> = BTreeSet::new();
     let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
     let inside = |t: f64| t > 1e-9 && t < 1.0 - 1e-9;
@@ -424,6 +453,8 @@ fn ring_crossings(rings: &[Vec<P>]) -> Result<(usize, usize), usize> {
                 let ((a, b), (c, d)) = (segments[j], segments[k]);
                 let meet = if rj == rk {
                     crossing(a, b, c, d).is_some_and(|(t, u)| inside(t) && inside(u))
+                } else if sag[j] > 0.0 || sag[k] > 0.0 {
+                    segment_gap(a, b, c, d) <= sag[j] + sag[k] + max_error
                 } else {
                     segment_gap(a, b, c, d) < CONTACT_MM
                 };
@@ -530,6 +561,15 @@ fn segment_index(points: &[P], cell: f64) -> HashMap<(i64, i64), Vec<usize>> {
 
 /// [`segment_index`] of separate segments, by their index in `segments`.
 fn segment_index_of(segments: &[(P, P)], cell: f64) -> HashMap<(i64, i64), Vec<usize>> {
+    segment_index_padded(segments, cell, PATH_EPSILON_MM)
+}
+
+/// [`segment_index_of`], each segment entered in every cell within `pad`.
+fn segment_index_padded(
+    segments: &[(P, P)],
+    cell: f64,
+    pad: f64,
+) -> HashMap<(i64, i64), Vec<usize>> {
     let mut index: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     for (i, &(a, b)) in segments.iter().enumerate() {
         let (x_lo, x_hi) = (a.0.min(b.0), a.0.max(b.0));
@@ -540,7 +580,6 @@ fn segment_index_of(segments: &[(P, P)], cell: f64) -> HashMap<(i64, i64), Vec<u
                 a.1 + (x - a.0) * (b.1 - a.1) / (b.0 - a.0)
             }
         };
-        let pad = PATH_EPSILON_MM;
         for cx in ((x_lo - pad) / cell).floor() as i64..=((x_hi + pad) / cell).floor() as i64 {
             // The segment's y range within this column.
             let (ya, yb) = if b.0 == a.0 {
@@ -1376,21 +1415,22 @@ fn plan_fence(
     evidence: Value,
 ) -> Result<Value, CallToolResult> {
     let net = fence.net;
-    let (rings, open_chains) = chain_rings(&model.edges);
-    let (self_crossing, crossing_pairs) = ring_crossings(&rings).map_err(|tests| {
-        let reason = format!(
-            "checking the Edge.Cuts outline for crossings takes more than \
+    let (rings, sags, open_chains) = chain_rings(&model.edges);
+    let (self_crossing, crossing_pairs) =
+        ring_crossings(&rings, &sags, rules.max_error).map_err(|tests| {
+            let reason = format!(
+                "checking the Edge.Cuts outline for crossings takes more than \
              {MAX_CROSSING_TESTS} segment comparisons (stopped at {tests}): its pieces lie \
              too densely"
-        );
-        CallToolResult::error_kind(
-            ToolErrorKind::PlanBlocked {
-                operation: "plan_edge_stitching".to_string(),
-                reasons: vec![reason.clone()],
-            },
-            format!("No fence is planned: {reason}."),
-        )
-    })?;
+            );
+            CallToolResult::error_kind(
+                ToolErrorKind::PlanBlocked {
+                    operation: "plan_edge_stitching".to_string(),
+                    reasons: vec![reason.clone()],
+                },
+                format!("No fence is planned: {reason}."),
+            )
+        })?;
     // Edge.Cuts pieces the model cannot read (a Bézier curve), which KiCad
     // chains into the outline.
     let unreadable = model.skipped.get("board edge").copied().unwrap_or(0);

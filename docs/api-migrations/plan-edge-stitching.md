@@ -45,8 +45,12 @@ could take one), `nothing_placed`, `no_path` (no room for a path at the inset),
 `no_outline` or `unsupported_outline`. `outline` counts the closed outlines, the
 cut-outs, `open_chain_count` (the chains of Edge.Cuts pieces that close no ring),
 `self_crossing_count`, `crossing_pair_count` (pairs of rings that cross or touch each
-other; the two are counted up to 100 in all) and `unreadable_piece_count`. `coverage` is
-`partial`, with `gaps` naming `open_outline`, `crossing_outline`, `open_path` (part of
+other; the two are counted up to 100 in all) and `unreadable_piece_count`. Straight
+pieces touch when they meet; a piece of an arc or circle touches another ring within the
+project's `max_error` (KiCad's default 0.005 mm) plus its chords' error, because KiCad's
+own polygon of the curve may stray that far: such rings are refused even where KiCad
+would accept them. `coverage` is `partial`, with `gaps` naming `open_outline`,
+`crossing_outline`, `open_path` (part of
 the inset path does not close and is left out), `skipped_items`, `approximated_pads` or
 `copper_text`, when those limit the answer. `plan` is `apply_copper`'s `vias` shape:
 dry-run it with `apply_copper`, apply it with `dry_run: false` and that dry run's

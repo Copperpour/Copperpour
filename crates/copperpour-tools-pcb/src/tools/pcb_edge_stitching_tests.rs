@@ -851,6 +851,48 @@ async fn a_cutout_across_the_outline_plans_nothing() {
         "{body:#}"
     );
 
+    // Two cut-outs inside the board: a circle of radius r at (150, 73) and a
+    // triangle whose side from (152.2, 72.6) to (149, 75) is 1 mm from the
+    // circle's centre, so r = 1 touches it at (150.6, 73.8), between the
+    // chords' vertices. KiCad 10.0.9's DRC calls the outline invalid up to
+    // 1.5 µm clear and accepts it 2 µm clear
+    // (`outline_contact_1630` sweep, CodeRabbit's slanted-side case).
+    let triangle = "(gr_poly (pts (xy 152.2 72.6) (xy 149 75) (xy 151.8 75.4)) (fill no))";
+    for (end_x, pairs) in [("151", 1), ("150.9985", 1), ("150.99", 0)] {
+        let circle = format!("(gr_circle (center 150 73) (end {end_x} 73) (fill no))");
+        let (_dir, _board, body) = fence(
+            &with_items(&[triangle, &circle]),
+            json!({ "spacing_mm": 2 }),
+        )
+        .await;
+        assert_eq!(
+            body["outline"]["crossing_pair_count"], pairs,
+            "{circle}: {body:#}"
+        );
+        if pairs == 1 {
+            assert_eq!(body["status"], "unsupported_outline", "{circle}: {body:#}");
+            assert_eq!(body["plan"]["vias"], json!([]), "{circle}: {body:#}");
+        }
+    }
+    // 10 µm clear meets with the project's max_error at 20 µm.
+    let circle = "(gr_circle (center 150 73) (end 150.99 73) (fill no))";
+    let project = project_without_via_minimums(|project| {
+        project["board"]["design_settings"]["rules"]["max_error"] = json!(0.02);
+    });
+    let (is_error, body) = answer(
+        &with_items(&[triangle, circle]),
+        json!({ "spacing_mm": 2 }),
+        Some(project),
+    )
+    .await;
+    assert!(!is_error, "{body:#}");
+    assert_eq!(body["outline"]["crossing_pair_count"], 1, "{body:#}");
+    // Straight sides are exact: a polygon 1 µm clear of the outline's edge
+    // does not meet it, as KiCad's DRC accepts a straight cut-out 1 nm clear.
+    let text = with_items(&["(gr_poly (pts (xy 155 70) (xy 159.999 72) (xy 155 74)) (fill no))"]);
+    let (_dir, _board, body) = fence(&text, json!({ "spacing_mm": 2 })).await;
+    assert_eq!(body["outline"]["crossing_pair_count"], 0, "{body:#}");
+
     // 0.1 mm inside the edge, the same rectangle is a cut-out of its own,
     // beside the fixture's.
     let text = with_items(&["(gr_rect (start 155 72) (end 159.9 76) (fill no))"]);
@@ -1341,7 +1383,7 @@ fn inset_loops(ring: &[P], d: f64) -> Vec<Vec<P>> {
 }
 
 fn ring_of(edges: &[Edge]) -> Vec<P> {
-    let (rings, open) = chain_rings(edges);
+    let (rings, _, open) = chain_rings(edges);
     assert_eq!((rings.len(), open), (1, 0), "{rings:?}");
     rings.into_iter().next().unwrap()
 }
@@ -1671,7 +1713,7 @@ fn outline_pieces_join_within_kicads_tolerance() {
         piece((10.0, 10.0), (0.0, 10.0)),
         piece((0.0, 10.0), (0.0, 0.02)),
     ];
-    let (rings, left) = chain_rings(&open);
+    let (rings, _, left) = chain_rings(&open);
     assert!(rings.is_empty());
     assert_eq!(left, 1);
     // Pieces drawn either way round join.
@@ -1698,8 +1740,14 @@ fn crossings_are_counted_up_to_a_bound() {
     };
     let mut rings = vec![square(0.0, 0.0, 1000.0)];
     rings.extend((0..150).map(|k| square(5.0 * k as f64 + 1.0, -1.0, 2.0)));
-    assert_eq!(ring_crossings(&rings), Ok((0, MAX_CROSSINGS_COUNTED)));
-    assert_eq!(ring_crossings(&rings[..11]), Ok((0, 10)));
+    assert_eq!(
+        ring_crossings(&rings, &[], DEFAULT_MAX_ERROR),
+        Ok((0, MAX_CROSSINGS_COUNTED))
+    );
+    assert_eq!(
+        ring_crossings(&rings[..11], &[], DEFAULT_MAX_ERROR),
+        Ok((0, 10))
+    );
 }
 
 /// The gap between two segments: 0 where they cross, meet at an end, touch
@@ -1726,15 +1774,93 @@ fn segments_that_meet_anywhere_have_no_gap() {
 /// Two rings that meet only at a vertex, or along part of a side, are a pair;
 /// a ring that only comes near another is not. Within one ring a touch at a
 /// segment's end is still no crossing, as for KiCad.
+/// A piece of a curve meets another ring within its chord error plus
+/// KiCad's `max_error`: CodeRabbit's radius-5 circle at the origin touches
+/// the first side of the polygon at (3, 4), between its chords' vertices.
+/// 1.5 µm clear still meets (KiCad's DRC: `invalid_outline`), 10 µm clear
+/// does not, unless the project's `max_error` is 20 µm.
+#[test]
+fn a_curve_meets_a_ring_within_kicads_max_error() {
+    let polygon = chain_edges(
+        &[(-25.0, 25.0), (55.0, -35.0), (-5.0, -115.0), (-85.0, -55.0)],
+        true,
+        0.0,
+    );
+    let pairs = |r: f64, max_error: f64| {
+        let mut edges = polygon.clone();
+        edges.extend(circle_edges((0.0, 0.0), r));
+        let (rings, sags, open) = chain_rings(&edges);
+        assert_eq!((rings.len(), open), (2, 0));
+        ring_crossings(&rings, &sags, max_error).unwrap().1
+    };
+    assert_eq!(pairs(5.0, DEFAULT_MAX_ERROR), 1, "touching");
+    assert_eq!(pairs(4.9985, DEFAULT_MAX_ERROR), 1, "1.5 µm clear");
+    assert_eq!(pairs(4.99, DEFAULT_MAX_ERROR), 0, "10 µm clear");
+    assert_eq!(pairs(4.99, 0.02), 1, "10 µm clear, max_error 20 µm");
+    assert_eq!(pairs(4.0, 0.02), 0, "1 mm clear");
+    // The chords alone come no nearer than the old 0.5 nm contact.
+    let (rings, _, _) = chain_rings(&{
+        let mut edges = polygon.clone();
+        edges.extend(circle_edges((0.0, 0.0), 5.0));
+        edges
+    });
+    assert_eq!(ring_crossings(&rings, &[], DEFAULT_MAX_ERROR), Ok((0, 0)));
+
+    // Across a boundary of the 0.5 mm search cells (x = 10): a curved side
+    // at x = 9.9995 and a straight one at x = 10.0005, 1 µm apart, still meet.
+    // Their corners are apart, so the chaining keeps them two rings.
+    let square = |x0: f64, x1: f64, y0: f64, y1: f64, sag: f64| {
+        chain_edges(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)], true, sag)
+    };
+    let mut edges = square(9.0, 9.9995, 1.0, 2.0, ARC_TOLERANCE_MM);
+    edges.extend(square(10.0005, 11.0, 1.2, 1.8, 0.0));
+    let (rings, sags, open) = chain_rings(&edges);
+    assert_eq!((rings.len(), open), (2, 0));
+    assert_eq!(ring_crossings(&rings, &sags, DEFAULT_MAX_ERROR), Ok((0, 1)));
+}
+
+/// The project's `rules.max_error` is read as KiCad reads it: a value outside
+/// 0.0001 to 1 mm is KiCad's default, 0.005 mm.
+#[test]
+fn max_error_is_read_from_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("b.kicad_pcb");
+    let max_error = |value: Option<Value>| {
+        let project = board.with_extension("kicad_pro");
+        let _ = std::fs::remove_file(&project);
+        if let Some(value) = value {
+            let settings =
+                json!({ "board": { "design_settings": { "rules": { "max_error": value } } } });
+            std::fs::write(&project, settings.to_string()).unwrap();
+        }
+        Rules::load(&board).unwrap().unwrap().max_error
+    };
+    assert_eq!(max_error(None), DEFAULT_MAX_ERROR);
+    assert_eq!(max_error(Some(json!(0.02))), 0.02);
+    assert_eq!(max_error(Some(json!(0.0001))), 0.0001);
+    assert_eq!(max_error(Some(json!(0.00005))), DEFAULT_MAX_ERROR);
+    assert_eq!(max_error(Some(json!(2.0))), DEFAULT_MAX_ERROR);
+    assert_eq!(max_error(Some(json!("x"))), DEFAULT_MAX_ERROR);
+}
+
 #[test]
 fn rings_that_touch_count_as_a_pair() {
     let outline = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
     let at_a_vertex = vec![(10.0, 5.0), (6.0, 4.0), (6.0, 6.0)];
     let along_a_side = vec![(10.0, 4.0), (10.0, 6.0), (8.0, 6.0), (8.0, 4.0)];
     let near = vec![(9.99, 4.0), (9.99, 6.0), (8.0, 6.0), (8.0, 4.0)];
-    assert_eq!(ring_crossings(&[outline.clone(), at_a_vertex]), Ok((0, 1)));
-    assert_eq!(ring_crossings(&[outline.clone(), along_a_side]), Ok((0, 1)));
-    assert_eq!(ring_crossings(&[outline.clone(), near]), Ok((0, 0)));
+    assert_eq!(
+        ring_crossings(&[outline.clone(), at_a_vertex], &[], DEFAULT_MAX_ERROR),
+        Ok((0, 1))
+    );
+    assert_eq!(
+        ring_crossings(&[outline.clone(), along_a_side], &[], DEFAULT_MAX_ERROR),
+        Ok((0, 1))
+    );
+    assert_eq!(
+        ring_crossings(&[outline.clone(), near], &[], DEFAULT_MAX_ERROR),
+        Ok((0, 0))
+    );
     // KiCad's points are whole nanometres: rings 1 nm apart do not meet,
     // 0.4 nm is the same point.
     let apart = |gap: f64| {
@@ -1745,13 +1871,16 @@ fn rings_that_touch_count_as_a_pair() {
             (10.0 + gap, 6.0),
         ]
     };
-    assert_eq!(ring_crossings(&[outline.clone(), apart(1e-6)]), Ok((0, 0)));
     assert_eq!(
-        ring_crossings(&[outline.clone(), apart(0.6e-6)]),
+        ring_crossings(&[outline.clone(), apart(1e-6)], &[], DEFAULT_MAX_ERROR),
         Ok((0, 0))
     );
     assert_eq!(
-        ring_crossings(&[outline.clone(), apart(0.4e-6)]),
+        ring_crossings(&[outline.clone(), apart(0.6e-6)], &[], DEFAULT_MAX_ERROR),
+        Ok((0, 0))
+    );
+    assert_eq!(
+        ring_crossings(&[outline.clone(), apart(0.4e-6)], &[], DEFAULT_MAX_ERROR),
         Ok((0, 1))
     );
     // A figure eight touching itself at (5, 5): one ring, no crossing.
@@ -1763,7 +1892,7 @@ fn rings_that_touch_count_as_a_pair() {
         (5.0, 5.0),
         (0.0, 10.0),
     ];
-    assert_eq!(ring_crossings(&[eight]), Ok((0, 0)));
+    assert_eq!(ring_crossings(&[eight], &[], DEFAULT_MAX_ERROR), Ok((0, 0)));
 }
 
 #[test]
@@ -1780,7 +1909,7 @@ fn a_ring_inside_an_outline_is_a_cutout() {
                 sag: 0.0,
             }),
     );
-    let (rings, open) = chain_rings(&edges);
+    let (rings, _, open) = chain_rings(&edges);
     assert_eq!((rings.len(), open), (3, 0));
     let roles = outline_roles(&rings);
     let mut by_size: Vec<(f64, bool)> = rings

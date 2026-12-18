@@ -1384,12 +1384,17 @@ fn saved_outline(node: &SexpNode, kind: &str, place: &dyn Fn(P) -> P) -> Option<
             Some((edges, true))
         }
         "poly" => {
-            let ring: Vec<P> = pts_ring(node.find("pts")?)?
+            let pts = node.find("pts")?;
+            let ring: Vec<P> = pts_ring(pts)?.into_iter().map(place).collect();
+            // Its arcs, if any, are chords within the arc tolerance; a
+            // polygon of straight sides is exact.
+            let curved = pts
+                .children()
                 .into_iter()
-                .map(place)
-                .collect();
-            // Its arcs, if any, are chords within the arc tolerance.
-            Some((chain_edges(&ring, true, ARC_TOLERANCE_MM), true))
+                .flatten()
+                .any(|child| child.head() == Some("arc"));
+            let sag = if curved { ARC_TOLERANCE_MM } else { 0.0 };
+            Some((chain_edges(&ring, true, sag), true))
         }
         _ => None,
     }
@@ -2345,8 +2350,20 @@ fn live_graphic(model: &mut Model, shape: &kiapi::board::types::BoardGraphicShap
             Geometry::Polygon(set) => {
                 let mut rings = Vec::new();
                 for polygon in &set.polygons {
+                    // As a saved `gr_poly`: chords only where it has arcs.
+                    let curved = std::iter::once(polygon.outline.as_ref())
+                        .flatten()
+                        .chain(&polygon.holes)
+                        .flat_map(|line| &line.nodes)
+                        .any(|node| {
+                            matches!(
+                                node.geometry,
+                                Some(kiapi::common::types::poly_line_node::Geometry::Arc(_))
+                            )
+                        });
+                    let sag = if curved { ARC_TOLERANCE_MM } else { 0.0 };
                     for (k, ring) in polygon_rings(polygon)?.into_iter().enumerate() {
-                        rings.push((chain_edges(&ring, true, ARC_TOLERANCE_MM), true, k == 0));
+                        rings.push((chain_edges(&ring, true, sag), true, k == 0));
                     }
                 }
                 Some(rings)
@@ -2526,6 +2543,13 @@ const DEFAULT_MIN_VIA_ANNULAR_WIDTH: f64 = 0.1;
 /// `m_CopperEdgeClearance`).
 const DEFAULT_MIN_TRACK_WIDTH: f64 = 0.2;
 const DEFAULT_COPPER_EDGE_CLEARANCE: f64 = 0.5;
+/// How far KiCad lets a polygon made from an arc or circle stray from it
+/// (`rules.max_error`, `BOARD_DESIGN_SETTINGS::m_MaxError`, default
+/// `ARC_HIGH_DEF`, `include/base_units.h`); a project value outside
+/// [`MAX_ERROR_RANGE`] is replaced by this default
+/// (`pcbnew/board_design_settings.cpp`, `PARAM_SCALED::Load`).
+const DEFAULT_MAX_ERROR: f64 = 0.005;
+const MAX_ERROR_RANGE: std::ops::RangeInclusive<f64> = 0.0001..=1.0;
 
 #[derive(Debug, Clone)]
 struct NetClass {
@@ -2552,6 +2576,7 @@ struct Rules {
     min_via_annular_width: f64,
     min_track_width: f64,
     copper_edge_clearance: f64,
+    max_error: f64,
 }
 
 /// What a net resolves to: each setting from its highest-priority class that
@@ -2586,6 +2611,7 @@ impl Rules {
             min_via_annular_width: DEFAULT_MIN_VIA_ANNULAR_WIDTH,
             min_track_width: DEFAULT_MIN_TRACK_WIDTH,
             copper_edge_clearance: DEFAULT_COPPER_EDGE_CLEARANCE,
+            max_error: DEFAULT_MAX_ERROR,
         };
         let text = match super::read_optional_file_or_refusal(&project, "Cannot read project file")?
         {
@@ -2655,6 +2681,13 @@ impl Rules {
         }
         if let Some(v) = number(&board_rules["min_copper_edge_clearance"]) {
             rules.copper_edge_clearance = v;
+        }
+        if let Some(v) = number(&board_rules["max_error"]) {
+            rules.max_error = if MAX_ERROR_RANGE.contains(&v) {
+                v
+            } else {
+                DEFAULT_MAX_ERROR
+            };
         }
         let net_settings = &settings["net_settings"];
         for class in net_settings["classes"].as_array().into_iter().flatten() {
