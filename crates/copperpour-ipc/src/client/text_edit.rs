@@ -579,12 +579,21 @@ fn board_text_mismatches(expected: &IpcBoardTextItem, observed: &IpcBoardTextIte
 /// What a mutation followed by a fresh read established.
 pub(super) enum Settled {
     Applied,
-    /// KiCad refused and the read proved nothing changed.
-    Refused(anyhow::Error),
+    /// The read showed the old values. It cannot prove a rollback.
+    PreviousValues(anyhow::Error),
     Uncertain {
         mismatches: Vec<String>,
         reason: String,
     },
+}
+
+/// A read of the previous values cannot turn an unknown outcome into a refusal.
+pub(super) fn readback_error(error: anyhow::Error, rejection: impl Into<String>) -> anyhow::Error {
+    if error.is::<IpcOutcomeUnknown>() {
+        error
+    } else {
+        error.context(rejection.into())
+    }
 }
 
 /// Decide an edit's outcome from the mutation result and readback evidence.
@@ -611,7 +620,7 @@ pub(super) fn settle(
         (Err(error), _) if ApiStatusError::refused_before_any_change(&error).is_some() => {
             return Err(error);
         }
-        (Err(error), Ok((_, to_before))) if to_before.is_empty() => Settled::Refused(error),
+        (Err(error), Ok((_, to_before))) if to_before.is_empty() => Settled::PreviousValues(error),
         (Ok(()), Ok((to_expected, _))) => Settled::Uncertain {
             mismatches: to_expected,
             reason: "KiCad accepted the update, but a fresh read does not hold the requested \
@@ -892,8 +901,9 @@ impl KiCadIpcClient {
                 before,
                 after: observed.context("readback proved the edit but lost the field")?,
             },
-            Settled::Refused(error) => {
-                return Err(error.context(
+            Settled::PreviousValues(error) => {
+                return Err(readback_error(
+                    error,
                     "KiCad rejected the field edit; a fresh read confirmed the footprint is \
                      unchanged",
                 ))
@@ -1109,8 +1119,9 @@ impl KiCadIpcClient {
                 skipped,
                 sent: true,
             },
-            Settled::Refused(error) => {
-                return Err(error.context(
+            Settled::PreviousValues(error) => {
+                return Err(readback_error(
+                    error,
                     "KiCad rejected the field style edit; a fresh read confirmed the footprints \
                      are unchanged",
                 ))
@@ -1181,8 +1192,9 @@ impl KiCadIpcClient {
                 before,
                 after: observed.context("readback proved the edit but lost the text")?,
             },
-            Settled::Refused(error) => {
-                return Err(error.context(
+            Settled::PreviousValues(error) => {
+                return Err(readback_error(
+                    error,
                     "KiCad rejected the board text edit; a fresh read confirmed it is unchanged",
                 ))
             }
@@ -1477,14 +1489,14 @@ mod tests {
     }
 
     #[test]
-    fn settle_distinguishes_applied_refused_and_uncertain() {
+    fn settle_distinguishes_applied_previous_and_uncertain() {
         assert!(matches!(
             settle(Ok(()), Ok((vec![], vec!["x".into()]))),
             Ok(Settled::Applied)
         ));
         assert!(matches!(
             settle(Err(anyhow::anyhow!("no")), Ok((vec!["x".into()], vec![]))),
-            Ok(Settled::Refused(_))
+            Ok(Settled::PreviousValues(_))
         ));
         assert!(matches!(
             settle(Ok(()), Ok((vec!["x".into()], vec![]))),

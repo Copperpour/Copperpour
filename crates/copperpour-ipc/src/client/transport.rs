@@ -421,6 +421,10 @@ impl KiCadIpcClient {
                 format!("NNG send failed: {error}"),
             )
         })?;
+        // A failed dial leaves the busy drop pending. A lost reply cannot authorize another.
+        if command_kind == "EndCommit" {
+            gate.consume_drop_permission();
+        }
         // Compare the old token only with the Begin reply. If it is lost,
         // the next token may identify the instance that accepted Begin.
         let before_begin = (command_kind == "BeginCommit").then(|| gate.take_instance());

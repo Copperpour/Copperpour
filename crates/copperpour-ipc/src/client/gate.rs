@@ -79,6 +79,13 @@ impl EndpointGate {
             .clone()
     }
 
+    pub(super) fn consume_drop_permission(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pending) = &mut state.pending {
+            pending.busy_drop = false;
+        }
+    }
+
     pub(super) fn take_instance(&self) -> String {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut state.instance)

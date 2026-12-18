@@ -647,7 +647,7 @@ impl KiCadIpcClient {
             Ok(footprint_pads::FootprintPadUpdate::Unchanged) => {
                 return uncertain("the footprint update path sent nothing".to_string())
             }
-            Ok(footprint_pads::FootprintPadUpdate::Refused(error)) => {
+            Ok(footprint_pads::FootprintPadUpdate::PreviousValues(error)) => {
                 if error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
                     return uncertain(format!("{error:#}"));
                 }

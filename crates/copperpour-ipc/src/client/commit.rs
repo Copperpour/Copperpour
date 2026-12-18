@@ -441,10 +441,11 @@ impl KiCadIpcClient {
             .inspect_err(|error| {
                 // A reply from a different KiCad instance retired the old commit.
                 if action == CmaDrop
+                    && ApiStatusError::from_error(error)
+                        .is_some_and(|s| s.code == kiapi::common::ApiStatusCode::AsBusy as i32)
                     && let Some(mut pending) = guard.pending()
                 {
-                    pending.busy_drop = ApiStatusError::from_error(error)
-                        .is_some_and(|s| s.code == kiapi::common::ApiStatusCode::AsBusy as i32);
+                    pending.busy_drop = true;
                     guard.set_pending(Some(pending));
                 }
             })?;
@@ -493,12 +494,6 @@ impl KiCadIpcClient {
                 );
             }
             if previous.busy_drop {
-                // Consume permission before sending: an untyped or lost reply
-                // must not authorize another drop.
-                guard.set_pending(Some(PendingCommit {
-                    busy_drop: false,
-                    ..previous.clone()
-                }));
                 self.end_commit_checked(&guard, &previous.id, CmaDrop, "")
                     .map_err(|error| previous.recovery_error("EndCommit", error))?;
             }
@@ -1608,6 +1603,36 @@ mod concurrency_tests {
                 "drop:c2",
                 "snapshot"
             ]
+        );
+    }
+
+    #[test]
+    fn a_failed_dial_does_not_consume_a_busy_drop() {
+        let mock = busy_drop();
+        let address = mock.address.clone();
+        let client = KiCadIpcClient::new(&address);
+        client.get_board_document().unwrap();
+        let open = std::mem::take(&mut mock.state.lock().unwrap().open_by_client);
+        drop(mock);
+        let error = client.run_commit("offline", |_| Ok(())).unwrap_err();
+        assert!(
+            is_transport_unreachable(&error) && error.is::<IpcOutcomeUnknown>(),
+            "{error:#}"
+        );
+
+        // The listener returns with the same commit still open.
+        let mock = CommitMock::start_on(Some(address), |state| {
+            state.open_by_client = open;
+            state.next_commit = 1;
+        });
+        assert!(client
+            .update_items_in(dummy_doc(), vec![track_any("blocked")])
+            .unwrap_err()
+            .is::<IpcOutcomeUnknown>());
+        client.run_commit("online", |_| Ok(())).unwrap();
+        assert_eq!(
+            mock.state.lock().unwrap().events,
+            ["drop:c1", "begin:c2", "commit:c2"]
         );
     }
 

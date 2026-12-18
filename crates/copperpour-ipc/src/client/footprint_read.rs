@@ -926,7 +926,10 @@ impl KiCadIpcClient {
                 })
             }
             (Err(error), Ok(after)) if after.kiid == before.kiid && after.models == before.models => {
-                Err(error).context("KiCad rejected the 3D-model edit; fresh readback confirmed the footprint is unchanged")
+                Err(super::text_edit::readback_error(
+                    error,
+                    "KiCad rejected the 3D-model edit; fresh readback confirmed the footprint is unchanged",
+                ))
             }
             (mutation, readback) => Ok(Uncertain {
                 reference: reference.to_string(),

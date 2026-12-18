@@ -10,12 +10,14 @@ produce a local issue report.
 
 Inspect the live board and reconcile staged or applied changes before deciding
 what to repeat. A new commit on the same board retries a drop only if KiCad
-explicitly refused the drop as busy. Otherwise, a successful new `BeginCommit`
-or a changed KiCad instance token establishes that the old commit is no longer
-open. If the `BeginCommit` reply is lost or lacks a usable token, the first
-token seen afterwards cannot prove a restart. Neither a fresh commit nor a
-restart proves whether the old changes landed. Copperpour never replays
-the original batch or tries to drop an uncertain publish.
+explicitly refused the drop as busy. A failed connection before sending that
+retry leaves it pending. A lost reply does not authorize another drop.
+
+A successful new `BeginCommit` or a changed KiCad instance token establishes
+that the old commit is no longer open. If the `BeginCommit` reply is lost or
+lacks a usable token, the first token seen afterwards cannot prove a restart.
+Neither a fresh commit nor a restart proves whether the old changes landed.
+Copperpour never replays the original batch or tries to drop an uncertain publish.
 
 Reads remain available for inspection. They can show unpublished edits.
 If an edit used board data read while a busy drop was pending, the client

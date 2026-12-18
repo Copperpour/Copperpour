@@ -734,11 +734,14 @@ impl KiCadIpcClient {
                     reason: format!("'{reference}' no longer has a pad numbered '{pad_number}'"),
                 })
             }
-            Ok(footprint_pads::FootprintPadUpdate::Refused(error)) => {
-                return Err(error.context(format!(
-                    "KiCad rejected the pad-net update of '{reference}'; a fresh read confirmed \
-                     the footprint is unchanged"
-                )))
+            Ok(footprint_pads::FootprintPadUpdate::PreviousValues(error)) => {
+                return Err(super::text_edit::readback_error(
+                    error,
+                    format!(
+                        "KiCad rejected the pad-net update of '{reference}'; a fresh read confirmed \
+                         the footprint is unchanged"
+                    ),
+                ))
             }
             Ok(footprint_pads::FootprintPadUpdate::Uncertain { mismatches, reason }) => {
                 return Ok(IpcPadNetOutcome::Uncertain {

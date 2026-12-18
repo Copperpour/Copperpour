@@ -441,8 +441,9 @@ impl KiCadIpcClient {
                 before,
                 after: observed.context("readback proved the edit but lost the footprint")?,
             },
-            Settled::Refused(error) => {
-                return Err(error.context(
+            Settled::PreviousValues(error) => {
+                return Err(super::text_edit::readback_error(
+                    error,
                     "KiCad rejected the footprint edit; a fresh read confirmed the footprint \
                      is unchanged",
                 ))

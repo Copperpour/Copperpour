@@ -2237,6 +2237,10 @@ mod tests {
                 assert_eq!(body["error"]["kind"], "ipc_outcome_unknown", "{body}");
                 assert!(message.contains("AS_BUSY"), "{body}");
                 assert!(
+                    !message.contains("KiCad rejected the board text edit"),
+                    "{body}"
+                );
+                assert!(
                     message.contains("drop reply did not carry an EndCommitResponse"),
                     "{body}"
                 );

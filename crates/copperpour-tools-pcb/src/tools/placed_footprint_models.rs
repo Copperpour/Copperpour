@@ -855,6 +855,13 @@ mod tests {
             assert!(sent.ends_with(&expected), "{sent:?}");
             if drop_fails {
                 assert_ne!(body["recovery"]["retry_safe"], true, "{body}");
+                assert!(
+                    !body["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("KiCad rejected the 3D-model edit"),
+                    "{body}"
+                );
                 let reports = kicad.reports.captured();
                 assert_eq!(reports.len(), 1, "{reports:?}");
                 assert_eq!(reports[0].error_kind, kind);
