@@ -19,13 +19,13 @@ User layer names are loaded from the requested `.kicad_pcb` when it exists and
 constraints are being updated, so existing `.kicad_dru` rules (and `layer`
 arguments using `[A-Za-z0-9._]`) referencing board user-named layers are
 accepted. If an existing `.kicad_pcb` cannot be read or parsed for layer names,
-the call refuses without writing to `.kicad_dru` (`malformed_file` for non-UTF-8
-bytes or an unparseable S-expression, and `file_not_found` for permission
-denial). Unclosed strings and unbalanced parentheses in the existing `.kicad_dru`
-still return `malformed_file`.
+the call refuses without writing to `.kicad_dru` (`invalid_argument` when `board`
+is a directory, `malformed_file` for non-UTF-8 bytes or an unparseable
+S-expression, and `file_not_found` for permission denial). Unclosed strings and
+unbalanced parentheses in the existing `.kicad_dru` still return `malformed_file`.
 
 When neither `min_clearance` nor `min_trace_width` is passed, no update is made:
-the tool neither reads the `.kicad_pcb` nor writes the `.kicad_dru`.
+the tool neither reads nor writes the `.kicad_pcb` or the `.kicad_dru`.
 
 Callers hitting `plan_blocked` or `malformed_file` should repair the `.kicad_dru`
 (for example add `(version 1)` at the top or fix the reported rule/layer) or

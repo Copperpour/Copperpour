@@ -536,3 +536,40 @@ async fn set_layer_constraints_refuses_comment_only_rules_file_through_served_di
         assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }
+
+#[tokio::test]
+async fn set_layer_constraints_refuses_directory_board_through_served_dispatch_without_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::create_dir(&board).unwrap();
+    let rules = board.with_extension("kicad_dru");
+    std::fs::write(&rules, "(version 1)\n").unwrap();
+
+    let handler = handler_talking_to("").await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+    #[cfg(feature = "issue-reporting")]
+    {
+        let config = reporter.effective_config();
+        assert!(config.enabled && config.capture && !config.automatic);
+        assert!(reporter.list_pending().is_empty());
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    let result = served_call(&handler, "set_layer_constraints", rules_arguments(&board)).await;
+
+    assert!(result.is_error, "{}", text_of(&result));
+    let body = body_of(&result);
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "board", "{body}");
+    assert!(
+        body["message"].as_str().unwrap_or("").contains("directory"),
+        "{body}"
+    );
+    assert_eq!(std::fs::read(&rules).unwrap(), b"(version 1)\n");
+    #[cfg(feature = "issue-reporting")]
+    {
+        assert!(reporter.list_pending().is_empty());
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+}

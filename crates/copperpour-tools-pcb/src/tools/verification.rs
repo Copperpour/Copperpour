@@ -2141,6 +2141,15 @@ pub(crate) fn commit_routing_copy(
 // ─── Layer constraints ───────────────────────────────────────────────────────
 
 fn board_user_layers(board: &Path) -> anyhow::Result<Result<Vec<String>, CallToolResult>> {
+    if board.is_dir() {
+        return Ok(Err(invalid_arg(
+            "board",
+            format!(
+                "expected a .kicad_pcb file, got a directory: '{}'",
+                board.display()
+            ),
+        )));
+    }
     let text = match crate::tools::read_optional_file_or_refusal(board, "Cannot read board file")? {
         Ok(Some(text)) => text,
         Ok(None) => return Ok(Ok(Vec::new())),
@@ -2181,6 +2190,19 @@ async fn handle_set_layer_constraints(
         "Layer name contains unsupported characters"
     );
     let rules_path = sibling_custom_rules_path(&board);
+    let min_clearance = args["min_clearance"].as_f64();
+    let min_trace_width = args["min_trace_width"].as_f64();
+    if min_clearance.is_none() && min_trace_width.is_none() {
+        return Ok(CallToolResult::text(
+            serde_json::to_string(&json!({
+                "success": true,
+                "layer": layer,
+                "rules_file": rules_path,
+                "changed": Vec::<String>::new()
+            }))
+            .unwrap(),
+        ));
+    }
     // `None` when there is no rules file yet: the write must then create one,
     // never replace a file that appeared in the meantime.
     let read = match tokio::fs::read_to_string(&rules_path).await {
@@ -2191,7 +2213,7 @@ async fn handle_set_layer_constraints(
     let mut content = super::custom_rules::rules_base(read.as_deref());
     let mut changed = Vec::new();
 
-    if let Some(clearance) = args["min_clearance"].as_f64() {
+    if let Some(clearance) = min_clearance {
         let rule_name = format!("copperpour:{layer}:clearance");
         let legacy_name = format!("konnect:{layer}:clearance");
         content = match upsert_layer_rule(
@@ -2206,7 +2228,7 @@ async fn handle_set_layer_constraints(
         changed.push(format!("clearance = {} on {}", clearance, layer));
     }
 
-    if let Some(trace_width) = args["min_trace_width"].as_f64() {
+    if let Some(trace_width) = min_trace_width {
         let rule_name = format!("copperpour:{layer}:track_width");
         let legacy_name = format!("konnect:{layer}:track_width");
         content = match upsert_layer_rule(
@@ -3535,6 +3557,56 @@ mod tests {
             tokio::fs::read_to_string(&rules_path).await.unwrap(),
             "(version 1)\n"
         );
+
+        // (d) Directory passed as board returns invalid_argument without touching .kicad_dru.
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::create_dir(&board).unwrap();
+        let rules_path = board.with_extension("kicad_dru");
+        tokio::fs::write(&rules_path, "(version 1)\n")
+            .await
+            .unwrap();
+
+        let result = handle_set_layer_constraints(
+            &json!({ "board": board, "layer": "F.Cu", "min_clearance": 0.4 }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_error, "directory board: {}", text_of(&result));
+        let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "board", "{body}");
+        assert!(
+            body["message"].as_str().unwrap_or("").contains("directory"),
+            "{body}"
+        );
+        assert_eq!(
+            tokio::fs::read(&rules_path).await.unwrap(),
+            b"(version 1)\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_layer_constraints_without_constraints_skips_file_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        let rules_path = dir.path().join("board.kicad_dru");
+        let bad_board = b"(kicad_pcb";
+        let bad_rules = b"\xff\xfe";
+        tokio::fs::write(&board, bad_board).await.unwrap();
+        tokio::fs::write(&rules_path, bad_rules).await.unwrap();
+
+        let result =
+            handle_set_layer_constraints(&json!({ "board": board, "layer": "F.Cu" }), &test_ctx())
+                .await
+                .unwrap();
+        assert!(!result.is_error, "{}", text_of(&result));
+        let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+        assert_eq!(body["success"], true, "{body}");
+        assert_eq!(body["changed"], json!([]), "{body}");
+        assert_eq!(tokio::fs::read(&board).await.unwrap(), bad_board);
+        assert_eq!(tokio::fs::read(&rules_path).await.unwrap(), bad_rules);
     }
 
     /// #410 stage 1: the number is the distance between two placement
