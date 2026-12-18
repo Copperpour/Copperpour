@@ -60,7 +60,9 @@ pub use place::error_text;
 pub(crate) use text::{escaped_text, schematic_text_color};
 
 use crate::tool;
-use crate::tools::sch_components::{field_placement_unit_schema, field_placements_schema};
+use crate::tools::sch_components::{
+    field_placement_unit_schema, field_placements_schema, style_from_schema,
+};
 use crate::tools::ToolDef;
 use serde_json::json;
 
@@ -391,7 +393,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "Apply field updates (Value, Footprint, custom properties) and KiCad's native \
              do-not-populate (DNP) attribute to multiple components in a single atomic file \
              write. Missing custom properties are created on every placed unit only when \
-             create_missing is true. Field text placements use absolute schematic coordinates; unit selects their placed unit only. Placement entries include saved-file units readback.",
+             create_missing is true. Field text placements use absolute schematic coordinates; unit selects their placed unit only. Copy field positions and style with style_from from the original sheet; a missing or ambiguous source aborts the batch. Placement entries include saved-file units readback.",
             json!({
                 "type": "object",
                 "properties": {
@@ -403,7 +405,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     },
                     "edits": {
                         "type": "array",
-                        "description": "List of {reference, value?, footprint?, dnp?, fields?, field_placements?, unit?} edit objects",
+                        "description": "List of {reference, value?, footprint?, dnp?, fields?, field_placements?, style_from?, unit?} edit objects",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -415,6 +417,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                                     "description": "Set KiCad's native do-not-populate attribute, (dnp yes|no), on every placed unit of this component. A property named DNP is refused in 'fields'."
                                 },
                                 "field_placements": field_placements_schema(),
+                                "style_from": style_from_schema(),
                                 "unit": field_placement_unit_schema(),
                                 "fields": {
                                     "type": "object",

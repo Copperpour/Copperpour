@@ -11,6 +11,7 @@ mod placement;
 mod properties;
 mod query;
 mod readback;
+mod style_from;
 mod transform;
 mod update_fields;
 
@@ -52,6 +53,7 @@ pub(crate) use readback::{
     compact_placement, load_committed_component_snapshot, placed_component_readback,
     verify_component_mutation_intents, wants_verbose, ComponentMutationIntent, ComponentTargetUnit,
 };
+pub(crate) use style_from::style_source;
 pub(crate) use transform::handle_move_region;
 use transform::{
     handle_mirror_schematic_component, handle_move_connected, handle_move_schematic_component,
@@ -160,7 +162,7 @@ pub fn requested_schematic_scope(args: &serde_json::Value) -> Result<&'static st
 pub(crate) fn field_placements_schema() -> serde_json::Value {
     json!({
         "type": "object",
-        "description": "Move, hide or restyle a field's text, keyed by field name (Reference, Value, Footprint, or a custom property). Each entry may set x, y, rotation, hide, size, width, justify, bold and italic; an omitted part is left as the file has it. Coordinates are absolute schematic millimetres, as KiCad stores them — not offsets from the body; rotation is stored relative to the parent symbol (so on a 90° or 270° symbol, rotation: 90 draws horizontally).",
+        "description": "Move, hide or restyle a field's text, keyed by field name (Reference, Value, Footprint, or a custom property). Each entry may set x, y, rotation, hide, size, width, justify, bold and italic; an omitted part keeps the style_from setting or the file's value. Coordinates are absolute schematic millimetres, as KiCad stores them — not offsets from the body; rotation is stored relative to the parent symbol (so on a 90° or 270° symbol, rotation: 90 draws horizontally).",
         "additionalProperties": {
             "type": "object",
             "properties": {
@@ -186,10 +188,17 @@ pub(crate) fn field_placements_schema() -> serde_json::Value {
     })
 }
 
+pub(crate) fn style_from_schema() -> serde_json::Value {
+    json!({
+        "type": "string", "minLength": 1,
+        "description": "Reference of one placed symbol on this saved sheet before any edits. A missing or ambiguous source (including multiple placed units or sheet instances) refuses the whole call. For matching field names, carry offsets through the target rotation and mirror and copy relative text rotation, size, width, justification, bold and italic. Values and visibility stay with the target. Explicit field_placements settings win."
+    })
+}
+
 pub(crate) fn field_placement_unit_schema() -> serde_json::Value {
     json!({
         "type": "integer",
-        "description": "Which placed unit field_placements applies to. Required when x or y is given and the component has more than one placed unit, because a field position is absolute and one coordinate cannot be right for several placements."
+        "description": "Target unit for field_placements and style_from. Required on a component with multiple placed units when giving x, y or style_from."
     })
 }
 
@@ -239,7 +248,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "edit_schematic_component",
-            "Update fields (Reference, Value, Footprint, custom properties), KiCad's native do-not-populate (DNP) attribute and its Exclude from BOM, board, simulation and position files flags consistently across every placed unit of a component, remove custom properties, and move, hide or restyle (size, justification, bold, italic) the text of any field. On a sheet placed more than once, the change reaches every instance of the sheet.",
+            "Update fields (Reference, Value, Footprint, custom properties), KiCad's native do-not-populate (DNP) attribute and its Exclude from BOM, board, simulation and position files flags consistently across every placed unit of a component, remove custom properties, and move, hide or restyle (size, justification, bold, italic) the text of any field. Copy another symbol's field positions and style with style_from. On a sheet placed more than once, the change reaches every instance of the sheet.",
             json!({
                 "type": "object",
                 "properties": {
@@ -251,23 +260,23 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     "datasheet": { "type": "string", "description": "New datasheet URL (optional)" },
                     "dnp": {
                         "type": "boolean",
-                        "description": "Set KiCad's native do-not-populate attribute, (dnp yes|no), on every placed unit (never one unit: 'unit' scopes field_placements only): true marks the part DNP, false fits it. This is the attribute KiCad's plot marks and a BOM export with DNP exclusion honours; a property named DNP is not, and 'fields' refuses one. Per-variant DNP overrides are left as they are."
+                        "description": "Set KiCad's native do-not-populate attribute, (dnp yes|no), on every placed unit regardless of 'unit': true marks the part DNP, false fits it. This is the attribute KiCad's plot marks and a BOM export with DNP exclusion honours; a property named DNP is not, and 'fields' refuses one. Per-variant DNP overrides are left as they are."
                     },
                     "in_bom": {
                         "type": "boolean",
-                        "description": "Set KiCad's native (in_bom yes|no) flag on every placed unit (never one unit: 'unit' scopes field_placements only): false is Exclude from bill of materials, which leaves the part out of a BOM export; true lists it. Omitted, the file's value is kept."
+                        "description": "Set KiCad's native (in_bom yes|no) flag on every placed unit regardless of 'unit': false is Exclude from bill of materials, which leaves the part out of a BOM export; true lists it. Omitted, the file's value is kept."
                     },
                     "on_board": {
                         "type": "boolean",
-                        "description": "Set KiCad's native (on_board yes|no) flag on every placed unit (never one unit: 'unit' scopes field_placements only): false is Exclude from board, which keeps the part off the PCB when the board is updated from the schematic; true puts it there. Omitted, the file's value is kept."
+                        "description": "Set KiCad's native (on_board yes|no) flag on every placed unit regardless of 'unit': false is Exclude from board, which keeps the part off the PCB when the board is updated from the schematic; true puts it there. Omitted, the file's value is kept."
                     },
                     "exclude_from_sim": {
                         "type": "boolean",
-                        "description": "Set KiCad's native (exclude_from_sim yes|no) flag on every placed unit (never one unit: 'unit' scopes field_placements only): true is Exclude from simulation. Omitted, the file's value is kept."
+                        "description": "Set KiCad's native (exclude_from_sim yes|no) flag on every placed unit regardless of 'unit': true is Exclude from simulation. Omitted, the file's value is kept."
                     },
                     "in_pos_files": {
                         "type": "boolean",
-                        "description": "Set KiCad's native (in_pos_files yes|no) flag on every placed unit (never one unit: 'unit' scopes field_placements only): false is Exclude from position files, which Update PCB carries to the footprint. Omitted, the file's value is kept."
+                        "description": "Set KiCad's native (in_pos_files yes|no) flag on every placed unit regardless of 'unit': false is Exclude from position files, which Update PCB carries to the footprint. Omitted, the file's value is kept."
                     },
                     "fields": {
                         "type": "object",
@@ -280,6 +289,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                         "description": "Custom property names to delete from every placed unit. KiCad's mandatory fields (Reference, Value, Footprint, Datasheet, Description) cannot be removed. A name no unit carries is reported in absent_fields."
                     },
                     "field_placements": field_placements_schema(),
+                    "style_from": style_from_schema(),
                     "unit": field_placement_unit_schema()
                 },
                 "required": ["schematic", "reference"]

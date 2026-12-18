@@ -82,6 +82,54 @@ fn eeschema_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     )
 }
 
+thread_local! {
+    // Let the edit plan from the snapshot preceding another client's save.
+    pub(super) static EDIT_SNAPSHOT: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+}
+
+#[tokio::test]
+async fn style_from_refuses_a_save_that_renamed_the_source() {
+    let (_directory, path) = eeschema_fixture();
+    let original = std::fs::read_to_string(&path).unwrap();
+    let ctx = context();
+    let renamed = handle_edit_schematic_component(
+        &json!({"schematic":path,"reference":"R2","new_reference":"R22"}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert!(!renamed.is_error, "{renamed:?}");
+    let newer = std::fs::read(&path).unwrap();
+    EDIT_SNAPSHOT.set(Some(original.clone()));
+    let error = handle_edit_schematic_component(
+        &json!({"schematic":path,"reference":"R1","style_from":"R2"}),
+        &ctx,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref::<SexpError>(),
+            Some(SexpError::Conflict { .. })
+        ),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), newer);
+
+    // A plain edit of R1 still rebases over the independent R2 rename.
+    EDIT_SNAPSHOT.set(Some(original));
+    let plain = handle_edit_schematic_component(
+        &json!({"schematic":path,"reference":"R1","value":"10k"}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert!(!plain.is_error, "{plain:?}");
+    let saved = std::fs::read_to_string(path).unwrap();
+    assert!(saved.contains("(property \"Reference\" \"R22\""));
+    assert!(saved.contains("(property \"Value\" \"10k\""));
+}
+
 fn native_readback_intent_mismatch(field: &str) {
     let (_directory, path) = eeschema_fixture();
     let mut committed = cse::Schematic::load(&path).unwrap();
@@ -1426,6 +1474,7 @@ fn batch_field_placement_planning_types_an_unparseable_schematic() {
         &mut content,
         "R1",
         &json!({ "field_placements": { "Value": { "x": 1.0 } } }),
+        None,
     ) else {
         panic!("an unparseable schematic must not plan");
     };

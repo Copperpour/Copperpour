@@ -303,7 +303,7 @@ async fn batch_field_placements_and_single_tool_share_schemas_and_saved_results(
         .into_iter()
         .find(|t| t.name == "edit_schematic_component")
         .unwrap();
-    for field in ["unit", "field_placements"] {
+    for field in ["unit", "field_placements", "style_from"] {
         assert_eq!(
             batch_definition.input_schema["properties"]["edits"]["items"]["properties"][field],
             single.input_schema["properties"][field]
@@ -321,6 +321,215 @@ async fn batch_field_placements_and_single_tool_share_schemas_and_saved_results(
         std::fs::read(first).unwrap(),
         std::fs::read(second).unwrap()
     );
+}
+
+#[tokio::test]
+async fn style_from_copies_matching_fields_and_explicit_settings_win() {
+    let (_dir, path) = fixture();
+    let handler = handler().await;
+    let single = "edit_schematic_component";
+    let (error, body) = served(
+        &handler,
+        &path,
+        single,
+        json!({
+            "reference":"R2", "fields":{"Note":"donor","Source only":"skip"},
+            "field_placements":{
+                "Reference":{"x":151,"y":122,"rotation":90,"hide":true,"size":1.5,"width":1.1,
+                    "justify":{"horizontal":"left","vertical":"top"},"bold":true,"italic":true},
+                "Value":{"size":2,"width":1.2,"bold":true,"italic":true,
+                    "justify":{"horizontal":"right","vertical":"bottom"}},
+                "Note":{"x":152,"y":129,"hide":false,"italic":true}
+            }
+        }),
+    )
+    .await;
+    assert!(!error, "{body}");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let (error, body) = served(
+        &handler,
+        &path,
+        single,
+        json!({
+            "reference":"R1", "style_from":"R2", "new_reference":"R11", "value":"10k",
+            "fields":{"Note":"target","Target only":"keep"},
+            "field_placements":{
+                "Reference":{"x":160,"italic":false,"justify":{"vertical":"bottom"}},
+                "Value":{"y":87,"size":1.6,"bold":false,"rotation":0,"hide":true,
+                    "justify":{"horizontal":"center"}}
+            }
+        }),
+    )
+    .await;
+    assert!(!error, "{body}");
+    let unit = &body["units"][0];
+    let fields = &unit["fields"];
+    assert_eq!(fields["Reference"], "R11", "{body}");
+    assert_eq!(fields["Value"], "10k");
+    assert_eq!(fields["Note"], "target");
+    assert_eq!(fields["Target only"], "keep");
+    assert!(fields.get("Source only").is_none());
+    let placements = &unit["field_placements"];
+    let reference = &placements["Reference"];
+    assert_eq!(reference["x"], 160.0);
+    assert_eq!(reference["y"], 90.09);
+    assert_eq!(reference["rotation"], 90.0);
+    assert_eq!(reference["hide"], false);
+    assert_eq!(reference["size"], 1.5);
+    assert_eq!(reference["width"], 1.1);
+    assert_eq!(
+        reference["justify"],
+        json!({"horizontal":"left","vertical":"bottom"})
+    );
+    assert_eq!(reference["bold"], true);
+    assert_eq!(reference["italic"], false);
+    let value = &placements["Value"];
+    assert_eq!(value["y"], 87.0);
+    assert_eq!(value["size"], 1.6);
+    assert_eq!(value["width"], 1.6);
+    assert_eq!(
+        value["justify"],
+        json!({"horizontal":"center","vertical":"bottom"})
+    );
+    assert_eq!(value["bold"], false);
+    assert_eq!(value["italic"], true);
+    assert_eq!(value["rotation"], 0.0);
+    assert_eq!(value["hide"], true);
+    assert_eq!(placements["Note"]["italic"], true);
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        placement(&after, "R11", 1, "Note"),
+        json!({"x":160.42,"y":83.09,"rotation":0.0,"hide":true})
+    );
+    let (start, end) = find_all_symbol_instance_blocks(&before, "R2")[0];
+    assert!(after.contains(&before[start..end]));
+
+    let (error, body) = served(
+        &handler,
+        &path,
+        single,
+        json!({
+            "reference":"R11", "style_from":"R2", "remove_fields":["Note"],
+            "field_placements":{"Target only":{"bold":true}}
+        }),
+    )
+    .await;
+    assert!(!error && body.get("errors").is_none(), "{body}");
+    assert!(body["fields"].get("Note").is_none());
+    assert_eq!(
+        body["units"][0]["field_placements"]["Target only"]["bold"],
+        true
+    );
+}
+
+#[tokio::test]
+async fn style_from_rename_writes_and_counts_only_the_bound_unit() {
+    let (_dir, path) = fixture();
+    let handler = handler().await;
+    let single = "edit_schematic_component";
+    let (error, body) = served(&handler, &path, single, json!({
+        "reference":"R2","fields":{"Note":"source"},"field_placements":{"Note":{"bold":true,"x":152}}
+    })).await;
+    assert!(!error, "{body}");
+    let (error, body) = served(
+        &handler,
+        &path,
+        single,
+        json!({
+            "reference":"R1","new_reference":"R3","style_from":"R2","fields":{"Note":"target"}
+        }),
+    )
+    .await;
+    assert!(!error && body.get("errors").is_none(), "{body}");
+    let note = &body["units"][0]["field_placements"]["Note"];
+    assert_eq!(note["x"], 160.42);
+    assert_eq!(note["bold"], true);
+    assert!(body["changes"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("Reference placement (1 unit(s))")));
+    let (start, end) = find_all_symbol_instance_blocks(ECC83, "R3")[0];
+    assert!(std::fs::read_to_string(path)
+        .unwrap()
+        .contains(&ECC83[start..end]));
+}
+
+#[tokio::test]
+async fn style_from_uses_original_batch_source_and_selects_only_target_unit() {
+    let (_dir, path) = fixture();
+    let handler = handler().await;
+    let body = batch(
+        &handler,
+        &path,
+        json!([
+            {"reference":"R2","field_placements":{"Reference":{"x":111,"italic":true}}},
+            {"reference":"U1","style_from":"R2","unit":2.0,"dnp":true}
+        ]),
+    )
+    .await;
+    assert_eq!(body["errors"], json!([]), "{body}");
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(placement(&after, "R2", 1, "Reference")["x"], 111.0);
+    assert_eq!(placement(&after, "U1", 2, "Reference")["x"], 154.94);
+    for unit in [1, 3] {
+        assert_eq!(
+            placement(&after, "U1", unit, "Reference"),
+            placement(ECC83, "U1", unit, "Reference")
+        );
+    }
+    for unit in body["updated"][1]["units"].as_array().unwrap() {
+        assert_eq!(unit["dnp"], true);
+        assert_eq!(unit["field_placements"]["Reference"]["italic"], false);
+    }
+}
+
+/// The fixture README records the KiCad resave and SVG anchors. Displace
+/// each twin first, so a no-op cannot match the expected coordinates.
+#[tokio::test]
+async fn style_from_carries_offsets_between_rotated_and_mirrored_twins() {
+    const MIRRORS: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/mirror_fields_kicad10.kicad_sch");
+    let (_dir, path) = copperpour_tool_api::test_support::temp_file("mirror.kicad_sch", MIRRORS);
+    let handler = handler().await;
+    let moved = batch(
+        &handler,
+        &path,
+        json!([
+            {"reference":"U4","field_placements":{"Reference":{"x":111,"y":112}}},
+            {"reference":"U2","field_placements":{"Reference":{"x":113,"y":114}}}
+        ]),
+    )
+    .await;
+    assert_eq!(moved["errors"], json!([]));
+    let body = batch(
+        &handler,
+        &path,
+        json!([
+            {"reference":"U4","style_from":"U1"},
+            {"reference":"U2","style_from":"U3"}
+        ]),
+    )
+    .await;
+    assert_eq!(body["errors"], json!([]), "{body}");
+    let after = std::fs::read_to_string(&path).unwrap();
+    for reference in ["U4", "U2"] {
+        assert_eq!(
+            placement(&after, reference, 1, "Reference"),
+            placement(MIRRORS, reference, 1, "Reference")
+        );
+    }
+    // Reverse the copy from a turned and mirrored source.
+    let (error, body) = served(
+        &handler,
+        &path,
+        "edit_schematic_component",
+        json!({"reference":"D3","style_from":"U4"}),
+    )
+    .await;
+    assert!(!error, "{body}");
+    let text = &body["units"][0]["field_placements"]["Reference"];
+    assert_eq!(text["x"], 96.52);
+    assert_eq!(text["y"], 95.885);
 }
 
 #[tokio::test]
