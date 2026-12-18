@@ -579,6 +579,188 @@ async fn find_tools_non_boolean_include_schema_adds_no_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+/// #1631: even a late source failure must refuse the earlier edit, not
+/// become a local batch error with successful siblings written to disk.
+#[tokio::test]
+async fn style_from_refusals_neither_write_nor_capture_a_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    for name in ["sch_components", "sch_batch"] {
+        let (error, body) = call_tool(&handler, "load_toolset", json!({"name":name})).await;
+        assert!(!error, "{body}");
+    }
+
+    let ecc83 = dir.path().join("ecc83.kicad_sch");
+    let bank = dir.path().join("bank.kicad_sch");
+    // Inject an instance-only collision and corrupt original placements.
+    // The editor would otherwise turn a bad stored angle into zero on move.
+    let demo = include_str!("fixtures/ecc83_multiunit.kicad_sch");
+    let (_alias_dir, alias) = copperpour_tool_api::test_support::temp_file(
+        "alias.kicad_sch",
+        demo.replacen("(reference \"R3\")", "(reference \"R1\")", 1),
+    );
+    let (_bad_dir, bad_angle) = copperpour_tool_api::test_support::temp_file(
+        "bad_angle.kicad_sch",
+        demo.replacen("(at 157.48 85.09 90)", "(at 157.48 85.09 bad)", 1),
+    );
+    let (_extra_dir, extra) = copperpour_tool_api::test_support::temp_file(
+        "extra.kicad_sch",
+        demo.replacen("(at 157.48 85.09 180)", "(at 157.48 85.09 180 90)", 1),
+    );
+    let (_target_dir, target) = copperpour_tool_api::test_support::temp_file(
+        "target.kicad_sch",
+        demo.replacen("(at 157.48 85.09 180)", "(at 157.48 85.09 bad)", 1),
+    );
+    let (_short_dir, short) = copperpour_tool_api::test_support::temp_file(
+        "truncated.kicad_sch",
+        &demo[..demo.find("(lib_symbols").unwrap()],
+    );
+    let r1 = demo.find("(property \"Reference\" \"R1\"").unwrap();
+    let sizes = ["(size bad 1.1)", "(size -1 1.1)", "(size 1.1 0)"].map(|size| {
+        let changed = demo[r1..].replacen("(size 1.27 1.27)", size, 1);
+        copperpour_tool_api::test_support::temp_file(
+            "size.kicad_sch",
+            format!("{}{changed}", &demo[..r1]),
+        )
+    });
+    std::fs::copy("tests/fixtures/ecc83_multiunit.kicad_sch", &ecc83).unwrap();
+    std::fs::copy(
+        "tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch",
+        &bank,
+    )
+    .unwrap();
+    let cases = [
+        (
+            &short,
+            json!({"reference":"R2","style_from":"R1"}),
+            "malformed_file",
+            "truncated.kicad_sch",
+        ),
+        (
+            &target,
+            json!({"reference":"R1","style_from":"R2"}),
+            "malformed_file",
+            "invalid placement for 'R1'",
+        ),
+        (
+            &alias,
+            json!({"reference":"R2","style_from":"R1"}),
+            "ambiguous_target",
+            "style_from R1",
+        ),
+        (
+            &bad_angle,
+            json!({"reference":"R2","style_from":"R1"}),
+            "malformed_file",
+            "invalid placement for 'Value'",
+        ),
+        (
+            &extra,
+            json!({"reference":"R2","style_from":"R1"}),
+            "malformed_file",
+            "invalid placement for 'R1'",
+        ),
+        (
+            &ecc83,
+            json!({"reference":"R2","style_from":"R99"}),
+            "stale_target",
+            "R99",
+        ),
+        (
+            &ecc83,
+            json!({"reference":"R2","style_from":"U1","unit":1}),
+            "ambiguous_target",
+            "style_from U1",
+        ),
+        (
+            &bank,
+            json!({"reference":"R4","style_from":"R3"}),
+            "ambiguous_target",
+            "sheet instances",
+        ),
+        (
+            &ecc83,
+            json!({"reference":"U1","style_from":"R2"}),
+            "invalid_argument",
+            "target unit",
+        ),
+        (
+            &ecc83,
+            json!({"reference":"U1","style_from":"R2","unit":4}),
+            "invalid_argument",
+            "no placed unit 4",
+        ),
+        (
+            &ecc83,
+            json!({"reference":"R2","style_from":" "}),
+            "invalid_argument",
+            "non-empty reference",
+        ),
+        (
+            &ecc83,
+            json!({"reference":"R2","style_from":null}),
+            "invalid_argument",
+            "style_from",
+        ),
+    ];
+    let bad_sizes = sizes.iter().map(|(_, sheet)| {
+        (
+            sheet,
+            json!({"reference":"R2","style_from":"R1"}),
+            "malformed_file",
+            "invalid text size for 'Reference'",
+        )
+    });
+    for (sheet, mut edit, kind, diagnostic) in cases.into_iter().chain(bad_sizes) {
+        let before = std::fs::read(sheet).unwrap();
+        edit["value"] = json!("must not land");
+        let mut single = edit.clone();
+        single["schematic"] = json!(sheet);
+        let batch = json!({"schematic":sheet, "edits":[
+            {"reference":edit["reference"],"dnp":true}, edit
+        ]});
+        for (tool, args) in [
+            ("edit_schematic_component", single),
+            ("batch_edit_schematic_components", batch),
+        ] {
+            let (error, body) = call_tool(&handler, tool, args).await;
+            assert!(error, "{tool}: {body}");
+            assert_eq!(body["error"]["kind"], kind, "{body}");
+            assert!(
+                body["message"].as_str().unwrap().contains(diagnostic),
+                "{body}"
+            );
+            if kind == "ambiguous_target" {
+                assert!(body["error"]["candidates"].as_array().unwrap().len() > 1);
+            }
+            if kind == "invalid_argument" {
+                let field = if edit["reference"] == "U1" {
+                    "unit"
+                } else {
+                    "style_from"
+                };
+                let prefix = if tool == "edit_schematic_component" {
+                    ""
+                } else {
+                    "edits[1]."
+                };
+                assert_eq!(body["error"]["field"], format!("{prefix}{field}"), "{body}");
+            }
+            assert_eq!(std::fs::read(sheet).unwrap(), before);
+            assert!(handler.issue_reporter().list_pending().is_empty());
+        }
+    }
+    assert!(events.lock().unwrap().is_empty());
+}
+
 /// #1417: the typed `batch_connect_to_net` refusals are expected failures,
 /// so with capture active they file no report — the generic
 /// `handler_error` they replaced was captured as a bug.
