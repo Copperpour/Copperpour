@@ -227,6 +227,116 @@ async fn a_placement_notes_a_polygon_that_repeats_its_first_point() {
     assert!(response.get("diagnostics").is_none(), "{response}");
 }
 
+#[tokio::test]
+async fn a_duplicate_cannot_copy_a_staged_rotation_across_clients() {
+    use crate::test_support::{
+        ok_json, result_json, served_call, MockIpcServer, RecordingCaptureSink,
+    };
+    use crate::tools::pcb_board::board_mock::{board_document, item_responder};
+    use crate::tools::pcb_routing_items::tests::busy_reply;
+    use kiapi::common::{
+        commands::GetOpenDocumentsResponse, ApiResponse, ApiResponseHeader, ApiResponseStatus,
+        ApiStatusCode,
+    };
+    use std::cell::Cell;
+
+    let dir = tempfile::tempdir().unwrap();
+    let board = super::tests::fallback_fixture(dir.path());
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (failed, text) = served(
+        &board,
+        store.clone(),
+        "place_component",
+        json!({
+            "board": board, "footprint": "Resistor_SMD:R_0805_2012Metric",
+            "reference": "R1", "x": 20.0, "y": 20.0
+        }),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    let original = store.lock().unwrap().items.clone();
+    let items = item_responder(vec![], store.clone(), |_| {}, |_, _| None);
+    let held = store.clone();
+    let documents = pack_any(
+        &GetOpenDocumentsResponse {
+            documents: vec![board_document(&board.to_string_lossy())],
+        },
+        "kiapi.common.commands.GetOpenDocumentsResponse",
+    );
+    let busy = Cell::new(false);
+    let token = Cell::new("first");
+    let server = MockIpcServer::spawn("duplicate", move |request| {
+        let cmd = request.message.unwrap();
+        let header = Some(ApiResponseHeader {
+            kicad_token: token.get().into(),
+        });
+        if cmd.type_url.ends_with("EndCommit") {
+            busy.set(true);
+            return ApiResponse {
+                header,
+                ..busy_reply()
+            };
+        }
+        let message = if cmd.type_url.ends_with("GetOpenDocuments") {
+            Some(documents.clone())
+        } else {
+            items(&cmd)
+        };
+        // Restart after answering the source read, before the copy binds its own client.
+        if cmd.type_url.ends_with("GetItems") && busy.replace(false) {
+            held.lock().unwrap().items.clone_from(&original);
+            token.set("reopened");
+        }
+        ApiResponse {
+            header,
+            message,
+            status: Some(ApiResponseStatus {
+                status: ApiStatusCode::AsOk as i32,
+                ..Default::default()
+            }),
+        }
+    });
+    let client = copperpour_ipc::KiCadIpcClient::new(server.address());
+    client.find_open_board(&board).unwrap();
+    let error = client
+        .run_commit("rotate", |c| c.rotate_footprint("R1", 90.0))
+        .unwrap_err();
+    assert!(error.to_string().contains("AS_BUSY"), "{error:#}");
+    assert_eq!(
+        held_footprint(&store).orientation.unwrap().value_degrees,
+        90.0
+    );
+    let handler = crate::test_handler(crate::tools::ServerConfig {
+        ipc_address: server.address().into(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let reports = RecordingCaptureSink::install(&handler);
+    let args = json!({
+        "board": board, "reference": "R1", "new_reference": "R2", "x": 30.0, "y": 20.0
+    });
+    let blocked = served_call(&handler, "duplicate_component", args.clone()).await;
+    let body = result_json(&blocked);
+    assert_eq!(store.lock().unwrap().creates, 1, "{body}");
+    assert_eq!(
+        held_footprint(&store).orientation.unwrap().value_degrees,
+        0.0
+    );
+    assert!(
+        blocked.is_error && body["message"].as_str().unwrap().contains("staged changes"),
+        "{body}"
+    );
+    assert_eq!(body["error"]["kind"], "ipc_outcome_unknown");
+    assert_eq!(body["recovery"]["retry_safe"], false);
+    assert_eq!(body["error"]["retry_safe"], false);
+    let fresh = served_call(&handler, "duplicate_component", args).await;
+    assert_eq!(ok_json(&fresh)["new_reference"], "R2");
+    assert_eq!(client.get_footprint("R2").unwrap().unwrap().rotation, 0.0);
+    assert!(reports.captured().is_empty());
+}
+
 /// #949: `duplicate_component` builds the copy from the library as placement
 /// does, so a duplicate of the PQFN-8 notes the new reference, and a
 /// duplicate of the R_0805 carries no note.

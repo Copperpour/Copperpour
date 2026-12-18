@@ -1332,11 +1332,14 @@ pub(super) async fn handle_duplicate_component(
         Err(e) => return Ok(e),
     };
 
-    // Get the source footprint's footprint ID and rotation
     let ref_ipc = reference.clone();
     let src = ipc!(ctx, args, |c| {
-        c.get_footprint(&ref_ipc)?
-            .ok_or_else(|| copperpour_ipc::PreflightRefusal::missing_footprint(&ref_ipc).into())
+        let source = c
+            .get_footprint(&ref_ipc)?
+            .ok_or_else(|| copperpour_ipc::PreflightRefusal::missing_footprint(&ref_ipc))?;
+        // The placement below uses a new client without this read's staged state.
+        c.check_staged_read("duplicate_component")?;
+        Ok(source)
     });
     if let Some(rejection) = back_side_layer_error(&src.layer) {
         return Ok(rejection);
