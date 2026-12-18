@@ -1,0 +1,24 @@
+### Footprint copper with solder mask on the board (minor release)
+
+A footprint whose copper graphics have their solder mask open (`(layers "F.Cu" "F.Mask")`,
+or `B.Cu` / `B.Mask`, as `set_footprint_graphics` writes them) could not be put on a
+board before: placing it, refreshing it from its library and flipping it on a closed
+board refused the whole footprint, because such copper has no single `(layer …)`.
+
+Now:
+
+- `place_component`, `place_component_array`, `add_mounting_hole`,
+  `repair_corrupted_footprints` and `update_pcb_from_schematic` (for the footprints it
+  adds) send each such shape with its mask, and with its own margin when it has one.
+  KiCad's API carries the mask from KiCad 10.0.7. On an older KiCad the footprint is
+  placed with that copper but without the mask, and `not_carried` says so: "N copper
+  graphics with their solder mask open require KiCad 10.0.7 or newer to keep the mask".
+- `update_footprints_from_library` takes such a footprint on KiCad 10.0.7 or newer. A
+  changed mask or margin is a `graphics` change, and the update keeps the mask on the side
+  the footprint is on. On an older KiCad the footprint is skipped as
+  `unsupported_library_footprint`, naming copper with its solder mask open.
+- `flip_component` on a closed board flips such copper with its mask and margin, as
+  KiCad's flip does. A copper graphic with any other layer list is refused by name.
+- `list_board_footprint_graphics` reports `solder_mask: true` on such copper, and
+  `solder_mask_margin_mm` when it sets its own margin. KiCad reports the mask from 10.0.7,
+  so an older KiCad lists the copper without it.
