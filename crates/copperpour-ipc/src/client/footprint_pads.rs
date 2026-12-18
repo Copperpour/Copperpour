@@ -178,8 +178,10 @@ impl KiCadIpcClient {
                 to_before.extend(extra_before);
                 Ok((to_expected, to_before))
             });
-        Ok(match settle(mutation, evidence)? {
-            Settled::Applied => {
+        // Teardrops report an uncertain commit with old values separately from a blocked edit.
+        let unchanged = matches!(&evidence, Ok((_, before)) if before.is_empty());
+        Ok(match settle(mutation, evidence) {
+            Ok(Settled::Applied) => {
                 let placed = read?;
                 let after = before
                     .iter()
@@ -194,8 +196,14 @@ impl KiCadIpcClient {
                     .collect();
                 FootprintPadUpdate::Applied { before, after }
             }
-            Settled::PreviousValues(error) => FootprintPadUpdate::PreviousValues(error),
-            Settled::Uncertain { mismatches, reason } => {
+            Ok(Settled::Refused(error)) => FootprintPadUpdate::PreviousValues(error),
+            Err(error)
+                if unchanged && error.is::<IpcOutcomeUnknown>() && !error.is::<CommitBlocked>() =>
+            {
+                FootprintPadUpdate::PreviousValues(error)
+            }
+            Err(error) => return Err(error),
+            Ok(Settled::Uncertain { mismatches, reason }) => {
                 FootprintPadUpdate::Uncertain { mismatches, reason }
             }
         })
