@@ -2,6 +2,7 @@
 //! explicit call to the existing library/live-footprint model tools.
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::model_3d::{self, BoxSolid};
+use crate::step_reader::{self, StepError};
 use crate::tool;
 use crate::tools::{get_path, invalid_arg, require_f64, require_str, ToolContext, ToolDef};
 use copperpour_sexp::{parse_sexp, SexpNode};
@@ -12,7 +13,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     let dimension = json!({"type":"number","minimum":0.001,"maximum":10000});
     let coordinate = json!({"type":"number","minimum":-10000,"maximum":10000});
     let color = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1},"description":"RGB components from 0 to 1"});
-    vec![tool!("create_3d_model",
+    let mut tools = vec![tool!("create_3d_model",
         "Create a new AP214 STEP approximation from axis-aligned body and pin-row boxes, in millimetres with X right, Y up, Z above the PCB surface. No CAD kernel, network or KiCad runtime is required. Body dimensions are explicit or read from an unambiguous axis-aligned rectangular F.Fab outline in a saved .kicad_mod (F.CrtYd only if F.Fab has no outline). Does not modify or attach to the footprint. Refuses existing output paths; parent directory must exist. Separate solids are not fused and are not a manufacturing-accurate model.",
         json!({"type":"object","properties":{
             "output":{"type":"string","description":"New .step or .stp file; existing paths are refused"},
@@ -31,7 +32,40 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                 "color":color
             },"required":["axis","count","pitch_mm","width_mm","length_mm","height_mm","center_x_mm","center_y_mm"]}}
         },"required":["output","body"]}),
-        |args,ctx| async move { handle_create_3d_model(args,ctx).await })]
+        |args,ctx| async move { handle_create_3d_model(args,ctx).await })];
+    tools.push(get_3d_model_info_tool());
+    tools
+}
+
+fn get_3d_model_info_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+    let vec3 = |default: f64, desc: &str| {
+        json!({
+            "type": "object",
+            "description": desc,
+            "properties": {
+                "x": { "type": "number", "default": default },
+                "y": { "type": "number", "default": default },
+                "z": { "type": "number", "default": default }
+            },
+            "additionalProperties": false
+        })
+    };
+    tool!(
+        "get_3d_model_info",
+        "Read an ISO-10303-21 STEP (.step/.stp) 3D model offline without an external CAD kernel and report its millimetres bounding box, topology counts, and where it lands in a KiCad footprint when transformed by optional offset, scale, and rotate. Transform order matches KiCad 10.0.9: translate(offset) * rotate_z(-rotate.z) * rotate_y(-rotate.y) * rotate_x(-rotate.x) * scale. Rotate values are in degrees as stored in .kicad_mod / KiCad's API (KiCad's 3D model dialog shows and edits them with the opposite sign). Returns model_bounds_mm, footprint_3d_bounds_mm (X right, Y up, Z above PCB), and footprint_2d_bounds_mm (X right, Y down, y_2d = -y_3d), with exact=false and approximation_reasons when curves or surfaces require sampling or cannot be bounded analytically. Read-only and never modifies files.",
+        json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "Path to a saved .step or .stp file" },
+                "offset": vec3(0.0, "Optional {x, y, z} translation in mm in KiCad's 3D frame (default 0,0,0)"),
+                "scale": vec3(1.0, "Optional {x, y, z} scale factors (default 1,1,1); non-uniform and negative values are supported"),
+                "rotate": vec3(0.0, "Optional {x, y, z} rotation in degrees as stored in the .kicad_mod file (default 0,0,0); KiCad's 3D model dialog shows and edits these values with the opposite sign (-value)")
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        }),
+        |args, ctx| async move { handle_get_3d_model_info(args, ctx).await }
+    )
 }
 
 fn number(obj: &Value, key: &str, default: Option<f64>) -> Result<f64, CallToolResult> {
@@ -319,16 +353,139 @@ async fn handle_create_3d_model<F: crate::tools::ContextFlavor>(
     })
 }
 
+fn has_step_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "step" | "stp"))
+}
+
+fn parse_vec3_opt(args: &Value, key: &str, default: f64) -> Result<[f64; 3], CallToolResult> {
+    let Some(value) = args.get(key) else {
+        return Ok([default; 3]);
+    };
+    let Some(obj) = value.as_object() else {
+        return Err(invalid_arg(
+            key,
+            "must be an object with optional x, y, z numbers",
+        ));
+    };
+    for field in obj.keys() {
+        if !matches!(field.as_str(), "x" | "y" | "z") {
+            return Err(invalid_arg(&format!("{key}.{field}"), "unknown field"));
+        }
+    }
+    let mut out = [default; 3];
+    for (idx, axis) in ["x", "y", "z"].into_iter().enumerate() {
+        if let Some(raw) = obj.get(axis) {
+            let Some(v) = raw.as_f64().filter(|v| v.is_finite()) else {
+                return Err(invalid_arg(
+                    &format!("{key}.{axis}"),
+                    "must be a finite number",
+                ));
+            };
+            out[idx] = v;
+        }
+    }
+    Ok(out)
+}
+
+async fn handle_get_3d_model_info<F: crate::tools::ContextFlavor>(
+    args: &Value,
+    _ctx: &ToolContext<F>,
+) -> anyhow::Result<CallToolResult> {
+    if let Some(obj) = args.as_object() {
+        for field in obj.keys() {
+            if !matches!(field.as_str(), "path" | "offset" | "scale" | "rotate") {
+                return Ok(invalid_arg(field, "unknown field"));
+            }
+        }
+    }
+    let path = get_path(args, "path")?;
+    let path_str = path.to_string_lossy();
+    if path_str.trim().is_empty() || path_str.contains('\0') {
+        return Ok(invalid_arg(
+            "path",
+            "must be a non-empty path without NUL characters",
+        ));
+    }
+    if !has_step_extension(&path) {
+        return Ok(invalid_arg("path", "must end in .step or .stp"));
+    }
+    let offset = match parse_vec3_opt(args, "offset", 0.0) {
+        Ok(v) => v,
+        Err(refusal) => return Ok(refusal),
+    };
+    let scale = match parse_vec3_opt(args, "scale", 1.0) {
+        Ok(v) => v,
+        Err(refusal) => return Ok(refusal),
+    };
+    let rotate = match parse_vec3_opt(args, "rotate", 0.0) {
+        Ok(v) => v,
+        Err(refusal) => return Ok(refusal),
+    };
+    if let Ok(meta) = std::fs::metadata(&path)
+        && !meta.is_file()
+    {
+        return Ok(invalid_arg("path", "must name a regular file"));
+    }
+    let text =
+        match crate::tools::read_file_or_refusal(&path, "STEP model", "Cannot read STEP model")? {
+            Ok(text) => text,
+            Err(refusal) => return Ok(refusal),
+        };
+    let info = match step_reader::read_step_info(&text, offset, scale, rotate) {
+        Ok(info) => info,
+        Err(StepError::Malformed(reason)) => {
+            return Ok(crate::tools::malformed_file_refusal(
+                &path,
+                "Cannot parse STEP model",
+                reason,
+            ));
+        }
+        Err(StepError::NonFiniteTransform(reason)) => {
+            let max_abs = |v: [f64; 3]| v.into_iter().map(f64::abs).fold(0.0_f64, f64::max);
+            let field =
+                if scale != [1.0; 3] && (offset == [0.0; 3] || max_abs(scale) >= max_abs(offset)) {
+                    "scale"
+                } else if offset != [0.0; 3] {
+                    "offset"
+                } else {
+                    "rotate"
+                };
+            return Ok(invalid_arg(field, reason));
+        }
+    };
+    let nz = |v: f64| if v == 0.0 { 0.0 } else { v };
+    let xyz = |v: [f64; 3]| json!({ "x": nz(v[0]), "y": nz(v[1]), "z": nz(v[2]) });
+    Ok(CallToolResult::json(&json!({
+        "path": path.display().to_string(),
+        "format": "step",
+        "units": "mm",
+        "source_length_unit": info.source_length_unit,
+        "exact": info.exact,
+        "approximation_reasons": info.approximation_reasons,
+        "solid_count": info.solid_count,
+        "face_count": info.face_count,
+        "edge_count": info.edge_count,
+        "vertex_count": info.vertex_count,
+        "model_bounds_mm": info.model_bounds_mm,
+        "transform": {
+            "offset": xyz(offset),
+            "scale": xyz(scale),
+            "rotate": xyz(rotate)
+        },
+        "footprint_3d_bounds_mm": info.footprint_3d_bounds_mm,
+        "footprint_2d_bounds_mm": info.footprint_2d_bounds_mm,
+        "coordinate_frames": step_reader::coordinate_frames_json()
+    })))
+}
+
 fn create_with_writer<F>(args: &Value, write: F) -> anyhow::Result<CallToolResult>
 where
     F: FnOnce(&Path, &str) -> anyhow::Result<Option<CallToolResult>>,
 {
     let path = get_path(args, "output")?;
-    if !path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "step" | "stp"))
-    {
+    if !has_step_extension(&path) {
         return Ok(invalid_arg("output", "must end in .step or .stp"));
     }
     let plan = match plan(args) {
@@ -490,5 +647,177 @@ mod tests {
         };
         let body: Value = serde_json::from_str(text).unwrap();
         assert_eq!(body["error"]["kind"], "mutation_outcome_uncertain");
+    }
+
+    #[tokio::test]
+    async fn get_3d_model_info_validates_direct_handler_arguments_and_transforms() {
+        let dir = tempfile::tempdir().unwrap();
+        let step_path = dir.path().join("box.step");
+        let step = model_3d::write_step(
+            "box",
+            &[BoxSolid {
+                name: "body".into(),
+                min: [1.0, 2.0, 0.5],
+                max: [4.0, 6.0, 2.5],
+                color: [0.2, 0.3, 0.4],
+            }],
+        )
+        .unwrap();
+        std::fs::write(&step_path, step).unwrap();
+
+        let ctx = copperpour_tool_api::test_support::test_ctx();
+        let call = |args: Value| {
+            let ctx = &ctx;
+            async move { handle_get_3d_model_info(&args, ctx).await }
+        };
+
+        // Wrong extension, empty path, NUL, directory (with .step extension so it hits !is_file()).
+        let folder_step = dir.path().join("folder.step");
+        std::fs::create_dir(&folder_step).unwrap();
+        assert!(
+            call(json!({})).await.is_err(),
+            "missing path returns MissingArgument Err for dispatch classification"
+        );
+        for (bad_path, label, expected_msg) in [
+            (json!("model.wrl"), "wrong ext", ".step or .stp"),
+            (json!("   "), "empty", "non-empty"),
+            (json!("bad\0.step"), "nul", "NUL"),
+            (json!(folder_step), "directory", "regular file"),
+        ] {
+            let res = call(json!({ "path": bad_path })).await.unwrap();
+            assert!(res.is_error, "{label}");
+            let crate::mcp::protocol::ToolContent::Text { text } = &res.content[0] else {
+                panic!()
+            };
+            let body: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{label}: {body}");
+            assert_eq!(body["error"]["field"], "path", "{label}: {body}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains(expected_msg)),
+                "{label}: {body}"
+            );
+        }
+
+        // Unknown top-level key rejected directly to match additionalProperties: false.
+        let res = call(json!({ "path": step_path, "extra": 1 }))
+            .await
+            .unwrap();
+        assert!(res.is_error);
+        let crate::mcp::protocol::ToolContent::Text { text } = &res.content[0] else {
+            panic!()
+        };
+        let body: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "extra", "{body}");
+
+        // Transform validation: null, non-object, unknown key, non-number, overflow.
+        for (args, expected_field) in [
+            (json!({ "path": step_path, "offset": null }), "offset"),
+            (json!({ "path": step_path, "scale": [1, 1, 1] }), "scale"),
+            (
+                json!({ "path": step_path, "offset": { "w": 1.0 } }),
+                "offset.w",
+            ),
+            (
+                json!({ "path": step_path, "rotate": { "x": "30" } }),
+                "rotate.x",
+            ),
+            (
+                json!({ "path": step_path, "scale": { "x": 1e308 } }),
+                "scale",
+            ),
+        ] {
+            let res = call(args.clone()).await.unwrap();
+            assert!(res.is_error, "{args}");
+            let crate::mcp::protocol::ToolContent::Text { text } = &res.content[0] else {
+                panic!()
+            };
+            let body: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{args}: {body}");
+            assert_eq!(body["error"]["field"], expected_field, "{args}: {body}");
+        }
+
+        // Valid call reports exact metadata and all three coordinate frames.
+        let res = call(json!({
+            "path": step_path,
+            "offset": { "x": 1.5, "y": -2.0, "z": 0.5 },
+            "scale": { "x": 1.2 },
+            "rotate": { "z": 90.0 }
+        }))
+        .await
+        .unwrap();
+        assert!(!res.is_error, "{res:?}");
+        let crate::mcp::protocol::ToolContent::Text { text } = &res.content[0] else {
+            panic!()
+        };
+        let body: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(body["format"], "step");
+        assert_eq!(body["units"], "mm");
+        assert_eq!(body["source_length_unit"], "millimetre");
+        assert_eq!(body["exact"], true);
+        assert_eq!(body["solid_count"], 1);
+        assert_eq!(
+            body["transform"]["scale"],
+            json!({ "x": 1.2, "y": 1.0, "z": 1.0 })
+        );
+        assert!(body["coordinate_frames"]["footprint_2d"]
+            .as_str()
+            .unwrap()
+            .contains("y_2d = -y_3d"));
+
+        // Negative zero echoed in transform is normalized to +0.0.
+        let res = call(json!({ "path": step_path, "offset": { "x": -0.0 } }))
+            .await
+            .unwrap();
+        assert!(!res.is_error, "{res:?}");
+        let crate::mcp::protocol::ToolContent::Text { text } = &res.content[0] else {
+            panic!()
+        };
+        let body: Value = serde_json::from_str(text).unwrap();
+        assert!(
+            body["transform"]["offset"]["x"]
+                .as_f64()
+                .unwrap()
+                .is_sign_positive(),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_3d_model_info_standalone_served_refusals_do_not_capture_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("absent.step");
+        let broken = dir.path().join("broken.step");
+        std::fs::write(&broken, "not a step file").unwrap();
+        let non_utf8 = dir.path().join("non-utf8.step");
+        std::fs::write(&non_utf8, [0xff, 0xfe, 0x00, 0x28]).unwrap();
+
+        for (args, expected_kind, label) in [
+            (json!({}), "invalid_argument", "missing path"),
+            (
+                json!({ "path": dir.path().join("model.wrl") }),
+                "invalid_argument",
+                "wrong extension",
+            ),
+            (json!({ "path": missing }), "file_not_found", "missing file"),
+            (
+                json!({ "path": broken }),
+                "malformed_file",
+                "malformed file",
+            ),
+            (
+                json!({ "path": non_utf8 }),
+                "malformed_file",
+                "non-utf8 file",
+            ),
+        ] {
+            let (is_error, body, captured) =
+                crate::test_support::served_tool("get_3d_model_info", args).await;
+            assert!(is_error, "{label}: {body}");
+            assert_eq!(body["error"]["kind"], expected_kind, "{label}: {body}");
+            assert_eq!(captured, 0, "{label}: unexpected capture for {body}");
+        }
     }
 }

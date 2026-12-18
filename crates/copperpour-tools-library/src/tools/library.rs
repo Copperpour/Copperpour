@@ -453,7 +453,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                             "path": { "type": "string", "description": "Path to the 3D model file (.step/.wrl); absolute or a KiCAD env-var path like ${KICAD9_3DMODEL_DIR}/..." },
                             "offset": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } }, "description": "{x,y,z} in mm (default 0,0,0)" },
                             "scale": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } }, "description": "{x,y,z} (default 1,1,1)" },
-                            "rotate": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } }, "description": "{x,y,z} in degrees (default 0,0,0)" }
+                            "rotate": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } }, "description": "{x,y,z} in degrees as stored in the .kicad_mod file (default 0,0,0); KiCad's 3D model dialog shows and edits these values with the opposite sign (-value)" }
                         },
                         "required": ["path"]
                     },
@@ -881,4 +881,22 @@ pub fn unregister_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             |args, ctx| async move { handle_unregister_symbol_library(args, ctx).await }
         ),
     ]
+}
+
+#[cfg(test)]
+mod rotate_schema_tests {
+    use super::*;
+
+    #[test]
+    fn create_footprint_model_rotate_clarifies_kicad_dialog_sign() {
+        let def = tools::<crate::tools::Standalone>()
+            .into_iter()
+            .find(|t| t.name == "create_footprint")
+            .unwrap();
+        let desc = def.input_schema["properties"]["model"]["properties"]["rotate"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(desc.contains("opposite sign"), "{desc}");
+        assert!(desc.contains(".kicad_mod"), "{desc}");
+    }
 }

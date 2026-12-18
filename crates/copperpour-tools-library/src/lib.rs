@@ -1,6 +1,7 @@
 //! Symbol, footprint, library-table, and approximate 3D STEP model tools.
 
 pub mod model_3d;
+pub mod step_reader;
 pub mod tools;
 
 pub(crate) use copperpour_tool_api::mcp;
