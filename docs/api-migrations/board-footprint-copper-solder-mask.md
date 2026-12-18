@@ -31,4 +31,4 @@ Now:
 
 Known limit: `repair_corrupted_footprints` rebuilds a footprint on `B.Cu` with its pads
 and graphics on the front layers. This predates this change and applies to every
-footprint, with or without masked copper; it is tracked separately.
+footprint, with or without masked copper; it is tracked in #1657.
