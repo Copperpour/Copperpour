@@ -334,17 +334,33 @@ pub async fn handle_batch_place_components(
         }
         None => {}
     }
-    // Every entry refused as a caller error: type the request's refusal so it
-    // is not reported as a handler error.
-    let result = if matches!(status, crate::outcome::OutcomeStatus::Failed)
-        && failures
+    // Every entry refused: type the request's refusal so it is not reported
+    // as a handler error (#1653). When every entry was refused as a caller
+    // error the refusal stays `invalid_argument`. Any other all-fail reason
+    // — unresolvable symbols, blocked plans, refused placements — carries
+    // `plan_blocked` with the per-entry reasons, as `batch_connect_to_net`
+    // does since #1417.
+    let result = if matches!(status, crate::outcome::OutcomeStatus::Failed) {
+        if failures
             .iter()
             .all(|failure| failure["kind"] == "invalid_argument")
-    {
-        crate::outcome::extend(
-            crate::tools::invalid_arg("components", "every entry was refused; see 'failures'"),
-            reply,
-        )
+        {
+            crate::outcome::extend(
+                crate::tools::invalid_arg("components", "every entry was refused; see 'failures'"),
+                reply,
+            )
+        } else {
+            crate::outcome::extend(
+                CallToolResult::error_kind(
+                    crate::mcp::error::ToolErrorKind::PlanBlocked {
+                        operation: "batch_place_components".to_owned(),
+                        reasons: errors.clone(),
+                    },
+                    "batch_place_components placed no component; see 'failures'",
+                ),
+                reply,
+            )
+        }
     } else {
         let mut result = CallToolResult::json(&reply);
         result.is_error = placed.is_empty() && !errors.is_empty();
