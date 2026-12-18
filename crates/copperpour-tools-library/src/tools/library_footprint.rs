@@ -120,7 +120,8 @@ pub fn carries_net_ties(version: &copperpour_ipc::IpcKiCadVersion) -> bool {
 /// release takes over its API.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CarriedByKiCad {
-    /// Pad fabrication properties and reference points (KiCad 10.0.7+).
+    /// Pad fabrication properties, reference points and the solder mask of
+    /// footprint copper (KiCad 10.0.7+).
     pub fields_10_0_7: bool,
     /// Net-tie pad groups (KiCad 10.0.1+, [`carries_net_ties`]).
     pub net_ties: bool,
@@ -1682,32 +1683,69 @@ pub fn apply_reference_points(
     Ok(())
 }
 
-/// Whether a footprint has pad fabrication properties or reference points
-/// that KiCad's API carries only from 10.0.7.
+/// Whether a footprint has pad fabrication properties, reference points or
+/// copper with its solder mask open, which KiCad's API carries only from
+/// 10.0.7 (`PadFabricationProperty`, `ReferencePoint` and
+/// `BoardGraphicShape.solder_mask` are `Since: 10.0.7`).
 pub fn needs_kicad_10_0_7(
     pad_properties: &[PadFabricationProperty],
     points: &[LibraryPoint],
+    graphics: &[copperpour_ipc::IpcGraphicDefinition],
 ) -> bool {
-    pad_properties
+    needs_kicad_10_0_7_summary(pad_properties, points, graphics).is_some()
+}
+
+/// How many of `graphics` are copper with its solder mask open (#1187).
+pub fn masked_copper_count(graphics: &[copperpour_ipc::IpcGraphicDefinition]) -> usize {
+    graphics
         .iter()
-        .any(|property| *property != PadFabricationProperty::None)
-        || !points.is_empty()
+        .filter(|graphic| graphic.solder_mask().is_some())
+        .count()
+}
+
+/// The graphics a placement sends: with their solder mask, or without it
+/// when the connected KiCad is older than 10.0.7
+/// ([`CarriedByKiCad::fields_10_0_7`]).
+pub fn graphics_carried(
+    graphics: &[copperpour_ipc::IpcGraphicDefinition],
+    fields_10_0_7: bool,
+) -> std::borrow::Cow<'_, [copperpour_ipc::IpcGraphicDefinition]> {
+    if fields_10_0_7 || masked_copper_count(graphics) == 0 {
+        std::borrow::Cow::Borrowed(graphics)
+    } else {
+        std::borrow::Cow::Owned(
+            graphics
+                .iter()
+                .map(copperpour_ipc::IpcGraphicDefinition::without_solder_mask)
+                .collect(),
+        )
+    }
 }
 
 /// Describe what a footprint has that KiCad before 10.0.7 cannot carry, or
-/// `None` when it has neither.
+/// `None` when it has none of it.
 pub fn needs_kicad_10_0_7_summary(
     pad_properties: &[PadFabricationProperty],
     points: &[LibraryPoint],
-) -> Option<&'static str> {
-    let has_props = pad_properties
+    graphics: &[copperpour_ipc::IpcGraphicDefinition],
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if pad_properties
         .iter()
-        .any(|property| *property != PadFabricationProperty::None);
-    match (has_props, !points.is_empty()) {
-        (false, false) => None,
-        (true, false) => Some("pad fabrication properties"),
-        (false, true) => Some("a reference point"),
-        (true, true) => Some("pad fabrication properties and a reference point"),
+        .any(|property| *property != PadFabricationProperty::None)
+    {
+        parts.push("pad fabrication properties");
+    }
+    if !points.is_empty() {
+        parts.push("a reference point");
+    }
+    if masked_copper_count(graphics) > 0 {
+        parts.push("copper with its solder mask open");
+    }
+    match parts.as_slice() {
+        [] => None,
+        [one] => Some(one.to_string()),
+        [rest @ .., last] => Some(format!("{} and {last}", rest.join(", "))),
     }
 }
 
@@ -1748,6 +1786,7 @@ pub fn not_carried_10_0_7_reasons(
     pad_properties: &[PadFabricationProperty],
     pads: &[copperpour_ipc::IpcPadDefinition],
     points: &[LibraryPoint],
+    graphics: &[copperpour_ipc::IpcGraphicDefinition],
     kicad: &copperpour_ipc::IpcKiCadVersion,
 ) -> Vec<String> {
     let mut reasons = Vec::new();
@@ -1773,6 +1812,18 @@ pub fn not_carried_10_0_7_reasons(
         };
         reasons.push(format!(
             "{count} {noun} require KiCad 10.0.7 or newer (connected KiCad is {})",
+            kicad.full_version
+        ));
+    }
+    let masked = masked_copper_count(graphics);
+    if masked > 0 {
+        let noun = if masked == 1 {
+            "copper graphic with its solder mask open requires"
+        } else {
+            "copper graphics with their solder mask open require"
+        };
+        reasons.push(format!(
+            "{masked} {noun} KiCad 10.0.7 or newer to keep the mask (connected KiCad is {})",
             kicad.full_version
         ));
     }
@@ -2161,12 +2212,62 @@ fn check_graphic(
     kind: &str,
     on_unsupported: &mut dyn FnMut(&str, &str) -> Result<()>,
 ) -> Result<()> {
+    // `layers` and `solder_mask_margin`: copper with its solder mask open
+    // (#1187), whose layer list the graphic extraction checks.
     let allowed: &[&str] = match kind {
-        "fp_line" => &["start", "end", "stroke", "layer", "uuid", "tstamp"],
-        "fp_rect" => &["start", "end", "stroke", "fill", "layer", "uuid", "tstamp"],
-        "fp_circle" => &["center", "end", "stroke", "fill", "layer", "uuid", "tstamp"],
-        "fp_arc" => &["start", "mid", "end", "stroke", "layer", "uuid", "tstamp"],
-        "fp_poly" => &["pts", "stroke", "fill", "layer", "uuid", "tstamp"],
+        "fp_line" => &[
+            "start",
+            "end",
+            "stroke",
+            "layer",
+            "layers",
+            "solder_mask_margin",
+            "uuid",
+            "tstamp",
+        ],
+        "fp_rect" => &[
+            "start",
+            "end",
+            "stroke",
+            "fill",
+            "layer",
+            "layers",
+            "solder_mask_margin",
+            "uuid",
+            "tstamp",
+        ],
+        "fp_circle" => &[
+            "center",
+            "end",
+            "stroke",
+            "fill",
+            "layer",
+            "layers",
+            "solder_mask_margin",
+            "uuid",
+            "tstamp",
+        ],
+        "fp_arc" => &[
+            "start",
+            "mid",
+            "end",
+            "stroke",
+            "layer",
+            "layers",
+            "solder_mask_margin",
+            "uuid",
+            "tstamp",
+        ],
+        "fp_poly" => &[
+            "pts",
+            "stroke",
+            "fill",
+            "layer",
+            "layers",
+            "solder_mask_margin",
+            "uuid",
+            "tstamp",
+        ],
         _ => bail!("unsupported footprint graphic '{kind}'"),
     };
     for child in graphic.children().unwrap_or_default().iter().skip(1) {

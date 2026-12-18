@@ -2028,3 +2028,168 @@ async fn place_component_refuses_a_malformed_net_tie_group() {
     );
     assert!(store.lock().unwrap().items.is_empty());
 }
+
+const MASKED_COPPER_MOD: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/masked_copper_graphics_kicad10.kicad_mod"
+);
+
+/// The solder mask a copper shape was sent with: `expose_copper`, and its own
+/// margin in nm.
+type SentMask = Option<(bool, Option<i64>)>;
+
+/// Each copper shape KiCad holds in `footprint`, as (layer, [`SentMask`]),
+/// sorted.
+fn held_copper_masks(footprint: &FootprintInstance) -> Vec<(String, SentMask)> {
+    use kiapi::board::types::BoardGraphicShape;
+    let mut out: Vec<_> = footprint
+        .definition
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter(|item| any_is(item, "kiapi.board.types.BoardGraphicShape"))
+        .map(|item| BoardGraphicShape::decode(item.value.as_slice()).unwrap())
+        .map(|shape| {
+            (
+                kiapi::board::types::BoardLayer::try_from(shape.layer)
+                    .ok()
+                    .and_then(copperpour_ipc::builders::layer_name)
+                    .unwrap_or("?")
+                    .to_string(),
+                shape.solder_mask.map(|mask| {
+                    (
+                        mask.expose_copper,
+                        mask.solder_mask_margin.map(|margin| margin.value_nm),
+                    )
+                }),
+            )
+        })
+        .filter(|(layer, _)| layer.ends_with(".Cu"))
+        .collect();
+    out.sort();
+    out
+}
+
+/// #1187: copper with its solder mask open reaches KiCad 10.0.7+ with the
+/// mask in `BoardGraphicShape.solder_mask`, as `PCB_SHAPE::Deserialize` reads
+/// it: `expose_copper`, and the margin only where the footprint sets one.
+#[tokio::test]
+async fn place_component_sends_the_solder_mask_of_footprint_copper() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(
+        dir.path(),
+        "MultiLayer",
+        "TP_MaskedCopper",
+        MASKED_COPPER_MOD,
+    );
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 8),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "TP1",
+            "x": 10.0,
+            "y": 15.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: Value = serde_json::from_str(&text).unwrap();
+    assert!(out.get("not_carried").is_none(), "{out}");
+    assert_eq!(
+        held_copper_masks(&held_footprint(&store)),
+        vec![
+            ("B.Cu".to_string(), Some((true, Some(50_000)))),
+            ("F.Cu".to_string(), None),
+            ("F.Cu".to_string(), Some((true, None))),
+        ]
+    );
+}
+
+/// On a KiCad before 10.0.7, which would drop the field, the copper is
+/// placed with its mask closed and `not_carried` says so.
+#[tokio::test]
+async fn place_component_before_10_0_7_reports_the_solder_mask_not_carried() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(
+        dir.path(),
+        "MultiLayer",
+        "TP_MaskedCopper",
+        MASKED_COPPER_MOD,
+    );
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 6),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "TP1",
+            "x": 10.0,
+            "y": 15.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: Value = serde_json::from_str(&text).unwrap();
+    let not_carried = out["not_carried"].as_array().unwrap();
+    assert_eq!(not_carried.len(), 1, "{out}");
+    let message = not_carried[0].as_str().unwrap();
+    assert!(
+        message.contains("2 copper graphics with their solder mask open")
+            && message.contains("10.0.7")
+            && message.contains("10.0.6"),
+        "{message}"
+    );
+    assert!(
+        held_copper_masks(&held_footprint(&store))
+            .iter()
+            .all(|(_, mask)| mask.is_none()),
+        "no mask is sent to a KiCad that would drop it"
+    );
+}
+
+/// A layer list KiCad never writes for a graphic is refused by name before
+/// anything is placed.
+#[tokio::test]
+async fn place_component_refuses_a_graphic_layer_list_kicad_does_not_write() {
+    let dir = tempfile::tempdir().unwrap();
+    // The masked F.Cu polygon, not the pad, which lists the same layers.
+    let masked = "(layers \"F.Cu\" \"F.Mask\")\r\n\t\t(uuid \"cb862730";
+    assert_eq!(MASKED_COPPER_MOD.matches(masked).count(), 1);
+    let source = MASKED_COPPER_MOD.replacen(
+        masked,
+        "(layers \"F.Cu\" \"B.Mask\")\r\n\t\t(uuid \"cb862730",
+        1,
+    );
+    let (board, lib_id) = issue_318_fixture(dir.path(), "MultiLayer", "TP_MaskedCopper", &source);
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 8),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "TP1",
+            "x": 10.0,
+            "y": 15.0,
+        }),
+    )
+    .await;
+    assert!(is_error, "{text}");
+    let out: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(out["error"]["kind"], "malformed_file", "{out:#}");
+    assert!(
+        text.contains("fp_poly: graphic layers (\\\"F.Cu\\\" \\\"B.Mask\\\")"),
+        "{text}"
+    );
+    assert!(store.lock().unwrap().items.is_empty());
+}

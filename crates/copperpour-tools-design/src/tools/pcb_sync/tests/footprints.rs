@@ -4694,3 +4694,88 @@ fn a_custom_shaped_padstack_layer_widens_the_staged_box() {
     // rotation.
     assert!(extent.min_x <= -6.05 && extent.min_y <= -6.05, "{extent:?}");
 }
+
+/// #1187: a synced footprint's copper with its solder mask open reaches KiCad
+/// 10.0.7+ with the mask; an older KiCad gets it closed, and a `not_carried`
+/// diagnostic says so.
+#[tokio::test]
+async fn added_footprint_carries_the_solder_mask_of_its_copper() {
+    use copperpour_ipc::builders::any_is;
+    use copperpour_ipc::proto::kiapi::board::types::BoardGraphicShape;
+
+    async fn sync_on(version: (u32, u32, u32)) -> (serde_json::Value, Vec<Option<i64>>) {
+        let served = ServedSync::reading_back(Readback::AsSent).await;
+        served.report_kicad_version(version.0, version.1, version.2);
+        let project_dir = served.board.parent().unwrap();
+        let pretty = project_dir.join("MultiLayer.pretty");
+        std::fs::create_dir_all(&pretty).unwrap();
+        std::fs::write(
+            pretty.join("TP_MaskedCopper.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/masked_copper_graphics_kicad10.kicad_mod"
+            ),
+        )
+        .unwrap();
+        let fp_table = project_dir.join("fp-lib-table");
+        let table = std::fs::read_to_string(&fp_table)
+            .unwrap_or_else(|_| "(fp_lib_table\n  (version 7)\n)\n".to_string())
+            .replacen(
+                "\n)",
+                "\n  (lib (name \"MultiLayer\")(type \"KiCad\")(uri \"${KIPRJMOD}/MultiLayer.pretty\")(options \"\")(descr \"\"))\n)",
+                1,
+            );
+        std::fs::write(&fp_table, table).unwrap();
+        let netlist = exported_netlist(&[("TP1", "MultiLayer:TP_MaskedCopper", &["1"])]);
+        let applied = served.apply(&netlist).await;
+        assert_eq!(applied["status"], "applied", "{applied:#}");
+        let sent = served.sent_footprints();
+        assert_eq!(sent.len(), 1);
+        // The own margin of each masked shape sent, in nm.
+        let mut masks: Vec<Option<i64>> = sent[0]
+            .definition
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .filter(|item| any_is(item, "kiapi.board.types.BoardGraphicShape"))
+            .filter_map(|item| {
+                BoardGraphicShape::decode(item.value.as_slice())
+                    .unwrap()
+                    .solder_mask
+            })
+            .map(|mask| {
+                assert!(mask.expose_copper);
+                mask.solder_mask_margin.map(|margin| margin.value_nm)
+            })
+            .collect();
+        masks.sort();
+        (applied, masks)
+    }
+
+    let (applied, masks) = sync_on((10, 0, 8)).await;
+    assert_eq!(masks, vec![None, Some(50_000)], "{applied:#}");
+    assert!(
+        applied["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|diagnostic| diagnostic["code"] != "not_carried"),
+        "{applied:#}"
+    );
+
+    let (applied, masks) = sync_on((10, 0, 6)).await;
+    assert!(masks.is_empty(), "{applied:#}");
+    let not_carried: Vec<_> = applied["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|diagnostic| diagnostic["code"] == "not_carried")
+        .collect();
+    assert_eq!(not_carried.len(), 1, "{applied:#}");
+    let message = not_carried[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("2 copper graphics with their solder mask open")
+            && message.contains("10.0.6"),
+        "{message}"
+    );
+}

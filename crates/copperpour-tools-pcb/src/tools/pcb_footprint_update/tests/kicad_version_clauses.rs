@@ -16,7 +16,7 @@ fn a_library_pads_fabrication_properties_are_read() {
     assert!(library.points.is_empty());
     assert_eq!(
         library.needs_kicad_10_0_7(),
-        Some("pad fabrication properties")
+        Some("pad fabrication properties".to_string())
     );
 }
 
@@ -36,7 +36,10 @@ fn a_library_reference_point_is_read() {
         .pad_properties
         .iter()
         .all(|property| *property == PadFabricationProperty::None));
-    assert_eq!(library.needs_kicad_10_0_7(), Some("a reference point"));
+    assert_eq!(
+        library.needs_kicad_10_0_7().as_deref(),
+        Some("a reference point")
+    );
 }
 
 #[test]

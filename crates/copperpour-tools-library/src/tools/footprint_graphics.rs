@@ -630,6 +630,24 @@ fn graphic_solder_mask_margin(
     Ok(Some(copperpour_ipc::builders::nm_to_mm(nm as i64)))
 }
 
+/// A footprint shape's layer and the solder mask it opens over its copper, as
+/// KiCad reads them (#1187), for the board tools that place and refresh
+/// footprints: `None` for a closed mask. The error is a sentence about the
+/// graphic, for the caller to place.
+pub fn shape_layer_and_mask(
+    node: &SexpNode,
+) -> Result<(String, Option<copperpour_ipc::IpcSolderMask>), String> {
+    let GraphicLayer { layer, solder_mask } = copperpour_sexp::layers::graphic_layer(node)?;
+    let margin_mm = graphic_solder_mask_margin(node, solder_mask).map_err(|error| match error {
+        FootprintGraphicsError::InvalidArgument { reason, .. } => reason,
+        other => other.to_string(),
+    })?;
+    Ok((
+        layer,
+        solder_mask.then_some(copperpour_ipc::IpcSolderMask { margin_mm }),
+    ))
+}
+
 fn graphic_info_base(
     graphic_type: &str,
     node: &copperpour_sexp::SexpNode,

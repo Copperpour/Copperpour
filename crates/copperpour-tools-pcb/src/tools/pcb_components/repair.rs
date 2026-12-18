@@ -400,7 +400,9 @@ pub(super) async fn handle_repair_corrupted_footprints(
                 let has_fab_props = pad_properties
                     .iter()
                     .any(|p| *p != crate::tools::library::PadFabricationProperty::None);
-                let carry_10_0_7 = if has_fab_props {
+                let masked_copper =
+                    crate::tools::library_footprint::masked_copper_count(&graphics) > 0;
+                let carry_10_0_7 = if has_fab_props || masked_copper {
                     let kicad = match &kicad_version {
                         Some(v) => v,
                         None => {
@@ -414,6 +416,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
                             &pad_properties,
                             &pads,
                             &[],
+                            &graphics,
                             kicad,
                         ) {
                             let entry = format!("{reference} ({}): {reason}", summary.footprint);
@@ -448,7 +451,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     &summary.reference,
                     &summary.value,
                     &pads,
-                    &graphics,
+                    &crate::tools::library_footprint::graphics_carried(&graphics, carry_10_0_7),
                     &extract_field_placement(&source),
                     summary.position.x,
                     summary.position.y,

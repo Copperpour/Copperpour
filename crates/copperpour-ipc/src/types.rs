@@ -488,6 +488,16 @@ impl IpcLineStyle {
     }
 }
 
+/// The solder mask a copper graphic opens over itself (#1187): KiCad's
+/// `BoardGraphicShape.solder_mask` (`SolderMaskOverrides`, KiCad 10.0.7+) and
+/// a footprint's `(layers "F.Cu" "F.Mask")` with its `(solder_mask_margin …)`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct IpcSolderMask {
+    /// The graphic's own margin in mm; `None` takes the footprint's or the
+    /// board's.
+    pub margin_mm: Option<f64>,
+}
+
 /// A footprint graphic item in footprint-local coordinates (mm), parsed from
 /// the library `.kicad_mod` source.
 ///
@@ -504,6 +514,8 @@ pub enum IpcGraphicDefinition {
         layer: String,
         width: f64,
         line_style: IpcLineStyle,
+        /// Open solder mask over copper (#1187); `None` for a closed mask.
+        solder_mask: Option<IpcSolderMask>,
     },
     /// `fp_rect` — axis-aligned rectangle between two opposite corners.
     Rect {
@@ -513,6 +525,8 @@ pub enum IpcGraphicDefinition {
         width: f64,
         line_style: IpcLineStyle,
         filled: bool,
+        /// Open solder mask over copper (#1187); `None` for a closed mask.
+        solder_mask: Option<IpcSolderMask>,
     },
     /// `fp_circle` — center plus a point on the circumference.
     Circle {
@@ -522,6 +536,8 @@ pub enum IpcGraphicDefinition {
         width: f64,
         line_style: IpcLineStyle,
         filled: bool,
+        /// Open solder mask over copper (#1187); `None` for a closed mask.
+        solder_mask: Option<IpcSolderMask>,
     },
     /// `fp_arc` — start / mid / end points.
     Arc {
@@ -531,6 +547,8 @@ pub enum IpcGraphicDefinition {
         layer: String,
         width: f64,
         line_style: IpcLineStyle,
+        /// Open solder mask over copper (#1187); `None` for a closed mask.
+        solder_mask: Option<IpcSolderMask>,
     },
     /// `fp_poly` — closed outline.
     Poly {
@@ -539,6 +557,8 @@ pub enum IpcGraphicDefinition {
         width: f64,
         line_style: IpcLineStyle,
         filled: bool,
+        /// Open solder mask over copper (#1187); `None` for a closed mask.
+        solder_mask: Option<IpcSolderMask>,
     },
     /// Visible `fp_text` / `property` text.
     Text {
@@ -619,6 +639,33 @@ impl IpcGraphicDefinition {
             | Self::Poly { layer, .. }
             | Self::Text { layer, .. } => layer,
         }
+    }
+
+    /// The solder mask this item opens over its copper (#1187), if any.
+    pub fn solder_mask(&self) -> Option<&IpcSolderMask> {
+        match self {
+            Self::Line { solder_mask, .. }
+            | Self::Rect { solder_mask, .. }
+            | Self::Circle { solder_mask, .. }
+            | Self::Arc { solder_mask, .. }
+            | Self::Poly { solder_mask, .. } => solder_mask.as_ref(),
+            Self::Text { .. } => None,
+        }
+    }
+
+    /// This item with its solder mask closed, as a KiCad before 10.0.7
+    /// receives it.
+    pub fn without_solder_mask(&self) -> Self {
+        let mut item = self.clone();
+        match &mut item {
+            Self::Line { solder_mask, .. }
+            | Self::Rect { solder_mask, .. }
+            | Self::Circle { solder_mask, .. }
+            | Self::Arc { solder_mask, .. }
+            | Self::Poly { solder_mask, .. } => *solder_mask = None,
+            Self::Text { .. } => {}
+        }
+        item
     }
 
     /// What this item is, for an error that has to name it.

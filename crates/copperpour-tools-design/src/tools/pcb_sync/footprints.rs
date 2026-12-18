@@ -564,6 +564,7 @@ pub(super) fn kicad_10_0_7_not_carried(
                 &part.pad_properties,
                 &part.pads,
                 &part.points,
+                &part.graphics,
                 kicad,
             );
             (!reasons.is_empty()).then(|| {
@@ -1276,7 +1277,7 @@ pub(super) fn build_added_footprint(
         reference,
         value,
         &part.pads,
-        &part.graphics,
+        &crate::tools::library_footprint::graphics_carried(&part.graphics, carried.fields_10_0_7),
         &part.fields,
         position.x,
         position.y,

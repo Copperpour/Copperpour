@@ -1262,10 +1262,15 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 .extend(library_fields_not_carried(&plan, &prepared));
             plan.diagnostics
                 .extend(unsupported_features_not_carried(&plan, &prepared));
-            // Asked only when a part has a pad property, a reference point or
-            // a net tie, so every other sync sends what it sent before #149.
+            // Asked only when a part has a pad property, a reference point,
+            // copper with its solder mask open (#1187) or a net tie, so every
+            // other sync sends what it sent before #149.
             let needs_10_0_7 = prepared.values().any(|part| {
-                super::library_footprint::needs_kicad_10_0_7(&part.pad_properties, &part.points)
+                super::library_footprint::needs_kicad_10_0_7(
+                    &part.pad_properties,
+                    &part.points,
+                    &part.graphics,
+                )
             });
             let has_net_ties = prepared.values().any(|part| !part.net_ties.is_empty());
             let carried = if needs_10_0_7 || has_net_ties {

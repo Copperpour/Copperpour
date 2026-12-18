@@ -310,6 +310,17 @@ fn graphic_layer(node: &copperpour_sexp::SexpNode, kind: &str) -> anyhow::Result
         .ok_or_else(|| anyhow::anyhow!("footprint {kind} is missing its layer"))
 }
 
+/// A shape's layer and the solder mask it opens over copper: `(layers
+/// "F.Cu" "F.Mask")` with its own `(solder_mask_margin …)`, read as the
+/// library tools read it (#1187).
+fn shape_layer(
+    node: &copperpour_sexp::SexpNode,
+    kind: &str,
+) -> anyhow::Result<(String, Option<copperpour_ipc::IpcSolderMask>)> {
+    crate::tools::footprint_graphics::shape_layer_and_mask(node)
+        .map_err(|reason| anyhow::anyhow!("footprint {kind}: {reason}"))
+}
+
 /// Stroke width in mm: modern `(stroke (width w) …)`, legacy bare `(width w)`.
 /// KiCad's default silkscreen line width stands in when neither is present.
 fn graphic_stroke_width(node: &copperpour_sexp::SexpNode) -> f64 {
@@ -497,45 +508,54 @@ fn extract_graphic_definitions_with_properties(
     let mut graphics = Vec::new();
 
     for line in footprint.find_all("fp_line") {
+        let (layer, solder_mask) = shape_layer(line, "fp_line")?;
         graphics.push(Graphic::Line {
             start: graphic_point(line, "start", "fp_line")?,
             end: graphic_point(line, "end", "fp_line")?,
-            layer: graphic_layer(line, "fp_line")?,
+            layer,
             width: graphic_stroke_width(line),
             line_style: graphic_line_style(line),
+            solder_mask,
         });
     }
     for rect in footprint.find_all("fp_rect") {
+        let (layer, solder_mask) = shape_layer(rect, "fp_rect")?;
         graphics.push(Graphic::Rect {
             start: graphic_point(rect, "start", "fp_rect")?,
             end: graphic_point(rect, "end", "fp_rect")?,
-            layer: graphic_layer(rect, "fp_rect")?,
+            layer,
             width: graphic_stroke_width(rect),
             line_style: graphic_line_style(rect),
             filled: graphic_filled(rect),
+            solder_mask,
         });
     }
     for circle in footprint.find_all("fp_circle") {
+        let (layer, solder_mask) = shape_layer(circle, "fp_circle")?;
         graphics.push(Graphic::Circle {
             center: graphic_point(circle, "center", "fp_circle")?,
             end: graphic_point(circle, "end", "fp_circle")?,
-            layer: graphic_layer(circle, "fp_circle")?,
+            layer,
             width: graphic_stroke_width(circle),
             line_style: graphic_line_style(circle),
             filled: graphic_filled(circle),
+            solder_mask,
         });
     }
     for arc in footprint.find_all("fp_arc") {
+        let (layer, solder_mask) = shape_layer(arc, "fp_arc")?;
         graphics.push(Graphic::Arc {
             start: graphic_point(arc, "start", "fp_arc")?,
             mid: graphic_point(arc, "mid", "fp_arc")?,
             end: graphic_point(arc, "end", "fp_arc")?,
-            layer: graphic_layer(arc, "fp_arc")?,
+            layer,
             width: graphic_stroke_width(arc),
             line_style: graphic_line_style(arc),
+            solder_mask,
         });
     }
     for poly in footprint.find_all("fp_poly") {
+        let (layer, solder_mask) = shape_layer(poly, "fp_poly")?;
         let pts = poly
             .find("pts")
             .ok_or_else(|| anyhow::anyhow!("footprint fp_poly is missing its (pts …)"))?;
@@ -555,10 +575,11 @@ fn extract_graphic_definitions_with_properties(
             .collect::<anyhow::Result<Vec<_>>>()?;
         graphics.push(Graphic::Poly {
             points,
-            layer: graphic_layer(poly, "fp_poly")?,
+            layer,
             width: graphic_stroke_width(poly),
             line_style: graphic_line_style(poly),
             filled: graphic_filled(poly),
+            solder_mask,
         });
     }
     for text in footprint.find_all("fp_text") {
@@ -1185,12 +1206,13 @@ impl PreparedFootprintPlacement {
         }
     }
 
-    /// Whether this footprint carries pad fabrication properties or reference
-    /// points that require KiCad 10.0.7+.
+    /// Whether this footprint carries pad fabrication properties, reference
+    /// points or copper with its solder mask open, which require KiCad 10.0.7+.
     pub(crate) fn needs_kicad_10_0_7(&self) -> bool {
-        self.library.as_ref().is_some_and(|lib| {
-            crate::tools::library_footprint::needs_kicad_10_0_7(&lib.pad_properties, &lib.points)
-        })
+        let (pad_properties, points) = self.library.as_ref().map_or((&[][..], &[][..]), |lib| {
+            (&lib.pad_properties[..], &lib.points[..])
+        });
+        crate::tools::library_footprint::needs_kicad_10_0_7(pad_properties, points, &self.graphics)
     }
 
     /// Whether this footprint has net-tie pad groups, which KiCad's API keeps
@@ -1251,6 +1273,7 @@ impl PreparedFootprintPlacement {
                 &library.pad_properties,
                 &self.pads,
                 &library.points,
+                &self.graphics,
                 kicad,
             ));
             items.extend(
@@ -1283,7 +1306,10 @@ impl PreparedFootprintPlacement {
             reference,
             &self.value,
             &self.pads,
-            &self.graphics,
+            &crate::tools::library_footprint::graphics_carried(
+                &self.graphics,
+                carried.fields_10_0_7,
+            ),
             &self.fields,
             x,
             y,
