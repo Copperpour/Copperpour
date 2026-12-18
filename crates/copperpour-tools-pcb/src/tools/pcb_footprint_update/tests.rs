@@ -5,6 +5,7 @@ mod closing_points;
 mod custom_pads;
 mod keep_upright;
 mod kicad_version_clauses;
+mod masked_copper;
 mod net_ties;
 mod owned_groups;
 mod pad_metadata;

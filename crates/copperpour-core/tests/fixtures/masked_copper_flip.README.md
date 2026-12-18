@@ -10,6 +10,7 @@ hand-authored. Both keep the CRLF line ends Windows pcbnew wrote (this folder is
 | `masked_copper_flip_back.kicad_pcb` | The same board after KiCad's own `FOOTPRINT::Flip` of `TP1`: the oracle for `flip_component`. |
 | `masked_copper_tp1.kicad_mod` | `TP1` of the front board as a library footprint (`export_tp1.py` below): KiCad's footprint writer, orientation and position reset. |
 | `masked_copper_tp1.ipc.bin` | `TP1` as KiCad 10.0.8's API sends it (`GetItems`, one `FootprintInstance`): the oracle for `BoardGraphicShape.solder_mask`. |
+| `masked_copper_tp1_back.ipc.bin` | `TP1` of the back board, captured the same way: the oracle for a back-side refresh. |
 
 ## Oracle
 
@@ -36,13 +37,16 @@ virtual display, the API server on), read with Copperpour's `KiCadIpcClient::get
 (`KotPcbFootprint`) and written unchanged. Its library id has no nickname (`FootprintLoad`
 leaves it empty when the board is built), only the entry `TP_MaskedCopper`; a test that needs
 a library gives it one. Its printable strings are UUIDs, type names and the
-stock footprint's own text only. Each masked shape carries `solder_mask` with
+stock footprint's own text only. `masked_copper_tp1_back.ipc.bin` is the same capture of
+`masked_copper_flip_back.kicad_pcb` (2026-12-18), with the same kinds of strings: KiCad's flip
+keeps each mask and margin and moves the copper to the other side. Each masked shape carries `solder_mask` with
 `expose_copper: true`, and `solder_mask_margin` only on the rectangle (20000 nm) and the masked
 B.Cu polygon (50000 nm); the plain polygon carries none (`PCB_SHAPE::Serialize`).
 
 SHA-256:
 
 - tp1 capture `bfeaac809b8ff088f77e4797758b18a806ff812b8956ec8cb37d84d0bf6592b5`
+- tp1 back capture `562d7d347778bceaed356218e4d0c7b82833f05dbd29ad6a23e7c9958ceae5c1`
 - tp1 footprint `603226492c64fa2859b327d23a01d0141f6f5c4c1b27ba3385248b23f0e673d9`
 - front `0ee18bcb1c1b5e18acf3cd456d2df4706d91ac0e0bf0bfd413b6a779bb355401`
 - back `631d4b1ec386ca1827c4654943fbd024abda653a19393de291aed672b31dce63`
