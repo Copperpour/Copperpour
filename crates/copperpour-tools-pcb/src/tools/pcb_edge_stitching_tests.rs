@@ -802,7 +802,10 @@ async fn a_cutout_across_the_outline_plans_nothing() {
     assert_eq!(body["outline"]["crossing_pair_count"], 1, "{body:#}");
     assert_eq!(body["outline"]["self_crossing_count"], 0, "{body:#}");
     assert!(
-        body["note"].as_str().unwrap().contains("cross each other"),
+        body["note"]
+            .as_str()
+            .unwrap()
+            .contains("cross or touch each other"),
         "{body:#}"
     );
     assert_eq!(
@@ -811,10 +814,36 @@ async fn a_cutout_across_the_outline_plans_nothing() {
         "{body:#}"
     );
 
-    // Touching the outline at a corner of the cut-out is no crossing.
-    let text = with_items(&["(gr_rect (start 150 70) (end 160 76) (fill no))"]);
-    let (_dir, _board, body) = fence(&text, json!({})).await;
+    // A cut-out that only meets the outline is one too: KiCad merges the two
+    // areas and its DRC reports the outline as invalid. Along a side (flush),
+    // at the vertices of a circle's chords on the right edge (x = 160), and at
+    // a single point.
+    for item in [
+        "(gr_rect (start 155 72) (end 160 76) (fill no))",
+        "(gr_circle (center 160 75) (end 164 75) (fill no))",
+        "(gr_poly (pts (xy 155 70) (xy 160 72) (xy 155 74)) (fill no))",
+    ] {
+        let (_dir, _board, body) = fence(&with_items(&[item]), json!({ "spacing_mm": 2 })).await;
+        assert_eq!(body["status"], "unsupported_outline", "{item}: {body:#}");
+        assert_eq!(body["plan"]["vias"], json!([]), "{item}: {body:#}");
+        assert_eq!(
+            body["outline"]["crossing_pair_count"], 1,
+            "{item}: {body:#}"
+        );
+        assert_eq!(
+            body["coverage"]["gaps"],
+            json!(["crossing_outline"]),
+            "{item}: {body:#}"
+        );
+    }
+
+    // 0.1 mm inside the edge, the same rectangle is a cut-out of its own,
+    // beside the fixture's.
+    let text = with_items(&["(gr_rect (start 155 72) (end 159.9 76) (fill no))"]);
+    let (_dir, _board, body) = fence(&text, json!({ "spacing_mm": 2 })).await;
+    assert_eq!(body["status"], "planned", "{body:#}");
     assert_eq!(body["outline"]["crossing_pair_count"], 0, "{body:#}");
+    assert_eq!(body["outline"]["cutout_count"], 2, "{body:#}");
 }
 
 /// The handler's own refusals besides invalid_argument, each with the
@@ -1657,6 +1686,51 @@ fn crossings_are_counted_up_to_a_bound() {
     rings.extend((0..150).map(|k| square(5.0 * k as f64 + 1.0, -1.0, 2.0)));
     assert_eq!(ring_crossings(&rings), Ok((0, MAX_CROSSINGS_COUNTED)));
     assert_eq!(ring_crossings(&rings[..11]), Ok((0, 10)));
+}
+
+/// The gap between two segments: 0 where they cross, meet at an end, touch
+/// with an end inside the other, or overlap along a side.
+#[test]
+fn segments_that_meet_anywhere_have_no_gap() {
+    let o = (0.0, 0.0);
+    let x = (4.0, 0.0);
+    for (case, (c, d), gap) in [
+        ("across", ((2.0, -1.0), (2.0, 1.0)), 0.0),
+        ("end to end", ((4.0, 0.0), (5.0, 3.0)), 0.0),
+        ("end inside", ((2.0, 0.0), (2.0, 3.0)), 0.0),
+        ("overlapping side", ((3.0, 0.0), (6.0, 0.0)), 0.0),
+        ("parallel apart", ((0.0, 0.5), (4.0, 0.5)), 0.5),
+        ("in line apart", ((5.0, 0.0), (6.0, 0.0)), 1.0),
+        ("beside an end", ((5.0, -1.0), (5.0, 1.0)), 1.0),
+        ("an end beside the middle", ((1.0, 0.5), (1.0, 3.0)), 0.5),
+    ] {
+        assert!((segment_gap(o, x, c, d) - gap).abs() < 1e-12, "{case}");
+        assert!((segment_gap(c, d, o, x) - gap).abs() < 1e-12, "{case}");
+    }
+}
+
+/// Two rings that meet only at a vertex, or along part of a side, are a pair;
+/// a ring that only comes near another is not. Within one ring a touch at a
+/// segment's end is still no crossing, as for KiCad.
+#[test]
+fn rings_that_touch_count_as_a_pair() {
+    let outline = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+    let at_a_vertex = vec![(10.0, 5.0), (6.0, 4.0), (6.0, 6.0)];
+    let along_a_side = vec![(10.0, 4.0), (10.0, 6.0), (8.0, 6.0), (8.0, 4.0)];
+    let near = vec![(9.99, 4.0), (9.99, 6.0), (8.0, 6.0), (8.0, 4.0)];
+    assert_eq!(ring_crossings(&[outline.clone(), at_a_vertex]), Ok((0, 1)));
+    assert_eq!(ring_crossings(&[outline.clone(), along_a_side]), Ok((0, 1)));
+    assert_eq!(ring_crossings(&[outline.clone(), near]), Ok((0, 0)));
+    // A figure eight touching itself at (5, 5): one ring, no crossing.
+    let eight = vec![
+        (0.0, 0.0),
+        (5.0, 5.0),
+        (10.0, 0.0),
+        (10.0, 10.0),
+        (5.0, 5.0),
+        (0.0, 10.0),
+    ];
+    assert_eq!(ring_crossings(&[eight]), Ok((0, 0)));
 }
 
 #[test]

@@ -135,7 +135,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          splits the path into loops. Cut-outs get no fence of their own. When an Edge.Cuts \
          chain does not close or a ring crosses itself, KiCad builds no board outline, so \
          nothing is planned ('no_outline'); nor when KiCad builds one this tool cannot model, \
-         from an Edge.Cuts Bezier curve or with a cut-out across the outline \
+         from an Edge.Cuts Bezier curve or with a cut-out across or touching the outline \
          ('unsupported_outline'). Each loop gets round(length / spacing_mm) evenly spaced positions, at \
          least one, so the fence closes without a short gap. With skip_existing (default true) a \
          through via of the net within spacing_mm / 2 of the path covers the position nearest \
@@ -370,12 +370,15 @@ fn on_board(rings: &BandIndex, p: P) -> bool {
     rings.rings_around(p).len() % 2 == 1
 }
 
-/// How many rings cross themselves, and how many pairs of rings cross each
-/// other. KiCad builds no board outline from a ring that crosses itself
-/// (`checkSelfIntersections`, `pcbnew/convert_shape_list_to_polygon.cpp`), and
-/// subtracts a cut-out that crosses the outline from the board
-/// (`addHolesToPolygon`). A touch at a segment's end is no crossing, as for
-/// KiCad (`SEG::Intersect` with its ends ignored). The counts stop at
+/// How many rings cross themselves, and how many pairs of rings cross or
+/// touch each other. KiCad builds no board outline from a ring that crosses
+/// itself (`checkSelfIntersections`, `pcbnew/convert_shape_list_to_polygon.cpp`);
+/// within one ring a touch at a segment's end is no crossing, as for KiCad
+/// (`SEG::Intersect` with its ends ignored). Two different rings count as a
+/// pair when they meet at all, within [`PATH_EPSILON_MM`]: across, at a
+/// vertex, or along part of a side. KiCad subtracts such a cut-out from the
+/// board (`addHolesToPolygon`), as a notch or by merging the two areas, and
+/// its DRC reports the board's outline as invalid. The counts stop at
 /// [`MAX_CROSSINGS_COUNTED`] in all; `Err` carries the comparisons made when
 /// they pass [`MAX_CROSSING_TESTS`].
 fn ring_crossings(rings: &[Vec<P>]) -> Result<(usize, usize), usize> {
@@ -414,10 +417,12 @@ fn ring_crossings(rings: &[Vec<P>]) -> Result<(usize, usize), usize> {
                     continue;
                 }
                 let ((a, b), (c, d)) = (segments[j], segments[k]);
-                if let Some((t, u)) = crossing(a, b, c, d)
-                    && inside(t)
-                    && inside(u)
-                {
+                let meet = if rj == rk {
+                    crossing(a, b, c, d).is_some_and(|(t, u)| inside(t) && inside(u))
+                } else {
+                    segment_gap(a, b, c, d) <= PATH_EPSILON_MM
+                };
+                if meet {
                     if rj == rk {
                         selves.insert(rj);
                     } else {
@@ -431,6 +436,29 @@ fn ring_crossings(rings: &[Vec<P>]) -> Result<(usize, usize), usize> {
         }
     }
     Ok((selves.len(), pairs.len()))
+}
+
+/// The least distance between segments `a`–`b` and `c`–`d`: 0 when they
+/// cross, else the least distance from an end of one to the other, which
+/// also covers parallel segments that overlap.
+fn segment_gap(a: P, b: P, c: P, d: P) -> f64 {
+    if crossing(a, b, c, d).is_some() {
+        return 0.0;
+    }
+    let to_segment = |p: P, a: P, b: P| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let length2 = dx * dx + dy * dy;
+        let t = if length2 == 0.0 {
+            0.0
+        } else {
+            (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+        };
+        (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+    };
+    to_segment(a, c, d)
+        .min(to_segment(b, c, d))
+        .min(to_segment(c, a, b))
+        .min(to_segment(d, a, b))
 }
 
 // ─── Inset ───────────────────────────────────────────────────────────────────
@@ -1402,8 +1430,8 @@ fn plan_fence(
     // (`checkSelfIntersections`), so neither is a fence planned: a closed
     // cut-out would otherwise be fenced as an outline. Nor is one on an
     // outline KiCad builds but this tool cannot model: with pieces it cannot
-    // read, or with a cut-out across the outline, which KiCad subtracts from
-    // the board (`addHolesToPolygon`).
+    // read, or with a cut-out across or touching the outline, which KiCad
+    // subtracts from the board (`addHolesToPolygon`).
     let mut paths: Vec<LoopPath> = Vec::new();
     let mut budget = InsetBudget::default();
     for (ring, _) in rings
@@ -1629,7 +1657,7 @@ fn plan_fence(
              fence by hand."
         ),
         "unsupported_outline" => format!(
-            "{crossing_pairs} pair(s) of Edge.Cuts rings cross each other. KiCad cuts such a \
+            "{crossing_pairs} pair(s) of Edge.Cuts rings cross or touch each other. KiCad cuts such a \
              cut-out out of the board's edge, which this tool does not model, so no fence is \
              planned. Draw the cut-out inside the outline or as part of it \
              (replace_board_outline), or place the fence by hand."

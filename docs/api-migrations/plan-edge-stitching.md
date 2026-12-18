@@ -17,9 +17,9 @@ than twice the inset splits the path into several `loops`; cut-outs get no fence
 their own. When any Edge.Cuts chain does not close or a ring
 crosses itself, KiCad builds no board outline, so nothing is planned and `status` is
 `no_outline`. When KiCad builds an outline this tool cannot model, from an Edge.Cuts
-piece it cannot read (a Bézier curve) or with a cut-out across the outline (KiCad cuts
-it out of the board's edge), nothing is planned either and `status` is
-`unsupported_outline`.
+piece it cannot read (a Bézier curve) or with a cut-out across or touching the outline
+(at a vertex or along a side; KiCad cuts it out of the board's edge), nothing is
+planned either and `status` is `unsupported_outline`.
 
 Each loop gets round(length / `spacing_mm`) evenly spaced positions, at least one.
 With `skip_existing` (the default), a through via of the net within half the spacing
@@ -42,8 +42,8 @@ via stands along the path.
 could take one), `nothing_placed`, `no_path` (no room for a path at the inset),
 `no_outline` or `unsupported_outline`. `outline` counts the closed outlines, the
 cut-outs, `open_chain_count` (the chains of Edge.Cuts pieces that close no ring),
-`self_crossing_count`, `crossing_pair_count` (pairs of rings that cross each other; the
-two are counted up to 100 in all) and `unreadable_piece_count`. `coverage` is
+`self_crossing_count`, `crossing_pair_count` (pairs of rings that cross or touch each
+other; the two are counted up to 100 in all) and `unreadable_piece_count`. `coverage` is
 `partial`, with `gaps` naming `open_outline`, `crossing_outline`, `open_path` (part of
 the inset path does not close and is left out), `skipped_items`, `approximated_pads` or
 `copper_text`, when those limit the answer. `plan` is `apply_copper`'s `vias` shape:
