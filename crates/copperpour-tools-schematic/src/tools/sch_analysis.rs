@@ -1,7 +1,9 @@
 //! `sch_analysis` toolset — net connectivity, pin queries, trace paths and orphan detection.
 //!
-//! All operations are read-only S-expression analysis. Connectivity — the net
-//! graph and what counts as attached at a point — lives in `sch_connectivity`.
+//! Sheet queries use `sch_connectivity`. Project queries read KiCad's netlist.
+
+mod project;
+use project::Query;
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
@@ -69,10 +71,12 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "get_net_connections",
             "Get all pins and labels on a named net. Drawn label attachment uses saved \
-             schematic coordinates and KiCad's one-unit allowance.",
+             schematic coordinates and KiCad's one-unit allowance. Project scope returns \
+             exported pins and sheet instance paths, not labels.",
             json!({ "type": "object",
                 "properties": {
                     "schematic": { "type": "string" },
+                    "scope": project::scope_schema(),
                     "net": { "type": "string", "description": "Net name to query" }
                 },
                 "required": ["schematic", "net"] }),
@@ -93,10 +97,12 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "get_pin_connections",
             "Get the primary net name at a specific pin using saved-coordinate label \
-             attachment. Global power takes precedence over local power.",
+             attachment. Global power takes precedence over local power. Project scope \
+             returns the exported net and all its pins with sheet instance paths.",
             json!({ "type": "object",
                 "properties": {
                     "schematic": { "type": "string" },
+                    "scope": project::scope_schema(),
                     "reference": { "type": "string" },
                     "pin_number": { "type": "string" }
                 },
@@ -106,10 +112,12 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "get_pin_net_name",
             "Return the primary net name at a specific pin using saved-coordinate label \
-             attachment. Global power takes precedence over local power.",
+             attachment. Global power takes precedence over local power. Project scope \
+             returns the exported net and all its pins with sheet instance paths.",
             json!({ "type": "object",
                 "properties": {
                     "schematic": { "type": "string" },
+                    "scope": project::scope_schema(),
                     "reference": { "type": "string" },
                     "pin_number": { "type": "string" }
                 },
@@ -119,10 +127,12 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "get_component_nets",
             "Get the primary net name for each pin using saved-coordinate label attachment. \
-             Global power takes precedence over local power.",
+             Global power takes precedence over local power. Project scope lists the \
+             logical component's exported pins across units with sheet instance paths.",
             json!({ "type": "object",
                 "properties": {
                     "schematic": { "type": "string" },
+                    "scope": project::scope_schema(),
                     "reference": { "type": "string" }
                 },
                 "required": ["schematic", "reference"] }),
@@ -130,10 +140,12 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "get_net_components",
-            "Get all components and pins on a named net, using saved-coordinate label attachment.",
+            "Get all components and pins on a named net, using saved-coordinate label attachment. \
+             Project scope groups exported pins with sheet instance paths by reference.",
             json!({ "type": "object",
                 "properties": {
                     "schematic": { "type": "string" },
+                    "scope": project::scope_schema(),
                     "net": { "type": "string" }
                 },
                 "required": ["schematic", "net"] }),
@@ -192,9 +204,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              pin twice: with a second pin it is left out and named in cross_sheet_resolved. \
              A net that only a hierarchical label carries off this sheet, or any net when \
              the owning project or its hierarchy cannot be established, is flagged \
-             cross_sheet_unverified.",
+             cross_sheet_unverified. Project scope instead counts exported component pins \
+             across all instances and reports nets with one pin, excluding no-connects.",
             json!({ "type": "object",
-                "properties": { "schematic": { "type": "string" } },
+                "properties": { "schematic": { "type": "string" }, "scope": project::scope_schema() },
                 "required": ["schematic"] }),
             |args, ctx| async move { handle_find_single_pin_nets(args, ctx).await }
         ),
@@ -406,13 +419,16 @@ fn unknown_net(net: &str, labels: &[Label]) -> Option<CallToolResult> {
 
 async fn handle_get_net_connections(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let net = match require_str(args, "net") {
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
+    if let Some(result) = project::query(args, ctx, &sch_path, Query::Net(&net)).await? {
+        return Ok(result);
+    }
     let tree = match read_schematic_or_refusal(&sch_path)? {
         Ok(tree) => tree,
         Err(refusal) => return Ok(refusal),
@@ -517,7 +533,7 @@ async fn handle_get_net_connectivity(
 
 async fn handle_get_pin_connections(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {
@@ -528,6 +544,11 @@ async fn handle_get_pin_connections(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
+    if let Some(result) =
+        project::query(args, ctx, &sch_path, Query::Pin(&reference, &pin_number)).await?
+    {
+        return Ok(result);
+    }
     let tree = match read_schematic_or_refusal(&sch_path)? {
         Ok(tree) => tree,
         Err(refusal) => return Ok(refusal),
@@ -555,13 +576,17 @@ async fn handle_get_pin_connections(
 
 async fn handle_get_component_nets(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
+    if let Some(result) = project::query(args, ctx, &sch_path, Query::Component(&reference)).await?
+    {
+        return Ok(result);
+    }
     let tree = match read_schematic_or_refusal(&sch_path)? {
         Ok(tree) => tree,
         Err(refusal) => return Ok(refusal),
@@ -607,13 +632,16 @@ async fn handle_get_component_nets(
 
 async fn handle_get_net_components(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let net = match require_str(args, "net") {
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
+    if let Some(result) = project::query(args, ctx, &sch_path, Query::Components(&net)).await? {
+        return Ok(result);
+    }
     let tree = match read_schematic_or_refusal(&sch_path)? {
         Ok(tree) => tree,
         Err(refusal) => return Ok(refusal),
@@ -1078,9 +1106,12 @@ fn project_pins(sch_path: &std::path::Path) -> Option<ProjectPins> {
 /// old set, since it was wrong in both directions.
 async fn handle_find_single_pin_nets(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
+    if let Some(result) = project::query(args, ctx, &sch_path, Query::Singles).await? {
+        return Ok(result);
+    }
     let tree = match read_schematic_or_refusal(&sch_path)? {
         Ok(tree) => tree,
         Err(refusal) => return Ok(refusal),
@@ -4768,7 +4799,7 @@ mod unresolved_symbol_tests {
 
     /// `ROOT` with its first `+3V3` power symbol's `lib_id` naming nothing in
     /// `lib_symbols`, written to a sheet of its own.
-    fn stale_root() -> (tempfile::TempDir, std::path::PathBuf) {
+    pub(super) fn stale_root() -> (tempfile::TempDir, std::path::PathBuf) {
         let stale = ROOT.replacen("(lib_id \"power:+3V3\")", "(lib_id \"power:Missing\")", 1);
         assert_ne!(stale, ROOT, "the fixture places a +3V3 symbol");
         let dir = tempfile::tempdir().unwrap();

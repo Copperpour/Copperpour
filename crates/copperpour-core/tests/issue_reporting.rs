@@ -1521,31 +1521,36 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
     use std::fs::{self, File, Permissions};
     use std::io::ErrorKind;
     use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
 
     // The cooperative reader takes its lock directory from the environment.
     // Set it only for this test's subprocess, outside the parallel test runner.
     const CHILD_FIXTURE: &str = "COPPERPOUR_TEST_SCHEMATIC_PERMISSION_FIXTURE";
     let Some(fixture) = std::env::var_os(CHILD_FIXTURE) else {
         let fixture = tempfile::tempdir().unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "schematic_analysis_permission_denied_distinguishes_document_and_lock",
-                "--nocapture",
-            ])
-            .env(CHILD_FIXTURE, fixture.path())
-            .env("COPPERPOUR_STATE_DIR", fixture.path())
-            .env("HOME", fixture.path())
-            .env("COPPERPOUR_HOME", fixture.path())
-            .env("XDG_CONFIG_HOME", fixture.path())
-            .env("XDG_DATA_HOME", fixture.path())
-            .env("XDG_CACHE_HOME", fixture.path())
-            .env("XDG_STATE_HOME", fixture.path())
-            .env("COPPERPOUR_ISSUE_REPORTING", "1")
-            .env("DO_NOT_TRACK", "1")
-            .output()
-            .unwrap();
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "schematic_analysis_permission_denied_distinguishes_document_and_lock",
+                    "--nocapture",
+                ])
+                .env(CHILD_FIXTURE, fixture.path())
+                .env("COPPERPOUR_STATE_DIR", fixture.path())
+                .env("HOME", fixture.path())
+                .env("COPPERPOUR_HOME", fixture.path())
+                .env("XDG_CONFIG_HOME", fixture.path())
+                .env("XDG_DATA_HOME", fixture.path())
+                .env("XDG_CACHE_HOME", fixture.path())
+                .env("XDG_STATE_HOME", fixture.path())
+                .env("COPPERPOUR_ISSUE_REPORTING", "1")
+                .env("DO_NOT_TRACK", "1")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("permission test subprocess timed out")
+        .unwrap();
         // A failed assertion in the child can leave one of these unreadable.
         for name in ["directory.kicad_sch", "locks"] {
             let path = fixture.path().join(name);
@@ -1619,7 +1624,23 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
         ErrorKind::PermissionDenied
     );
     let (is_error, body) = call_tool(&handler, "list_schematic_wires", args).await;
+    let (project_error, project) = call_tool(
+        &handler,
+        "find_single_pin_nets",
+        json!({"schematic":file, "scope":"project"}),
+    )
+    .await;
     fs::set_permissions(&locks, Permissions::from_mode(0o700)).unwrap();
+    assert!(project_error, "{project}");
+    assert_eq!(project["error"]["kind"], "conflict", "{project}");
+    assert_eq!(
+        project["error"]["paths"],
+        json!([locks.display().to_string()])
+    );
+    assert!(project["message"]
+        .as_str()
+        .unwrap()
+        .contains("COPPERPOUR_STATE_DIR"));
     assert!(is_error, "{body}");
     assert_eq!(body["error"]["kind"], "conflict", "lock: {body}");
     assert_eq!(
@@ -1649,6 +1670,52 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
         report.payload.tool.as_deref() == Some("list_schematic_wires")
             && report.payload.error_kind.as_deref() == Some("handler_error")
     }));
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/project_connectivity_kicad10");
+    let sheets = ["channels.kicad_sch", "cell.kicad_sch", "gate.kicad_sch"];
+    for name in sheets {
+        fs::copy(source.join(name), directory.join(name)).unwrap();
+    }
+    let root = directory.join("channels.kicad_sch");
+    let child = directory.join("cell.kicad_sch");
+    for (deny, failed, count) in [(&child, &child, 1), (&directory, &root, 2)] {
+        let permissions = fs::metadata(deny).unwrap().permissions();
+        fs::set_permissions(deny, Permissions::from_mode(0o000)).unwrap();
+        let (is_error, body) = call_tool(
+            &handler,
+            "find_single_pin_nets",
+            json!({"schematic":root, "scope":"project"}),
+        )
+        .await;
+        fs::set_permissions(deny, permissions).unwrap();
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("Permission denied"), "{body}");
+        assert!(message.contains(failed.to_str().unwrap()), "{body}");
+        let pending = handler.issue_reporter().list_pending();
+        assert_eq!(
+            pending.iter().map(|report| report.count).sum::<u32>(),
+            count + 1
+        );
+        assert_eq!(
+            pending
+                .iter()
+                .filter(|report| {
+                    report.payload.tool.as_deref() == Some("find_single_pin_nets")
+                        && report.payload.error_kind.as_deref() == Some("handler_error")
+                })
+                .map(|report| report.count)
+                .sum::<u32>(),
+            count
+        );
+    }
+    for name in sheets {
+        assert_eq!(
+            fs::read(directory.join(name)).unwrap(),
+            fs::read(source.join(name)).unwrap()
+        );
+    }
     assert!(events.lock().unwrap().is_empty());
     println!(
         "Verified directory refusal, lock-directory conflict, and captured permission failure"

@@ -122,26 +122,10 @@ pub fn is_directory_read_error(path: &std::path::Path, error: &copperpour_sexp::
 pub fn load_schematic_tree_or_refusal(
     path: &std::path::Path,
 ) -> anyhow::Result<Result<(String, copperpour_sexp::SexpNode), CallToolResult>> {
-    let read = match copperpour_sexp::read_consistent_with_stage(path) {
-        Err(copperpour_sexp::DocumentReadError::Lock(error)) => return Err(error.into()),
-        Err(copperpour_sexp::DocumentReadError::Document(error))
-            if is_directory_read_error(path, &error) =>
-        {
-            return Ok(Err(invalid_arg(
-                "schematic",
-                format!(
-                    "expected a schematic file, got a directory: '{}'",
-                    path.display()
-                ),
-            )));
-        }
-        read => read.map_err(copperpour_sexp::SexpError::from),
+    let content = match copperpour_sexp::read_consistent_with_stage(path) {
+        Ok(content) => content,
+        Err(error) => return Ok(Err(schematic_read_error(path, error)?)),
     };
-    let content =
-        match classify_required_file_read(read, path, "Schematic", "Cannot read schematic")? {
-            Ok(content) => content,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
     let tree = match copperpour_sexp::parse_sexp(&content) {
         Ok(tree) => tree,
         Err(error) => {
@@ -165,6 +149,27 @@ pub fn load_schematic_tree_or_refusal(
         )));
     }
     Ok(Ok((content, tree)))
+}
+
+fn schematic_read_error(
+    path: &std::path::Path,
+    error: copperpour_sexp::DocumentReadError,
+) -> anyhow::Result<CallToolResult> {
+    if let copperpour_sexp::DocumentReadError::Document(error) = &error
+        && is_directory_read_error(path, error)
+    {
+        return Ok(invalid_arg(
+            "schematic",
+            format!(
+                "expected a schematic file, got a directory: '{}'",
+                path.display()
+            ),
+        ));
+    }
+    Ok(
+        classify_staged_required_file_read(Err(error), path, "Schematic", "Cannot read schematic")?
+            .expect_err("a failed read cannot supply content"),
+    )
 }
 
 /// Read and parse a saved schematic sheet for a mutation handler, returning
