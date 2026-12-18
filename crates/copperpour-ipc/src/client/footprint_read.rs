@@ -893,6 +893,7 @@ impl KiCadIpcClient {
 
         let expected_models = Self::footprint_3d_models(&footprint)?;
         if expected_models == before.models {
+            self.check_staged_read("Edit placed footprint 3D models")?;
             return Ok(Applied {
                 before: before.clone(),
                 after: before,
@@ -907,6 +908,7 @@ impl KiCadIpcClient {
         let readback = self.footprint_3d_model_snapshot_in(document, reference);
 
         match (mutation, readback) {
+            (Err(error), _) if error.is::<CommitBlocked>() => Err(error),
             (Ok(()), Ok(after)) if after.kiid == before.kiid && after.models == expected_models => {
                 Ok(Applied {
                     before,
@@ -914,17 +916,32 @@ impl KiCadIpcClient {
                     changed: true,
                 })
             }
-            (Err(_), Ok(after))
+            (Err(error), Ok(after))
                 if after.kiid == before.kiid && after.models == expected_models =>
             {
-                Ok(Applied {
-                    before,
-                    after,
-                    changed: true,
-                })
+                if error.is::<IpcOutcomeUnknown>() {
+                    Ok(Uncertain {
+                        reference: reference.to_string(),
+                        kiid: before.kiid,
+                        expected_models,
+                        observed_models: Some(after.models),
+                        reason: format!(
+                            "the parent-footprint update outcome is unknown; fresh readback matched the requested 3D-model list, which does not confirm publication or rollback: {error:#}"
+                        ),
+                    })
+                } else {
+                    Ok(Applied {
+                        before,
+                        after,
+                        changed: true,
+                    })
+                }
             }
             (Err(error), Ok(after)) if after.kiid == before.kiid && after.models == before.models => {
-                Err(error).context("KiCad rejected the 3D-model edit; fresh readback confirmed the footprint is unchanged")
+                Err(super::text_edit::readback_error(
+                    error,
+                    "KiCad rejected the 3D-model edit; fresh readback confirmed the footprint is unchanged",
+                ))
             }
             (mutation, readback) => Ok(Uncertain {
                 reference: reference.to_string(),

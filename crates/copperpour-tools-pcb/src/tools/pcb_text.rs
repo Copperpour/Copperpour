@@ -688,7 +688,7 @@ fn live_error_result(error: anyhow::Error, operation: &str) -> CallToolResult {
     }
     let unsupported = copperpour_ipc::client::ApiStatusError::from_error(&error)
         .is_some_and(|status| status.is_unsupported());
-    let failure = copperpour_ipc::IpcFailure::from_error(error);
+    let failure = crate::tools::classify_ipc_error(error);
     if let Some((status, message)) = crate::tools::unready_status(&failure) {
         return crate::tools::ipc_unready_result(operation, status, message);
     }
@@ -1596,6 +1596,7 @@ mod tests {
         /// Items received in `UpdateItems`, and commits begun.
         pub(super) updates: usize,
         pub(super) commits: usize,
+        deletes: usize,
         /// The copper layer count `GetBoardEnabledLayers` reports; 0 means 2.
         pub(super) copper_layers: u32,
         /// `GetBoardEnabledLayers` requests received.
@@ -1670,6 +1671,10 @@ mod tests {
         let asked = held.clone();
         let busy = move |command: &prost_types::Any| {
             let mut held = asked.lock().unwrap();
+            held.deletes += usize::from(command.type_url.ends_with("DeleteItems"));
+            if held.busy_at == Some("EndCommit") && !command.type_url.ends_with("EndCommit") {
+                return None;
+            }
             if let Some((name, status)) = held.status_at
                 && command.type_url.ends_with(name)
                 && (name != "EndCommit"
@@ -2111,6 +2116,210 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn staged_footprint_reads_cannot_confirm_unchanged_edits() {
+        use copperpour_ipc::builders::pack_any;
+        let scene = LiveScene::new(false).await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+        {
+            let mut held = scene.held.lock().unwrap();
+            let fp = &mut held.footprints[0];
+            let mut field = fp.value_field.clone().unwrap();
+            field.name = "Rating".into();
+            field.id = None;
+            let pad = kiapi::board::types::Pad {
+                number: "1".into(),
+                ..Default::default()
+            };
+            fp.definition.as_mut().unwrap().items = vec![
+                pack_any(&field, "kiapi.board.types.Field"),
+                pack_any(&pad, "kiapi.board.types.Pad"),
+            ];
+            held.busy_at = Some("EndCommit");
+        }
+        crate::tools::pcb_routing_items::tests::leave_busy_drop(&scene._kicad, &scene.board);
+        for (tool, args) in [
+            ("edit_component", json!({"reference":"R1","value":"10k"})),
+            (
+                "edit_footprint_field",
+                json!({"reference":"R1","visible":true}),
+            ),
+            ("set_footprint_field_style", json!({"visible":true})),
+            (
+                "set_footprint_field",
+                json!({"reference":"R1","name":"Rating","value":"10k"}),
+            ),
+            (
+                "set_pad_net",
+                json!({"reference":"R1","pad_number":"1","net_name":""}),
+            ),
+        ] {
+            let (failed, result) = scene.call(tool, args).await;
+            assert!(failed, "{tool}: {result}");
+            assert!(result["message"]
+                .as_str()
+                .unwrap()
+                .contains("staged changes"));
+            assert_eq!(
+                result["error"]["kind"], "ipc_outcome_unknown",
+                "{tool}: {result}"
+            );
+            assert_eq!(result["recovery"]["retry_safe"], false);
+        }
+        let held = scene.held.lock().unwrap();
+        assert_eq!((held.commits, held.updates, held.drops), (1, 0, 0));
+        assert!(reporter.captured().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_staged_layer_change_cannot_hide_text_from_delete_graphics() {
+        let scene = LiveScene::new(false).await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+        let filter =
+            |layer, dry_run| json!({"layer": layer, "types": ["text"], "dry_run": dry_run});
+        let (failed, empty) = scene
+            .call("delete_graphics", filter("F.SilkS", false))
+            .await;
+        assert!(!failed && empty["deleted"] == 0, "{empty}");
+
+        scene.held.lock().unwrap().busy_at = Some("EndCommit");
+        let (failed, edit) = scene
+            .call(
+                "edit_board_text",
+                json!({"uuid": "title", "layer": "F.SilkS"}),
+            )
+            .await;
+        assert!(
+            failed && edit["error"]["kind"] == "ipc_outcome_unknown",
+            "{edit}"
+        );
+        {
+            let mut held = scene.held.lock().unwrap();
+            held.busy_at = None;
+            held.busy = false;
+        }
+        let (failed, preview) = scene.call("delete_graphics", filter("F.SilkS", true)).await;
+        assert!(
+            !failed && preview["graphics"][0]["uuid"] == "title",
+            "{preview}"
+        );
+        let (failed, body) = scene
+            .call("delete_graphics", filter("B.SilkS", false))
+            .await;
+        assert!(failed, "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("staged changes from commit text-commit"),
+            "{body}"
+        );
+        assert_eq!(body["error"]["kind"], "ipc_outcome_unknown");
+        assert_eq!(body["error"]["retry_safe"], false);
+        assert_eq!(body["recovery"]["retry_safe"], false);
+
+        let client = copperpour_ipc::KiCadIpcClient::new(scene._kicad.address());
+        client.find_open_board(&scene.board).unwrap();
+        client.run_commit("cleanup", |_| Ok(())).unwrap();
+        let (failed, restored) = scene.call("delete_graphics", filter("B.SilkS", true)).await;
+        assert!(
+            !failed && restored["graphics"][0]["uuid"] == "title",
+            "{restored}"
+        );
+        let held = scene.held.lock().unwrap();
+        assert_eq!((held.drops, held.deletes), (1, 0));
+        assert!(reporter.captured().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_second_text_edit_cannot_republish_a_dropped_mirror_flag() {
+        let scene = LiveScene::new(false).await;
+        let saved = std::fs::read(&scene.board).unwrap();
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+        scene.held.lock().unwrap().busy_at = Some("EndCommit");
+        let (failed, first) = scene
+            .call("edit_board_text", json!({"uuid":"title","mirrored":true}))
+            .await;
+        {
+            let mut held = scene.held.lock().unwrap();
+            assert!(*mirror_flag(&mut held.texts[0]));
+            held.busy_at = None;
+            held.busy = false;
+        }
+        let (refused, repeated) = scene
+            .call("edit_board_text", json!({"uuid":"title","mirrored":true}))
+            .await;
+        assert!(refused, "{repeated}");
+        let (blocked, second) = scene
+            .call("edit_board_text", json!({"uuid":"title","bold":true}))
+            .await;
+        assert!(failed && blocked, "{first} {second}");
+        for (result, diagnostic) in [
+            (&first, "rollback also failed"),
+            (&repeated, "staged changes from commit text-commit"),
+            (&second, "staged changes from commit text-commit"),
+        ] {
+            assert_eq!(result["error"]["kind"], "ipc_outcome_unknown", "{result}");
+            assert!(
+                result["message"].as_str().unwrap().contains(diagnostic),
+                "{result}"
+            );
+            assert_eq!(result["recovery"]["retry_safe"], false);
+        }
+        let mut held = scene.held.lock().unwrap();
+        assert!(!*mirror_flag(&mut held.texts[0]));
+        assert_eq!((held.commits, held.updates, held.drops), (1, 1, 1));
+        assert!(reporter.captured().is_empty());
+        assert_eq!(std::fs::read(&scene.board).unwrap(), saved);
+    }
+
+    #[tokio::test]
+    async fn staged_read_without_busy_drop_cannot_confirm_unchanged_text() {
+        let scene = LiveScene::new(false).await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+        {
+            let mut held = scene.held.lock().unwrap();
+            held.status_at = Some(("EndCommit", kiapi::common::ApiStatusCode::AsBusy));
+            held.unverified_drop = true;
+        }
+        let (failed, first) = scene
+            .call(
+                "edit_board_text",
+                json!({"uuid": "title", "mirrored": true}),
+            )
+            .await;
+        assert!(failed, "{first}");
+        assert_eq!(first["error"]["kind"], "ipc_outcome_unknown", "{first}");
+        {
+            let mut held = scene.held.lock().unwrap();
+            held.status_at = None;
+            held.unverified_drop = false;
+            // KiCad still exposes the staged mirror change after the unverified drop.
+            *mirror_flag(&mut held.texts[0]) = true;
+        }
+        let reports_before = reporter.captured().len();
+        let (refused, repeated) = scene
+            .call(
+                "edit_board_text",
+                json!({"uuid": "title", "mirrored": true}),
+            )
+            .await;
+        assert!(refused, "{repeated}");
+        assert_eq!(
+            repeated["error"]["kind"], "ipc_outcome_unknown",
+            "{repeated}"
+        );
+        assert!(
+            repeated["message"]
+                .as_str()
+                .unwrap()
+                .contains("staged changes"),
+            "{repeated}"
+        );
+        assert_eq!(repeated["recovery"]["retry_safe"], false);
+        assert_eq!(reporter.captured().len(), reports_before);
+    }
+
     /// Only publish is busy. The readback sees the old text, but cannot prove
     /// that KiCad acknowledged the drop.
     #[tokio::test]
@@ -2136,6 +2345,10 @@ mod tests {
             if unverified_drop {
                 assert_eq!(body["error"]["kind"], "ipc_outcome_unknown", "{body}");
                 assert!(message.contains("AS_BUSY"), "{body}");
+                assert!(
+                    !message.contains("KiCad rejected the board text edit"),
+                    "{body}"
+                );
                 assert!(
                     message.contains("drop reply did not carry an EndCommitResponse"),
                     "{body}"

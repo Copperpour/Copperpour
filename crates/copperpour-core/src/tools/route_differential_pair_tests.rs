@@ -40,6 +40,9 @@ const ENABLED: [BoardLayer; 7] = [
 #[derive(Clone, Copy, PartialEq)]
 enum Kicad {
     Accepts,
+    MissingCommitId,
+    BadRequestThenWrongDropReply,
+    BadRequestThenBusyDrop,
     /// Refuses the `USB_DM` trace, as KiCad refuses an item it will not take.
     RefusesNegative,
     /// As `RefusesNegative`, then answers the drop with KiCad's busy refusal
@@ -175,7 +178,7 @@ fn kicad_holding(board: &Path, kicad: Kicad, held: Arc<Mutex<Board>>) -> MockIpc
                 held.staged = Some(Vec::new());
                 pack_any(
                     &cmd::BeginCommitResponse {
-                        id: Some(kiapi::common::types::Kiid {
+                        id: (kicad != Kicad::MissingCommitId).then(|| kiapi::common::types::Kiid {
                             value: "pair-commit".to_string(),
                         }),
                     },
@@ -186,6 +189,12 @@ fn kicad_holding(board: &Path, kicad: Kicad, held: Arc<Mutex<Board>>) -> MockIpc
                 let request = cmd::CreateItems::decode(bytes).unwrap();
                 held.sent
                     .push(format!("CreateItems {}", request.items.len()));
+                if matches!(
+                    kicad,
+                    Kicad::BadRequestThenWrongDropReply | Kicad::BadRequestThenBusyDrop
+                ) {
+                    return reply(ApiStatusCode::AsBadRequest, "invalid batch", None);
+                }
                 let mut created = Vec::new();
                 let mut results = Vec::new();
                 for item in request.items {
@@ -232,7 +241,10 @@ fn kicad_holding(board: &Path, kicad: Kicad, held: Arc<Mutex<Board>>) -> MockIpc
                 held.sent
                     .push(format!("EndCommit {}", action.as_str_name()));
                 if action == cmd::CommitAction::CmaDrop
-                    && kicad == Kicad::RefusesNegativeThenTheDrop
+                    && matches!(
+                        kicad,
+                        Kicad::RefusesNegativeThenTheDrop | Kicad::BadRequestThenBusyDrop
+                    )
                 {
                     return reply(
                         ApiStatusCode::AsBusy,
@@ -241,7 +253,11 @@ fn kicad_holding(board: &Path, kicad: Kicad, held: Arc<Mutex<Board>>) -> MockIpc
                     );
                 }
                 if action == cmd::CommitAction::CmaDrop
-                    && kicad == Kicad::RefusesNegativeThenWrongDropReply
+                    && matches!(
+                        kicad,
+                        Kicad::RefusesNegativeThenWrongDropReply
+                            | Kicad::BadRequestThenWrongDropReply
+                    )
                 {
                     return reply(
                         ApiStatusCode::AsOk,
@@ -355,6 +371,98 @@ async fn a_drop_kicad_refuses_is_ipc_outcome_unknown() {
 }
 
 #[tokio::test]
+async fn malformed_commit_replies_keep_uncertainty_and_report_capture() {
+    let drop = &["BeginCommit", "CreateItems 2", "EndCommit CMA_DROP"][..];
+    for (fault, diagnostic, commands) in [
+        (Kicad::BadRequestThenBusyDrop, "AS_BUSY", drop),
+        (
+            Kicad::MissingCommitId,
+            "without a commit identifier",
+            &["BeginCommit"][..],
+        ),
+        (
+            Kicad::BadRequestThenWrongDropReply,
+            "drop reply did not carry",
+            drop,
+        ),
+    ] {
+        let scene = Scene::new(fault).await;
+        let before = std::fs::read(&scene.board).unwrap();
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, _) = crate::test_support::isolated_issue_reporter(&scene.handler);
+        let result = scene.call(json!({})).await;
+        let response = body(&result);
+        assert!(result.is_error, "{response}");
+        assert_eq!(
+            response["error"]["kind"], "ipc_outcome_unknown",
+            "{response}"
+        );
+        assert!(
+            response["message"].as_str().unwrap().contains(diagnostic),
+            "{response}"
+        );
+        assert_eq!(response["recovery"]["retry_safe"], false);
+        assert_eq!(scene.sent(), commands);
+        assert!(scene.tracks().is_empty());
+        assert_eq!(std::fs::read(&scene.board).unwrap(), before);
+        #[cfg(feature = "issue-reporting")]
+        assert_eq!(
+            reporter.list_pending().len(),
+            usize::from(fault != Kicad::BadRequestThenBusyDrop)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_still_busy_drop_blocks_both_a_single_trace_and_another_pair() {
+    let scene = Scene::new(Kicad::RefusesNegativeThenTheDrop).await;
+    let before = std::fs::read(&scene.board).unwrap();
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, _) = crate::test_support::isolated_issue_reporter(&scene.handler);
+    assert!(scene.call(json!({})).await.is_error);
+
+    let single = crate::test_support::served_call(
+        &scene.handler,
+        "route_trace",
+        json!({
+            "board": scene.board, "net_name": "USB_DP", "layer": "F.Cu",
+            "x1": 10.0, "y1": 20.0, "x2": 20.0, "y2": 20.0
+        }),
+    )
+    .await;
+    for result in [single, scene.call(json!({})).await] {
+        assert!(result.is_error, "{:?}", result.content);
+        let response = body(&result);
+        assert_eq!(
+            response["error"]["kind"], "ipc_outcome_unknown",
+            "{response}"
+        );
+        let message = response["message"].as_str().unwrap();
+        assert!(
+            message.contains("pair-commit is unresolved")
+                && message.contains("six_layer.kicad_pcb"),
+            "{message}"
+        );
+        assert_eq!(response["recovery"]["mutation_outcome"], "unknown");
+        assert_eq!(response["recovery"]["retry_safe"], false);
+    }
+    assert_eq!(
+        scene.sent(),
+        [
+            "BeginCommit",
+            "CreateItems 2",
+            "EndCommit CMA_DROP",
+            "EndCommit CMA_DROP"
+        ]
+    );
+    assert!(scene.tracks().is_empty());
+    assert_eq!(scene.held.lock().unwrap().staged.as_ref().unwrap().len(), 1);
+    assert_eq!(std::fs::read(&scene.board).unwrap(), before);
+    #[cfg(feature = "issue-reporting")]
+    assert!(reporter.list_pending().is_empty());
+}
+
+#[tokio::test]
 async fn differential_pair_retains_item_evidence_independently_of_drop_outcome() {
     for (kicad, rollback, outcome, cause) in [
         (
@@ -378,6 +486,8 @@ async fn differential_pair_retains_item_evidence_independently_of_drop_outcome()
     ] {
         let scene = Scene::new(kicad).await;
         let before = std::fs::read(&scene.board).unwrap();
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, _) = crate::test_support::isolated_issue_reporter(&scene.handler);
         let response = scene.call(json!({})).await;
         assert!(response.is_error);
         let response = body(&response);
@@ -409,6 +519,8 @@ async fn differential_pair_retains_item_evidence_independently_of_drop_outcome()
             assert!(held.staged.is_none());
         } else {
             assert_eq!(response["error"]["kind"], "ipc_outcome_unknown");
+            #[cfg(feature = "issue-reporting")]
+            assert!(reporter.list_pending().is_empty(), "{response}");
             assert_eq!(evidence["reason"], response["error"]["reason"]);
             let staged = held.staged.as_ref().unwrap();
             assert_eq!(staged.len(), 1);

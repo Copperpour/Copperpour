@@ -52,9 +52,25 @@ Inspect the requested board in KiCad and reconcile what was actually applied
 before repeating any mutation. Do not edit the saved file as a workaround:
 it may be older than the live editor state. Keep the full diagnostic, including
 any commit identifier, when reporting the failure. Bounded recovery is only
-available for schematic-to-PCB sync when the original operation answers within
-its additional recovery window. An unknown result does not establish that an
-undo will reverse a pending, unpublished commit.
+available on operations that provide an additional recovery window. An unknown
+result does not establish that an undo will reverse a pending, unpublished commit.
+
+If the diagnostic names an unresolved previous commit, you can still read the
+live board. Standalone writes on that endpoint are blocked. The next commit
+on the same board retries a drop only if KiCad explicitly refused it as busy.
+Otherwise KiCad must accept a new commit or show that it restarted since the
+commit attempt. After a lost `BeginCommit` reply, the first inspection can
+establish which instance is running, but cannot prove it restarted. If the
+old commit stays open, reconcile unsaved work before restarting KiCad.
+Check the board again afterwards. A cleared block does not prove rollback.
+If a tool read board data while a commit was unresolved, Copperpour stops
+the edit before writing or confirming that no change is needed. A via can
+appear at its requested position or a footprint on its requested side until
+rollback moves it back. Tools that read the board before committing cannot
+send a fresh `BeginCommit` while a non-busy commit remains unresolved. Once
+the earlier commit is resolved (after busy-drop cleanup or reconciling
+unsaved work and restarting KiCad), inspect the board again and prepare the
+edit from a fresh read.
 
 ## KiCad rejected items during an IPC write
 

@@ -179,6 +179,10 @@ fn apply(
         return Ok(stale(path, "routing lock"));
     }
     if after.is_empty() {
+        if let Err(error) = client.check_staged_read(OPERATION) {
+            let ids: Vec<_> = unchanged.into_keys().collect();
+            return Ok(super::pcb_via_positions::blocked_plan(&error, &ids));
+        }
         let mut body = summary(false, "ipc_readback");
         body["unchanged"] = json!(true);
         return Ok(CallToolResult::json(&body));
@@ -208,6 +212,9 @@ fn apply(
     };
     let inspect = |reason: String| inspect_these(&ids, reason);
     if let Err(error) = committed {
+        if let Some(result) = super::pcb_via_positions::commit_blocked(&error, &ids) {
+            return Ok(result);
+        }
         if error.downcast_ref::<IpcBatchRecovered>().is_some() {
             return Ok(crate::tools::ipc_recovered_result(&format!("{error:#}")));
         }

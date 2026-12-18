@@ -13,7 +13,7 @@
 //! proof that nothing else changed is the read-back: every sent footprint is
 //! read again by enumeration (never `GetItemsById`, for the cache reason
 //! above) and compared field by field with what was sent, and with what was
-//! there before. [`settle`] turns that into applied, refused or uncertain.
+//! there before. [`settle`] distinguishes these matches from uncertain readback.
 
 use super::text_edit::{settle, Settled};
 use super::*;
@@ -51,9 +51,9 @@ pub(crate) enum FootprintPadUpdate {
         before: Vec<board::FootprintInstance>,
         after: Vec<board::FootprintInstance>,
     },
-    /// KiCad refused the commit, and a fresh read showed every sent
+    /// The update returned an error, and a fresh read showed every sent
     /// footprint, and every extra item by `extra_evidence`, as it was.
-    Refused(anyhow::Error),
+    PreviousValues(anyhow::Error),
     /// Neither the request nor the old state could be proved.
     Uncertain {
         mismatches: Vec<String>,
@@ -178,8 +178,10 @@ impl KiCadIpcClient {
                 to_before.extend(extra_before);
                 Ok((to_expected, to_before))
             });
-        Ok(match settle(mutation, evidence)? {
-            Settled::Applied => {
+        // Teardrops report an uncertain commit with old values separately from a blocked edit.
+        let unchanged = matches!(&evidence, Ok((_, before)) if before.is_empty());
+        Ok(match settle(mutation, evidence) {
+            Ok(Settled::Applied) => {
                 let placed = read?;
                 let after = before
                     .iter()
@@ -194,8 +196,14 @@ impl KiCadIpcClient {
                     .collect();
                 FootprintPadUpdate::Applied { before, after }
             }
-            Settled::Refused(error) => FootprintPadUpdate::Refused(error),
-            Settled::Uncertain { mismatches, reason } => {
+            Ok(Settled::Refused(error)) => FootprintPadUpdate::PreviousValues(error),
+            Err(error)
+                if unchanged && error.is::<IpcOutcomeUnknown>() && !error.is::<CommitBlocked>() =>
+            {
+                FootprintPadUpdate::PreviousValues(error)
+            }
+            Err(error) => return Err(error),
+            Ok(Settled::Uncertain { mismatches, reason }) => {
                 FootprintPadUpdate::Uncertain { mismatches, reason }
             }
         })

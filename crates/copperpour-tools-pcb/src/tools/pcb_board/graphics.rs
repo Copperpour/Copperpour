@@ -303,6 +303,8 @@ pub(super) async fn handle_delete_graphics(
                 ))
                 .into());
             }
+            // An empty match skips DeleteItems, but rollback can restore a match.
+            c.check_staged_read("delete_graphics")?;
             c.delete_items_in(document, matched.iter().map(|g| g.uuid.clone()).collect())?;
         }
         Ok(matched)

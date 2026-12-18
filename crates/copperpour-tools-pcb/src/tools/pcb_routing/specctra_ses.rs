@@ -230,6 +230,9 @@ pub(super) async fn handle_apply_specctra_ses(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
+    use crate::mcp::handler::ToolFailureCapture;
+    use copperpour_ipc::client::{CommitBlocked, IpcOutcomeUnknown, ItemRejection};
+
     let board = get_path(args, "board")?;
     let candidate = get_path(args, "candidate_output_path")?;
     if !extension_is(&board, "kicad_pcb") {
@@ -287,6 +290,10 @@ pub(super) async fn handle_apply_specctra_ses(
     let runtime = tokio::runtime::Handle::current();
 
     let result = with_bound_board_ipc_classified(ctx, &board, move |client, document| {
+        let refused = |result| Err((result, ToolFailureCapture::Default));
+        let uncertain = |reason: &str| {
+            Err((crate::tools::ipc_uncertain_result(reason), ToolFailureCapture::ReportUncertain))
+        };
         let open_boards = client.get_open_board_paths()?;
         if open_boards.len() != 1 {
             anyhow::bail!(
@@ -309,7 +316,7 @@ pub(super) async fn handle_apply_specctra_ses(
             Ok(plan) => plan,
             Err(error) => {
                 return ses_input_refusal(error, &board_for_ipc, &manifest_path, &ses_path)
-                    .map(Err)
+                    .map(refused)
             }
         };
 
@@ -390,7 +397,7 @@ pub(super) async fn handle_apply_specctra_ses(
             anyhow::bail!("KiCad board changed while route items were prepared; retry from a stable editor revision");
         }
         let expected_count = items.len();
-        let created_ids = client.run_commit("Import Freerouting SES", |client| {
+        let created_ids = match client.run_commit("Import Freerouting SES", |client| {
             let created = client.create_items_in_returning(document.clone(), items)?;
             if created.len() != expected_count {
                 anyhow::bail!(
@@ -400,7 +407,16 @@ pub(super) async fn handle_apply_specctra_ses(
                 );
             }
             created_route_item_ids(&created)
-        })?;
+        }) {
+            Ok(ids) => ids,
+            Err(error) if error.is::<CommitBlocked>() => {
+                return Ok(refused(crate::tools::ipc_uncertain_result(&format!("{error:#}"))));
+            }
+            Err(error) if error.is::<IpcOutcomeUnknown>() && !error.is::<ItemRejection>() => {
+                return Ok(uncertain(&format!("{error:#}")));
+            }
+            Err(error) => return Err(error),
+        };
 
         // KiCad 10 publishes neither GetItems nor SaveDocumentToString changes
         // while a commit is open. End the single user-visible undo transaction,
@@ -478,7 +494,10 @@ pub(super) async fn handle_apply_specctra_ses(
                         // This describes the cleanup commit, not the already-published import.
                         recovery.evidence["compensating_deletion"] =
                             crate::tools::ipc_recovery::for_ipc_failure(&typed).evidence;
-                        return Ok(Err(crate::tools::ipc_uncertain_result_with_recovery(&reason, recovery)));
+                        return Ok(refused(crate::tools::ipc_uncertain_result_with_recovery(&reason, recovery)));
+                    }
+                    if matches!(typed, copperpour_ipc::IpcFailure::Uncertain(_)) {
+                        return Ok(uncertain(&reason));
                     }
                     anyhow::bail!(reason);
                 }
@@ -495,6 +514,9 @@ pub(super) async fn handle_apply_specctra_ses(
                             candidate_for_ipc.display()
                         )
                     })?;
+                }
+                if let Some(read) = error.downcast_ref::<IpcOutcomeUnknown>() {
+                    anyhow::bail!("{}; compensating deletion restored the pre-import board", read.read_failure());
                 }
                 Err(error)
             }
@@ -548,7 +570,10 @@ pub(super) async fn handle_apply_specctra_ses(
                 "zone_refill": zone_refill(&evidence.zones)
             })))
         }
-        Ok(BoardBinding::Bound(Err(result))) => Ok(result),
+        Ok(BoardBinding::Bound(Err((result, capture)))) => {
+            capture.apply_to_current_call();
+            Ok(result)
+        }
         Ok(BoardBinding::Unserved { absence, message }) => {
             Ok(crate::tools::ipc_unserved_result(absence, &message))
         }

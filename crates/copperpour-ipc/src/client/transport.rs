@@ -103,6 +103,9 @@ pub struct KiCadIpcClient {
     pub(super) accepted_change: std::sync::Arc<std::sync::OnceLock<String>>,
     /// Between an accepted `BeginCommit` and the next `EndCommit`.
     pub(super) commit_open: std::sync::atomic::AtomicBool,
+    /// A later drop can invalidate a payload built from these reads, even
+    /// when another tool call performs the drop.
+    pub(super) staged_read: std::sync::OnceLock<String>,
 }
 
 /// `kiapi.common.commands.GetItems` → `GetItems`.
@@ -162,6 +165,7 @@ impl KiCadIpcClient {
             recovery: None,
             accepted_change: Default::default(),
             commit_open: std::sync::atomic::AtomicBool::new(false),
+            staged_read: Default::default(),
         }
     }
 
@@ -200,13 +204,6 @@ impl KiCadIpcClient {
         } else {
             format!("ipc://{}", self.socket_path)
         }
-    }
-
-    pub(super) fn acquire_commit_gate(&self) -> Option<gate::CommitGuard> {
-        if self.socket_path.is_empty() {
-            return None;
-        }
-        Some(gate::EndpointGate::for_endpoint(&self.dial_url()).acquire_commit())
     }
 
     /// A fresh NNG dial can establish that the old peer is gone while a
@@ -297,13 +294,33 @@ impl KiCadIpcClient {
         }
 
         let dial_url = self.dial_url();
-        let _request_guard = gate::EndpointGate::for_endpoint(&dial_url)
-            .acquire_request(gate_deadline)
-            .map_err(|()| {
-                anyhow::Error::new(CommitGateTimeout {
-                    command: type_name.to_string(),
-                })
-            })?;
+        let gate = gate::EndpointGate::for_endpoint(&dial_url);
+        let request_guard = gate.acquire_request(gate_deadline).map_err(|()| {
+            anyhow::Error::new(CommitGateTimeout {
+                command: type_name.to_string(),
+            })
+        })?;
+        let command_kind = command_name(type_name);
+        let read = command_kind.starts_with("Get")
+            || matches!(
+                command_kind,
+                "Ping" | "SaveDocumentToString" | "CheckPadstackPresenceOnLayers"
+            );
+        let mut staged_pending = None;
+        if matches!(request_guard, gate::RequestGuard::Active(_)) {
+            if let Some(pending) = gate.pending() {
+                if !read {
+                    return Err(
+                        anyhow::Error::new(CommitBlocked).context(pending.blocked(type_name))
+                    );
+                }
+                if !matches!(command_kind, "Ping" | "GetOpenDocuments" | "GetVersion") {
+                    staged_pending = Some(pending.id);
+                }
+            } else if !read {
+                self.check_staged_read(type_name)?;
+            }
+        }
         // Subtract any time spent waiting at the gate from the receive budget.
         let recv_timeout = gate_deadline.map_or(recv_timeout, |end| {
             recv_timeout.min(end.saturating_duration_since(std::time::Instant::now()))
@@ -403,6 +420,13 @@ impl KiCadIpcClient {
                 format!("NNG send failed: {error}"),
             )
         })?;
+        // A failed dial leaves the busy drop pending. A lost reply cannot authorize another.
+        if command_kind == "EndCommit" {
+            gate.consume_drop_permission();
+        }
+        // Compare the old token only with the Begin reply. If it is lost,
+        // the next token may identify the instance that accepted Begin.
+        let before_begin = (command_kind == "BeginCommit").then(|| gate.take_instance());
 
         // NNG cancels a req0 request when recv times out; a second recv would
         // be IncorrectState. Keep ONE receive alive through both windows and
@@ -467,7 +491,11 @@ impl KiCadIpcClient {
             .ok_or_else(|| malformed("KiCad IPC response is missing its status".to_string()))?;
         let code = kiapi::common::ApiStatusCode::try_from(status.status)
             .map_err(|_| malformed("unknown response status code".to_string()))?;
-        if late {
+        if let Some(header) = response.header.filter(|h| !h.kicad_token.is_empty()) {
+            gate.observe_instance(&header.kicad_token, before_begin.as_deref());
+        }
+        // A late AS_BUSY still proves KiCad refused EndCommit before acting.
+        if late && !(command_kind == "EndCommit" && code == kiapi::common::ApiStatusCode::AsBusy) {
             // BeginCommit has no known id yet; EndCommit may have published.
             // Neither may be followed by a blind drop.
             if type_name.ends_with("BeginCommit") || type_name.ends_with("EndCommit") {
@@ -501,21 +529,16 @@ impl KiCadIpcClient {
         }
 
         debug!("[BETA] IPC ← OK");
-        let command = command_name(type_name);
+        if let Some(id) = staged_pending {
+            let _ = self.staged_read.set(id);
+        }
         // A change staged in an open commit lands only when the commit is
         // published, which `end_commit_reply` records.
         if !self.commit_open.load(std::sync::atomic::Ordering::SeqCst)
-            && !command.starts_with("Get")
-            && !matches!(
-                command,
-                "Ping"
-                    | "BeginCommit"
-                    | "EndCommit"
-                    | "SaveDocumentToString"
-                    | "CheckPadstackPresenceOnLayers"
-            )
+            && !read
+            && !matches!(command_kind, "BeginCommit" | "EndCommit")
         {
-            let _ = self.accepted_change.set(command.to_string());
+            let _ = self.accepted_change.set(command_kind.to_string());
         }
         Ok(response.message)
     }
@@ -959,20 +982,12 @@ mod accepted_change_tests {
     }
 
     #[test]
-    fn an_unverified_drop_does_not_turn_busy_into_a_safe_refusal() {
-        for (case, refused, is_busy) in [
-            ("before-publish", &[("GetItems", AsBusy)][..], true),
-            ("publish", &[("EndCommit", AsBusy)][..], true),
-            (
-                "other-operation-error",
-                &[("GetItems", AsBadRequest)][..],
-                false,
-            ),
-            (
-                "other-publish-error",
-                &[("EndCommit", AsBadRequest)][..],
-                false,
-            ),
+    fn an_unverified_drop_keeps_the_commit_uncertain_after_any_refusal() {
+        for (case, refused) in [
+            ("before-publish", &[("GetItems", AsBusy)][..]),
+            ("publish", &[("EndCommit", AsBusy)][..]),
+            ("other-operation-error", &[("GetItems", AsBadRequest)][..]),
+            ("other-publish-error", &[("EndCommit", AsBadRequest)][..]),
         ] {
             let (address, socket) = kicad(case, refused, "kiapi.common.commands.PingResponse");
             let client = KiCadIpcClient::new(address);
@@ -983,18 +998,13 @@ mod accepted_change_tests {
                 })
                 .unwrap_err();
             assert!(ApiStatusError::refused_before_any_change(&error).is_none());
-            match IpcFailure::from_error(error) {
-                IpcFailure::Uncertain(reason) if is_busy => {
-                    assert!(reason.contains("drop reply did not carry an EndCommitResponse"));
-                }
-                IpcFailure::Rejected {
-                    status: Some(status),
-                    ..
-                } if !is_busy => {
-                    assert_eq!(status, "AS_BAD_REQUEST");
-                }
-                failure => panic!("{case}: unexpected failure {failure:?}"),
-            }
+            let IpcFailure::Uncertain(reason) = IpcFailure::from_error(error) else {
+                panic!("{case}: unconfirmed rollback");
+            };
+            assert!(reason.contains("drop reply did not carry an EndCommitResponse"));
+            assert!(send(&client, "UpdateItems")
+                .unwrap_err()
+                .is::<IpcOutcomeUnknown>());
             socket.close();
         }
     }

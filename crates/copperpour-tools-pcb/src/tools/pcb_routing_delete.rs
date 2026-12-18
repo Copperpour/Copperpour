@@ -356,6 +356,9 @@ fn apply(
         return Ok(stale(path, "routing deletion"));
     }
     if ids.is_empty() {
+        if let Err(error) = client.check_staged_read(OPERATION) {
+            return Ok(super::pcb_via_positions::blocked_plan(&error, &ids));
+        }
         let mut result = body(false, "ipc_readback");
         result["unchanged"] = json!(true);
         return Ok(CallToolResult::json(&result));
@@ -385,6 +388,9 @@ fn apply(
         uncertain(OPERATION, "routing item", path, uuids, reason)
     };
     if let Err(error) = committed {
+        if let Some(result) = super::pcb_via_positions::commit_blocked(&error, &ids) {
+            return Ok(result);
+        }
         if error.downcast_ref::<IpcBatchRecovered>().is_some() {
             return Ok(crate::tools::ipc_recovered_result(&format!("{error:#}")));
         }

@@ -509,6 +509,7 @@ impl KiCadIpcClient {
         }
         let zones_before = self.get_teardrop_zones_in(document.clone())?;
         if edits.is_empty() {
+            self.check_staged_read("Set teardrop settings")?;
             return Ok(IpcTeardropApplyOutcome::Applied(IpcTeardropApplied {
                 readback: Vec::new(),
                 zones_after: zones_before.clone(),
@@ -646,7 +647,7 @@ impl KiCadIpcClient {
             Ok(footprint_pads::FootprintPadUpdate::Unchanged) => {
                 return uncertain("the footprint update path sent nothing".to_string())
             }
-            Ok(footprint_pads::FootprintPadUpdate::Refused(error)) => {
+            Ok(footprint_pads::FootprintPadUpdate::PreviousValues(error)) => {
                 if error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
                     return uncertain(format!("{error:#}"));
                 }

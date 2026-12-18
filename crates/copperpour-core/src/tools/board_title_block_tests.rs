@@ -445,6 +445,59 @@ async fn a_live_value_already_stored_sends_no_write() {
 }
 
 #[tokio::test]
+async fn a_live_noop_under_an_unresolved_commit_is_ipc_outcome_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = board_with(dir.path(), "board.kicad_pcb");
+    let kicad = live_kicad(&board, SetBehaviour::Store);
+    let mcp = handler(kicad._server.address()).await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&mcp);
+
+    // Without an unresolved commit, the matching value succeeds cleanly.
+    let clean = call(&mcp, &board, json!({ "revision": "B" })).await;
+    assert!(!clean.is_error, "{}", body(&clean));
+    assert_eq!(body(&clean)["changed"], json!([]));
+
+    // The mock answers BeginCommit with an empty ok reply, leaving an
+    // unresolved commit on this endpoint gate.
+    let seed_error = copperpour_ipc::client::KiCadIpcClient::new(kicad._server.address())
+        .run_commit("seed", |_| Ok(()))
+        .unwrap_err();
+    assert!(
+        seed_error.is::<copperpour_ipc::client::IpcOutcomeUnknown>(),
+        "{seed_error:#}"
+    );
+
+    let result = call(&mcp, &board, json!({ "revision": "B" })).await;
+    assert!(result.is_error, "{}", body(&result));
+    let body = body(&result);
+    assert_eq!(body["error"]["kind"], "ipc_outcome_unknown", "{body}");
+    assert_eq!(body["recovery"]["retry_safe"], false, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("staged changes")
+            || body["error"]["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("staged changes"),
+        "{body}"
+    );
+    #[cfg(feature = "issue-reporting")]
+    {
+        assert!(reporter.list_pending().is_empty(), "{body}");
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0, "{body}");
+    }
+    assert!(kicad
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(command, _)| *command == "get"));
+}
+
+#[tokio::test]
 async fn a_kicad_without_the_command_refuses_without_touching_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let board = board_with(dir.path(), "board.kicad_pcb");

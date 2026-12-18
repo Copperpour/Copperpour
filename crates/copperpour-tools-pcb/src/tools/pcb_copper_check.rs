@@ -2232,7 +2232,9 @@ mod transform_evidence_tests {
 mod served_tests {
     use crate::mcp::handler::McpHandler;
     use crate::test_support::MockIpcServer;
-    use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
+    use crate::tools::pcb_board::board_mock::{
+        item_responder, spawn_kicad_holding_board_with_reply_override, ItemStore,
+    };
     use copperpour_ipc::builders::{any_type_name, pack_any};
     use copperpour_ipc::proto::kiapi;
     use kiapi::board::commands as board_commands;
@@ -2513,12 +2515,13 @@ mod served_tests {
         capture: &Capture,
         answer: impl Fn(&prost_types::Any) -> Option<prost_types::Any> + Send + 'static,
     ) -> Kicad {
-        kicad_holding_store(capture, move |command, _| answer(command)).await
+        kicad_holding_store(capture, 0, move |command, _| answer(command)).await
     }
 
     /// As [`kicad_holding`], `answer` also given the store.
     async fn kicad_holding_store(
         capture: &Capture,
+        busy_ends: usize,
         answer: impl Fn(&prost_types::Any, &mut ItemStore) -> Option<prost_types::Any> + Send + 'static,
     ) -> Kicad {
         let dir = tempfile::tempdir().unwrap();
@@ -2532,12 +2535,23 @@ mod served_tests {
         }));
         let sent = Arc::new(Mutex::new(Vec::new()));
         let log = sent.clone();
-        let server = spawn_kicad_holding_items(&board, vec![], store.clone(), |_| {}, {
-            move |command, store| {
-                log.lock().unwrap().push(command_name(command));
-                answer(command, store)
-            }
-        });
+        let remaining = std::cell::Cell::new(busy_ends);
+        let server = spawn_kicad_holding_board_with_reply_override(
+            &board,
+            vec![],
+            move |command| {
+                let name = command_name(command);
+                if name != "GetOpenDocuments" {
+                    log.lock().unwrap().push(name);
+                }
+                if command.type_url.ends_with("EndCommit") && remaining.get() > 0 {
+                    remaining.set(remaining.get() - 1);
+                    return Some(crate::tools::pcb_routing_items::tests::busy_reply());
+                }
+                None
+            },
+            item_responder(vec![], store.clone(), |_| {}, answer),
+        );
         let handler = crate::test_handler(crate::tools::ServerConfig {
             ipc_address: server.address().to_string(),
             eager_toolsets: true,
@@ -4431,11 +4445,17 @@ mod served_tests {
 
     /// KiCad holding the #261 board, answering `FlipItems` as KiCad did:
     /// the footprints become the ones it held after the flip.
-    async fn flip_261_kicad() -> Kicad {
+    async fn flip_261_kicad(busy_ends: usize) -> Kicad {
         const AFTER: &[u8] = include_bytes!(
             "../../../copperpour-core/tests/fixtures/issue_261_flip_footprints_after.ipc.bin"
         );
-        kicad_holding_store(&FLIP_261, |command, store| {
+        kicad_holding_store(&FLIP_261, busy_ends, |command, store| {
+            if command_name(command) == "EndCommit(drop)" {
+                store.items =
+                    kiapi::common::commands::GetItemsResponse::decode(FLIP_261.footprints)
+                        .unwrap()
+                        .items;
+            }
             if any_type_name(command) != "kiapi.board.commands.FlipItems" {
                 return replay_from(&FLIP_261, command);
             }
@@ -4571,7 +4591,7 @@ mod served_tests {
     /// those, and only reads reach KiCad.
     #[tokio::test]
     async fn a_flip_onto_another_nets_copper_is_refused() {
-        let kicad = flip_261_kicad().await;
+        let kicad = flip_261_kicad(0).await;
         let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
         let (is_error, body) = kicad
             .call(
@@ -4617,7 +4637,7 @@ mod served_tests {
     /// flips nothing; allowed, the conflicts are flipped onto and reported.
     #[tokio::test]
     async fn a_flip_dry_runs_and_applies_allowed_conflicts() {
-        let kicad = flip_261_kicad().await;
+        let kicad = flip_261_kicad(0).await;
         let (is_error, body) = kicad
             .call(
                 "flip_component",
@@ -4663,7 +4683,7 @@ mod served_tests {
     /// are not tested where a flip would put them.
     #[tokio::test]
     async fn a_footprint_already_on_the_side_is_not_checked() {
-        let kicad = flip_261_kicad().await;
+        let kicad = flip_261_kicad(0).await;
         let (is_error, body) = kicad
             .call(
                 "flip_component",
@@ -4726,6 +4746,62 @@ mod served_tests {
             );
             kicad.assert_only_reads();
         }
+    }
+
+    #[tokio::test]
+    async fn a_staged_flip_cannot_confirm_the_requested_side() {
+        let kicad = flip_261_kicad(2).await;
+        let reports = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
+        let back = json!({"reference":"R1","layer":"B.Cu","allow_copper_conflicts":true});
+        let front = json!({"reference":"R1","layer":"F.Cu","allow_copper_conflicts":true});
+        let (failed, first) = kicad.call("flip_component", back.clone()).await;
+        assert!(failed, "{first}");
+        assert_eq!(first["error"]["kind"], "ipc_outcome_unknown", "{first}");
+        assert!(
+            first["message"]
+                .as_str()
+                .unwrap()
+                .contains("rollback also failed"),
+            "{first}"
+        );
+        assert_eq!(first["recovery"]["retry_safe"], false);
+        assert_eq!(held_layer(&kicad, "R1"), BoardLayer::BlBCu as i32);
+        let (failed, repeated) = kicad.call("flip_component", back).await;
+        assert!(failed, "{repeated}");
+        assert_eq!(repeated["error"]["kind"], "ipc_outcome_unknown");
+        assert!(repeated["message"]
+            .as_str()
+            .unwrap()
+            .contains("staged changes"));
+        assert_eq!(repeated["recovery"]["retry_safe"], false);
+        assert_eq!(
+            kicad.commits(),
+            ["BeginCommit", "EndCommit(commit)", "EndCommit(drop)"]
+        );
+
+        let (blocked, cleanup) = kicad
+            .call("edit_component", json!({"reference":"R1","value":"47k"}))
+            .await;
+        assert!(blocked, "{cleanup}");
+        assert_eq!(cleanup["error"]["kind"], "ipc_outcome_unknown", "{cleanup}");
+        assert!(cleanup["message"]
+            .as_str()
+            .unwrap()
+            .contains("staged changes"));
+        assert!(!kicad.sent("UpdateItems"));
+        assert_eq!(held_layer(&kicad, "R1"), BoardLayer::BlFCu as i32);
+        let (failed, fresh) = kicad.call("flip_component", front).await;
+        assert!(!failed && fresh["already_on_layer"] == true, "{fresh}");
+        assert_eq!(
+            kicad.commits(),
+            [
+                "BeginCommit",
+                "EndCommit(commit)",
+                "EndCommit(drop)",
+                "EndCommit(drop)"
+            ]
+        );
+        assert!(reports.captured().is_empty());
     }
 
     /// R1 just flipped to B.Cu: KiCad holds it there, but still answers its

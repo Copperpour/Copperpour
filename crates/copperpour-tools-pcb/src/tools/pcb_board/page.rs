@@ -44,6 +44,7 @@ fn set_title_block_over_ipc(
     let before = client.get_title_block_in(document.clone())?;
     let intended = update.applied_to(&before);
     if intended == before {
+        client.check_staged_read("set_board_title_block")?;
         return Ok(TitleBlockIpcOutcome::Applied {
             after: Box::new(before),
             changed: Vec::new(),

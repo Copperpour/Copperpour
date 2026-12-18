@@ -2101,6 +2101,10 @@ fn apply(
             .iter()
             .all(|(id, was)| after.get(id) == Some(&was.as_sent()))
     {
+        if let Err(error) = client.check_staged_read(TOOL) {
+            let ids: Vec<_> = before.into_keys().collect();
+            return Ok(super::pcb_via_positions::blocked_plan(&error, &ids));
+        }
         return Ok(report(
             &before,
             None,
@@ -2135,6 +2139,9 @@ fn apply(
     });
     let uncertain = |ids: &[String], reason: String| uncertain(TOOL, "item", path, ids, reason);
     if let Err(error) = committed {
+        if let Some(result) = super::pcb_via_positions::commit_blocked(&error, &named) {
+            return Ok(result);
+        }
         // A dropped grouped update is reported as the drop below is.
         if error.downcast_ref::<IpcBatchRecovered>().is_some() && !groups_sent {
             return Ok(crate::tools::ipc_recovered_result(&format!("{error:#}")));

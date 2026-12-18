@@ -542,6 +542,9 @@ pub(super) async fn handle_repair_corrupted_footprints(
                 }));
             }
             if repairs.is_empty() {
+                if !dry_run {
+                    client.check_staged_read("Repair corrupted footprints")?;
+                }
                 return Ok(json!({
                     "status": "noop",
                     "plan_revision": plan_revision,

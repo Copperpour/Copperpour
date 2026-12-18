@@ -18,11 +18,11 @@
 //!   thread increments a depth counter.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::Instant;
 
-static ENDPOINT_GATES: OnceLock<Mutex<HashMap<String, Weak<EndpointGate>>>> = OnceLock::new();
+static ENDPOINT_GATES: OnceLock<Mutex<HashMap<String, Arc<EndpointGate>>>> = OnceLock::new();
 
 pub(super) struct EndpointGate {
     state: Mutex<GateState>,
@@ -35,6 +35,8 @@ struct GateState {
     commit_depth: usize,
     waiting_commits: usize,
     active_requests: usize,
+    instance: String,
+    pending: Option<super::commit::PendingCommit>,
 }
 
 pub(super) struct CommitGuard {
@@ -59,13 +61,43 @@ impl EndpointGate {
             .get_or_init(|| Mutex::new(HashMap::new()))
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(gate) = gates.get(dial_url).and_then(Weak::upgrade) {
-            return gate;
+        if let Some(gate) = gates.get(dial_url) {
+            return Arc::clone(gate);
         }
-        gates.retain(|_, weak| weak.strong_count() > 0);
+        // A later tool call constructs a fresh client for the same endpoint.
+        gates.retain(|_, gate| Arc::strong_count(gate) > 1 || gate.pending().is_some());
         let gate = Arc::new(Self::new());
-        gates.insert(dial_url.to_string(), Arc::downgrade(&gate));
+        gates.insert(dial_url.to_string(), Arc::clone(&gate));
         gate
+    }
+
+    pub(super) fn pending(&self) -> Option<super::commit::PendingCommit> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending
+            .clone()
+    }
+
+    pub(super) fn consume_drop_permission(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pending) = &mut state.pending {
+            pending.busy_drop = false;
+        }
+    }
+
+    pub(super) fn take_instance(&self) -> String {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut state.instance)
+    }
+
+    pub(super) fn observe_instance(&self, token: &str, before_begin: Option<&str>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = before_begin.unwrap_or(&state.instance);
+        if !previous.is_empty() && previous != token {
+            state.pending = None;
+        }
+        token.clone_into(&mut state.instance);
     }
 
     pub(super) fn acquire_commit(self: &Arc<Self>) -> CommitGuard {
@@ -133,6 +165,20 @@ impl EndpointGate {
         }
         state.active_requests += 1;
         Ok(RequestGuard::Active(Arc::clone(self)))
+    }
+}
+
+impl CommitGuard {
+    pub(super) fn pending(&self) -> Option<super::commit::PendingCommit> {
+        self.gate.pending()
+    }
+
+    pub(super) fn set_pending(&self, pending: Option<super::commit::PendingCommit>) {
+        self.gate
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending = pending;
     }
 }
 

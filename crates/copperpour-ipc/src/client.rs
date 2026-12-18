@@ -45,7 +45,7 @@ mod transport;
 
 // Re-exports keep every public path on `client::` exactly where it was before
 // the module split (issue #742): nothing caller-visible moves.
-pub use commit::IpcBatchRecovered;
+pub use commit::{CommitBlocked, IpcBatchRecovered, UnexpectedCommitReply};
 pub use errors::{
     ambiguous_endpoint_message, is_commit_gate_timeout, is_transport_unreachable,
     unreachable_candidates, unreachable_reason, ApiStatusError, BoardTargetError,

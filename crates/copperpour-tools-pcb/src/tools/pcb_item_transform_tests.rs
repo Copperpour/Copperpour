@@ -360,6 +360,7 @@ struct Faults {
     refuse_restore_delete: bool,
     failed_restore: bool,
     failed_drop: bool,
+    busy_drop: bool,
     /// `GetItemsById` answers changed by this once an update was sent.
     misread: Option<Misread>,
     /// `GetItemsById` finds nothing inside the first commit.
@@ -1100,6 +1101,7 @@ impl Scene {
         let path = dir.path().join(state.capture.board_name);
         std::fs::write(&path, state.capture.board).unwrap();
         let unreadable = state.faults.groups_unreadable;
+        let busy_drop = std::cell::Cell::new(state.faults.busy_drop);
         let state = std::sync::Arc::new(Mutex::new(state));
         let held = state.clone();
         let server = spawn_kicad_holding_board_with_reply_override(
@@ -1109,7 +1111,10 @@ impl Scene {
             } else {
                 vec![]
             },
-            |_| None,
+            move |command| {
+                (command.type_url.ends_with("EndCommit") && busy_drop.replace(false))
+                    .then(super::super::pcb_routing_items::tests::busy_reply)
+            },
             move |command| answer(&mut held.lock().unwrap(), command),
         );
         let handler = crate::test_handler(crate::tools::ServerConfig {
@@ -3223,6 +3228,32 @@ async fn a_board_changed_between_the_dry_run_and_the_apply_refuses() {
         assert_eq!(result["error"]["kind"], "stale_target");
         scene.assert_no_writes();
     }
+}
+
+#[tokio::test]
+async fn cleanup_blocks_a_transform_prepared_before_the_drop() {
+    let mut state = State::of(&ISSUE_96);
+    state.faults.busy_drop = true;
+    let scene = Scene::new(state).await;
+    let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+    super::super::pcb_routing_items::tests::leave_busy_drop(&scene._server, &scene.path);
+    let (failed, noop) = scene.apply(whole_board(json!({"x": 0, "y": 0}))).await;
+    assert!(failed, "{noop}");
+    assert_eq!(noop["error"]["kind"], "ipc_outcome_unknown", "{noop}");
+    assert!(noop["message"].as_str().unwrap().contains("staged changes"));
+    assert!(noop["uuids"].as_array().unwrap().contains(&json!(R1)));
+    assert_eq!(noop["outcome"]["retry"]["safe"], false);
+    let (error, body) = scene.apply(whole_board(json!({"x": 1, "y": 2}))).await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "ipc_outcome_unknown", "{body}");
+    assert!(body["message"].as_str().unwrap().contains("staged changes"));
+    assert_eq!(body["outcome"]["status"], "uncertain");
+    assert_eq!(body["outcome"]["retry"]["safe"], false);
+    assert!(reporter.captured().is_empty());
+    let state = scene.state.lock().unwrap();
+    assert_eq!(state.count("BeginCommit"), 1);
+    assert_eq!(state.count("EndCommit"), 1);
+    assert_eq!(state.count("UpdateItems") + state.count("DeleteItems"), 0);
 }
 
 #[tokio::test]

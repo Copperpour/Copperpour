@@ -473,6 +473,9 @@ async fn handle_save_project(
         // happened: either way the saved file is what shows the save.
         let lost_reply = match ipc.save_board() {
             Ok(()) => None,
+            Err(error) if error.is::<copperpour_ipc::client::CommitBlocked>() => {
+                return Ok(crate::tools::ipc_uncertain_result(&format!("{error:#}")));
+            }
             // Only the save's own reply: a lost reply to the lookup before
             // it means no save was sent.
             Err(error) => match error

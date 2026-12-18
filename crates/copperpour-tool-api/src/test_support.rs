@@ -691,6 +691,16 @@ pub mod board_mock {
         settle: impl Fn(&mut prost_types::Any) + Send + 'static,
         extra: impl Fn(&prost_types::Any, &mut ItemStore) -> Option<prost_types::Any> + Send + 'static,
     ) -> MockIpcServer {
+        spawn_kicad_holding_board(board, item_responder(nets, store, settle, extra))
+    }
+
+    /// The same item replies for a board mock that also overrides API statuses.
+    pub fn item_responder(
+        nets: Vec<&'static str>,
+        store: std::sync::Arc<std::sync::Mutex<ItemStore>>,
+        settle: impl Fn(&mut prost_types::Any) + Send + 'static,
+        extra: impl Fn(&prost_types::Any, &mut ItemStore) -> Option<prost_types::Any> + Send + 'static,
+    ) -> impl Fn(&prost_types::Any) -> Option<prost_types::Any> + Send + 'static {
         use copperpour_ipc::builders::{any_is, pack_any};
         use kiapi::common::commands;
         use kiapi::common::types::KiCadObjectType as Kot;
@@ -723,7 +733,7 @@ pub mod board_mock {
                 error_message: String::new(),
             })
         };
-        spawn_kicad_holding_board(board, move |command| {
+        move |command| {
             let mut held = store.lock().unwrap();
             if let Some(answer) = extra(command, &mut held) {
                 return Some(answer);
@@ -868,7 +878,7 @@ pub mod board_mock {
                 ));
             }
             None
-        })
+        }
     }
 }
 

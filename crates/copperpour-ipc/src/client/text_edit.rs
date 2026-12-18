@@ -587,10 +587,19 @@ pub(super) enum Settled {
     },
 }
 
+/// A read of the previous values cannot turn an unknown outcome into a refusal.
+pub(super) fn readback_error(error: anyhow::Error, rejection: impl Into<String>) -> anyhow::Error {
+    if error.is::<IpcOutcomeUnknown>() {
+        error
+    } else {
+        error.context(rejection.into())
+    }
+}
+
 /// Decide an edit's outcome from the mutation result and readback evidence.
 ///
 /// `to_expected` lists differences from the requested state, `to_before`
-/// differences from the state before the edit; `None` means the readback
+/// differences from the state before the edit; `Err` means the readback
 /// itself failed with the given message.
 pub(super) fn settle(
     mutation: Result<()>,
@@ -598,6 +607,14 @@ pub(super) fn settle(
 ) -> Result<Settled> {
     Ok(match (mutation, readback) {
         (Ok(()), Ok((to_expected, _))) if to_expected.is_empty() => Settled::Applied,
+        (Err(error), _) if error.is::<CommitBlocked>() => return Err(error),
+        // An open commit can expose either state without proving publication or rollback.
+        (Err(error), Ok((to_expected, to_before)))
+            if error.is::<IpcOutcomeUnknown>()
+                && (to_expected.is_empty() || to_before.is_empty()) =>
+        {
+            return Err(error);
+        }
         // KiCad reported an error but the board holds exactly what was asked.
         (Err(error), Ok((to_expected, _))) if to_expected.is_empty() => {
             warn!("KiCad reported an error, but the board holds the request: {error:#}");
@@ -860,6 +877,7 @@ impl KiCadIpcClient {
         apply_field_edit(field, edit)?;
         let expected = slot_view(&edited, slot).context("the edited field has no view")?;
         if footprint_mismatches(&footprint, &edited).is_empty() {
+            self.check_staged_read("Edit footprint field")?;
             return Ok(IpcTextEditOutcome::Unchanged { current: before });
         }
 
@@ -1041,6 +1059,7 @@ impl KiCadIpcClient {
             .map(|(_, edited, _)| crate::builders::pack_any(edited, FOOTPRINT_INSTANCE))
             .collect();
         if to_send.is_empty() {
+            self.check_staged_read("Set footprint field style")?;
             let fields = planned
                 .iter()
                 .flat_map(|(original, _, slots)| views(original, slots))
@@ -1148,6 +1167,7 @@ impl KiCadIpcClient {
         apply_text_edit(&mut edited, edit)?;
         let expected = board_text_view(&edited);
         if board_text_mismatches(&before, &expected).is_empty() {
+            self.check_staged_read("Edit board text")?;
             return Ok(IpcTextEditOutcome::Unchanged { current: before });
         }
 
@@ -1466,6 +1486,18 @@ mod tests {
             text_state(&text).unwrap_err(),
             "KiCad sent no text angle".to_string()
         );
+    }
+
+    #[test]
+    fn settle_preserves_an_unknown_outcome_when_the_old_values_are_visible() {
+        let error = IpcOutcomeUnknown {
+            command: "EndCommit".into(),
+            reason: "rollback was not confirmed".into(),
+        };
+        assert!(matches!(
+            settle(Err(error.into()), Ok((vec!["layer".into()], vec![]))),
+            Err(error) if error.is::<IpcOutcomeUnknown>()
+        ));
     }
 
     #[test]

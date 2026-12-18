@@ -113,8 +113,8 @@ impl KiCadIpcClient {
     ///   is mutation identity, exactly like [`Self::move_footprint`]. A
     ///   reference several footprints carry, given without `kiid`, is refused
     ///   with their KIIDs, as `edit_footprint_in` refuses it.
-    /// * Already on the requested layer → a readback-derived no-op; no
-    ///   `FlipItems` call is made.
+    /// * Already on the requested layer → no `FlipItems` call. A staged
+    ///   read subject to rollback cannot confirm the layer.
     /// * Otherwise `FlipItems` is sent with `BFD_TOP_BOTTOM` (the same
     ///   Y-coordinate reflection the closed-board file fallback performs)
     ///   inside one KiCad commit/undo transaction. This method never saves.
@@ -166,6 +166,7 @@ impl KiCadIpcClient {
         let previous_layer = layer_enum_to_name(fp.layer).to_string();
 
         if fp.layer == target_board_layer as i32 {
+            self.check_staged_read("Flip footprint")?;
             return Ok(IpcFlipOutcome::Flipped {
                 reference: reference.to_string(),
                 kiid,
@@ -235,7 +236,8 @@ impl KiCadIpcClient {
         });
 
         if let Err(error) = commit_result {
-            if let Some(status) = ApiStatusError::from_error(&error)
+            if !error.is::<IpcOutcomeUnknown>()
+                && let Some(status) = ApiStatusError::from_error(&error)
                 && status.is_unsupported()
             {
                 let kicad_version = self.get_kicad_version().ok();
