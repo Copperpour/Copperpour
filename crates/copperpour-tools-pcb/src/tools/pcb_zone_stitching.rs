@@ -116,9 +116,9 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          unreadable item or an approximated pad outline limits the answer, or when the plan adds \
          copper on a board with copper text (text, text boxes, dimensions or visible fields on a \
          copper layer), whose extent is not checked: 'not_checked' names it and run_drc checks \
-         it. A board path that \
-         does not resolve is file_not_found, one that is not a file is invalid_argument, a board \
-         or .kicad_pro that does not read is malformed_file, a via size the caller gives that is \
+         it. A missing board or denied board or .kicad_pro read is file_not_found, a board path \
+         that is not a file is invalid_argument, a malformed board or .kicad_pro is \
+         malformed_file, a via size the caller gives that is \
          not above 0 and at most 25 mm, whose drill is not smaller than it, or that is below the \
          board's minimum through-hole drill, via diameter or annular width is invalid_argument, \
          and a net class whose via size breaks those is plan_blocked. The result is a proposal: \
@@ -2644,7 +2644,7 @@ impl Rules {
     /// The design rules of the sibling `.kicad_pro`, or KiCad's defaults
     /// when the board has none. A project that exists but is not UTF-8 or not
     /// JSON is refused as `malformed_file`: its rules are unknown, and no
-    /// default is substituted. Other read failures propagate (`handler_error`).
+    /// default is substituted. Denied reads return `file_not_found`.
     fn load(board_path: &Path) -> anyhow::Result<Result<Self, CallToolResult>> {
         let project = board_path.with_extension("kicad_pro");
         let mut rules = Rules {

@@ -94,7 +94,7 @@ fn read_file_or_refusal_classifies_ok_not_found_invalid_data_and_other_io() {
         "{body:?}"
     );
 
-    // Non-NotFound / non-InvalidData I/O errors (reading a directory) propagate as Err.
+    // Reading a directory is not a denied file read, even on Windows.
     let err = read_file_or_refusal(dir.path(), "Board file", "Cannot read board")
         .expect_err("directory read should propagate as anyhow::Error");
     assert!(!err.to_string().is_empty());
@@ -209,7 +209,7 @@ fn lock_directory_refusal_names_the_lock_directory_and_state_dir() {
 }
 
 #[test]
-fn sexp_read_refusal_in_chain_classifies_not_found_invalid_data_and_ignores_others() {
+fn sexp_read_refusal_in_chain_classifies_document_io_but_not_conflicts() {
     let path = Path::new("/tmp/test-board.kicad_pcb");
 
     let nf_err: anyhow::Error = copperpour_sexp::SexpError::Io(std::io::Error::new(
@@ -242,12 +242,83 @@ fn sexp_read_refusal_in_chain_classifies_not_found_invalid_data_and_ignores_othe
         sexp_read_refusal_in_chain(&conflict, path, "Board file", "Cannot read board").is_none()
     );
 
-    let perm: anyhow::Error = copperpour_sexp::SexpError::Io(std::io::Error::new(
-        std::io::ErrorKind::PermissionDenied,
-        "denied",
+    let perm = anyhow::Error::new(copperpour_sexp::SexpError::Io(
+        std::io::ErrorKind::PermissionDenied.into(),
     ))
-    .into();
-    assert!(sexp_read_refusal_in_chain(&perm, path, "Board file", "Cannot read board").is_none());
+    .context("reading board");
+    let refusal =
+        sexp_read_refusal_in_chain(&perm, path, "Board file", "Cannot read board").unwrap();
+    let body = parse_body(&refusal);
+    assert_eq!(body["error"]["kind"], "file_not_found");
+    assert_eq!(body["error"]["path"], path.display().to_string());
+    assert!(body["message"]
+        .as_str()
+        .unwrap()
+        .contains("read permissions"));
+}
+
+#[test]
+fn access_denied_is_not_an_absent_optional_file_or_a_lock_refusal() {
+    use copperpour_sexp::{DocumentReadError, SexpError};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rules.kicad_dru");
+    let denied = || SexpError::Io(std::io::ErrorKind::PermissionDenied.into());
+    let classify = |error, path: &Path| {
+        classify_staged_optional_file_read(Err(error), path, "Cannot read rules")
+    };
+    let refusal = classify(DocumentReadError::Document(denied()), &path)
+        .unwrap()
+        .unwrap_err();
+    let body = parse_body(&refusal);
+    assert_eq!(body["error"]["kind"], "file_not_found");
+    assert_eq!(body["error"]["path"], json!(path));
+    assert!(body["message"]
+        .as_str()
+        .unwrap()
+        .contains("do not assume it is missing"));
+    assert!(classify(DocumentReadError::Lock(denied()), &path).is_err());
+    assert!(classify(DocumentReadError::Document(denied()), dir.path()).is_err());
+}
+
+#[test]
+fn os_error_32_is_a_sharing_violation_only_on_windows() {
+    use copperpour_sexp::SexpError;
+    let dir = tempfile::tempdir().unwrap();
+    let path = &dir.path().join("board.kicad_pcb");
+    let error = || SexpError::Io(std::io::Error::from_raw_os_error(32));
+    let chained =
+        || sexp_read_refusal_in_chain(&error().into(), path, "Board file", "Cannot read board");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _held = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap();
+        assert_eq!(
+            std::fs::File::open(path).unwrap_err().raw_os_error(),
+            Some(32)
+        );
+        let direct = read_optional_file_or_refusal(path, "Cannot read board")
+            .unwrap()
+            .unwrap_err();
+        for refusal in [direct, chained().unwrap()] {
+            let body = parse_body(&refusal);
+            assert!(refusal.is_error);
+            assert_eq!(body["error"]["kind"], "file_not_found");
+            assert_eq!(body["error"]["path"], json!(path));
+            let message = body["message"].as_str().unwrap();
+            assert!(message.contains("Close the program"), "{body}");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let read = Err(copperpour_sexp::DocumentReadError::Document(error()));
+        assert!(classify_staged_optional_file_read(read, path, "Cannot read board").is_err());
+        assert!(chained().is_none());
+    }
 }
 
 #[tokio::test]

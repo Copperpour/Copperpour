@@ -11,6 +11,6 @@ restore a good copy of the sheet and retry. A parseable file that is not a
 before, it was listed as a sheet with no components. When Copperpour's
 document lock directory cannot be prepared, the call now returns `conflict`
 naming that directory, as `list_schematic_wires` and the component placers
-do; fix the directory or `COPPERPOUR_STATE_DIR` and retry. Other read
-failures, such as a sheet the server may not read, still return
-`handler_error`. Responses for valid schematics are unchanged.
+do; fix the directory or `COPPERPOUR_STATE_DIR` and retry. Denied sheet reads
+and Windows sharing violations return `file_not_found`; check access before
+retrying. Responses for valid schematics are unchanged.

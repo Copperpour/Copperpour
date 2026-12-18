@@ -40,7 +40,7 @@ use crate::tools::pcb_board::{
 use crate::tools::pcb_board_outline::mm_text;
 use crate::tools::pcb_components::{
     escape_sexp_string, normalize_root_angle, persist_board_replacement,
-    place_closed_board_footprints,
+    place_closed_board_footprints, read_closed_board,
 };
 use crate::tools::pcb_copper_check::{
     self, flatten_arc, segment_distance, via_diameter_nm, CheckOptions, Checked, Point,
@@ -59,8 +59,7 @@ use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::bounds::board_item_bounds;
 use copperpour_sexp::net::net_name;
 use copperpour_sexp::writer::{
-    apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, new_uuid,
-    read_consistent, SexpEdit,
+    apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, new_uuid, SexpEdit,
 };
 use prost::Message;
 use serde_json::{json, Value};
@@ -1791,9 +1790,9 @@ fn repeat_in_file(
 ) -> Result<Value, anyhow::Result<CallToolResult>> {
     use crate::tools::pcb_components::ClosedBoardError;
     let refuse = |error: ClosedBoardError| Err(error.into_result(board));
-    let content = match read_consistent(board) {
+    let content = match read_closed_board(board) {
         Ok(content) => content,
-        Err(error) => return refuse(ClosedBoardError::Io(error.into())),
+        Err(error) => return refuse(error),
     };
     let footprints = match file_footprints(&content) {
         Ok(footprints) => footprints,

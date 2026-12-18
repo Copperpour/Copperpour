@@ -104,18 +104,14 @@ pub fn is_directory_read_error(path: &std::path::Path, error: &copperpour_sexp::
 
 /// Read and parse a saved schematic sheet, returning its source and tree
 /// together so both come from the exact revision the caller acts on. A
-/// missing sheet is `file_not_found`, a directory is `invalid_argument` on
+/// missing or access-denied sheet is `file_not_found`, a directory is `invalid_argument` on
 /// `schematic`, and a non-UTF-8, unparseable, or non-`kicad_sch` sheet is
 /// `malformed_file` (#1416). This is the one staged read behind both the
 /// schematic analysis readers and [`load_schematic_or_refusal`], so they
 /// cannot classify the same damaged sheet differently.
 ///
-/// A lock-stage failure propagates as `Err` (`handler_error`, captured),
-/// even when it is `NotFound`: an unusable lock state root (for example
-/// `COPPERPOUR_STATE_DIR` under `/proc`) fails `create_dir_all` with ENOENT
-/// for a sheet that exists, so classifying it would report a missing sheet
-/// that is present and keep the failure out of issue capture. Other I/O
-/// errors propagate the same way, as in [`read_file_or_refusal`].
+/// A lock-stage failure propagates as `Err`, as in [`read_file_or_refusal`].
+/// Dispatch reports an unavailable lock directory as `conflict`.
 ///
 /// Do **not** use this helper for post-write readback: a failure after
 /// replacement must return `mutation_outcome_uncertain`, not a refusal.
