@@ -15,6 +15,8 @@ mod board_page_tests;
 #[cfg(test)]
 mod board_source_contract_tests;
 #[cfg(test)]
+mod board_stackup_table_tests;
+#[cfg(test)]
 mod board_title_block_tests;
 #[cfg(test)]
 mod bus_and_rules_writer_tests;

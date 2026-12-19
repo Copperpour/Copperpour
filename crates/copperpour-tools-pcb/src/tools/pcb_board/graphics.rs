@@ -182,6 +182,14 @@ pub(in crate::tools) fn graphic_json(
 /// read as one. Only the document read is classified: a failure to take
 /// Copperpour's own lock propagates, as in `read_file_or_refusal`.
 fn read_saved_board(board: &std::path::Path) -> anyhow::Result<Result<String, CallToolResult>> {
+    read_saved_board_for(board, "deleted")
+}
+
+/// As [`read_saved_board`], naming `action` in the refusal message.
+pub(in crate::tools) fn read_saved_board_for(
+    board: &std::path::Path,
+    action: &str,
+) -> anyhow::Result<Result<String, CallToolResult>> {
     use copperpour_sexp::{DocumentReadError, SexpError};
     let error = match copperpour_sexp::read_consistent_with_stage(board) {
         Ok(content) => return Ok(Ok(content)),
@@ -224,7 +232,7 @@ fn read_saved_board(board: &std::path::Path) -> anyhow::Result<Result<String, Ca
     };
     Ok(Err(CallToolResult::error_kind(
         kind,
-        format!("Nothing was deleted: {cause}. {recovery}"),
+        format!("Nothing was {action}: {cause}. {recovery}"),
     )))
 }
 

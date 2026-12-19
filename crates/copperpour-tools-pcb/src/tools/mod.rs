@@ -1,6 +1,7 @@
 mod board_mask_settings;
 mod board_stackup;
 mod board_stackup_set;
+mod board_stackup_table;
 #[cfg(test)]
 mod copy_routing_pattern_tests;
 mod custom_rules;

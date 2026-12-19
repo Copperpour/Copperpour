@@ -1115,6 +1115,160 @@ pub fn board_text_with_style(
     }
 }
 
+/// Border and separator stroke width KiCad gives a generated stackup table
+/// (0.1 mm).
+pub const BOARD_TABLE_BORDER_WIDTH_NM: i64 = 100_000;
+
+/// Legacy cell text margin KiCad gives a generated stackup table cell
+/// (`0.1 / 2 + 1.27 * 0.75 = 1.0025 mm`).
+pub const BOARD_TABLE_CELL_MARGIN_NM: i64 = 1_002_500;
+
+/// Text glyph size KiCad gives a generated stackup table (1.5 mm).
+pub const BOARD_TABLE_TEXT_SIZE_NM: i64 = 1_500_000;
+
+/// Text stroke width KiCad gives a stackup table header cell (0.3 mm).
+pub const BOARD_TABLE_HEADER_STROKE_NM: i64 = 300_000;
+
+/// Text stroke width KiCad gives a stackup table data cell (0.2 mm).
+pub const BOARD_TABLE_DATA_STROKE_NM: i64 = 200_000;
+
+/// One cell of a board [`kiapi::board::types::Table`] message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardTableCellSpec {
+    pub text: String,
+    pub top_left_nm: (i64, i64),
+    pub bottom_right_nm: (i64, i64),
+    pub right_aligned: bool,
+    pub header: bool,
+}
+
+/// Parameters for building a [`kiapi::board::types::Table`] message.
+pub struct BoardTableSpec<'a> {
+    pub layer: &'a str,
+    pub column_count: i32,
+    pub column_widths_nm: &'a [i32],
+    pub row_heights_nm: &'a [i32],
+    pub cells: &'a [BoardTableCellSpec],
+}
+
+/// Build a `kiapi.board.types.Table` protobuf message for `CreateItems`.
+///
+/// Validates `layer` with [`try_layer_from_name`] so an unknown name is
+/// refused before it can become `BL_UNDEFINED`.
+pub fn build_board_table(spec: &BoardTableSpec<'_>) -> anyhow::Result<kiapi::board::types::Table> {
+    use kiapi::board::types::{BoardTextBox, Table, TableCell, TableStrokeMode};
+    use kiapi::common::types::{
+        Angle, Distance, HorizontalAlignment, LockedState, StrokeAttributes, StrokeLineStyle,
+        TextAttributes, TextBox, Vector2, VerticalAlignment,
+    };
+
+    let layer = try_layer_from_name(spec.layer)?;
+    let cols = usize::try_from(spec.column_count)
+        .ok()
+        .filter(|&c| c > 0)
+        .ok_or_else(|| anyhow::anyhow!("table column_count must be positive"))?;
+    anyhow::ensure!(
+        spec.column_widths_nm.len() == cols,
+        "table has {} column widths for {cols} columns",
+        spec.column_widths_nm.len()
+    );
+    let expected_cells = cols * spec.row_heights_nm.len();
+    anyhow::ensure!(
+        spec.cells.len() == expected_cells,
+        "table has {} cells for {expected_cells} grid slots",
+        spec.cells.len()
+    );
+
+    let stroke = || StrokeAttributes {
+        width: Some(Distance {
+            value_nm: BOARD_TABLE_BORDER_WIDTH_NM,
+        }),
+        style: StrokeLineStyle::SlsDefault as i32,
+        color: None,
+    };
+    let margin = || Distance {
+        value_nm: BOARD_TABLE_CELL_MARGIN_NM,
+    };
+
+    let cells = spec
+        .cells
+        .iter()
+        .map(|cell| TableCell {
+            text_box: Some(BoardTextBox {
+                id: None,
+                textbox: Some(TextBox {
+                    top_left: Some(Vector2 {
+                        x_nm: cell.top_left_nm.0,
+                        y_nm: cell.top_left_nm.1,
+                    }),
+                    bottom_right: Some(Vector2 {
+                        x_nm: cell.bottom_right_nm.0,
+                        y_nm: cell.bottom_right_nm.1,
+                    }),
+                    attributes: Some(TextAttributes {
+                        font_name: String::new(),
+                        horizontal_alignment: if cell.right_aligned {
+                            HorizontalAlignment::HaRight as i32
+                        } else {
+                            HorizontalAlignment::HaLeft as i32
+                        },
+                        vertical_alignment: VerticalAlignment::VaCenter as i32,
+                        angle: Some(Angle { value_degrees: 0.0 }),
+                        line_spacing: 1.0,
+                        stroke_width: Some(Distance {
+                            value_nm: if cell.header {
+                                BOARD_TABLE_HEADER_STROKE_NM
+                            } else {
+                                BOARD_TABLE_DATA_STROKE_NM
+                            },
+                        }),
+                        italic: false,
+                        bold: false,
+                        underlined: false,
+                        visible: true,
+                        mirrored: false,
+                        multiline: true,
+                        keep_upright: false,
+                        size: Some(Vector2 {
+                            x_nm: BOARD_TABLE_TEXT_SIZE_NM,
+                            y_nm: BOARD_TABLE_TEXT_SIZE_NM,
+                        }),
+                    }),
+                    text: cell.text.clone(),
+                    border_enabled: true,
+                    margin_left: Some(margin()),
+                    margin_top: Some(margin()),
+                    margin_right: Some(margin()),
+                    margin_bottom: Some(margin()),
+                }),
+                layer: layer as i32,
+                locked: LockedState::LsUnlocked as i32,
+                parent: None,
+                knockout: false,
+            }),
+            column_span: 1,
+            row_span: 1,
+        })
+        .collect();
+
+    Ok(Table {
+        id: None,
+        column_count: spec.column_count,
+        column_widths: spec.column_widths_nm.to_vec(),
+        row_heights: spec.row_heights_nm.to_vec(),
+        layer: layer as i32,
+        locked: LockedState::LsUnlocked as i32,
+        cells,
+        external_border: TableStrokeMode::TsmEnabled as i32,
+        header_separator: TableStrokeMode::TsmEnabled as i32,
+        border_stroke: Some(stroke()),
+        row_separators: TableStrokeMode::TsmEnabled as i32,
+        column_separators: TableStrokeMode::TsmEnabled as i32,
+        separators_stroke: Some(stroke()),
+        parent: None,
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1578,6 +1732,151 @@ pub(crate) mod tests {
         let error = try_layer_from_name("Not.A.Layer").expect_err("must refuse");
         let message = format!("{error:#}");
         assert!(message.contains("Not.A.Layer"), "{message}");
+    }
+
+    #[test]
+    fn build_board_table_sets_kicad_defaults_and_refuses_unknown_layer() {
+        use kiapi::board::types::{BoardLayer, TableStrokeMode};
+        use kiapi::common::types::{
+            HorizontalAlignment, LockedState, StrokeLineStyle, VerticalAlignment,
+        };
+
+        let cells = [
+            BoardTableCellSpec {
+                text: "Layer Name".to_string(),
+                top_left_nm: (10_000_000, 20_000_000),
+                bottom_right_nm: (30_000_000, 24_000_000),
+                right_aligned: false,
+                header: true,
+            },
+            BoardTableCellSpec {
+                text: "Thickness".to_string(),
+                top_left_nm: (30_000_000, 20_000_000),
+                bottom_right_nm: (50_000_000, 24_000_000),
+                right_aligned: false,
+                header: true,
+            },
+            BoardTableCellSpec {
+                text: "F.Cu".to_string(),
+                top_left_nm: (10_000_000, 24_000_000),
+                bottom_right_nm: (30_000_000, 28_000_000),
+                right_aligned: false,
+                header: false,
+            },
+            BoardTableCellSpec {
+                text: "0.035 mm".to_string(),
+                top_left_nm: (30_000_000, 24_000_000),
+                bottom_right_nm: (50_000_000, 28_000_000),
+                right_aligned: true,
+                header: false,
+            },
+        ];
+        let table = build_board_table(&BoardTableSpec {
+            layer: "Dwgs.User",
+            column_count: 2,
+            column_widths_nm: &[20_000_000, 20_000_000],
+            row_heights_nm: &[4_000_000, 4_000_000],
+            cells: &cells,
+        })
+        .expect("table builds");
+
+        assert!(table.id.is_none());
+        assert_eq!(table.layer, BoardLayer::BlDwgsUser as i32);
+        assert_eq!(table.locked, LockedState::LsUnlocked as i32);
+        assert_eq!(table.column_count, 2);
+        assert_eq!(table.external_border, TableStrokeMode::TsmEnabled as i32);
+        assert_eq!(table.header_separator, TableStrokeMode::TsmEnabled as i32);
+        assert_eq!(table.row_separators, TableStrokeMode::TsmEnabled as i32);
+        assert_eq!(table.column_separators, TableStrokeMode::TsmEnabled as i32);
+        let border = table.border_stroke.expect("border stroke");
+        assert_eq!(border.width.unwrap().value_nm, 100_000);
+        assert_eq!(border.style, StrokeLineStyle::SlsDefault as i32);
+        assert!(border.color.is_none());
+
+        let header = table.cells[0].text_box.as_ref().expect("header cell");
+        assert_eq!(header.layer, BoardLayer::BlDwgsUser as i32);
+        assert_eq!(table.cells[0].column_span, 1);
+        assert_eq!(table.cells[0].row_span, 1);
+        let header_tb = header.textbox.as_ref().expect("header textbox");
+        assert!(header_tb.border_enabled);
+        assert_eq!(header_tb.margin_left.as_ref().unwrap().value_nm, 1_002_500);
+        let header_attrs = header_tb.attributes.as_ref().expect("header attrs");
+        assert_eq!(
+            header_attrs.horizontal_alignment,
+            HorizontalAlignment::HaLeft as i32
+        );
+        assert_eq!(
+            header_attrs.vertical_alignment,
+            VerticalAlignment::VaCenter as i32
+        );
+        assert_eq!(
+            header_attrs.stroke_width.as_ref().unwrap().value_nm,
+            300_000
+        );
+        assert_eq!(header_attrs.size.as_ref().unwrap().x_nm, 1_500_000);
+        let header_thickness_attrs = table.cells[1]
+            .text_box
+            .as_ref()
+            .unwrap()
+            .textbox
+            .as_ref()
+            .unwrap()
+            .attributes
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            header_thickness_attrs.horizontal_alignment,
+            HorizontalAlignment::HaLeft as i32,
+            "header cells stay left-aligned in KiCad"
+        );
+
+        let data = table.cells[3].text_box.as_ref().expect("data cell");
+        let data_attrs = data.textbox.as_ref().unwrap().attributes.as_ref().unwrap();
+        assert_eq!(
+            data_attrs.horizontal_alignment,
+            HorizontalAlignment::HaRight as i32
+        );
+        assert_eq!(data_attrs.stroke_width.as_ref().unwrap().value_nm, 200_000);
+
+        let err = build_board_table(&BoardTableSpec {
+            layer: "No.Such.Layer",
+            column_count: 2,
+            column_widths_nm: &[20_000_000, 20_000_000],
+            row_heights_nm: &[4_000_000, 4_000_000],
+            cells: &cells,
+        })
+        .expect_err("must refuse unknown layer");
+        assert!(format!("{err:#}").contains("No.Such.Layer"));
+
+        let err = build_board_table(&BoardTableSpec {
+            layer: "Dwgs.User",
+            column_count: 0,
+            column_widths_nm: &[],
+            row_heights_nm: &[4_000_000],
+            cells: &[],
+        })
+        .expect_err("must refuse non-positive column_count");
+        assert!(format!("{err:#}").contains("column_count"));
+
+        let err = build_board_table(&BoardTableSpec {
+            layer: "Dwgs.User",
+            column_count: 2,
+            column_widths_nm: &[20_000_000],
+            row_heights_nm: &[4_000_000, 4_000_000],
+            cells: &cells,
+        })
+        .expect_err("must refuse mismatched column_widths length");
+        assert!(format!("{err:#}").contains("column widths"));
+
+        let err = build_board_table(&BoardTableSpec {
+            layer: "Dwgs.User",
+            column_count: 2,
+            column_widths_nm: &[20_000_000, 20_000_000],
+            row_heights_nm: &[4_000_000, 4_000_000],
+            cells: &cells[..3],
+        })
+        .expect_err("must refuse mismatched cell count");
+        assert!(format!("{err:#}").contains("grid slots"));
     }
 
     #[test]

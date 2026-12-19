@@ -110,7 +110,7 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "pcb_text",
-        description: "List and edit placed board text and footprint reference/value fields in place",
+        description: "List and edit placed board text and footprint reference/value fields in place, and place KiCad's board stackup table",
         category: "pcb",
     },
     ToolsetMeta {

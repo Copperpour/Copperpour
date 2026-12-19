@@ -203,6 +203,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "add_schematic_table",
     "add_schematic_text",
     "add_sheet_pin",
+    "add_stackup_table",
     "add_symbol_pin",
     "add_via",
     "add_wire",
