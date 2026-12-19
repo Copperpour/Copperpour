@@ -149,23 +149,11 @@ pub(super) fn build_pcb(
         .iter()
         .map(|(key, name)| padstack(name, key))
         .collect::<Vec<_>>();
-    padstacks.extend(via_names.iter().map(|(rule, name)| {
-        dsn::Padstack {
-            name: name.clone(),
-            shapes: copper_layers
-                .iter()
-                .map(|layer| {
-                    dsn::Shape::Circle(dsn::Circle {
-                        layer: layer.clone(),
-                        diameter: rule.via_diameter_um as f64,
-                        offset: None,
-                    })
-                })
-                .collect(),
-            attach: Some(false),
-        }
-    }));
-    padstacks.sort_by(|left, right| left.name.cmp(&right.name));
+    padstacks.extend(
+        via_names
+            .iter()
+            .map(|(rule, name)| via_padstack(name, rule.via_diameter_um, copper_layers)),
+    );
 
     let nets = net_pins
         .iter()
@@ -230,6 +218,32 @@ pub(super) fn build_pcb(
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    // A locked via of another size than its class's via gets a padstack of its own size and
+    // drill, as KiCad's exporter registers one per size and drill
+    // (`specctra_export.cpp:1641-1666` at 10.0.8). Only the wiring names it: Freerouting
+    // writes the structure's and the classes' vias to the session's `library_out`
+    // (`Network.java:1502-1544`, `SesWriter.java:236-245` at v2.6.0) and leaves a `fix` via
+    // out of its routes (`SesWriter.java:325-327`), so the via list and the manifest keep the
+    // classes' vias alone.
+    let locked_via_names = locked_routing
+        .vias
+        .iter()
+        .filter_map(|via| {
+            let rule = net_rules.get(&via.net)?;
+            ((via.diameter_um, via.drill_um) != (rule.via_diameter_um, rule.via_drill_um))
+                .then_some((via.diameter_um, via.drill_um))
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .enumerate()
+        .map(|(index, size)| (size, format!("copperpour_locked_via_{:04}", index + 1)))
+        .collect::<BTreeMap<_, _>>();
+    padstacks.extend(
+        locked_via_names
+            .iter()
+            .map(|(&(diameter_um, _), name)| via_padstack(name, diameter_um, copper_layers)),
+    );
+    padstacks.sort_by(|left, right| left.name.cmp(&right.name));
     let fixed_vias = locked_routing
         .vias
         .iter()
@@ -237,14 +251,14 @@ pub(super) fn build_pcb(
             let rule = net_rules.get(&via.net).with_context(|| {
                 ExportRefusal::Profile(format!("locked via uses unknown routing net '{}'", via.net))
             })?;
-            if via.diameter_um != rule.via_diameter_um || via.drill_um != rule.via_drill_um {
-                bail!(ExportRefusal::Profile(format!(
-                    "locked via on net '{}' is {}:{} um, but its effective via rule is {}:{} um",
-                    via.net, via.diameter_um, via.drill_um, rule.via_diameter_um, rule.via_drill_um
-                )));
-            }
+            let size = (via.diameter_um, via.drill_um);
+            let name = if size == (rule.via_diameter_um, rule.via_drill_um) {
+                &via_names[*rule]
+            } else {
+                &locked_via_names[&size]
+            };
             Ok(dsn::Via {
-                name: via_names[*rule].clone(),
+                name: name.clone(),
                 x: via.x_um as f64,
                 y: via.y_um as f64,
                 net: via.net.clone(),
@@ -409,6 +423,24 @@ fn padstack(name: &str, key: &PadstackKey) -> dsn::Padstack {
     dsn::Padstack {
         name: name.to_string(),
         shapes,
+        attach: Some(false),
+    }
+}
+
+/// A through via's padstack: a circle of its diameter on every copper layer.
+fn via_padstack(name: &str, diameter_um: i64, copper_layers: &[String]) -> dsn::Padstack {
+    dsn::Padstack {
+        name: name.to_string(),
+        shapes: copper_layers
+            .iter()
+            .map(|layer| {
+                dsn::Shape::Circle(dsn::Circle {
+                    layer: layer.clone(),
+                    diameter: diameter_um as f64,
+                    offset: None,
+                })
+            })
+            .collect(),
         attach: Some(false),
     }
 }
