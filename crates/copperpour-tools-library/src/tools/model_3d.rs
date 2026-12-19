@@ -395,35 +395,38 @@ fn read_step_file_with_limit(
     path: &Path,
     max_bytes: u64,
 ) -> anyhow::Result<Result<String, CallToolResult>> {
-    use std::io::Read as _;
+    use std::io::{ErrorKind, Read as _};
     let classify = |err: std::io::Error| {
-        if err.kind() == std::io::ErrorKind::NotADirectory
-            || (err.kind() == std::io::ErrorKind::NotFound
-                && path
-                    .ancestors()
-                    .skip(1)
-                    .any(|a| std::fs::metadata(a).is_ok_and(|m| !m.is_dir())))
-        {
-            return Ok(Err(invalid_arg(
-                "path",
-                "parent path component is not a directory",
-            )));
-        }
-        if matches!(
-            err.kind(),
-            std::io::ErrorKind::InvalidFilename | std::io::ErrorKind::InvalidInput
-        ) {
-            return Ok(Err(invalid_arg(
-                "path",
-                format!("{err}. Choose a shorter, valid filename and retry."),
-            )));
-        }
-        crate::tools::classify_required_file_read(
-            Err(copperpour_sexp::SexpError::Io(err)),
-            path,
-            "STEP model",
-            "Cannot read STEP model",
-        )
+        let non_dir = || {
+            path.ancestors()
+                .skip(1)
+                .any(|a| std::fs::metadata(a).is_ok_and(|m| !m.is_dir()))
+        };
+        let is_eloop = (cfg!(target_os = "linux") && err.raw_os_error() == Some(40))
+            || (cfg!(any(
+                target_os = "macos",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd"
+            )) && err.raw_os_error() == Some(62));
+        let msg = match err.kind() {
+            ErrorKind::NotADirectory => "parent path component is not a directory".into(),
+            ErrorKind::NotFound if non_dir() => "parent path component is not a directory".into(),
+            ErrorKind::IsADirectory => "must name a regular file".into(),
+            _ if is_eloop => "path contains a symlink loop".into(),
+            ErrorKind::InvalidFilename | ErrorKind::InvalidInput => {
+                format!("{err}. Choose a shorter, valid filename and retry.")
+            }
+            _ => {
+                return crate::tools::classify_required_file_read(
+                    Err(copperpour_sexp::SexpError::Io(err)),
+                    path,
+                    "STEP model",
+                    "Cannot read STEP model",
+                );
+            }
+        };
+        Ok(Err(invalid_arg("path", msg)))
     };
     if let Ok(meta) = std::fs::metadata(path)
         && !meta.is_file()
@@ -837,21 +840,12 @@ mod tests {
 
         // Valid call reports exact metadata and all three coordinate frames.
         let body = err_body(call(json!({ "path": step_path, "offset": { "x": 1.5, "y": -2.0, "z": 0.5 }, "scale": { "x": 1.2 }, "rotate": { "z": 90.0 } })).await.unwrap());
+        assert_eq!(body["format"], "step");
+        assert_eq!(body["units"], "mm");
+        assert_eq!(body["source_length_unit"], "millimetre");
         assert_eq!(
-            (
-                &body["format"],
-                &body["units"],
-                &body["source_length_unit"],
-                &body["exact"],
-                &body["solid_count"]
-            ),
-            (
-                &json!("step"),
-                &json!("mm"),
-                &json!("millimetre"),
-                &json!(true),
-                &json!(1)
-            )
+            (&body["exact"], &body["solid_count"]),
+            (&json!(true), &json!(1))
         );
         assert_eq!(
             body["transform"]["scale"],
@@ -899,13 +893,18 @@ mod tests {
             assert_eq!(cap, 0, "{body}");
         }
         check(json!({}), "invalid_argument", "").await;
-        let wrl = dir.path().join("model.wrl");
+        let (wrl, child) = (dir.path().join("model.wrl"), valid.join("child.step"));
         check(json!({ "path": wrl }), "invalid_argument", "path").await;
-        let child = valid.join("child.step");
         check(json!({ "path": child }), "invalid_argument", "path").await;
         check(json!({ "path": missing }), "file_not_found", "").await;
         check(json!({ "path": broken }), "malformed_file", "").await;
         check(json!({ "path": non_utf8 }), "malformed_file", "").await;
+        #[cfg(unix)]
+        {
+            let loop_step = dir.path().join("loop.step");
+            std::os::unix::fs::symlink(&loop_step, &loop_step).unwrap();
+            check(json!({ "path": loop_step }), "invalid_argument", "path").await;
+        }
         let (is_err, body, cap) =
             crate::test_support::served_tool("get_3d_model_info", json!({ "path": too_long }))
                 .await;

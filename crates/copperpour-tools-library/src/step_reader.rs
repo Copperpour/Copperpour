@@ -1513,6 +1513,21 @@ impl<'a> Traversal<'a> {
         Ok(())
     }
 
+    fn visit_req_ref(
+        &mut self,
+        target: Option<u64>,
+        to_mm: Affine3,
+        st: &mut RepState,
+    ) -> Result<(), StepError> {
+        match target {
+            Some(id) => self.visit_item(id, to_mm, st),
+            None => {
+                self.reasons.insert("unsupported_geometry".into());
+                Ok(())
+            }
+        }
+    }
+
     fn visit_rep(
         &mut self,
         rep_id: u64,
@@ -1600,26 +1615,17 @@ impl<'a> Traversal<'a> {
                     "MANIFOLD_SOLID_BREP" | "FACETED_BREP" => {
                         saw_handled = true;
                         self.solid_count += 1;
-                        if let Some(sid) = c.ref_at(1) {
-                            self.visit_item(sid, to_mm, st)?;
-                        }
+                        self.visit_req_ref(c.ref_at(1), to_mm, st)?;
                     }
                     "BREP_WITH_VOIDS" => {
                         saw_handled = true;
                         self.solid_count += 1;
-                        match c.ref_at(1) {
-                            Some(sid) => self.visit_item(sid, to_mm, st)?,
-                            None => {
-                                self.reasons.insert("unsupported_geometry".into());
-                            }
-                        }
+                        self.visit_req_ref(c.ref_at(1), to_mm, st)?;
                         self.visit_ref_list(c, 2, to_mm, st)?;
                     }
                     "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL" => {
                         saw_handled = true;
-                        if let Some(sid) = c.ref_at(2) {
-                            self.visit_item(sid, to_mm, st)?;
-                        }
+                        self.visit_req_ref(c.ref_at(2), to_mm, st)?;
                     }
                     "SHELL_BASED_SURFACE_MODEL"
                     | "SHELL_BASED_WIREFRAME_MODEL"
@@ -1651,16 +1657,15 @@ impl<'a> Traversal<'a> {
                     "FACE" => {}
                     "FACE_BOUND" | "FACE_OUTER_BOUND" | "VERTEX_SHELL" => {
                         saw_handled = true;
-                        if let Some(lid) = c.ref_at(1) {
-                            self.visit_item(lid, to_mm, st)?;
-                        } else {
-                            self.reasons.insert("unsupported_geometry".into());
-                        }
+                        self.visit_req_ref(c.ref_at(1), to_mm, st)?;
                     }
                     "VERTEX_LOOP" => {
                         saw_handled = true;
-                        if let Some(vid) = c.ref_at(1) {
-                            self.visit_vertex(vid, to_mm, &mut st.verts)?;
+                        match c.ref_at(1) {
+                            Some(vid) => self.visit_vertex(vid, to_mm, &mut st.verts)?,
+                            None => {
+                                self.reasons.insert("unsupported_geometry".into());
+                            }
                         }
                     }
                     "POLY_LOOP" | "POLYLINE" => {
@@ -1680,9 +1685,7 @@ impl<'a> Traversal<'a> {
                     }
                     "ORIENTED_EDGE" => {
                         saw_handled = true;
-                        if let Some(eid) = c.ref_at(3) {
-                            self.visit_item(eid, to_mm, st)?;
-                        }
+                        self.visit_req_ref(c.ref_at(3), to_mm, st)?;
                     }
                     "EDGE_CURVE" => {
                         saw_handled = true;
@@ -1711,6 +1714,8 @@ impl<'a> Traversal<'a> {
                                 to_mm,
                                 &mut Vec::new(),
                             )?;
+                        } else {
+                            self.reasons.insert("unsupported_curves".into());
                         }
                     }
                     "VERTEX_POINT" => {
@@ -2764,6 +2769,7 @@ mod tests {
             ("#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=POLYLINE('',(#30,#999));", "#31", "dangling_references"),
             ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=POLY_LOOP('',(#30));\n#32=FACE_OUTER_BOUND('',#31,.T.);\n#33=FACE('',(#32,$));", "#33", "unsupported_geometry"),
             ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=POLYLINE('',(#30,$));", "#31", "unsupported_geometry"),
+            ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=VERTEX_LOOP('',$);\n#32=VERTEX_SHELL('',#31);", "#30,#32", "unsupported_geometry"),
             ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=CIRCLE('',#31,1.0);\n#33=CARTESIAN_POINT('',(1.,0.,0.));\n#35=VERTEX_POINT('',#33);\n#37=EDGE_CURVE('',#35,$,#32,.T.);", "#37", "unsupported_curves"),
         ] {
             let i = mm(b, r).unwrap();

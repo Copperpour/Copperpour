@@ -296,6 +296,12 @@ async fn assert_model_info_refusals(h: &McpHandler, dir: &Path, resistor: &Path,
     check(h, ovr, "invalid_argument", "scale").await;
     check(h, json!({ "path": absent }), "file_not_found", "").await;
     check(h, json!({ "path": &broken }), "malformed_file", "").await;
+    #[cfg(unix)]
+    {
+        let loop_step = dir.join("loop.step");
+        std::os::unix::fs::symlink(&loop_step, &loop_step).unwrap();
+        check(h, json!({ "path": loop_step }), "invalid_argument", "path").await;
+    }
     if extra {
         check(h, unk, "invalid_argument", "").await;
     }
