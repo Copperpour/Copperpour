@@ -107,6 +107,21 @@ fn same_items(observed: &BTreeMap<String, Item>, expected: &BTreeMap<String, Ite
         .all(|(id, item)| observed.get(id).is_some_and(|got| same_item(got, item)))
 }
 
+/// Read back `ids` and confirm the read did not observe staged state from a
+/// concurrent unresolved commit on this endpoint.
+fn settled_read_back(
+    client: &KiCadIpcClient,
+    document: &DocumentSpecifier,
+    #[cfg_attr(not(test), allow(unused_variables))] path: &Path,
+    ids: &[String],
+) -> anyhow::Result<BTreeMap<String, Item>> {
+    #[cfg(test)]
+    tests::before_settled_read_back(path);
+    let observed = read_back(client, document, ids)?;
+    client.check_staged_read(OPERATION)?;
+    Ok(observed)
+}
+
 fn classify_commit_transport_error(
     path: &Path,
     ids: &[String],
@@ -324,7 +339,7 @@ fn apply(
                 )],
             ));
         }
-        return Ok(match read_back(client, document, &ids) {
+        return Ok(match settled_read_back(client, document, path, &ids) {
             Ok(observed) if same_items(&observed, &before) => blocked(
                 OPERATION,
                 vec![format!("commit failed; original nets verified: {error:#}")],
@@ -343,12 +358,12 @@ fn apply(
         .map(|(id, item)| (id.clone(), item.clone()))
         .collect();
     let selected_ids: Vec<String> = planned.keys().cloned().collect();
-    let observed = match read_back(client, document, &selected_ids) {
+    let observed = match settled_read_back(client, document, path, &selected_ids) {
         Ok(observed) => observed,
         Err(error) => {
             return Ok(inspect_these(
                 &selected_ids,
-                format!("selected items cannot be read back: {error:#}"),
+                format!("selected items cannot be verified: {error:#}"),
             ));
         }
     };
@@ -426,7 +441,7 @@ fn apply(
         },
     );
     match restoration {
-        Ok(()) => match read_back(client, document, &selected_ids) {
+        Ok(()) => match settled_read_back(client, document, path, &selected_ids) {
             Ok(restored) if same_items(&restored, &selected) => {
                 let mut reasons = mismatched;
                 reasons.push(

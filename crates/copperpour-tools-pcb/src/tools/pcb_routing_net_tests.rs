@@ -795,3 +795,131 @@ async fn failed_or_unverified_net_override_restoration_is_uncertain() {
     assert_eq!(scene.writes(), (1, 0));
     assert_eq!(scene.state.lock().unwrap().drops, 1);
 }
+
+type ReadBackHook = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+static BEFORE_SETTLED_READ_HOOKS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, ReadBackHook>>,
+> = std::sync::OnceLock::new();
+
+pub(super) fn before_settled_read_back(path: &std::path::Path) {
+    let hook = BEFORE_SETTLED_READ_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(path)
+        .cloned();
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+struct BeforeSettledReadGuard(std::path::PathBuf);
+
+impl BeforeSettledReadGuard {
+    fn install(path: &std::path::Path, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        BEFORE_SETTLED_READ_HOOKS
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(path.to_path_buf(), std::sync::Arc::new(hook));
+        Self(path.to_path_buf())
+    }
+}
+
+impl Drop for BeforeSettledReadGuard {
+    fn drop(&mut self) {
+        if let Some(map) = BEFORE_SETTLED_READ_HOOKS.get() {
+            map.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&self.0);
+        }
+    }
+}
+
+fn inject_unresolved_commit_on_nth_read(
+    scene: &Scene,
+    trigger_on: usize,
+) -> BeforeSettledReadGuard {
+    let addr = scene._server.address().to_string();
+    let board = scene.path.clone();
+    let state = scene.state.clone();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    BeforeSettledReadGuard::install(&scene.path, move || {
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == trigger_on {
+            state.lock().unwrap().busy_drop = true;
+            let other = copperpour_ipc::client::KiCadIpcClient::new(&addr);
+            other.find_open_board(&board).unwrap();
+            let err = other
+                .run_commit::<()>("concurrent", |_| anyhow::bail!("refused"))
+                .unwrap_err();
+            assert!(
+                err.is::<copperpour_ipc::client::IpcOutcomeUnknown>(),
+                "{err:#}"
+            );
+        }
+    })
+}
+
+/// A concurrent unresolved commit opened after `EndCommit` marks the
+/// subsequent verification readback as staged; post-commit, failed-commit, and
+/// post-restoration readbacks must refuse to certify settled state and return
+/// `mutation_outcome_uncertain`.
+#[tokio::test]
+async fn staged_post_commit_failed_commit_and_restoration_readbacks_are_uncertain() {
+    // Post-commit verification sees staged state -> mutation_outcome_uncertain.
+    let scene = Scene::new(fixture()).await;
+    let _guard = inject_unresolved_commit_on_nth_read(&scene, 1);
+    let (_, error, body) = scene
+        .plan_and_apply(TOOL, json!({"net": "VCC", "nets": ["GND"]}))
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body}"
+    );
+    assert!(body.to_string().contains("staged changes"), "{body}");
+    assert_eq!(body["uuids"], json!([GND_TRACK_1, GND_TRACK_2, GND_VIA]));
+    drop(_guard);
+
+    // Failed-commit original-nets check sees staged state -> uncertain, not plan_blocked.
+    let mut state = fixture();
+    state.refuse = true;
+    let scene = Scene::new(state).await;
+    let _guard = inject_unresolved_commit_on_nth_read(&scene, 1);
+    let (_, error, body) = scene
+        .plan_and_apply(TOOL, json!({"net": "VCC", "nets": ["GND"]}))
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body}"
+    );
+    assert!(
+        body.to_string()
+            .contains("original nets could not be verified"),
+        "{body}"
+    );
+    assert_eq!(body["uuids"], json!([GND_TRACK_1, GND_TRACK_2, GND_VIA]));
+    drop(_guard);
+
+    // Post-restoration verification sees staged state -> uncertain, not plan_blocked.
+    let mut state = fixture();
+    state.override_net_on_publish = Some((GND_TRACK_1, "ROW1"));
+    let scene = Scene::new(state).await;
+    let _guard = inject_unresolved_commit_on_nth_read(&scene, 2);
+    let (_, error, body) = scene
+        .plan_and_apply(TOOL, json!({"net": "VCC", "nets": ["GND"]}))
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body}"
+    );
+    assert!(
+        body.to_string()
+            .contains("restoration could not be verified"),
+        "{body}"
+    );
+    assert_eq!(body["uuids"], json!([GND_TRACK_1, GND_TRACK_2, GND_VIA]));
+}
