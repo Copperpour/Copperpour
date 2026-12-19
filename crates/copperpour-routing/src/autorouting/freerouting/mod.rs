@@ -3264,7 +3264,8 @@ mod freerouting_tests {
 
     /// The unrouted classes are read from the export's own DSN, and only
     /// those: not `copperpour_class_*`, and not `(class_class` or `(classes`
-    /// lists. A KiCad-native DSN's quote parser line does not hide them.
+    /// lists, nor a keyword that only begins with `class`. A KiCad-native
+    /// DSN's quote parser line does not hide them.
     #[test]
     fn the_exports_unrouted_classes_are_found_in_its_dsn() {
         let board = std::path::Path::new("board.kicad_pcb");
@@ -3286,7 +3287,8 @@ mod freerouting_tests {
                        (class\tcopperpour_unrouted_0001)\n    \
                        (class copperpour_unrouted_0001 GND)\n    \
                        (class copperpour_class_0001 VCC)\n    \
-                       (class_class (classes copperpour_unrouted_0009 x))\n  )\n)";
+                       (class_class (classes copperpour_unrouted_0009 x))\n    \
+                       (classcopperpour_unrouted_0008 y)\n  )\n)";
         assert_eq!(
             unrouted_classes(written),
             ["copperpour_unrouted_0001", "copperpour_unrouted_0002"]
