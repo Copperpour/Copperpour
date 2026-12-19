@@ -11,8 +11,8 @@ use serde::Deserialize;
 use serde_json::json;
 use std::path::Path;
 
-fn xyz_schema(default: [f64; 3]) -> serde_json::Value {
-    json!({
+fn xyz_schema(default: [f64; 3], description: Option<&str>) -> serde_json::Value {
+    let mut schema = json!({
         "type": "object",
         "properties": {
             "x": { "type": "number", "default": default[0] },
@@ -21,7 +21,11 @@ fn xyz_schema(default: [f64; 3]) -> serde_json::Value {
         },
         "required": ["x", "y", "z"],
         "additionalProperties": false
-    })
+    });
+    if let Some(description) = description {
+        schema["description"] = json!(description);
+    }
+    schema
 }
 
 pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
@@ -49,9 +53,12 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                         "type": "object",
                         "properties": {
                             "path": { "type": "string" },
-                            "offset": xyz_schema([0.0, 0.0, 0.0]),
-                            "scale": xyz_schema([1.0, 1.0, 1.0]),
-                            "rotate": xyz_schema([0.0, 0.0, 0.0]),
+                            "offset": xyz_schema([0.0, 0.0, 0.0], None),
+                            "scale": xyz_schema([1.0, 1.0, 1.0], None),
+                            "rotate": xyz_schema(
+                                [0.0, 0.0, 0.0],
+                                Some("Rotation in degrees as stored in the .kicad_mod file; KiCad's 3D model dialog shows and edits these values with the opposite sign (-value)")
+                            ),
                             "visible": {
                                 "type": "boolean",
                                 "description": "Show the model in the 3D viewer (default true). In replace mode, omitted means: keep the visibility of the replaced model with the same path"
@@ -660,6 +667,19 @@ mod tests {
                 json!(["x", "y", "z"])
             );
         }
+        assert!(
+            item["properties"]["offset"].get("description").is_none(),
+            "offset must not carry rotation text"
+        );
+        assert!(
+            item["properties"]["scale"].get("description").is_none(),
+            "scale must not carry rotation text"
+        );
+        let rotate_desc = item["properties"]["rotate"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(rotate_desc.contains("opposite sign"), "{rotate_desc}");
+        assert!(rotate_desc.contains(".kicad_mod"), "{rotate_desc}");
     }
 
     #[test]

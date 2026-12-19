@@ -155,7 +155,7 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "model_3d",
-        description: "Generate approximate STEP package bodies and pin rows without external CAD tools",
+        description: "Generate approximate STEP package bodies and pin rows, and inspect STEP model extents and footprint placement without external CAD tools",
         category: "library",
     },
     // A toolset whose tools are all compiled out isn't listed (#210).

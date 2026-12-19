@@ -148,6 +148,8 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "search_3d_models",
     "search_footprints",
     "search_symbols",
+    // model_3d
+    "get_3d_model_info",
     // integration
     "get_jlcpcb_database_stats",
     "get_jlcpcb_part",

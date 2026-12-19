@@ -206,3 +206,174 @@ async fn step_model_kicad_assembly_and_independent_occt_oracle() {
     );
     println!("{}", String::from_utf8_lossy(&checked.stdout));
 }
+
+#[tokio::test]
+async fn get_3d_model_info_served_success_read_only_call_tool_and_refusals() {
+    let h = handler().await;
+    let resistor = copperpour_tool_api::test_support::fixture_path("models-3d/resistor.step");
+    let untransformed = call(&h, "get_3d_model_info", json!({ "path": resistor })).await;
+    assert_eq!(untransformed["is_error"], false, "{untransformed}");
+    assert_eq!(untransformed["format"], "step");
+    assert_eq!(untransformed["units"], "mm");
+    assert_eq!(untransformed["source_length_unit"], "millimetre");
+    assert_eq!(untransformed["exact"], true);
+    assert_eq!(untransformed["solid_count"], 1);
+    assert_eq!(untransformed["face_count"], 26);
+    assert_eq!(untransformed["edge_count"], 68);
+    assert_eq!(untransformed["vertex_count"], 44);
+
+    let transformed = call(
+        &h,
+        "get_3d_model_info",
+        json!({
+            "path": resistor,
+            "offset": { "x": 1.0, "y": -2.0, "z": 0.5 },
+            "scale": { "x": 2.0, "y": 1.0, "z": 1.0 },
+            "rotate": { "z": 90.0 }
+        }),
+    )
+    .await;
+    assert_eq!(transformed["is_error"], false, "{transformed}");
+    assert_eq!(transformed["exact"], true);
+    assert!(
+        (transformed["footprint_3d_bounds_mm"]["center"][0]
+            .as_f64()
+            .unwrap()
+            - 1.0)
+            .abs()
+            < 1e-9
+    );
+    assert!(
+        (transformed["footprint_2d_bounds_mm"]["center"][1]
+            .as_f64()
+            .unwrap()
+            - 2.0)
+            .abs()
+            < 1e-9
+    );
+
+    // Permitted through call_tool without write permission (read-only).
+    let via_call_tool = call(
+        &h,
+        "call_tool",
+        json!({
+            "name": "get_3d_model_info",
+            "arguments": { "path": resistor }
+        }),
+    )
+    .await;
+    assert_eq!(via_call_tool["is_error"], false, "{via_call_tool}");
+    assert_eq!(via_call_tool["solid_count"], 1);
+
+    // Expected refusals: schema-rejected (missing path / unknown key), handler-rejected
+    // (wrong extension / transform overflow), file_not_found, and malformed_file.
+    let dir = tempfile::tempdir().unwrap();
+    assert_model_info_refusals(&h, dir.path(), &resistor, true).await;
+}
+
+async fn assert_model_info_refusals(h: &McpHandler, dir: &Path, resistor: &Path, extra: bool) {
+    let broken = dir.join("broken.step");
+    std::fs::write(&broken, "not a step file").unwrap();
+    let (wrl, absent) = (dir.join("model.wrl"), dir.join("absent.step"));
+    let (child, long) = (
+        broken.join("child.step"),
+        dir.join(format!("{}.step", "a".repeat(300))),
+    );
+    let ovr = json!({ "path": resistor, "scale": { "x": 1e308 } });
+    let unk = json!({ "path": resistor, "unknown_key": true });
+    async fn check(h: &McpHandler, args: Value, kind: &str, field: &str) {
+        let res = call(h, "get_3d_model_info", args).await;
+        assert_eq!(res["is_error"], true, "{res}");
+        assert_eq!(res["error"]["kind"], kind, "{res}");
+        if !field.is_empty() {
+            assert_eq!(res["error"]["field"], field, "{res}");
+        }
+        assert!(res["message"].as_str().is_some_and(|m| !m.is_empty()));
+    }
+    check(h, json!({}), "invalid_argument", "").await;
+    check(h, json!({ "path": wrl }), "invalid_argument", "path").await;
+    check(h, json!({ "path": child }), "invalid_argument", "path").await;
+    check(h, ovr, "invalid_argument", "scale").await;
+    check(h, json!({ "path": absent }), "file_not_found", "").await;
+    check(h, json!({ "path": &broken }), "malformed_file", "").await;
+    #[cfg(unix)]
+    {
+        let loop_step = dir.join("loop.step");
+        std::os::unix::fs::symlink(&loop_step, &loop_step).unwrap();
+        check(h, json!({ "path": loop_step }), "invalid_argument", "path").await;
+    }
+    if extra {
+        check(h, unk, "invalid_argument", "").await;
+    }
+    let res = call(h, "get_3d_model_info", json!({ "path": long })).await;
+    let kind = res["error"]["kind"].as_str().unwrap_or_default();
+    let ok = kind == "invalid_argument" || (!cfg!(unix) && kind == "file_not_found");
+    assert!(res["is_error"] == true && ok, "{res}");
+    if kind == "invalid_argument" {
+        assert_eq!(res["error"]["field"], "path", "{res}");
+    }
+    assert!(res["message"].as_str().is_some_and(|m| !m.is_empty()));
+}
+
+#[cfg(feature = "issue-reporting")]
+#[tokio::test]
+async fn get_3d_model_info_refusals_do_not_capture_or_send_issue_reports() {
+    use copperpour_core::issue_reporting::{
+        IssueReporter, IssueReportingConfig, DEFAULT_SENTRY_DSN,
+    };
+    use sentry::protocol::Event;
+    use sentry::{Envelope, Transport, TransportFactory};
+    use std::sync::{Arc, Mutex};
+
+    struct RecordingTransport {
+        events: Arc<Mutex<Vec<Event<'static>>>>,
+    }
+    impl Transport for RecordingTransport {
+        fn send_envelope(&self, envelope: Envelope) {
+            if let Some(event) = envelope.event() {
+                self.events.lock().unwrap().push(event.clone());
+            }
+        }
+    }
+    struct RecordingFactory {
+        events: Arc<Mutex<Vec<Event<'static>>>>,
+    }
+    impl TransportFactory for RecordingFactory {
+        fn create_transport(&self, _options: &sentry::ClientOptions) -> Arc<dyn Transport> {
+            Arc::new(RecordingTransport {
+                events: self.events.clone(),
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let h = handler().await;
+    let reporter = Arc::new(IssueReporter::with_overrides(
+        IssueReportingConfig::default(),
+        None,
+        Some(dir.path().join("reports")),
+        Some(DEFAULT_SENTRY_DSN.to_string()),
+        Some(Arc::new(RecordingFactory {
+            events: events.clone(),
+        })),
+        "stdio".to_string(),
+        None,
+    ));
+    h.set_issue_reporter(reporter.clone());
+    let cfg = reporter.effective_config();
+    assert!(cfg.enabled && cfg.capture && !cfg.automatic);
+
+    let resistor = copperpour_tool_api::test_support::fixture_path("models-3d/resistor.step");
+    assert_model_info_refusals(&h, dir.path(), &resistor, false).await;
+
+    assert!(
+        reporter.list_pending().is_empty(),
+        "expected refusals must not add pending reports: {:?}",
+        reporter.list_pending()
+    );
+    assert!(
+        events.lock().unwrap().is_empty(),
+        "expected refusals must not send issue reports"
+    );
+}

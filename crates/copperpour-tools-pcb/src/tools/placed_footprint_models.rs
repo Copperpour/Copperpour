@@ -38,7 +38,10 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                     "properties": {
                         "path": { "type": "string" },
                         "offset_mm": { "$ref": "#/$defs/vector3Zero" },
-                        "rotation_degrees": { "$ref": "#/$defs/vector3Zero" },
+                        "rotation_degrees": {
+                            "$ref": "#/$defs/vector3Zero",
+                            "description": "Rotation in degrees as stored in the KiCad file/API; KiCad's 3D model dialog shows and edits these values with the opposite sign (-value)"
+                        },
                         "scale": { "$ref": "#/$defs/vector3One" },
                         "visible": { "type": "boolean", "default": true },
                         "opacity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 }
@@ -438,6 +441,16 @@ mod tests {
             models_revision(std::path::Path::new("board.kicad_pcb"), &snapshot("a.step")),
             models_revision(std::path::Path::new("board.kicad_pcb"), &snapshot("b.step"))
         );
+    }
+
+    #[test]
+    fn rotation_degrees_schema_clarifies_opposite_dialog_sign() {
+        let def = tool::<crate::tools::Standalone>();
+        let desc = def.input_schema["properties"]["model"]["properties"]["rotation_degrees"]
+            ["description"]
+            .as_str()
+            .unwrap();
+        assert!(desc.contains("opposite sign"), "{desc}");
     }
 
     #[test]
