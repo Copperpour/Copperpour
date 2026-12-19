@@ -2,14 +2,18 @@
 
 use super::{
     finite_nm, finite_number, finite_um, finite_um_f64, point_um, positive_um, snap_nm_um,
-    CopperZoneModel, FootprintModel, HoleIdentity, HoleModel, LiveFootprint, LockedRouting,
-    LockedTrackModel, LockedViaModel, ManifestPointUm, ManifestRuleArea, ManifestZoneCount,
-    NonCopperPadIdentity, NonCopperPadModel, PadModel, PadShape, PadstackKey, PinIdentity,
-    RuleAreaKind, RuleAreaModel, Side, SlotModel, UM_PER_MM,
+    CopperZoneModel, ExportRefusal, FootprintModel, HoleIdentity, HoleModel, LiveFootprint,
+    LockedRouting, LockedTrackModel, LockedViaModel, ManifestPointUm, ManifestRuleArea,
+    ManifestZoneCount, NonCopperPadIdentity, NonCopperPadModel, PadModel, PadShape, PadstackKey,
+    PinIdentity, RuleAreaKind, RuleAreaModel, Side, SlotModel, UM_PER_MM,
 };
 use anyhow::{bail, Context, Result};
 use copperpour_sexp::{parse_sexp, SexpNode};
 use std::collections::{BTreeMap, BTreeSet};
+
+fn profile_refusal(message: impl Into<String>) -> anyhow::Error {
+    ExportRefusal::Profile(message.into()).into()
+}
 
 pub(super) fn locked_routing(
     tree: &SexpNode,
@@ -24,35 +28,40 @@ pub(super) fn locked_routing(
             .filter(|arc| arc.find_str("locked") == Some("yes"))
             .count();
         if locked > 0 {
-            bail!(
+            return Err(profile_refusal(format!(
                 "unsupported first routing profile: board contains {locked} locked routed arc(s), which cannot be represented without approximation"
-            );
+            )));
         }
-        bail!(
+        return Err(profile_refusal(format!(
             "unsupported first routing profile: board contains {arc_count} existing routed arc(s)"
-        );
+        )));
     }
 
     let mut routing = LockedRouting::default();
     for segment in tree.find_all("segment") {
         if segment.find_str("locked") != Some("yes") {
-            bail!("unsupported first routing profile: board contains an existing track segment that is not locked");
+            return Err(profile_refusal(
+                "unsupported first routing profile: board contains an existing track segment that is not locked",
+            ));
         }
         let layer = segment
             .find_str("layer")
             .context("locked track segment has no layer")?
             .to_string();
         if !copper_layers.contains(&layer) {
-            bail!("locked track segment uses unsupported layer '{layer}'");
+            return Err(profile_refusal(format!(
+                "locked track segment uses unsupported layer '{layer}'"
+            )));
         }
         let net = segment
             .find("net")
-            .and_then(|node| resolve_net(node, net_table))
-            .context("locked track segment has no connected net")?;
+            .context("locked track segment has no net")?;
+        let net = resolve_net(net, net_table)
+            .ok_or_else(|| profile_refusal("locked track segment has no connected net"))?;
         let (start_x_um, start_y_um) = point_um(segment, "start")?;
         let (end_x_um, end_y_um) = point_um(segment, "end")?;
         if start_x_um == end_x_um && start_y_um == end_y_um {
-            bail!("locked track segment has zero length");
+            return Err(profile_refusal("locked track segment has zero length"));
         }
         routing.tracks.push(LockedTrackModel {
             start_x_um,
@@ -69,20 +78,27 @@ pub(super) fn locked_routing(
     }
     for via in tree.find_all("via") {
         if via.find_str("locked") != Some("yes") {
-            bail!("unsupported first routing profile: board contains an existing via that is not locked");
+            return Err(profile_refusal(
+                "unsupported first routing profile: board contains an existing via that is not locked",
+            ));
         }
         if let Some(kind) = via.find_str("type") {
-            bail!("unsupported locked via type '{kind}'; only through vias are supported");
+            return Err(profile_refusal(format!(
+                "unsupported locked via type '{kind}'; only through vias are supported"
+            )));
         }
         let layers = via
             .find("layers")
             .and_then(SexpNode::children)
-            .unwrap_or(&[])
+            .context("locked via has no layers")?
             .iter()
             .skip(1)
             .filter_map(SexpNode::as_str)
             .map(str::to_string)
             .collect::<Vec<_>>();
+        if layers.is_empty() {
+            bail!("locked via has no layers");
+        }
         // KiCad writes a through via's span as its two outer layers, on any
         // number of copper layers.
         let through = [
@@ -90,16 +106,15 @@ pub(super) fn locked_routing(
             copper_layers[copper_layers.len() - 1].clone(),
         ];
         if layers != through {
-            bail!(
+            return Err(profile_refusal(format!(
                 "unsupported locked via layer span [{}]; expected [{}]",
                 layers.join(", "),
                 through.join(", ")
-            );
+            )));
         }
-        let net = via
-            .find("net")
-            .and_then(|node| resolve_net(node, net_table))
-            .context("locked via has no connected net")?;
+        let net = via.find("net").context("locked via has no net")?;
+        let net = resolve_net(net, net_table)
+            .ok_or_else(|| profile_refusal("locked via has no connected net"))?;
         let (x_um, y_um) = point_um(via, "at")?;
         refuse_per_layer_padstack(
             via,
@@ -115,11 +130,13 @@ pub(super) fn locked_routing(
         )?;
         let drill = via.find("drill").context("locked via has no drill")?;
         if drill.get(1).and_then(SexpNode::as_str) == Some("oval") {
-            bail!("unsupported locked via with oval drill");
+            return Err(profile_refusal("unsupported locked via with oval drill"));
         }
         let drill_um = positive_um(drill.get_f64(1), "locked via drill")?;
         if drill_um >= diameter_um {
-            bail!("locked via drill is not smaller than its diameter");
+            return Err(profile_refusal(
+                "locked via drill is not smaller than its diameter",
+            ));
         }
         routing.vias.push(LockedViaModel {
             x_um,
@@ -169,7 +186,9 @@ pub(super) fn board_zones_and_rule_areas(
     for footprint in tree.find_all("footprint") {
         if !footprint.find_all("zone").is_empty() {
             let reference = footprint.property_value("Reference").unwrap_or("?");
-            bail!("unsupported routing profile: footprint {reference} contains a zone");
+            return Err(profile_refusal(format!(
+                "unsupported routing profile: footprint {reference} contains a zone"
+            )));
         }
     }
     let mut zones = Vec::new();
@@ -193,7 +212,9 @@ pub(super) fn board_zones_and_rule_areas(
                 .find("net")
                 .and_then(|node| resolve_net(node, net_table))
             {
-                bail!("unsupported routing profile: {label} cannot belong to net '{net}'");
+                return Err(profile_refusal(format!(
+                    "unsupported routing profile: {label} cannot belong to net '{net}'"
+                )));
             }
             let kind = rule_area_kind(zone, &label)?;
             let outline = zone_straight_outline(zone, &label, None, exact_rule_area_um)?;
@@ -207,8 +228,10 @@ pub(super) fn board_zones_and_rule_areas(
             let net = zone
                 .find("net")
                 .and_then(|node| resolve_net(node, net_table))
-                .with_context(|| {
-                    format!("unsupported routing profile: {label} has no net, which KiCad exports under an invented net name")
+                .ok_or_else(|| {
+                    profile_refusal(format!(
+                        "unsupported routing profile: {label} has no net, which KiCad exports under an invented net name"
+                    ))
                 })?;
             let outline = zone_straight_outline(zone, &label, Some(&net), finite_um)?;
             zones.push(CopperZoneModel {
@@ -249,7 +272,9 @@ fn zone_copper_layers(
         return Ok(copper_layers.to_vec());
     }
     if let Some(layer) = named.iter().find(|name| !copper_layers.contains(name)) {
-        bail!("unsupported routing profile: {label} is on '{layer}', which is not a copper layer of the board");
+        return Err(profile_refusal(format!(
+            "unsupported routing profile: {label} is on '{layer}', which is not a copper layer of the board"
+        )));
     }
     if named.iter().collect::<BTreeSet<_>>().len() != named.len() {
         bail!("{label} repeats a layer");
@@ -268,12 +293,15 @@ fn zone_straight_outline(
     coordinate_um: fn(Option<f64>, &str) -> Result<i64>,
 ) -> Result<Vec<(i64, i64)>> {
     let polygons = zone.find_all("polygon");
+    if polygons.is_empty() {
+        bail!("{label} has no polygon outline");
+    }
     if polygons.len() != 1 {
         let on_net = net.map_or_else(String::new, |net| format!(" on net '{net}'"));
-        bail!(
+        return Err(profile_refusal(format!(
             "unsupported routing profile: {label}{on_net} has {} outlines; an outline with a cutout is not exported",
             polygons.len()
-        );
+        )));
     }
     let points = polygons[0]
         .find("pts")
@@ -282,10 +310,10 @@ fn zone_straight_outline(
     let mut outline = Vec::with_capacity(points.len());
     for point in points.iter().skip(1) {
         if point.head() != Some("xy") {
-            bail!(
+            return Err(profile_refusal(format!(
                 "unsupported routing profile: {label} outline has a '{}' point; only straight edges are exported",
                 point.head().unwrap_or("?")
-            );
+            )));
         }
         let x = coordinate_um(point.get_f64(1), &format!("{label} x"))?;
         let y = coordinate_um(point.get_f64(2), &format!("{label} y"))?
@@ -308,7 +336,9 @@ pub(super) fn exact_rule_area_um(value: Option<f64>, label: &str) -> Result<i64>
     let mm = finite_number(value, label)?;
     let um = finite_um(Some(mm), label)?;
     if mm != um as f64 / UM_PER_MM {
-        bail!("unsupported routing profile: {label} must lie on the whole-micrometre grid; rule-area vertices are never rounded");
+        return Err(profile_refusal(format!(
+            "unsupported routing profile: {label} must lie on the whole-micrometre grid; rule-area vertices are never rounded"
+        )));
     }
     Ok(um)
 }
@@ -317,12 +347,16 @@ fn rule_area_kind(zone: &SexpNode, label: &str) -> Result<RuleAreaKind> {
     if let Some(placement) = zone.find("placement") {
         match placement.find_str("enabled") {
             Some("no") | None => {}
-            Some("yes") => bail!(
-                "unsupported routing profile: {label} enables room placement, which Specctra DSN keep-outs cannot represent"
-            ),
-            Some(other) => bail!(
-                "unsupported routing profile: {label} has unsupported placement mode '{other}'"
-            ),
+            Some("yes") => {
+                return Err(profile_refusal(format!(
+                    "unsupported routing profile: {label} enables room placement, which Specctra DSN keep-outs cannot represent"
+                )));
+            }
+            Some(other) => {
+                return Err(profile_refusal(format!(
+                    "unsupported routing profile: {label} has unsupported placement mode '{other}'"
+                )));
+            }
         }
     }
     let keepout = zone
@@ -332,12 +366,10 @@ fn rule_area_kind(zone: &SexpNode, label: &str) -> Result<RuleAreaKind> {
         match keepout.find_str(key) {
             Some("not_allowed") => Ok(true),
             Some("allowed") => Ok(false),
-            Some(other) => bail!(
+            Some(other) => Err(profile_refusal(format!(
                 "unsupported routing profile: {label} has unsupported keepout setting ({key} {other})"
-            ),
-            None => {
-                bail!("unsupported routing profile: {label} is missing keepout '{key}' rule")
-            }
+            ))),
+            None => bail!("unsupported routing profile: {label} is missing keepout '{key}' rule"),
         }
     };
     let keepout_tracks = flag("tracks")?;
@@ -346,9 +378,9 @@ fn rule_area_kind(zone: &SexpNode, label: &str) -> Result<RuleAreaKind> {
         if let Some(value) = keepout.find_str(key)
             && !matches!(value, "allowed" | "not_allowed")
         {
-            bail!(
-                    "unsupported routing profile: {label} has unsupported keepout setting ({key} {value})"
-                );
+            return Err(profile_refusal(format!(
+                "unsupported routing profile: {label} has unsupported keepout setting ({key} {value})"
+            )));
         }
     }
     match (keepout_tracks, keepout_vias) {
@@ -429,17 +461,20 @@ pub(super) fn copper_layers(tree: &SexpNode) -> Result<Vec<String>> {
         .filter(copperpour_sexp::layers::Layer::is_copper)
         .map(|layer| layer.name)
         .collect::<Vec<_>>();
+    if copper.is_empty() {
+        bail!("board layers table has no copper layers");
+    }
     let distinct = copper.iter().collect::<BTreeSet<_>>();
     let stack = copperpour_sexp::layers::CopperStack::from_layer_names(
         copper.iter().map(String::as_str),
     )
     .ok()
     .filter(|_| distinct.len() == copper.len())
-    .with_context(|| {
-        format!(
+    .ok_or_else(|| {
+        profile_refusal(format!(
             "unsupported routing profile: copper layers must be F.Cu, In1.Cu..In<N-2>.Cu and B.Cu, got [{}]",
             copper.join(", ")
-        )
+        ))
     })?;
     Ok(stack_layer_names(stack.count()))
 }
@@ -481,10 +516,16 @@ pub(super) fn footprints(
         let side = match layer {
             "F.Cu" => Side::Front,
             "B.Cu" => Side::Back,
-            _ => bail!("unsupported first routing profile: footprint on '{layer}'"),
+            _ => {
+                return Err(profile_refusal(format!(
+                    "unsupported first routing profile: footprint on '{layer}'"
+                )));
+            }
         };
         if footprint.find("clearance").is_some() {
-            bail!("unsupported first routing profile: footprint has a local clearance override");
+            return Err(profile_refusal(
+                "unsupported first routing profile: footprint has a local clearance override",
+            ));
         }
         let reference = footprint
             .property_value("Reference")
@@ -492,7 +533,9 @@ pub(super) fn footprints(
             .context("footprint has no Reference property")?
             .to_string();
         if !references.insert(reference.clone()) {
-            bail!("duplicate footprint reference '{reference}'");
+            return Err(profile_refusal(format!(
+                "duplicate footprint reference '{reference}'"
+            )));
         }
         let kiid = footprint
             .find_str("uuid")
@@ -570,7 +613,7 @@ pub(super) fn footprints(
                 .get(1)
                 .and_then(SexpNode::as_str)
                 .filter(|number| !number.is_empty())
-                .context("footprint contains an unnumbered pad")?
+                .ok_or_else(|| profile_refusal("footprint contains an unnumbered pad"))?
                 .to_string();
             // A repeated number is a separate physical pad; its UUID tells
             // it apart in the manifest (#338).
@@ -587,9 +630,9 @@ pub(super) fn footprints(
                 .and_then(SexpNode::as_str)
                 .context("pad has no type")?;
             if !matches!(pad_type, "smd" | "thru_hole") {
-                bail!(
+                return Err(profile_refusal(format!(
                     "unsupported first routing profile: pad {reference}-{number} has type '{pad_type}'"
-                );
+                )));
             }
             refuse_per_layer_padstack(pad, &format!("pad {reference}-{number}"))?;
             let shape = match pad.get(3).and_then(SexpNode::as_str) {
@@ -598,9 +641,11 @@ pub(super) fn footprints(
                 Some("roundrect") => PadShape::RoundRect,
                 Some("oval") => PadShape::Oval,
                 Some("custom") => PadShape::Custom,
-                Some(other) => bail!(
-                    "unsupported first routing profile: pad {reference}-{number} has shape '{other}'"
-                ),
+                Some(other) => {
+                    return Err(profile_refusal(format!(
+                        "unsupported first routing profile: pad {reference}-{number} has shape '{other}'"
+                    )));
+                }
                 None => bail!("pad {reference}-{number} has no shape"),
             };
             let at = pad.find("at").context("pad has no position")?;
@@ -635,14 +680,14 @@ pub(super) fn footprints(
                 })
                 .transpose()?;
             if pad.find("clearance").is_some() {
-                bail!(
+                return Err(profile_refusal(format!(
                     "unsupported first routing profile: pad {reference}-{number} has a local clearance override"
-                );
+                )));
             }
             if pad.find_str("remove_unused_layers") == Some("yes") {
-                bail!(
+                return Err(profile_refusal(format!(
                     "unsupported first routing profile: pad {reference}-{number} removes copper on unused layers"
-                );
+                )));
             }
             // KiCad files the copper's offset from the pad's position inside the drill,
             // `(drill ... (offset x y))`, for an SMD pad as `(drill (offset x y))`
@@ -662,7 +707,7 @@ pub(super) fn footprints(
             let layers = pad
                 .find("layers")
                 .and_then(SexpNode::children)
-                .unwrap_or(&[])
+                .with_context(|| format!("pad {reference}-{number} has no layers"))?
                 .iter()
                 .skip(1)
                 .filter_map(SexpNode::as_str)
@@ -684,10 +729,10 @@ pub(super) fn footprints(
                 } else if layers == [other.to_string()] {
                     (vec!["B.Cu".to_string()], None)
                 } else {
-                    bail!(
+                    return Err(profile_refusal(format!(
                         "unsupported SMD pad {reference}-{number}: copper layers are [{}]",
                         layers.join(", ")
-                    );
+                    )));
                 }
             } else {
                 // Every copper layer, as a wildcard or each listed once. KiCad
@@ -698,10 +743,10 @@ pub(super) fn footprints(
                     && layers.iter().collect::<BTreeSet<_>>()
                         == copper_layers.iter().collect::<BTreeSet<_>>();
                 if !(layers == ["*.Cu".to_string()] || listed_in_full) {
-                    bail!(
+                    return Err(profile_refusal(format!(
                         "unsupported through-hole pad {reference}-{number}: copper layers are [{}]",
                         layers.join(", ")
-                    );
+                    )));
                 }
                 let drill = drill.context("through-hole pad has no drill")?;
                 // `(drill d)` or `(drill oval x [y])`, in the pad's own frame. KiCad
@@ -758,13 +803,13 @@ pub(super) fn footprints(
                         String::new()
                     };
                     if shifted.is_empty() {
-                        bail!(
+                        return Err(profile_refusal(format!(
                             "pad {reference}-{number} {what} is not smaller than its copper size"
-                        );
+                        )));
                     }
-                    bail!(
+                    return Err(profile_refusal(format!(
                         "pad {reference}-{number} {what}{shifted} does not lie inside its copper"
-                    );
+                    )));
                 }
                 // A slot is recorded by its width, its shorter side.
                 (copper_layers.to_vec(), Some(drill_x_um.min(drill_y_um)))
@@ -803,7 +848,9 @@ pub(super) fn footprints(
         // A mounting hole is a footprint of holes alone; anything else
         // needs a pad to route to.
         if pads.is_empty() && holes.is_empty() {
-            bail!("footprint '{reference}' has no pads");
+            return Err(profile_refusal(format!(
+                "footprint '{reference}' has no pads"
+            )));
         }
         dsn_pin_names(&reference, &mut pads)?;
         pads.sort_by(|left, right| left.pin.cmp(&right.pin));
@@ -859,7 +906,9 @@ fn hole_model(
         .find("drill")
         .with_context(|| format!("{label} has no drill"))?;
     if drill.find("offset").is_some() {
-        bail!("unsupported first routing profile: {label} has a drill offset");
+        return Err(profile_refusal(format!(
+            "unsupported first routing profile: {label} has a drill offset"
+        )));
     }
     // `(drill d)` or `(drill oval x [y])`, in the pad's own frame; an oval drill
     // of equal sides is a round hole.
@@ -892,7 +941,9 @@ fn hole_model(
         .filter_map(SexpNode::as_str)
         .any(|layer| layer.ends_with(".Cu"));
     if has_copper_layer && (size_x_um > drill_x_um || size_y_um > drill_y_um) {
-        bail!("unsupported first routing profile: {label} has copper around its hole");
+        return Err(profile_refusal(format!(
+            "unsupported first routing profile: {label} has copper around its hole"
+        )));
     }
     let at = pad
         .find("at")
@@ -1016,9 +1067,9 @@ fn dsn_pin_names(reference: &str, pads: &mut [PadModel]) -> Result<()> {
             } else {
                 let alias = format!("{number}@{position}");
                 if by_number.contains_key(&alias) {
-                    bail!(
+                    return Err(profile_refusal(format!(
                         "footprint '{reference}' repeats pad number '{number}', and its DSN name '{alias}' is another pad's number"
-                    );
+                    )));
                 }
                 alias
             };
@@ -1081,7 +1132,9 @@ pub(super) fn roundrect_corner_radius_um(
         .and_then(SexpNode::children)
         .is_some_and(|corners| corners.len() > 1)
     {
-        bail!("unsupported first routing profile: pad {label} has chamfered corners");
+        return Err(profile_refusal(format!(
+            "unsupported first routing profile: pad {label} has chamfered corners"
+        )));
     }
     let ratio = finite_number(
         pad.find("roundrect_rratio")
@@ -1135,9 +1188,9 @@ fn resolve_net(net: &SexpNode, table: &BTreeMap<String, String>) -> Option<Strin
 fn refuse_per_layer_padstack(item: &SexpNode, label: &str) -> Result<()> {
     match item.find("padstack").map(|padstack| padstack.find_str("mode")) {
         None | Some(Some("normal")) => Ok(()),
-        Some(Some(mode)) => bail!(
+        Some(Some(mode)) => Err(profile_refusal(format!(
             "unsupported first routing profile: {label} has a '{mode}' padstack, which can shape copper layers differently"
-        ),
+        ))),
         Some(None) => {
             bail!("unsupported first routing profile: {label} has a padstack with no mode")
         }

@@ -167,6 +167,10 @@ async fn unserved_pcb_editor_returns_editor_unavailable_without_issue_report() {
                 }),
             ),
             (
+                "export_specctra_dsn",
+                json!({"board": board, "output": dir.path().join("board.dsn")}),
+            ),
+            (
                 "plan_specctra_ses_import",
                 json!({
                     "board": board,
@@ -219,6 +223,8 @@ async fn unserved_pcb_editor_returns_editor_unavailable_without_issue_report() {
                 "{tool} ({status:?})"
             );
             assert_eq!(std::fs::read(&board).unwrap(), board_before, "{tool}");
+            assert!(!dir.path().join("board.dsn").exists());
+            assert!(!dir.path().join("board.dsn.copperpour.json").exists());
         }
     }
 
@@ -242,6 +248,112 @@ async fn unserved_pcb_editor_returns_editor_unavailable_without_issue_report() {
         reports[0].payload.tool.as_deref(),
         Some("get_component_list")
     );
+}
+
+#[tokio::test]
+async fn dsn_export_reports_only_unexpected_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, _, _) = setup_temp_project(dir.path());
+    let output = dir.path().join("board.dsn");
+    let manifest = dir.path().join("board.dsn.copperpour.json");
+    let args = json!({"board":board, "output":output});
+    let tool = "export_specctra_dsn";
+    let server = crate::test_support::MockIpcServer::spawn("dsn-discovery", |_| {
+        status_reply(ApiStatusCode::AsBadRequest, "unexpected discovery error")
+    });
+    let (error, body, reports) = served_call(server.address(), tool, args.clone()).await;
+    assert!(
+        error && body.to_string().contains("unexpected discovery error"),
+        "{body}"
+    );
+    assert_eq!(body["error"]["kind"], "handler_error");
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].payload.tool.as_deref(), Some(tool));
+    assert!(!output.exists() && !manifest.exists());
+
+    let malformed = crate::test_support::MockIpcServer::spawn("dsn-no-status", |_| {
+        kiapi::common::ApiResponse::default()
+    });
+    let (error, body, reports) = served_call(malformed.address(), tool, args.clone()).await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    let message = body["message"].as_str().unwrap();
+    assert!(message.contains("missing its status"), "{body}");
+    assert!(!body.to_string().contains("mutation"), "{body}");
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].count, 1);
+    assert_eq!(reports[0].payload.tool.as_deref(), Some(tool));
+    assert!(!output.exists() && !manifest.exists());
+
+    // On Unix a file used as a parent fails resolution with ENOTDIR, not ENOENT.
+    #[cfg(unix)]
+    {
+        let mut bad_parent = args.clone();
+        bad_parent["board"] = json!(board.join("nested.kicad_pcb"));
+        let (error, body, reports) = served_call(server.address(), tool, bad_parent).await;
+        assert!(
+            error && body["message"].as_str().unwrap().contains("resolve board"),
+            "{body}"
+        );
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert_eq!(reports.len(), 1);
+        assert!(!output.exists() && !manifest.exists());
+    }
+
+    let mut missing = args.clone();
+    missing["board"] = json!(dir.path().join("missing.kicad_pcb"));
+    let mut empty = args.clone();
+    empty["manifest_output_path"] = json!("");
+    for (arguments, kind, diagnostic) in [
+        (missing, "file_not_found", "missing.kicad_pcb"),
+        (empty, "invalid_argument", "manifest_output_path"),
+    ] {
+        let (error, body, reports) = served_call(server.address(), tool, arguments).await;
+        assert!(
+            error && body["message"].as_str().unwrap().contains(diagnostic),
+            "{body}"
+        );
+        assert_eq!(body["error"]["kind"], kind, "{body}");
+        assert!(reports.is_empty() && !output.exists() && !manifest.exists());
+    }
+
+    let busy = crate::test_support::MockIpcServer::spawn("dsn-busy", |_| {
+        status_reply(ApiStatusCode::AsBusy, "busy")
+    });
+    let (error, body, reports) = served_call(busy.address(), tool, args.clone()).await;
+    assert!(
+        error && body["message"].as_str().unwrap().contains("busy"),
+        "{body}"
+    );
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert_eq!(body["error"]["operation"], tool);
+    assert!(reports.is_empty() && !output.exists() && !manifest.exists());
+
+    let other = dir.path().join("other.kicad_pcb");
+    std::fs::copy(&board, &other).unwrap();
+    let wrong = super::pcb_board::board_mock::spawn_kicad_holding_board(&other, |_| None);
+    let (error, body, reports) = served_call(wrong.address(), tool, args.clone()).await;
+    assert!(
+        error && body.to_string().contains("other.kicad_pcb"),
+        "{body}"
+    );
+    assert_eq!(body["error"]["kind"], "wrong_document", "{body}");
+    assert!(reports.is_empty() && !output.exists() && !manifest.exists());
+
+    let rules = board.with_extension("kicad_dru");
+    std::fs::write(&rules, [0xff]).unwrap();
+    let (error, body, reports) = served_call(server.address(), tool, args).await;
+    assert!(
+        error && body["message"].as_str().unwrap().contains("UTF-8"),
+        "{body}"
+    );
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert_eq!(
+        body["error"]["path"],
+        rules.canonicalize().unwrap().display().to_string()
+    );
+    assert!(reports.is_empty() && !output.exists() && !manifest.exists());
+    assert_eq!(std::fs::read_to_string(board).unwrap(), TWO_RESISTORS_PCB);
 }
 
 #[derive(Clone, Copy)]

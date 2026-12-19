@@ -2356,15 +2356,267 @@ fn zero_positive_rule_values_are_refused() {
 }
 
 #[test]
+fn malformed_snapshot_structure_stays_untyped() {
+    let missing_layers =
+        export_dsn(Path::new("board.kicad_pcb"), "(kicad_pcb)", &rules()).unwrap_err();
+    assert!(!missing_layers.is::<ExportRefusal>(), "{missing_layers:#}");
+    assert!(
+        missing_layers
+            .to_string()
+            .contains("board has no layers table"),
+        "{missing_layers:#}"
+    );
+
+    let locked = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.kicad_pcb"
+    )
+    .replace("\r\n", "\n");
+    let missing_start = locked.replacen("(start 100.5 50)", "", 1);
+    assert_ne!(missing_start, locked);
+    let error = export_dsn(Path::new("board.kicad_pcb"), &missing_start, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(error.to_string().contains("missing 'start'"), "{error:#}");
+
+    let missing_edge_start = locked.replacen("(start ", "(not_start ", 1);
+    assert_ne!(missing_edge_start, locked);
+    let error =
+        export_dsn(Path::new("board.kicad_pcb"), &missing_edge_start, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(
+        error.to_string().contains("Edge.Cuts line has no start"),
+        "{error:#}"
+    );
+
+    let close = locked.rfind(')').unwrap();
+    let missing_keepout_flag = format!(
+        "{}(zone (layer \"F.Cu\") (keepout (vias allowed)) (polygon (pts (xy 80 30) (xy 90 30) (xy 90 40))))\n{}",
+        &locked[..close],
+        &locked[close..]
+    );
+    let error = export_dsn(
+        Path::new("board.kicad_pcb"),
+        &missing_keepout_flag,
+        &rules(),
+    )
+    .unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(
+        error
+            .to_string()
+            .contains("is missing keepout 'tracks' rule"),
+        "{error:#}"
+    );
+
+    let missing_reference = locked.replacen(
+        r#"(property "Reference" "R1""#,
+        r#"(property "Other" "R1""#,
+        1,
+    );
+    assert_ne!(missing_reference, locked);
+    let error = export_dsn(Path::new("board.kicad_pcb"), &missing_reference, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(
+        error
+            .to_string()
+            .contains("footprint has no Reference property"),
+        "{error:#}"
+    );
+
+    let missing_track_net = locked.replacen(
+        "\t\t(layer \"F.Cu\")\n\t\t(net \"GND\")\n\t\t(uuid \"cb3de6bf-0cdb-4170-b26a-66acb0373995\")",
+        "\t\t(layer \"F.Cu\")\n\t\t(uuid \"cb3de6bf-0cdb-4170-b26a-66acb0373995\")",
+        1,
+    );
+    assert_ne!(missing_track_net, locked);
+    let error = export_dsn(Path::new("board.kicad_pcb"), &missing_track_net, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(
+        error
+            .to_string()
+            .contains("locked track segment has no net"),
+        "{error:#}"
+    );
+
+    let unconnected_track_net = locked.replacen(
+        "\t\t(layer \"F.Cu\")\n\t\t(net \"GND\")\n\t\t(uuid \"cb3de6bf-0cdb-4170-b26a-66acb0373995\")",
+        "\t\t(layer \"F.Cu\")\n\t\t(net \"\")\n\t\t(uuid \"cb3de6bf-0cdb-4170-b26a-66acb0373995\")",
+        1,
+    );
+    assert_ne!(unconnected_track_net, locked);
+    let error = export_dsn(
+        Path::new("board.kicad_pcb"),
+        &unconnected_track_net,
+        &rules(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(reason))
+                if reason.contains("locked track segment has no connected net")
+        ),
+        "{error:#}"
+    );
+
+    let missing_via_layers = locked.replacen("\t\t(layers \"F.Cu\" \"B.Cu\")\n", "", 1);
+    assert_ne!(missing_via_layers, locked);
+    let error =
+        export_dsn(Path::new("board.kicad_pcb"), &missing_via_layers, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(
+        error.to_string().contains("locked via has no layers"),
+        "{error:#}"
+    );
+
+    let empty_via_layers = locked.replacen("(layers \"F.Cu\" \"B.Cu\")", "(layers)", 1);
+    assert_ne!(empty_via_layers, locked);
+    let error = export_dsn(Path::new("board.kicad_pcb"), &empty_via_layers, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(
+        error.to_string().contains("locked via has no layers"),
+        "{error:#}"
+    );
+
+    let missing_via_net = locked.replacen(
+        "\t\t(locked yes)\n\t\t(net \"GND\")\n\t\t(uuid \"db24f42e-63bc-4e53-a1a7-509928ef3cd6\")",
+        "\t\t(locked yes)\n\t\t(uuid \"db24f42e-63bc-4e53-a1a7-509928ef3cd6\")",
+        1,
+    );
+    assert_ne!(missing_via_net, locked);
+    let error = export_dsn(Path::new("board.kicad_pcb"), &missing_via_net, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(
+        error.to_string().contains("locked via has no net"),
+        "{error:#}"
+    );
+
+    let unconnected_via_net = locked.replacen(
+        "\t\t(locked yes)\n\t\t(net \"GND\")\n\t\t(uuid \"db24f42e-63bc-4e53-a1a7-509928ef3cd6\")",
+        "\t\t(locked yes)\n\t\t(net \"\")\n\t\t(uuid \"db24f42e-63bc-4e53-a1a7-509928ef3cd6\")",
+        1,
+    );
+    assert_ne!(unconnected_via_net, locked);
+    let error =
+        export_dsn(Path::new("board.kicad_pcb"), &unconnected_via_net, &rules()).unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(reason))
+                if reason.contains("locked via has no connected net")
+        ),
+        "{error:#}"
+    );
+
+    let missing_zone_polygon = format!(
+        "{}(zone (layer \"F.Cu\") (keepout (tracks not_allowed) (vias allowed)))\n{}",
+        &locked[..close],
+        &locked[close..]
+    );
+    let error = export_dsn(
+        Path::new("board.kicad_pcb"),
+        &missing_zone_polygon,
+        &rules(),
+    )
+    .unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(
+        error.to_string().contains("has no polygon outline"),
+        "{error:#}"
+    );
+
+    let missing_pad_layers = locked.replacen(
+        "\t\t\t(layers \"F.Cu\" \"F.Mask\" \"F.Paste\")\n\t\t\t(net \"VCC\")",
+        "\t\t\t(net \"VCC\")",
+        1,
+    );
+    assert_ne!(missing_pad_layers, locked);
+    let error =
+        export_dsn(Path::new("board.kicad_pcb"), &missing_pad_layers, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(
+        error.to_string().contains("pad R1-1 has no layers"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn footprint_and_pad_profile_restrictions_are_profile_refusals() {
+    let base =
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+    for (source, expected) in [
+        (
+            base.replacen("(at 100 50)", "(at 100 50)\n\t\t(clearance 0.3)", 1),
+            "footprint has a local clearance override",
+        ),
+        (
+            base.replacen(
+                r#"(property "Reference" "R2""#,
+                r#"(property "Reference" "R1""#,
+                1,
+            ),
+            "duplicate footprint reference 'R1'",
+        ),
+        (
+            base.replacen(
+                r#"(layers "F.Cu" "F.Mask" "F.Paste")"#,
+                "(layers \"F.Cu\" \"F.Mask\" \"F.Paste\")\n\t\t\t(clearance 0.3)",
+                1,
+            ),
+            "has a local clearance override",
+        ),
+        (
+            base.replacen(
+                r#"(layers "F.Cu" "F.Mask" "F.Paste")"#,
+                "(layers \"F.Cu\" \"F.Mask\" \"F.Paste\")\n\t\t\t(remove_unused_layers yes)",
+                1,
+            ),
+            "removes copper on unused layers",
+        ),
+    ] {
+        assert_ne!(source, base);
+        let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules()).unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<ExportRefusal>(),
+                Some(ExportRefusal::Profile(reason)) if reason.contains(expected)
+            ),
+            "{expected}: {error:#}"
+        );
+    }
+}
+
+#[test]
+fn boards_without_routable_pads_are_profile_refusals() {
+    for (source, reason) in [
+        (include_str!("../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/board_polygon_closing_kicad10.kicad_pcb"), "at least one footprint"),
+        (include_str!("../../../copperpour-core/tests/fixtures/board_outline_kicad10.kicad_pcb"), "at least one connected pad"),
+    ] {
+        let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap_err();
+        assert!(matches!(error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(text)) if text.contains(reason)), "{error:#}");
+    }
+}
+
+#[test]
 fn incomplete_effective_rules_are_refused() {
     let source =
         include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
     let mut rules = rules();
-    rules.get_mut("GND").unwrap().via_drill_mm = None;
-    let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("via drill"), "{error}");
+    for (drill, expected) in [
+        (None, "missing via drill"),
+        (
+            Some(0.6),
+            "via drill 600 um not smaller than diameter 600 um",
+        ),
+    ] {
+        rules.get_mut("GND").unwrap().via_drill_mm = drill;
+        let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules).unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(text)) if text.contains(expected)),
+            "{error:#}"
+        );
+    }
 }
 
 /// `rules()` with every net's track width and clearance at 6 mil, 0.1524 mm.
@@ -2523,6 +2775,31 @@ fn locked_tracks_and_vias_are_exported_as_fixed_wiring() {
     assert_eq!(manifest["supported_profile"]["existing_routing"], true);
     assert_eq!(manifest["supported_profile"]["locked_track_count"], 1);
     assert_eq!(manifest["supported_profile"]["locked_via_count"], 1);
+}
+
+#[test]
+fn locked_wiring_outside_the_routing_profile_is_a_refusal() {
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.kicad_pcb"
+    );
+    for (case, expected) in [
+        ("track", "locked track uses unknown routing net 'isolated'"),
+        ("via", "locked via uses unknown routing net 'isolated'"),
+        ("diameter", "but its effective via rule is"),
+    ] {
+        let mut snapshot = prepare_export(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
+        match case {
+            "track" => snapshot.locked_routing.tracks[0].net = "isolated".into(),
+            "via" => snapshot.locked_routing.vias[0].net = "isolated".into(),
+            _ => snapshot.locked_routing.vias[0].diameter_um = 800,
+        }
+        let error = snapshot.export_rust().unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(reason)) if reason.contains(expected)),
+            "{error:#}"
+        );
+    }
 }
 
 #[test]
@@ -3730,7 +4007,13 @@ fn a_self_crossing_outline_is_refused() {
     )
     .unwrap_err();
     assert!(!error.is::<NativeExportOnly>(), "{error:#}");
-    assert!(error.to_string().contains("intersects itself"), "{error:#}");
+    assert!(
+        matches!(
+            error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Outline(reason)) if reason.contains("intersects itself")
+        ),
+        "{error:#}"
+    );
 }
 
 /// Where KiCad draws a boundary when it builds no outline: the bounding box of the
@@ -4561,12 +4844,14 @@ fn per_layer_padstacks_are_refused() {
             include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_custom.kicad_pcb"),
         ),
     ] {
-        let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules())
-            .unwrap_err()
-            .to_string();
+        let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap_err();
         assert!(
-            error.contains(&format!("pad J1-1 has a '{mode}' padstack")),
-            "{error}"
+            matches!(
+                error.downcast_ref::<ExportRefusal>(),
+                Some(ExportRefusal::Profile(reason))
+                    if reason.contains(&format!("pad J1-1 has a '{mode}' padstack"))
+            ),
+            "{error:?}"
         );
     }
 }
@@ -4577,11 +4862,12 @@ fn padstack_without_a_mode_is_refused() {
     let source =
         include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_custom.kicad_pcb")
             .replacen("(mode custom)", "", 1);
-    let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules())
-        .unwrap_err()
-        .to_string();
+    let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:?}");
     assert!(
-        error.contains("pad J1-1 has a padstack with no mode"),
+        error
+            .to_string()
+            .contains("pad J1-1 has a padstack with no mode"),
         "{error}"
     );
 }
@@ -4608,12 +4894,14 @@ fn locked_via_with_a_per_layer_padstack_is_refused() {
     let source = include_str!(
         "../../../copperpour-core/tests/fixtures/specctra_padstack_locked_via.kicad_pcb"
     );
-    let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules())
-        .unwrap_err()
-        .to_string();
+    let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap_err();
     assert!(
-        error.contains("locked via at (105, 50) mm has a 'front_inner_back' padstack"),
-        "{error}"
+        matches!(
+            error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(reason))
+                if reason.contains("locked via at (105, 50) mm has a 'front_inner_back' padstack")
+        ),
+        "{error:?}"
     );
 }
 
@@ -4657,14 +4945,26 @@ fn copper_layers_run_top_to_bottom_whatever_the_file_order() {
         r#"(0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal)"#,
         r#"(0 "F.Cu" signal) (0 "F.Cu" signal) (2 "B.Cu" signal)"#,
         r#"(0 "F.Cu" signal)"#,
-        r#"(9 "F.Adhes" user)"#,
     ] {
-        let error = copper_of(table).unwrap_err().to_string();
+        let board = format!("(kicad_pcb (layers {table}))");
+        let error = export_dsn(Path::new("board.kicad_pcb"), &board, &rules()).unwrap_err();
+        assert!(error.is::<ExportRefusal>(), "{table}: {error}");
         assert!(
-            error.contains("copper layers must be F.Cu, In1.Cu..In<N-2>.Cu and B.Cu"),
+            error
+                .to_string()
+                .contains("copper layers must be F.Cu, In1.Cu..In<N-2>.Cu and B.Cu"),
             "{table}: {error}"
         );
     }
+    let no_copper = r#"(kicad_pcb (layers (9 "F.Adhes" user)))"#;
+    let error = export_dsn(Path::new("board.kicad_pcb"), no_copper, &rules()).unwrap_err();
+    assert!(!error.is::<ExportRefusal>(), "{error:#}");
+    assert!(
+        error
+            .to_string()
+            .contains("board layers table has no copper layers"),
+        "{error:#}"
+    );
 }
 
 #[test]
@@ -5353,9 +5653,12 @@ fn zones_the_planes_cannot_describe_are_refused() {
             &board,
             &native_fixture_rules(),
         )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains(expected), "{name}: {error}");
+        .unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(text)) if text.contains(expected)),
+            "{name}: {error:#}"
+        );
     }
     // `*.Cu` covers every copper layer, top to bottom.
     let all = ZONES.replacen(plane, "(layers \"*.Cu\")\n\t\t(uuid", 1);

@@ -37,8 +37,8 @@ whose own `Edge.Cuts` are lines and arcs that close in one loop: any other was r
 before, whatever its footprints draw.
 
 - An outline of the board's own lines and arcs that crosses itself, such as a bow tie of
-  four lines, or touches itself away from a vertex, was exported as drawn and is now a
-  plain error: KiCad writes the board's bounding box for the bow tie. Redraw the outline.
+  four lines, or touches itself away from a vertex, was exported as drawn and is now
+  `plan_blocked`: KiCad writes the bounding box for the bow tie. Redraw the outline.
 - A footprint's `Edge.Cuts` shapes that do not close, beside a closed board, are now an
   open outline and are refused, where they were ignored. Close them, or take them off
   `Edge.Cuts`: KiCad would draw the board's bounding box for this board.
@@ -49,13 +49,13 @@ before, whatever its footprints draw.
   board.
 - Every other refusal of this note that a footprint's shapes meet, as they were passed
   over: a footprint's loop that crosses or touches itself, has fewer than three distinct
-  points or no area, or has a curve beyond the writer's limits is a plain error, and so is
+  points or no area, or has a curve beyond the writer's limits is `plan_blocked`, as is
   a cut-out round the board's whole outline, which leaves no outline; a footprint's loop
   through a vertex twice or with an edge under the DSN's micrometre is `plan_blocked`.
-  Fix the footprint, or for a `plan_blocked` one set `native_bridge_mode` to `prefer` or
-  `require`.
+  Fix the footprint. For the last two cases, you can instead set `native_bridge_mode`
+  to `prefer` or `require`.
 - A footprint that draws `Edge.Cuts` and is placed by `(transform ...)`, which KiCad
-  10.0.8 does not write, had its shapes ignored and is now a plain error, as nothing at
+  10.0.8 does not write, had its shapes ignored and is now `plan_blocked`, as nothing at
   10.0.8 shows how such a placement turns them. Place the footprint by `(at ...)`, or take
   its shapes off `Edge.Cuts`.
 - A footprint's closed `Edge.Cuts` loop with a pad the writer cannot place against it (a
@@ -63,32 +63,28 @@ before, whatever its footprints draw.
   pad outside it, is now `plan_blocked`. A copper pad of these kinds was refused before as
   well; a pad on no copper layer, or the shape of a non-plated hole's pad, was not
   checked, and the loop was ignored.
-  Set `native_bridge_mode` to `prefer` or `require`.
+  Native export cannot bypass shared copper pad checks. If those checks pass and
+  the outline diagnostic calls for native export, try `prefer` or `require`.
 
-What the writer refuses follows what KiCad's own export writes for the board.
+How to recover from `plan_blocked` depends on what KiCad writes for the board.
 
 - Where KiCad writes only the bounding box of the `Edge.Cuts` shapes in place of the
-  board, the refusal is a plain error: an outline that is open (as it was) or crosses or
+  board, fix the geometry: an outline that is open (as it was) or crosses or
   touches itself, a loop of fewer than three points or of no area. The native exporter
   (`native_bridge_mode` `prefer` or `require`) would write that box, not the board, so fix
   the outline. A footprint that draws `Edge.Cuts` with a `(transform ...)` placement,
   which KiCad 10.0.8 does not write, or a rectangle in a footprint turned off the right
-  angles, which KiCad never saves, is a plain error too.
-- Where KiCad builds the board's outline and the writer cannot match it, the refusal is
-  `plan_blocked`, which `native_bridge_mode` `prefer` or `require` can take over: set one
-  of them to have KiCad's own exporter write the board. These are more than one outline
+  angles, which KiCad never saves, also needs correction.
+- If the board passes the shared checks and the Rust outline diagnostic calls for
+  native export, set `native_bridge_mode` to `prefer` or `require`. Examples include
+  more than one outline
   (KiCad writes a boundary path for each; the writer's boundary holds one), a loop that
   crosses or touches another (KiCad cuts them with polygon boolean operations the writer
   lacks), an outline through one vertex twice, an edge shorter than the DSN's micrometre,
   and a footprint's closed loop with a pad it cannot place against the loop (a trapezoid
   or another shape it does not draw, or a padstack that is not `normal`).
 
-Four refusals changed kind, all plain errors reported as `handler_error` before and
-`plan_blocked` now: a board with more than one outline, loops that cross or touch (they
-were "more than one loop", or "vertex ... has degree 4, expected 2" at a shared vertex),
-an outline through one vertex twice (it was "vertex ... has degree 4, expected 2"), and a
-line under the DSN's micrometre in an outline of three points or more, or an arc under
-it. A caller
-that read the plain error as "fix the board" should offer `prefer` or `require` for them.
+Outline refusals that were `handler_error` now return `plan_blocked`. Use the
+diagnostic to distinguish the two cases above.
 A line of no length in a chain was refused and is now dropped, as KiCad drops it.
 `native_bridge_mode` is unchanged: only the Rust writer reads the outline.
