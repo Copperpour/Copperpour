@@ -41,10 +41,19 @@ impl Part<'_> {
         self.pins.iter().find(|p| p.lib.number == number)
     }
 
-    fn has_power_input_on(&self, net: NetRoot) -> bool {
+    fn power_inputs_on(&self, net: NetRoot) -> impl Iterator<Item = &Pin> {
         self.pins
             .iter()
-            .any(|pin| pin.net == net && pin.lib.electrical_type == "power_in")
+            .filter(move |pin| pin.net == net && pin.lib.electrical_type == "power_in")
+    }
+
+    fn has_power_input_on(&self, net: NetRoot) -> bool {
+        self.power_inputs_on(net).next().is_some()
+    }
+
+    fn has_return_power_input_on(&self, net: NetRoot) -> bool {
+        let mut pins = self.power_inputs_on(net).peekable();
+        pins.peek().is_some() && pins.all(|pin| is_return_pin_name(&pin.lib.name))
     }
 
     pub(super) fn library_reference(&self) -> Option<&str> {
@@ -101,6 +110,20 @@ pub(super) enum Role<'a> {
         serves: &'a str,
         labelled: bool,
     },
+}
+
+enum LabelledBypass<'s> {
+    Ready { supply: &'s Pin },
+    Blocked(&'static str),
+    NotCandidate,
+}
+
+#[derive(Clone, Copy)]
+enum LegRole {
+    Supply,
+    Return,
+    Ambiguous,
+    Other,
 }
 
 #[derive(Serialize)]
@@ -277,20 +300,58 @@ impl<'a> Inventory<'a> {
         self.rails.get(&root) == Some(&true)
     }
 
-    fn labelled_supply<'s>(&self, anchor: &Part<'_>, member: &'s Part<'_>) -> Option<&'s Pin> {
-        let [p, q] = member.pins.as_slice() else {
-            return None;
+    fn classify_labelled_leg(&self, anchor: &Part<'_>, pin: &Pin) -> LegRole {
+        let Some(&ground_label) = self.labelled_nets.get(&pin.net) else {
+            return LegRole::Other;
         };
-        if member.library_reference() != Some("C") || self.is_rail(p.net) || self.is_rail(q.net) {
-            return None;
+        if !anchor.has_power_input_on(pin.net) {
+            return LegRole::Other;
         }
-        [p, q].into_iter().find(|leg| {
-            self.labelled_nets.get(&leg.net) == Some(&false) && anchor.has_power_input_on(leg.net)
-        })
+        if ground_label || anchor.has_return_power_input_on(pin.net) {
+            LegRole::Return
+        } else if anchor
+            .power_inputs_on(pin.net)
+            .any(|p| is_return_pin_name(&p.lib.name))
+        {
+            LegRole::Ambiguous
+        } else {
+            LegRole::Supply
+        }
     }
 
-    fn is_labelled_return(&self, anchor: &Part<'_>, pin: &Pin) -> bool {
-        self.labelled_nets.get(&pin.net) == Some(&true) && anchor.has_power_input_on(pin.net)
+    fn classify_labelled_bypass<'s>(
+        &self,
+        anchor: &Part<'_>,
+        member: &'s Part<'_>,
+    ) -> LabelledBypass<'s> {
+        let [p, q] = member.pins.as_slice() else {
+            return LabelledBypass::NotCandidate;
+        };
+        if member.library_reference() != Some("C")
+            || p.net == q.net
+            || self.is_rail(p.net)
+            || self.is_rail(q.net)
+        {
+            return LabelledBypass::NotCandidate;
+        }
+        match (
+            self.classify_labelled_leg(anchor, p),
+            self.classify_labelled_leg(anchor, q),
+        ) {
+            (LegRole::Supply, LegRole::Return) => LabelledBypass::Ready { supply: p },
+            (LegRole::Return, LegRole::Supply) => LabelledBypass::Ready { supply: q },
+            (LegRole::Return, LegRole::Return) => {
+                LabelledBypass::Blocked("the bypass needs one supply and one return net")
+            }
+            (LegRole::Supply, _)
+            | (_, LegRole::Supply)
+            | (LegRole::Ambiguous, LegRole::Return)
+            | (LegRole::Return, LegRole::Ambiguous)
+            | (LegRole::Ambiguous, LegRole::Ambiguous) => LabelledBypass::Blocked(
+                "the bypass needs a labelled ground net reaching an anchor power input",
+            ),
+            _ => LabelledBypass::NotCandidate,
+        }
     }
 
     fn has_other_feedback_path(
@@ -360,11 +421,12 @@ impl<'a> Inventory<'a> {
             // When a signal is present it is ownership evidence; a shared ground
             // on the other leg of the part is not evidence of a competing owner.
             let matching = |pin: &&Pin| part.pins.iter().any(|p| p.net == pin.net);
-            let labelled_supply = self.labelled_supply(anchor, part).filter(|_| {
-                part.pins
-                    .iter()
-                    .any(|pin| self.is_labelled_return(anchor, pin))
-            });
+            let (labelled_supply, blocked_reason) =
+                match self.classify_labelled_bypass(anchor, part) {
+                    LabelledBypass::Ready { supply } => (Some(supply), None),
+                    LabelledBypass::Blocked(reason) => (None, Some(reason)),
+                    LabelledBypass::NotCandidate => (None, None),
+                };
             let signal: Vec<_> = anchor
                 .pins
                 .iter()
@@ -396,8 +458,11 @@ impl<'a> Inventory<'a> {
             let local = pins
                 .iter()
                 .any(|a| part.pins.iter().any(|p| p.drawn == a.drawn));
-            let suggested = !rail_only && local && competing_pins.is_empty();
-            let reason = if rail_only {
+            let suggested =
+                blocked_reason.is_none() && !rail_only && local && competing_pins.is_empty();
+            let reason = if let Some(blocked) = blocked_reason {
+                blocked
+            } else if rail_only {
                 "a shared rail does not establish which pin the part serves"
             } else if !competing_pins.is_empty() {
                 "the signal also reaches another possible owner"
@@ -460,25 +525,23 @@ impl<'a> Inventory<'a> {
                 _ => Err("the member reaches multiple anchor pins; assign the pin it serves"),
             }
         };
-        if let Some(supply) = self.labelled_supply(anchor, part) {
-            let return_pin = if supply.net == p.net { q } else { p };
-            if !self.is_labelled_return(anchor, return_pin) {
-                return Err(
-                    "the bypass needs a labelled ground net reaching an anchor power input",
-                );
+        match self.classify_labelled_bypass(anchor, part) {
+            LabelledBypass::Ready { supply } => {
+                if assigned.is_none() {
+                    return Err("assign the supply pin served by this capacitor");
+                }
+                let served = choose(supply)?;
+                if served.lib.electrical_type != "power_in" {
+                    return Err("the assigned anchor pin is not a supply pin");
+                }
+                return Ok(Role::Bypass {
+                    supply: &supply.lib.number,
+                    serves: &served.lib.number,
+                    labelled: true,
+                });
             }
-            if assigned.is_none() {
-                return Err("assign the supply pin served by this capacitor");
-            }
-            let served = choose(supply)?;
-            if served.lib.electrical_type != "power_in" {
-                return Err("the assigned anchor pin is not a supply pin");
-            }
-            return Ok(Role::Bypass {
-                supply: &supply.lib.number,
-                serves: &served.lib.number,
-                labelled: true,
-            });
+            LabelledBypass::Blocked(reason) => return Err(reason),
+            LabelledBypass::NotCandidate => {}
         }
         match (self.is_rail(p.net), self.is_rail(q.net)) {
             (true, true) => {
@@ -599,4 +662,9 @@ impl<'a> Inventory<'a> {
 fn is_ground(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     name.contains("GND") || matches!(name.as_str(), "VSS" | "VSSA") || name.starts_with("EARTH")
+}
+
+fn is_return_pin_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.contains("GND") || upper.contains("VSS")
 }
