@@ -103,6 +103,12 @@ Test what the PR changes, not every corner case:
   through a `?` or catch-all a served test already reaches, and that dispatch
   classifies the same way, needs only its own test, which may call the helper;
   so does another input or field through a refusal a test already reaches.
+  Additional callers of a shared refusal helper or conversion already covered
+  by a served test, and additional `refuse!` or field/input sites feeding one
+  refusal enum and conversion already covered by unit and served tests, need
+  no extra served test (a direct helper or unit test is enough). `dry_run` and
+  apply paths that refuse at the same pre-write point before branching on
+  apply state need only one test covering that pre-write refusal.
   These need no test of their own: an argument value the tool's input schema
   refuses at dispatch, which never reaches the handler; and a failure no tool
   input can cause (a lock directory that cannot be created). A failure only a
@@ -180,8 +186,10 @@ The `PR shape` CI job checks the items marked **(CI)**.
    by area in [Testing and Release](docs/TESTING_AND_RELEASE.md).
 8. **Docs.** For a tool change, follow [Developing Tools](docs/DEVELOPING_TOOLS.md).
    The tool's description and its `tool-directory.md` row match what
-   it now does. Leave the tool counts alone; `cargo xtask fix-doc-counts`
-   updates them at release.
+   it now does. A cross-cutting shared-reader or shared-contract change may be
+   documented once in the top-of-file note of `tool-directory.md` plus any
+   row whose existing wording contradicted it. Leave the tool counts alone;
+   `cargo xtask fix-doc-counts` updates them at release.
 9. **Body.** The [PR template](.github/pull_request_template.md), with the
    changed-tool-behavior table for any change a caller can see, the exact
    validation commands and their results, and what was not run.
