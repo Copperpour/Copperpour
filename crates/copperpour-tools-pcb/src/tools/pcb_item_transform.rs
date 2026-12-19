@@ -691,7 +691,7 @@ fn text_angle_within_a_turn(attributes: Option<&mut TextAttributes>) {
     }
 }
 
-fn angle_of(attributes: Option<&TextAttributes>) -> f64 {
+pub(super) fn angle_of(attributes: Option<&TextAttributes>) -> f64 {
     attributes
         .and_then(|attrs| attrs.angle)
         .map_or(0.0, |angle| angle.value_degrees)
@@ -738,7 +738,7 @@ fn graphic_points(graphic: &BoardGraphicShape) -> Vec<Vector2> {
 
 /// A graphic's row: its shape and defining points, a polygon by its count of
 /// outline and hole nodes.
-fn graphic_row(graphic: &BoardGraphicShape) -> Value {
+pub(super) fn graphic_row(graphic: &BoardGraphicShape) -> Value {
     match geometry(graphic) {
         Some(Geometry::Segment(s)) => {
             json!({"shape": "segment", "start": xy(s.start), "end": xy(s.end)})
@@ -1303,6 +1303,22 @@ fn top_level_block<'a>(tree: &'a SexpNode, id: &str) -> Option<&'a SexpNode> {
     blocks.rfind(|block| block.find_str("uuid") == Some(id))
 }
 
+/// The fills KiCad's API reads as unfilled.
+const HATCHES: [&str; 3] = ["hatch", "reverse_hatch", "cross_hatch"];
+
+/// The UUIDs of the top-level items the board text gives a hatch fill.
+pub(super) fn hatched_ids(tree: &SexpNode) -> BTreeSet<String> {
+    let blocks = tree.children().unwrap_or_default().iter();
+    blocks
+        .filter(|block| {
+            block
+                .find_str("fill")
+                .is_some_and(|fill| HATCHES.contains(&fill))
+        })
+        .filter_map(|block| block.find_str("uuid").map(str::to_string))
+        .collect()
+}
+
 /// What KiCad's API would drop from an item whose board text is `block`, a
 /// footprint's children's included (measured on KiCad 10.0.8: an item sent
 /// back moved, otherwise as read, loses these and keeps every other token).
@@ -1311,7 +1327,6 @@ fn top_level_block<'a>(tree: &'a SexpNode, id: &str) -> Option<&'a SexpNode> {
 /// hatch loses its `hatch_smoothing_level` and `hatch_smoothing_value`, for
 /// which the message has no field.
 fn api_losses(block: &SexpNode) -> Vec<String> {
-    const HATCHES: [&str; 3] = ["hatch", "reverse_hatch", "cross_hatch"];
     fn holds(node: &SexpNode, head: &str) -> bool {
         node.head() == Some(head)
             || node

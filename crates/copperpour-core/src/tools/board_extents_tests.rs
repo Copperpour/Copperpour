@@ -457,6 +457,22 @@ async fn a_failure_that_is_not_a_refusal_still_fails_the_read_by_name() {
     );
 }
 
+/// A board's points are a class of the shared item listing that the extent never
+/// asks for: a KiCad that fails the request for them leaves the read as it was.
+#[tokio::test]
+async fn a_board_extent_does_not_ask_for_points() {
+    let mut answers = kicad_10_answers();
+    answers.push((Kind::KotPcbPoint, ClassAnswer::Fail));
+    let scene =
+        Scene::build(move |board| Some(spawn_kicad(board, LIVE_ITEMS.to_vec(), answers))).await;
+    let body = scene.body(None).await;
+    assert_close(extent(&body), (190.0, 140.0, 230.0, 170.0));
+    assert_eq!(
+        body["unavailable_item_classes"],
+        json!([refused("tables"), refused("generators")])
+    );
+}
+
 /// A board with no items has no extent, and says so with nulls rather than a
 /// zero box that reads as a board drawn at the origin.
 #[tokio::test]
