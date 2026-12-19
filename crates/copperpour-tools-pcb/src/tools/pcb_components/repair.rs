@@ -184,6 +184,7 @@ pub(super) fn merge_clean_footprint_children(
 
 pub(super) fn merge_corrupted_footprint_candidate(
     reference: &str,
+    kiid: &str,
     current: &prost_types::Any,
     clean: &prost_types::Any,
     diagnostics: &mut Vec<serde_json::Value>,
@@ -193,6 +194,7 @@ pub(super) fn merge_corrupted_footprint_candidate(
         Err(error) => {
             diagnostics.push(json!({
                 "reference": reference,
+                "kiid": kiid,
                 "code": "repair_merge_failed",
                 "message": format!("{error:#}")
             }));
@@ -201,7 +203,13 @@ pub(super) fn merge_corrupted_footprint_candidate(
     }
 }
 
+/// KiCad's nil KIID as it sends it (`KIID::AsStdString` of `niluuid`).
+const NIL_KIID: &str = "00000000-0000-0000-0000-000000000000";
+
 pub(super) struct CorruptedFootprintRepair {
+    /// The footprint's KIID, which tells it apart on read-back from others
+    /// with the same reference (#1663).
+    kiid: String,
     reference: String,
     footprint: String,
     phantom_pads: usize,
@@ -291,11 +299,6 @@ pub(super) async fn handle_repair_corrupted_footprints(
         "legacy footprint repair",
         move |client| {
             let document = client.find_open_board(&board_for_ipc)?;
-            let summaries = client
-                .list_footprints_in(document.clone())?
-                .into_iter()
-                .map(|footprint| (footprint.reference.clone(), footprint))
-                .collect::<HashMap<_, _>>();
             let items = client.get_items_in(
                 document.clone(),
                 kiapi::common::types::KiCadObjectType::KotPcbFootprint,
@@ -306,6 +309,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
             let mut diagnostics = Vec::new();
             let mut not_carried = Vec::new();
             let mut not_carried_seen = HashSet::new();
+            let mut kiid_counts: HashMap<String, usize> = HashMap::new();
             let mut kicad_version: Option<copperpour_ipc::IpcKiCadVersion> = None;
             let mut board_copper_stack: Option<copperpour_sexp::layers::CopperStack> = None;
 
@@ -314,6 +318,13 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     item.value.as_slice(),
                 )
                 .context("KiCad returned an invalid footprint instance")?;
+                // Diagnostics and candidates carry the footprint's KIID too:
+                // footprints can share a reference (#1663).
+                let kiid = footprint
+                    .id
+                    .as_ref()
+                    .map_or_else(String::new, |id| id.value.clone());
+                *kiid_counts.entry(kiid.clone()).or_default() += 1;
                 let reference = footprint_instance_reference(&footprint);
                 if reference.is_empty()
                     || selected
@@ -329,19 +340,16 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     continue;
                 }
 
-                let Some(summary) = summaries.get(&reference) else {
-                    diagnostics.push(json!({
-                        "reference": reference,
-                        "code": "live_summary_missing",
-                        "message": "KiCad returned the footprint item but not its summary"
-                    }));
-                    continue;
-                };
+                // Read from this item, never looked up by reference: footprints
+                // that share a reference (`REF**` before annotation, copies)
+                // each keep their own library entry, placement and side (#1663).
+                let summary = KiCadIpcClient::ipc_footprint(&footprint);
                 let source = match resolve_footprint_source(&summary.footprint, &board_for_ipc) {
                     Ok(source) => source,
                     Err(error) => {
                         diagnostics.push(json!({
                             "reference": reference,
+                            "kiid": kiid,
                             "code": "library_resolution_failed",
                             "message": format!("{error:#}")
                         }));
@@ -353,6 +361,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     Err(error) => {
                         diagnostics.push(json!({
                             "reference": reference,
+                            "kiid": kiid,
                             "code": "library_pad_parse_failed",
                             "message": format!("{error:#}")
                         }));
@@ -364,6 +373,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     Err(error) => {
                         diagnostics.push(json!({
                             "reference": reference,
+                            "kiid": kiid,
                             "code": "library_graphic_parse_failed",
                             "message": format!("{error:#}")
                         }));
@@ -384,6 +394,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
                 if phantom_pads != restored_graphics || board_pad_numbers != library_pad_numbers {
                     diagnostics.push(json!({
                         "reference": reference,
+                        "kiid": kiid,
                         "code": "signature_mismatch",
                         "message": format!(
                             "found {phantom_pads} anonymous layerless pads but the library is missing {restored_graphics} drawing shapes; legitimate board pads and library pads must also match exactly"
@@ -427,6 +438,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
                         (Err(error), _) | (_, Err(error)) => {
                             diagnostics.push(json!({
                                 "reference": reference,
+                                "kiid": kiid,
                                 "code": "unsupported_library_footprint",
                                 "message": format!("{error:#}")
                             }));
@@ -513,6 +525,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
                 );
                 let Some(repaired_item) = merge_corrupted_footprint_candidate(
                     &reference,
+                    &kiid,
                     &item,
                     &clean,
                     &mut diagnostics,
@@ -521,6 +534,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
                 };
                 source_digests.push((reference.clone(), source.into_bytes()));
                 repairs.push(CorruptedFootprintRepair {
+                    kiid: summary.kiid.clone(),
                     reference,
                     footprint: summary.footprint.clone(),
                     phantom_pads,
@@ -540,6 +554,38 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     }));
                 }
             }
+            // KiCad writes each repair to the footprint its KIID names
+            // (`API_HANDLER_PCB::handleCreateUpdateItemsInternal` through
+            // `BOARD::ResolveItem`), and the read-back finds it by that KIID.
+            // A board loads with the duplicate KIIDs a hand-edited file
+            // gives it; only Tools > Repair Board
+            // (`BOARD::RepairDuplicateItemUuids`) replaces them, and it keeps
+            // the first. A legacy `(tstamp 0)` loads as the nil KIID
+            // (`KIID::KIID(const std::string&)`), which `ResolveItem` never
+            // finds, so its update could not land. So a repair whose KIID is
+            // empty, nil or shared with another footprint is refused before
+            // anything is written (#1663).
+            repairs.retain(|repair| {
+                let count = kiid_counts.get(&repair.kiid).copied().unwrap_or(0);
+                let nil = repair.kiid == NIL_KIID;
+                if !repair.kiid.is_empty() && !nil && count == 1 {
+                    return true;
+                }
+                let message = if repair.kiid.is_empty() {
+                    "KiCad listed this footprint without a KIID, so the repair cannot tell it apart from other footprints; run Tools > Repair Board in KiCad, then retry".to_string()
+                } else if nil {
+                    "KiCad lists this footprint with the nil KIID (a legacy `(tstamp 0)`), which its API cannot update; repair it in KiCad's PCB editor".to_string()
+                } else {
+                    format!("{count} footprints on the board share this footprint's KIID {}, so the repair cannot tell them apart; run Tools > Repair Board in KiCad to give them their own, then retry", repair.kiid)
+                };
+                diagnostics.push(json!({
+                    "reference": repair.reference,
+                    "kiid": repair.kiid,
+                    "code": "ambiguous_footprint_kiid",
+                    "message": message,
+                }));
+                false
+            });
             // A repair sends the whole footprint back, which drops its groups
             // (#701). Read at the dry run and again at apply.
             if !repairs.is_empty() {
@@ -551,20 +597,40 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     "update",
                     Some(&targets),
                 )? {
-                    diagnostics.push(json!({
-                        "reference": found.reference,
-                        "code": "footprint_children_not_carried",
-                        "message": found.reason,
-                    }));
+                    // The check reads groups by reference: each footprint
+                    // repaired under that reference is named with its KIID.
+                    let refused = repairs.iter().filter(|repair| {
+                        found.reference.as_deref() == Some(repair.reference.as_str())
+                    });
+                    let mut named = false;
+                    for repair in refused {
+                        named = true;
+                        diagnostics.push(json!({
+                            "reference": repair.reference,
+                            "kiid": repair.kiid,
+                            "code": "footprint_children_not_carried",
+                            "message": found.reason,
+                        }));
+                    }
+                    if !named {
+                        diagnostics.push(json!({
+                            "reference": found.reference,
+                            "code": "footprint_children_not_carried",
+                            "message": found.reason,
+                        }));
+                    }
                 }
             }
-            repairs.sort_by(|left, right| left.reference.cmp(&right.reference));
+            repairs.sort_by(|left, right| {
+                (&left.reference, &left.kiid).cmp(&(&right.reference, &right.kiid))
+            });
             source_digests.sort_by(|left, right| left.0.cmp(&right.0));
             let plan_revision = repair_plan_revision(&board_for_ipc, &repairs, &source_digests);
             let candidates = repairs
                 .iter()
                 .map(|repair| json!({
                     "reference": repair.reference,
+                    "kiid": repair.kiid,
                     "footprint": repair.footprint,
                     "phantom_pads_removed": repair.phantom_pads,
                     "drawing_shapes_restored": repair.restored_graphics,
@@ -630,7 +696,10 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     crate::tools::pcb_footprint_update::sends_open_polygon(&repair.repaired_item)
                 })
                 .map(|repair| {
-                    crate::tools::pcb_footprint_update::reopen_for_drc_note(&repair.reference)
+                    let mut note =
+                        crate::tools::pcb_footprint_update::reopen_for_drc_note(&repair.reference);
+                    note["kiid"] = json!(repair.kiid);
+                    note
                 })
                 .collect::<Vec<_>>();
             let repaired_items = repairs
@@ -676,8 +745,12 @@ pub(super) async fn handle_repair_corrupted_footprints(
                 .iter()
                 .map(|repair| {
                     (
-                        repair.reference.as_str(),
-                        (repair.expected_graphics, repair.expected_layer),
+                        repair.kiid.as_str(),
+                        (
+                            repair.reference.as_str(),
+                            repair.expected_graphics,
+                            repair.expected_layer,
+                        ),
                     )
                 })
                 .collect::<HashMap<_, _>>();
@@ -693,8 +766,8 @@ pub(super) async fn handle_repair_corrupted_footprints(
                         ));
                     }
                 };
-                let reference = footprint_instance_reference(&footprint);
-                let Some((expected_graphics, expected_layer)) = expected.get(reference.as_str())
+                let kiid = footprint.id.as_ref().map_or("", |id| id.value.as_str());
+                let Some(&(reference, expected_graphics, expected_layer)) = expected.get(kiid)
                 else {
                     continue;
                 };
@@ -707,18 +780,18 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     }
                 };
                 if phantom_pads != 0
-                    || graphic_shapes != *expected_graphics
-                    || footprint.layer != *expected_layer
+                    || graphic_shapes != expected_graphics
+                    || footprint.layer != expected_layer
                 {
                     return uncertain(format!(
                         "KiCad accepted the repair for {reference} but read-back found layer {} \
                          (expected {}), {phantom_pads} phantom pads and \
                          {graphic_shapes}/{expected_graphics} drawing shapes",
                         layer_name(footprint.layer),
-                        layer_name(*expected_layer),
+                        layer_name(expected_layer),
                     ));
                 }
-                verified.insert(reference);
+                verified.insert(kiid.to_string());
             }
             if verified.len() != repairs.len() {
                 return uncertain(format!(
