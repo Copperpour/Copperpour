@@ -7,16 +7,17 @@ board refused the whole footprint, because such copper has no single `(layer …
 
 Now:
 
-- `place_component`, `place_component_array`, `add_mounting_hole`,
-  `repair_corrupted_footprints` and `update_pcb_from_schematic` (for the footprints it
-  adds) send each such shape with its mask, and with its own margin when it has one.
-  KiCad's API carries the mask from KiCad 10.0.7. On an older KiCad the footprint is
-  placed with that copper but without the mask, and `not_carried` says so: "the solder
-  mask openings on N copper graphics require KiCad 10.0.7 or newer (connected KiCad is
-  …)", or "the solder mask opening on 1 copper graphic requires …". A footprint that
-  `update_pcb_from_schematic` added so keeps its library id, so a later sync does not
-  restore the mask; on KiCad 10.0.7 or newer, `update_footprints_from_library` (or
-  KiCad's Update Footprints from Library) does, as the sync's `not_carried` says.
+- `place_component`, `place_component_array`, `add_mounting_hole`, `duplicate_component`
+  (which builds the copy from the library), `repair_corrupted_footprints` and
+  `update_pcb_from_schematic` (for the footprints it adds) send each such shape with its
+  mask, and with its own margin when it has one. KiCad's API carries the mask from KiCad
+  10.0.7. On an older KiCad the footprint is placed with that copper but without the mask,
+  and `not_carried` says so: "the solder mask openings on N copper graphics require KiCad
+  10.0.7 or newer (connected KiCad is …)", or "the solder mask opening on 1 copper graphic
+  requires …". A footprint that `update_pcb_from_schematic` added so keeps its library id,
+  so a later sync does not restore the mask; on KiCad 10.0.7 or newer,
+  `update_footprints_from_library` (or KiCad's Update Footprints from Library) does, as
+  the sync's `not_carried` says.
 - `place_component` on a closed board writes such copper with its mask and margin; on
   `B.Cu` each shape moves to the other side with its mask, as KiCad's flip does.
 - `update_pcb_from_schematic` replaces a footprint with one that has such copper on

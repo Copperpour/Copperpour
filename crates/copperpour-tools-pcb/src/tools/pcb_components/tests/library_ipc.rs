@@ -1167,6 +1167,11 @@ async fn place_component_refuses_a_graphic_that_repeats_a_layer_or_margin_clause
         });
         let res = handle_place_component(&args, &test_ctx()).await.unwrap();
         assert!(res.is_error, "{case}: {:?}", res.content);
+        assert_eq!(
+            crate::mcp::error::extract_error_kind(&res).as_deref(),
+            Some("malformed_file"),
+            "{case}"
+        );
         let text = result_text(&res);
         assert!(text.contains(reason), "{case}: {text}");
         assert_eq!(std::fs::read_to_string(&board).unwrap(), before, "{case}");

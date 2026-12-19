@@ -2381,6 +2381,89 @@ async fn place_component_before_10_0_7_reports_the_solder_mask_not_carried() {
     );
 }
 
+/// `duplicate_component` builds the copy from the library as placement does,
+/// so its copper keeps the solder mask on KiCad 10.0.7+; before 10.0.7 the
+/// copy has none, and `not_carried` says so.
+#[tokio::test]
+async fn duplicate_component_carries_the_solder_mask_of_footprint_copper() {
+    let masked = vec![
+        ("B.Cu".to_string(), Some((true, Some(50_000)))),
+        ("F.Cu".to_string(), None),
+        ("F.Cu".to_string(), Some((true, None))),
+    ];
+    let unmasked: Vec<(String, SentMask)> = masked
+        .iter()
+        .map(|(layer, _)| (layer.clone(), None))
+        .collect();
+    for (version, expected, not_carried) in [
+        ((10, 0, 8), &masked, None),
+        (
+            (10, 0, 6),
+            &unmasked,
+            Some("the solder mask openings on 2 copper graphics require KiCad 10.0.7"),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (board, lib_id) = issue_318_fixture(
+            dir.path(),
+            "MultiLayer",
+            "TP_MaskedCopper",
+            MASKED_COPPER_MOD,
+        );
+        let store = Arc::new(Mutex::new(ItemStore::default()));
+        let (is_error, text) = served_with_version(
+            &board,
+            store.clone(),
+            version,
+            "place_component",
+            json!({
+                "board": board.to_string_lossy(),
+                "footprint": lib_id,
+                "reference": "TP1",
+                "x": 10.0,
+                "y": 15.0,
+            }),
+        )
+        .await;
+        assert!(!is_error, "{version:?}: {text}");
+
+        let (is_error, text) = served_with_version(
+            &board,
+            store.clone(),
+            version,
+            "duplicate_component",
+            json!({
+                "board": board.to_string_lossy(),
+                "reference": "TP1",
+                "new_reference": "TP2",
+                "x": 30.0,
+                "y": 15.0,
+            }),
+        )
+        .await;
+        assert!(!is_error, "{version:?}: {text}");
+        let out: Value = serde_json::from_str(&text).unwrap();
+        match not_carried {
+            Some(reason) => assert!(
+                out["not_carried"].as_array().is_some_and(|reasons| reasons
+                    .iter()
+                    .any(|r| r.as_str().is_some_and(|r| r.contains(reason)))),
+                "{version:?}: {out}"
+            ),
+            None => assert!(out.get("not_carried").is_none(), "{version:?}: {out}"),
+        }
+
+        let items = store.lock().unwrap().items.clone();
+        assert_eq!(items.len(), 2, "{version:?}");
+        let copy = items
+            .iter()
+            .map(|item| FootprintInstance::decode(item.value.as_slice()).unwrap())
+            .find(|footprint| super::footprint_instance_reference(footprint) == "TP2")
+            .unwrap_or_else(|| panic!("{version:?}: no TP2"));
+        assert_eq!(&held_copper_masks(&copy), expected, "{version:?}");
+    }
+}
+
 /// A layer list KiCad never writes for a graphic is refused by name before
 /// anything is placed.
 #[tokio::test]
