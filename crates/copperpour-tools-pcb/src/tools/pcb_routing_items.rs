@@ -1,7 +1,7 @@
-//! Routing items (tracks, arcs and vias) as `set_routing_lock` and
-//! `delete_routing` select, plan and report them: the selection (`uuids`,
-//! `nets` or `all`, narrowed by `item_types`), the plan revision and
-//! `set_via_positions`' outcome envelope.
+//! Routing items (tracks, arcs and vias) as `set_routing_lock`,
+//! `delete_routing` and `set_routing_net` select, plan and report them:
+//! the selection (`uuids`, `nets` or `all`, narrowed by `item_types`),
+//! the plan revision and `set_via_positions`' outcome envelope.
 
 use super::pcb_via_positions::envelope;
 use crate::hex::encode_hex;
@@ -14,7 +14,7 @@ use crate::tools::{
 use copperpour_ipc::builders::{any_type_name, pack_any};
 use copperpour_ipc::client::{IpcOutcomeUnknown, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi::{
-    board::types::{Arc, Track, Via},
+    board::types::{Arc, Net, Track, Via},
     common::types::{DocumentSpecifier, KiCadObjectType as Kot, LockedState},
 };
 use prost::Message;
@@ -30,7 +30,7 @@ const KINDS: [Kot; 3] = [Kot::KotPcbTrace, Kot::KotPcbArc, Kot::KotPcbVia];
 
 pub(super) type Refusal<T> = Result<T, CallToolResult>;
 
-/// The selection arguments both tools declare.
+/// The selection arguments the routing tools declare.
 pub(super) fn selection_properties() -> Value {
     json!({
         "uuids": {"type": "array", "minItems": 1,
@@ -113,6 +113,16 @@ impl Item {
             Item::Track(inner) => inner.locked = state as i32,
             Item::Arc(inner) => inner.locked = state as i32,
             Item::Via(inner) => inner.locked = state as i32,
+        }
+        item
+    }
+
+    pub(super) fn with_net(&self, net: Option<Net>) -> Self {
+        let mut item = self.clone();
+        match &mut item {
+            Item::Track(inner) => inner.net = net,
+            Item::Arc(inner) => inner.net = net,
+            Item::Via(inner) => inner.net = net,
         }
         item
     }
@@ -353,6 +363,46 @@ pub(super) fn select(
         items,
         nets_without_routing,
     }))
+}
+
+/// The items `ids` name, read back by UUID; every one must come back once.
+pub(super) fn read_back(
+    client: &KiCadIpcClient,
+    document: &DocumentSpecifier,
+    ids: &[String],
+) -> anyhow::Result<BTreeMap<String, Item>> {
+    let wanted: BTreeSet<_> = ids.iter().map(String::as_str).collect();
+    let mut items = BTreeMap::new();
+    for any in client.get_items_by_id_in(document.clone(), ids)? {
+        let item = Item::decode(&any)?
+            .ok_or_else(|| anyhow::anyhow!("a read-back item is not a track, arc or via"))?;
+        let id = item
+            .id()
+            .ok_or_else(|| anyhow::anyhow!("a read-back item has no UUID"))?
+            .to_string();
+        anyhow::ensure!(
+            wanted.contains(id.as_str()),
+            "unrequested item '{id}' in readback"
+        );
+        anyhow::ensure!(
+            items.insert(id, item).is_none(),
+            "duplicate UUID in readback"
+        );
+    }
+    anyhow::ensure!(
+        items.len() == wanted.len(),
+        "a changed item is missing from the readback"
+    );
+    Ok(items)
+}
+
+/// Counts of `items` grouped by kind (`track`, `arc`, `via`).
+pub(super) fn counts(items: &BTreeMap<String, Item>) -> Value {
+    let mut by_kind = BTreeMap::new();
+    for item in items.values() {
+        *by_kind.entry(item.kind()).or_insert(0usize) += 1;
+    }
+    json!(by_kind)
 }
 
 /// The board text, from a reply that must name `document`: the plan

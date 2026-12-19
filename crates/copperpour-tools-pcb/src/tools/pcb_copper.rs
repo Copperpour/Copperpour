@@ -7,7 +7,8 @@
 //! `query_pcb_items` lists the footprints, vias, tracks, arcs, zones, texts, text boxes and
 //! graphics in a rectangle (#653).
 //! `set_routing_lock` locks or unlocks tracks, arcs and vias by UUID, net or all (#1017);
-//! `delete_routing` deletes them and returns a restore plan for `apply_copper` (#95).
+//! `delete_routing` deletes them and returns a restore plan for `apply_copper` (#95);
+//! `set_routing_net` re-nets them onto an existing board net in one live commit (#95).
 //! `plan_zone_stitching` finds cut-off pieces of a net's pours and proposes
 //! stitching in `apply_copper`'s shape, without writing.
 //! `plan_edge_stitching` proposes a via fence along the board edge, also
@@ -21,6 +22,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         super::pcb_via_positions::tool(),
         super::pcb_routing_lock::tool(),
         super::pcb_routing_delete::tool(),
+        super::pcb_routing_net::tool(),
         super::pcb_item_transform::tool(),
         super::pcb_item_query::tool(),
         super::pcb_zone_stitching::tool(),
