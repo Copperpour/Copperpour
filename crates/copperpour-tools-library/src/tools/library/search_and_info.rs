@@ -11,7 +11,10 @@ use crate::tools::{get_path, require_str, ToolContext};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::parser::{direct_child_names, parse_sexp, SexpNode};
 use serde_json::json;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 /// Extract the names of every top-level symbol defined in a `.kicad_sym`
 /// library body, sorted and de-duplicated.
@@ -332,6 +335,7 @@ pub(super) fn duplicate_pin_warnings(pins: &[SymbolPin]) -> Vec<String> {
 
 /// Search one library body for top-level symbols whose name contains `query`
 /// (case-insensitive), returning result objects shaped like `search_symbols`.
+#[cfg(test)]
 pub(super) fn search_lib_symbols(
     nickname: &str,
     content: &str,
@@ -340,8 +344,14 @@ pub(super) fn search_lib_symbols(
     let Ok(names) = top_level_symbol_names(content) else {
         return Vec::new();
     };
+    search_symbol_names(nickname, &names, query)
+}
+
+/// The matches among names already read from a library, shaped as
+/// `search_lib_symbols` returns them.
+fn search_symbol_names(nickname: &str, names: &[String], query: &str) -> Vec<serde_json::Value> {
     names
-        .into_iter()
+        .iter()
         .filter(|n| n.to_lowercase().contains(query))
         .map(|sym_name| {
             json!({
@@ -351,6 +361,125 @@ pub(super) fn search_lib_symbols(
             })
         })
         .collect()
+}
+
+/// The top-level symbol names of each library `search_symbols` has read, kept
+/// between calls on one context (#1582). Each call otherwise reads and scans
+/// every library in the searched tables: 223 files and 246 MB with KiCad
+/// 10.0.9's stock table.
+///
+/// An entry is reused only while the file's modified time and length are the
+/// ones recorded with it; otherwise the file is read again and the entry
+/// replaced, so a library changed between calls, by Copperpour or any other
+/// program, is searched as it is now. File systems stamp the modified time
+/// from a clock that advances in steps (milliseconds on NTFS and ext4, 2 s on
+/// FAT), so a same-length rewrite in the step that a cached read also fell in
+/// would keep its old time. As git does for its index, an entry is therefore
+/// reused only if the file's modified time was [`SETTLED`] older than the
+/// moment it was read; a library changed more recently is read on every
+/// search until it has settled. A file whose modified time is set back, or
+/// that becomes unreadable without a new time or length, is still answered
+/// from what was read.
+///
+/// A library that cannot be read or does not parse is dropped from the
+/// cache: the search skips it as before and tries it again on the next call.
+/// Each search first drops the libraries its tables do not list, so the names
+/// held are those of the tables searched last (about 23,000 names for the
+/// stock table), apart from those of a search still running.
+#[derive(Default)]
+pub(super) struct SymbolNameCache {
+    libraries: Mutex<HashMap<PathBuf, CachedSymbolNames>>,
+}
+
+struct CachedSymbolNames {
+    modified: SystemTime,
+    len: u64,
+    /// Whether the file's modified time was [`SETTLED`] older than its read.
+    settled: bool,
+    names: Arc<Vec<String>>,
+}
+
+/// How much older than its read a library's modified time must be before the
+/// names read are reused: one step of the coarsest clock a file system stamps
+/// with (FAT's 2 s).
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl SymbolNameCache {
+    /// The top-level symbol names of the library at `path`, or `None` when it
+    /// cannot be read or parsed.
+    async fn names(&self, path: &Path) -> Option<Arc<Vec<String>>> {
+        let names = self.read_names(path).await;
+        if names.is_none() {
+            let dropped = self.lock().remove(path);
+            drop(dropped);
+        }
+        names
+    }
+
+    async fn read_names(&self, path: &Path) -> Option<Arc<Vec<String>>> {
+        // The metadata is read before the content: a change in between leaves
+        // the entry keyed to the older metadata, so the next call reads the
+        // file again instead of keeping names it no longer has.
+        let metadata = tokio::fs::metadata(path).await.ok()?;
+        let key = metadata
+            .modified()
+            .ok()
+            .map(|modified| (modified, metadata.len()));
+        if let Some((modified, len)) = key
+            && let Some(cached) = self
+                .lock()
+                .get(path)
+                .filter(|cached| cached.settled && cached.modified == modified && cached.len == len)
+        {
+            return Some(Arc::clone(&cached.names));
+        }
+        let read_at = SystemTime::now();
+        let content = tokio::fs::read_to_string(path).await.ok()?;
+        let names = Arc::new(top_level_symbol_names(&content).ok()?);
+        // A file system that keeps no modified time gives no key: read each time.
+        if let Some((modified, len)) = key {
+            let settled = modified
+                .checked_add(SETTLED)
+                .is_some_and(|settled_at| settled_at <= read_at);
+            self.lock().insert(
+                path.to_path_buf(),
+                CachedSymbolNames {
+                    modified,
+                    len,
+                    settled,
+                    names: Arc::clone(&names),
+                },
+            );
+        }
+        Some(names)
+    }
+
+    /// Forget every library but `paths`.
+    fn keep_only(&self, paths: &HashSet<PathBuf>) {
+        let removed: Vec<CachedSymbolNames> = {
+            let mut libraries = self.lock();
+            let gone: Vec<PathBuf> = libraries
+                .keys()
+                .filter(|path| !paths.contains(*path))
+                .cloned()
+                .collect();
+            gone.iter()
+                .filter_map(|path| libraries.remove(path))
+                .collect()
+        };
+        drop(removed);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, CachedSymbolNames>> {
+        self.libraries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(super) fn holds(&self, path: &Path) -> bool {
+        self.lock().contains_key(path)
+    }
 }
 
 pub(super) async fn handle_list_symbols_in_library<F: crate::tools::ContextFlavor>(
@@ -419,7 +548,9 @@ pub(super) async fn handle_search_symbols<F: crate::tools::ContextFlavor>(
         )
         .collect();
 
-    let results = search_symbol_entries(entries, &query, limit).await;
+    let cache =
+        copperpour_tool_api::tools::ContextInternals::get_or_init_extension::<SymbolNameCache>(ctx);
+    let results = search_symbol_entries(&cache, entries, &query, limit).await;
     Ok(search_response(&query, &results, limit))
 }
 
@@ -438,22 +569,28 @@ fn search_project_dir<F: crate::tools::ContextFlavor>(
 /// Stop after one extra match: enough to prove truncation without scanning the
 /// rest of the installed catalogue just to compute a total we never promised.
 pub(super) async fn search_symbol_entries(
+    cache: &SymbolNameCache,
     entries: Vec<(String, String)>,
     query: &str,
     limit: usize,
 ) -> Vec<serde_json::Value> {
+    cache.keep_only(
+        &entries
+            .iter()
+            .map(|(_, resolved)| PathBuf::from(resolved))
+            .collect(),
+    );
     let mut results = Vec::new();
     // `entries` holds resolved filesystem paths, not the raw uris they came
     // from — read_flat_lib_table does that expansion now.
     'outer: for (nickname, resolved) in entries {
         let lib_path = PathBuf::from(&resolved);
-        if !lib_path.exists() {
-            continue;
-        }
-        let Ok(lib_content) = tokio::fs::read_to_string(&lib_path).await else {
+        // A missing library fails its metadata read: skipped, and dropped
+        // from the cache.
+        let Some(names) = cache.names(&lib_path).await else {
             continue;
         };
-        for hit in search_lib_symbols(&nickname, &lib_content, query) {
+        for hit in search_symbol_names(&nickname, &names, query) {
             results.push(hit);
             if results.len() > limit {
                 break 'outer;
