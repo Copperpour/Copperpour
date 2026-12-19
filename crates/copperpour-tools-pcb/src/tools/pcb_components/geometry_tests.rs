@@ -340,6 +340,11 @@ mod board_footprint_graphics_tests {
         )
         .await;
         assert_eq!(on_board["coordinates"], "board", "{on_board:#}");
+        assert_eq!(on_board["sources"]["graphics"], "ipc", "{on_board:#}");
+        assert_eq!(
+            on_board["source_evidence"]["board_state"], "ipc",
+            "{on_board:#}"
+        );
         close(
             points(&on_board),
             [(10.0, 18.0), (11.0, 18.0), (10.0, 17.0)],

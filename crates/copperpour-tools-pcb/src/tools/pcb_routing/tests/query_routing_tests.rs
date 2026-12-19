@@ -358,6 +358,8 @@ async fn query_traces_uses_bound_document_without_second_open_documents_query() 
     assert!(!is_error, "{body}");
     assert_eq!(body["count"], json!(1), "{body}");
     assert_eq!(body["traces"][0]["uuid"], json!("track-gnd-1"), "{body}");
+    assert_eq!(body["sources"]["traces"], "ipc", "{body}");
+    assert_eq!(body["source_evidence"]["board_state"], "ipc", "{body}");
     assert_eq!(
         *commands.lock().unwrap(),
         vec!["GetOpenDocuments".to_string(), "GetItems".to_string()],

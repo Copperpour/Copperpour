@@ -27,14 +27,22 @@ pub(super) async fn handle_find_component(
         kiid.as_deref()
     ));
     Ok(match lookup {
-        copperpour_ipc::IpcFootprintLookupOutcome::Found(fp) => CallToolResult::json(&json!({
-            "reference": fp.reference,
-            "kiid": fp.kiid,
-            "value": fp.value,
-            "footprint": fp.footprint,
-            "x": fp.position.x, "y": fp.position.y,
-            "rotation": fp.rotation, "layer": fp.layer
-        })),
+        copperpour_ipc::IpcFootprintLookupOutcome::Found(fp) => {
+            let mut body = json!({
+                "reference": fp.reference,
+                "kiid": fp.kiid,
+                "value": fp.value,
+                "footprint": fp.footprint,
+                "x": fp.position.x, "y": fp.position.y,
+                "rotation": fp.rotation, "layer": fp.layer
+            });
+            crate::tools::board_source::provenance(
+                &mut body,
+                json!({ "component": crate::tools::board_source::FROM_IPC }),
+                crate::tools::board_source::live_evidence(),
+            );
+            CallToolResult::json(&body)
+        }
         copperpour_ipc::IpcFootprintLookupOutcome::StaleTarget { target, reason } => {
             CallToolResult::error_kind(
                 crate::mcp::error::ToolErrorKind::StaleTarget {
@@ -534,9 +542,13 @@ pub(super) async fn handle_get_component_list(
             })
         })
         .collect();
-    Ok(CallToolResult::json(
-        &json!({ "count": items.len(), "components": items }),
-    ))
+    let mut body = json!({ "count": items.len(), "components": items });
+    crate::tools::board_source::provenance(
+        &mut body,
+        json!({ "components": crate::tools::board_source::FROM_IPC }),
+        crate::tools::board_source::live_evidence(),
+    );
+    Ok(CallToolResult::json(&body))
 }
 
 pub(super) async fn handle_get_board_2d_view(

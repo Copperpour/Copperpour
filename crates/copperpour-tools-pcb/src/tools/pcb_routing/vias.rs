@@ -160,9 +160,13 @@ pub(super) async fn handle_query_vias(
             })
         })
         .collect();
-    Ok(CallToolResult::json(
-        &json!({ "count": vias.len(), "vias": vias }),
-    ))
+    let mut body = json!({ "count": vias.len(), "vias": vias });
+    crate::tools::board_source::provenance(
+        &mut body,
+        json!({ "vias": crate::tools::board_source::FROM_IPC }),
+        crate::tools::board_source::live_evidence(),
+    );
+    Ok(CallToolResult::json(&body))
 }
 
 pub(super) async fn handle_delete_via(
