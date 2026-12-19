@@ -389,6 +389,59 @@ fn parse_vec3_opt(args: &Value, key: &str, default: f64) -> Result<[f64; 3], Cal
     Ok(out)
 }
 
+const MAX_STEP_BYTES: u64 = 128 * 1024 * 1024;
+
+fn read_step_file_with_limit(
+    path: &Path,
+    max_bytes: u64,
+) -> anyhow::Result<Result<String, CallToolResult>> {
+    use std::io::Read as _;
+    let classify = |err: std::io::Error| {
+        crate::tools::classify_required_file_read(
+            Err(copperpour_sexp::SexpError::Io(err)),
+            path,
+            "STEP model",
+            "Cannot read STEP model",
+        )
+    };
+    if let Ok(meta) = std::fs::metadata(path)
+        && !meta.is_file()
+    {
+        return Ok(Err(invalid_arg("path", "must name a regular file")));
+    }
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => return classify(e),
+    };
+    let meta = match file.metadata() {
+        Ok(m) => m,
+        Err(e) => return classify(e),
+    };
+    if !meta.is_file() {
+        return Ok(Err(invalid_arg("path", "must name a regular file")));
+    }
+    let too_large = || {
+        invalid_arg(
+            "path",
+            format!("exceeds maximum supported STEP file size ({max_bytes} bytes)"),
+        )
+    };
+    if meta.len() > max_bytes {
+        return Ok(Err(too_large()));
+    }
+    let mut buf = Vec::new();
+    if let Err(e) = file.take(max_bytes.saturating_add(1)).read_to_end(&mut buf) {
+        return classify(e);
+    }
+    if buf.len() as u64 > max_bytes {
+        return Ok(Err(too_large()));
+    }
+    match String::from_utf8(buf) {
+        Ok(text) => Ok(Ok(text)),
+        Err(e) => classify(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+    }
+}
+
 async fn handle_get_3d_model_info<F: crate::tools::ContextFlavor>(
     args: &Value,
     _ctx: &ToolContext<F>,
@@ -423,16 +476,10 @@ async fn handle_get_3d_model_info<F: crate::tools::ContextFlavor>(
         Ok(v) => v,
         Err(refusal) => return Ok(refusal),
     };
-    if let Ok(meta) = std::fs::metadata(&path)
-        && !meta.is_file()
-    {
-        return Ok(invalid_arg("path", "must name a regular file"));
-    }
-    let text =
-        match crate::tools::read_file_or_refusal(&path, "STEP model", "Cannot read STEP model")? {
-            Ok(text) => text,
-            Err(refusal) => return Ok(refusal),
-        };
+    let text = match read_step_file_with_limit(&path, MAX_STEP_BYTES)? {
+        Ok(text) => text,
+        Err(refusal) => return Ok(refusal),
+    };
     let info = match step_reader::read_step_info(&text, offset, scale, rotate) {
         Ok(info) => info,
         Err(StepError::Malformed(reason)) => {
@@ -442,16 +489,7 @@ async fn handle_get_3d_model_info<F: crate::tools::ContextFlavor>(
                 reason,
             ));
         }
-        Err(StepError::NonFiniteTransform(reason)) => {
-            let max_abs = |v: [f64; 3]| v.into_iter().map(f64::abs).fold(0.0_f64, f64::max);
-            let field =
-                if scale != [1.0; 3] && (offset == [0.0; 3] || max_abs(scale) >= max_abs(offset)) {
-                    "scale"
-                } else if offset != [0.0; 3] {
-                    "offset"
-                } else {
-                    "rotate"
-                };
+        Err(StepError::NonFiniteTransform { field, reason }) => {
             return Ok(invalid_arg(field, reason));
         }
     };
@@ -711,6 +749,57 @@ mod tests {
         let body: Value = serde_json::from_str(text).unwrap();
         assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
         assert_eq!(body["error"]["field"], "extra", "{body}");
+
+        // Byte limit rejects oversized STEP files before reading and accepts files within limit.
+        let small = dir.path().join("small.step");
+        let big = dir.path().join("big.step");
+        std::fs::write(&small, "x".repeat(64)).unwrap();
+        std::fs::write(&big, "x".repeat(100)).unwrap();
+        assert_eq!(
+            read_step_file_with_limit(&small, 64)
+                .unwrap()
+                .unwrap()
+                .len(),
+            64
+        );
+        let refusal = read_step_file_with_limit(&big, 64).unwrap().unwrap_err();
+        let crate::mcp::protocol::ToolContent::Text { text } = &refusal.content[0] else {
+            panic!()
+        };
+        let body: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            (&body["error"]["kind"], &body["error"]["field"]),
+            (&json!("invalid_argument"), &json!("path"))
+        );
+
+        // Operation-based transform overflow attribution: scale overflow beats larger offset; offset-only names offset.
+        let unit = "#10=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));";
+        let huge_scale = dir.path().join("huge_scale.step");
+        let huge_off = dir.path().join("huge_off.step");
+        for (p, x) in [(&huge_scale, "1e120"), (&huge_off, "1e308")] {
+            std::fs::write(p, format!("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n{unit}\n#20=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#10)) REPRESENTATION_CONTEXT('',''));\n#30=CARTESIAN_POINT('',({x},0.,0.));\n#31=VERTEX_POINT('',#30);\n#21=SHAPE_REPRESENTATION('r',(#31),#20);\nENDSEC;\nEND-ISO-10303-21;\n")).unwrap();
+        }
+        for (args, expected_field) in [
+            (
+                json!({ "path": huge_scale, "scale": { "x": 1e190 }, "offset": { "y": 1e250 } }),
+                "scale",
+            ),
+            (
+                json!({ "path": huge_off, "offset": { "x": 1e308 } }),
+                "offset",
+            ),
+        ] {
+            let res = call(args.clone()).await.unwrap();
+            let crate::mcp::protocol::ToolContent::Text { text } = &res.content[0] else {
+                panic!()
+            };
+            let body: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(
+                (&body["error"]["kind"], &body["error"]["field"]),
+                (&json!("invalid_argument"), &json!(expected_field)),
+                "{body}"
+            );
+        }
 
         // Transform validation: null, non-object, unknown key, non-number, overflow.
         for (args, expected_field) in [
