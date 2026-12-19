@@ -808,8 +808,56 @@ pub enum IpcTraceModify {
     LayerNotOnBoard { copper: Vec<String> },
     /// The board has no net of that name. Nothing was sent.
     UnknownNet,
-    /// KiCad committed the update, but the read-back did not show it.
+    /// KiCad committed the update, but the read-back did not show it, or
+    /// KiCad stored copper on another net and some of it changed again before
+    /// it could be put back, so nothing was.
     Unproven(String),
+    /// KiCad committed the update but stored copper on another net than it
+    /// had or was asked for: the segment, or other tracks, arcs or vias, which
+    /// KiCad gives the net of the pads they reach. The segment and each listed
+    /// item were put back as they were in a second commit; a put-back that
+    /// cannot be confirmed is an [`crate::client::IpcOutcomeUnknown`] error.
+    NetChanged { changes: Vec<IpcNetChange> },
+}
+
+/// An item KiCad stored on another net when it committed a trace edit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IpcNetChange {
+    pub uuid: String,
+    /// `track`, `arc` or `via`.
+    pub kind: &'static str,
+    /// The net it had, or for the edited segment the net it was asked for.
+    pub net: String,
+    /// The net KiCad stored.
+    pub stored: String,
+}
+
+impl IpcNetChange {
+    /// The change, named by its UUID, where `segment` is the edited one's.
+    pub fn describe(&self, segment: &str) -> String {
+        let net = |name: &str| {
+            if name.is_empty() {
+                "no net".to_string()
+            } else {
+                format!("'{name}'")
+            }
+        };
+        if self.uuid == segment {
+            format!(
+                "trace segment '{segment}': KiCad stored it on {}, not {}",
+                net(&self.stored),
+                net(&self.net)
+            )
+        } else {
+            format!(
+                "{} '{}': KiCad moved it from {} to {}",
+                self.kind,
+                self.uuid,
+                net(&self.net),
+                net(&self.stored)
+            )
+        }
+    }
 }
 
 /// What `move_via` did.

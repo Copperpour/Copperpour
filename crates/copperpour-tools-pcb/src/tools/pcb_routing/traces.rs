@@ -6,7 +6,7 @@ use crate::tools::{
     get_path, invalid_arg, require_f64, require_str, with_bound_board_ipc_classified, BoardBinding,
     ToolContext,
 };
-use copperpour_ipc::types::IpcTraceModify;
+use copperpour_ipc::types::{IpcNetChange, IpcTraceModify};
 use serde_json::json;
 
 use super::routing_dimension;
@@ -360,7 +360,35 @@ pub(super) async fn handle_modify_trace(
         IpcTraceModify::Unproven(reason) => crate::tools::ipc_uncertain_result(&format!(
             "KiCad committed the modify_trace update, but {reason}"
         )),
+        IpcTraceModify::NetChanged { changes } => trace_net_change_result(&uuid, &changes),
     })
+}
+
+/// The refusal for an edit after which KiCad stored copper on another net.
+///
+/// KiCad gives connected copper the net of the pads it reaches, so a change
+/// means the segment, where it was asked to go, joins copper of another net,
+/// or was asked for a net its run's pads do not have. The segment and every
+/// changed item were put back before this is reported, which is what makes
+/// `plan_blocked` (nothing applied) the honest kind.
+fn trace_net_change_result(uuid: &str, changes: &[IpcNetChange]) -> CallToolResult {
+    let reasons: Vec<String> = changes.iter().map(|change| change.describe(uuid)).collect();
+    let message = format!(
+        "modify_trace refused: KiCad stored {} item(s) on another net ({}). On commit KiCad \
+         gives connected copper the net of the pads it reaches. The segment and each item \
+         were put back as they were in a second commit (KiCad's undo history holds both). \
+         Move the segment clear of other nets' copper, or give it the net of the copper it \
+         joins.",
+        changes.len(),
+        reasons.join("; ")
+    );
+    CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: "modify_trace".to_string(),
+            reasons,
+        },
+        message,
+    )
 }
 
 pub(super) async fn handle_route_diff_pair(

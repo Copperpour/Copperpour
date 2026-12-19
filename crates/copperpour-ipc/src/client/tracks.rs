@@ -21,6 +21,64 @@ fn holds_edit(after: &kiapi::board::types::Track, sent: &kiapi::board::types::Tr
         && after.net.as_ref().map(|net| &net.name) == sent.net.as_ref().map(|net| &net.name)
 }
 
+/// A read inside a commit, before any change is sent. Its reply may be lost
+/// (`IpcOutcomeUnknown`), but a read changes nothing, so the loss is raised as
+/// a plain failure: the commit helper then drops the open commit and requires
+/// KiCad to confirm the drop, rather than leaving the commit open.
+fn read_inside<T>(read: Result<T>) -> Result<T> {
+    read.map_err(|error| {
+        if error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
+            anyhow::anyhow!("a read before the change got no usable reply: {error:#}")
+        } else {
+            error
+        }
+    })
+}
+
+/// The routing copper KiCad's net propagation can move onto another net when
+/// a commit connects it: tracks, arcs and vias (`CN_LIST::Add`,
+/// `pcbnew/connectivity/connectivity_items.cpp`, KiCad 10.0.8). Pads and
+/// zones keep their nets.
+const RENETTABLE: [kiapi::common::types::KiCadObjectType; 3] = [
+    kiapi::common::types::KiCadObjectType::KotPcbTrace,
+    kiapi::common::types::KiCadObjectType::KotPcbArc,
+    kiapi::common::types::KiCadObjectType::KotPcbVia,
+];
+
+/// An item [`RENETTABLE`] names: its kind, its net's name and KiCad's own
+/// message.
+struct NetHolder {
+    kind: &'static str,
+    net: String,
+    message: prost_types::Any,
+}
+
+/// The KIID and [`NetHolder`] of a track, arc or via; `None` for any other
+/// item.
+fn net_holder(item: &prost_types::Any) -> Result<Option<(String, NetHolder)>> {
+    use crate::builders::any_is;
+    use kiapi::board::types as board;
+    let unreadable = || format!("KiCad returned an unreadable {}", item.type_url);
+    let (kind, id, net) = if any_is(item, "kiapi.board.types.Track") {
+        let track = board::Track::decode(item.value.as_slice()).with_context(unreadable)?;
+        ("track", track.id, track.net)
+    } else if any_is(item, "kiapi.board.types.Arc") {
+        let arc = board::Arc::decode(item.value.as_slice()).with_context(unreadable)?;
+        ("arc", arc.id, arc.net)
+    } else if any_is(item, "kiapi.board.types.Via") {
+        let via = board::Via::decode(item.value.as_slice()).with_context(unreadable)?;
+        ("via", via.id, via.net)
+    } else {
+        return Ok(None);
+    };
+    let holder = NetHolder {
+        kind,
+        net: net.map(|net| net.name).unwrap_or_default(),
+        message: item.clone(),
+    };
+    Ok(Some((kiid_value(id), holder)))
+}
+
 /// A via message as the read-back type, with every field taken from KiCad.
 fn ipc_via(via: &kiapi::board::types::Via) -> IpcVia {
     use kiapi::board::types::ViaType;
@@ -248,6 +306,20 @@ impl KiCadIpcClient {
     /// leaves the track as it was and a success is one undo step (#366).
     /// Fields `edit` does not name, such as the lock, are carried over from
     /// KiCad's own message.
+    ///
+    /// On commit KiCad gives each connected run of tracks, arcs and vias the
+    /// net of the pads it reaches, or with none the net of one of its items,
+    /// unless it reaches pads of two nets
+    /// (`CN_CONNECTIVITY_ALGO::propagateConnections`,
+    /// `pcbnew/connectivity/connectivity_algo.cpp`, KiCad 10.0.8). A segment
+    /// moved onto another net's pad can so take its whole run onto that net.
+    /// KiCad 10.0.8 propagates when it loads a board and on every commit, so
+    /// before the edit each run already holds the net it would be given, and
+    /// what the commit changes is the edit's doing. The nets of the board's
+    /// tracks, arcs and vias are read inside the commit, before the update,
+    /// and again after it; if KiCad stored the segment, or any other, on
+    /// another net, the segment and every changed item are put back as they
+    /// were in a second commit, unless one of them changed again first.
     pub fn modify_trace_segment_verified(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
@@ -275,6 +347,7 @@ impl KiCadIpcClient {
         else {
             return Ok(IpcTraceModify::UnknownNet);
         };
+        let original = track.clone();
 
         track.start = Some(crate::builders::vec2(edit.start.x, edit.start.y));
         track.end = Some(crate::builders::vec2(edit.end.x, edit.end.y));
@@ -282,19 +355,189 @@ impl KiCadIpcClient {
         track.layer = layer;
         track.net = Some(crate::builders::net(&net.name, net.netcode));
         let packed = crate::builders::pack_any(&track, "kiapi.board.types.Track");
+        // Read inside the commit, so no other commit on this endpoint lands
+        // between this read and the update.
+        let mut before = std::collections::BTreeMap::new();
         self.run_commit("Modify trace", |client| {
+            before = read_inside(client.net_holders_in(document.clone()))?;
             client.update_items_in(document.clone(), vec![packed])
         })?;
 
-        let unproven = match self.find_track_in(document, uuid) {
-            Ok(Some(after)) if holds_edit(&after, &track) => return Ok(IpcTraceModify::Modified),
-            Ok(Some(after)) => format!("reads back as {after:?}, not as sent"),
-            Ok(None) => "is no longer on the board".to_string(),
-            Err(error) => format!("could not be read back: {error:#}"),
+        let unproven = |reason: String| {
+            Ok(IpcTraceModify::Unproven(format!(
+                "trace segment '{uuid}' {reason}"
+            )))
         };
-        Ok(IpcTraceModify::Unproven(format!(
-            "trace segment '{uuid}' {unproven}"
-        )))
+        let after = match self.find_track_in(document.clone(), uuid) {
+            Ok(Some(after)) => after,
+            Ok(None) => return unproven("is no longer on the board".to_string()),
+            Err(error) => return unproven(format!("could not be read back: {error:#}")),
+        };
+        let stored = after.net.as_ref().map_or("", |net| net.name.as_str());
+        let mut as_sent = after.clone();
+        as_sent.net.clone_from(&track.net);
+        if !holds_edit(&as_sent, &track) {
+            return unproven(format!("reads back as {after:?}, not as sent"));
+        }
+        let mut changes = Vec::new();
+        if stored != edit.net_name {
+            changes.push(IpcNetChange {
+                uuid: uuid.to_string(),
+                kind: "track",
+                net: edit.net_name.to_string(),
+                stored: stored.to_string(),
+            });
+        }
+        let now = match self.net_holders_in(document.clone()) {
+            Ok(now) => now,
+            Err(error) => {
+                return unproven(format!(
+                    "reads back as sent, but the nets of the board's copper could not be read \
+                     back: {error:#}"
+                ))
+            }
+        };
+        for (id, held) in now {
+            if let Some(had) = before
+                .get(&id)
+                .filter(|had| id != uuid && had.net != held.net)
+            {
+                changes.push(IpcNetChange {
+                    uuid: id.clone(),
+                    kind: held.kind,
+                    net: had.net.clone(),
+                    stored: held.net.clone(),
+                });
+            }
+        }
+        if changes.is_empty() {
+            return Ok(IpcTraceModify::Modified);
+        }
+        let moved: Vec<String> = changes.iter().map(|c| c.describe(uuid)).collect();
+        self.restore_renetted(document, &original, &after, &before, changes)
+            .map_err(|error| {
+                error.context(IpcOutcomeUnknown {
+                    command: "UpdateItems".into(),
+                    reason: format!(
+                        "KiCad committed the modify_trace update but stored copper on another \
+                         net ({}), and putting it and trace segment '{uuid}' back could not be \
+                         confirmed",
+                        moved.join("; ")
+                    ),
+                })
+            })
+    }
+
+    /// Every item [`RENETTABLE`] names on one exact open board, by KIID.
+    fn net_holders_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+    ) -> Result<std::collections::BTreeMap<String, NetHolder>> {
+        self.get_items_of_types_verified_in(document, &RENETTABLE)?
+            .iter()
+            .filter_map(|item| net_holder(item).transpose())
+            .collect()
+    }
+
+    /// Put the edited segment back as `original`, and every other item in
+    /// `changes` back as `before` holds it, in one commit. Inside that commit
+    /// each is read again first: a segment that no longer reads as `after`, or
+    /// another item no longer on the net KiCad stored it on, was changed since,
+    /// so the commit is dropped with nothing written and the outcome is
+    /// [`IpcTraceModify::Unproven`]. Once written, an error unless a fresh
+    /// read of the board shows the segment as `original` and every track, arc
+    /// and via on the net `before` holds.
+    fn restore_renetted(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        original: &kiapi::board::types::Track,
+        after: &kiapi::board::types::Track,
+        before: &std::collections::BTreeMap<String, NetHolder>,
+        changes: Vec<IpcNetChange>,
+    ) -> Result<IpcTraceModify> {
+        let uuid = kiid_value(original.id.clone());
+        let others: Vec<&IpcNetChange> = changes
+            .iter()
+            .filter(|change| change.uuid != uuid)
+            .collect();
+        let mut items = vec![crate::builders::pack_any(
+            original,
+            "kiapi.board.types.Track",
+        )];
+        items.extend(
+            others
+                .iter()
+                .filter_map(|change| before.get(&change.uuid))
+                .map(|had| had.message.clone()),
+        );
+        let mut ids = vec![uuid.clone()];
+        ids.extend(others.iter().map(|change| change.uuid.clone()));
+        let mut changed_since = Vec::new();
+        // A commit whose outcome is unknown stays unresolved and blocks the
+        // next write, whatever a read shows, so it is never reported as done.
+        let put_back = self.run_commit(
+            "Undo modify_trace: copper KiCad moved to another net",
+            |client| {
+                let held: std::collections::BTreeMap<String, NetHolder> =
+                    read_inside(client.get_items_by_id_in(document.clone(), &ids))?
+                        .iter()
+                        .filter_map(|item| net_holder(item).transpose())
+                        .collect::<Result<_>>()?;
+                let segment = held.get(&uuid).is_some_and(|held| {
+                    kiapi::board::types::Track::decode(held.message.value.as_slice())
+                        .is_ok_and(|track| holds_edit(&track, after))
+                });
+                if !segment {
+                    changed_since.push(format!("trace segment '{uuid}'"));
+                }
+                changed_since.extend(
+                    others
+                        .iter()
+                        .filter(|change| {
+                            !held
+                                .get(&change.uuid)
+                                .is_some_and(|held| held.net == change.stored)
+                        })
+                        .map(|change| format!("{} '{}'", change.kind, change.uuid)),
+                );
+                anyhow::ensure!(
+                    changed_since.is_empty(),
+                    "copper changed before it could be put back"
+                );
+                client.update_items_in(document.clone(), items)
+            },
+        );
+        if let Err(error) = put_back {
+            if changed_since.is_empty() || error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
+                return Err(error);
+            }
+            let moved: Vec<String> = changes.iter().map(|c| c.describe(&uuid)).collect();
+            return Ok(IpcTraceModify::Unproven(format!(
+                "it stored copper on another net ({}), and before that could be put back {} \
+                 changed again; nothing was put back",
+                moved.join("; "),
+                changed_since.join(", ")
+            )));
+        }
+        let back = self
+            .net_holders_in(document)
+            .context("the board's copper could not be read back")?;
+        let segment = back.get(&uuid).is_some_and(|held| {
+            kiapi::board::types::Track::decode(held.message.value.as_slice())
+                .is_ok_and(|track| holds_edit(&track, original))
+        });
+        anyhow::ensure!(segment, "the segment does not read back as it was");
+        let astray: Vec<&str> = before
+            .iter()
+            .filter(|(id, had)| !back.get(*id).is_some_and(|held| held.net == had.net))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        anyhow::ensure!(
+            astray.is_empty(),
+            "these do not read back on their nets: {}",
+            astray.join(", ")
+        );
+        Ok(IpcTraceModify::NetChanged { changes })
     }
 
     /// The straight track carrying `uuid` on one exact open board, as KiCad's
