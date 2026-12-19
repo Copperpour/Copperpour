@@ -882,7 +882,8 @@ async fn staged_post_commit_failed_commit_and_restoration_readbacks_are_uncertai
     assert_eq!(body["uuids"], json!([GND_TRACK_1, GND_TRACK_2, GND_VIA]));
     drop(_guard);
 
-    // Failed-commit original-nets check sees staged state -> uncertain, not plan_blocked.
+    // Failed-commit original-nets check sees staged state -> uncertain, not
+    // plan_blocked, and preserves the staged-read error details.
     let mut state = fixture();
     state.refuse = true;
     let scene = Scene::new(state).await;
@@ -895,21 +896,58 @@ async fn staged_post_commit_failed_commit_and_restoration_readbacks_are_uncertai
         body["error"]["kind"], "mutation_outcome_uncertain",
         "{body}"
     );
+    let text = body.to_string();
     assert!(
-        body.to_string()
-            .contains("original nets could not be verified"),
+        text.contains("original nets could not be verified"),
         "{body}"
     );
+    assert!(text.contains("staged changes"), "{body}");
     assert_eq!(body["uuids"], json!([GND_TRACK_1, GND_TRACK_2, GND_VIA]));
     drop(_guard);
 
-    // Post-restoration verification sees staged state -> uncertain, not plan_blocked.
+    // Post-restoration verification sees staged state -> uncertain, preserves
+    // the staged-read error details, and lists the full unverified selection
+    // (including already-on-net items).
     let mut state = fixture();
-    state.override_net_on_publish = Some((GND_TRACK_1, "ROW1"));
+    state.override_net_on_publish = Some((GND_TRACK_1, "VCC"));
     let scene = Scene::new(state).await;
     let _guard = inject_unresolved_commit_on_nth_read(&scene, 2);
     let (_, error, body) = scene
-        .plan_and_apply(TOOL, json!({"net": "VCC", "nets": ["GND"]}))
+        .plan_and_apply(
+            TOOL,
+            json!({"net": "ROW1", "uuids": [GND_TRACK_1, ROW1_TRACK]}),
+        )
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body}"
+    );
+    let text = body.to_string();
+    assert!(text.contains("restoration could not be verified"), "{body}");
+    assert!(text.contains("staged changes"), "{body}");
+    assert_eq!(body["uuids"], json!([GND_TRACK_1, ROW1_TRACK]));
+    drop(_guard);
+
+    // Post-restoration verification succeeds as a read but an already-on-net
+    // item changed after the first readback -> uncertain naming that item.
+    let mut state = fixture();
+    state.override_net_on_publish = Some((GND_TRACK_1, "VCC"));
+    let scene = Scene::new(state).await;
+    let hook_state = scene.state.clone();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let _guard = BeforeSettledReadGuard::install(&scene.path, move || {
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == 2 {
+            let mut s = hook_state.lock().unwrap();
+            let item = s.items.get_mut(ROW1_TRACK).unwrap();
+            *item = item.with_locked(LockedState::LsLocked);
+        }
+    });
+    let (_, error, body) = scene
+        .plan_and_apply(
+            TOOL,
+            json!({"net": "ROW1", "uuids": [GND_TRACK_1, ROW1_TRACK]}),
+        )
         .await;
     assert!(error, "{body}");
     assert_eq!(
@@ -921,5 +959,5 @@ async fn staged_post_commit_failed_commit_and_restoration_readbacks_are_uncertai
             .contains("restoration could not be verified"),
         "{body}"
     );
-    assert_eq!(body["uuids"], json!([GND_TRACK_1, GND_TRACK_2, GND_VIA]));
+    assert_eq!(body["uuids"], json!([ROW1_TRACK]));
 }

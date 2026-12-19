@@ -344,8 +344,11 @@ fn apply(
                 OPERATION,
                 vec![format!("commit failed; original nets verified: {error:#}")],
             ),
-            _ => inspect(format!(
+            Ok(_) => inspect(format!(
                 "commit failed and original nets could not be verified: {error:#}"
+            )),
+            Err(read_error) => inspect(format!(
+                "commit failed ({error:#}) and original nets could not be verified: {read_error:#}"
             )),
         });
     }
@@ -451,10 +454,27 @@ fn apply(
                 );
                 Ok(blocked(OPERATION, reasons))
             }
-            _ => Ok(inspect(format!(
-                "KiCad stored routing on another net and restoration could not be verified: {}",
-                mismatched.join("; ")
-            ))),
+            Ok(restored) => {
+                let unverified: Vec<_> = selected
+                    .iter()
+                    .filter(|(id, expected)| !same_item(&restored[*id], expected))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                Ok(inspect_these(
+                    &unverified,
+                    format!(
+                        "KiCad stored routing on another net and restoration could not be verified: {}",
+                        mismatched.join("; ")
+                    ),
+                ))
+            }
+            Err(read_error) => Ok(inspect_these(
+                &selected_ids,
+                format!(
+                    "KiCad stored routing on another net and restoration could not be verified ({read_error:#}): {}",
+                    mismatched.join("; ")
+                ),
+            )),
         },
         Err(error) => Ok(inspect(format!(
             "KiCad stored routing on another net and restoration failed ({error:#}): {}",
