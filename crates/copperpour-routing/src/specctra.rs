@@ -414,7 +414,10 @@ type NetClassNames = BTreeMap<String, String>;
 /// 9 moves a pad's drill from its padstack to its pin, as one padstack serves
 /// pads of different drills; adds a padstack's copper offset and a non-plated
 /// slot's length and direction.
-pub const MANIFEST_SCHEMA_VERSION: u32 = 9;
+/// 10 adds the custom rules of a file that routing could break, which
+/// `route_specctra_dsn` hands to Freerouting, and the file's hash,
+/// `custom_rules_for_router`.
+pub const MANIFEST_SCHEMA_VERSION: u32 = 10;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Manifest {

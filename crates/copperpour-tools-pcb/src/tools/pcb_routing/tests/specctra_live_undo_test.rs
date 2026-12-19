@@ -102,6 +102,7 @@ async fn one_undo_restores_the_exact_pre_import_board_snapshot() {
             overall_timeout: Duration::from_secs(180),
         },
         &serde_json::Map::new(),
+        None,
     )
     .await
     .expect("route deterministic DSN through local Freerouting MCP");

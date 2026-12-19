@@ -2236,6 +2236,41 @@ pub fn read_optional_file_or_refusal(
     )
 }
 
+/// The names `board` gives its layers besides the canonical ones, which a
+/// custom rule's layer clause may name too; none when the board is absent.
+pub fn board_user_layers(
+    board: &std::path::Path,
+) -> anyhow::Result<Result<Vec<String>, CallToolResult>> {
+    if board.is_dir() {
+        return Ok(Err(invalid_arg(
+            "board",
+            format!(
+                "expected a .kicad_pcb file, got a directory: '{}'",
+                board.display()
+            ),
+        )));
+    }
+    let text = match read_optional_file_or_refusal(board, "Cannot read board file")? {
+        Ok(Some(text)) => text,
+        Ok(None) => return Ok(Ok(Vec::new())),
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let tree = match copperpour_sexp::parse_sexp(&text) {
+        Ok(tree) => tree,
+        Err(error) => {
+            return Ok(Err(malformed_file_refusal(
+                board,
+                "Cannot read board layers",
+                error.to_string(),
+            )));
+        }
+    };
+    Ok(Ok(copperpour_sexp::layers::layers(&tree)
+        .into_iter()
+        .filter_map(|layer| layer.user_name)
+        .collect()))
+}
+
 pub fn classify_staged_optional_file_read(
     read: Result<String, copperpour_sexp::DocumentReadError>,
     path: &std::path::Path,

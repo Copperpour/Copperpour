@@ -146,7 +146,11 @@ struct Manifest {
     /// The project's custom rules the export accepted because routing cannot
     /// break them, and the rules file's hash; from schema 7.
     #[serde(default)]
-    router_invariant_rules: Option<RouterInvariantRules>,
+    router_invariant_rules: Option<RecordedRules>,
+    /// The project's other custom rules, which `route_specctra_dsn` hands to
+    /// Freerouting, and the rules file's hash; from schema 10.
+    #[serde(default)]
+    custom_rules_for_router: Option<RecordedRules>,
     /// `kicad` when an adopted native DSN named a repeated pad number's pins;
     /// from schema 8 (#386).
     #[serde(default)]
@@ -155,7 +159,7 @@ struct Manifest {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RouterInvariantRules {
+struct RecordedRules {
     rules_sha256: String,
     rules: Vec<String>,
 }
@@ -388,8 +392,16 @@ fn validate_manifest(board_path: &Path, board_source: &str, manifest: &Manifest)
             "{CUSTOM_RULES_NOT_CARRIED}: the manifest records custom rules"
         );
     }
-    // Rules the export accepted as unbreakable by routing hold only for the
-    // file it read: the project's rules file must still have its hash.
+    // Rules the export accepted hold only for the file it read: the
+    // project's rules file must still have its hash.
+    let rules_path = board_path.with_extension("kicad_dru");
+    let rules_changed = |recorded: &RecordedRules| {
+        std::fs::read(&rules_path)
+            .map(|bytes| sha256_hex(&bytes))
+            .ok()
+            .as_deref()
+            != Some(recorded.rules_sha256.as_str())
+    };
     if let Some(recorded) = &manifest.router_invariant_rules {
         if manifest.schema_version < 7 {
             refuse!(
@@ -398,15 +410,29 @@ fn validate_manifest(board_path: &Path, board_source: &str, manifest: &Manifest)
                 manifest.schema_version
             );
         }
-        let rules_path = board_path.with_extension("kicad_dru");
-        let current = std::fs::read(&rules_path)
-            .map(|bytes| sha256_hex(&bytes))
-            .ok();
-        if current.as_deref() != Some(recorded.rules_sha256.as_str()) {
+        if rules_changed(recorded) {
             refuse!(
                 Board,
                 "{CUSTOM_RULES_NOT_CARRIED}: the custom rules file {} changed or is gone since \
                  the export, which accepted only rules [{}]",
+                rules_path.display(),
+                recorded.rules.join(", ")
+            );
+        }
+    }
+    if let Some(recorded) = &manifest.custom_rules_for_router {
+        if manifest.schema_version < 10 {
+            refuse!(
+                Manifest,
+                "manifest records custom rules for the router under schema {}, before 10",
+                manifest.schema_version
+            );
+        }
+        if rules_changed(recorded) {
+            refuse!(
+                Board,
+                "the custom rules file {} changed or is gone since the export, which bound its \
+                 rules [{}] for the router",
                 rules_path.display(),
                 recorded.rules.join(", ")
             );
@@ -1734,6 +1760,59 @@ mod tests {
             parse_import_plan(&board, &source, &manifest.to_string(), sample_ses()).unwrap_err();
         assert!(
             format!("{error:#}").contains("records custom rules under schema 6, before 7"),
+            "{error:#}"
+        );
+    }
+
+    /// A rules file a route can break, which `export_specctra_dsn` records
+    /// for `route_specctra_dsn` to hand to Freerouting.
+    const ROUTER_RULES: &str = "(version 1)\n(rule \"wide\" (constraint clearance (min 0.3mm)))\n";
+
+    /// `fixture` with `ROUTER_RULES` beside the board and the manifest
+    /// recording them as the export does.
+    fn router_rules_fixture() -> (tempfile::TempDir, std::path::PathBuf, String, String) {
+        let (dir, board, source, manifest) = fixture();
+        std::fs::write(board.with_extension("kicad_dru"), ROUTER_RULES).unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        manifest["custom_rules_for_router"] = serde_json::json!({
+            "rules_sha256": sha256_hex(ROUTER_RULES.as_bytes()),
+            "rules": ["wide"],
+        });
+        (dir, board, source, manifest.to_string())
+    }
+
+    /// Rules recorded for the router plan while the project's rules file is
+    /// the one the export hashed; once it changes, even by a byte, or is
+    /// gone, the import refuses and names them.
+    #[test]
+    fn recorded_router_rules_refuse_a_changed_or_missing_rules_file() {
+        let (_dir, board, source, manifest) = router_rules_fixture();
+        let plan = parse_import_plan(&board, &source, &manifest, sample_ses()).unwrap();
+        assert_eq!(plan.tracks.len(), 2);
+        let rules_path = board.with_extension("kicad_dru");
+        let expected =
+            "changed or is gone since the export, which bound its rules [wide] for the router";
+        std::fs::write(&rules_path, format!("{ROUTER_RULES}\n")).unwrap();
+        let error = parse_import_plan(&board, &source, &manifest, sample_ses()).unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+        std::fs::remove_file(&rules_path).unwrap();
+        let error = parse_import_plan(&board, &source, &manifest, sample_ses()).unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
+
+    /// Schemas before 10 never recorded rules for the router: a manifest that
+    /// claims them under an older schema is refused, even with the file
+    /// unchanged.
+    #[test]
+    fn recorded_router_rules_need_schema_10() {
+        let (_dir, board, source, manifest) = router_rules_fixture();
+        let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        manifest["schema_version"] = 9.into();
+        let error =
+            parse_import_plan(&board, &source, &manifest.to_string(), sample_ses()).unwrap_err();
+        assert!(
+            format!("{error:#}")
+                .contains("records custom rules for the router under schema 9, before 10"),
             "{error:#}"
         );
     }
