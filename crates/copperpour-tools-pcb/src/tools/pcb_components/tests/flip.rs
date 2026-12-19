@@ -1436,8 +1436,9 @@ async fn flip_moves_masked_copper_with_its_mask() {
     );
 }
 
-/// A layer list KiCad never writes for a graphic, or a graphic with both
-/// clauses, is refused by name and the board is left as it was.
+/// A layer list KiCad never writes for a graphic, a graphic with both
+/// clauses, or one that repeats its `layers`, is refused by name and the board
+/// is left as it was.
 #[tokio::test]
 async fn flip_refuses_a_graphic_layer_list_kicad_does_not_write() {
     let masked = "(layers \"F.Cu\" \"F.Mask\")\r\n\t\t\t(solder_mask_margin 0.02)";
@@ -1451,6 +1452,11 @@ async fn flip_refuses_a_graphic_layer_list_kicad_does_not_write() {
         (
             format!("{masked}\r\n\t\t\t(layer \"F.Cu\")"),
             "fp_rect: graphic has both a layer and a layers clause",
+        ),
+        // KiCad's parser would keep the last `layers`, the flip the first.
+        (
+            format!("{masked}\r\n\t\t\t(layers \"B.Cu\" \"B.Mask\")"),
+            "fp_rect: graphic repeats its layers clause",
         ),
     ] {
         let tmp = tempfile::tempdir().unwrap();

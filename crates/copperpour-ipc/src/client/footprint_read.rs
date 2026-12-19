@@ -538,8 +538,15 @@ impl KiCadIpcClient {
             let (outlines, holes) = polygon_extent(geometry);
             // `PCB_SHAPE::Serialize` sends `solder_mask` only when the mask is
             // open, with the margin only when the shape has its own
-            // (`pcbnew/pcb_shape.cpp`, KiCad 10.0.7+).
-            let mask = shape.solder_mask.as_ref().filter(|mask| mask.expose_copper);
+            // (`pcbnew/pcb_shape.cpp`, KiCad 10.0.7+). It sends the flag on
+            // any layer, and `SetLayer` keeps it when the shape leaves outer
+            // copper, but `PCB_SHAPE::GetLayerSet` opens a mask only over F.Cu
+            // and B.Cu: elsewhere the shape opens none.
+            let layer = layer_enum_to_name(shape.layer);
+            let mask = shape
+                .solder_mask
+                .as_ref()
+                .filter(|mask| mask.expose_copper && matches!(layer, "F.Cu" | "B.Cu"));
             out.push(IpcFootprintGraphic {
                 solder_mask: mask.map(|_| true),
                 solder_mask_margin_mm: mask
@@ -550,7 +557,7 @@ impl KiCadIpcClient {
                 kind,
                 outlines,
                 holes,
-                layer: layer_enum_to_name(shape.layer).to_string(),
+                layer: layer.to_string(),
                 points: geometry_points(geometry)
                     .into_iter()
                     .map(|(x, y)| {

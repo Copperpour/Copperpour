@@ -30,7 +30,13 @@ Now:
   KiCad's flip does. A copper graphic with any other layer list is refused by name.
 - `list_board_footprint_graphics` reports `solder_mask: true` on such copper, and
   `solder_mask_margin_mm` when it sets its own margin. KiCad reports the mask from 10.0.7,
-  so an older KiCad lists the copper without it.
+  so an older KiCad lists the copper without it. A shape moved off F.Cu or B.Cu keeps
+  KiCad's mask flag but opens no mask, and lists neither key.
+- A library graphic that repeats its `layer`, `layers` or `solder_mask_margin` clause is
+  refused by name by the tools above that read the library and by
+  `set_footprint_graphics`, and `flip_component` on a closed board refuses a board
+  graphic that repeats its `layer` or `layers`. KiCad never writes a repeat, and its
+  parser would read the last clause where these tools read the first.
 
 Known limit: `repair_corrupted_footprints` rebuilds a footprint on `B.Cu` with its pads
 and graphics on the front layers. This predates this change and applies to every

@@ -363,7 +363,8 @@ mod board_footprint_graphics_tests {
     }
 
     /// #1187: copper whose solder mask is open lists `solder_mask: true`, and
-    /// its own margin when it has one; other graphics list neither key. The
+    /// its own margin when it has one; other graphics list neither key, nor
+    /// does a shape off F.Cu and B.Cu that still holds the flag. The
     /// shapes carry the mask as `PCB_SHAPE::Serialize` sends it (KiCad
     /// 10.0.7+, `pcbnew/pcb_shape.cpp`): only when it is open, with the margin
     /// only when the shape sets its own.
@@ -397,6 +398,11 @@ mod board_footprint_graphics_tests {
                 square("F.Cu", None, None),
                 // KiCad never sends this; its `Deserialize` reads it as closed.
                 square("B.Cu", Some(10_000), Some(false)),
+                // A masked shape moved off outer copper: `SetLayer` keeps the
+                // flag and `Serialize` sends it, but `GetLayerSet` opens no
+                // mask there.
+                square("In1.Cu", Some(30_000), Some(true)),
+                square("F.SilkS", None, Some(true)),
             ],
         );
 
@@ -409,7 +415,7 @@ mod board_footprint_graphics_tests {
         let graphics = body["graphics"]
             .as_array()
             .unwrap_or_else(|| panic!("{body:#}"));
-        assert_eq!(graphics.len(), 4, "{body:#}");
+        assert_eq!(graphics.len(), 6, "{body:#}");
         assert_eq!(graphics[0]["layer"], "F.Cu", "{body:#}");
         assert_eq!(graphics[0]["solder_mask"], true, "{body:#}");
         assert_eq!(graphics[0]["solder_mask_margin_mm"], 0.05, "{body:#}");
@@ -424,11 +430,14 @@ mod board_footprint_graphics_tests {
             graphics[2].get("solder_mask_margin_mm").is_none(),
             "{body:#}"
         );
-        assert!(graphics[3].get("solder_mask").is_none(), "{body:#}");
-        assert!(
-            graphics[3].get("solder_mask_margin_mm").is_none(),
-            "{body:#}"
-        );
+        for off_outer_copper in &graphics[3..] {
+            assert!(off_outer_copper.get("solder_mask").is_none(), "{body:#}");
+            assert!(
+                off_outer_copper.get("solder_mask_margin_mm").is_none(),
+                "{body:#}"
+            );
+        }
+        assert_eq!(graphics[4]["layer"], "In1.Cu", "{body:#}");
     }
 
     /// An unknown `coordinates` is the caller's mistake: it is refused as an

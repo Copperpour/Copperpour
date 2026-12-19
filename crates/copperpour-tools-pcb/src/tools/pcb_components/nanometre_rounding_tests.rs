@@ -1370,27 +1370,32 @@ type CorruptedFootprintKiCad = (
 
 /// [`corrupted_footprint_kicad`] on KiCad `major.minor.patch`.
 async fn corrupted_footprint_kicad_on(
-    (major, minor, patch): (u32, u32, u32),
+    version: (u32, u32, u32),
     saved: Option<fn(&str) -> String>,
     fixture: Option<(&str, &[u8])>,
 ) -> CorruptedFootprintKiCad {
-    use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
-    use copperpour_ipc::builders::{any_is, pack_any};
-    use copperpour_ipc::proto::kiapi;
-    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
-    use std::sync::{Arc, Mutex};
-
     let (source, capture) = fixture.unwrap_or((
         include_str!("../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"),
         include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u2.ipc.bin").as_slice(),
     ));
-    // Introduce issue #244's corruption into the native footprint capture.
-    let mut corrupted = FootprintInstance::decode(capture).unwrap();
-    let id = corrupted.definition.as_ref().unwrap().id.as_ref().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let (board, _) = issue_318_fixture(dir.path(), &id.library_nickname, &id.entry_name, source);
+    let corrupted = with_issue_244_corruption(
+        kiapi::board::types::FootprintInstance::decode(capture).unwrap(),
+        "fp-u4",
+    );
+    corrupted_footprints_kicad_on(Some(version), saved, source, vec![corrupted]).await
+}
+
+/// `footprint` (a native capture) with issue #244's corruption: its first
+/// drawing shape replaced by an anonymous layerless pad, under KIID `kiid`.
+fn with_issue_244_corruption(
+    mut corrupted: kiapi::board::types::FootprintInstance,
+    kiid: &str,
+) -> kiapi::board::types::FootprintInstance {
+    use copperpour_ipc::builders::{any_is, pack_any};
+    use copperpour_ipc::proto::kiapi::board::types::Pad;
+
     corrupted.id = Some(copperpour_ipc::proto::kiapi::common::types::Kiid {
-        value: "fp-u4".to_string(),
+        value: kiid.to_string(),
     });
     let def = corrupted.definition.as_mut().unwrap();
     let shape_idx = def
@@ -1411,14 +1416,64 @@ async fn corrupted_footprint_kicad_on(
         ..Default::default()
     };
     def.items.push(pack_any(&phantom, "kiapi.board.types.Pad"));
+    corrupted
+}
 
+/// One command the KiCad double answers, or `None` to leave it to the rest.
+type Responder = Box<
+    dyn Fn(
+            &prost_types::Any,
+            &mut crate::tools::pcb_board::board_mock::ItemStore,
+        ) -> Option<prost_types::Any>
+        + Send,
+>;
+
+/// A KiCad on `version` holding `footprints` (corrupted by
+/// [`with_issue_244_corruption`]), each from the library entry `source`
+/// that the first one names, and the handler talking to it. `saved` builds
+/// the saved board from the first footprint's reference. With no `version`,
+/// KiCad answers `GetVersion` without one, so a version read fails.
+async fn corrupted_footprints_kicad_on(
+    version: Option<(u32, u32, u32)>,
+    saved: Option<fn(&str) -> String>,
+    source: &str,
+    footprints: Vec<kiapi::board::types::FootprintInstance>,
+) -> CorruptedFootprintKiCad {
+    use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
+    use copperpour_ipc::builders::pack_any;
+    use std::sync::{Arc, Mutex};
+
+    let id = footprints[0]
+        .definition
+        .as_ref()
+        .unwrap()
+        .id
+        .as_ref()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (board, _) = issue_318_fixture(dir.path(), &id.library_nickname, &id.entry_name, source);
     let store = Arc::new(Mutex::new(ItemStore {
-        items: vec![pack_any(&corrupted, "kiapi.board.types.FootprintInstance")],
+        items: footprints
+            .iter()
+            .map(|footprint| pack_any(footprint, "kiapi.board.types.FootprintInstance"))
+            .collect(),
         ..Default::default()
     }));
     let server = spawn_kicad_holding_items(&board, vec![], store.clone(), |_| {}, {
-        let version = kicad_version_responder(major, minor, patch);
-        let saved = saved.map(|saved| saved(&super::footprint_instance_reference(&corrupted)));
+        let version: Responder = match version {
+            Some((major, minor, patch)) => Box::new(kicad_version_responder(major, minor, patch)),
+            None => Box::new(|command: &prost_types::Any, _: &mut ItemStore| {
+                copperpour_ipc::builders::any_is(command, "kiapi.common.commands.GetVersion").then(
+                    || {
+                        pack_any(
+                            &kiapi::common::commands::GetVersionResponse { version: None },
+                            "kiapi.common.commands.GetVersionResponse",
+                        )
+                    },
+                )
+            }),
+        };
+        let saved = saved.map(|saved| saved(&super::footprint_instance_reference(&footprints[0])));
         move |command: &prost_types::Any, store: &mut ItemStore| {
             version(command, store).or_else(|| {
                 let saved = saved
@@ -1683,7 +1738,9 @@ async fn repair_corrupted_footprints_carries_the_solder_mask_of_footprint_copper
 /// the repair, which would rebuild it with the library's front-side layers
 /// (#1657): KiCad's own back-side TP1 (`masked_copper_tp1_back.ipc.bin`),
 /// corrupted as above, plans `conflict` and KiCad's footprint is left as it
-/// was.
+/// was. The refusal comes before anything the rebuild would need, so it
+/// asks KiCad nothing more: a KiCad that cannot answer the version read
+/// gets the same refusal, not an error.
 #[tokio::test]
 async fn repair_corrupted_footprints_refuses_masked_copper_on_the_back() {
     const TP1_MOD: &str =
@@ -1695,41 +1752,42 @@ async fn repair_corrupted_footprints_refuses_masked_copper_on_the_back() {
     .unwrap();
     let definition = back.definition.as_mut().unwrap();
     definition.id.as_mut().unwrap().library_nickname = "MultiLayer".to_string();
-    let capture = back.encode_to_vec();
-
-    let (_dir, board, store, _server, handler) =
-        corrupted_footprint_kicad_on((10, 0, 8), None, Some((TP1_MOD, &capture))).await;
-    let held = held_footprint(&store);
-    let response = handler
-        .handle_message(json!({
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {
-                "name": "repair_corrupted_footprints",
-                "arguments": { "board": board.to_string_lossy(), "dry_run": true }
-            }
-        }))
-        .await
+    for version in [Some((10, 0, 8)), None] {
+        let corrupted = with_issue_244_corruption(back.clone(), "fp-u4");
+        let (_dir, board, store, _server, handler) =
+            corrupted_footprints_kicad_on(version, None, TP1_MOD, vec![corrupted]).await;
+        let held = held_footprint(&store);
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "repair_corrupted_footprints",
+                    "arguments": { "board": board.to_string_lossy(), "dry_run": true }
+                }
+            }))
+            .await
+            .unwrap();
+        let out: Value = serde_json::from_str(
+            response.result.unwrap()["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
         .unwrap();
-    let out: Value = serde_json::from_str(
-        response.result.unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(out["status"], "conflict", "{out}");
-    assert_eq!(out["applied"], false, "{out}");
-    assert_eq!(
-        out["diagnostics"][0]["code"], "unsupported_library_footprint",
-        "{out}"
-    );
-    assert!(
-        out["diagnostics"][0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("copper with its solder mask open"),
-        "{out}"
-    );
-    assert_eq!(held_footprint(&store), held);
+        assert_eq!(out["status"], "conflict", "{version:?}: {out}");
+        assert_eq!(out["applied"], false, "{version:?}: {out}");
+        assert_eq!(
+            out["diagnostics"][0]["code"], "unsupported_library_footprint",
+            "{version:?}: {out}"
+        );
+        assert!(
+            out["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("copper with its solder mask open"),
+            "{version:?}: {out}"
+        );
+        assert_eq!(held_footprint(&store), held, "{version:?}");
+    }
 }
 
 /// `repair_corrupted_footprints` gives the pads it rebuilds their

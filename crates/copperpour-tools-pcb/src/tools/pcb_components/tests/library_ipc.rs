@@ -1119,6 +1119,60 @@ async fn place_component_carries_masked_copper_into_a_closed_board_on_either_sid
     }
 }
 
+/// A library graphic that repeats its `layer`, `layers` or
+/// `solder_mask_margin` clause is refused, and the closed board is left as it
+/// was: KiCad's parser applies each clause in turn, so the last one wins
+/// (`PCB_IO_KICAD_SEXPR_PARSER::parsePCB_SHAPE`), where the placement would
+/// read the first. KiCad never writes a repeat; each case is KiCad's TP1 with
+/// one clause added by hand.
+#[tokio::test]
+async fn place_component_refuses_a_graphic_that_repeats_a_layer_or_margin_clause() {
+    const LIBRARY: &str =
+        include_str!("../../../../../copperpour-core/tests/fixtures/masked_copper_tp1.kicad_mod");
+    for (case, anchor, edited, reason) in [
+        (
+            "layers",
+            "(solder_mask_margin 0.02)",
+            r#"(solder_mask_margin 0.02) (layers "B.Cu" "B.Mask")"#,
+            "graphic repeats its layers clause",
+        ),
+        (
+            "layer",
+            r#"(uuid "bff799f1"#,
+            r#"(layer "B.Cu") (uuid "bff799f1"#,
+            "graphic repeats its layer clause",
+        ),
+        (
+            "solder_mask_margin",
+            "(solder_mask_margin 0.02)",
+            "(solder_mask_margin 0.02) (solder_mask_margin 0.03)",
+            "graphic repeats its solder_mask_margin clause",
+        ),
+    ] {
+        assert_eq!(LIBRARY.matches(anchor).count(), 1, "{case}");
+        let library = LIBRARY.replacen(anchor, edited, 1);
+        let tmp = tempfile::tempdir().unwrap();
+        let pretty = tmp.path().join("MultiLayer.pretty");
+        std::fs::create_dir_all(&pretty).unwrap();
+        std::fs::write(pretty.join("TP_MaskedCopper.kicad_mod"), &library).unwrap();
+        let board = library_fixture(tmp.path(), "MultiLayer", &pretty);
+        let before = std::fs::read_to_string(&board).unwrap();
+
+        let args = json!({
+            "board": board.to_string_lossy(),
+            "footprint": "MultiLayer:TP_MaskedCopper",
+            "reference": "TP1",
+            "x": 50.0, "y": 60.0,
+            "layer": "F.Cu",
+        });
+        let res = handle_place_component(&args, &test_ctx()).await.unwrap();
+        assert!(res.is_error, "{case}: {:?}", res.content);
+        let text = result_text(&res);
+        assert!(text.contains(reason), "{case}: {text}");
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), before, "{case}");
+    }
+}
+
 #[tokio::test]
 async fn a_back_side_mirror_the_closed_board_cannot_make_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();

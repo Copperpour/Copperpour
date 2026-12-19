@@ -1,8 +1,9 @@
 # `masked_copper_flip_*`: footprint copper with solder mask through a side flip
 
 Two boards written by KiCad 10.0.9's own `pcbnew` Python on Windows (`python -I build.py
-<dir of TP_MaskedCopper.pretty> <out>`, script below), for #1187 part 2. Nothing is
-hand-authored. Both keep the CRLF line ends Windows pcbnew wrote (this folder is `-text`).
+<dir of TP_MaskedCopper.pretty> <out>`, script below), for #1187 part 2, and from them a
+library footprint and two API captures (the table). Nothing is hand-authored. The boards
+keep the CRLF line ends Windows pcbnew wrote (this folder is `-text`).
 
 | File | What it is |
 |---|---|

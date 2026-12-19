@@ -346,11 +346,19 @@ pub struct GraphicLayer {
 /// more than one layer) and reads it back as the copper layer plus that flag
 /// (`PCB_SHAPE::SetLayerSet`, `pcbnew/pcb_shape.cpp`), on F.Cu and B.Cu only
 /// (#1187). Any other layer list is refused by name, and so is a graphic with
-/// both clauses: KiCad takes the mask from `layers` whatever `layer` says. The
-/// error is a sentence about the graphic, for the caller to place.
+/// both clauses: KiCad takes the mask from `layers` whatever `layer` says. A
+/// repeated clause is refused too: KiCad's parser applies each in turn, so
+/// the last one wins (`PCB_IO_KICAD_SEXPR_PARSER::parsePCB_SHAPE`), where a
+/// first-match read would take the first. The error is a sentence about the
+/// graphic, for the caller to place.
 pub fn graphic_layer(node: &SexpNode) -> Result<GraphicLayer, String> {
     if node.find("layer").is_some() && node.find("layers").is_some() {
         return Err("graphic has both a layer and a layers clause".to_string());
+    }
+    for clause in ["layer", "layers"] {
+        if node.find_all(clause).len() > 1 {
+            return Err(format!("graphic repeats its {clause} clause"));
+        }
     }
     if let Some(layer) = node.find_str("layer") {
         return Ok(GraphicLayer {
@@ -698,5 +706,43 @@ mod tests {
         let spaces = parse_sexp("(kicad_pcb\n  (layers\n    (0 \"F.Cu\" signal)\n  )\n)").unwrap();
         let tabs = parse_sexp("(kicad_pcb\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t)\n)").unwrap();
         assert_eq!(layers(&spaces), layers(&tabs));
+    }
+
+    /// KiCad's parser applies each layer clause in turn, so a repeat would be
+    /// read as its last one; the reader refuses it by name instead, and reads
+    /// one clause as KiCad does.
+    #[test]
+    fn graphic_layer_reads_one_clause_and_refuses_a_repeat() {
+        let read = |graphic: &str| graphic_layer(&parse_sexp(graphic).unwrap());
+        let layer = |layer: &str, solder_mask| {
+            Ok(GraphicLayer {
+                layer: layer.to_string(),
+                solder_mask,
+            })
+        };
+        assert_eq!(
+            read(r#"(fp_line (layer "F.SilkS"))"#),
+            layer("F.SilkS", false)
+        );
+        assert_eq!(
+            read(r#"(fp_poly (layers "B.Mask" "B.Cu"))"#),
+            layer("B.Cu", true)
+        );
+        for (graphic, reason) in [
+            (
+                r#"(fp_poly (layers "F.Cu" "F.Mask") (layers "B.Cu" "B.Mask"))"#,
+                "graphic repeats its layers clause",
+            ),
+            (
+                r#"(fp_poly (layer "F.Cu") (layer "B.Cu"))"#,
+                "graphic repeats its layer clause",
+            ),
+            (
+                r#"(fp_poly (layer "F.Cu") (layers "F.Cu" "F.Mask"))"#,
+                "graphic has both a layer and a layers clause",
+            ),
+        ] {
+            assert_eq!(read(graphic), Err(reason.to_string()), "{graphic}");
+        }
     }
 }

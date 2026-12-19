@@ -228,9 +228,10 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          replace of copper whose mask is open takes shapes only, each with solder_mask \
          (true keeps an opening, false closes it), and, when that copper has its own mask \
          margin, solder_mask_margin_mm (a value, or 'inherited') on each one with solder_mask \
-         true, or it is invalid_argument. A copper graphic with any other layer list, or \
-         with both layer and layers, is refused by name, and blocks every selector on its \
-         footprint. Denied access during inspection returns file_not_found \
+         true, or it is invalid_argument. A copper graphic with any other layer list, a \
+         graphic with both layer and layers, and one that repeats its layer, layers or \
+         solder_mask_margin (KiCad would read the last) are refused by name, and block \
+         every selector on their footprint. Denied access during inspection returns file_not_found \
          without proving absence. Access or space limits that prevent replacement \
          return plan_blocked.",
         json!({
@@ -612,10 +613,18 @@ fn graphic_layer(node: &copperpour_sexp::SexpNode) -> Result<GraphicLayer, Footp
 /// the board units it keeps and rounded to the nanometre (`parseBoardUnits`).
 /// None when its mask is closed or it sets no margin. The inspection and the
 /// selectors both read it here, so a replace sees the margin that is listed.
+/// A repeated margin is refused: KiCad's parser keeps the last one
+/// (`PCB_IO_KICAD_SEXPR_PARSER::parsePCB_SHAPE`), a first-match read the first.
 fn graphic_solder_mask_margin(
     node: &copperpour_sexp::SexpNode,
     solder_mask: bool,
 ) -> Result<Option<f64>, FootprintGraphicsError> {
+    if node.find_all("solder_mask_margin").len() > 1 {
+        return Err(invalid(
+            "footprint_path",
+            "graphic repeats its solder_mask_margin clause",
+        ));
+    }
     if !solder_mask || node.find("solder_mask_margin").is_none() {
         return Ok(None);
     }
@@ -2871,6 +2880,42 @@ mod tests {
             .expect_err("refused"),
         );
         assert!(selected.contains("both a layer and a layers"), "{selected}");
+    }
+
+    /// A graphic that repeats its `layers` or `solder_mask_margin` clause:
+    /// KiCad's parser keeps the last one, so it is refused by name, by the
+    /// inspection and by a selector that reaches it, rather than read as its
+    /// first.
+    #[test]
+    fn a_graphic_that_repeats_its_layers_or_margin_is_refused() {
+        for (anchor, edited, reason) in [
+            (
+                "(layers \"B.Cu\" \"B.Mask\")",
+                "(layers \"B.Cu\" \"B.Mask\")\r\n\t\t(layers \"F.Cu\" \"F.Mask\")",
+                "graphic repeats its layers clause",
+            ),
+            (
+                "(solder_mask_margin 0.05)",
+                "(solder_mask_margin 0.05)\r\n\t\t(solder_mask_margin 0.03)",
+                "graphic repeats its solder_mask_margin clause",
+            ),
+        ] {
+            assert_eq!(MASKED_COPPER.matches(anchor).count(), 1, "{anchor}");
+            let source = MASKED_COPPER.replacen(anchor, edited, 1);
+            let reason_of = |error: FootprintGraphicsError| error.to_string();
+            let inspected = reason_of(inspect_graphics(&source, None).expect_err("refused"));
+            assert!(inspected.contains(reason), "{inspected}");
+            let selected = reason_of(
+                prepare_mutation(
+                    &source,
+                    GraphicsSelector::ItemId(MASKED_B_CU),
+                    GraphicsMode::Delete,
+                    &[],
+                )
+                .expect_err("refused"),
+            );
+            assert!(selected.contains(reason), "{selected}");
+        }
     }
 
     /// Masked copper's margin is read once, as KiCad reads it: clamped to the

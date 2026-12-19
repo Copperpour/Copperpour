@@ -547,8 +547,9 @@ pub(super) fn unsupported_features_not_carried(
 }
 
 /// Footprints the plan adds whose pads have fabrication properties or reference
-/// points a KiCad before 10.0.7 cannot take over its API (#149, #318). They
-/// are placed without them, as KiCad's own Update Footprints from Library can
+/// points, or whose copper graphics have their solder mask open, which a KiCad
+/// before 10.0.7 cannot take over its API (#149, #318, #1187). They are placed
+/// without them (the copper without its mask), as KiCad's own Update Footprints from Library can
 /// still restore, rather than refusing every board with a QFN exposed pad or a
 /// BGA.
 pub(super) fn kicad_10_0_7_not_carried(

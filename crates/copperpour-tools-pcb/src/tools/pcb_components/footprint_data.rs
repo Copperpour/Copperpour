@@ -1224,8 +1224,9 @@ impl PreparedFootprintPlacement {
     }
 
     /// Ask the connected KiCad's version only when this footprint has what
-    /// not every KiCad 10 release carries: pad fabrication properties or
-    /// reference points (10.0.7+), or net-tie pad groups (10.0.1+). Returns
+    /// not every KiCad 10 release carries: pad fabrication properties,
+    /// reference points or copper graphics with their solder mask open
+    /// (10.0.7+), or net-tie pad groups (10.0.1+). Returns
     /// what to send, and the KiCad when it is too old for some of what the
     /// footprint has.
     pub(crate) fn resolve_kicad_carried(
@@ -1291,8 +1292,8 @@ impl PreparedFootprintPlacement {
     /// pad and footprint solder mask and paste margins, the footprint's zone
     /// connection, fields (Reference, Value, Datasheet, Description and
     /// custom properties), and, as
-    /// `carried` says, pad fabrication properties and reference points and
-    /// net-tie pad groups on it.
+    /// `carried` says, pad fabrication properties, reference points, the
+    /// solder mask of copper graphics, and net-tie pad groups on it.
     pub(crate) fn ipc_item(
         &self,
         lib_id: &str,
