@@ -310,7 +310,11 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             zone_refill_remedy!(routing
                 "Change a trace segment in place, keeping its UUID, in one KiCad undo step. \
                  Refuses, leaving the board unchanged, when the UUID is not a trace segment \
-                 or the board has no such net or copper layer."
+                 or the board has no such net or copper layer. KiCad gives connected copper \
+                 the net of the pads it reaches: if it stores the segment, or any track, arc or \
+                 via, on another net, all of it is put back in a second commit and the call \
+                 fails with plan_blocked naming each, or ipc_outcome_unknown when that \
+                 copper changed again first or the put-back is not confirmed."
             ),
             json!({
                 "type": "object",
