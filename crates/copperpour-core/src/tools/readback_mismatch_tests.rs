@@ -98,6 +98,12 @@ fn cases() -> Vec<(&'static str, &'static str, &'static str, Value)> {
             json!({"text": "REV B", "x": 5.0, "y": 5.0}),
         ),
         (
+            "add_stackup_table",
+            "board_stackup_kicad10.kicad_pcb",
+            "board",
+            json!({"layer": "Dwgs.User", "x": 10.0, "y": 20.0}),
+        ),
+        (
             "move_schematic_component",
             "component_fields_kicad10.kicad_sch",
             "schematic",

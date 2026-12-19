@@ -856,7 +856,7 @@ pub(super) async fn handle_set_active_layer(
 /// Returns the canonical name: KiCad refuses to load an item named by its
 /// display name, such as `F.Silkscreen` (#99). A layer number KiCad never
 /// writes (`In01.Cu`, `In+1.Cu`) is refused, not read as `In1.Cu`.
-pub(super) fn board_layer_arg(
+pub(in crate::tools) fn board_layer_arg(
     args: &serde_json::Value,
     default: Option<&str>,
 ) -> Result<String, CallToolResult> {

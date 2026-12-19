@@ -221,6 +221,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             }
         )
         .with_board_access(BoardAccess::LivePreferredWithFallback),
+        // Registered in `pcb_text` (each table cell is a PCB_TEXTBOX) to keep
+        // `pcb_board` at MAX_TOOLS_PER_TOOLSET (20).
+        super::board_stackup_table::tool(),
     ]
 }
 

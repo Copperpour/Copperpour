@@ -38,11 +38,11 @@ const OPERATION: &str = "set_board_stackup";
 
 /// KiCad's thickness for a new solder mask
 /// (`BOARD_STACKUP_ITEM::GetMaskDefaultThickness`).
-const MASK_THICKNESS_NM: i64 = 10_000;
+pub(super) const MASK_THICKNESS_NM: i64 = 10_000;
 
 /// KiCad saves both numbers once a mask has a material (`BOARD_STACKUP_ITEM`
 /// and `DIELECTRIC_PRMS` constructors).
-const MASK_EPSILON_R: f64 = 3.3;
+pub(super) const MASK_EPSILON_R: f64 = 3.3;
 const MASK_LOSS_TANGENT: f64 = 0.0;
 
 /// One ounce of copper as KiCad reads `oz` typed into a dimension field:
@@ -52,9 +52,9 @@ const OUNCE_NM: f64 = 1.37 * 25_400.0;
 
 /// What a dielectric is made of when the call does not say: KiCad's values
 /// for a new one (`BOARD_STACKUP_ITEM::BOARD_STACKUP_ITEM`).
-const DIELECTRIC_MATERIAL: &str = "FR4";
-const DIELECTRIC_EPSILON_R: f64 = 4.5;
-const DIELECTRIC_LOSS_TANGENT: f64 = 0.02;
+pub(super) const DIELECTRIC_MATERIAL: &str = "FR4";
+pub(super) const DIELECTRIC_EPSILON_R: f64 = 4.5;
+pub(super) const DIELECTRIC_LOSS_TANGENT: f64 = 0.02;
 
 /// The finishes Board Setup offers (`copperFinishType`,
 /// `stackup_predefined_prms.cpp`), less "Not specified" and "User defined".
@@ -86,7 +86,7 @@ const DEFAULT_FINISH: &str = "None";
 /// `PCB_IO_KICAD_SEXPR_PARSER::parseLayer`). Before it a copper layer could be
 /// named "GND", which KiCad still counts as copper by its place; and the
 /// releases that wrote those formats cannot read a stackup they never had.
-const CANONICAL_LAYERS_VERSION: u64 = 20200922;
+pub(super) const CANONICAL_LAYERS_VERSION: u64 = 20200922;
 
 /// εr and loss tangent KiCad gives back are compared to within this, relative
 /// above 1: wider than its rounding of them, to ten significant digits or, at
@@ -555,20 +555,20 @@ enum Kind {
 /// One `(layer …)` entry: a sub-layer list, since a dielectric can hold
 /// several (`addsublayer`); every other entry holds one.
 #[derive(Clone, Debug, PartialEq)]
-struct Entry {
-    name: String,
-    type_name: String,
-    sublayers: Vec<Sublayer>,
+pub(super) struct Entry {
+    pub(super) name: String,
+    pub(super) type_name: String,
+    pub(super) sublayers: Vec<Sublayer>,
 }
 
 #[derive(Clone, Debug, Default)]
-struct Sublayer {
-    color: Option<String>,
-    thickness_nm: Option<i64>,
+pub(super) struct Sublayer {
+    pub(super) color: Option<String>,
+    pub(super) thickness_nm: Option<i64>,
     locked: bool,
-    material: Option<String>,
-    epsilon_r: Option<f64>,
-    loss_tangent: Option<f64>,
+    pub(super) material: Option<String>,
+    pub(super) epsilon_r: Option<f64>,
+    pub(super) loss_tangent: Option<f64>,
 }
 
 /// Two εr or loss tangents as KiCad would write them alike.
@@ -591,8 +591,8 @@ impl PartialEq for Sublayer {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Stack {
-    entries: Vec<Entry>,
+pub(super) struct Stack {
+    pub(super) entries: Vec<Entry>,
     finish: Option<String>,
     dielectric_constraints: bool,
     edge_connector: Option<String>,
@@ -693,11 +693,24 @@ fn specified(value: Option<String>) -> Option<String> {
 /// A `(stackup …)` block as KiCad's parser reads it: each `(layer …)` entry
 /// split into sub-layers at `addsublayer`, and the board-wide settings.
 fn read_stack(stackup: &SexpNode) -> Stack {
+    read_stack_inner(stackup, true)
+}
+
+/// As [`read_stack`], keeping explicit `"Not specified"` / empty values on
+/// `material` and `color` instead of normalizing them to `None`, matching
+/// KiCad's `parseBoardStackup`.
+pub(super) fn read_stack_raw(stackup: &SexpNode) -> Stack {
+    read_stack_inner(stackup, false)
+}
+
+fn read_stack_inner(stackup: &SexpNode, strip_unspecified: bool) -> Stack {
     let mut stack = Stack::default();
     for child in stackup.children().unwrap_or(&[]).iter().skip(1) {
         let yes = text(child, 1).as_deref() == Some("yes");
         match child.head() {
-            Some("layer") => stack.entries.push(read_entry(child)),
+            Some("layer") => stack
+                .entries
+                .push(read_entry_inner(child, strip_unspecified)),
             Some("copper_finish") => stack.finish = specified(text(child, 1)),
             Some("dielectric_constraints") => stack.dielectric_constraints = yes,
             Some("edge_connector") => {
@@ -710,11 +723,18 @@ fn read_stack(stackup: &SexpNode) -> Stack {
     stack
 }
 
-fn read_entry(node: &SexpNode) -> Entry {
+fn read_entry_inner(node: &SexpNode, strip_unspecified: bool) -> Entry {
     let mut entry = Entry {
         name: text(node, 1).unwrap_or_default(),
         type_name: String::new(),
         sublayers: vec![Sublayer::default()],
+    };
+    let normalize = |value: Option<String>| {
+        if strip_unspecified {
+            specified(value)
+        } else {
+            value
+        }
     };
     for item in node.children().unwrap_or(&[]).iter().skip(2) {
         if item.as_str() == Some("addsublayer") {
@@ -724,12 +744,12 @@ fn read_entry(node: &SexpNode) -> Entry {
         let sub = entry.sublayers.last_mut().expect("one sub-layer at least");
         match item.head() {
             Some("type") => entry.type_name = text(item, 1).unwrap_or_default(),
-            Some("color") => sub.color = specified(text(item, 1)),
+            Some("color") => sub.color = normalize(text(item, 1)),
             Some("thickness") => {
                 sub.thickness_nm = item.get_f64(1).map(mm_to_nm);
                 sub.locked = text(item, 2).as_deref() == Some("locked");
             }
-            Some("material") => sub.material = specified(text(item, 1)),
+            Some("material") => sub.material = normalize(text(item, 1)),
             Some("epsilon_r") => sub.epsilon_r = item.get_f64(1),
             Some("loss_tangent") => sub.loss_tangent = item.get_f64(1),
             _ => {}
@@ -758,7 +778,7 @@ fn saved_stack(board: &str) -> anyhow::Result<(Stack, Option<i64>)> {
 
 /// The board's copper in stack order, F.Cu, In1.Cu … B.Cu, the one shape
 /// KiCad gives a board; the layer table lists it by id.
-fn copper_stack(names: &[String]) -> Result<Vec<String>, String> {
+pub(super) fn copper_stack(names: &[String]) -> Result<Vec<String>, String> {
     let stack = CopperStack::from_layer_names(names.iter().map(String::as_str))
         .map_err(|error| error.to_string())?;
     let inner = (1..stack.count() - 1).map(|n| format!("In{n}.Cu"));
@@ -2286,6 +2306,26 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&board).unwrap(),
             fixture_text(TWO_LAYER)
+        );
+    }
+
+    #[test]
+    fn read_stack_strips_not_specified_while_read_stack_raw_preserves_it() {
+        let node = parse_sexp(
+            r#"(stackup (layer "dielectric 1" (type "core") (color "Not specified") (material "Not specified")))"#,
+        )
+        .expect("stackup parses");
+        let stripped = read_stack(&node);
+        assert_eq!(stripped.entries[0].sublayers[0].color, None);
+        assert_eq!(stripped.entries[0].sublayers[0].material, None);
+        let raw = read_stack_raw(&node);
+        assert_eq!(
+            raw.entries[0].sublayers[0].color.as_deref(),
+            Some("Not specified")
+        );
+        assert_eq!(
+            raw.entries[0].sublayers[0].material.as_deref(),
+            Some("Not specified")
         );
     }
 }

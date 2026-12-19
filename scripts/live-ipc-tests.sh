@@ -54,6 +54,7 @@ board_extents_live_and_saved_agree_on_an_unedited_board|-p copperpour --test liv
 pcb_text_edits_round_trip_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 footprint_field_style_round_trips_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 footprint_field_layer_and_visibility_round_trip_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
+add_stackup_table_round_trips_through_live_kicad|-p copperpour --test live_kicad_tools|four_layer_stackup_kicad10.kicad_pcb|
 tools::pcb_item_transform::tests::live_transform_block_and_benchmark|-p copperpour-tools-pcb --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
 tools::pcb_item_transform::tests::live_transform_fixture_kinds_and_groups|-p copperpour-tools-pcb --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
 tools::pcb_item_query::tests::live_queried_arcs_move_with_their_block|-p copperpour-tools-pcb --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|

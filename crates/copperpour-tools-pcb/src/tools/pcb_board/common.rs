@@ -56,7 +56,7 @@ pub(super) fn close_of_block(content: &str, open_pos: usize) -> Option<usize> {
 
 /// The leading whitespace of the first entry inside the block at `open_pos`,
 /// so an inserted sibling matches the file it is written into.
-pub(super) fn entry_indent(content: &str, open_pos: usize) -> Option<String> {
+pub(in crate::tools) fn entry_indent(content: &str, open_pos: usize) -> Option<String> {
     let after = &content[open_pos..];
     let nl = after.find('\n')?;
     let line = &after[nl + 1..];

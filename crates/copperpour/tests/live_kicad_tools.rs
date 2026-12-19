@@ -2644,3 +2644,112 @@ fn flip_component_refuses_pads_kicad_would_renet_copper_under() {
     assert_eq!(renetted.len(), 2, "{flipped}");
     assert_eq!(reported, renetted, "{flipped}");
 }
+
+#[test]
+#[ignore = "requires a running KiCad 10.0.7+ PCB Editor with four_layer_stackup_kicad10.kicad_pcb open"]
+fn add_stackup_table_round_trips_through_live_kicad() {
+    let board = std::path::PathBuf::from(
+        test_env("LIVE_KICAD_BOARD").expect("COPPERPOUR_LIVE_KICAD_BOARD must name the open board"),
+    );
+    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let ipc = KiCadIpcClient::new(&socket);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let document = loop {
+        match ipc.find_open_board(&board) {
+            Ok(doc) => break doc,
+            Err(error)
+                if error.to_string().contains("AS_NOT_READY")
+                    && std::time::Instant::now() < deadline => {}
+            Err(error) => panic!("KiCad did not open the board: {error:#}"),
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+
+    let mut mcp = McpProcess::spawn(&socket);
+    mcp.tool("load_toolset", json!({"name": "pcb_text"}));
+    let placed = tool_body(&mcp.tool(
+        "add_stackup_table",
+        json!({"board": board, "layer": "Dwgs.User", "x": 10.0, "y": 20.0, "units": "mm"}),
+    ));
+    assert_eq!(placed["source"], "ipc", "{placed}");
+    assert_eq!(placed["saved"], false, "{placed}");
+    assert_eq!(placed["layer"], "Dwgs.User", "{placed}");
+    assert_eq!(placed["column_count"], 7, "{placed}");
+    assert_eq!(placed["rows"][0][0], "Layer Name", "{placed}");
+    let uuid = placed["uuid"].as_str().expect("table uuid").to_string();
+
+    let items = ipc
+        .get_items_by_id_in(document, std::slice::from_ref(&uuid))
+        .expect("read back placed table");
+    let table_any = items
+        .iter()
+        .find(|item| copperpour_ipc::builders::any_is(item, "kiapi.board.types.Table"))
+        .expect("KiCad returned a Table");
+    let table = kiapi::board::types::Table::decode(table_any.value.as_slice()).expect("decode");
+    assert_eq!(table.column_count, 7);
+    assert_eq!(table.column_widths.len(), 7);
+    assert_eq!(table.row_heights.len(), 14);
+    assert_eq!(
+        table.layer,
+        kiapi::board::types::BoardLayer::BlDwgsUser as i32
+    );
+    assert_eq!(
+        table.cells.len(),
+        placed["row_count"].as_u64().unwrap() as usize * 7
+    );
+    let cell0 = table.cells[0].text_box.as_ref().expect("cell 0");
+    assert_eq!(
+        cell0.layer,
+        kiapi::board::types::BoardLayer::BlDwgsUser as i32
+    );
+    assert_eq!(cell0.textbox.as_ref().unwrap().text, "Layer Name");
+    let header_thickness_align = table.cells[3]
+        .text_box
+        .as_ref()
+        .unwrap()
+        .textbox
+        .as_ref()
+        .unwrap()
+        .attributes
+        .as_ref()
+        .unwrap()
+        .horizontal_alignment;
+    assert_eq!(
+        header_thickness_align,
+        kiapi::common::types::HorizontalAlignment::HaLeft as i32
+    );
+    let data_thickness_align = table.cells[10]
+        .text_box
+        .as_ref()
+        .unwrap()
+        .textbox
+        .as_ref()
+        .unwrap()
+        .attributes
+        .as_ref()
+        .unwrap()
+        .horizontal_alignment;
+    assert_eq!(
+        data_thickness_align,
+        kiapi::common::types::HorizontalAlignment::HaRight as i32
+    );
+    let row_names: Vec<&str> = placed["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[0].as_str().unwrap())
+        .collect();
+    for expected_name in [
+        "Dielectric 1",
+        "In1.Cu",
+        "Dielectric 2",
+        "In2.Cu",
+        "Dielectric 3",
+        "B.Cu",
+    ] {
+        assert!(
+            row_names.contains(&expected_name),
+            "missing {expected_name} in {row_names:?}"
+        );
+    }
+}
