@@ -1783,16 +1783,18 @@ async fn symbol_name_cache_reads_a_library_changed_just_before_again() {
             .unwrap();
     };
     let cache = SymbolNameCache::default();
+    // An hour ahead: never 2 s older than a read, however slowly this runs.
     let now = std::time::SystemTime::now();
+    let unsettled = now + std::time::Duration::from_secs(3600);
 
     std::fs::write(&path, symbol_library(&["OLD_1582"])).unwrap();
-    set_modified(now);
+    set_modified(unsettled);
     assert_eq!(
         cached_names(&cache, &entries, "1582").await,
         ["Parts:OLD_1582"]
     );
     std::fs::write(&path, symbol_library(&["NEW_1582"])).unwrap();
-    set_modified(now);
+    set_modified(unsettled);
     assert_eq!(
         cached_names(&cache, &entries, "1582").await,
         ["Parts:NEW_1582"]
