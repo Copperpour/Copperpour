@@ -2033,6 +2033,521 @@ async fn repair_corrupted_footprints_rebuilds_masked_copper_on_the_back() {
     }
 }
 
+/// #1663: footprints share a reference, before annotation or after a copy.
+/// Three footprints are named U2: the corrupted U2, a clean C0603 on the
+/// back at 90° as KiCad placed it (`c_0603_ipc.README.md`), and last, as a
+/// lookup by reference would keep it, a corrupted copy of U2 whose anchor is
+/// 10 mm to the right. The repair rebuilds each copy of U2 at its own anchor,
+/// and its read-back tells all three apart, so the apply succeeds and leaves
+/// the C0603 as it was.
+#[tokio::test]
+async fn repair_corrupted_footprints_tells_footprints_with_one_reference_apart() {
+    let capture = FootprintInstance::decode(
+        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u2.ipc.bin")
+            .as_slice(),
+    )
+    .unwrap();
+    let reference = super::footprint_instance_reference(&capture);
+    let mut copy = capture.clone();
+    copy.position.as_mut().unwrap().x_nm += 10_000_000;
+    let mut twin = FootprintInstance::decode(
+        include_bytes!("../../../../copperpour-core/tests/fixtures/c_0603_loaded_back_90.ipc.bin")
+            .as_slice(),
+    )
+    .unwrap();
+    twin.id = Some(kiapi::common::types::Kiid {
+        value: "fp-twin".to_string(),
+    });
+    twin.reference_field
+        .as_mut()
+        .and_then(|field| field.text.as_mut())
+        .and_then(|text| text.text.as_mut())
+        .unwrap()
+        .text = reference.clone();
+    assert_eq!(super::footprint_instance_reference(&twin), reference);
+    assert_ne!(twin.position, capture.position);
+    assert_ne!(twin.layer, capture.layer);
+
+    let pad_positions = |footprint: &FootprintInstance| {
+        let mut pads: Vec<(String, i64, i64)> = footprint
+            .definition
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .filter(|child| any_is(child, "kiapi.board.types.Pad"))
+            .map(|child| Pad::decode(child.value.as_slice()).unwrap())
+            .map(|pad| {
+                let position = pad.position.unwrap();
+                (pad.number, position.x_nm, position.y_nm)
+            })
+            .collect();
+        pads.sort();
+        pads
+    };
+    let expected = pad_positions(&capture);
+    let expected_copy: Vec<(String, i64, i64)> = expected
+        .iter()
+        .map(|(number, x, y)| (number.clone(), x + 10_000_000, *y))
+        .collect();
+    let corrupted = with_issue_244_corruption(capture, "fp-u2");
+    let copy = with_issue_244_corruption(copy, "fp-copy");
+    let (_dir, board, store, _server, handler) = corrupted_footprints_kicad_on(
+        Some((10, 0, 8)),
+        None,
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"
+        ),
+        vec![corrupted, twin.clone(), copy],
+    )
+    .await;
+
+    let call = |id: u32, arguments: Value| {
+        let handler = &handler;
+        async move {
+            let response = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": "repair_corrupted_footprints", "arguments": arguments }
+                }))
+                .await
+                .unwrap();
+            serde_json::from_str::<Value>(
+                response.result.unwrap()["content"][0]["text"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap()
+        }
+    };
+    let dry = call(
+        1,
+        json!({ "board": board.to_string_lossy(), "dry_run": true }),
+    )
+    .await;
+    assert_eq!(dry["status"], "ready", "{dry}");
+    assert_eq!(dry["candidate_count"], 2, "{dry}");
+    let kiids: Vec<&str> = dry["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|candidate| candidate["kiid"].as_str().unwrap())
+        .collect();
+    assert_eq!(kiids, ["fp-copy", "fp-u2"], "{dry}");
+    let applied = call(
+        2,
+        json!({
+            "board": board.to_string_lossy(),
+            "dry_run": false,
+            "expected_plan_revision": dry["plan_revision"]
+        }),
+    )
+    .await;
+    assert_eq!(applied["status"], "applied", "{applied}");
+
+    let held: Vec<FootprintInstance> = store
+        .lock()
+        .unwrap()
+        .items
+        .iter()
+        .map(|item| FootprintInstance::decode(item.value.as_slice()).unwrap())
+        .collect();
+    let by_kiid = |kiid: &str| {
+        held.iter()
+            .find(|footprint| footprint.id.as_ref().unwrap().value == kiid)
+            .unwrap()
+    };
+    assert_eq!(applied["repaired_count"], 2, "{applied}");
+    assert_eq!(pad_positions(by_kiid("fp-u2")), expected);
+    assert_eq!(pad_positions(by_kiid("fp-copy")), expected_copy);
+    assert_eq!(by_kiid("fp-twin"), &twin);
+}
+
+/// #1663: KiCad writes a repair to the footprint its KIID names, and a
+/// hand-edited board can load with two footprints that share one. A
+/// corrupted footprint whose KIID another footprint on the board also has
+/// (here a clean copy of it), or that comes without one, is refused by name
+/// before anything is written.
+#[tokio::test]
+async fn repair_corrupted_footprints_refuses_a_kiid_it_cannot_tell_apart() {
+    let capture = FootprintInstance::decode(
+        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u2.ipc.bin")
+            .as_slice(),
+    )
+    .unwrap();
+    for (kiid, other, needle) in [
+        ("fp-u2", Some("fp-u2"), "2 footprints on the board share"),
+        ("", None, "without a KIID"),
+        ("00000000-0000-0000-0000-000000000000", None, "nil KIID"),
+    ] {
+        let mut footprints = vec![with_issue_244_corruption(capture.clone(), kiid)];
+        if let Some(other) = other {
+            let mut clean = capture.clone();
+            clean.id = Some(kiapi::common::types::Kiid {
+                value: other.to_string(),
+            });
+            footprints.push(clean);
+        }
+        let (_dir, board, store, _server, handler) = corrupted_footprints_kicad_on(
+            Some((10, 0, 8)),
+            None,
+            include_str!(
+                "../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"
+            ),
+            footprints,
+        )
+        .await;
+        let before = store.lock().unwrap().items.clone();
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "repair_corrupted_footprints",
+                    "arguments": { "board": board.to_string_lossy(), "dry_run": true }
+                }
+            }))
+            .await
+            .unwrap();
+        let out: Value = serde_json::from_str(
+            response.result.unwrap()["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(out["status"], "conflict", "{kiid:?}: {out}");
+        assert_eq!(out["candidate_count"], 0, "{kiid:?}: {out}");
+        assert_eq!(
+            out["diagnostics"][0]["code"], "ambiguous_footprint_kiid",
+            "{kiid:?}: {out}"
+        );
+        assert_eq!(out["diagnostics"][0]["kiid"], kiid, "{out}");
+        assert!(
+            out["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(needle),
+            "{kiid:?}: {out}"
+        );
+        assert_eq!(store.lock().unwrap().items, before, "{kiid:?}");
+        // Apply with the dry run's revision: refused the same way, nothing sent.
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {
+                    "name": "repair_corrupted_footprints",
+                    "arguments": {
+                        "board": board.to_string_lossy(),
+                        "dry_run": false,
+                        "expected_plan_revision": out["plan_revision"]
+                    }
+                }
+            }))
+            .await
+            .unwrap();
+        let applied: Value = serde_json::from_str(
+            response.result.unwrap()["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(applied["status"], "conflict", "{kiid:?}: {applied}");
+        assert_eq!(applied["applied"], false, "{kiid:?}: {applied}");
+        assert_eq!(
+            applied["diagnostics"][0]["code"], "ambiguous_footprint_kiid",
+            "{kiid:?}: {applied}"
+        );
+        assert_eq!(store.lock().unwrap().items, before, "{kiid:?}");
+    }
+}
+
+/// #1663: KiCad looks an update's KIID up across every board item
+/// (`BOARD::ResolveItem`), so a corrupted footprint whose KIID a board-level
+/// group or a track also carries in a hand-edited file is refused before
+/// anything is written, by name, at the dry run and at an apply of its plan.
+#[tokio::test]
+async fn repair_corrupted_footprints_refuses_a_kiid_another_item_carries() {
+    fn board(other: &str) -> String {
+        format!(
+            "(kicad_pcb\n\t(version 20260206)\n\t(generator \"pcbnew\")\n\t(footprint \
+             \"Package_SON:WSON-6\" (layer \"F.Cu\") (uuid \"fp-u2\") (property \
+             \"Reference\" \"U2\") (pad \"1\" smd rect (uuid \"pad-1\")))\n\t{other}\n)\n"
+        )
+    }
+    fn group(_: &str) -> String {
+        board("(group \"\" (uuid \"fp-u2\") (members \"pad-1\"))")
+    }
+    fn track(_: &str) -> String {
+        board("(segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (uuid \"fp-u2\"))")
+    }
+    fn alone(_: &str) -> String {
+        board("")
+    }
+    let capture = FootprintInstance::decode(
+        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u2.ipc.bin")
+            .as_slice(),
+    )
+    .unwrap();
+    let source = include_str!(
+        "../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"
+    );
+    for (name, saved, refused) in [
+        ("group", group as fn(&str) -> String, true),
+        ("track", track, true),
+        ("alone", alone, false),
+    ] {
+        let (_dir, board, store, _server, handler) = corrupted_footprints_kicad_on(
+            Some((10, 0, 8)),
+            Some(saved),
+            source,
+            vec![with_issue_244_corruption(capture.clone(), "fp-u2")],
+        )
+        .await;
+        let before = store.lock().unwrap().items.clone();
+        let dry = repair_step(&handler, &board, None).await;
+        if !refused {
+            assert_eq!(dry["status"], "ready", "{name}: {dry}");
+            continue;
+        }
+        assert_eq!(dry["status"], "conflict", "{name}: {dry}");
+        assert_eq!(dry["candidate_count"], 0, "{name}: {dry}");
+        let diagnostic = &dry["diagnostics"][0];
+        assert_eq!(
+            diagnostic["code"], "ambiguous_footprint_kiid",
+            "{name}: {dry}"
+        );
+        assert_eq!(diagnostic["kiid"], "fp-u2", "{name}: {dry}");
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("2 items on the board carry this footprint's KIID fp-u2"),
+            "{name}: {dry}"
+        );
+        let applied = repair_step(&handler, &board, Some(&dry["plan_revision"])).await;
+        assert_eq!(applied["status"], "conflict", "{name}: {applied}");
+        assert_eq!(
+            applied["diagnostics"], dry["diagnostics"],
+            "{name}: {applied}"
+        );
+        let store = store.lock().unwrap();
+        assert_eq!(store.items, before, "{name}");
+        assert_eq!(
+            (store.updates, store.creates, store.deletes),
+            (0, 0, 0),
+            "{name}"
+        );
+    }
+}
+
+/// A dry run of `repair_corrupted_footprints`, or an apply of the plan
+/// `revision`, through [`call_repair`]; neither is a tool error.
+async fn repair_step(
+    handler: &crate::mcp::handler::McpHandler,
+    board: &Path,
+    revision: Option<&Value>,
+) -> Value {
+    let arguments = match revision {
+        None => json!({ "board": board.to_string_lossy(), "dry_run": true }),
+        Some(revision) => json!({
+            "board": board.to_string_lossy(),
+            "dry_run": false,
+            "expected_plan_revision": revision
+        }),
+    };
+    let (is_error, body) = call_repair(handler, 1, arguments).await;
+    assert!(!is_error, "{body}");
+    body
+}
+
+/// #1663: two corrupted footprints and a clean one share a reference. The
+/// check for groups a repair would drop goes by KIID: a corrupted footprint
+/// that owns a group is refused by its KIID, and one that only shares its
+/// reference with a footprint that owns one is repaired.
+#[tokio::test]
+async fn repair_corrupted_footprints_refuses_only_the_footprint_that_owns_a_group() {
+    fn saved(reference: &str, owner: &str) -> String {
+        let footprint = |kiid: &str| {
+            let group = if kiid == owner {
+                "(group \"\" (uuid \"g-1663\") (members))"
+            } else {
+                ""
+            };
+            format!(
+                "\t(footprint \"Package_SON:WSON-6\" (layer \"F.Cu\") (uuid \"{kiid}\") \
+                 (property \"Reference\" \"{reference}\") {group})\n"
+            )
+        };
+        format!(
+            "(kicad_pcb\n\t(version 20260206)\n\t(generator \"pcbnew\")\n{}{}{})\n",
+            footprint("fp-u2"),
+            footprint("fp-copy"),
+            footprint("fp-twin")
+        )
+    }
+    fn copy_owns(reference: &str) -> String {
+        saved(reference, "fp-copy")
+    }
+    fn twin_owns(reference: &str) -> String {
+        saved(reference, "fp-twin")
+    }
+
+    let capture = FootprintInstance::decode(
+        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u2.ipc.bin")
+            .as_slice(),
+    )
+    .unwrap();
+    let reference = super::footprint_instance_reference(&capture);
+    let mut copy = capture.clone();
+    copy.position.as_mut().unwrap().x_nm += 10_000_000;
+    let mut twin = capture.clone();
+    twin.id = Some(kiapi::common::types::Kiid {
+        value: "fp-twin".to_string(),
+    });
+    let footprints = vec![
+        with_issue_244_corruption(capture, "fp-u2"),
+        with_issue_244_corruption(copy, "fp-copy"),
+        twin,
+    ];
+    let source = include_str!(
+        "../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"
+    );
+
+    // The corrupted copy owns a group: it alone is refused, by its KIID.
+    let (_dir, board, store, _server, handler) = corrupted_footprints_kicad_on(
+        Some((10, 0, 8)),
+        Some(copy_owns),
+        source,
+        footprints.clone(),
+    )
+    .await;
+    let before = store.lock().unwrap().items.clone();
+    let dry = repair_step(&handler, &board, None).await;
+    assert_eq!(dry["status"], "conflict", "{dry}");
+    assert_eq!(
+        dry["diagnostics"],
+        json!([{
+            "reference": reference,
+            "kiid": "fp-copy",
+            "code": "footprint_children_not_carried",
+            "message": format!(
+                "{reference} owns 1 group, which KiCad drops when its API updates a \
+                 footprint; update {reference} in KiCad's PCB editor instead"
+            ),
+        }]),
+        "{dry}"
+    );
+    let applied = repair_step(&handler, &board, Some(&dry["plan_revision"])).await;
+    assert_eq!(applied["status"], "conflict", "{applied}");
+    assert_eq!(applied["diagnostics"], dry["diagnostics"], "{applied}");
+    assert_eq!(store.lock().unwrap().items, before);
+
+    // Only the clean footprint owns a group: nothing it owns is sent, and
+    // both corrupted footprints are repaired.
+    let clean_twin = footprints[2].clone();
+    let (_dir, board, store, _server, handler) =
+        corrupted_footprints_kicad_on(Some((10, 0, 8)), Some(twin_owns), source, footprints).await;
+    let dry = repair_step(&handler, &board, None).await;
+    assert_eq!(dry["status"], "ready", "{dry}");
+    assert_eq!(dry["diagnostics"], json!([]), "{dry}");
+    assert_eq!(dry["candidate_count"], 2, "{dry}");
+    let applied = repair_step(&handler, &board, Some(&dry["plan_revision"])).await;
+    assert_eq!(applied["status"], "applied", "{applied}");
+    assert_eq!(applied["repaired_count"], 2, "{applied}");
+    let twin_after = store
+        .lock()
+        .unwrap()
+        .items
+        .iter()
+        .map(|item| FootprintInstance::decode(item.value.as_slice()).unwrap())
+        .find(|footprint| footprint.id.as_ref().unwrap().value == "fp-twin")
+        .unwrap();
+    assert_eq!(twin_after, clean_twin);
+}
+
+/// #1663: a corrupted footprint the repair cannot rebuild, beside one it
+/// can under the same reference, is named by its KIID, and nothing is
+/// written at the dry run or at an apply of its plan: one whose library
+/// entry cannot be found (`library_resolution_failed`), and one with more
+/// anonymous pads than missing drawing shapes (`signature_mismatch`).
+#[tokio::test]
+async fn repair_corrupted_footprints_names_the_footprint_it_cannot_rebuild() {
+    let capture = FootprintInstance::decode(
+        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u2.ipc.bin")
+            .as_slice(),
+    )
+    .unwrap();
+    let unresolved = {
+        let mut footprint = with_issue_244_corruption(capture.clone(), "fp-bad");
+        let id = footprint.definition.as_mut().unwrap().id.as_mut().unwrap();
+        id.library_nickname = "No_Such_Library".to_string();
+        footprint
+    };
+    let extra_phantom = {
+        let mut footprint = with_issue_244_corruption(capture.clone(), "fp-bad");
+        let phantom = Pad {
+            id: Some(kiapi::common::types::Kiid {
+                value: "phantom-2".to_string(),
+            }),
+            number: String::new(),
+            pad_stack: Some(kiapi::board::types::PadStack {
+                copper_layers: vec![],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        footprint
+            .definition
+            .as_mut()
+            .unwrap()
+            .items
+            .push(pack_any(&phantom, "kiapi.board.types.Pad"));
+        footprint
+    };
+    for (bad, code) in [
+        (unresolved, "library_resolution_failed"),
+        (extra_phantom, "signature_mismatch"),
+    ] {
+        let (_dir, board, store, _server, handler) = corrupted_footprints_kicad_on(
+            Some((10, 0, 8)),
+            None,
+            include_str!(
+                "../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"
+            ),
+            vec![with_issue_244_corruption(capture.clone(), "fp-u2"), bad],
+        )
+        .await;
+        let before = store.lock().unwrap().items.clone();
+        let dry = repair_step(&handler, &board, None).await;
+        assert_eq!(dry["status"], "conflict", "{code}: {dry}");
+        assert_eq!(dry["candidate_count"], 1, "{code}: {dry}");
+        assert_eq!(dry["candidates"][0]["kiid"], "fp-u2", "{code}: {dry}");
+        let diagnostics = dry["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1, "{code}: {dry}");
+        assert_eq!(diagnostics[0]["code"], code, "{dry}");
+        assert_eq!(diagnostics[0]["kiid"], "fp-bad", "{code}: {dry}");
+        assert_eq!(
+            diagnostics[0]["reference"],
+            super::footprint_instance_reference(&capture),
+            "{code}: {dry}"
+        );
+        assert_eq!(store.lock().unwrap().items, before, "{code}");
+        let applied = repair_step(&handler, &board, Some(&dry["plan_revision"])).await;
+        assert_eq!(applied["status"], "conflict", "{code}: {applied}");
+        assert_eq!(applied["applied"], false, "{code}: {applied}");
+        assert_eq!(
+            applied["diagnostics"], dry["diagnostics"],
+            "{code}: {applied}"
+        );
+        let store = store.lock().unwrap();
+        assert_eq!(store.items, before, "{code}");
+        assert_eq!(
+            (store.updates, store.creates, store.deletes),
+            (0, 0, 0),
+            "{code}"
+        );
+    }
+}
+
 /// `repair_corrupted_footprints` gives the pads it rebuilds their
 /// library's solder margins: the stock PQFN-8's paste margin on pads 1 to
 /// 4, on both outer layers (`issue_300_ipc.README.md`), on KiCad 10.0.6
@@ -2160,9 +2675,9 @@ async fn repair_corrupted_footprints_carries_pad_solder_margins() {
             // The repair restores the exposed-pad outline, which repeats its
             // first point, so only the apply that sent it notes it (#949).
             let notes = if status == "applied" {
-                json!([crate::tools::pcb_footprint_update::reopen_for_drc_note(
-                    "U6"
-                )])
+                let mut note = crate::tools::pcb_footprint_update::reopen_for_drc_note("U6");
+                note["kiid"] = json!(held_footprint(&store).id.unwrap().value);
+                json!([note])
             } else {
                 json!([])
             };
@@ -2230,6 +2745,7 @@ async fn repair_corrupted_footprints_refuses_a_footprint_that_owns_a_group() {
     assert_eq!(dry_out["status"], "conflict", "{dry_out}");
     let diagnostic = &dry_out["diagnostics"][0];
     assert_eq!(diagnostic["code"], "footprint_children_not_carried");
+    assert_eq!(diagnostic["kiid"], "fp-u4", "{dry_out}");
     let reference = diagnostic["reference"].as_str().unwrap();
     assert_eq!(
         diagnostic["message"],
@@ -3614,6 +4130,10 @@ async fn back_side_custom_padstack_repair_mirrors_and_trims_to_board_copper_laye
     assert_eq!(conflict_body["status"], "conflict", "{conflict_body}");
     assert_eq!(
         conflict_body["diagnostics"][0]["code"], "unsupported_library_footprint",
+        "{conflict_body}"
+    );
+    assert_eq!(
+        conflict_body["diagnostics"][0]["kiid"], "back-in3",
         "{conflict_body}"
     );
     let diag_msg = conflict_body["diagnostics"][0]["message"].as_str().unwrap();

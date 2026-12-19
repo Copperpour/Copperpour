@@ -2,7 +2,7 @@
 //! refuses, with nothing written, when the footprint owns a group, which
 //! KiCad 10.0.8 drops on every footprint update over its API.
 
-use super::{owned_group_reasons_in, OwnedGroupReason};
+use super::{owned_group_reasons_by_kiid_in, owned_group_reasons_in, OwnedGroupReason};
 use crate::mcp::handler::McpHandler;
 use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
@@ -98,6 +98,56 @@ fn a_reference_two_footprints_carry_owns_what_both_own() {
              KiCad's PCB editor instead"
         )]
     );
+}
+
+/// #1663: by KIID, of two footprints with one reference only the one that owns
+/// a group is named; the other can be updated without dropping anything.
+#[test]
+fn by_kiid_only_the_footprint_that_owns_a_group_is_named() {
+    let r1_kiid = "20a44d6b-d6bb-4ec1-ac0c-f1d3d7e20db2";
+    let u1_kiid = "c7901245-d0c4-476f-8215-85f1183d04de";
+    let r1 = "(property \"Reference\" \"R1\"";
+    let u1 = "(property \"Reference\" \"U1\"";
+    // U1 keeps its own group and is renamed R1: two R1, the second owns one.
+    let two_r1 = BOARD.replacen(u1, r1, 1);
+    assert_eq!(two_r1.matches(U1_GROUP).count(), 1);
+    let named = |board: &str, targets: &[(&str, &str)]| {
+        owned_group_reasons_by_kiid_in(board, "update", targets)
+            .into_iter()
+            .map(|(kiid, found)| (kiid, found.reference, found.reason))
+            .collect::<Vec<_>>()
+    };
+    let owner = (
+        Some(u1_kiid.to_string()),
+        Some("R1".to_string()),
+        "R1 owns 1 group, which KiCad drops when its API updates a footprint; update R1 in \
+         KiCad's PCB editor instead"
+            .to_string(),
+    );
+    assert_eq!(
+        named(&two_r1, &[("R1", r1_kiid), ("R1", u1_kiid)]),
+        std::slice::from_ref(&owner)
+    );
+    assert_eq!(named(&two_r1, &[("R1", u1_kiid)]), [owner]);
+    assert!(named(&two_r1, &[("R1", r1_kiid)]).is_empty());
+    assert!(named(&two_r1, &[]).is_empty());
+
+    // An unreadable board, or one where two footprints share a UUID, names
+    // no KIID and refuses every reference once.
+    for board in [
+        "(kicad_pcb".to_string(),
+        BOARD.replacen(r1_kiid, u1_kiid, 1),
+    ] {
+        let found = named(&board, &[("R1", r1_kiid), ("U1", u1_kiid), ("R1", "x")]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((&found[0].0, &found[0].1), (&None, &None), "{found:?}");
+        assert!(
+            found[0]
+                .2
+                .starts_with("could not determine whether R1, U1 own groups"),
+            "{found:?}"
+        );
+    }
 }
 
 #[test]
