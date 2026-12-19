@@ -92,7 +92,7 @@ use lib_tables::{
 use search_and_info::{
     collect_3d_models_in_dir, duplicate_pin_warnings, is_3d_model_file, resolve_symbol_pins,
     search_footprint_entries, search_lib_symbols, search_response, search_symbol_entries,
-    stacked_pin_count, top_level_symbol_names, SymbolPin,
+    stacked_pin_count, top_level_symbol_names, SymbolNameCache, SymbolPin,
 };
 #[cfg(test)]
 use std::path::{Path, PathBuf};
