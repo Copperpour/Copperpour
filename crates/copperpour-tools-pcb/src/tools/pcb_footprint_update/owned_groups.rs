@@ -88,10 +88,7 @@ pub(super) fn owned_group_reasons_in(
             });
             return vec![OwnedGroupReason {
                 reference: None,
-                reason: format!(
-                    "could not determine whether {targets} own groups, which KiCad drops when \
-                     its API updates a footprint: {error}"
-                ),
+                reason: unknown_owned_groups_reason(&targets, &error),
             }];
         }
     };
@@ -109,20 +106,92 @@ pub(super) fn owned_group_reasons_in(
         .filter(|reference| seen.insert(**reference))
         .filter_map(|reference| {
             let count = owned.get(*reference).copied().filter(|count| *count > 0)?;
-            let groups = if count == 1 {
-                "1 group".to_string()
-            } else {
-                format!("{count} groups")
-            };
             Some(OwnedGroupReason {
                 reference: Some(reference.to_string()),
-                reason: format!(
-                    "{reference} owns {groups}, which KiCad drops when its API updates a \
-                     footprint; {action} {reference} in KiCad's PCB editor instead"
-                ),
+                reason: owned_groups_reason(reference, count, action),
             })
         })
         .collect()
+}
+
+/// [`owned_group_reasons`] for footprints named by KIID, in `board_text`
+/// (KiCad's serialization of the live board, read once by the caller):
+/// `targets` are `(reference, kiid)` pairs in the order to report, and a
+/// footprint is named only when it owns a group itself, not when another
+/// footprint with its reference does (#1663). A KIID the text does not hold
+/// owns nothing to drop: KiCad cannot resolve it either
+/// (`BOARD::ResolveItem`), so its update changes nothing, and the repair's
+/// read-back reports it. Each reason comes with the footprint's KIID, `None`
+/// when the board text could not tell which footprints own groups.
+pub(crate) fn owned_group_reasons_by_kiid_in(
+    board_text: &str,
+    action: &str,
+    targets: &[(&str, &str)],
+) -> Vec<(Option<String>, OwnedGroupReason)> {
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let owned = match owned_groups_by_kiid(board_text) {
+        Ok(owned) => owned,
+        Err(error) => {
+            let mut references: Vec<&str> = Vec::new();
+            for (reference, _) in targets {
+                if !references.contains(reference) {
+                    references.push(reference);
+                }
+            }
+            return vec![(
+                None,
+                OwnedGroupReason {
+                    reference: None,
+                    reason: unknown_owned_groups_reason(&references.join(", "), &error),
+                },
+            )];
+        }
+    };
+    targets
+        .iter()
+        .filter_map(|(reference, kiid)| {
+            let count = owned.get(*kiid).copied().filter(|count| *count > 0)?;
+            Some((
+                Some((*kiid).to_string()),
+                OwnedGroupReason {
+                    reference: Some((*reference).to_string()),
+                    reason: owned_groups_reason(reference, count, action),
+                },
+            ))
+        })
+        .collect()
+}
+
+fn owned_groups_reason(reference: &str, count: usize, action: &str) -> String {
+    let groups = if count == 1 {
+        "1 group".to_string()
+    } else {
+        format!("{count} groups")
+    };
+    format!(
+        "{reference} owns {groups}, which KiCad drops when its API updates a footprint; \
+         {action} {reference} in KiCad's PCB editor instead"
+    )
+}
+
+fn unknown_owned_groups_reason(targets: &str, error: &anyhow::Error) -> String {
+    format!(
+        "could not determine whether {targets} own groups, which KiCad drops when its API \
+         updates a footprint: {error}"
+    )
+}
+
+/// The groups each footprint owns in `board_text`, by its KIID (the
+/// footprint's `uuid`).
+fn owned_groups_by_kiid(board_text: &str) -> Result<BTreeMap<String, usize>> {
+    let board = copperpour_sexp::parse_sexp(board_text)?;
+    let counts = copperpour_sexp::board::footprint_owned_group_counts(&board)?;
+    Ok(counts
+        .into_iter()
+        .map(|(kiid, count)| (kiid.to_string(), count))
+        .collect())
 }
 
 /// The groups each reference's footprints own in `board_text`.

@@ -564,19 +564,44 @@ pub(super) async fn handle_repair_corrupted_footprints(
             // (`KIID::KIID(const std::string&)`), which `ResolveItem` never
             // finds, so its update could not land. So a repair whose KIID is
             // empty, nil or shared with another footprint is refused before
-            // anything is written (#1663).
+            // anything is written (#1663). `ResolveItem` looks the KIID up
+            // across every board item, not only footprints, so a KIID that a
+            // group, track or other item also carries is refused too; Repair
+            // Board gives footprints the first claim and the others new ones.
+            // KiCad's serialization of the live board, read once here, serves
+            // that check and the group check below.
+            let board_text = if repairs.is_empty() {
+                None
+            } else {
+                Some(client.save_document_to_string_in(document.clone())?)
+            };
+            let item_kiids = board_text
+                .as_deref()
+                .and_then(|text| copperpour_sexp::parse_sexp(text).ok())
+                .map(|board| {
+                    let mut uses = HashMap::new();
+                    count_item_kiids(&board, &mut uses);
+                    uses
+                });
             repairs.retain(|repair| {
                 let count = kiid_counts.get(&repair.kiid).copied().unwrap_or(0);
                 let nil = repair.kiid == NIL_KIID;
-                if !repair.kiid.is_empty() && !nil && count == 1 {
+                let items = item_kiids
+                    .as_ref()
+                    .and_then(|uses| uses.get(&repair.kiid))
+                    .copied()
+                    .unwrap_or(0);
+                if !repair.kiid.is_empty() && !nil && count == 1 && items <= 1 {
                     return true;
                 }
                 let message = if repair.kiid.is_empty() {
                     "KiCad listed this footprint without a KIID, so the repair cannot tell it apart from other footprints; run Tools > Repair Board in KiCad, then retry".to_string()
                 } else if nil {
                     "KiCad lists this footprint with the nil KIID (a legacy `(tstamp 0)`), which its API cannot update; repair it in KiCad's PCB editor".to_string()
-                } else {
+                } else if count > 1 {
                     format!("{count} footprints on the board share this footprint's KIID {}, so the repair cannot tell them apart; run Tools > Repair Board in KiCad to give them their own, then retry", repair.kiid)
+                } else {
+                    format!("{items} items on the board carry this footprint's KIID {}, so KiCad's API could update another item in its place; run Tools > Repair Board in KiCad to give the others their own, then retry", repair.kiid)
                 };
                 diagnostics.push(json!({
                     "reference": repair.reference,
@@ -587,44 +612,34 @@ pub(super) async fn handle_repair_corrupted_footprints(
                 false
             });
             // A repair sends the whole footprint back, which drops its groups
-            // (#701). Read at the dry run and again at apply.
-            if !repairs.is_empty() {
-                let targets: Vec<&str> =
-                    repairs.iter().map(|repair| repair.reference.as_str()).collect();
-                for found in crate::tools::pcb_footprint_update::owned_group_reasons(
-                    client,
-                    &document,
-                    "update",
-                    Some(&targets),
-                )? {
-                    // The check reads groups by reference: each footprint
-                    // repaired under that reference is named with its KIID.
-                    let refused = repairs.iter().filter(|repair| {
-                        found.reference.as_deref() == Some(repair.reference.as_str())
+            // (#701). Read at the dry run and again at apply, by KIID: a
+            // footprint that shares its reference with one that owns a group
+            // is repaired, and only the owner is refused (#1663).
+            if let Some(board_text) = &board_text {
+                let targets: Vec<(&str, &str)> = repairs
+                    .iter()
+                    .map(|repair| (repair.reference.as_str(), repair.kiid.as_str()))
+                    .collect();
+                for (kiid, found) in
+                    crate::tools::pcb_footprint_update::owned_group_reasons_by_kiid_in(
+                        board_text, "update", &targets,
+                    )
+                {
+                    let mut diagnostic = json!({
+                        "reference": found.reference,
+                        "code": "footprint_children_not_carried",
+                        "message": found.reason,
                     });
-                    let mut named = false;
-                    for repair in refused {
-                        named = true;
-                        diagnostics.push(json!({
-                            "reference": repair.reference,
-                            "kiid": repair.kiid,
-                            "code": "footprint_children_not_carried",
-                            "message": found.reason,
-                        }));
+                    if let Some(kiid) = kiid {
+                        diagnostic["kiid"] = json!(kiid);
                     }
-                    if !named {
-                        diagnostics.push(json!({
-                            "reference": found.reference,
-                            "code": "footprint_children_not_carried",
-                            "message": found.reason,
-                        }));
-                    }
+                    diagnostics.push(diagnostic);
                 }
             }
             repairs.sort_by(|left, right| {
                 (&left.reference, &left.kiid).cmp(&(&right.reference, &right.kiid))
             });
-            source_digests.sort_by(|left, right| left.0.cmp(&right.0));
+            source_digests.sort();
             let plan_revision = repair_plan_revision(&board_for_ipc, &repairs, &source_digests);
             let candidates = repairs
                 .iter()
@@ -835,4 +850,22 @@ pub(super) async fn handle_repair_corrupted_footprints(
             ),
         ),
     })
+}
+
+/// Counts, into `uses`, the items in KiCad's serialization of a board that
+/// carry each KIID: every `(uuid …)` clause, at any depth (footprints, their
+/// pads and fields, groups, tracks, zones and the rest).
+fn count_item_kiids(node: &copperpour_sexp::SexpNode, uses: &mut HashMap<String, usize>) {
+    let Some(children) = node.children() else {
+        return;
+    };
+    if node.head() == Some("uuid") {
+        if let Some(kiid) = node.get(1).and_then(copperpour_sexp::SexpNode::as_str) {
+            *uses.entry(kiid.to_string()).or_default() += 1;
+        }
+        return;
+    }
+    for child in children {
+        count_item_kiids(child, uses);
+    }
 }
