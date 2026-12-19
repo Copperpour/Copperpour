@@ -393,6 +393,32 @@ pub(super) async fn handle_repair_corrupted_footprints(
                 let root = copperpour_sexp::parse_sexp(&source)
                     .context("invalid footprint S-expression")?;
                 let pad_nodes = root.find_all("pad");
+                let masked_copper =
+                    crate::tools::library_footprint::masked_copper_count(&graphics) > 0;
+                // Refused before anything below is read or reported: a refused
+                // footprint is not rebuilt, so it has nothing not carried and
+                // needs no KiCad version.
+                if summary.layer == "B.Cu"
+                    && pads.iter().any(|pad| pad.metadata != Default::default())
+                {
+                    diagnostics.push(json!({
+                        "reference": reference,
+                        "code": "unsupported_library_footprint",
+                        "message": "repair cannot rebuild this back-side footprint's library pad metadata losslessly"
+                    }));
+                    continue;
+                }
+                // The rebuild below keeps the library's front-side layers on a
+                // back-side footprint (#1657): masked copper would come back on
+                // the other side with its opening, so it is refused until then.
+                if summary.layer == "B.Cu" && masked_copper {
+                    diagnostics.push(json!({
+                        "reference": reference,
+                        "code": "unsupported_library_footprint",
+                        "message": "repair cannot yet rebuild a back-side footprint's copper with its solder mask open on its side (#1657)"
+                    }));
+                    continue;
+                }
                 let pad_properties =
                     crate::tools::library_footprint::pad_properties(&pad_nodes, pads.len())?;
                 let pad_zones = crate::tools::library_footprint::pad_zones(&pad_nodes)?;
@@ -400,7 +426,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
                 let has_fab_props = pad_properties
                     .iter()
                     .any(|p| *p != crate::tools::library::PadFabricationProperty::None);
-                let carry_10_0_7 = if has_fab_props {
+                let carry_10_0_7 = if has_fab_props || masked_copper {
                     let kicad = match &kicad_version {
                         Some(v) => v,
                         None => {
@@ -414,6 +440,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
                             &pad_properties,
                             &pads,
                             &[],
+                            &graphics,
                             kicad,
                         ) {
                             let entry = format!("{reference} ({}): {reason}", summary.footprint);
@@ -433,22 +460,12 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     }
                 }
 
-                if summary.layer == "B.Cu"
-                    && pads.iter().any(|pad| pad.metadata != Default::default())
-                {
-                    diagnostics.push(json!({
-                        "reference": reference,
-                        "code": "unsupported_library_footprint",
-                        "message": "repair cannot rebuild this back-side footprint's library pad metadata losslessly"
-                    }));
-                    continue;
-                }
                 let mut clean = KiCadIpcClient::build_footprint_item(
                     &summary.footprint,
                     &summary.reference,
                     &summary.value,
                     &pads,
-                    &graphics,
+                    &crate::tools::library_footprint::graphics_carried(&graphics, carry_10_0_7),
                     &extract_field_placement(&source),
                     summary.position.x,
                     summary.position.y,

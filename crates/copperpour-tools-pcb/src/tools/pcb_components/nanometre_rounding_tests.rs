@@ -1356,30 +1356,46 @@ async fn array_and_duplicate_carry_pad_properties_and_zone_settings() {
 async fn corrupted_footprint_kicad(
     saved: Option<fn(&str) -> String>,
     fixture: Option<(&str, &[u8])>,
-) -> (
+) -> CorruptedFootprintKiCad {
+    corrupted_footprint_kicad_on((10, 0, 8), saved, fixture).await
+}
+
+type CorruptedFootprintKiCad = (
     tempfile::TempDir,
     std::path::PathBuf,
     std::sync::Arc<std::sync::Mutex<crate::tools::pcb_board::board_mock::ItemStore>>,
     crate::test_support::MockIpcServer,
     crate::mcp::handler::McpHandler,
-) {
-    use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
-    use copperpour_ipc::builders::{any_is, pack_any};
-    use copperpour_ipc::proto::kiapi;
-    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
-    use std::sync::{Arc, Mutex};
+);
 
+/// [`corrupted_footprint_kicad`] on KiCad `major.minor.patch`.
+async fn corrupted_footprint_kicad_on(
+    version: (u32, u32, u32),
+    saved: Option<fn(&str) -> String>,
+    fixture: Option<(&str, &[u8])>,
+) -> CorruptedFootprintKiCad {
     let (source, capture) = fixture.unwrap_or((
         include_str!("../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"),
         include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u2.ipc.bin").as_slice(),
     ));
-    // Introduce issue #244's corruption into the native footprint capture.
-    let mut corrupted = FootprintInstance::decode(capture).unwrap();
-    let id = corrupted.definition.as_ref().unwrap().id.as_ref().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let (board, _) = issue_318_fixture(dir.path(), &id.library_nickname, &id.entry_name, source);
+    let corrupted = with_issue_244_corruption(
+        kiapi::board::types::FootprintInstance::decode(capture).unwrap(),
+        "fp-u4",
+    );
+    corrupted_footprints_kicad_on(Some(version), saved, source, vec![corrupted]).await
+}
+
+/// `footprint` (a native capture) with issue #244's corruption: its first
+/// drawing shape replaced by an anonymous layerless pad, under KIID `kiid`.
+fn with_issue_244_corruption(
+    mut corrupted: kiapi::board::types::FootprintInstance,
+    kiid: &str,
+) -> kiapi::board::types::FootprintInstance {
+    use copperpour_ipc::builders::{any_is, pack_any};
+    use copperpour_ipc::proto::kiapi::board::types::Pad;
+
     corrupted.id = Some(copperpour_ipc::proto::kiapi::common::types::Kiid {
-        value: "fp-u4".to_string(),
+        value: kiid.to_string(),
     });
     let def = corrupted.definition.as_mut().unwrap();
     let shape_idx = def
@@ -1400,14 +1416,64 @@ async fn corrupted_footprint_kicad(
         ..Default::default()
     };
     def.items.push(pack_any(&phantom, "kiapi.board.types.Pad"));
+    corrupted
+}
 
+/// One command the KiCad double answers, or `None` to leave it to the rest.
+type Responder = Box<
+    dyn Fn(
+            &prost_types::Any,
+            &mut crate::tools::pcb_board::board_mock::ItemStore,
+        ) -> Option<prost_types::Any>
+        + Send,
+>;
+
+/// A KiCad on `version` holding `footprints` (corrupted by
+/// [`with_issue_244_corruption`]), each from the library entry `source`
+/// that the first one names, and the handler talking to it. `saved` builds
+/// the saved board from the first footprint's reference. With no `version`,
+/// KiCad answers `GetVersion` without one, so a version read fails.
+async fn corrupted_footprints_kicad_on(
+    version: Option<(u32, u32, u32)>,
+    saved: Option<fn(&str) -> String>,
+    source: &str,
+    footprints: Vec<kiapi::board::types::FootprintInstance>,
+) -> CorruptedFootprintKiCad {
+    use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
+    use copperpour_ipc::builders::pack_any;
+    use std::sync::{Arc, Mutex};
+
+    let id = footprints[0]
+        .definition
+        .as_ref()
+        .unwrap()
+        .id
+        .as_ref()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (board, _) = issue_318_fixture(dir.path(), &id.library_nickname, &id.entry_name, source);
     let store = Arc::new(Mutex::new(ItemStore {
-        items: vec![pack_any(&corrupted, "kiapi.board.types.FootprintInstance")],
+        items: footprints
+            .iter()
+            .map(|footprint| pack_any(footprint, "kiapi.board.types.FootprintInstance"))
+            .collect(),
         ..Default::default()
     }));
     let server = spawn_kicad_holding_items(&board, vec![], store.clone(), |_| {}, {
-        let version = kicad_version_responder(10, 0, 8);
-        let saved = saved.map(|saved| saved(&super::footprint_instance_reference(&corrupted)));
+        let version: Responder = match version {
+            Some((major, minor, patch)) => Box::new(kicad_version_responder(major, minor, patch)),
+            None => Box::new(|command: &prost_types::Any, _: &mut ItemStore| {
+                copperpour_ipc::builders::any_is(command, "kiapi.common.commands.GetVersion").then(
+                    || {
+                        pack_any(
+                            &kiapi::common::commands::GetVersionResponse { version: None },
+                            "kiapi.common.commands.GetVersionResponse",
+                        )
+                    },
+                )
+            }),
+        };
+        let saved = saved.map(|saved| saved(&super::footprint_instance_reference(&footprints[0])));
         move |command: &prost_types::Any, store: &mut ItemStore| {
             version(command, store).or_else(|| {
                 let saved = saved
@@ -1562,6 +1628,166 @@ async fn repair_corrupted_footprints_carries_pad_properties_and_zone_settings() 
             .count(),
         2
     );
+}
+
+/// #1187: `repair_corrupted_footprints` rebuilds footprint copper with the
+/// solder mask its library gives it. TP1 as KiCad 10.0.8 sends it
+/// (`masked_copper_flip.README.md`) is stripped of every mask first, so the
+/// masks can only come from the library: on 10.0.8 the repair gives back the
+/// capture's own, on 10.0.6 it rebuilds the copper without them and says so.
+#[tokio::test]
+async fn repair_corrupted_footprints_carries_the_solder_mask_of_footprint_copper() {
+    use kiapi::board::types::BoardGraphicShape;
+
+    const TP1_MOD: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/masked_copper_tp1.kicad_mod");
+    let captured = FootprintInstance::decode(
+        include_bytes!("../../../../copperpour-core/tests/fixtures/masked_copper_tp1.ipc.bin")
+            .as_slice(),
+    )
+    .unwrap();
+    let masked = held_copper_masks(&captured);
+    assert_eq!(
+        masked,
+        [
+            ("B.Cu".to_string(), Some((true, None))),
+            ("B.Cu".to_string(), Some((true, Some(50_000)))),
+            ("F.Cu".to_string(), None),
+            ("F.Cu".to_string(), Some((true, None))),
+            ("F.Cu".to_string(), Some((true, Some(20_000)))),
+        ]
+    );
+    let unmasked: Vec<(String, SentMask)> = masked
+        .iter()
+        .map(|(layer, _)| (layer.clone(), None))
+        .collect();
+
+    // The board's TP1 has no library nickname (the README): give it one.
+    let mut stripped = captured.clone();
+    let definition = stripped.definition.as_mut().unwrap();
+    definition.id.as_mut().unwrap().library_nickname = "MultiLayer".to_string();
+    for item in &mut definition.items {
+        if any_is(item, "kiapi.board.types.BoardGraphicShape") {
+            let mut shape = BoardGraphicShape::decode(item.value.as_slice()).unwrap();
+            shape.solder_mask = None;
+            *item = pack_any(&shape, "kiapi.board.types.BoardGraphicShape");
+        }
+    }
+    let capture = stripped.encode_to_vec();
+
+    for (version, expected, not_carried) in [
+        ((10, 0, 8), &masked, None),
+        (
+            (10, 0, 6),
+            &unmasked,
+            Some(
+                "the solder mask openings on 4 copper graphics require KiCad 10.0.7 or newer \
+                 (connected KiCad is 10.0.6)",
+            ),
+        ),
+    ] {
+        let (_dir, board, store, _server, handler) =
+            corrupted_footprint_kicad_on(version, None, Some((TP1_MOD, &capture))).await;
+        let mut plan_revision = None;
+        for id in [1, 2] {
+            let mut arguments = json!({ "board": board.to_string_lossy(), "dry_run": id == 1 });
+            if let Some(revision) = &plan_revision {
+                arguments["expected_plan_revision"] = json!(revision);
+            }
+            let response = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": "repair_corrupted_footprints", "arguments": arguments }
+                }))
+                .await
+                .unwrap();
+            let out: Value = serde_json::from_str(
+                response.result.unwrap()["content"][0]["text"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            if id == 1 {
+                assert_eq!(out["status"], "ready", "{version:?}: {out}");
+                assert_eq!(out["candidates"][0]["drawing_shapes_restored"], 1, "{out}");
+                let reported: Vec<&str> = out["not_carried"]
+                    .as_array()
+                    .map(|reasons| reasons.iter().map(|r| r.as_str().unwrap()).collect())
+                    .unwrap_or_default();
+                match not_carried {
+                    Some(reason) => assert!(
+                        reported.iter().any(|r| r.ends_with(reason)),
+                        "{version:?}: {out}"
+                    ),
+                    None => assert!(reported.is_empty(), "{version:?}: {out}"),
+                }
+                plan_revision = Some(out["plan_revision"].as_str().unwrap().to_string());
+            } else {
+                assert_eq!(out["status"], "applied", "{version:?}: {out}");
+            }
+        }
+        assert_eq!(
+            &held_copper_masks(&held_footprint(&store)),
+            expected,
+            "{version:?}"
+        );
+    }
+}
+
+/// A back-side footprint with copper whose solder mask is open is refused by
+/// the repair, which would rebuild it with the library's front-side layers
+/// (#1657): KiCad's own back-side TP1 (`masked_copper_tp1_back.ipc.bin`),
+/// corrupted as above, plans `conflict` and KiCad's footprint is left as it
+/// was. The refusal comes before anything the rebuild would need, so it
+/// asks KiCad nothing more: a KiCad that cannot answer the version read
+/// gets the same refusal, not an error.
+#[tokio::test]
+async fn repair_corrupted_footprints_refuses_masked_copper_on_the_back() {
+    const TP1_MOD: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/masked_copper_tp1.kicad_mod");
+    let mut back = FootprintInstance::decode(
+        include_bytes!("../../../../copperpour-core/tests/fixtures/masked_copper_tp1_back.ipc.bin")
+            .as_slice(),
+    )
+    .unwrap();
+    let definition = back.definition.as_mut().unwrap();
+    definition.id.as_mut().unwrap().library_nickname = "MultiLayer".to_string();
+    for version in [Some((10, 0, 8)), None] {
+        let corrupted = with_issue_244_corruption(back.clone(), "fp-u4");
+        let (_dir, board, store, _server, handler) =
+            corrupted_footprints_kicad_on(version, None, TP1_MOD, vec![corrupted]).await;
+        let held = held_footprint(&store);
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "repair_corrupted_footprints",
+                    "arguments": { "board": board.to_string_lossy(), "dry_run": true }
+                }
+            }))
+            .await
+            .unwrap();
+        let out: Value = serde_json::from_str(
+            response.result.unwrap()["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(out["status"], "conflict", "{version:?}: {out}");
+        assert_eq!(out["applied"], false, "{version:?}: {out}");
+        assert_eq!(
+            out["diagnostics"][0]["code"], "unsupported_library_footprint",
+            "{version:?}: {out}"
+        );
+        assert!(
+            out["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("copper with its solder mask open"),
+            "{version:?}: {out}"
+        );
+        assert_eq!(held_footprint(&store), held, "{version:?}");
+    }
 }
 
 /// `repair_corrupted_footprints` gives the pads it rebuilds their
@@ -2024,6 +2250,254 @@ async fn place_component_refuses_a_malformed_net_tie_group() {
     assert!(is_error, "{text}");
     assert!(
         text.contains("names pad '4', which the footprint does not have"),
+        "{text}"
+    );
+    assert!(store.lock().unwrap().items.is_empty());
+}
+
+const MASKED_COPPER_MOD: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/masked_copper_graphics_kicad10.kicad_mod"
+);
+
+/// The solder mask a copper shape was sent with: `expose_copper`, and its own
+/// margin in nm.
+type SentMask = Option<(bool, Option<i64>)>;
+
+/// Each copper shape KiCad holds in `footprint`, as (layer, [`SentMask`]),
+/// sorted.
+fn held_copper_masks(footprint: &FootprintInstance) -> Vec<(String, SentMask)> {
+    use kiapi::board::types::BoardGraphicShape;
+    let mut out: Vec<_> = footprint
+        .definition
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter(|item| any_is(item, "kiapi.board.types.BoardGraphicShape"))
+        .map(|item| BoardGraphicShape::decode(item.value.as_slice()).unwrap())
+        .map(|shape| {
+            (
+                kiapi::board::types::BoardLayer::try_from(shape.layer)
+                    .ok()
+                    .and_then(copperpour_ipc::builders::layer_name)
+                    .unwrap_or("?")
+                    .to_string(),
+                shape.solder_mask.map(|mask| {
+                    (
+                        mask.expose_copper,
+                        mask.solder_mask_margin.map(|margin| margin.value_nm),
+                    )
+                }),
+            )
+        })
+        .filter(|(layer, _)| layer.ends_with(".Cu"))
+        .collect();
+    out.sort();
+    out
+}
+
+/// #1187: copper with its solder mask open reaches KiCad 10.0.7+ with the
+/// mask in `BoardGraphicShape.solder_mask`, as `PCB_SHAPE::Deserialize` reads
+/// it: `expose_copper`, and the margin only where the footprint sets one.
+#[tokio::test]
+async fn place_component_sends_the_solder_mask_of_footprint_copper() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(
+        dir.path(),
+        "MultiLayer",
+        "TP_MaskedCopper",
+        MASKED_COPPER_MOD,
+    );
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 8),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "TP1",
+            "x": 10.0,
+            "y": 15.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: Value = serde_json::from_str(&text).unwrap();
+    assert!(out.get("not_carried").is_none(), "{out}");
+    assert_eq!(
+        held_copper_masks(&held_footprint(&store)),
+        vec![
+            ("B.Cu".to_string(), Some((true, Some(50_000)))),
+            ("F.Cu".to_string(), None),
+            ("F.Cu".to_string(), Some((true, None))),
+        ]
+    );
+}
+
+/// On a KiCad before 10.0.7, which would drop the field, the copper is
+/// placed with its mask closed and `not_carried` says so.
+#[tokio::test]
+async fn place_component_before_10_0_7_reports_the_solder_mask_not_carried() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(
+        dir.path(),
+        "MultiLayer",
+        "TP_MaskedCopper",
+        MASKED_COPPER_MOD,
+    );
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 6),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "TP1",
+            "x": 10.0,
+            "y": 15.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: Value = serde_json::from_str(&text).unwrap();
+    let not_carried = out["not_carried"].as_array().unwrap();
+    assert_eq!(not_carried.len(), 1, "{out}");
+    let message = not_carried[0].as_str().unwrap();
+    assert!(
+        message.contains("the solder mask openings on 2 copper graphics require KiCad 10.0.7")
+            && message.contains("10.0.7")
+            && message.contains("10.0.6"),
+        "{message}"
+    );
+    assert!(
+        held_copper_masks(&held_footprint(&store))
+            .iter()
+            .all(|(_, mask)| mask.is_none()),
+        "no mask is sent to a KiCad that would drop it"
+    );
+}
+
+/// `duplicate_component` builds the copy from the library as placement does,
+/// so its copper keeps the solder mask on KiCad 10.0.7+; before 10.0.7 the
+/// copy has none, and `not_carried` says so.
+#[tokio::test]
+async fn duplicate_component_carries_the_solder_mask_of_footprint_copper() {
+    let masked = vec![
+        ("B.Cu".to_string(), Some((true, Some(50_000)))),
+        ("F.Cu".to_string(), None),
+        ("F.Cu".to_string(), Some((true, None))),
+    ];
+    let unmasked: Vec<(String, SentMask)> = masked
+        .iter()
+        .map(|(layer, _)| (layer.clone(), None))
+        .collect();
+    for (version, expected, not_carried) in [
+        ((10, 0, 8), &masked, None),
+        (
+            (10, 0, 6),
+            &unmasked,
+            Some("the solder mask openings on 2 copper graphics require KiCad 10.0.7"),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (board, lib_id) = issue_318_fixture(
+            dir.path(),
+            "MultiLayer",
+            "TP_MaskedCopper",
+            MASKED_COPPER_MOD,
+        );
+        let store = Arc::new(Mutex::new(ItemStore::default()));
+        let (is_error, text) = served_with_version(
+            &board,
+            store.clone(),
+            version,
+            "place_component",
+            json!({
+                "board": board.to_string_lossy(),
+                "footprint": lib_id,
+                "reference": "TP1",
+                "x": 10.0,
+                "y": 15.0,
+            }),
+        )
+        .await;
+        assert!(!is_error, "{version:?}: {text}");
+
+        let (is_error, text) = served_with_version(
+            &board,
+            store.clone(),
+            version,
+            "duplicate_component",
+            json!({
+                "board": board.to_string_lossy(),
+                "reference": "TP1",
+                "new_reference": "TP2",
+                "x": 30.0,
+                "y": 15.0,
+            }),
+        )
+        .await;
+        assert!(!is_error, "{version:?}: {text}");
+        let out: Value = serde_json::from_str(&text).unwrap();
+        match not_carried {
+            Some(reason) => assert!(
+                out["not_carried"].as_array().is_some_and(|reasons| reasons
+                    .iter()
+                    .any(|r| r.as_str().is_some_and(|r| r.contains(reason)))),
+                "{version:?}: {out}"
+            ),
+            None => assert!(out.get("not_carried").is_none(), "{version:?}: {out}"),
+        }
+
+        let items = store.lock().unwrap().items.clone();
+        assert_eq!(items.len(), 2, "{version:?}");
+        let copy = items
+            .iter()
+            .map(|item| FootprintInstance::decode(item.value.as_slice()).unwrap())
+            .find(|footprint| super::footprint_instance_reference(footprint) == "TP2")
+            .unwrap_or_else(|| panic!("{version:?}: no TP2"));
+        assert_eq!(&held_copper_masks(&copy), expected, "{version:?}");
+    }
+}
+
+/// A layer list KiCad never writes for a graphic is refused by name before
+/// anything is placed.
+#[tokio::test]
+async fn place_component_refuses_a_graphic_layer_list_kicad_does_not_write() {
+    let dir = tempfile::tempdir().unwrap();
+    // The masked F.Cu polygon, not the pad, which lists the same layers.
+    let masked = "(layers \"F.Cu\" \"F.Mask\")\r\n\t\t(uuid \"cb862730";
+    assert_eq!(MASKED_COPPER_MOD.matches(masked).count(), 1);
+    let source = MASKED_COPPER_MOD.replacen(
+        masked,
+        "(layers \"F.Cu\" \"B.Mask\")\r\n\t\t(uuid \"cb862730",
+        1,
+    );
+    let (board, lib_id) = issue_318_fixture(dir.path(), "MultiLayer", "TP_MaskedCopper", &source);
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 8),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "TP1",
+            "x": 10.0,
+            "y": 15.0,
+        }),
+    )
+    .await;
+    assert!(is_error, "{text}");
+    let out: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(out["error"]["kind"], "malformed_file", "{out:#}");
+    assert!(
+        text.contains("fp_poly: graphic layers (\\\"F.Cu\\\" \\\"B.Mask\\\")"),
         "{text}"
     );
     assert!(store.lock().unwrap().items.is_empty());

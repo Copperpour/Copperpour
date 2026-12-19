@@ -331,6 +331,72 @@ fn layer_from(node: &SexpNode) -> Option<Layer> {
     })
 }
 
+/// A graphic's own layer, and whether it opens the solder mask over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicLayer {
+    /// The layer KiCad keeps the graphic on.
+    pub layer: String,
+    /// Outer copper whose "Solder mask" is on (#1187).
+    pub solder_mask: bool,
+}
+
+/// The layer of a footprint or board graphic. KiCad writes a copper graphic
+/// whose "Solder mask" is on as `(layers "F.Cu" "F.Mask")` (`format( const
+/// PCB_SHAPE* )` in `pcb_io_kicad_sexpr.cpp`, when `PCB_SHAPE::GetLayerSet` has
+/// more than one layer) and reads it back as the copper layer plus that flag
+/// (`PCB_SHAPE::SetLayerSet`, `pcbnew/pcb_shape.cpp`), on F.Cu and B.Cu only
+/// (#1187). Any other layer list is refused by name, and so is a graphic with
+/// both clauses: KiCad takes the mask from `layers` whatever `layer` says. A
+/// repeated clause is refused too: KiCad's parser applies each in turn, so
+/// the last one wins (`PCB_IO_KICAD_SEXPR_PARSER::parsePCB_SHAPE`), where a
+/// first-match read would take the first. The error is a sentence about the
+/// graphic, for the caller to place.
+pub fn graphic_layer(node: &SexpNode) -> Result<GraphicLayer, String> {
+    if node.find("layer").is_some() && node.find("layers").is_some() {
+        return Err("graphic has both a layer and a layers clause".to_string());
+    }
+    for clause in ["layer", "layers"] {
+        if node.find_all(clause).len() > 1 {
+            return Err(format!("graphic repeats its {clause} clause"));
+        }
+    }
+    if let Some(layer) = node.find_str("layer") {
+        return Ok(GraphicLayer {
+            layer: layer.to_string(),
+            solder_mask: false,
+        });
+    }
+    let layers = node
+        .find("layers")
+        .ok_or_else(|| "graphic layer is missing".to_string())?;
+    let names = layers
+        .children()
+        .unwrap_or_default()
+        .iter()
+        .skip(1)
+        .map(|name| name.as_str())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| "graphic layers must be layer names".to_string())?;
+    let copper = match names.as_slice() {
+        ["F.Cu", "F.Mask"] | ["F.Mask", "F.Cu"] => "F.Cu",
+        ["B.Cu", "B.Mask"] | ["B.Mask", "B.Cu"] => "B.Cu",
+        _ => {
+            return Err(format!(
+                "graphic layers ({}) are not an outer copper layer with its solder mask",
+                names
+                    .iter()
+                    .map(|name| format!("\"{name}\""))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ))
+        }
+    };
+    Ok(GraphicLayer {
+        layer: copper.to_string(),
+        solder_mask: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -640,5 +706,43 @@ mod tests {
         let spaces = parse_sexp("(kicad_pcb\n  (layers\n    (0 \"F.Cu\" signal)\n  )\n)").unwrap();
         let tabs = parse_sexp("(kicad_pcb\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t)\n)").unwrap();
         assert_eq!(layers(&spaces), layers(&tabs));
+    }
+
+    /// KiCad's parser applies each layer clause in turn, so a repeat would be
+    /// read as its last one; the reader refuses it by name instead, and reads
+    /// one clause as KiCad does.
+    #[test]
+    fn graphic_layer_reads_one_clause_and_refuses_a_repeat() {
+        let read = |graphic: &str| graphic_layer(&parse_sexp(graphic).unwrap());
+        let layer = |layer: &str, solder_mask| {
+            Ok(GraphicLayer {
+                layer: layer.to_string(),
+                solder_mask,
+            })
+        };
+        assert_eq!(
+            read(r#"(fp_line (layer "F.SilkS"))"#),
+            layer("F.SilkS", false)
+        );
+        assert_eq!(
+            read(r#"(fp_poly (layers "B.Mask" "B.Cu"))"#),
+            layer("B.Cu", true)
+        );
+        for (graphic, reason) in [
+            (
+                r#"(fp_poly (layers "F.Cu" "F.Mask") (layers "B.Cu" "B.Mask"))"#,
+                "graphic repeats its layers clause",
+            ),
+            (
+                r#"(fp_poly (layer "F.Cu") (layer "B.Cu"))"#,
+                "graphic repeats its layer clause",
+            ),
+            (
+                r#"(fp_poly (layer "F.Cu") (layers "F.Cu" "F.Mask"))"#,
+                "graphic has both a layer and a layers clause",
+            ),
+        ] {
+            assert_eq!(read(graphic), Err(reason.to_string()), "{graphic}");
+        }
     }
 }

@@ -14,6 +14,22 @@ pub const MANDATORY_FOOTPRINT_FIELDS: &[&str] = &[
     "Description",
 ];
 
+/// A footprint shape as KiCad receives it: its line style, and the solder
+/// mask it opens over copper (#1187), as `PCB_SHAPE::Deserialize` reads
+/// `BoardGraphicShape.solder_mask` (`pcbnew/pcb_shape.cpp`, KiCad 10.0.7+).
+fn shape_child(
+    shape: kiapi::board::types::BoardGraphicShape,
+    line_style: crate::IpcLineStyle,
+    solder_mask: &Option<crate::IpcSolderMask>,
+) -> prost_types::Any {
+    let mut shape = crate::builders::with_line_style(shape, line_style);
+    shape.solder_mask = solder_mask.map(|mask| kiapi::board::types::SolderMaskOverrides {
+        solder_mask_margin: mask.margin_mm.map(crate::builders::distance),
+        expose_copper: true,
+    });
+    crate::builders::pack_any(&shape, "kiapi.board.types.BoardGraphicShape")
+}
+
 /// Transform one footprint-local graphic into an absolute-board-space child
 /// item for a `FootprintInstance` (see [`KiCadIpcClient::build_footprint_item`]).
 fn build_graphic_child(
@@ -23,7 +39,6 @@ fn build_graphic_child(
     rotation: f64,
 ) -> prost_types::Any {
     use crate::builders;
-    const SHAPE: &str = "kiapi.board.types.BoardGraphicShape";
     let xf =
         |(px, py): (f64, f64)| copperpour_sexp::geometry::transform_pad(px, py, x, y, rotation);
     match graphic {
@@ -33,15 +48,14 @@ fn build_graphic_child(
             layer,
             width,
             line_style,
+            solder_mask,
         } => {
             let (x1, y1) = xf(*start);
             let (x2, y2) = xf(*end);
-            builders::pack_any(
-                &builders::with_line_style(
-                    builders::board_segment(layer, *width, x1, y1, x2, y2),
-                    *line_style,
-                ),
-                SHAPE,
+            shape_child(
+                builders::board_segment(layer, *width, x1, y1, x2, y2),
+                *line_style,
+                solder_mask,
             )
         }
         IpcGraphicDefinition::Rect {
@@ -51,6 +65,7 @@ fn build_graphic_child(
             width,
             line_style,
             filled,
+            solder_mask,
         } => {
             if is_cardinal_rotation(rotation) {
                 // A 90°-multiple keeps the rectangle axis-aligned. KiCad keeps
@@ -58,12 +73,10 @@ fn build_graphic_child(
                 // start and end.
                 let (x1, y1) = xf(*start);
                 let (x2, y2) = xf(*end);
-                builders::pack_any(
-                    &builders::with_line_style(
-                        builders::board_rectangle(layer, *width, x1, y1, x2, y2, *filled),
-                        *line_style,
-                    ),
-                    SHAPE,
+                shape_child(
+                    builders::board_rectangle(layer, *width, x1, y1, x2, y2, *filled),
+                    *line_style,
+                    solder_mask,
                 )
             } else {
                 // The Rectangle message is axis-aligned by construction, so a
@@ -75,12 +88,10 @@ fn build_graphic_child(
                     xf(*end),
                     xf((start.0, end.1)),
                 ];
-                builders::pack_any(
-                    &builders::with_line_style(
-                        builders::board_polygon(layer, *width, *filled, &[corners]),
-                        *line_style,
-                    ),
-                    SHAPE,
+                shape_child(
+                    builders::board_polygon(layer, *width, *filled, &[corners]),
+                    *line_style,
+                    solder_mask,
                 )
             }
         }
@@ -91,6 +102,7 @@ fn build_graphic_child(
             width,
             line_style,
             filled,
+            solder_mask,
         } => {
             // KiCad keeps the library's circumference point and turns it
             // with the footprint, and its library parity check compares that
@@ -99,12 +111,10 @@ fn build_graphic_child(
             // centre + (radius, 0) reads as a changed circle wherever the
             // library's point lies elsewhere, as on TestPoint_THTPad's
             // silkscreen circle.
-            builders::pack_any(
-                &builders::with_line_style(
-                    builders::board_circle_through(layer, *width, xf(*center), xf(*end), *filled),
-                    *line_style,
-                ),
-                SHAPE,
+            shape_child(
+                builders::board_circle_through(layer, *width, xf(*center), xf(*end), *filled),
+                *line_style,
+                solder_mask,
             )
         }
         IpcGraphicDefinition::Arc {
@@ -114,16 +124,15 @@ fn build_graphic_child(
             layer,
             width,
             line_style,
+            solder_mask,
         } => {
             let (sx, sy) = xf(*start);
             let (mx, my) = xf(*mid);
             let (ex, ey) = xf(*end);
-            builders::pack_any(
-                &builders::with_line_style(
-                    builders::board_arc(layer, *width, sx, sy, mx, my, ex, ey),
-                    *line_style,
-                ),
-                SHAPE,
+            shape_child(
+                builders::board_arc(layer, *width, sx, sy, mx, my, ex, ey),
+                *line_style,
+                solder_mask,
             )
         }
         IpcGraphicDefinition::Poly {
@@ -132,14 +141,13 @@ fn build_graphic_child(
             width,
             line_style,
             filled,
+            solder_mask,
         } => {
             let transformed: Vec<(f64, f64)> = points.iter().map(|p| xf(*p)).collect();
-            builders::pack_any(
-                &builders::with_line_style(
-                    builders::board_polygon(layer, *width, *filled, &[transformed]),
-                    *line_style,
-                ),
-                SHAPE,
+            shape_child(
+                builders::board_polygon(layer, *width, *filled, &[transformed]),
+                *line_style,
+                solder_mask,
             )
         }
         IpcGraphicDefinition::Text {
@@ -528,13 +536,28 @@ impl KiCadIpcClient {
                 .unwrap_or_default();
             let kind = geometry_kind(geometry).to_string();
             let (outlines, holes) = polygon_extent(geometry);
+            // `PCB_SHAPE::Serialize` sends `solder_mask` only when the mask is
+            // open, with the margin only when the shape has its own
+            // (`pcbnew/pcb_shape.cpp`, KiCad 10.0.7+). It sends the flag on
+            // any layer, and `SetLayer` keeps it when the shape leaves outer
+            // copper, but `PCB_SHAPE::GetLayerSet` opens a mask only over F.Cu
+            // and B.Cu: elsewhere the shape opens none.
+            let layer = layer_enum_to_name(shape.layer);
+            let mask = shape
+                .solder_mask
+                .as_ref()
+                .filter(|mask| mask.expose_copper && matches!(layer, "F.Cu" | "B.Cu"));
             out.push(IpcFootprintGraphic {
+                solder_mask: mask.map(|_| true),
+                solder_mask_margin_mm: mask
+                    .and_then(|mask| mask.solder_mask_margin.as_ref())
+                    .map(|margin| crate::builders::nm_to_mm(margin.value_nm)),
                 editable: kind == "polygon" && outlines == 1 && holes == 0 && !uuid.is_empty(),
                 uuid,
                 kind,
                 outlines,
                 holes,
-                layer: layer_enum_to_name(shape.layer).to_string(),
+                layer: layer.to_string(),
                 points: geometry_points(geometry)
                     .into_iter()
                     .map(|(x, y)| {
@@ -1356,6 +1379,7 @@ mod footprint_graphics_tests {
                 width: 0.05,
                 line_style: crate::IpcLineStyle::Solid,
                 filled: false,
+                solder_mask: None,
             },
             IpcGraphicDefinition::Line {
                 start: (-1.0, 0.0),
@@ -1363,6 +1387,7 @@ mod footprint_graphics_tests {
                 layer: "F.SilkS".to_string(),
                 width: 0.12,
                 line_style: crate::IpcLineStyle::Solid,
+                solder_mask: None,
             },
             IpcGraphicDefinition::Text {
                 text: "hello".to_string(),
@@ -1439,6 +1464,7 @@ mod footprint_graphics_tests {
             layer: "F.SilkS".to_string(),
             width: 0.12,
             line_style,
+            solder_mask: None,
         };
         let text = |keep_upright| IpcGraphicDefinition::Text {
             text: "hello".to_string(),
@@ -1461,6 +1487,7 @@ mod footprint_graphics_tests {
                 width: 0.05,
                 line_style: crate::IpcLineStyle::DashDotDot,
                 filled: false,
+                solder_mask: None,
             },
             text(true),
             text(false),
@@ -1504,6 +1531,7 @@ mod footprint_graphics_tests {
             width: 0.12,
             line_style: crate::IpcLineStyle::Solid,
             filled: true,
+            solder_mask: None,
         };
         let graphics = vec![
             poly(vec![
@@ -1576,6 +1604,7 @@ mod footprint_graphics_tests {
             width: 0.05,
             line_style: crate::IpcLineStyle::Solid,
             filled: false,
+            solder_mask: None,
         }];
         let fp = build(&graphics, 0.0, 0.0, 45.0);
         let shapes = shapes(&fp);
@@ -1608,6 +1637,7 @@ mod footprint_graphics_tests {
             width: 0.1,
             line_style: crate::IpcLineStyle::Solid,
             filled: true,
+            solder_mask: None,
         }];
         let fp = build(&graphics, 10.0, 10.0, 90.0);
         let shapes = shapes(&fp);
@@ -1635,6 +1665,7 @@ mod footprint_graphics_tests {
             width: 0.12,
             line_style: crate::IpcLineStyle::Solid,
             filled: false,
+            solder_mask: None,
         }];
         let fp = build(&graphics, 122.3, 65.2, 0.0);
         let shapes = shapes(&fp);
@@ -1718,6 +1749,7 @@ mod footprint_graphics_tests {
                 layer: "Dwgs.User".to_string(),
                 width: 0.1,
                 line_style: crate::IpcLineStyle::Solid,
+                solder_mask: None,
             },
             IpcGraphicDefinition::Text {
                 text: "PCB Edge".to_string(),
@@ -1799,6 +1831,7 @@ mod footprint_graphics_tests {
             layer: "In99.Cu".to_string(),
             width: 0.1,
             line_style: crate::IpcLineStyle::Solid,
+            solder_mask: None,
         }];
         let error = format!(
             "{:#}",

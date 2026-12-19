@@ -1011,12 +1011,14 @@ pub(super) fn mirror_graphic(
             layer,
             width,
             line_style,
+            solder_mask,
         } => Graphic::Line {
             start: point(*start),
             end: point(*end),
             layer: flip_layer(layer, stack)?,
             width: *width,
             line_style: *line_style,
+            solder_mask: *solder_mask,
         },
         Graphic::Rect {
             start,
@@ -1025,6 +1027,7 @@ pub(super) fn mirror_graphic(
             width,
             line_style,
             filled,
+            solder_mask,
         } => Graphic::Rect {
             start: point(*start),
             end: point(*end),
@@ -1032,6 +1035,7 @@ pub(super) fn mirror_graphic(
             width: *width,
             line_style: *line_style,
             filled: *filled,
+            solder_mask: *solder_mask,
         },
         Graphic::Circle {
             center,
@@ -1040,6 +1044,7 @@ pub(super) fn mirror_graphic(
             width,
             line_style,
             filled,
+            solder_mask,
         } => Graphic::Circle {
             center: point(*center),
             end: point(*end),
@@ -1047,6 +1052,7 @@ pub(super) fn mirror_graphic(
             width: *width,
             line_style: *line_style,
             filled: *filled,
+            solder_mask: *solder_mask,
         },
         Graphic::Arc {
             start,
@@ -1055,6 +1061,7 @@ pub(super) fn mirror_graphic(
             layer,
             width,
             line_style,
+            solder_mask,
         } => Graphic::Arc {
             start: point(*end),
             mid: point(*mid),
@@ -1062,6 +1069,7 @@ pub(super) fn mirror_graphic(
             layer: flip_layer(layer, stack)?,
             width: *width,
             line_style: *line_style,
+            solder_mask: *solder_mask,
         },
         Graphic::Poly {
             points,
@@ -1069,12 +1077,14 @@ pub(super) fn mirror_graphic(
             width,
             line_style,
             filled,
+            solder_mask,
         } => Graphic::Poly {
             points: points.iter().copied().map(point).collect(),
             layer: flip_layer(layer, stack)?,
             width: *width,
             line_style: *line_style,
             filled: *filled,
+            solder_mask: *solder_mask,
         },
         Graphic::Text {
             text,

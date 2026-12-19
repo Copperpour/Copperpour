@@ -47,10 +47,11 @@ pub(super) struct LibraryFootprint {
 
 impl LibraryFootprint {
     /// What this footprint has that KiCad's API carries only from 10.0.7
-    /// (`PadFabricationProperty` and `ReferencePoint` are `Since: 10.0.7`),
-    /// or `None` when it has neither.
-    pub(super) fn needs_kicad_10_0_7(&self) -> Option<&'static str> {
-        needs_kicad_10_0_7_summary(&self.pad_properties, &self.points)
+    /// (`PadFabricationProperty`, `ReferencePoint` and
+    /// `BoardGraphicShape.solder_mask` are `Since: 10.0.7`), or `None` when
+    /// it has none of it.
+    pub(super) fn needs_kicad_10_0_7(&self) -> Option<String> {
+        needs_kicad_10_0_7_summary(&self.pad_properties, &self.points, &self.graphics)
     }
 }
 
@@ -140,7 +141,7 @@ impl ReplacementFootprint {
 
     /// What the footprint has that KiCad's API carries only from 10.0.7, as
     /// the refresh refuses it on an older KiCad.
-    pub fn needs_kicad_10_0_7(&self) -> Option<&'static str> {
+    pub fn needs_kicad_10_0_7(&self) -> Option<String> {
         self.0.needs_kicad_10_0_7()
     }
 

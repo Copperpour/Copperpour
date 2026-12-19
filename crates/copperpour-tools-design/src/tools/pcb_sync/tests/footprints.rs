@@ -3995,6 +3995,33 @@ fn a_replacement_onto_a_net_tie_needs_kicad_10_0_1() {
     assert!(footprint.has_net_ties());
 }
 
+/// Update PCB's replacement onto a footprint with copper whose solder mask
+/// is open is refused before KiCad 10.0.7, as the refresh refuses it, and
+/// read from 10.0.7 with that copper (#1187).
+#[test]
+fn a_replacement_onto_masked_copper_needs_kicad_10_0_7() {
+    let (temp, board_path) = project_with_stock_footprints();
+    std::fs::write(
+        temp.path()
+            .join("Custom_Stock.pretty/TP_MaskedCopper.kicad_mod"),
+        include_str!("../../../../../copperpour-core/tests/fixtures/masked_copper_tp1.kicad_mod"),
+    )
+    .unwrap();
+    let footprint_id = "Custom_Stock:TP_MaskedCopper";
+    let (code, reason) = read_replacement(footprint_id, &board_path, &kicad_10_0(6)).unwrap_err();
+    assert_eq!(code, "unsupported_library_footprint");
+    assert_eq!(
+        reason,
+        "it has copper with its solder mask open, which KiCad's API carries only from \
+             KiCad 10.0.7; this KiCad is 10.0.6"
+    );
+    let footprint = read_replacement(footprint_id, &board_path, &kicad_10_0(7)).unwrap();
+    assert_eq!(
+        footprint.needs_kicad_10_0_7().as_deref(),
+        Some("copper with its solder mask open")
+    );
+}
+
 /// Update PCB adds a net tie with its library group on KiCad 10.0.8. On
 /// 10.0.0 it adds it without, asking KiCad's version once per call, and
 /// says so in a `not_carried` diagnostic.
@@ -4693,4 +4720,89 @@ fn a_custom_shaped_padstack_layer_widens_the_staged_box() {
     // Pad 1 is at the origin; the point reaches √(0.8² + 6²) mm at any
     // rotation.
     assert!(extent.min_x <= -6.05 && extent.min_y <= -6.05, "{extent:?}");
+}
+
+/// #1187: a synced footprint's copper with its solder mask open reaches KiCad
+/// 10.0.7+ with the mask; an older KiCad gets it closed, and a `not_carried`
+/// diagnostic says so.
+#[tokio::test]
+async fn added_footprint_carries_the_solder_mask_of_its_copper() {
+    use copperpour_ipc::builders::any_is;
+    use copperpour_ipc::proto::kiapi::board::types::BoardGraphicShape;
+
+    async fn sync_on(version: (u32, u32, u32)) -> (serde_json::Value, Vec<Option<i64>>) {
+        let served = ServedSync::reading_back(Readback::AsSent).await;
+        served.report_kicad_version(version.0, version.1, version.2);
+        let project_dir = served.board.parent().unwrap();
+        let pretty = project_dir.join("MultiLayer.pretty");
+        std::fs::create_dir_all(&pretty).unwrap();
+        std::fs::write(
+            pretty.join("TP_MaskedCopper.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/masked_copper_graphics_kicad10.kicad_mod"
+            ),
+        )
+        .unwrap();
+        let fp_table = project_dir.join("fp-lib-table");
+        let table = std::fs::read_to_string(&fp_table)
+            .unwrap_or_else(|_| "(fp_lib_table\n  (version 7)\n)\n".to_string())
+            .replacen(
+                "\n)",
+                "\n  (lib (name \"MultiLayer\")(type \"KiCad\")(uri \"${KIPRJMOD}/MultiLayer.pretty\")(options \"\")(descr \"\"))\n)",
+                1,
+            );
+        std::fs::write(&fp_table, table).unwrap();
+        let netlist = exported_netlist(&[("TP1", "MultiLayer:TP_MaskedCopper", &["1"])]);
+        let applied = served.apply(&netlist).await;
+        assert_eq!(applied["status"], "applied", "{applied:#}");
+        let sent = served.sent_footprints();
+        assert_eq!(sent.len(), 1);
+        // The own margin of each masked shape sent, in nm.
+        let mut masks: Vec<Option<i64>> = sent[0]
+            .definition
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .filter(|item| any_is(item, "kiapi.board.types.BoardGraphicShape"))
+            .filter_map(|item| {
+                BoardGraphicShape::decode(item.value.as_slice())
+                    .unwrap()
+                    .solder_mask
+            })
+            .map(|mask| {
+                assert!(mask.expose_copper);
+                mask.solder_mask_margin.map(|margin| margin.value_nm)
+            })
+            .collect();
+        masks.sort();
+        (applied, masks)
+    }
+
+    let (applied, masks) = sync_on((10, 0, 8)).await;
+    assert_eq!(masks, vec![None, Some(50_000)], "{applied:#}");
+    assert!(
+        applied["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|diagnostic| diagnostic["code"] != "not_carried"),
+        "{applied:#}"
+    );
+
+    let (applied, masks) = sync_on((10, 0, 6)).await;
+    assert!(masks.is_empty(), "{applied:#}");
+    let not_carried: Vec<_> = applied["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|diagnostic| diagnostic["code"] == "not_carried")
+        .collect();
+    assert_eq!(not_carried.len(), 1, "{applied:#}");
+    let message = not_carried[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("the solder mask openings on 2 copper graphics require KiCad 10.0.7")
+            && message.contains("10.0.6"),
+        "{message}"
+    );
 }

@@ -784,6 +784,7 @@ fn place_footprint_sends_graphics_children() {
             width: 0.05,
             line_style: copperpour_ipc::IpcLineStyle::Solid,
             filled: false,
+            solder_mask: None,
         },
         IpcGraphicDefinition::Line {
             start: (-0.6, -0.5),
@@ -791,6 +792,7 @@ fn place_footprint_sends_graphics_children() {
             layer: "F.SilkS".to_string(),
             width: 0.12,
             line_style: copperpour_ipc::IpcLineStyle::Solid,
+            solder_mask: None,
         },
         IpcGraphicDefinition::Text {
             text: "R_0402".to_string(),
@@ -2076,6 +2078,7 @@ fn footprint_with_a_pad_and_a_line(pad_uuid: &str, line_uuid: &str) -> prost_typ
             width: 0.12,
             line_style: copperpour_ipc::IpcLineStyle::Solid,
             filled: false,
+            solder_mask: None,
         }],
         &copperpour_ipc::IpcFieldPlacement::default(),
         10.0,

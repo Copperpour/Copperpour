@@ -300,6 +300,7 @@ fn footprint_with_artwork(reference: &str) -> prost_types::Any {
                 layer: silk(),
                 width: 0.12,
                 line_style: copperpour_ipc::IpcLineStyle::Solid,
+                solder_mask: None,
             },
             copperpour_ipc::IpcGraphicDefinition::Rect {
                 start: (-2.6, -3.0),
@@ -308,6 +309,7 @@ fn footprint_with_artwork(reference: &str) -> prost_types::Any {
                 width: 0.05,
                 line_style: copperpour_ipc::IpcLineStyle::Solid,
                 filled: false,
+                solder_mask: None,
             },
             copperpour_ipc::IpcGraphicDefinition::Circle {
                 center: (-1.8, -1.8),
@@ -316,6 +318,7 @@ fn footprint_with_artwork(reference: &str) -> prost_types::Any {
                 width: 0.12,
                 line_style: copperpour_ipc::IpcLineStyle::Solid,
                 filled: true,
+                solder_mask: None,
             },
             copperpour_ipc::IpcGraphicDefinition::Arc {
                 start: (-1.0, -2.5),
@@ -324,6 +327,7 @@ fn footprint_with_artwork(reference: &str) -> prost_types::Any {
                 layer: "F.Fab".to_string(),
                 width: 0.1,
                 line_style: copperpour_ipc::IpcLineStyle::Solid,
+                solder_mask: None,
             },
             copperpour_ipc::IpcGraphicDefinition::Poly {
                 points: vec![(-1.0, 2.0), (1.0, 2.0), (0.0, 2.8)],
@@ -331,6 +335,7 @@ fn footprint_with_artwork(reference: &str) -> prost_types::Any {
                 width: 0.1,
                 line_style: copperpour_ipc::IpcLineStyle::Solid,
                 filled: true,
+                solder_mask: None,
             },
             copperpour_ipc::IpcGraphicDefinition::Text {
                 text: "U1".to_string(),
