@@ -378,7 +378,13 @@ fn apply(
         }
     }
     if !unexpected.is_empty() {
-        let uuids: Vec<_> = unexpected.into_iter().collect();
+        let mut uuids = unexpected;
+        uuids.extend(
+            ids.iter()
+                .filter(|id| observed[*id].net() != target.name)
+                .cloned(),
+        );
+        let uuids: Vec<_> = uuids.into_iter().collect();
         return Ok(inspect_these(
             &uuids,
             "readback differs in a preserved property or an already-on-net item".into(),

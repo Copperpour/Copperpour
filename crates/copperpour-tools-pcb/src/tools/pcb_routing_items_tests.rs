@@ -117,7 +117,7 @@ pub(crate) struct State {
     /// KiCad answers the drop of a refused commit without an `EndCommitResponse`,
     /// so the client cannot tell whether the batch was dropped.
     pub(crate) unanswered_drop: bool,
-    busy_drop: bool,
+    pub(crate) busy_drop: bool,
     /// Delay the first `UpdateItems` reply so a concurrent caller can overlap
     /// the open commit window.
     pub(crate) delay_first_update_ms: u64,
@@ -627,7 +627,7 @@ pub(crate) struct Scene {
     _dir: tempfile::TempDir,
     pub(crate) path: std::path::PathBuf,
     pub(crate) state: Shared<Mutex<State>>,
-    _server: MockIpcServer,
+    pub(crate) _server: MockIpcServer,
     pub(crate) handler: McpHandler,
 }
 
@@ -1189,4 +1189,35 @@ async fn refusals_are_not_reported_and_an_uncertain_write_is() {
     assert_eq!(captured.len(), 1);
     assert_eq!(captured[0].tool, "set_routing_lock");
     assert_eq!(captured[0].error_kind, "mutation_outcome_uncertain");
+}
+
+/// `read_back` rejects unrequested items, duplicate UUIDs, and missing items.
+#[tokio::test]
+async fn read_back_rejects_unrequested_duplicate_and_missing_items() {
+    let scene = Scene::new(fixture()).await;
+    let client = KiCadIpcClient::new(scene._server.address());
+    let doc = client.find_open_board(&scene.path).unwrap();
+
+    scene.state.lock().unwrap().extra_by_id = Some(ROW1_TRACK);
+    let err = read_back(&client, &doc, &[GND_TRACK_1.into()]).unwrap_err();
+    assert!(err.to_string().contains("unrequested item"), "{err:#}");
+
+    scene.state.lock().unwrap().extra_by_id = Some(GND_TRACK_1);
+    let err = read_back(&client, &doc, &[GND_TRACK_1.into()]).unwrap_err();
+    assert!(err.to_string().contains("duplicate UUID"), "{err:#}");
+
+    scene.state.lock().unwrap().extra_by_id = None;
+    let err = read_back(
+        &client,
+        &doc,
+        &[
+            GND_TRACK_1.into(),
+            "10000000-0000-4000-8000-999999999999".into(),
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("missing from the readback"),
+        "{err:#}"
+    );
 }

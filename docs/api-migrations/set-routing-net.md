@@ -25,7 +25,7 @@ It refuses before any change stays applied:
 | A selected item whose net would change is locked (or of unknown lock state) and `include_locked` is not true | `plan_blocked` with `reasons` |
 | A requested UUID is not a track, arc or via, or not of `item_types` | `plan_blocked` with `reasons` |
 | A read before any commit gets no usable reply | `plan_blocked`; nothing was sent |
-| The board, target net (name or netcode), `include_locked`, selector (`uuids`, `nets` or `all`, and `item_types`) or selected items changed since the dry run | `stale_target` |
+| The board, target net (different net requested, or netcode changed / net removed inside the commit), `include_locked`, selector (`uuids`, `nets` or `all`, and `item_types`) or selected items changed since the dry run | `stale_target` |
 | KiCad stores changed items on another net while preserving all other properties, and a second verified commit restores the originals | `plan_blocked` naming each overridden item |
 
 If the commit, drop, readback or restoration cannot be confirmed, or if readback shows a

@@ -653,6 +653,43 @@ async fn post_commit_readback_failure_and_unexpected_diffs_are_uncertain() {
     );
     assert_eq!(body["uuids"], json!([ROW1_VIA]));
     assert_eq!(scene.state.lock().unwrap().commits, 1);
+
+    // Mixed non-net property mismatch and wrong-net override -> uncertain
+    // naming both affected items, with no restoration commit.
+    let mut state = fixture();
+    state.nudge_on_publish = Some(GND_TRACK_1);
+    state.override_net_on_publish = Some((GND_TRACK_2, "ROW1"));
+    let scene = Scene::new(state).await;
+    let (_, error, body) = scene
+        .plan_and_apply(TOOL, json!({"net": "VCC", "nets": ["GND"]}))
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body}"
+    );
+    assert_eq!(body["uuids"], json!([GND_TRACK_1, GND_TRACK_2]));
+    assert_eq!(scene.state.lock().unwrap().commits, 1);
+}
+
+/// No-op apply against an unresolved staged commit is blocked with
+/// `ipc_outcome_unknown`, zero writes, and no issue report.
+#[tokio::test]
+async fn noop_apply_with_unresolved_staged_commit_is_ipc_outcome_unknown() {
+    let mut state = fixture();
+    state.busy_drop = true;
+    let scene = Scene::new(state).await;
+    let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+    leave_busy_drop(&scene._server, &scene.path);
+    let (_, error, body) = scene
+        .plan_and_apply(TOOL, json!({"net": "ROW1", "uuids": [ROW1_TRACK]}))
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "ipc_outcome_unknown", "{body}");
+    assert_eq!(body["uuids"], json!([ROW1_TRACK]));
+    assert_eq!(body["outcome"]["retry"]["safe"], false);
+    assert_eq!(scene.writes(), (0, 0));
+    assert!(reporter.captured().is_empty());
 }
 
 /// When KiCad stores a changed item on another net (or no net) while keeping
