@@ -143,6 +143,24 @@ mod schematic_view_tests {
     use std::path::{Path, PathBuf};
 
     #[test]
+    fn get_schematic_view_description_names_render_schematic_png() {
+        let tool = tools::<crate::tools::Standalone>()
+            .into_iter()
+            .find(|tool| tool.name == "get_schematic_view")
+            .expect("get_schematic_view tool definition");
+        assert!(
+            tool.description.contains("render_schematic_png"),
+            "description must name render_schematic_png: {}",
+            tool.description
+        );
+        assert!(
+            !tool.description.contains("There is no PNG"),
+            "render_schematic_png returns a PNG: {}",
+            tool.description
+        );
+    }
+
+    #[test]
     fn the_view_slot_is_stable_for_one_schematic() {
         let sheet = Path::new("/projects/alpha/power.kicad_sch");
         assert_eq!(schematic_view_dir(sheet), schematic_view_dir(sheet));
