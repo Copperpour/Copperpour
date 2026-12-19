@@ -464,7 +464,7 @@ pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>()
         copperpour_tool_api::tool!(
             @context F;
             "route_specctra_dsn",
-            "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Requires a compatible Java runtime. A missing executable or a confirmed older Java release returns plan_blocked before routing. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output.",
+            "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Requires a compatible Java runtime. A missing executable or a confirmed older Java release returns plan_blocked before routing. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output. Nets that export_specctra_dsn left out of routing (its copperpour_unrouted_* classes) are added to autorouter.ignore_net_classes, after any the caller lists, and named in ignored_net_classes.",
             json!({
                 "type": "object",
                 "properties": {
@@ -907,6 +907,89 @@ fn router_settings_with_neck(
     Some(settings)
 }
 
+/// The DSN's classes that hold nets the export left out of routing
+/// (`copperpour_unrouted_*`, #1654), sorted and named once. Read from the DSN
+/// text, since a KiCad-native DSN's `(parser (string_quote "))` is not an
+/// S-expression a generic reader takes.
+fn unrouted_classes(dsn: &str) -> Vec<String> {
+    let mut classes = dsn
+        .match_indices("(class")
+        .filter_map(|(at, head)| {
+            let rest = &dsn[at + head.len()..];
+            // `(class` itself, not `(class_class` or `(classes`.
+            if !rest.starts_with(char::is_whitespace) {
+                return None;
+            }
+            let name = rest.split_whitespace().next()?;
+            Some(name.trim_matches('"').trim_end_matches(')').to_string())
+        })
+        .filter(|name| name.starts_with(crate::specctra::UNROUTED_CLASS_PREFIX))
+        .collect::<Vec<_>>();
+    classes.sort();
+    classes.dedup();
+    classes
+}
+
+/// `router_settings` with `classes` added to `autorouter.ignore_net_classes`,
+/// after any the caller listed there. Sent as if the caller had set them, so
+/// a Freerouting that does not apply the setting refuses the run rather than
+/// routing nets the export left out. A caller's `autorouter` that is not an
+/// object, or `ignore_net_classes` that is not an array of names, is
+/// refused: the export's classes could not be added to it.
+fn router_settings_ignoring(
+    router_settings: Option<serde_json::Map<String, serde_json::Value>>,
+    classes: &[String],
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
+    if classes.is_empty() {
+        return Ok(router_settings);
+    }
+    let mut settings = router_settings.unwrap_or_default();
+    let autorouter = settings
+        .entry("autorouter")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("router_settings.autorouter must be an object")?;
+    let mut names = match autorouter.get("ignore_net_classes") {
+        None => Vec::new(),
+        Some(serde_json::Value::Array(names)) => names
+            .iter()
+            .map(|name| name.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("router_settings.autorouter.ignore_net_classes must hold class names")?,
+        Some(_) => {
+            return Err(
+                "router_settings.autorouter.ignore_net_classes must be an array of class names"
+                    .to_string(),
+            );
+        }
+    };
+    for class in classes {
+        if !names.contains(class) {
+            names.push(class.clone());
+        }
+    }
+    autorouter.insert("ignore_net_classes".to_string(), json!(names));
+    Ok(Some(settings))
+}
+
+/// Names the classes Freerouting was told to ignore in the response. Its
+/// unrouted count is the board's and includes those nets' open connections,
+/// which it counts but does not route (#1654), so `success` still means the
+/// board is complete; the message says where the count may come from.
+fn note_ignored_classes(body: &mut serde_json::Value, ignored_net_classes: &[String]) {
+    body["ignored_net_classes"] = json!(ignored_net_classes);
+    if ignored_net_classes.is_empty() || body["unrouted_connections"].as_u64().unwrap_or(0) == 0 {
+        return;
+    }
+    if let Some(message) = body["message"].as_str() {
+        body["message"] = json!(format!(
+            "{message}. The count includes any open connections on the nets left out of \
+             routing ({}): Freerouting counts them but does not route them",
+            ignored_net_classes.join(", ")
+        ));
+    }
+}
+
 /// The `route_specctra_dsn` tool, which `integration`'s handler delegates to.
 pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
     args: &serde_json::Value,
@@ -989,6 +1072,34 @@ pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
         .transpose()
         .map_err(|_| anyhow::anyhow!("max_passes is too large"))?;
     let job_timeout_seconds = args["job_timeout_seconds"].as_u64();
+    // Nets the export left out of routing sit in classes Freerouting is told
+    // to ignore; their pins stay, so their locked copper stays joined (#1654).
+    // A DSN that cannot be read fails in route_local, as before.
+    let ignored_net_classes = std::fs::read_to_string(&dsn)
+        .map(|text| unrouted_classes(&text))
+        .unwrap_or_default();
+    let router_settings = match router_settings_ignoring(
+        router_settings_with_neck(
+            args["router_settings"].as_object().cloned(),
+            project.neck_width_um,
+        ),
+        &ignored_net_classes,
+    ) {
+        Ok(settings) => settings,
+        Err(reason) => {
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::InvalidArgument {
+                    field: "router_settings".to_string(),
+                    reason: reason.clone(),
+                },
+                format!(
+                    "{reason}: the DSN leaves nets out of routing in {}, which are added to it. \
+                     Nothing was routed.",
+                    ignored_net_classes.join(", ")
+                ),
+            ));
+        }
+    };
     let settings = mcp::RouteSettings {
         max_passes,
         optimizer_enabled: args["optimizer_enabled"].as_bool(),
@@ -1007,10 +1118,7 @@ pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
                 .collect()
         }),
         plane_as_obstacle: args["plane_as_obstacle"].as_bool(),
-        router_settings: router_settings_with_neck(
-            args["router_settings"].as_object().cloned(),
-            project.neck_width_um,
-        ),
+        router_settings,
         poll_interval: std::time::Duration::from_secs(3),
         overall_timeout: std::time::Duration::from_secs(overall_timeout_seconds),
     };
@@ -1060,13 +1168,11 @@ pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
     )
     .await
     {
-        Ok(evidence) => Ok(CallToolResult::json(&route_response(
-            &evidence,
-            &project,
-            &jar,
-            &dsn,
-            &ses_output,
-        ))),
+        Ok(evidence) => {
+            let mut body = route_response(&evidence, &project, &jar, &dsn, &ses_output);
+            note_ignored_classes(&mut body, &ignored_net_classes);
+            Ok(CallToolResult::json(&body))
+        }
         Err(error) => routing_failed(error),
     }
 }
@@ -3069,5 +3175,269 @@ mod freerouting_tests {
             "{succeeded_body}"
         );
         assert!(succeeded_body.get("note").is_none(), "{succeeded_body}");
+    }
+
+    /// The two-resistor board KiCad saved with one locked GND track and one
+    /// locked GND via (`specctra_two_resistors_locked.README.md`).
+    const LOCKED_BOARD: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.kicad_pcb"
+    );
+
+    /// KiCad's default net class, which both of the board's nets use.
+    fn locked_board_rules() -> copperpour_ipc::IpcEffectiveRoutingRules {
+        ["GND", "VCC"]
+            .into_iter()
+            .map(|net| {
+                (
+                    net.to_string(),
+                    copperpour_ipc::IpcRoutingRules {
+                        class_name: "Default".to_string(),
+                        constituents: vec!["Default".to_string()],
+                        track_width_mm: Some(0.25),
+                        clearance_mm: Some(0.2),
+                        via_diameter_mm: Some(0.6),
+                        via_drill_mm: Some(0.3),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Routes the locked board's Rust DSN, with the nets in `except` left out,
+    /// through `route_specctra_dsn` on the real JAR. Returns the response
+    /// body, the session, the manifest and the board's path, in a folder that
+    /// lasts as long as the returned `TempDir`.
+    async fn route_locked_board(
+        except: &[&str],
+    ) -> (
+        tempfile::TempDir,
+        serde_json::Value,
+        String,
+        String,
+        PathBuf,
+    ) {
+        let jar = std::env::var_os("FREEROUTING_JAR").expect("set FREEROUTING_JAR");
+        let temp = tempfile::tempdir().unwrap();
+        let board = temp.path().join("specctra_two_resistors_locked.kicad_pcb");
+        let dsn = temp.path().join("board.dsn");
+        let ses = temp.path().join("board.ses");
+        std::fs::write(&board, LOCKED_BOARD).unwrap();
+        let mut snapshot =
+            crate::specctra::prepare_export(&board, LOCKED_BOARD, &locked_board_rules()).unwrap();
+        if !except.is_empty() {
+            let except = except.iter().map(|net| net.to_string()).collect();
+            snapshot.select_routed_nets(None, Some(&except)).unwrap();
+        }
+        let export = snapshot.export_rust().unwrap();
+        std::fs::write(&dsn, &export.dsn).unwrap();
+        let handler = crate::test_handler(ServerConfig {
+            auto_load_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 1654,
+                "method": "tools/call",
+                "params": {
+                    "name": "route_specctra_dsn",
+                    "arguments": {
+                        "dsn_path": dsn,
+                        "ses_output_path": ses,
+                        "jar_path": jar.to_string_lossy(),
+                        "max_passes": 2,
+                        "optimizer_enabled": false
+                    }
+                }
+            }))
+            .await
+            .unwrap();
+        assert!(response.error.is_none(), "{response:?}");
+        let result = response.result.unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        let ses = std::fs::read_to_string(&ses).unwrap_or_default();
+        (temp, body, ses, export.manifest, board)
+    }
+
+    /// The unrouted classes are read from the export's own DSN, and only
+    /// those: not `copperpour_class_*`, and not `(class_class` or `(classes`
+    /// lists. A KiCad-native DSN's quote parser line does not hide them.
+    #[test]
+    fn the_exports_unrouted_classes_are_found_in_its_dsn() {
+        let board = std::path::Path::new("board.kicad_pcb");
+        let mut snapshot =
+            crate::specctra::prepare_export(board, LOCKED_BOARD, &locked_board_rules()).unwrap();
+        let plain = snapshot.export_rust().unwrap().dsn;
+        assert!(unrouted_classes(&plain).is_empty(), "{plain}");
+        let except = ["GND".to_string()].into_iter().collect();
+        snapshot.select_routed_nets(None, Some(&except)).unwrap();
+        let dsn = snapshot.export_rust().unwrap().dsn;
+        assert_eq!(
+            unrouted_classes(&dsn),
+            ["copperpour_unrouted_0001"],
+            "{dsn}"
+        );
+
+        let written = "(pcb b\n  (parser (string_quote \")\n  (network\n    \
+                       (class \"copperpour_unrouted_0002\" +3V3)\n    \
+                       (class\tcopperpour_unrouted_0001)\n    \
+                       (class copperpour_unrouted_0001 GND)\n    \
+                       (class copperpour_class_0001 VCC)\n    \
+                       (class_class (classes copperpour_unrouted_0009 x))\n  )\n)";
+        assert_eq!(
+            unrouted_classes(written),
+            ["copperpour_unrouted_0001", "copperpour_unrouted_0002"]
+        );
+    }
+
+    /// The export's classes are added to `autorouter.ignore_net_classes`
+    /// after any the caller listed, keeping the caller's other settings. A
+    /// caller's setting they cannot be added to is refused, and with no
+    /// classes the caller's settings pass as given.
+    #[test]
+    fn unrouted_classes_are_ignored_beside_the_callers() {
+        let classes = ["copperpour_unrouted_0001".to_string()];
+        let caller = |value: serde_json::Value| value.as_object().cloned();
+        assert_eq!(
+            router_settings_ignoring(
+                caller(json!({
+                    "max_threads": 2,
+                    "autorouter": { "max_passes": 5, "ignore_net_classes": ["mine"] }
+                })),
+                &classes
+            )
+            .unwrap(),
+            caller(json!({
+                "max_threads": 2,
+                "autorouter": {
+                    "max_passes": 5,
+                    "ignore_net_classes": ["mine", "copperpour_unrouted_0001"]
+                }
+            }))
+        );
+        let listed = caller(json!({
+            "autorouter": { "ignore_net_classes": ["copperpour_unrouted_0001", "mine"] }
+        }));
+        assert_eq!(
+            router_settings_ignoring(listed.clone(), &classes).unwrap(),
+            listed
+        );
+        assert_eq!(
+            router_settings_ignoring(None, &classes).unwrap(),
+            caller(json!({ "autorouter": { "ignore_net_classes": ["copperpour_unrouted_0001"] } }))
+        );
+        assert_eq!(
+            router_settings_ignoring(caller(json!({ "autorouter": 3 })), &[]).unwrap(),
+            caller(json!({ "autorouter": 3 }))
+        );
+        for (settings, reason) in [
+            (
+                json!({ "autorouter": 3 }),
+                "router_settings.autorouter must be an object",
+            ),
+            (
+                json!({ "autorouter": { "ignore_net_classes": "mine" } }),
+                "must be an array of class names",
+            ),
+            (
+                json!({ "autorouter": { "ignore_net_classes": ["mine", 7] } }),
+                "must hold class names",
+            ),
+        ] {
+            let error = router_settings_ignoring(caller(settings), &classes).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    /// The response names the ignored classes. When nets were left out and
+    /// connections stay unrouted, the message says the count can include
+    /// theirs; `success` is unchanged.
+    #[test]
+    fn the_response_names_the_ignored_classes() {
+        let classes = ["copperpour_unrouted_0001".to_string()];
+        let response = |unrouted: Option<u64>| {
+            route_response(
+                &completed_job(unrouted),
+                &ProjectRules::default(),
+                std::path::Path::new("/jar"),
+                std::path::Path::new("/board.dsn"),
+                std::path::Path::new("/board.ses"),
+            )
+        };
+        let mut open = response(Some(1));
+        let before = open.clone();
+        note_ignored_classes(&mut open, &classes);
+        assert_eq!(open["ignored_net_classes"], json!(classes));
+        assert_eq!(open["success"], before["success"]);
+        assert_eq!(
+            open["message"],
+            json!(format!(
+                "{}. The count includes any open connections on the nets left out of routing \
+                 (copperpour_unrouted_0001): Freerouting counts them but does not route them",
+                before["message"].as_str().unwrap()
+            ))
+        );
+        for (unrouted, classes) in [
+            (Some(0), &classes[..]),
+            (Some(1), &[][..]),
+            (None, &classes[..]),
+        ] {
+            let mut body = response(unrouted);
+            let before = body.clone();
+            note_ignored_classes(&mut body, classes);
+            assert_eq!(
+                body["message"], before["message"],
+                "{unrouted:?} {classes:?}"
+            );
+            assert_eq!(body["ignored_net_classes"], json!(classes));
+        }
+    }
+
+    /// A net the export left out of routing (#1654) gets no copper from the
+    /// real JAR: on the board KiCad saved with locked GND copper and one GND
+    /// pad still open, leaving GND out routes VCC alone and imports, while
+    /// routing every net also closes the GND connection. Freerouting still
+    /// counts the open GND connection, so the run is not reported complete.
+    #[tokio::test]
+    #[ignore = "requires Java and FREEROUTING_JAR"]
+    async fn a_net_left_out_of_routing_gets_no_copper_from_freerouting() {
+        let (_temp, body, ses, manifest, board) = route_locked_board(&["GND"]).await;
+        assert_eq!(
+            body["ignored_net_classes"],
+            json!(["copperpour_unrouted_0001"]),
+            "{body}"
+        );
+        assert_eq!(body["settings_not_applied"], json!([]), "{body}");
+        assert!(!ses.contains("(net GND"), "{ses}");
+        assert!(ses.contains("(net VCC"), "{ses}");
+        assert_eq!(body["unrouted_connections"], 1, "{body}");
+        assert_eq!(body["success"], false, "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("left out of routing (copperpour_unrouted_0001)"),
+            "{body}"
+        );
+        let plan =
+            crate::specctra_ses::parse_import_plan(&board, LOCKED_BOARD, &manifest, &ses).unwrap();
+        assert!(!plan.tracks.is_empty());
+        assert!(
+            plan.tracks.iter().all(|track| track.net_name == "VCC"),
+            "{plan:?}"
+        );
+        assert!(
+            plan.vias.iter().all(|via| via.net_name == "VCC"),
+            "{plan:?}"
+        );
+
+        let (_temp, body, ses, _, _) = route_locked_board(&[]).await;
+        assert_eq!(body["ignored_net_classes"], json!([]), "{body}");
+        assert!(ses.contains("(net GND"), "{ses}");
+        assert_eq!(body["unrouted_connections"], 0, "{body}");
+        assert_eq!(body["success"], true, "{body}");
     }
 }

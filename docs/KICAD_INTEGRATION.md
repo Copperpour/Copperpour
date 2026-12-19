@@ -251,6 +251,14 @@ nonuniform per-layer pad geometry and other unsupported manifest features remain
 refused. A native exporter cannot bypass those checks. Neither exporter writes
 custom rules into the DSN.
 
+With `nets_to_route` or `nets_not_to_route`, the Rust writer leaves the other
+nets in the DSN with their pins, planes and locked copper, in
+`copperpour_unrouted_*` classes with their rule group's rules.
+`route_specctra_dsn` adds those classes to Freerouting's
+`autorouter.ignore_net_classes`, and the import refuses a session that adds
+copper on one of those nets (manifest `unrouted_nets`, schema 11). Freerouting
+still counts their open connections in its unrouted count.
+
 No route can break a rules file whose every rule binds only pads. Each rule must
 have only `annular_width`, `hole_size` or `silk_clearance` constraints, no layer
 clause, and a condition made only of `A.Type == 'Pad'` and `A.Pad_Type == '…'`

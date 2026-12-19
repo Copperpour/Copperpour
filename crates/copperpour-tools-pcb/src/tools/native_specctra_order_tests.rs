@@ -288,6 +288,31 @@ async fn serve_export(
     custom_rules: Option<&str>,
     snapshot: Snapshot,
 ) -> ((bool, Value, usize, bool, bool), usize) {
+    serve_export_with(
+        root,
+        label,
+        source,
+        dsn,
+        mode,
+        custom_rules,
+        snapshot,
+        json!({}),
+    )
+    .await
+}
+
+/// `serve_export`, with `extra` arguments added to the export's.
+#[allow(clippy::too_many_arguments)]
+async fn serve_export_with(
+    root: &Path,
+    label: &str,
+    source: &str,
+    dsn: Option<&'static str>,
+    mode: &str,
+    custom_rules: Option<&str>,
+    snapshot: Snapshot,
+    extra: Value,
+) -> ((bool, Value, usize, bool, bool), usize) {
     let registration = root.join("bridge-test.json");
     if registration.exists() {
         std::fs::remove_file(registration).unwrap();
@@ -378,12 +403,11 @@ async fn serve_export(
     .await
     .unwrap();
     let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
-    let (error, body) = call(
-        &handler,
-        "export_specctra_dsn",
-        json!({"board":board,"output":output,"native_bridge_mode":mode}),
-    )
-    .await;
+    let mut args = json!({"board":board,"output":output,"native_bridge_mode":mode});
+    for (key, value) in extra.as_object().unwrap() {
+        args[key] = value.clone();
+    }
+    let (error, body) = call(&handler, "export_specctra_dsn", args).await;
     let manifest = output.with_extension("dsn.copperpour.json");
     if !error {
         assert_eq!(
@@ -679,6 +703,78 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
                 assert_eq!(count, 0);
                 assert!(!dsn && !manifest);
+            }
+            "net-selection" => {
+                // The Rust export leaves GND out of routing (#1654): its DSN
+                // puts GND in an unrouted class, and the response and the
+                // manifest name it. Routing only VCC writes the same files.
+                let mut written = Vec::new();
+                for (label, selection) in [
+                    ("not-gnd", json!({ "nets_not_to_route": ["GND"] })),
+                    ("only-vcc", json!({ "nets_to_route": ["VCC"] })),
+                ] {
+                    let ((error, body, count, dsn, manifest), captured) = serve_export_with(
+                        &root, label, RECT, Some(RECT_DSN), "disable", None, Snapshot::Stable,
+                        selection,
+                    )
+                    .await;
+                    assert_eq!(captured, 0, "{body}");
+                    assert!(!error && dsn && manifest, "{body}");
+                    assert_eq!(count, 0, "{body}");
+                    assert_eq!(body["unrouted_nets"], json!(["GND"]), "{body}");
+                    let case = root.join(label);
+                    let dsn = std::fs::read_to_string(case.join("board.dsn")).unwrap();
+                    assert!(dsn.contains("(class copperpour_unrouted_0001 GND"), "{dsn}");
+                    let manifest: Value = serde_json::from_str(
+                        &std::fs::read_to_string(case.join("board.dsn.copperpour.json")).unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(manifest["schema_version"], crate::specctra::MANIFEST_SCHEMA_VERSION);
+                    assert_eq!(manifest["unrouted_nets"], json!(["GND"]));
+                    // Each case has its own folder, which only `board_path` names.
+                    let mut manifest = manifest;
+                    manifest.as_object_mut().unwrap().remove("board_path");
+                    written.push((dsn, manifest));
+                }
+                assert_eq!(written[0], written[1]);
+                // Without a selection nothing is left out.
+                let (error, body, _, _, _) =
+                    scenario(&root, "every-net", RECT, Some(RECT_DSN), "disable", None, false).await;
+                assert!(!error, "{body}");
+                assert_eq!(body["unrouted_nets"], json!([]), "{body}");
+
+                // Each refusal names its argument and writes nothing; a native
+                // mode is refused before the bridge is asked.
+                for (label, mode, selection, field, reason) in [
+                    ("unknown", "disable", json!({ "nets_not_to_route": ["GDN"] }),
+                     "nets_not_to_route", "no pad on the board is on net(s) 'GDN'"),
+                    ("everything", "disable", json!({ "nets_not_to_route": ["GND", "VCC"] }),
+                     "nets_not_to_route", "leaves no net to route"),
+                    ("both", "disable",
+                     json!({ "nets_to_route": ["VCC"], "nets_not_to_route": ["GND"] }),
+                     "nets_not_to_route", "not both"),
+                    ("repeated", "disable", json!({ "nets_to_route": ["VCC", "VCC"] }),
+                     "nets_to_route", "repeats net 'VCC'"),
+                    ("empty-name", "disable", json!({ "nets_to_route": [""] }),
+                     "nets_to_route[0]", "shorter than 1 character"),
+                    ("native", "prefer", json!({ "nets_to_route": ["VCC"] }),
+                     "native_bridge_mode", "only the Rust writer"),
+                    ("native-required", "require", json!({ "nets_not_to_route": ["GND"] }),
+                     "native_bridge_mode", "only the Rust writer"),
+                ] {
+                    let ((error, body, count, dsn, manifest), captured) = serve_export_with(
+                        &root, label, RECT, Some(RECT_DSN), mode, None, Snapshot::Stable,
+                        selection,
+                    )
+                    .await;
+                    assert_eq!(captured, 0, "{label}: {body}");
+                    assert!(error, "{label}: {body}");
+                    assert_eq!(body["error"]["kind"], "invalid_argument", "{label}: {body}");
+                    assert_eq!(body["error"]["field"], field, "{label}: {body}");
+                    assert!(body["message"].as_str().unwrap().contains(reason), "{label}: {body}");
+                    assert_eq!(count, 0, "{label}: {body}");
+                    assert!(!dsn && !manifest, "{label}: {body}");
+                }
             }
             "pad-only-rules" => {
                 // Native and Rust exports alike accept the pad-only rules,
@@ -1390,6 +1486,13 @@ fn native_profile_rule_area_grid_refusal_precedes_bridge() {
     run_isolated_native_profile(
         "native_profile_rule_area_grid_refusal_precedes_bridge",
         "rule-area-grid",
+    );
+}
+#[test]
+fn native_profile_net_selection_leaves_nets_out_of_routing() {
+    run_isolated_native_profile(
+        "native_profile_net_selection_leaves_nets_out_of_routing",
+        "net-selection",
     );
 }
 #[test]
