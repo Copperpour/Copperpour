@@ -88,6 +88,7 @@ const U1_TRACK: &str = "39d2a434-b469-4cbd-baef-4d738c430b87";
 const U1_VIA: &str = "c028a965-c686-44a0-ad6c-735d0846dbaf";
 const R2: &str = "b01d0162-75af-4bc0-88ef-b24aeea43f19";
 const INNER_TRACK: &str = "9655b5a0-b4c9-4efd-905e-125fdd00ccbb";
+const INNER_VIA: &str = "9b98ffbe-27fe-4b2b-a7b0-9f8699c17720";
 const OUTER_TRACK: &str = "d47eaaea-bb7a-44f1-b72d-e8a6b2e4ef52";
 const LOCKED_TRACK: &str = "fa2fb718-b36f-407e-9eae-59091f3dd1c2";
 const LOCKED_VIA: &str = "75d7c08f-94f1-4131-b32f-152135278086";
@@ -182,6 +183,19 @@ const VIAS: [&str; 8] = [
     U1_VIA,
     R1_VIA,
 ];
+// The board's groups the tests name, as its README does.
+const FLAT_VIA_TRACK: &str = "1b291518-96d0-44dc-bc77-3d4f5a424991";
+const FLAT_KINDS: &str = "4b7fc793-81d8-4490-bb07-88d663dc99f0";
+const INNER: &str = "11369ef1-3a5b-4c95-af61-f91fcb30e7ad";
+const OUTER: &str = "c726217b-52ef-47c6-bb8c-c7a0412989d0";
+const LOCKED: &str = "ce97d006-d9a9-4371-bc45-98f7008a8ccf";
+const THREE: &str = "07dcbb38-a16c-4021-90aa-137b37777382";
+const THREE_VIA: &str = "ab25ca20-e715-4243-9404-8a79df88742a";
+const THREE_TRACK_A: &str = "5b4f3d5a-ee77-494c-9d34-fa7f340fdd46";
+const THREE_TRACK_B: &str = "e10cf4bf-67e4-4c81-97c5-c815fe3d287a";
+/// The nested pair INNER in OUTER: INNER's track and via, and a region over
+/// them alone, which `outer_track` leaves at its end.
+const INNER_BLOCK: [f64; 4] = [99.5, 96.5, 104.5, 97.5];
 /// U1, its track and its via. Of the board's other items, only the Edge.Cuts
 /// rectangle around the whole board has a box that reaches it.
 const U1_BLOCK: [f64; 4] = [121.0, 87.5, 128.0, 92.0];
@@ -203,6 +217,8 @@ struct Kicad {
     sent: Vec<String>,
     /// The classes each `GetItems` asked for, in the order asked.
     asked: Vec<Vec<i32>>,
+    /// Answer a `GetItems` for groups with an OK envelope and no response.
+    groups_unanswered: bool,
 }
 
 impl Kicad {
@@ -218,6 +234,7 @@ impl Kicad {
             saves: 0,
             sent: Vec::new(),
             asked: Vec::new(),
+            groups_unanswered: false,
         }
     }
 
@@ -235,6 +252,7 @@ impl Kicad {
             saves: 0,
             sent: Vec::new(),
             asked: Vec::new(),
+            groups_unanswered: false,
         }
     }
 }
@@ -280,6 +298,9 @@ fn answer(kicad: &mut Kicad, command: &prost_types::Any) -> Option<prost_types::
         "GetItems" => {
             let request = commands::GetItems::decode(bytes).unwrap();
             kicad.asked.push(request.types.clone());
+            if kicad.groups_unanswered && request.types.contains(&(Kot::KotPcbGroup as i32)) {
+                return None;
+            }
             let mut items: Vec<_> = kicad
                 .items
                 .iter()
@@ -430,12 +451,14 @@ async fn a_block_is_one_read_of_its_footprints_vias_and_tracks() {
     assert_eq!(body["crossing_count"], 0);
     assert_eq!(body["not_covered"], json!({}));
     assert_eq!(body["unavailable"], json!([]));
+    assert_eq!(body["groups"], json!([]));
+    assert_eq!(body["footprints"][0]["group"], Value::Null);
     assert_eq!(body["complete"], true);
     assert_eq!(body["source"], "ipc");
     // One tool call reads the board text, the eight kinds in one request,
-    // each other class the block counts in a request of its own, generators,
-    // groups and points among them, every box in one request, and the
-    // board text again. The double refuses generators before they reach this
+    // each other class the block counts in a request of its own, generators and
+    // points among them, the groups in another, every box in one request, and
+    // the board text again. The double refuses generators before they reach this
     // record.
     let sent = scene.sent();
     let count = |name: &str| sent.iter().filter(|sent| *sent == name).count();
@@ -546,7 +569,7 @@ async fn arcs_are_listed_and_no_longer_counted_as_not_covered() {
     assert_eq!(uuids(&body, "arcs"), [ARC_90, ARC_135]);
     assert_eq!(
         body["arcs"][0],
-        json!({"uuid": ARC_90, "net": "ARCS", "layer": "F.Cu", "locked": false,
+        json!({"uuid": ARC_90, "group": null, "net": "ARCS", "layer": "F.Cu", "locked": false,
             "start": {"x": 137.0, "y": 95.0}, "mid": {"x": 136.414214, "y": 96.414214},
             "end": {"x": 135.0, "y": 97.0}})
     );
@@ -730,6 +753,125 @@ async fn live_queried_arcs_move_with_their_block() {
     let (error, undone) = call(
         "query_pcb_items",
         json!({"region": region([x0, y0, x1, y1])}),
+    )
+    .await;
+    assert!(!error, "{undone}");
+    let (error, moved) = moved;
+    assert!(!error, "{moved}");
+    assert_eq!(points(&moved), pcbnew("offset", &ids));
+    assert_eq!(undone["revision"], found["revision"]);
+}
+
+/// Run only on a disposable copy of the fixture board open in pcbnew: it
+/// queries INNER's members, which leave OUTER in part, expands the query to
+/// OUTER's other member, moves OUTER by its UUID with `transform_pcb_items`,
+/// compares the moved items with pcbnew's own move in `oracle.json`, takes
+/// the move back with one KiCad undo, checks the board text is as found, and
+/// never saves.
+/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_TRANSFORM_FIXTURE=... cargo test -p copperpour-tools-pcb
+/// --locked live_queried_group_moves_whole_by_its_uuid -- --ignored --nocapture
+#[tokio::test]
+#[ignore = "requires a disposable copy of the kinds board open in pcbnew and its API socket"]
+async fn live_queried_group_moves_whole_by_its_uuid() {
+    let path = std::path::PathBuf::from(
+        std::env::var("COPPERPOUR_LIVE_TRANSFORM_FIXTURE")
+            .expect("name a disposable copy of the kinds board, open in pcbnew"),
+    );
+    let address = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET");
+    let handler = crate::test_handler(crate::tools::ServerConfig {
+        ipc_address: address.clone(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let call = |name: &str, mut args: Value| {
+        args["board"] = json!(path);
+        let message = json!({"jsonrpc": "2.0", "id": 653, "method": "tools/call",
+            "params": {"name": name, "arguments": args}});
+        let handler = &handler;
+        async move {
+            let result = handler
+                .handle_message(message)
+                .await
+                .unwrap()
+                .result
+                .unwrap();
+            let text = result["content"][0]["text"].as_str().unwrap();
+            let body = serde_json::from_str(text).unwrap_or_else(|_| json!({"message": text}));
+            (result["isError"] == true, body)
+        }
+    };
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/oracle.json"
+    ))
+    .unwrap();
+    let nm = |p: &Value| {
+        let at = |axis: &str| (p[axis].as_f64().unwrap() * 1e6).round() as i64;
+        [at("x"), at("y")]
+    };
+    // Each listed item's points in nm, by UUID: a via's centre, a track's ends.
+    let points = |body: &Value| -> BTreeMap<String, Vec<[i64; 2]>> {
+        let mut out = BTreeMap::new();
+        for row in body["vias"].as_array().unwrap() {
+            out.insert(row["uuid"].as_str().unwrap().to_string(), vec![nm(row)]);
+        }
+        for row in body["tracks"].as_array().unwrap() {
+            let ends = vec![nm(&row["start"]), nm(&row["end"])];
+            out.insert(row["uuid"].as_str().unwrap().to_string(), ends);
+        }
+        out
+    };
+    let pcbnew = |case: &str, ids: &[String]| -> BTreeMap<String, Vec<[i64; 2]>> {
+        let at = |p: &Value| [p[0].as_i64().unwrap(), p[1].as_i64().unwrap()];
+        ids.iter()
+            .map(|id| {
+                let item = &oracle["cases"][case][id];
+                let held = match item["kind"].as_str().unwrap() {
+                    "via" => vec![at(&item["at"])],
+                    _ => vec![at(&item["start"]), at(&item["end"])],
+                };
+                (id.clone(), held)
+            })
+            .collect()
+    };
+    let [x0, y0, x1, y1] = INNER_BLOCK;
+    let (error, part) = call("query_pcb_items", json!({"region": region(INNER_BLOCK)})).await;
+    assert!(!error, "{part}");
+    assert_eq!(group_uuids(&part), [INNER, OUTER]);
+    assert_eq!(group(&part, INNER)["whole"], true);
+    assert_eq!(group(&part, OUTER)["whole"], false);
+    assert_eq!(part["complete"], false);
+    let expand = json!({"region": region(INNER_BLOCK), "expand_groups": true});
+    let (error, found) = call("query_pcb_items", expand).await;
+    assert!(!error, "{found}");
+    assert_eq!(uuids(&found, "tracks"), [INNER_TRACK, OUTER_TRACK]);
+    assert_eq!(group(&found, OUTER)["whole"], true);
+    assert_eq!(found["complete"], true);
+    let ids: Vec<String> = points(&found).into_keys().collect();
+    assert_eq!(points(&found), pcbnew("held", &ids));
+    let (x, y) = (
+        oracle["offset_nm"][0].as_i64().unwrap(),
+        oracle["offset_nm"][1].as_i64().unwrap(),
+    );
+    let (dx, dy) = (nm_to_mm(x), nm_to_mm(y));
+    let args = json!({"uuids": [OUTER], "offset": {"x": dx, "y": dy}});
+    let (error, plan) = call("transform_pcb_items", args.clone()).await;
+    assert!(!error, "{plan}");
+    let mut apply = args;
+    apply["dry_run"] = json!(false);
+    apply["expected_plan_revision"] = plan["plan_revision"].clone();
+    let (error, applied) = call("transform_pcb_items", apply).await;
+    assert!(!error, "{applied}");
+    let moved =
+        json!({"region": region([x0 + dx, y0 + dy, x1 + dx, y1 + dy]), "expand_groups": true});
+    let moved = call("query_pcb_items", moved).await;
+    KiCadIpcClient::new(address)
+        .run_action("common.Interactive.undo")
+        .unwrap();
+    let (error, undone) = call(
+        "query_pcb_items",
+        json!({"region": region(INNER_BLOCK), "expand_groups": true}),
     )
     .await;
     assert!(!error, "{undone}");
@@ -970,26 +1112,485 @@ async fn a_cut_list_says_so_and_is_never_complete() {
     assert_eq!(body["complete"], false);
 }
 
-#[tokio::test]
-async fn a_group_counts_once_its_box_meets_the_region_under_either_match() {
-    let scene = Scene::new(Kicad::board()).await;
-    // flat_track and flat_via, the group FLAT_VIA_TRACK's members, lie
-    // wholly inside; KiCad's box of the group, their union and 0.25 mm,
-    // reaches x 99.65 mm.
-    let flat = region([99.8, 91.6, 104.4, 92.4]);
-    let body = scene.query(json!({"region": flat})).await;
-    assert_eq!(uuids(&body, "tracks"), [FLAT_TRACK]);
-    assert_eq!(uuids(&body, "vias"), [FLAT_VIA]);
-    assert_eq!(body["not_covered"], json!({"groups": 1}));
-    assert_eq!(body["complete"], false);
-    let body = scene
-        .query(json!({"region": flat, "match": "intersecting"}))
-        .await;
-    assert_eq!(body["not_covered"]["groups"], 1, "{body}");
+/// A group entry of `body`, by UUID.
+fn group<'a>(body: &'a Value, id: &str) -> &'a Value {
+    body["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["uuid"] == id)
+        .unwrap_or_else(|| panic!("no group {id} in {body}"))
+}
+
+fn group_uuids(body: &Value) -> Vec<String> {
+    uuids(body, "groups")
 }
 
 #[tokio::test]
-async fn naming_the_kinds_reads_no_other_class_and_a_filter_is_never_complete() {
+async fn each_row_names_its_group_and_a_whole_group_is_one_entry() {
+    let scene = Scene::new(Kicad::board()).await;
+    // THREE: a via and two tracks, all inside.
+    let three = region([111.5, 96.5, 116.5, 100.5]);
+    let body = scene.query(json!({"region": three})).await;
+    assert_eq!(uuids(&body, "vias"), [THREE_VIA]);
+    assert_eq!(uuids(&body, "tracks"), [THREE_TRACK_A, THREE_TRACK_B]);
+    for row in body["vias"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(body["tracks"].as_array().unwrap())
+    {
+        assert_eq!(row["group"], THREE, "{row}");
+    }
+    assert_eq!(
+        body["groups"],
+        json!([{"uuid": THREE, "name": "THREE", "locked": false, "group": null,
+                "whole": true, "missing_count": 0, "missing_shown": 0,
+                "missing_truncated": false, "missing": []}])
+    );
+    assert_eq!(body["complete"], true, "{body}");
+    // The flat pair, and an item no group holds.
+    let flat = region([99.8, 91.6, 104.4, 92.4]);
+    let body = scene.query(json!({"region": flat})).await;
+    assert_eq!(uuids(&body, "tracks"), [FLAT_TRACK]);
+    assert_eq!(body["tracks"][0]["group"], FLAT_VIA_TRACK);
+    assert_eq!(body["vias"][0]["group"], FLAT_VIA_TRACK);
+    assert_eq!(group_uuids(&body), [FLAT_VIA_TRACK]);
+    let body = scene.query(json!({"region": region(U1_BLOCK)})).await;
+    assert_eq!(uuids(&body, "tracks"), [U1_TRACK]);
+    assert_eq!(body["tracks"][0]["group"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_group_is_not_counted_in_not_covered_and_one_with_no_shown_row_is_not_reported() {
+    let scene = Scene::new(Kicad::board()).await;
+    // KiCad's box of FLAT_VIA_TRACK, its members' union and 0.25 mm, reaches
+    // x 99.65 mm; the track's copper starts at x 99.9 mm.
+    let body = scene
+        .query(json!({"region": region([99.0, 91.6, 99.8, 92.4])}))
+        .await;
+    assert_eq!(body["total"], 0);
+    assert_eq!(body["groups"], json!([]));
+    assert_eq!(body["not_covered"], json!({}));
+    assert_eq!(body["complete"], true);
+    let body = scene
+        .query(json!({"region": region([99.0, 91.6, 99.8, 92.4]), "match": "intersecting"}))
+        .await;
+    assert_eq!(body["total"], 0);
+    assert_eq!(body["groups"], json!([]));
+    assert_eq!(body["not_covered"], json!({}));
+    assert_eq!(body["complete"], true);
+}
+
+/// A group the test adds around OUTER and U1's via, which KiCad never saw: the
+/// fixture nests two deep, and only a third level shows the walk down through
+/// the groups inside going past the first.
+#[tokio::test]
+async fn groups_nest_three_deep() {
+    let top = "65300000-0000-4000-8000-0000000000c1";
+    let mut kicad = Kicad::board();
+    kicad.groups.push(pack_any(
+        &Group {
+            id: Some(Kiid { value: top.into() }),
+            name: "TOP".into(),
+            items: vec![
+                Kiid {
+                    value: OUTER.into(),
+                },
+                Kiid {
+                    value: U1_VIA.into(),
+                },
+            ],
+            ..Default::default()
+        },
+        "kiapi.board.types.Group",
+    ));
+    let scene = Scene::new(kicad).await;
+    // INNER's members alone: each group above them has an entry and is not
+    // whole, for `outer_track`.
+    let body = scene.query(json!({"region": region(INNER_BLOCK)})).await;
+    assert_eq!(group_uuids(&body), [INNER, top, OUTER]);
+    assert_eq!(group(&body, INNER)["group"], OUTER);
+    assert_eq!(group(&body, OUTER)["group"], top);
+    assert_eq!(group(&body, top)["group"], Value::Null);
+    assert_eq!(group(&body, INNER)["whole"], true);
+    assert_eq!(group(&body, OUTER)["whole"], false);
+    assert_eq!(group(&body, top)["whole"], false);
+    // Expanded, the rest of the top group comes with them: all three whole.
+    let body = scene
+        .query(json!({"region": region(INNER_BLOCK), "expand_groups": true}))
+        .await;
+    assert_eq!(uuids(&body, "tracks"), [INNER_TRACK, OUTER_TRACK]);
+    assert_eq!(body["tracks"][1]["expanded"], true);
+    for id in [INNER, top, OUTER] {
+        assert_eq!(group(&body, id)["whole"], true, "{id}");
+    }
+    assert_eq!(body["complete"], true, "{body}");
+    // U1's via alone, held by the top group: the two groups below it have
+    // entries, with their items missing.
+    let body = scene
+        .query(json!({"region": region(U1_BLOCK), "kinds": ["via"]}))
+        .await;
+    assert_eq!(group_uuids(&body), [INNER, top, OUTER]);
+    assert_eq!(group(&body, INNER)["missing_count"], 2);
+    assert_eq!(group(&body, top)["whole"], false);
+}
+
+#[tokio::test]
+async fn a_nested_group_is_whole_only_when_every_member_is_listed() {
+    let scene = Scene::new(Kicad::board()).await;
+    // INNER's track and via lie inside; `outer_track`, OUTER's own member,
+    // runs from the via down past the region's edge.
+    let body = scene.query(json!({"region": region(INNER_BLOCK)})).await;
+    assert_eq!(body["vias"][0]["group"], INNER);
+    assert_eq!(body["tracks"][0]["group"], INNER);
+    assert_eq!(body["crossing_count"], 1);
+    assert_eq!(group_uuids(&body), [INNER, OUTER]);
+    let (inner, outer) = (group(&body, INNER), group(&body, OUTER));
+    assert_eq!(
+        (&inner["whole"], &inner["group"]),
+        (&json!(true), &json!(OUTER))
+    );
+    assert_eq!(
+        (&outer["whole"], &outer["group"]),
+        (&json!(false), &Value::Null)
+    );
+    assert_eq!(
+        outer["missing"],
+        json!([{"uuid": OUTER_TRACK, "class": "track", "reason": "outside"}])
+    );
+    assert_eq!(outer["missing_count"], 1);
+    assert_eq!(body["complete"], false);
+    // Meeting the region is enough under intersecting: the group is whole. The
+    // Edge.Cuts rectangle is an outline, which the region lies inside of, so
+    // nothing is counted and the answer is complete.
+    let body = scene
+        .query(json!({"region": region(INNER_BLOCK), "match": "intersecting"}))
+        .await;
+    assert_eq!(body["tracks"][1]["group"], OUTER);
+    assert_eq!(group(&body, OUTER)["whole"], true);
+    assert_eq!(body["not_covered"], json!({}));
+    assert_eq!(body["complete"], true, "{body}");
+    // Only the via and `outer_track` lie inside: INNER misses its track, and
+    // OUTER, whose own member is listed, is not whole for INNER's sake.
+    let body = scene
+        .query(json!({"region": region([103.5, 96.5, 104.5, 100.5]), "kinds": ["via", "track"]}))
+        .await;
+    assert_eq!(uuids(&body, "tracks"), [OUTER_TRACK]);
+    assert_eq!(group(&body, INNER)["whole"], false);
+    assert_eq!(group(&body, OUTER)["missing_count"], 0);
+    assert_eq!(group(&body, OUTER)["whole"], false);
+    // Only `outer_track` meets this region: INNER holds no shown row, but
+    // it lies inside OUTER, so it has its own entry, with its items missing,
+    // and OUTER is not whole for its sake.
+    let body = scene
+        .query(json!({"region": region([103.5, 97.6, 104.5, 99.9]), "match": "intersecting", "kinds": ["via", "track"]}))
+        .await;
+    assert_eq!(group_uuids(&body), [INNER, OUTER]);
+    assert_eq!(group(&body, INNER)["whole"], false);
+    assert_eq!(
+        group(&body, INNER)["missing"],
+        json!([
+            {"uuid": INNER_TRACK, "class": "track", "reason": "outside"},
+            {"uuid": INNER_VIA, "class": "via", "reason": "outside"},
+        ])
+    );
+    assert_eq!(group(&body, OUTER)["missing"], json!([]));
+    assert_eq!(group(&body, OUTER)["whole"], false);
+}
+
+#[tokio::test]
+async fn a_locked_group_says_so() {
+    let scene = Scene::new(Kicad::board()).await;
+    let body = scene
+        .query(json!({"region": region([111.0, 91.0, 117.0, 93.0])}))
+        .await;
+    assert_eq!(group_uuids(&body), [LOCKED]);
+    assert_eq!(group(&body, LOCKED)["locked"], true);
+    assert_eq!(group(&body, LOCKED)["name"], "LOCKED");
+}
+
+#[tokio::test]
+async fn a_group_is_whole_when_each_member_is_shown_and_names_the_rest_by_kind() {
+    let scene = Scene::new(Kicad::board()).await;
+    // FLAT_KINDS holds a text, a graphic, an arc and a zone, all of them
+    // listed kinds: a region over them makes it whole.
+    let body = scene
+        .query(json!({"region": region([110.0, 127.0, 128.0, 140.0])}))
+        .await;
+    assert_eq!(uuids(&body, "arcs"), [ARC_200]);
+    assert_eq!(group(&body, FLAT_KINDS)["whole"], true);
+    // Over the arc alone, the others are read but outside, by the name `kinds`
+    // gives their kind.
+    let body = scene
+        .query(json!({"region": region([123.5, 135.0, 126.5, 139.0])}))
+        .await;
+    assert_eq!(uuids(&body, "arcs"), [ARC_200]);
+    assert_eq!(body["arcs"][0]["group"], FLAT_KINDS);
+    let kinds = group(&body, FLAT_KINDS);
+    assert_eq!(kinds["whole"], false);
+    assert_eq!(kinds["missing_count"], 3);
+    assert_eq!(
+        kinds["missing"],
+        json!([
+            {"uuid": GRAPHIC_GROUPED, "class": "graphic", "reason": "outside"},
+            {"uuid": TEXT_GROUPED, "class": "text", "reason": "outside"},
+            {"uuid": ZONE_GROUPED, "class": "zone", "reason": "outside"},
+        ])
+    );
+    assert_eq!(body["complete"], false);
+}
+
+#[tokio::test]
+async fn expand_groups_adds_the_rest_of_each_top_level_group_and_says_so() {
+    let scene = Scene::new(Kicad::board()).await;
+    let plain = scene.query(json!({"region": region(INNER_BLOCK)})).await;
+    assert_eq!(uuids(&plain, "tracks"), [INNER_TRACK]);
+    assert!(!plain.to_string().contains("expanded"), "{plain}");
+    let args = json!({"region": region(INNER_BLOCK), "expand_groups": true});
+    let body = scene.query(args.clone()).await;
+    assert_eq!(uuids(&body, "tracks"), [INNER_TRACK, OUTER_TRACK]);
+    let added = &body["tracks"][1];
+    assert_eq!(
+        (&added["expanded"], &added["relation"]),
+        (&json!(true), &json!("crossing"))
+    );
+    assert_eq!(added["group"], OUTER);
+    assert!(body["tracks"][0].get("expanded").is_none(), "{body}");
+    assert_eq!((&body["total"], &body["shown"]), (&json!(3), &json!(3)));
+    assert_eq!(body["crossing_count"], 1);
+    assert_eq!(group(&body, OUTER)["whole"], true);
+    assert_eq!(body["complete"], true);
+    assert_eq!(scene.query(args).await, body);
+    // Rows wholly outside the region say so and follow the matches: THREE's
+    // track b meets the region, track a and the via do not.
+    let body = scene
+        .query(json!({"region": region([115.5, 98.5, 116.5, 100.5]),
+            "match": "intersecting", "expand_groups": true}))
+        .await;
+    assert_eq!(uuids(&body, "tracks"), [THREE_TRACK_B, THREE_TRACK_A]);
+    assert_eq!(body["tracks"][0]["relation"], "crossing");
+    assert_eq!(body["tracks"][1]["relation"], "outside");
+    assert!(body["tracks"][0].get("expanded").is_none(), "{body}");
+    assert_eq!(body["vias"][0]["expanded"], true);
+    assert_eq!(group(&body, THREE)["whole"], true);
+    // An item a filter leaves out stays out.
+    let body = scene
+        .query(json!({"region": region(INNER_BLOCK), "expand_groups": true, "kinds": ["via"]}))
+        .await;
+    assert_eq!(uuids(&body, "tracks"), Vec::<String>::new());
+    assert_eq!(group(&body, INNER)["whole"], false);
+    let body = scene
+        .query(json!({"region": region(INNER_BLOCK), "expand_groups": true, "layers": ["B.Cu"]}))
+        .await;
+    // The through via is on B.Cu too; the F.Cu tracks are not.
+    assert_eq!(uuids(&body, "vias"), [INNER_VIA]);
+    assert_eq!(body["total"], 1);
+}
+
+/// Rows come matches first, then the expanded rows, each by kind and key, and
+/// `limit` takes them in that order.
+#[tokio::test]
+async fn limit_cuts_an_expanded_row_never_a_match_while_expanded_rows_remain() {
+    let scene = Scene::new(Kicad::board()).await;
+    // THREE's track b meets the region; its via and track a lie outside and
+    // come with `expand_groups`. By kind alone the via would come first.
+    let args = json!({"region": region([115.5, 98.5, 116.5, 100.5]),
+        "match": "intersecting", "expand_groups": true, "limit": 1});
+    let body = scene.query(args.clone()).await;
+    assert_eq!(uuids(&body, "tracks"), [THREE_TRACK_B]);
+    assert_eq!(uuids(&body, "vias"), Vec::<String>::new());
+    assert_eq!(
+        (&body["total"], &body["shown"], &body["truncated"]),
+        (&json!(3), &json!(1), &json!(true))
+    );
+    assert_eq!(
+        group(&body, THREE)["missing"],
+        json!([
+            {"uuid": THREE_TRACK_A, "class": "track", "reason": "cut"},
+            {"uuid": THREE_VIA, "class": "via", "reason": "cut"},
+        ])
+    );
+    let mut more = args;
+    more["limit"] = json!(2);
+    let body = scene.query(more).await;
+    assert_eq!(uuids(&body, "tracks"), [THREE_TRACK_B]);
+    assert_eq!(uuids(&body, "vias"), [THREE_VIA]);
+    assert_eq!(body["vias"][0]["expanded"], true);
+    assert_eq!(
+        group(&body, THREE)["missing"],
+        json!([{"uuid": THREE_TRACK_A, "class": "track", "reason": "cut"}])
+    );
+}
+
+#[tokio::test]
+async fn an_item_is_listed_once_however_deep_its_groups_nest() {
+    let scene = Scene::new(Kicad::board()).await;
+    // Over both groups, expanded: INNER's two members and OUTER's own, each
+    // once; the groups are not counted.
+    let args = json!({"region": region([99.5, 96.5, 104.5, 100.5]), "expand_groups": true});
+    let body = scene.query(args.clone()).await;
+    assert_eq!((&body["total"], &body["shown"]), (&json!(3), &json!(3)));
+    assert_eq!(body["crossing_count"], 0);
+    assert_eq!(group_uuids(&body), [INNER, OUTER]);
+    let mut cut = args;
+    cut["limit"] = json!(2);
+    let body = scene.query(cut).await;
+    // The via, then the tracks by UUID: `outer_track` is cut, and OUTER with it.
+    assert_eq!(uuids(&body, "vias"), [INNER_VIA]);
+    assert_eq!(uuids(&body, "tracks"), [INNER_TRACK]);
+    assert_eq!(body["truncated"], true);
+    assert_eq!(group(&body, INNER)["whole"], true);
+    assert_eq!(
+        group(&body, OUTER)["missing"],
+        json!([{"uuid": OUTER_TRACK, "class": "track", "reason": "cut"}])
+    );
+    assert_eq!(body["complete"], false);
+}
+
+/// A group the test adds, which KiCad never writes: its members are items the
+/// board does not hold, where KiCad's group holds its own
+/// (`pcbnew/pcb_group.cpp:67-71`, 10.0.8). Twenty-five pin the cap of twenty.
+#[tokio::test]
+async fn a_group_names_at_most_twenty_missing_members_and_counts_the_rest() {
+    // A group of U1's via and 25 members KiCad lists nowhere.
+    let missing: Vec<String> = (1..=25)
+        .map(|n| format!("65300000-0000-4000-8000-{n:012}"))
+        .collect();
+    let mut kicad = Kicad::board();
+    let mut items = vec![Kiid {
+        value: U1_VIA.into(),
+    }];
+    items.extend(missing.iter().map(|id| Kiid { value: id.clone() }));
+    kicad.groups.push(pack_any(
+        &Group {
+            id: Some(Kiid {
+                value: "65300000-0000-4000-8000-0000000000f1".into(),
+            }),
+            name: "MANY".into(),
+            items,
+            ..Default::default()
+        },
+        "kiapi.board.types.Group",
+    ));
+    let scene = Scene::new(kicad).await;
+    let body = scene.query(json!({"region": region(U1_BLOCK)})).await;
+    let many = &body["groups"][0];
+    assert_eq!(many["missing_count"], 25);
+    assert_eq!(many["missing_shown"], 20);
+    assert_eq!(many["missing_truncated"], true);
+    let named: Vec<&str> = many["missing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|member| member["uuid"].as_str().unwrap())
+        .collect();
+    assert_eq!(named, missing[..20]);
+    assert_eq!(many["missing"][0]["reason"], "unread");
+}
+
+/// The groups are read under `kinds` too, so a KiCad that will not list them
+/// fails the read: classified `handler_error`, captured once.
+#[tokio::test]
+async fn a_group_read_that_fails_under_kinds_fails_the_call() {
+    let scene = Scene::refusing(Kicad::board(), vec![Kot::KotPcbGenerator, Kot::KotPcbGroup]).await;
+    let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+    let (error, body) = scene
+        .call(json!({"region": region(U1_BLOCK), "kinds": ["track"]}))
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], READ_FAILURE, "{body}");
+    assert_eq!(reporter.captured().len(), 1, "{body}");
+}
+
+/// An OK reply to the group request without KiCad's `GetItemsResponse` does
+/// not show that an item is in no group: the call fails, with `kinds` and
+/// without, rather than answer `group: null` or `complete: true`.
+#[tokio::test]
+async fn a_group_reply_without_its_response_fails_the_call() {
+    let mut kicad = Kicad::board();
+    kicad.groups_unanswered = true;
+    let scene = Scene::new(kicad).await;
+    let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+    for args in [
+        json!({"region": region(U1_BLOCK)}),
+        json!({"region": region(U1_BLOCK), "kinds": ["track"]}),
+    ] {
+        let (error, body) = scene.call(args).await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], READ_FAILURE, "{body}");
+    }
+    assert_eq!(reporter.captured().len(), 2);
+}
+
+#[tokio::test]
+async fn a_class_the_kinds_leave_unread_is_named_unread() {
+    let scene = Scene::new(Kicad::board()).await;
+    let body = scene
+        .query(json!({"region": region([111.5, 96.5, 116.5, 100.5]), "kinds": ["track"]}))
+        .await;
+    assert_eq!(uuids(&body, "tracks"), [THREE_TRACK_A, THREE_TRACK_B]);
+    assert_eq!(
+        group(&body, THREE)["missing"],
+        json!([{"uuid": THREE_VIA, "class": null, "reason": "unread"}])
+    );
+    assert_eq!(body["complete"], false);
+}
+
+/// KiCad cannot hold a group inside itself (`common/eda_group.cpp:65-74`, 10.0.8),
+/// but the answer must still end and stand if a list says so: each walk over
+/// the groups stops at a group it has seen. A group that holds itself, and
+/// two that hold each other, each over U1's track, which no group holds.
+#[tokio::test]
+async fn a_group_inside_itself_ends_every_walk_and_the_answer_stands() {
+    let (a, b) = (
+        "65300000-0000-4000-8000-0000000000a1",
+        "65300000-0000-4000-8000-0000000000b1",
+    );
+    let group_of = |uuid: &str, members: &[&str]| {
+        pack_any(
+            &Group {
+                id: Some(Kiid { value: uuid.into() }),
+                name: "ADDED".into(),
+                items: members
+                    .iter()
+                    .map(|member| Kiid {
+                        value: (*member).into(),
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            "kiapi.board.types.Group",
+        )
+    };
+    for (groups, held_by) in [
+        (vec![group_of(a, &[a, U1_TRACK])], [(a, a)].as_slice()),
+        (
+            vec![group_of(a, &[b, U1_TRACK]), group_of(b, &[a])],
+            [(a, b), (b, a)].as_slice(),
+        ),
+    ] {
+        let mut kicad = Kicad::board();
+        kicad.groups.extend(groups);
+        let scene = Scene::new(kicad).await;
+        for expand in [false, true] {
+            let body = scene
+                .query(json!({"region": region(U1_BLOCK), "expand_groups": expand}))
+                .await;
+            assert_eq!(uuids(&body, "tracks"), [U1_TRACK], "{body}");
+            assert_eq!(body["tracks"][0]["group"], a, "{body}");
+            let ids = group_uuids(&body);
+            for (id, holder) in held_by {
+                assert!(ids.contains(&id.to_string()), "{body}");
+                assert_eq!(group(&body, id)["group"], *holder, "{body}");
+                assert_eq!(group(&body, id)["whole"], true, "{body}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn naming_the_kinds_reads_only_those_classes_and_the_groups_and_a_filter_is_never_complete() {
     let scene = Scene::new(Kicad::board()).await;
     let body = scene
         .query(json!({"region": region(U1_BLOCK), "kinds": ["footprint", "via", "track"]}))
@@ -1001,6 +1602,7 @@ async fn naming_the_kinds_reads_no_other_class_and_a_filter_is_never_complete() 
         scene.sent(),
         [
             "SaveDocumentToString",
+            "GetItems",
             "GetItems",
             "GetBoundingBox",
             "SaveDocumentToString"
@@ -1055,6 +1657,15 @@ async fn generators_kicad_will_not_list_are_unavailable_only_where_the_board_has
     assert_eq!(unavailable.len(), 1, "{body}");
     assert_eq!(unavailable[0]["class"], "generators");
     assert_eq!(body["complete"], false);
+    // The pattern's member track shows no group: KiCad lists only
+    // `board->Groups()`, so the pattern holds it where no list says so.
+    let track = body["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|track| track["uuid"] == U1_TRACK)
+        .unwrap_or_else(|| panic!("no U1 track in {body}"));
+    assert_eq!(track["group"], Value::Null, "{track}");
 }
 
 #[tokio::test]
@@ -1081,7 +1692,8 @@ async fn a_board_that_changes_while_it_is_read_is_refused() {
 
 /// Each refusal, served with a recording capture hook, keeps
 /// its kind and adds no report: an argument refused before KiCad is asked, a
-/// layer the board does not have, and a board that changes while it is read.
+/// layer the board does not have, an `expand_groups` that is not a boolean, and a
+/// board that changes while it is read.
 #[tokio::test]
 async fn refusals_add_no_issue_report() {
     let mut changing = Kicad::board();
@@ -1109,6 +1721,12 @@ async fn refusals_add_no_issue_report() {
             json!({"region": region(U1_BLOCK), "kinds": ["pad"]}),
             "invalid_argument",
             "\"pad\" is not one of \"footprint\", \"via\" or 6 other candidates",
+        ),
+        (
+            Kicad::board(),
+            json!({"region": region(U1_BLOCK), "expand_groups": "yes"}),
+            "invalid_argument",
+            "Argument 'expand_groups' is invalid: \"yes\" is not of type \"boolean\"",
         ),
         (
             changing,
@@ -1250,6 +1868,66 @@ async fn a_shown_reference_another_footprint_holds_is_named() {
     assert_eq!(body["duplicate_references"], json!([]));
 }
 
+/// A reference is named once, though a match and an expanded row both hold it.
+/// The footprints and their group are the test's, which KiCad never saw: the
+/// fixture holds no reference twice.
+#[tokio::test]
+async fn a_duplicate_reference_is_named_once_across_matches_and_expanded_rows() {
+    let mut kicad = Kicad::board();
+    let at = kicad
+        .items
+        .iter()
+        .position(|any| item_id(any) == R1)
+        .unwrap();
+    let r1 = FootprintInstance::decode(kicad.items[at].value.as_slice()).unwrap();
+    // Footprints the test adds, each 20 mm right of the last, in one group:
+    // R1 and R9 twice, the first of each pair inside the region.
+    let held: Vec<(String, f64, &str)> = [(1.0, "R1"), (2.0, "R9"), (3.0, "R1"), (4.0, "R9")]
+        .into_iter()
+        .enumerate()
+        .map(|(n, (steps, reference))| {
+            (
+                format!("65300000-0000-4000-8000-00000000000{n}"),
+                steps,
+                reference,
+            )
+        })
+        .collect();
+    for (id, steps, reference) in &held {
+        let mut footprint = r1.clone();
+        footprint.id = Some(Kiid { value: id.clone() });
+        let position = footprint.position.as_mut().unwrap();
+        position.x_nm += (steps * 20_000_000.0) as i64;
+        let text = footprint.reference_field.as_mut().unwrap().text.as_mut();
+        text.unwrap().text.as_mut().unwrap().text = (*reference).into();
+        kicad.items.push(pack_any(&footprint, FOOTPRINT));
+        kicad
+            .boxes
+            .insert(id.clone(), [93.775 + steps * 20.0, 89.34, 2.45, 1.135]);
+    }
+    kicad.groups.push(pack_any(
+        &Group {
+            id: Some(Kiid {
+                value: "65300000-0000-4000-8000-0000000000e1".into(),
+            }),
+            name: "TWINS".into(),
+            items: held
+                .iter()
+                .map(|(id, _, _)| Kiid { value: id.clone() })
+                .collect(),
+            ..Default::default()
+        },
+        "kiapi.board.types.Group",
+    ));
+    let scene = Scene::new(kicad).await;
+    let body = scene
+        .query(json!({"region": region([113.0, 89.0, 137.0, 91.0]),
+            "kinds": ["footprint"], "expand_groups": true}))
+        .await;
+    assert_eq!(body["footprints"].as_array().unwrap().len(), 4, "{body}");
+    assert_eq!(body["duplicate_references"], json!(["R1", "R9"]));
+}
+
 fn item_id(any: &prost_types::Any) -> String {
     FootprintInstance::decode(any.value.as_slice())
         .ok()
@@ -1301,6 +1979,10 @@ fn the_handler_checks_the_argument_rules_the_schema_states() {
         (json!({"region": at, "nets": [1]}), "nets[0]"),
         (json!({"region": at, "references": [null]}), "references[0]"),
         (json!({"region": at, "geometry": "yes"}), "geometry"),
+        (
+            json!({"region": at, "expand_groups": "yes"}),
+            "expand_groups",
+        ),
         (json!({"region": at, "limit": -1}), "limit"),
         // The schema refuses a null for each typed argument; so does the handler.
         (json!({"region": at, "match": null}), "match"),
@@ -1309,6 +1991,10 @@ fn the_handler_checks_the_argument_rules_the_schema_states() {
         (json!({"region": at, "layers": null}), "layers"),
         (json!({"region": at, "references": null}), "references"),
         (json!({"region": at, "geometry": null}), "geometry"),
+        (
+            json!({"region": at, "expand_groups": null}),
+            "expand_groups",
+        ),
         (json!({"region": at, "limit": null}), "limit"),
     ] {
         let Err(result) = parse(&args) else {
@@ -1361,7 +2047,7 @@ async fn zones_are_listed_by_uuid_with_their_kind_and_rows() {
     assert_eq!(body["crossing_count"], 0);
     assert_eq!(
         body["zones"][1],
-        json!({"uuid": ZONE_GND, "kind": "copper", "name": "ZONE_GND", "net": "GND",
+        json!({"uuid": ZONE_GND, "group": null, "kind": "copper", "name": "ZONE_GND", "net": "GND",
             "layers": ["F.Cu"], "locked": false})
     );
     assert_eq!(body["zones"][0]["layers"], json!(["F.Cu", "B.Cu"]));
@@ -1371,7 +2057,7 @@ async fn zones_are_listed_by_uuid_with_their_kind_and_rows() {
     // A rule area is a zone of its own kind, and has no net.
     assert_eq!(
         body["zones"][4],
-        json!({"uuid": RULE_AREA, "kind": "rule_area", "name": "RULE_AREA",
+        json!({"uuid": RULE_AREA, "group": null, "kind": "rule_area", "name": "RULE_AREA",
             "layers": ["F.Cu", "B.Cu"], "locked": false})
     );
     assert_eq!(body["zones"][3]["locked"], true);
@@ -2157,7 +2843,7 @@ async fn texts_are_listed_with_their_text_anchor_and_angle_and_their_lock() {
     assert_eq!(uuids(&body, "text_boxes"), [TEXT_BOX]);
     assert_eq!(
         body["texts"][2],
-        json!({"uuid": TEXT_LEFT_30, "layer": "F.SilkS", "text": "LEFT 30", "x": 87.0,
+        json!({"uuid": TEXT_LEFT_30, "group": null, "layer": "F.SilkS", "text": "LEFT 30", "x": 87.0,
             "y": 104.0, "rotation": 30.0, "locked": false})
     );
     assert_eq!(body["texts"][1]["text"], "LINE 1\nLINE 2");
@@ -2165,7 +2851,7 @@ async fn texts_are_listed_with_their_text_anchor_and_angle_and_their_lock() {
     assert_eq!(body["texts"][4]["layer"], "B.SilkS");
     assert_eq!(
         body["text_boxes"][0],
-        json!({"uuid": TEXT_BOX, "layer": "F.SilkS", "text": "TEXT BOX", "rotation": 0.0,
+        json!({"uuid": TEXT_BOX, "group": null, "layer": "F.SilkS", "text": "TEXT BOX", "rotation": 0.0,
             "top_left": {"x": 84.0, "y": 130.0}, "bottom_right": {"x": 94.0, "y": 134.0},
             "locked": false})
     );
@@ -2621,7 +3307,7 @@ async fn layers_reach_a_graphical_zone_on_a_layer_that_is_not_copper() {
 }
 
 #[tokio::test]
-async fn the_dimension_the_points_and_the_group_stay_counted_and_are_never_listed() {
+async fn the_dimension_and_the_points_stay_counted_and_are_never_listed() {
     let scene = Scene::new(Kicad::query_board()).await;
     // Everything of the board lies in this region.
     let body = scene
@@ -2629,16 +3315,14 @@ async fn the_dimension_the_points_and_the_group_stay_counted_and_are_never_liste
         .await;
     assert_eq!(uuids(&body, "graphics").len(), 7, "{body}");
     assert_eq!(uuids(&body, "tracks"), [Q_TRACK]);
-    assert_eq!(
-        body["not_covered"],
-        json!({"dimensions": 1, "groups": 1, "points": 2})
-    );
+    assert_eq!(body["not_covered"], json!({"dimensions": 1, "points": 2}));
     assert_eq!(body["complete"], false);
-    // A point and its group, a track crossing the region's edge: the point's
-    // box lies inside, the group's box meets it.
+    // A point in a group, a track of it crossing the region's edge: the
+    // point's box lies inside.
     let near = region([109.0, 134.0, 111.0, 136.0]);
     let body = scene.query(json!({"region": near})).await;
-    assert_eq!(body["not_covered"], json!({"groups": 1, "points": 1}));
+    assert_eq!(body["not_covered"], json!({"points": 1}));
+    assert_eq!(body["groups"], json!([]));
     assert_eq!(body["total"], 0);
     assert_eq!(body["crossing_count"], 1);
     let body = scene
@@ -2678,20 +3362,54 @@ async fn a_kicad_that_will_not_list_points_leaves_them_unavailable() {
     assert_eq!(unavailable.len(), 1, "{body}");
     assert_eq!(unavailable[0]["class"], "points");
     assert_eq!(unavailable[0]["reason"], "refused");
-    assert_eq!(body["not_covered"], json!({"dimensions": 1, "groups": 1}));
+    assert_eq!(body["not_covered"], json!({"dimensions": 1}));
     assert_eq!(body["complete"], false);
 }
 
+/// The query board's group holds a board point and a track, KiCad's own
+/// capture: the point is a class this answer counts and never lists, so a
+/// region over both leaves the group not whole, and a KiCad that will not list
+/// points leaves it unread.
 #[tokio::test]
-async fn only_the_groups_stay_not_covered_where_texts_graphics_and_zones_are_listed() {
+async fn a_board_point_in_a_group_is_a_member_this_answer_does_not_list() {
+    let scene = Scene::new(Kicad::query_board()).await;
+    let body = scene
+        .query(json!({"region": region([104.0, 134.0, 121.0, 136.0])}))
+        .await;
+    assert_eq!(uuids(&body, "tracks"), [Q_TRACK]);
+    assert_eq!(body["tracks"][0]["group"], Q_GROUP);
+    assert_eq!(body["not_covered"], json!({"points": 1}));
+    let held = group(&body, Q_GROUP);
+    assert_eq!(held["whole"], false);
+    assert_eq!(
+        held["missing"],
+        json!([{"uuid": Q_POINT_GROUPED, "class": "points", "reason": "not_listed"}])
+    );
+    assert_eq!(body["complete"], false);
+    let scene = Scene::refusing(
+        Kicad::query_board(),
+        vec![Kot::KotPcbGenerator, Kot::KotPcbPoint],
+    )
+    .await;
+    let body = scene
+        .query(json!({"region": region([104.0, 134.0, 121.0, 136.0])}))
+        .await;
+    assert_eq!(
+        group(&body, Q_GROUP)["missing"],
+        json!([{"uuid": Q_POINT_GROUPED, "class": null, "reason": "unread"}])
+    );
+}
+
+#[tokio::test]
+async fn nothing_listed_stays_not_covered_and_a_region_over_the_whole_board_is_complete() {
     let scene = Scene::new(Kicad::board()).await;
     // Everything on the board lies in this region, text, text box,
     // graphics and zones included.
     let body = scene
         .query(json!({"region": region([79.0, 79.0, 163.0, 143.0])}))
         .await;
-    assert_eq!(body["not_covered"], json!({"groups": 9}), "{body}");
-    assert_eq!(body["complete"], false);
+    assert_eq!(body["not_covered"], json!({}), "{body}");
+    assert_eq!(body["complete"], true, "{body}");
 }
 
 #[tokio::test]
@@ -2701,13 +3419,14 @@ async fn texts_then_text_boxes_then_graphics_by_uuid_and_a_limit_cuts_them_first
     let body = scene
         .query(json!({"region": board, "kinds": ["graphic", "text", "text_box"]}))
         .await;
-    // One tool call reads the board text, the three kinds in one request,
-    // every box in one request, and the board text again.
+    // One tool call reads the board text, the three kinds in one request, the
+    // groups in another, every box in one request, and the board text again.
     let sent = scene.sent();
     assert_eq!(
         sent,
         [
             "SaveDocumentToString",
+            "GetItems",
             "GetItems",
             "GetBoundingBox",
             "SaveDocumentToString"

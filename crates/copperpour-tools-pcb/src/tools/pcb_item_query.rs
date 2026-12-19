@@ -120,7 +120,7 @@
 //!   lists it.
 //!
 //! The region is closed: an item that touches its edge from outside meets it.
-//! Dimensions, tables, barcodes, reference images, points, groups and the
+//! Dimensions, tables, barcodes, reference images, points and the
 //! other classes KiCad lists are not listed; when `kinds` is left out, they are
 //! counted in `not_covered` by their own KiCad box, so an answer never reads as
 //! a complete block when it is not. A board's points (`PCB_POINT`, which
@@ -129,20 +129,46 @@
 //! the answer names `points` in `unavailable`. Under `contained`, an item
 //! counts when its box lies inside the region. Under
 //! `intersecting`, it counts when its box meets the region, so an outline drawn
-//! around the region counts too. A group counts whenever its box meets the
-//! region, under either match, as its membership is not reported. KiCad 10
-//! declines to list generators (measured on 10.0.8); they are named
-//! `unavailable` only when the board text holds a `(generated …)` block, a
-//! tuning pattern. `complete` speaks for the block: a filter makes it false.
-//! The board text is read before and after the items, and a change between is a
+//! around the region counts too. KiCad 10 declines to list generators
+//! (measured on 10.0.8); they are named `unavailable` only when the board text
+//! holds a `(generated …)` block, a tuning pattern. `complete` speaks for the
+//! block: a filter makes it false, and so does a group that is not whole. The
+//! board text is read before and after the items, and a change between is a
 //! conflict.
+//!
+//! Groups are not items (cites in this paragraph at KiCad 10.0.8): each row
+//! names the group that holds it, read from `Group.items`. An item's `parent`
+//! is its container, the board or a footprint, never a group
+//! (`pcbnew/pcb_track.cpp:418-419`, `pcbnew/pcb_shape.cpp:95-98`,
+//! `pcbnew/pcb_text.cpp:130-133`, `pcbnew/zone.cpp:273-276`,
+//! `pcbnew/footprint.cpp:316-317`, `pcbnew/pcb_group.cpp:73-76`), and a
+//! group's `items` are its own member set (`pcbnew/pcb_group.cpp:67-71`).
+//! KiCad lists only `board->Groups()`
+//! (`pcbnew/api/api_handler_pcb.cpp:702-709`), so a tuning pattern, a generator
+//! (`pcbnew/generators/pcb_tuning_pattern.h:90`) and so a group
+//! (`pcbnew/pcb_generator.h:43`) that the board keeps apart
+//! (`pcbnew/board.cpp:1347-1351`), is not among them. KiCad keeps an item in
+//! one group and refuses a group inside itself (`common/eda_group.cpp:65-74`;
+//! the file parser adds through it, `pcbnew/pcb_io/kicad_sexpr/
+//! pcb_io_kicad_sexpr_parser.cpp:1645-1646`), so each walk over the groups stops
+//! at a group it has seen. `groups` has an entry for each group that holds a
+//! shown row, directly or through the groups inside it: `whole` when every
+//! member is a shown row or a group inside it that is whole, else with its
+//! `missing` members, which are items; one no list holds, a tuning pattern say,
+//! is `unread`. A member's `class` is its `kinds` value when this answer lists
+//! the class (`track`), the key `not_covered` uses when it does not
+//! (`points`), and null when `unread`. KiCad's selection takes a member's top
+//! level group in its place (`PCB_SELECTION_TOOL::FilterCollectorForHierarchy`,
+//! `pcbnew/tools/pcb_selection_tool.cpp:4733-4745`), its window selection only a
+//! group whose box lies inside (the same file, 1504 and 1534-1535);
+//! `expand_groups` lists the rest of that group and each group inside one of
+//! those, the region waived and the filters kept; under `limit` the matches
+//! come first, the expanded rows after them.
 
 use super::pcb_copper_check::{
     flatten_arc, footprint_reference, ring_points, Point, ARC_CHORD_ERROR_NM,
 };
-use super::pcb_item_transform::{
-    angle_of, graphic_row, group_id, hatched_ids, read_groups, zone_locked,
-};
+use super::pcb_item_transform::{angle_of, decode_groups, graphic_row, hatched_ids, zone_locked};
 use super::pcb_via_positions::snapshot;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
@@ -157,7 +183,7 @@ use copperpour_ipc::builders::{
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi::board::types::{
     zone::Settings as ZoneSettings, Arc, BoardGraphicShape, BoardLayer, BoardText, BoardTextBox,
-    FootprintInstance, Track, Via, Zone, ZoneType,
+    FootprintInstance, Group, Track, Via, Zone, ZoneType,
 };
 use copperpour_ipc::proto::kiapi::common::types::{
     graphic_shape::Geometry, poly_line_node::Geometry as NodeGeometry, Box2, DocumentSpecifier,
@@ -208,6 +234,8 @@ const LISTED_HERE: [&str; 8] = [
     "shapes",
 ];
 const LIMIT: i64 = super::pcb_board_outline::COORDINATE_LIMIT_NM;
+/// Most missing members a group names.
+const MISSING_SHOWN: usize = 20;
 
 pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
@@ -232,13 +260,15 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          left out), layers (any layer the board has; a via by its drill span, a zone by any of \
          its layers), references (footprints); a footprint's pads and graphics are never \
          listed apart from it. crossing_count counts the items that meet the region without \
-         lying inside it, a zone around the region among them. Without kinds, not_covered \
-         counts the dimensions, points, groups and other items by their KiCad box: inside the \
-         region under contained, meeting it under intersecting, and a group meeting it under \
-         either. complete is true only with no filter, nothing counted, no class unavailable \
-         and no cut by limit. The board text is read before and after the items; a change \
-         between is a conflict. geometry adds boxes, diameters, spans, widths, fill and \
-         polygons. Reads only.",
+         lying inside it, a zone around the region among them. Each row names its group; \
+         groups lists each, with its missing members by class and reason; expand_groups also \
+         lists the rest of each top-level group as expanded rows after the matches. Without \
+         kinds, not_covered counts the dimensions, points and other items by their KiCad box: \
+         inside the region under contained, meeting it under intersecting. complete is true \
+         only with no filter, nothing counted, no class unavailable, no cut by limit and every \
+         group whole. The board text is read before and after the items; a change between is \
+         a conflict. geometry adds boxes, diameters, spans, widths, fill and polygons. Reads \
+         only.",
         json!({
             "type": "object",
             "properties": {
@@ -260,6 +290,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 "layers": { "type": "array", "items": { "type": "string" }, "description": "Layers of the board, as F.Cu or F.SilkS" },
                 "references": { "type": "array", "items": { "type": "string" } },
                 "geometry": { "type": "boolean", "default": false },
+                "expand_groups": { "type": "boolean", "default": false, "description": "Also list the other members of each listed row's top-level group, outside the region too, each as expanded with a relation; filters still apply, and limit cuts them after the matches" },
                 "limit": { "type": "integer", "minimum": 0, "description": "Most items listed (default 200)" }
             },
             "required": ["board", "region"]
@@ -688,6 +719,7 @@ struct Query {
     layers: Vec<BoardLayer>,
     references: Vec<String>,
     geometry: bool,
+    expand_groups: bool,
     limit: usize,
 }
 
@@ -789,6 +821,11 @@ fn parse(args: &Value) -> Refusal<Query> {
         Some(Value::Bool(value)) => *value,
         Some(_) => return Err(invalid_arg("geometry", "must be true or false")),
     };
+    let expand_groups = match args.get("expand_groups") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(invalid_arg("expand_groups", "must be true or false")),
+    };
     let limit = response_limit(args, 200)?;
     Ok(Query {
         region,
@@ -798,6 +835,7 @@ fn parse(args: &Value) -> Refusal<Query> {
         layers,
         references,
         geometry,
+        expand_groups,
         limit,
     })
 }
@@ -854,6 +892,10 @@ struct Read {
     /// The UUIDs the board text gives a hatch fill, which KiCad's API sends
     /// unfilled; read once, when a graphic row first needs them.
     hatches: OnceLock<Option<BTreeSet<String>>>,
+    /// The board's groups, by KIID.
+    groups: BTreeMap<String, Group>,
+    /// The group that holds each member directly, by the member's KIID.
+    holders: BTreeMap<String, String>,
     unavailable: Vec<copperpour_ipc::IpcUnavailableItemClass>,
 }
 
@@ -973,17 +1015,17 @@ fn read(
         .collect();
     let (others, unavailable) = if query.kinds.is_empty() {
         let listed = client.list_board_items_in(document.clone(), &LISTED_HERE)?;
-        let mut others = listed.ids;
-        others.extend(
-            read_groups(client, document)?
-                .values()
-                .map(|group| ("groups".to_string(), group_id(group))),
-        );
+        let others = listed.ids;
         measured.extend(others.iter().map(|(_, id)| id.clone()));
         (Some(others), listed.unavailable)
     } else {
         (None, Vec::new())
     };
+    // A missing payload cannot establish that an item is in no group.
+    let groups = decode_groups(
+        client.get_items_of_types_verified_in(document.clone(), &[Kot::KotPcbGroup])?,
+    )?;
+    let holders = holders_of(&groups);
     let boxes = client.get_item_boxes_in(document.clone(), &measured)?;
     if snapshot(client, document)? != contents {
         return Ok(Err(CallToolResult::error_kind(
@@ -1000,6 +1042,8 @@ fn read(
         others,
         tree: OnceLock::new(),
         hatches: OnceLock::new(),
+        groups,
+        holders,
         unavailable,
     }))
 }
@@ -1030,6 +1074,20 @@ impl Read {
             .ok_or_else(|| anyhow::anyhow!("the board text could not be read"))?;
         Ok(hatches.contains(id))
     }
+}
+
+/// The group that holds each member directly. KiCad keeps an item in one
+/// group and refuses a group inside itself (`common/eda_group.cpp:65-74`, at
+/// 10.0.8); every walk over this map stops at a group it has seen, so it ends
+/// on any input.
+fn holders_of(groups: &BTreeMap<String, Group>) -> BTreeMap<String, String> {
+    let mut holders = BTreeMap::new();
+    for (id, group) in groups {
+        for member in &group.items {
+            holders.insert(member.value.clone(), id.clone());
+        }
+    }
+    holders
 }
 
 fn xy(p: Option<Vector2>) -> (f64, f64) {
@@ -1115,8 +1173,26 @@ fn box_json(bounds: &Box2) -> Value {
 struct Row {
     kind: usize,
     key: (String, String),
-    relation: Relation,
+    /// `None` when the item lies outside the region.
+    relation: Option<Relation>,
+    /// Listed only because `expand_groups` asked for the rest of its group.
+    expanded: bool,
     row: Map<String, Value>,
+}
+
+/// An item's kind, as `kinds` names it.
+fn kind_name(item: &Item) -> &'static str {
+    KINDS[match item {
+        Item::Footprint(_) => 0,
+        Item::Via(_) => 1,
+        Item::Track(_) => 2,
+        Item::Arc(_) => 3,
+        Item::Zone(_) => 4,
+        Item::Text(_) => 5,
+        Item::TextBox(_) => 6,
+        Item::Graphic(_) => 7,
+    }]
+    .0
 }
 
 fn net_of(net: Option<&copperpour_ipc::proto::kiapi::board::types::Net>) -> &str {
@@ -1130,6 +1206,7 @@ fn row_of(id: &str, item: &Item, read: &Read, query: &Query) -> anyhow::Result<O
         |layer: i32| query.layers.is_empty() || query.layers.iter().any(|l| *l as i32 == layer);
     let mut row = Map::new();
     row.insert("uuid".into(), json!(id));
+    row.insert("group".into(), json!(read.holders.get(id)));
     let (kind, key, relation) = match item {
         Item::Footprint(footprint) => {
             let reference = footprint_reference(footprint);
@@ -1416,12 +1493,131 @@ fn row_of(id: &str, item: &Item, read: &Read, query: &Query) -> anyhow::Result<O
             (7, (String::new(), id.to_string()), relation)
         }
     };
-    Ok(relation.map(|relation| Row {
+    Ok(Some(Row {
         kind,
         key,
         relation,
+        expanded: false,
         row,
     }))
+}
+
+/// The top level group that holds `id`, if a group does.
+fn top_group(holders: &BTreeMap<String, String>, id: &str) -> Option<String> {
+    let mut top = holders.get(id)?;
+    let mut seen = BTreeSet::from([id, top.as_str()]);
+    while let Some(next) = holders.get(top) {
+        if !seen.insert(next) {
+            break;
+        }
+        top = next;
+    }
+    Some(top.clone())
+}
+
+/// Each group that holds a shown row, directly or through the groups inside
+/// it, and each group inside one of those, by UUID; and whether every one is
+/// whole: no member missing and every group inside it whole. A member item
+/// that is not shown is missing: `outside` (read, but outside the region, the
+/// match or the filters), `cut` (by `limit`), `not_listed` (a class KiCad
+/// lists that this answer does not list) or `unread` (in no list this read
+/// took, which `kinds` can cause).
+fn group_entries(read: &Read, shown: &BTreeSet<&str>, cut: &BTreeSet<&str>) -> (Vec<Value>, bool) {
+    let mut listed: BTreeSet<&str> = BTreeSet::new();
+    for id in shown {
+        let mut up = *id;
+        while let Some(group) = read.holders.get(up) {
+            if !listed.insert(group) {
+                break;
+            }
+            up = group;
+        }
+    }
+    let mut pending: Vec<&str> = listed.iter().copied().collect();
+    while let Some(id) = pending.pop() {
+        for member in &read.groups[id].items {
+            let member = member.value.as_str();
+            if read.groups.contains_key(member) && listed.insert(member) {
+                pending.push(member);
+            }
+        }
+    }
+    let classes: BTreeMap<&str, &str> = read
+        .others
+        .iter()
+        .flatten()
+        .map(|(class, id)| (id.as_str(), class.as_str()))
+        .collect();
+    let mut missing: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    let mut inner: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for id in &listed {
+        let mut members: Vec<&str> = read.groups[*id]
+            .items
+            .iter()
+            .map(|member| member.value.as_str())
+            .collect();
+        members.sort_unstable();
+        let (gone, kept) = (missing.entry(id).or_default(), inner.entry(id).or_default());
+        for member in members.into_iter().filter(|member| !shown.contains(member)) {
+            let (class, reason) = if read.groups.contains_key(member) {
+                kept.push(member);
+                continue;
+            } else if let Some(item) = read.items.get(member) {
+                let reason = if cut.contains(member) {
+                    "cut"
+                } else {
+                    "outside"
+                };
+                (json!(kind_name(item)), reason)
+            } else if let Some(class) = classes.get(member) {
+                (json!(class), "not_listed")
+            } else {
+                (Value::Null, "unread")
+            };
+            gone.push(json!({"uuid": member, "class": class, "reason": reason}));
+        }
+    }
+    // A group on the path already is taken as whole: its own members decide.
+    fn whole<'a>(
+        id: &'a str,
+        missing: &BTreeMap<&str, Vec<Value>>,
+        inner: &BTreeMap<&'a str, Vec<&'a str>>,
+        path: &mut BTreeSet<&'a str>,
+    ) -> bool {
+        if !path.insert(id) {
+            return true;
+        }
+        let whole = missing[id].is_empty()
+            && inner[id]
+                .iter()
+                .all(|member| whole(member, missing, inner, path));
+        path.remove(id);
+        whole
+    }
+    let entries: Vec<(&str, bool)> = listed
+        .iter()
+        .map(|id| (*id, whole(id, &missing, &inner, &mut BTreeSet::new())))
+        .collect();
+    let all_whole = entries.iter().all(|(_, whole)| *whole);
+    let values = entries
+        .into_iter()
+        .map(|(id, whole)| {
+            let group = &read.groups[id];
+            let named = BoundedList::new(&missing[id], MISSING_SHOWN);
+            json!({
+                "uuid": id,
+                "name": group.name,
+                "locked": locked(group.locked),
+                "group": read.holders.get(id),
+                "whole": whole,
+                "missing_count": named.count,
+                "missing_shown": named.shown,
+                "missing_truncated": named.truncated,
+                "missing": named.items,
+            })
+        })
+        .collect();
+    (values, all_whole)
 }
 
 fn answer(board: &Path, query: &Query, read: Read) -> anyhow::Result<Value> {
@@ -1434,10 +1630,27 @@ fn answer(board: &Path, query: &Query, read: Read) -> anyhow::Result<Value> {
     rows.sort_by(|a, b| (a.kind, &a.key).cmp(&(b.kind, &b.key)));
     let crossing_count = rows
         .iter()
-        .filter(|row| row.relation == Relation::Crossing)
+        .filter(|row| row.relation == Some(Relation::Crossing))
         .count();
-    if query.matching == Match::Contained {
-        rows.retain(|row| row.relation == Relation::Inside);
+    let (mut rows, rest): (Vec<Row>, Vec<Row>) =
+        rows.into_iter().partition(|row| match query.matching {
+            Match::Contained => row.relation == Some(Relation::Inside),
+            Match::Intersecting => row.relation.is_some(),
+        });
+    if query.expand_groups {
+        // The rest of each listed row's top level group, wherever it lies;
+        // the filters have already left out what they exclude.
+        let tops: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|row| top_group(&read.holders, &row.key.1))
+            .collect();
+        rows.extend(rest.into_iter().filter_map(|mut row| {
+            let top = top_group(&read.holders, &row.key.1)?;
+            row.expanded = tops.contains(&top);
+            row.expanded.then_some(row)
+        }));
+        // `limit` cuts the expanded rows before any match.
+        rows.sort_by(|a, b| (a.expanded, a.kind, &a.key).cmp(&(b.expanded, b.kind, &b.key)));
     }
     let listed = BoundedList::new(&rows, query.limit);
     let mut lists: [Vec<Value>; 8] = Default::default();
@@ -1446,11 +1659,21 @@ fn answer(board: &Path, query: &Query, read: Read) -> anyhow::Result<Value> {
         if row.kind == ZONES {
             fields.insert("locked".into(), read.zone_lock(&row.key.1));
         }
-        if query.matching == Match::Intersecting {
-            fields.insert("relation".into(), json!(row.relation.as_str()));
+        if row.expanded || query.matching == Match::Intersecting {
+            let relation = row.relation.map_or("outside", Relation::as_str);
+            fields.insert("relation".into(), json!(relation));
+        }
+        if row.expanded {
+            fields.insert("expanded".into(), json!(true));
         }
         lists[row.kind].push(Value::Object(fields));
     }
+    let shown: BTreeSet<&str> = listed.items.iter().map(|row| row.key.1.as_str()).collect();
+    let cut: BTreeSet<&str> = rows[listed.shown..]
+        .iter()
+        .map(|row| row.key.1.as_str())
+        .collect();
+    let (groups, groups_whole) = group_entries(&read, &shown, &cut);
     let mut held: BTreeMap<&str, usize> = BTreeMap::new();
     for item in read.items.values() {
         if let Item::Footprint(footprint) = item {
@@ -1459,7 +1682,7 @@ fn answer(board: &Path, query: &Query, read: Read) -> anyhow::Result<Value> {
     }
     // A shown reference that another footprint of the board also holds,
     // wherever it lies; an empty reference names nothing.
-    let mut duplicate_references: Vec<&str> = listed
+    let duplicate_references: BTreeSet<&str> = listed
         .items
         .iter()
         .filter(|row| row.kind == 0)
@@ -1467,7 +1690,6 @@ fn answer(board: &Path, query: &Query, read: Read) -> anyhow::Result<Value> {
         .filter(|reference| !reference.is_empty())
         .filter(|reference| held.get(reference).is_some_and(|n| *n > 1))
         .collect();
-    duplicate_references.dedup();
     let not_covered = read.others.as_ref().map(|others| {
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for (class, id) in others {
@@ -1475,7 +1697,7 @@ fn answer(board: &Path, query: &Query, read: Read) -> anyhow::Result<Value> {
                 continue;
             };
             let corners = box_corners(bounds);
-            let counted = if query.matching == Match::Contained && class != "groups" {
+            let counted = if query.matching == Match::Contained {
                 query.region.holds(corners)
             } else {
                 query.region.meets(corners)
@@ -1500,6 +1722,7 @@ fn answer(board: &Path, query: &Query, read: Read) -> anyhow::Result<Value> {
         query.nets.is_empty() && query.layers.is_empty() && query.references.is_empty();
     let complete = unfiltered
         && !listed.truncated
+        && groups_whole
         && unavailable.is_empty()
         && not_covered.as_ref().is_some_and(BTreeMap::is_empty);
     let mut body = json!({
@@ -1519,6 +1742,7 @@ fn answer(board: &Path, query: &Query, read: Read) -> anyhow::Result<Value> {
         "texts": lists[5],
         "text_boxes": lists[6],
         "graphics": lists[7],
+        "groups": groups,
         "duplicate_references": duplicate_references,
         "not_covered": not_covered,
         "unavailable": read.others.as_ref().map(|_| {
