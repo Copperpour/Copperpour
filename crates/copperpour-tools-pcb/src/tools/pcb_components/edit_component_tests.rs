@@ -1297,4 +1297,6 @@ async fn find_component_reports_the_kiid_of_a_unique_reference() {
     let body: serde_json::Value = serde_json::from_str(&text(&result)).unwrap();
     assert_eq!(body["reference"], "C1", "{body}");
     assert_eq!(body["kiid"], "fp-1", "{body}");
+    assert_eq!(body["sources"]["component"], "ipc", "{body}");
+    assert_eq!(body["source_evidence"]["board_state"], "ipc", "{body}");
 }

@@ -446,12 +446,18 @@ pub(super) async fn handle_list_board_footprint_graphics(
         .filter(|g| layer_filter.as_deref().is_none_or(|l| g.layer == l))
         .collect();
 
-    Ok(CallToolResult::json(&json!({
+    let mut body = json!({
         "count": graphics.len(),
         "reference": reference,
         "coordinates": if board_coordinates { "board" } else { "footprint" },
         "graphics": graphics,
-    })))
+    });
+    crate::tools::board_source::provenance(
+        &mut body,
+        json!({ "graphics": crate::tools::board_source::FROM_IPC }),
+        crate::tools::board_source::live_evidence(),
+    );
+    Ok(CallToolResult::json(&body))
 }
 
 pub(super) async fn handle_edit_board_footprint_graphic(

@@ -265,9 +265,13 @@ pub(super) async fn handle_query_traces(
         })
         .collect();
 
-    Ok(CallToolResult::json(
-        &json!({ "count": items.len(), "traces": items }),
-    ))
+    let mut body = json!({ "count": items.len(), "traces": items });
+    crate::tools::board_source::provenance(
+        &mut body,
+        json!({ "traces": crate::tools::board_source::FROM_IPC }),
+        crate::tools::board_source::live_evidence(),
+    );
+    Ok(CallToolResult::json(&body))
 }
 
 pub(super) async fn handle_modify_trace(

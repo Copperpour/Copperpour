@@ -167,6 +167,8 @@ async fn query_vias_reads_every_via_and_filters_by_net() {
     assert_eq!(gnd["vias"][0]["drill"], json!(0.3));
     assert_eq!(gnd["vias"][0]["pad_size"], json!(0.6));
     assert_eq!(gnd["vias"][0]["via_type"], json!("through"));
+    assert_eq!(gnd["sources"]["vias"], "ipc", "{gnd}");
+    assert_eq!(gnd["source_evidence"]["board_state"], "ipc", "{gnd}");
 }
 
 #[tokio::test]

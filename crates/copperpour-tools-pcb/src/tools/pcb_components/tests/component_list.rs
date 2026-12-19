@@ -138,6 +138,8 @@ async fn each_row_names_the_sheet_its_symbol_is_on() {
         .map(|(reference, sheet_name)| (json!(reference), sheet_name))
     );
     assert_eq!(body["count"], json!(14), "{body}");
+    assert_eq!(body["sources"]["components"], "ipc", "{body}");
+    assert_eq!(body["source_evidence"]["board_state"], "ipc", "{body}");
 }
 
 /// Given without its closing `/`, a sheet lists the sheets below it too.

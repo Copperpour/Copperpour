@@ -538,6 +538,8 @@ async fn net_reader_reports_observed_nets() {
         ]),
         "{body}"
     );
+    assert_eq!(body["sources"]["nets"], "ipc", "{body}");
+    assert_eq!(body["source_evidence"]["board_state"], "ipc", "{body}");
 }
 
 #[tokio::test]

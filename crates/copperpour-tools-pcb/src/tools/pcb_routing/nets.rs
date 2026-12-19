@@ -141,9 +141,13 @@ pub(super) async fn handle_get_nets_list(
         .iter()
         .map(|n| json!({ "name": n.name, "netcode": n.netcode }))
         .collect();
-    Ok(CallToolResult::json(
-        &json!({ "count": items.len(), "nets": items }),
-    ))
+    let mut body = json!({ "count": items.len(), "nets": items });
+    crate::tools::board_source::provenance(
+        &mut body,
+        json!({ "nets": crate::tools::board_source::FROM_IPC }),
+        crate::tools::board_source::live_evidence(),
+    );
+    Ok(CallToolResult::json(&body))
 }
 
 #[cfg(test)]
