@@ -246,22 +246,34 @@ KiCad's exporter grows them, and recorded in the manifest with their drill. A no
 slot is a keep-out `path` of its oval in the Rust writer's image, recorded with its length
 and direction; native adoption refuses a board with one.
 They retain main’s multilayer, both-side and
-copper-plane support. Rule areas, custom `.kicad_dru` files, nonuniform per-layer
-pad geometry and other unsupported manifest features remain refused. A native
-exporter cannot bypass those checks. Custom rules are refused because neither
-exporter carries them to the router, so Copperpour cannot vouch for routes
-against them.
+copper-plane support. Rule areas, a custom `.kicad_dru` file that does not parse,
+nonuniform per-layer pad geometry and other unsupported manifest features remain
+refused. A native exporter cannot bypass those checks. Neither exporter writes
+custom rules into the DSN.
 
-The exception is a rules file whose every rule binds only pads. Each rule must
+No route can break a rules file whose every rule binds only pads. Each rule must
 have only `annular_width`, `hole_size` or `silk_clearance` constraints, no layer
 clause, and a condition made only of `A.Type == 'Pad'` and `A.Pad_Type == '…'`
 tests joined by `&&`. A route adds tracks and vias and never adds, moves or
 resizes a pad, its hole or silkscreen, so it cannot break such a rule. The
 condition is matched as text, not evaluated. The export lists the accepted rules
 in `custom_rules_not_carried` and records their names and the file's SHA-256 in
-the manifest (`router_invariant_rules`, schema 7). `plan_specctra_ses_import`
-and `apply_specctra_ses` refuse the session once that file has changed or is
-gone, and the candidate DRC still checks every rule.
+the manifest (`router_invariant_rules`, schema 7).
+
+Any other rules file goes to the router itself. The export lists its rules in
+`custom_rules_for_router` and records them with the file's SHA-256 in the
+manifest (`custom_rules_for_router`, schema 10). `route_specctra_dsn` uploads
+the `.kicad_dru` named like the project it reads, of either kind, unchanged,
+when the Freerouting JAR lists `upload_job_kicad_file`
+(freerouting/freerouting#1278), which reads it as the job's rules. A JAR
+without it would route without them, so the call is refused (`plan_blocked`);
+a pad-only file is not sent to such a JAR and is named in
+`project_rules.not_applied`. A file that does not parse is refused before
+routing. How Freerouting applies each rule is Freerouting's.
+
+Either way, `plan_specctra_ses_import` and `apply_specctra_ses` refuse the
+session once that file has changed or is gone, and the candidate DRC still
+checks every rule.
 
 | `native_bridge_mode` | Export order after shared checks |
 |---|---|

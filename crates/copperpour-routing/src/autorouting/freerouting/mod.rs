@@ -477,7 +477,7 @@ pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>(
                     "optimizer_improvement_threshold": { "type": "number", "minimum": 0, "maximum": 100, "description": "Stop optimizing after a pass that improves the optimizer score by less than this many percent (Freerouting's default 2.5). Lower it to keep optimizing for smaller gains, down to 0.1 (0 is sent as given). Values above 0 and below 0.1 are refused: Freerouting reads them as fractions and multiplies them by 100." },
                     "plane_nets": { "type": "array", "items": { "type": "string" }, "description": "Net names Freerouting treats as power-plane nets (its plane_nets): plane routing mode and cheaper vias to the plane. A (plane ...) declared in the DSN already marks its net the same way." },
                     "plane_as_obstacle": { "type": "boolean", "description": "Whether copper pours block foreign traces (Freerouting's plane_as_obstacle, default false)." },
-                    "project_path": { "type": "string", "description": "KiCad .kicad_pro whose design rules apply. By default, the only .kicad_pro next to the DSN, else the only one in its parent folder; with several, none is guessed. Its min_copper_edge_clearance, min_hole_to_hole and min_hole_clearance (mm) are sent as Freerouting's copper_to_edge_clearance_um, hole_to_hole_um and hole_clearance_um, which the DSN does not carry; a rule at 0 is left to Freerouting's default. router_settings and the named arguments win over them. A project that is named or found but cannot be read is refused before routing. A rule the JAR does not apply is listed in project_rules.not_applied, not refused." },
+                    "project_path": { "type": "string", "description": "KiCad .kicad_pro whose design rules apply. By default, the only .kicad_pro next to the DSN, else the only one in its parent folder; with several, none is guessed. Its min_copper_edge_clearance, min_hole_to_hole and min_hole_clearance (mm) are sent as Freerouting's copper_to_edge_clearance_um, hole_to_hole_um and hole_clearance_um, which the DSN does not carry; a rule at 0 is left to Freerouting's default. router_settings and the named arguments win over them. A project that is named or found but cannot be read is refused before routing. A rule the JAR does not apply is listed in project_rules.not_applied, not refused. Its .kicad_dru, named like it, is uploaded unchanged when the JAR lists upload_job_kicad_file; without that tool, a file with a rule a route could break is refused (plan_blocked) and a pad-only one is listed in project_rules.not_applied. A .kicad_dru that does not parse is refused." },
                     "neck_to_min_track_width": { "type": "boolean", "description": "Also send the project's min_track_width as Freerouting's neck_width_um (default false), so a connection that fails at its net class width is retried at the minimum track width. The DSN only carries net class widths. Freerouting narrows the whole connection, on any net, power and mains classes included, and KiCad's DRC does not flag a track narrower than its net class: check power net widths after routing. Sent as if set in router_settings, so refused when Freerouting does not apply it; refused before routing when no project is read or its min_track_width is not above 0. An explicit router_settings.neck_width_um wins. The value sent is reported in project_rules.neck_width_um." },
                     "router_settings": { "type": "object", "additionalProperties": true, "description": "\
                         Any Freerouting router setting, in its JSON shape, passed through as given; the named arguments above are merged on top and win. \
@@ -724,6 +724,8 @@ struct ProjectRules {
     /// `neck_width_um` sent from `min_track_width`, at the caller's request
     /// (`neck_to_min_track_width`).
     neck_width_um: Option<f64>,
+    /// The project's custom rules file, `<project>.kicad_dru`, when it has one.
+    custom_rules: Option<mcp::CustomRulesFile>,
 }
 
 /// With `neck_to_min_track_width`, the `neck_width_um` to send: the project's
@@ -835,6 +837,49 @@ fn read_project_rules(project: RouteProject) -> Result<ProjectRules, CallToolRes
     }
 }
 
+/// The custom rules file KiCad keeps beside `project`, named like it, and
+/// why a route could break one of its rules, if one could. A file that
+/// cannot be read or does not parse is refused, as `export_specctra_dsn`
+/// refuses it.
+fn custom_rules_beside(
+    project: &Path,
+) -> anyhow::Result<Result<Option<mcp::CustomRulesFile>, CallToolResult>> {
+    use anyhow::Context as _;
+    let path = project.with_extension("kicad_dru");
+    if !path.is_file() {
+        return Ok(Ok(None));
+    }
+    let text = match copperpour_tool_api::tools::classify_required_file_read(
+        std::fs::read_to_string(&path).map_err(copperpour_sexp::SexpError::Io),
+        &path,
+        "Custom rules file",
+        "Save the custom rules as UTF-8 before routing",
+    )
+    .with_context(|| format!("read {}", path.display()))?
+    {
+        Ok(text) => text,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let checked = copperpour_tool_api::tools::dru_rules::check_rules(&text, &[]);
+    if let Some(fault) = checked.faults.first() {
+        let reason = format!(
+            "the custom rules file {} does not parse: {fault}",
+            path.display()
+        );
+        return Ok(Err(CallToolResult::error_kind(
+            ToolErrorKind::PlanBlocked {
+                operation: "route_specctra_dsn".to_string(),
+                reasons: vec![reason.clone()],
+            },
+            format!("{reason}. Fix any parse errors first. Nothing was routed."),
+        )));
+    }
+    Ok(Ok(Some(mcp::CustomRulesFile {
+        breakable: copperpour_tool_api::tools::dru_rules::router_invariant_rules(&text).err(),
+        path,
+    })))
+}
+
 /// `router_settings` with the `neck_width_um` taken from the project, sent
 /// as if the caller had set it: it asked for it, so Freerouting not applying
 /// it refuses the run, unlike a project rule.
@@ -868,6 +913,12 @@ pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
         Ok(project) => project,
         Err(refusal) => return Ok(refusal),
     };
+    if let Some(path) = &project.project_path {
+        project.custom_rules = match custom_rules_beside(path)? {
+            Ok(custom_rules) => custom_rules,
+            Err(refusal) => return Ok(refusal),
+        };
+    }
     project.neck_width_um = match neck_from_project(
         args["neck_to_min_track_width"].as_bool().unwrap_or(false),
         args["router_settings"].as_object(),
@@ -987,7 +1038,16 @@ pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
             ));
         }
     };
-    match mcp::route_local(&jar, &dsn, &ses_output, &settings, &project.sent).await {
+    match mcp::route_local(
+        &jar,
+        &dsn,
+        &ses_output,
+        &settings,
+        &project.sent,
+        project.custom_rules.as_ref(),
+    )
+    .await
+    {
         Ok(evidence) => Ok(CallToolResult::json(&route_response(
             &evidence,
             &project,
@@ -1130,7 +1190,8 @@ fn route_response(
             "sent": project.sent,
             "not_applied": evidence.project_rules_not_applied,
             "note": project.note,
-            "neck_width_um": project.neck_width_um
+            "neck_width_um": project.neck_width_um,
+            "custom_rules_path": project.custom_rules.as_ref().map(|rules| &rules.path)
         }
     })
 }
@@ -2520,6 +2581,58 @@ mod freerouting_tests {
         );
     }
 
+    /// The project's custom rules file is the `.kicad_dru` named like it
+    /// beside it: a rule a route can break is named, and a file whose every
+    /// rule binds only pads has none. A file that does not parse is refused
+    /// as `plan_blocked`, one that is not UTF-8 as `malformed_file`, as
+    /// `export_specctra_dsn` refuses them.
+    #[test]
+    fn the_custom_rules_file_is_read_beside_the_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("board.kicad_pro");
+        let read = || custom_rules_beside(&project).unwrap();
+        assert!(read().unwrap().is_none());
+
+        let rules = project.with_extension("kicad_dru");
+        std::fs::write(
+            &rules,
+            "(version 1)\n(rule \"wide\" (constraint clearance (min 0.3mm)))\n",
+        )
+        .unwrap();
+        let found = read().unwrap().expect("the rules file is read");
+        assert_eq!(found.path, rules);
+        assert_eq!(
+            found.breakable.as_deref(),
+            Some("rule 'wide' has a 'clearance' constraint, which a route can break")
+        );
+
+        std::fs::write(
+            &rules,
+            "(version 1)\n(rule \"silk\" (condition \"A.Type == 'Pad'\") \
+             (constraint silk_clearance (min 0.15mm)))\n",
+        )
+        .unwrap();
+        let found = read().unwrap().expect("the rules file is read");
+        assert_eq!(found.breakable, None);
+
+        std::fs::write(&rules, "(version 1)\n(rule unterminated").unwrap();
+        let error = response_json(&read().expect_err("refused"))["error"].clone();
+        assert_eq!(error["kind"], "plan_blocked", "{error}");
+        assert_eq!(error["operation"], "route_specctra_dsn", "{error}");
+        let reason = error["reasons"][0].as_str().unwrap();
+        assert!(
+            reason.starts_with(&format!(
+                "the custom rules file {} does not parse: ",
+                rules.display()
+            )),
+            "{error}"
+        );
+
+        std::fs::write(&rules, [0xff_u8]).unwrap();
+        let error = response_json(&read().expect_err("refused"))["error"].clone();
+        assert_eq!(error["kind"], "malformed_file", "{error}");
+    }
+
     #[test]
     fn the_answer_reports_the_project_rules_sent_and_not_applied() {
         let mut evidence = completed_job(Some(0));
@@ -2533,6 +2646,10 @@ mod freerouting_tests {
                 .clone(),
             min_track_width_um: Some(150.0),
             neck_width_um: Some(150.0),
+            custom_rules: Some(mcp::CustomRulesFile {
+                path: PathBuf::from("/work/board.kicad_dru"),
+                breakable: None,
+            }),
             ..ProjectRules::default()
         };
         let body = route_response(
@@ -2549,7 +2666,8 @@ mod freerouting_tests {
                 "sent": { "copper_to_edge_clearance_um": 500.0, "hole_to_hole_um": 250.0 },
                 "not_applied": ["hole_to_hole_um: not a Freerouting setting"],
                 "note": null,
-                "neck_width_um": 150.0
+                "neck_width_um": 150.0,
+                "custom_rules_path": "/work/board.kicad_dru"
             })
         );
         // A rule the JAR skipped does not fail a routed board.
