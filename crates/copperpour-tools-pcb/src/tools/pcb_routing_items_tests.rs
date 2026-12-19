@@ -1,12 +1,13 @@
-//! A fake KiCad holding routing, shared by the `set_routing_lock` and
-//! `delete_routing` served-dispatch tests.
+//! A fake KiCad holding routing, shared by the `set_routing_lock`,
+//! `delete_routing` and `set_routing_net` served-dispatch tests.
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::{
     board_document, spawn_kicad_holding_board_with_reply_override,
 };
-use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, Net};
+use copperpour_ipc::proto::kiapi::board::commands as board_commands;
+use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, Net, NetCode};
 use copperpour_ipc::proto::kiapi::common::commands;
 use copperpour_ipc::proto::kiapi::common::types::{
     Distance, ItemHeader, ItemRequestStatus, Kiid, Vector2,
@@ -32,6 +33,7 @@ pub(crate) const ROW1_VIA: &str = "a0000000-0000-4000-8000-000000000006";
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) items: BTreeMap<String, Item>,
+    pub(crate) nets: Vec<Net>,
     precommit: Option<BTreeMap<String, Item>>,
     /// Every request the client sent, the open-documents query included.
     pub(crate) requests: usize,
@@ -50,19 +52,29 @@ pub(crate) struct State {
     pub(crate) hidden_race: Option<&'static str>,
     /// When the commit opens, this item is deleted, as by a concurrent edit.
     pub(crate) vanish_on_commit: Option<&'static str>,
+    /// When the commit opens, update this net's code (or remove it when code == 0).
+    pub(crate) change_net_on_commit: Option<(String, i32)>,
     /// KiCad's `GetItemsById` rows come without their ids.
     pub(crate) idless_by_id: bool,
     /// KiCad refuses every item of an update or deletion.
     pub(crate) refuse: bool,
+    /// KiCad refuses the Nth `UpdateItems` call (1-based).
+    pub(crate) fail_nth_update: Option<usize>,
     /// KiCad acknowledges an update or deletion but keeps the items as they were.
     pub(crate) ignore: bool,
+    /// KiCad ignores the Nth `UpdateItems` call (1-based).
+    pub(crate) ignore_nth_update: Option<usize>,
     /// KiCad refuses every item of an update or deletion, yet applies it, and
     /// dropping the commit does not undo it.
     pub(crate) refuse_but_apply: bool,
+    /// Strip `Net.code` when storing updated items (KiCad 10.0.6 readback).
+    pub(crate) strip_net_code_on_update: bool,
     /// KiCad publishes the commit but answers without an `EndCommitResponse`.
     pub(crate) untyped_publish: bool,
     /// KiCad answers `GetItems` with no payload at all.
     pub(crate) untyped_inventory: bool,
+    /// KiCad answers `GetNets` with no payload at all.
+    pub(crate) untyped_nets: bool,
     /// KiCad's `GetItems` reply names another board in its header.
     pub(crate) other_board_inventory: bool,
     /// KiCad's `GetItemsById` reply names another board in its header.
@@ -77,6 +89,10 @@ pub(crate) struct State {
     /// A `GetItems` or `GetItemsById` read before any commit gets a reply
     /// without a status.
     pub(crate) lost_selection_read: bool,
+    /// A `GetNets` read before any commit gets a reply without a status.
+    pub(crate) lost_nets_read: bool,
+    /// A `GetNets` read inside an open commit gets a reply without a status.
+    pub(crate) lost_nets_in_commit: bool,
     /// The first board read, before any commit, gets a reply without a
     /// status.
     pub(crate) lost_first_read: bool,
@@ -89,10 +105,19 @@ pub(crate) struct State {
     /// When the commit is published, this item is unlocked, as by a
     /// concurrent edit.
     pub(crate) unlock_on_publish: Option<&'static str>,
+    /// When the commit is published, KiCad stores this UUID on another net
+    /// (`""` means no net).
+    pub(crate) override_net_on_publish: Option<(&'static str, &'static str)>,
+    /// When the commit is published, nudge this item's geometry by 1 nm.
+    pub(crate) nudge_on_publish: Option<&'static str>,
+    /// When the second (restoration) commit opens, nudge this item by 1 nm.
+    pub(crate) nudge_on_restore_commit: Option<&'static str>,
+    /// KiCad answers post-commit `GetItemsById` with no payload.
+    pub(crate) fail_post_commit_readback: bool,
     /// KiCad answers the drop of a refused commit without an `EndCommitResponse`,
     /// so the client cannot tell whether the batch was dropped.
     pub(crate) unanswered_drop: bool,
-    busy_drop: bool,
+    pub(crate) busy_drop: bool,
     /// Delay the first `UpdateItems` reply so a concurrent caller can overlap
     /// the open commit window.
     pub(crate) delay_first_update_ms: u64,
@@ -199,6 +224,24 @@ pub(crate) fn fixture() -> State {
     for item in items {
         state.items.insert(item.id().unwrap().to_string(), item);
     }
+    state.nets = vec![
+        Net {
+            code: Some(NetCode { value: 0 }),
+            name: String::new(),
+        },
+        Net {
+            code: Some(NetCode { value: 1 }),
+            name: "GND".into(),
+        },
+        Net {
+            code: Some(NetCode { value: 2 }),
+            name: "ROW1".into(),
+        },
+        Net {
+            code: Some(NetCode { value: 3 }),
+            name: "VCC".into(),
+        },
+    ];
     state
 }
 
@@ -279,6 +322,13 @@ fn answer(
             },
             "kiapi.common.commands.SavedDocumentResponse",
         )),
+        "GetNets" if state.untyped_nets => None,
+        "GetNets" => Some(pack_any(
+            &board_commands::NetsResponse {
+                nets: state.nets.clone(),
+            },
+            "kiapi.board.commands.NetsResponse",
+        )),
         "GetItems" if state.untyped_inventory => None,
         "GetItems" => {
             let request = commands::GetItems::decode(bytes).unwrap();
@@ -294,6 +344,13 @@ fn answer(
                     .then(|| board_document("/elsewhere/different.kicad_pcb")),
                 items,
             ))
+        }
+        "GetItemsById"
+            if state.precommit.is_none()
+                && state.commits > 0
+                && state.fail_post_commit_readback =>
+        {
+            None
         }
         "GetItemsById" => {
             let request = commands::GetItemsById::decode(bytes).unwrap();
@@ -335,6 +392,18 @@ fn answer(
             if let Some(uuid) = state.vanish_on_commit {
                 state.items.remove(uuid);
             }
+            if let Some((name, code)) = state.change_net_on_commit.take() {
+                if code == 0 {
+                    state.nets.retain(|n| n.name != name);
+                } else if let Some(entry) = state.nets.iter_mut().find(|n| n.name == name) {
+                    entry.code = Some(NetCode { value: code });
+                }
+            }
+            if state.commits == 2
+                && let Some(uuid) = state.nudge_on_restore_commit.take()
+            {
+                nudge(state.items.get_mut(uuid).unwrap());
+            }
             if state.untyped_begin {
                 return None;
             }
@@ -354,11 +423,18 @@ fn answer(
             );
             state.updates += 1;
             let mut updated_items = Vec::new();
-            let refused = state.refuse || state.refuse_but_apply;
+            let refused = state.refuse
+                || state.refuse_but_apply
+                || state.fail_nth_update == Some(state.updates);
+            let ignored = state.ignore || state.ignore_nth_update == Some(state.updates);
             for item in &request.items {
-                let decoded = Item::decode(item).unwrap().unwrap();
+                let mut decoded = Item::decode(item).unwrap().unwrap();
                 let uuid = decoded.id().unwrap().to_string();
-                if (!state.refuse && !state.ignore) || state.refuse_but_apply {
+                if (!refused && !ignored) || state.refuse_but_apply {
+                    if state.strip_net_code_on_update {
+                        let name = decoded.net().to_string();
+                        decoded = decoded.with_net(net(&name));
+                    }
                     state.staged_uuids.push(uuid.clone());
                     state.items.insert(uuid, decoded);
                 }
@@ -441,6 +517,17 @@ fn answer(
                     let item = state.items[uuid].with_locked(LockedState::LsUnlocked);
                     state.items.insert(uuid.into(), item);
                 }
+                if let Some((uuid, net_name)) = state.override_net_on_publish.take() {
+                    let replacement = (!net_name.is_empty()).then(|| Net {
+                        code: None,
+                        name: net_name.into(),
+                    });
+                    let item = state.items[uuid].with_net(replacement);
+                    state.items.insert(uuid.into(), item);
+                }
+                if let Some(uuid) = state.nudge_on_publish.take() {
+                    nudge(state.items.get_mut(uuid).unwrap());
+                }
                 if state.untyped_publish {
                     return None;
                 }
@@ -490,6 +577,16 @@ fn intercept(state: &mut State, any: &prost_types::Any) -> Option<ApiResponse> {
             header: None,
             message: None,
         }),
+        "GetNets" if !open && state.lost_nets_read => Some(ApiResponse {
+            status: None,
+            header: None,
+            message: None,
+        }),
+        "GetNets" if open && state.lost_nets_in_commit => Some(ApiResponse {
+            status: None,
+            header: None,
+            message: None,
+        }),
         "SaveDocumentToString" if !open && state.lost_first_read => Some(ApiResponse {
             status: None,
             header: None,
@@ -530,7 +627,7 @@ pub(crate) struct Scene {
     _dir: tempfile::TempDir,
     pub(crate) path: std::path::PathBuf,
     pub(crate) state: Shared<Mutex<State>>,
-    _server: MockIpcServer,
+    pub(crate) _server: MockIpcServer,
     pub(crate) handler: McpHandler,
 }
 
@@ -607,6 +704,10 @@ impl Scene {
     pub(crate) fn locked(&self, uuid: &str) -> bool {
         self.state.lock().unwrap().items[uuid].locked() == LockedState::LsLocked as i32
     }
+
+    pub(crate) fn item_net(&self, uuid: &str) -> String {
+        self.state.lock().unwrap().items[uuid].net().to_string()
+    }
 }
 
 #[tokio::test]
@@ -620,13 +721,14 @@ async fn staged_routing_cannot_prove_an_apply_is_unchanged() {
     };
     moved.position = point(20, 30);
     let locked = before[GND_TRACK_1].with_locked(LockedState::LsLocked);
+    let renetted = before[GND_TRACK_2].with_net(net("VCC"));
     let scene = Scene::new(state).await;
     let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
     let client = KiCadIpcClient::new(scene._server.address());
     client.find_open_board(&scene.path).unwrap();
     let error = client
         .run_commit::<()>("previous", |c| {
-            c.update_items(vec![via.pack(), locked.pack()])?;
+            c.update_items(vec![via.pack(), locked.pack(), renetted.pack()])?;
             c.delete_items(vec![ROW1_TRACK.into(), ROW1_ARC.into()])?;
             anyhow::bail!("operation refused")
         })
@@ -647,6 +749,11 @@ async fn staged_routing_cannot_prove_an_apply_is_unchanged() {
             "delete_routing",
             json!({"nets":["ROW1"],"item_types":["track","arc"]}),
             json!([]),
+        ),
+        (
+            "set_routing_net",
+            json!({"net":"VCC","uuids":[GND_TRACK_2]}),
+            json!([GND_TRACK_2]),
         ),
     ] {
         let (_, failed, body) = scene.plan_and_apply(tool, args).await;
@@ -678,6 +785,11 @@ async fn cleanup_blocks_routing_plans_read_before_the_drop_without_a_new_report(
         (
             "delete_routing",
             json!({"uuids":[GND_TRACK_1]}),
+            GND_TRACK_1,
+        ),
+        (
+            "set_routing_net",
+            json!({"net": "VCC", "uuids":[GND_TRACK_1]}),
             GND_TRACK_1,
         ),
         (
@@ -798,12 +910,24 @@ async fn malformed_selections_are_refused_before_kicad_is_asked() {
             json!({"nets": ["GND"], "include_locked": "yes"}),
         ),
         ("delete_routing", json!({"all": true, "locked": true})),
+        ("set_routing_net", json!({"all": true})),
+        ("set_routing_net", json!({"net": "", "all": true})),
+        ("set_routing_net", json!({"net": "   ", "all": true})),
+        ("set_routing_net", json!({"net": "VCC"})),
+        (
+            "set_routing_net",
+            json!({"net": "VCC", "nets": ["GND"], "include_locked": "yes"}),
+        ),
         // Valid for the schema, refused by the handler's own check.
         (
             "set_routing_lock",
             json!({"locked": true, "all": true, "dry_run": false}),
         ),
         ("delete_routing", json!({"all": true, "dry_run": false})),
+        (
+            "set_routing_net",
+            json!({"net": "VCC", "all": true, "dry_run": false}),
+        ),
     ] {
         let (error, body) = scene.call(tool, args.clone()).await;
         assert!(error, "{args}: {body}");
@@ -975,6 +1099,10 @@ async fn a_board_kicad_does_not_hold_is_refused() {
             "delete_routing",
             json!({"all": true, "include_locked": true}),
         ),
+        (
+            "set_routing_net",
+            json!({"net": "VCC", "all": true, "include_locked": true}),
+        ),
     ] {
         let mut args = args;
         args["board"] = json!(other);
@@ -1024,6 +1152,22 @@ async fn refusals_are_not_reported_and_an_uncertain_write_is() {
                 "expected_plan_revision": "sha256:0"}),
             "stale_target",
         ),
+        (
+            "set_routing_net",
+            json!({"net": "NO_SUCH_NET", "nets": ["GND"]}),
+            "invalid_argument",
+        ),
+        (
+            "set_routing_net",
+            json!({"net": "VCC", "nets": ["ROW1"]}),
+            "plan_blocked",
+        ),
+        (
+            "set_routing_net",
+            json!({"net": "VCC", "all": true, "include_locked": true, "dry_run": false,
+                "expected_plan_revision": "sha256:0"}),
+            "stale_target",
+        ),
     ];
     for (tool, args, kind) in refusals {
         let (error, body) = scene.call(tool, args.clone()).await;
@@ -1045,4 +1189,35 @@ async fn refusals_are_not_reported_and_an_uncertain_write_is() {
     assert_eq!(captured.len(), 1);
     assert_eq!(captured[0].tool, "set_routing_lock");
     assert_eq!(captured[0].error_kind, "mutation_outcome_uncertain");
+}
+
+/// `read_back` rejects unrequested items, duplicate UUIDs, and missing items.
+#[tokio::test]
+async fn read_back_rejects_unrequested_duplicate_and_missing_items() {
+    let scene = Scene::new(fixture()).await;
+    let client = KiCadIpcClient::new(scene._server.address());
+    let doc = client.find_open_board(&scene.path).unwrap();
+
+    scene.state.lock().unwrap().extra_by_id = Some(ROW1_TRACK);
+    let err = read_back(&client, &doc, &[GND_TRACK_1.into()]).unwrap_err();
+    assert!(err.to_string().contains("unrequested item"), "{err:#}");
+
+    scene.state.lock().unwrap().extra_by_id = Some(GND_TRACK_1);
+    let err = read_back(&client, &doc, &[GND_TRACK_1.into()]).unwrap_err();
+    assert!(err.to_string().contains("duplicate UUID"), "{err:#}");
+
+    scene.state.lock().unwrap().extra_by_id = None;
+    let err = read_back(
+        &client,
+        &doc,
+        &[
+            GND_TRACK_1.into(),
+            "10000000-0000-4000-8000-999999999999".into(),
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("missing from the readback"),
+        "{err:#}"
+    );
 }

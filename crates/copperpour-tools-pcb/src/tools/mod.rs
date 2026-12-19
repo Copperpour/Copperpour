@@ -34,6 +34,7 @@ pub mod pcb_routing;
 mod pcb_routing_delete;
 mod pcb_routing_items;
 mod pcb_routing_lock;
+mod pcb_routing_net;
 mod pcb_teardrops;
 pub mod pcb_text;
 mod pcb_via_positions;

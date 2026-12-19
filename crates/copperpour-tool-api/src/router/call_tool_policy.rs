@@ -388,6 +388,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "set_placed_footprint_models",
     "set_predefined_sizes",
     "set_routing_lock",
+    "set_routing_net",
     "set_schematic_page",
     "set_schematic_title_block",
     "set_solder_mask_settings",

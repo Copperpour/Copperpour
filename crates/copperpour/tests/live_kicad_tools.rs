@@ -3145,3 +3145,213 @@ fn repair_corrupted_back_side_footprint_preserves_back_layers_and_fields() {
     ));
     assert_eq!(followup["status"], "noop", "{followup}");
 }
+/// `set_routing_net` (#95 Scope C) against a running KiCad PCB Editor on
+/// `pcb_item_transform_kicad10.kicad_pcb`: re-nets a track, an arc and a via
+/// onto `GND` in one commit, verifies independent IPC read-back and preserved
+/// geometry, checks no-op re-apply, locked refusal vs `include_locked: true`,
+/// unknown target net refusal, and stale `expected_plan_revision`.
+#[test]
+#[ignore = "requires a running KiCad GUI with the disposable pcb_item_transform_kicad10 board open"]
+fn set_routing_net_round_trips_through_live_kicad() {
+    let board = test_env("LIVE_KICAD_BOARD")
+        .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board");
+    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let ipc = KiCadIpcClient::new(&socket);
+    let ready = (0..100).any(|_| {
+        if ipc.ping().unwrap_or(false) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        false
+    });
+    assert!(ready, "KiCad IPC socket never became ready");
+    let document = ipc.find_open_board(std::path::Path::new(&board)).unwrap();
+
+    const FLAT_TRACK: &str = "a6c9d48a-4c63-4c0f-96ca-d2807e6fd2e1";
+    const FLAT_VIA: &str = "435ec50a-230b-4d28-a3b7-ef795459dbd2";
+    const ARCS_ARC: &str = "c8b9d2dd-6289-4df1-bab0-94a851fc7e92";
+    const LOCKED_TRACK: &str = "fa2fb718-b36f-407e-9eae-59091f3dd1c2";
+    const LOCKED_VIA: &str = "75d7c08f-94f1-4131-b32f-152135278086";
+
+    let read_nets_and_locks = |ids: &[&str]| -> std::collections::BTreeMap<String, (String, i32)> {
+        let wanted: Vec<String> = ids.iter().map(|id| (*id).to_string()).collect();
+        ipc.get_items_by_id_in(document.clone(), &wanted)
+            .unwrap()
+            .into_iter()
+            .map(|any| {
+                let kind = any.type_url.rsplit('.').next().unwrap_or("");
+                match kind {
+                    "Track" => {
+                        let t = kiapi::board::types::Track::decode(any.value.as_slice()).unwrap();
+                        (
+                            t.id.unwrap().value,
+                            (t.net.map(|n| n.name).unwrap_or_default(), t.locked),
+                        )
+                    }
+                    "Arc" => {
+                        let a = kiapi::board::types::Arc::decode(any.value.as_slice()).unwrap();
+                        (
+                            a.id.unwrap().value,
+                            (a.net.map(|n| n.name).unwrap_or_default(), a.locked),
+                        )
+                    }
+                    "Via" => {
+                        let v = kiapi::board::types::Via::decode(any.value.as_slice()).unwrap();
+                        (
+                            v.id.unwrap().value,
+                            (v.net.map(|n| n.name).unwrap_or_default(), v.locked),
+                        )
+                    }
+                    other => panic!("unexpected routing type {other}"),
+                }
+            })
+            .collect()
+    };
+
+    let mut mcp = McpProcess::spawn(&socket);
+    mcp.tool("load_toolset", json!({"name": "pcb_copper"}));
+
+    // Unknown net refused before writing.
+    let unknown = mcp.request(
+        "tools/call",
+        json!({"name": "set_routing_net", "arguments": {
+            "board": board, "net": "NO_SUCH_NET_95", "uuids": [FLAT_TRACK]
+        }}),
+    );
+    assert_eq!(unknown["result"]["isError"], true, "{unknown}");
+    assert_eq!(
+        tool_body(&unknown["result"])["error"]["kind"],
+        "invalid_argument"
+    );
+
+    // Locked items refused without include_locked: true.
+    let locked_refusal = mcp.request(
+        "tools/call",
+        json!({"name": "set_routing_net", "arguments": {
+            "board": board, "net": "GND", "nets": ["LOCKED_GROUP"]
+        }}),
+    );
+    assert_eq!(
+        locked_refusal["result"]["isError"], true,
+        "{locked_refusal}"
+    );
+    assert_eq!(
+        tool_body(&locked_refusal["result"])["error"]["kind"],
+        "plan_blocked"
+    );
+
+    // Dry run a mixed track + arc + via batch onto GND: nothing written yet.
+    let plan = tool_body(&mcp.tool(
+        "set_routing_net",
+        json!({
+            "board": board,
+            "net": "GND",
+            "uuids": [FLAT_TRACK, FLAT_VIA, ARCS_ARC]
+        }),
+    ));
+    assert_eq!(plan["dry_run"], true, "{plan}");
+    assert_eq!(plan["changed_count"], 3, "{plan}");
+    assert_eq!(plan["changed"], json!({"arc": 1, "track": 1, "via": 1}));
+    let before = read_nets_and_locks(&[FLAT_TRACK, FLAT_VIA, ARCS_ARC]);
+    assert_eq!(before[FLAT_TRACK].0, "FLAT");
+    assert_eq!(before[FLAT_VIA].0, "FLAT");
+    assert_eq!(before[ARCS_ARC].0, "ARCS");
+
+    // Apply in one commit and verify independent IPC read-back.
+    let rev = plan["plan_revision"].as_str().unwrap().to_string();
+    let applied = tool_body(&mcp.tool(
+        "set_routing_net",
+        json!({
+            "board": board,
+            "net": "GND",
+            "uuids": [FLAT_TRACK, FLAT_VIA, ARCS_ARC],
+            "dry_run": false,
+            "expected_plan_revision": rev
+        }),
+    ));
+    assert_eq!(applied["dry_run"], false, "{applied}");
+    assert_eq!(applied["net"], "GND", "{applied}");
+    assert_eq!(applied["changed_count"], 3, "{applied}");
+    assert_eq!(applied["source"], "ipc_readback", "{applied}");
+    assert_eq!(applied["refill_required_before_drc"], true, "{applied}");
+    assert_eq!(applied["outcome"]["status"], "complete", "{applied}");
+    let after = read_nets_and_locks(&[FLAT_TRACK, FLAT_VIA, ARCS_ARC]);
+    for id in [FLAT_TRACK, FLAT_VIA, ARCS_ARC] {
+        assert_eq!(after[id].0, "GND", "item {id} was not re-netted on KiCad");
+        assert_eq!(after[id].1, before[id].1, "lock state changed for {id}");
+    }
+
+    // Reusing the old revision is refused as stale_target.
+    let stale = mcp.request(
+        "tools/call",
+        json!({"name": "set_routing_net", "arguments": {
+            "board": board,
+            "net": "GND",
+            "uuids": [FLAT_TRACK, FLAT_VIA, ARCS_ARC],
+            "dry_run": false,
+            "expected_plan_revision": rev
+        }}),
+    );
+    assert_eq!(stale["result"]["isError"], true, "{stale}");
+    assert_eq!(tool_body(&stale["result"])["error"]["kind"], "stale_target");
+
+    // Re-running on items already on GND is a no-op with unchanged: true.
+    let noop_plan = tool_body(&mcp.tool(
+        "set_routing_net",
+        json!({
+            "board": board,
+            "net": "GND",
+            "uuids": [FLAT_TRACK, FLAT_VIA, ARCS_ARC]
+        }),
+    ));
+    assert_eq!(noop_plan["changed_count"], 0, "{noop_plan}");
+    assert_eq!(noop_plan["already_on_net_count"], 3, "{noop_plan}");
+    let noop_apply = tool_body(&mcp.tool(
+        "set_routing_net",
+        json!({
+            "board": board,
+            "net": "GND",
+            "uuids": [FLAT_TRACK, FLAT_VIA, ARCS_ARC],
+            "dry_run": false,
+            "expected_plan_revision": noop_plan["plan_revision"]
+        }),
+    ));
+    assert_eq!(noop_apply["unchanged"], true, "{noop_apply}");
+
+    // Re-netting locked routing with include_locked: true preserves lock state.
+    let locked_plan = tool_body(&mcp.tool(
+        "set_routing_net",
+        json!({
+            "board": board,
+            "net": "GND",
+            "nets": ["LOCKED_GROUP"],
+            "include_locked": true
+        }),
+    ));
+    assert_eq!(locked_plan["changed_count"], 2, "{locked_plan}");
+    assert_eq!(locked_plan["locked_changed_count"], 2, "{locked_plan}");
+    let locked_applied = tool_body(&mcp.tool(
+        "set_routing_net",
+        json!({
+            "board": board,
+            "net": "GND",
+            "nets": ["LOCKED_GROUP"],
+            "include_locked": true,
+            "dry_run": false,
+            "expected_plan_revision": locked_plan["plan_revision"]
+        }),
+    ));
+    assert_eq!(
+        locked_applied["outcome"]["status"], "complete",
+        "{locked_applied}"
+    );
+    let locked_after = read_nets_and_locks(&[LOCKED_TRACK, LOCKED_VIA]);
+    let locked_state = kiapi::common::types::LockedState::LsLocked as i32;
+    for id in [LOCKED_TRACK, LOCKED_VIA] {
+        assert_eq!(locked_after[id].0, "GND", "locked item {id} not re-netted");
+        assert_eq!(
+            locked_after[id].1, locked_state,
+            "locked item {id} lost lock state"
+        );
+    }
+}

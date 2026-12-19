@@ -5,8 +5,8 @@
 //! blind, buried or micro vias, locked or not.
 
 use super::pcb_routing_items::{
-    blocked, board_snapshot, parse_mode, parse_picked, read_first, read_inside, revision, select,
-    selection_properties, serve, stale, Item, Picked, Refusal, Selected,
+    blocked, board_snapshot, counts, parse_mode, parse_picked, read_back, read_first, read_inside,
+    revision, select, selection_properties, serve, stale, Item, Picked, Refusal, Selected,
 };
 use super::pcb_via_positions::uncertain;
 use crate::mcp::protocol::CallToolResult;
@@ -15,7 +15,7 @@ use crate::tools::{invalid_arg, BoardAccess, ToolContext, ToolDef};
 use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi::common::types::{DocumentSpecifier, LockedState};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 const OPERATION: &str = "set_routing_lock";
@@ -76,45 +76,6 @@ fn parse(args: &Value) -> Refusal<Request> {
         dry,
         expected,
     })
-}
-
-/// The changed items, read back by UUID; every one must come back once.
-fn read_back(
-    client: &KiCadIpcClient,
-    document: &DocumentSpecifier,
-    ids: &[String],
-) -> anyhow::Result<BTreeMap<String, Item>> {
-    let wanted: BTreeSet<_> = ids.iter().map(String::as_str).collect();
-    let mut items = BTreeMap::new();
-    for any in client.get_items_by_id_in(document.clone(), ids)? {
-        let item = Item::decode(&any)?
-            .ok_or_else(|| anyhow::anyhow!("a read-back item is not a track, arc or via"))?;
-        let id = item
-            .id()
-            .ok_or_else(|| anyhow::anyhow!("a read-back item has no UUID"))?
-            .to_string();
-        anyhow::ensure!(
-            wanted.contains(id.as_str()),
-            "unrequested item '{id}' in readback"
-        );
-        anyhow::ensure!(
-            items.insert(id, item).is_none(),
-            "duplicate UUID in readback"
-        );
-    }
-    anyhow::ensure!(
-        items.len() == wanted.len(),
-        "a changed item is missing from the readback"
-    );
-    Ok(items)
-}
-
-fn counts(items: &BTreeMap<String, Item>) -> Value {
-    let mut by_kind = BTreeMap::new();
-    for item in items.values() {
-        *by_kind.entry(item.kind()).or_insert(0usize) += 1;
-    }
-    json!(by_kind)
 }
 
 fn apply(
