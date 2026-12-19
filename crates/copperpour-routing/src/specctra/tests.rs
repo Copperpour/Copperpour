@@ -2785,13 +2785,11 @@ fn locked_wiring_outside_the_routing_profile_is_a_refusal() {
     for (case, expected) in [
         ("track", "locked track uses unknown routing net 'isolated'"),
         ("via", "locked via uses unknown routing net 'isolated'"),
-        ("diameter", "but its effective via rule is"),
     ] {
         let mut snapshot = prepare_export(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
         match case {
             "track" => snapshot.locked_routing.tracks[0].net = "isolated".into(),
-            "via" => snapshot.locked_routing.vias[0].net = "isolated".into(),
-            _ => snapshot.locked_routing.vias[0].diameter_um = 800,
+            _ => snapshot.locked_routing.vias[0].net = "isolated".into(),
         }
         let error = snapshot.export_rust().unwrap_err();
         assert!(
@@ -2800,6 +2798,90 @@ fn locked_wiring_outside_the_routing_profile_is_a_refusal() {
             "{error:#}"
         );
     }
+}
+
+#[test]
+fn locked_via_of_another_size_than_its_class_gets_a_padstack_of_its_own() {
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.kicad_pcb"
+    );
+    let mut snapshot = prepare_export(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
+    let class_via = snapshot.locked_routing.vias[0].clone();
+    // Another diameter twice, the same diameter with another drill, and another drill alone.
+    for (step_um, diameter_um, drill_um) in [
+        (1_000, 800, 400),
+        (2_000, 800, 400),
+        (3_000, 800, 300),
+        (4_000, 600, 250),
+    ] {
+        snapshot.locked_routing.vias.push(LockedViaModel {
+            x_um: class_via.x_um + step_um,
+            diameter_um,
+            drill_um,
+            ..class_via.clone()
+        });
+    }
+    let copper_layers = snapshot.copper_layers.len();
+    let export = snapshot.export_rust().unwrap();
+    let mut tokenizer = ListTokenizer::new(BufReader::new(Cursor::new(export.dsn.as_bytes())));
+    let pcb = dsn::DsnFile::read_dsn(&mut tokenizer).unwrap().pcb;
+
+    // The class's via keeps its padstack; the others get one per diameter and drill, numbered
+    // in order of size, and the two of one size share theirs.
+    let wired = pcb
+        .wiring
+        .vias
+        .iter()
+        .map(|via| via.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        wired,
+        [
+            "copperpour_via_0001",
+            "copperpour_locked_via_0003",
+            "copperpour_locked_via_0003",
+            "copperpour_locked_via_0002",
+            "copperpour_locked_via_0001"
+        ]
+    );
+    for (name, diameter) in [
+        ("copperpour_locked_via_0001", 600.0),
+        ("copperpour_locked_via_0002", 800.0),
+        ("copperpour_locked_via_0003", 800.0),
+    ] {
+        let locked = pcb
+            .library
+            .padstacks
+            .iter()
+            .find(|padstack| padstack.name == name)
+            .unwrap();
+        assert_eq!(locked.shapes.len(), copper_layers, "{name}");
+        assert!(
+            locked.shapes.iter().all(
+                |shape| matches!(shape, dsn::Shape::Circle(circle) if circle.diameter == diameter)
+            ),
+            "{name}"
+        );
+    }
+
+    // New vias keep the class's size, and the manifest the session is read against names it
+    // alone.
+    assert_eq!(pcb.structure.via.names, ["copperpour_via_0001"]);
+    assert!(pcb
+        .network
+        .classes
+        .iter()
+        .all(|class| class.circuit.use_via == "copperpour_via_0001"));
+    let manifest: serde_json::Value = serde_json::from_str(&export.manifest).unwrap();
+    let manifest_vias = manifest["padstacks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|padstack| padstack["purpose"] == "via")
+        .map(|padstack| padstack["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(manifest_vias, ["copperpour_via_0001"]);
+    assert_eq!(manifest["supported_profile"]["locked_via_count"], 5);
 }
 
 #[test]
