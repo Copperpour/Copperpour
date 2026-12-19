@@ -49,6 +49,7 @@ custom_padstack_shapes_place_and_refresh_on_both_sides|-p copperpour --test live
 schematic_sync_refuses_staging_past_the_coordinate_limit|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|PRO
 schematic_sync_leaves_copper_where_kicad_update_pcb_leaves_it|-p copperpour --test live_kicad_tools|crates/copperpour-core/tests/fixtures/pcb_sync_unused_net_kicad10/t1224b.kicad_pcb|PRO
 flip_component_refuses_pads_kicad_would_renet_copper_under|-p copperpour --test live_kicad_tools|crates/copperpour-core/tests/fixtures/issue_261_flip.kicad_pcb|
+repair_corrupted_back_side_footprint_preserves_back_layers_and_fields|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|PRO
 real_kicad_open_documents_resolve_to_comparable_paths|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 board_extents_live_and_saved_agree_on_an_unedited_board|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 pcb_text_edits_round_trip_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|

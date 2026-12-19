@@ -831,7 +831,7 @@ pub(in crate::tools) fn transform_library_property(
     Ok(property)
 }
 
-pub(super) fn mirror_pad(
+pub(crate) fn mirror_pad(
     pad: &copperpour_ipc::IpcPadDefinition,
     stack: CopperStack,
 ) -> Result<copperpour_ipc::IpcPadDefinition> {
@@ -997,7 +997,7 @@ fn trim_to_board(pad_stack: &mut kiapi::board::types::PadStack, stack: CopperSta
     pad_stack.copper_layers.len() != before
 }
 
-pub(super) fn mirror_graphic(
+pub(crate) fn mirror_graphic(
     graphic: &copperpour_ipc::IpcGraphicDefinition,
     stack: CopperStack,
 ) -> Result<copperpour_ipc::IpcGraphicDefinition> {

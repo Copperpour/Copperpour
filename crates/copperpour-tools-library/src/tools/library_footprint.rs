@@ -1250,6 +1250,24 @@ pub fn apply_pad_settings(
     pad_margins: &[SolderMargins],
     carry_10_0_7_fields: bool,
 ) -> Result<()> {
+    apply_pad_settings_for_side(
+        definition,
+        pad_properties,
+        pad_zones,
+        pad_margins,
+        carry_10_0_7_fields,
+        false,
+    )
+}
+
+pub fn apply_pad_settings_for_side(
+    definition: &mut kiapi::board::types::Footprint,
+    pad_properties: &[PadFabricationProperty],
+    pad_zones: &[PadZoneSettings],
+    pad_margins: &[SolderMargins],
+    carry_10_0_7_fields: bool,
+    on_back: bool,
+) -> Result<()> {
     let mut pairs = pad_properties.iter().zip(pad_zones).zip(pad_margins);
     for item in &mut definition.items {
         if copperpour_ipc::builders::any_is(item, "kiapi.board.types.Pad") {
@@ -1269,6 +1287,13 @@ pub fn apply_pad_settings(
                 .first()
                 .context("typed footprint builder returned a pad without a copper layer")?;
             let (shape, anchor) = (layer.shape, layer.custom_anchor_shape);
+            let flipped_padstack =
+                on_back && stack.r#type != kiapi::board::types::PadStackType::PstNormal as i32;
+            let zone = if flipped_padstack {
+                PadZoneSettings::of_flipped_padstack(shape)
+            } else {
+                *zone
+            };
             stack.zone_settings = Some(zone.zone_connection_settings(shape, anchor));
             apply_pad_margins(stack, margins);
             *item = copperpour_ipc::builders::pack_any(&pad, "kiapi.board.types.Pad");
