@@ -409,6 +409,15 @@ fn read_step_file_with_limit(
                 "parent path component is not a directory",
             )));
         }
+        if matches!(
+            err.kind(),
+            std::io::ErrorKind::InvalidFilename | std::io::ErrorKind::InvalidInput
+        ) {
+            return Ok(Err(invalid_arg(
+                "path",
+                format!("{err}. Choose a shorter, valid filename and retry."),
+            )));
+        }
         crate::tools::classify_required_file_read(
             Err(copperpour_sexp::SexpError::Io(err)),
             path,
@@ -875,31 +884,37 @@ mod tests {
         std::fs::write(&broken, "not a step file").unwrap();
         let non_utf8 = dir.path().join("non-utf8.step");
         std::fs::write(&non_utf8, [0xff, 0xfe, 0x00, 0x28]).unwrap();
-
-        for (args, expected_kind, label) in [
-            (json!({}), "invalid_argument", "missing path"),
-            (
-                json!({ "path": dir.path().join("model.wrl") }),
-                "invalid_argument",
-                "wrong extension",
-            ),
-            (json!({ "path": missing }), "file_not_found", "missing file"),
-            (
-                json!({ "path": broken }),
-                "malformed_file",
-                "malformed file",
-            ),
-            (
-                json!({ "path": non_utf8 }),
-                "malformed_file",
-                "non-utf8 file",
-            ),
-        ] {
-            let (is_error, body, captured) =
+        let valid = dir.path().join("valid.step");
+        std::fs::write(&valid, "").unwrap();
+        let too_long = dir.path().join(format!("{}.step", "a".repeat(300)));
+        async fn check(args: Value, kind: &str, field: &str) {
+            let (is_err, body, cap) =
                 crate::test_support::served_tool("get_3d_model_info", args).await;
-            assert!(is_error, "{label}: {body}");
-            assert_eq!(body["error"]["kind"], expected_kind, "{label}: {body}");
-            assert_eq!(captured, 0, "{label}: unexpected capture for {body}");
+            let got = body["error"]["kind"].as_str().unwrap_or_default();
+            assert!(is_err && got == kind, "{body}");
+            if !field.is_empty() {
+                assert_eq!(body["error"]["field"], field, "{body}");
+            }
+            assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
+            assert_eq!(cap, 0, "{body}");
         }
+        check(json!({}), "invalid_argument", "").await;
+        let wrl = dir.path().join("model.wrl");
+        check(json!({ "path": wrl }), "invalid_argument", "path").await;
+        let child = valid.join("child.step");
+        check(json!({ "path": child }), "invalid_argument", "path").await;
+        check(json!({ "path": missing }), "file_not_found", "").await;
+        check(json!({ "path": broken }), "malformed_file", "").await;
+        check(json!({ "path": non_utf8 }), "malformed_file", "").await;
+        let (is_err, body, cap) =
+            crate::test_support::served_tool("get_3d_model_info", json!({ "path": too_long }))
+                .await;
+        let got = body["error"]["kind"].as_str().unwrap_or_default();
+        let ok = got == "invalid_argument" || (!cfg!(unix) && got == "file_not_found");
+        assert!(is_err && ok && cap == 0, "{body}");
+        if got == "invalid_argument" {
+            assert_eq!(body["error"]["field"], "path", "{body}");
+        }
+        assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
     }
 }

@@ -268,42 +268,45 @@ async fn get_3d_model_info_served_success_read_only_call_tool_and_refusals() {
     // Expected refusals: schema-rejected (missing path / unknown key), handler-rejected
     // (wrong extension / transform overflow), file_not_found, and malformed_file.
     let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("absent.step");
-    let broken = dir.path().join("broken.step");
-    std::fs::write(&broken, "not a step file").unwrap();
+    assert_model_info_refusals(&h, dir.path(), &resistor, true).await;
+}
 
-    for (args, expected_kind, label) in [
-        (json!({}), "invalid_argument", "missing path (schema)"),
-        (
-            json!({ "path": resistor, "unknown_key": true }),
-            "invalid_argument",
-            "schema unknown key",
-        ),
-        (
-            json!({ "path": dir.path().join("model.wrl") }),
-            "invalid_argument",
-            "wrong extension",
-        ),
-        (
-            json!({ "path": resistor, "scale": { "x": 1e308 } }),
-            "invalid_argument",
-            "transform overflow",
-        ),
-        (json!({ "path": missing }), "file_not_found", "missing file"),
-        (
-            json!({ "path": broken }),
-            "malformed_file",
-            "malformed file",
-        ),
-    ] {
-        let res = call(&h, "get_3d_model_info", args).await;
-        assert_eq!(res["is_error"], true, "{label}: {res}");
-        assert_eq!(res["error"]["kind"], expected_kind, "{label}: {res}");
-        assert!(
-            res["message"].as_str().is_some_and(|m| !m.is_empty()),
-            "{label}: {res}"
-        );
+async fn assert_model_info_refusals(h: &McpHandler, dir: &Path, resistor: &Path, extra: bool) {
+    let broken = dir.join("broken.step");
+    std::fs::write(&broken, "not a step file").unwrap();
+    let (wrl, absent) = (dir.join("model.wrl"), dir.join("absent.step"));
+    let (child, long) = (
+        broken.join("child.step"),
+        dir.join(format!("{}.step", "a".repeat(300))),
+    );
+    let ovr = json!({ "path": resistor, "scale": { "x": 1e308 } });
+    let unk = json!({ "path": resistor, "unknown_key": true });
+    async fn check(h: &McpHandler, args: Value, kind: &str, field: &str) {
+        let res = call(h, "get_3d_model_info", args).await;
+        assert_eq!(res["is_error"], true, "{res}");
+        assert_eq!(res["error"]["kind"], kind, "{res}");
+        if !field.is_empty() {
+            assert_eq!(res["error"]["field"], field, "{res}");
+        }
+        assert!(res["message"].as_str().is_some_and(|m| !m.is_empty()));
     }
+    check(h, json!({}), "invalid_argument", "").await;
+    check(h, json!({ "path": wrl }), "invalid_argument", "path").await;
+    check(h, json!({ "path": child }), "invalid_argument", "path").await;
+    check(h, ovr, "invalid_argument", "scale").await;
+    check(h, json!({ "path": absent }), "file_not_found", "").await;
+    check(h, json!({ "path": &broken }), "malformed_file", "").await;
+    if extra {
+        check(h, unk, "invalid_argument", "").await;
+    }
+    let res = call(h, "get_3d_model_info", json!({ "path": long })).await;
+    let kind = res["error"]["kind"].as_str().unwrap_or_default();
+    let ok = kind == "invalid_argument" || (!cfg!(unix) && kind == "file_not_found");
+    assert!(res["is_error"] == true && ok, "{res}");
+    if kind == "invalid_argument" {
+        assert_eq!(res["error"]["field"], "path", "{res}");
+    }
+    assert!(res["message"].as_str().is_some_and(|m| !m.is_empty()));
 }
 
 #[cfg(feature = "issue-reporting")]
@@ -356,33 +359,7 @@ async fn get_3d_model_info_refusals_do_not_capture_or_send_issue_reports() {
     assert!(cfg.enabled && cfg.capture && !cfg.automatic);
 
     let resistor = copperpour_tool_api::test_support::fixture_path("models-3d/resistor.step");
-    let missing = dir.path().join("absent.step");
-    let broken = dir.path().join("broken.step");
-    std::fs::write(&broken, "not a step file").unwrap();
-
-    for (args, expected_kind, label) in [
-        (json!({}), "invalid_argument", "missing path (schema)"),
-        (
-            json!({ "path": dir.path().join("model.wrl") }),
-            "invalid_argument",
-            "wrong extension",
-        ),
-        (
-            json!({ "path": resistor, "scale": { "x": 1e308 } }),
-            "invalid_argument",
-            "transform overflow",
-        ),
-        (json!({ "path": missing }), "file_not_found", "missing file"),
-        (
-            json!({ "path": broken }),
-            "malformed_file",
-            "malformed file",
-        ),
-    ] {
-        let res = call(&h, "get_3d_model_info", args).await;
-        assert_eq!(res["is_error"], true, "{label}: {res}");
-        assert_eq!(res["error"]["kind"], expected_kind, "{label}: {res}");
-    }
+    assert_model_info_refusals(&h, dir.path(), &resistor, false).await;
 
     assert!(
         reporter.list_pending().is_empty(),

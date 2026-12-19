@@ -1538,10 +1538,7 @@ impl<'a> Traversal<'a> {
             .mm_per_unit;
         let to_mm = xform_mm.mul(&Affine3::from_scale([scale_mm; 3]));
         let mut st = RepState::default();
-        self.charge_points(clause.list_at(1).map_or(0, <[Arg]>::len))?;
-        for item_id in clause.refs_at(1) {
-            self.visit_item(item_id, to_mm, &mut st)?;
-        }
+        self.visit_ref_list(clause, 1, to_mm, &mut st)?;
         if let Some(edges) = self.graph.children.get(&rep_id) {
             for edge in edges {
                 if stack.contains(&edge.child_rep) {
@@ -1610,10 +1607,13 @@ impl<'a> Traversal<'a> {
                     "BREP_WITH_VOIDS" => {
                         saw_handled = true;
                         self.solid_count += 1;
-                        self.charge_points(c.list_at(2).map_or(0, <[Arg]>::len))?;
-                        for sid in c.ref_at(1).into_iter().chain(c.refs_at(2)) {
-                            self.visit_item(sid, to_mm, st)?;
+                        match c.ref_at(1) {
+                            Some(sid) => self.visit_item(sid, to_mm, st)?,
+                            None => {
+                                self.reasons.insert("unsupported_geometry".into());
+                            }
                         }
+                        self.visit_ref_list(c, 2, to_mm, st)?;
                     }
                     "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL" => {
                         saw_handled = true;
@@ -1629,7 +1629,6 @@ impl<'a> Traversal<'a> {
                     | "OPEN_SHELL"
                     | "CONNECTED_FACE_SET"
                     | "WIRE_SHELL"
-                    | "VERTEX_SHELL"
                     | "EDGE_LOOP" => {
                         saw_handled = true;
                         self.visit_ref_list(c, 1, to_mm, st)?;
@@ -1650,10 +1649,12 @@ impl<'a> Traversal<'a> {
                         self.visit_ref_list(c, 1, to_mm, st)?;
                     }
                     "FACE" => {}
-                    "FACE_BOUND" | "FACE_OUTER_BOUND" => {
+                    "FACE_BOUND" | "FACE_OUTER_BOUND" | "VERTEX_SHELL" => {
                         saw_handled = true;
                         if let Some(lid) = c.ref_at(1) {
                             self.visit_item(lid, to_mm, st)?;
+                        } else {
+                            self.reasons.insert("unsupported_geometry".into());
                         }
                     }
                     "VERTEX_LOOP" => {
@@ -2535,7 +2536,11 @@ mod tests {
             ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=DIRECTION('',(1.,0.,0.));\n#32=VECTOR('',#31,1.0);\n#33=LINE('',#30,#32);\n#34=SURFACE_CURVE('',#33,(),.CURVE_3D.);\n#35=VERTEX_POINT('',#30);", "#34,#35", "unsupported_curves"),
         ] {
             let info = mm(body, items).unwrap();
-            assert!(!info.exact && info.approximation_reasons.iter().any(|r| r == reason), "{reason}: {:?}", info.approximation_reasons);
+            assert!(
+                !info.exact && info.approximation_reasons == [reason],
+                "{reason}: {:?}",
+                info.approximation_reasons
+            );
         }
         let info = mm("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=ELLIPSE('',#31,3.0,1.5);", "#32").unwrap();
         assert!(info.exact);
@@ -2749,7 +2754,12 @@ mod tests {
         // Disconnected 2-node assembly cycle alongside an independent root.
         let d = bare_step("#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#40=SHAPE_REPRESENTATION('ok',(#30),#20);\n#41=SHAPE_REPRESENTATION('a',(#31),#20);\n#42=SHAPE_REPRESENTATION('b',(#31),#20);\n#50=PRODUCT_DEFINITION('pa','','',#99);\n#51=PRODUCT_DEFINITION('pb','','',#99);\n#52=PRODUCT_DEFINITION_SHAPE('','',#50);\n#53=PRODUCT_DEFINITION_SHAPE('','',#51);\n#54=SHAPE_DEFINITION_REPRESENTATION(#52,#41);\n#55=SHAPE_DEFINITION_REPRESENTATION(#53,#42);\n#60=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','b','',#50,#51,$);\n#61=PRODUCT_DEFINITION_SHAPE('','',#60);\n#62=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','a','',#51,#50,$);\n#63=PRODUCT_DEFINITION_SHAPE('','',#62);\n#70=(REPRESENTATION_RELATIONSHIP('','',#42,#41) SHAPE_REPRESENTATION_RELATIONSHIP());\n#71=(REPRESENTATION_RELATIONSHIP('','',#41,#42) SHAPE_REPRESENTATION_RELATIONSHIP());\n#80=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#70,#61);\n#81=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#71,#63);");
         expect_malformed(parse0(&d), "cyclic STEP assembly reference");
-        // Dangling POLYLINE ref, non-ref FACE/POLYLINE args, and missing EDGE_CURVE end.
+        // Dangling POLYLINE ref, non-ref FACE/POLYLINE/SHAPE_REPRESENTATION args, and missing EDGE_CURVE end.
+        let sr = parse0(&bare_step(
+            "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=SHAPE_REPRESENTATION('r',(#30,$),#20);",
+        ))
+        .unwrap();
+        assert!(!sr.exact && sr.approximation_reasons == ["unsupported_geometry"]);
         for (b, r, reason) in [
             ("#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=POLYLINE('',(#30,#999));", "#31", "dangling_references"),
             ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=POLY_LOOP('',(#30));\n#32=FACE_OUTER_BOUND('',#31,.T.);\n#33=FACE('',(#32,$));", "#33", "unsupported_geometry"),
