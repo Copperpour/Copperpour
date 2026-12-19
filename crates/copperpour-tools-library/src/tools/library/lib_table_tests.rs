@@ -1024,7 +1024,9 @@ async fn bounded_catalogue_search_proves_an_extra_match_across_libraries() {
         (per_library, per_library, true),
         (per_library * 2, per_library * 2, false),
     ] {
-        let hits = search_symbol_entries(entries.clone(), &query, limit).await;
+        let hits =
+            search_symbol_entries(&SymbolNameCache::default(), entries.clone(), &query, limit)
+                .await;
         let body: serde_json::Value =
             serde_json::from_str(&result_text(&search_response(&query, &hits, limit))).unwrap();
         assert_eq!(body["shown"], shown);
@@ -1035,7 +1037,13 @@ async fn bounded_catalogue_search_proves_an_extra_match_across_libraries() {
             assert_eq!(body["results"][0]["library"], "first");
         }
     }
-    let hits = search_symbol_entries(entries, "no-such-symbol-issue16", 0).await;
+    let hits = search_symbol_entries(
+        &SymbolNameCache::default(),
+        entries,
+        "no-such-symbol-issue16",
+        0,
+    )
+    .await;
     assert!(hits.is_empty());
     let body: serde_json::Value =
         serde_json::from_str(&result_text(&search_response("none", &hits, 0))).unwrap();
@@ -1604,6 +1612,233 @@ fn resolve_symbol_pins_takes_a_derived_symbols_pins_from_its_root() {
     assert_eq!(pins.len(), 1, "{pins:?}");
     assert_eq!(pins[0].name(), "BASE_G");
     assert_eq!(pins[0].number(), "1");
+}
+
+/// A library body with one top-level symbol per name, as KiCad writes it.
+fn symbol_library(names: &[&str]) -> String {
+    let mut body = "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n".to_string();
+    for name in names {
+        body.push_str(&format!(
+            "\t(symbol \"{name}\"\n\t\t(property \"Reference\" \"U\" (at 0 0 0))\n\t)\n"
+        ));
+    }
+    body.push_str(")\n");
+    body
+}
+
+/// The names a search for `query` finds over `entries`, through `cache`.
+async fn cached_names(
+    cache: &SymbolNameCache,
+    entries: &[(String, String)],
+    query: &str,
+) -> Vec<String> {
+    search_symbol_entries(cache, entries.to_vec(), query, usize::MAX - 1)
+        .await
+        .iter()
+        .map(|hit| hit["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// #1582: a search through the name cache, cold and warm, finds what reading
+/// each library afresh finds, over every symbol library KiCad wrote for the
+/// fixtures.
+#[tokio::test]
+async fn symbol_name_cache_finds_what_a_fresh_read_finds() {
+    let dir = crate::test_support::core_fixture("");
+    let mut entries: Vec<(String, String)> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "kicad_sym"))
+        .map(|path| {
+            (
+                path.file_stem().unwrap().to_string_lossy().into_owned(),
+                path.display().to_string(),
+            )
+        })
+        .collect();
+    entries.sort();
+    assert!(entries.len() > 10, "{entries:?}");
+    let cache = SymbolNameCache::default();
+    for query in ["", "r", "pin", "_", "no-such-symbol-1582"] {
+        let fresh: Vec<String> = entries
+            .iter()
+            .flat_map(|(nickname, path)| {
+                search_lib_symbols(nickname, &std::fs::read_to_string(path).unwrap(), query)
+            })
+            .map(|hit| hit["id"].as_str().unwrap().to_string())
+            .collect();
+        for pass in ["cold", "warm"] {
+            assert_eq!(
+                cached_names(&cache, &entries, query).await,
+                fresh,
+                "{query:?} {pass}"
+            );
+        }
+    }
+}
+
+/// #1582: the cache reads a library again when its length or its modified
+/// time changes, and keeps its names while both are as recorded, which is
+/// the documented limit of the key.
+#[tokio::test]
+async fn symbol_name_cache_reads_a_changed_library_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Parts.kicad_sym");
+    let entries = [("Parts".to_string(), path.display().to_string())];
+    let set_modified = |at: std::time::SystemTime| {
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    };
+    let start = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let cache = SymbolNameCache::default();
+
+    std::fs::write(&path, symbol_library(&["OLD_1582"])).unwrap();
+    set_modified(start);
+    assert_eq!(
+        cached_names(&cache, &entries, "1582").await,
+        ["Parts:OLD_1582"]
+    );
+
+    // Another length.
+    std::fs::write(&path, symbol_library(&["OLD_1582", "NEW_1582"])).unwrap();
+    set_modified(start);
+    assert_eq!(
+        cached_names(&cache, &entries, "1582").await,
+        ["Parts:NEW_1582", "Parts:OLD_1582"]
+    );
+
+    // The same length, a later modified time.
+    std::fs::write(&path, symbol_library(&["OLD_1582", "ALT_1582"])).unwrap();
+    set_modified(start + std::time::Duration::from_secs(60));
+    assert_eq!(
+        cached_names(&cache, &entries, "1582").await,
+        ["Parts:ALT_1582", "Parts:OLD_1582"]
+    );
+
+    // The same length and modified time: the names recorded are kept.
+    std::fs::write(&path, symbol_library(&["OLD_1582", "TWO_1582"])).unwrap();
+    set_modified(start + std::time::Duration::from_secs(60));
+    assert_eq!(
+        cached_names(&cache, &entries, "1582").await,
+        ["Parts:ALT_1582", "Parts:OLD_1582"]
+    );
+}
+
+/// #1582: a library that does not parse, or is missing, is skipped as before
+/// and not kept, so it is searched once it is fixed or back.
+#[tokio::test]
+async fn symbol_name_cache_keeps_no_library_it_could_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Parts.kicad_sym");
+    let entries = [("Parts".to_string(), path.display().to_string())];
+    let cache = SymbolNameCache::default();
+
+    assert!(cached_names(&cache, &entries, "1582").await.is_empty());
+    assert!(!cache.holds(&path));
+
+    std::fs::write(&path, "(kicad_symbol_lib\n\t(symbol \"BAD_1582\"\n").unwrap();
+    assert!(top_level_symbol_names(&std::fs::read_to_string(&path).unwrap()).is_err());
+    assert!(cached_names(&cache, &entries, "1582").await.is_empty());
+    assert!(!cache.holds(&path));
+
+    std::fs::write(&path, symbol_library(&["GOOD_1582"])).unwrap();
+    assert_eq!(
+        cached_names(&cache, &entries, "1582").await,
+        ["Parts:GOOD_1582"]
+    );
+    assert!(cache.holds(&path));
+
+    // A cached library that stops parsing, or goes missing, is dropped.
+    std::fs::write(&path, "(kicad_symbol_lib\n\t(symbol \"GOOD_1582\"\n").unwrap();
+    assert!(cached_names(&cache, &entries, "1582").await.is_empty());
+    assert!(!cache.holds(&path));
+    std::fs::write(&path, symbol_library(&["GOOD_1582"])).unwrap();
+    assert_eq!(
+        cached_names(&cache, &entries, "1582").await,
+        ["Parts:GOOD_1582"]
+    );
+    std::fs::remove_file(&path).unwrap();
+    assert!(cached_names(&cache, &entries, "1582").await.is_empty());
+    assert!(!cache.holds(&path));
+}
+
+/// #1582: a library read less than [`SETTLED`] after its modified time is
+/// read again on the next search, so a same-length rewrite in the same step
+/// of the file system's clock is found. Once settled, it is reused.
+#[tokio::test]
+async fn symbol_name_cache_reads_a_library_changed_just_before_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Parts.kicad_sym");
+    let entries = [("Parts".to_string(), path.display().to_string())];
+    let set_modified = |at: std::time::SystemTime| {
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    };
+    let cache = SymbolNameCache::default();
+    let now = std::time::SystemTime::now();
+
+    std::fs::write(&path, symbol_library(&["OLD_1582"])).unwrap();
+    set_modified(now);
+    assert_eq!(
+        cached_names(&cache, &entries, "1582").await,
+        ["Parts:OLD_1582"]
+    );
+    std::fs::write(&path, symbol_library(&["NEW_1582"])).unwrap();
+    set_modified(now);
+    assert_eq!(
+        cached_names(&cache, &entries, "1582").await,
+        ["Parts:NEW_1582"]
+    );
+
+    // Settled: the same rewrite under an old time is not read again.
+    let old = now - std::time::Duration::from_secs(3600);
+    set_modified(old);
+    assert_eq!(
+        cached_names(&cache, &entries, "1582").await,
+        ["Parts:NEW_1582"]
+    );
+    std::fs::write(&path, symbol_library(&["TWO_1582"])).unwrap();
+    set_modified(old);
+    assert_eq!(
+        cached_names(&cache, &entries, "1582").await,
+        ["Parts:NEW_1582"]
+    );
+}
+
+/// #1582: each search keeps only the libraries of the tables it read.
+#[tokio::test]
+async fn symbol_name_cache_forgets_libraries_no_longer_searched() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (
+        dir.path().join("A.kicad_sym"),
+        dir.path().join("B.kicad_sym"),
+    );
+    std::fs::write(&a, symbol_library(&["A_1582"])).unwrap();
+    std::fs::write(&b, symbol_library(&["B_1582"])).unwrap();
+    let entry = |name: &str, path: &Path| (name.to_string(), path.display().to_string());
+    let cache = SymbolNameCache::default();
+
+    let both = [entry("A", &a), entry("B", &b)];
+    assert_eq!(
+        cached_names(&cache, &both, "1582").await,
+        ["A:A_1582", "B:B_1582"]
+    );
+    assert!(cache.holds(&a) && cache.holds(&b));
+
+    assert_eq!(
+        cached_names(&cache, &[entry("A", &a)], "1582").await,
+        ["A:A_1582"]
+    );
+    assert!(cache.holds(&a));
+    assert!(!cache.holds(&b));
 }
 
 #[tokio::test]
@@ -2327,6 +2562,63 @@ mod symbol_source_tests {
         let text = format!("{:?}", result.content);
         assert!(text.contains("PROBE_On"), "{text}");
         assert!(!text.contains("PROBE_Off"), "{text}");
+    }
+
+    /// #1582: `search_symbols` keeps the names it read on its context: a
+    /// second call on the same context finds them there, and a library
+    /// changed in between is searched as it is now.
+    ///
+    /// The env lock is held across the awaits, as in
+    /// `search_follows_the_project_row_over_the_global_one`, and the global
+    /// table is read from an empty KiCad profile.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn search_keeps_symbol_names_between_calls() {
+        use copperpour_tool_api::tools::ContextInternals;
+
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
+        let config = tempfile::tempdir().unwrap();
+        // SAFETY: serialized by `KICAD_ENV_LOCK` held for the scope of the test (including `ConfigHome::drop`).
+        unsafe { std::env::set_var("KICAD_CONFIG_HOME", config.path()) };
+        let proj = tempfile::tempdir().unwrap();
+        let file = proj.path().join("Parts.kicad_sym");
+        let write = |symbols: &[&str]| {
+            std::fs::write(&file, super::symbol_library(symbols)).unwrap();
+        };
+        write(&["PROBE_1582_A"]);
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("Parts", &file, false)]),
+        )
+        .unwrap();
+        let ctx = super::test_ctx();
+        let search = || async {
+            let result = super::super::search_and_info::handle_search_symbols(
+                &json!({"query": "probe_1582", "project_dir": proj.path()}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+            format!("{:?}", result.content)
+        };
+
+        let text = search().await;
+        assert!(text.contains("PROBE_1582_A"), "{text}");
+        let cache = ctx
+            .extension::<super::SymbolNameCache>()
+            .expect("search_symbols stores its name cache on the context");
+        assert!(cache.holds(&file));
+
+        write(&["PROBE_1582_A", "PROBE_1582_B"]);
+        let text = search().await;
+        assert!(text.contains("PROBE_1582_B"), "{text}");
+        assert!(std::sync::Arc::ptr_eq(
+            &cache,
+            &ctx.extension::<super::SymbolNameCache>().unwrap()
+        ));
     }
 
     /// `search_symbols` takes the project's row over the global one of the
