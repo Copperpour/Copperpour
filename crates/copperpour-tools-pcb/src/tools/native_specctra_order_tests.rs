@@ -148,8 +148,11 @@ const PROTECTED_WIRING_DSN: &str = include_str!(
 const PROTECTED_WIRING_SES: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_protected_wiring.native-kicad-10.freerouting-2.6.0.ses"
 );
-/// A clearance rule binds tracks and vias, so the export refuses it.
+/// A clearance rule binds tracks and vias, so the export records it for the
+/// router.
 const BREAKABLE_RULES: &str = "(version 1)\n(rule \"wide\" (constraint clearance (min 0.3mm)))\n";
+/// That rule with its last parenthesis missing, which the export refuses.
+const UNPARSEABLE_RULES: &str = "(version 1)\n(rule \"wide\" (constraint clearance (min 0.3mm))\n";
 /// JLCPCB's pad-only floors, which bind nothing a route creates.
 const PAD_ONLY_RULES: &str = "(version 1)
 
@@ -640,20 +643,20 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                         RECT,
                         Some(RECT_DSN),
                         mode,
-                        Some(BREAKABLE_RULES),
+                        Some(UNPARSEABLE_RULES),
                         false,
                     )
                     .await;
                     assert!(error, "{body}");
                     assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
-                    assert!(body["message"].as_str().unwrap().contains("route in KiCad"));
+                    assert!(body["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Fix any parse errors first"));
                     for text in [&body["message"], &body["error"]["reasons"][0]] {
                         let text = text.as_str().unwrap();
                         assert!(text.contains(NOT_CARRIED), "{body}");
-                        assert!(
-                            text.contains("rule 'wide' has a 'clearance' constraint"),
-                            "{body}"
-                        );
+                        assert!(text.contains("the rules file does not parse"), "{body}");
                         assert!(!text.contains("routing profile"), "{body}");
                     }
                     assert_eq!(count, 0);
@@ -735,6 +738,46 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 )
                 .unwrap();
                 assert!(written.get("router_invariant_rules").is_none(), "{written}");
+            }
+            "router-rules" => {
+                // Native and Rust exports alike accept rules a route can
+                // break, list them for the router, and bind the manifest to
+                // the file's hash under their own key.
+                for (mode, source, dsn) in [
+                    ("disable", RECT, RECT_DSN),
+                    ("prefer", CIRCLE, CIRCLE_DSN),
+                    ("require", CIRCLE, CIRCLE_DSN),
+                ] {
+                    let label = format!("router-rules-{mode}");
+                    let (error, body, _, dsn, manifest) = scenario(
+                        &root,
+                        &label,
+                        source,
+                        Some(dsn),
+                        mode,
+                        Some(BREAKABLE_RULES),
+                        false,
+                    )
+                    .await;
+                    assert!(!error && dsn && manifest, "{body}");
+                    assert_eq!(body["custom_rules_for_router"], json!(["wide"]), "{body}");
+                    assert_eq!(body["custom_rules_not_carried"], json!([]), "{body}");
+                    let written: Value = serde_json::from_str(
+                        &std::fs::read_to_string(
+                            root.join(&label).join("board.dsn.copperpour.json"),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        written["custom_rules_for_router"],
+                        json!({
+                            "rules_sha256": crate::hex::sha256_hex(BREAKABLE_RULES.as_bytes()),
+                            "rules": ["wide"],
+                        })
+                    );
+                    assert!(written.get("router_invariant_rules").is_none(), "{written}");
+                }
             }
             "outline-classes" => {
                 // All are expected refusals. Only the two-loop board can use native export.
@@ -1337,6 +1380,13 @@ fn native_profile_pad_only_rules_export_and_bind_the_manifest() {
     run_isolated_native_profile(
         "native_profile_pad_only_rules_export_and_bind_the_manifest",
         "pad-only-rules",
+    );
+}
+#[test]
+fn native_profile_router_rules_export_and_bind_the_manifest() {
+    run_isolated_native_profile(
+        "native_profile_router_rules_export_and_bind_the_manifest",
+        "router-rules",
     );
 }
 #[test]
