@@ -126,6 +126,12 @@ pub(super) fn normalized_items(
                 // KiCad names the footprint as each child's parent; a built
                 // child has none until KiCad adds it.
                 pad.parent = None;
+                // KiCad's `PAD::IsLocked()` inherits its parent footprint's
+                // lock, so `PAD::Serialize()` reports `LS_LOCKED` on every pad
+                // of a locked footprint even though the pad itself is unlocked
+                // in the board file (#1569). `FootprintInstance.locked` is
+                // verified separately by `PreservedState`.
+                pad.locked = kiapi::common::types::LockedState::LsUnlocked as i32;
                 pad.net = None;
                 pad.pad_to_die_length = None;
                 pad.symbol_pin = None;
