@@ -62,6 +62,7 @@ tools::pcb_item_transform::tests::live_transform_fixture_kinds_and_groups|-p cop
 tools::pcb_item_query::tests::live_queried_arcs_move_with_their_block|-p copperpour-tools-pcb --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
 tools::pcb_item_query::tests::live_queried_zones_move_with_their_block|-p copperpour-tools-pcb --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
 tools::pcb_item_query::tests::live_queried_texts_and_graphics_move_with_their_block|-p copperpour-tools-pcb --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
+tools::pcb_item_query::tests::live_queried_group_moves_whole_by_its_uuid|-p copperpour-tools-pcb --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
 "
 
 rm -rf "$OUT"; mkdir -p "$OUT"
