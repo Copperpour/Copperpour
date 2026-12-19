@@ -1071,7 +1071,7 @@ pub(super) fn read_groups(
     decode_groups(client.get_items_of_types_in(document.clone(), &[Kot::KotPcbGroup])?)
 }
 
-fn decode_groups(items: Vec<prost_types::Any>) -> anyhow::Result<Groups> {
+pub(super) fn decode_groups(items: Vec<prost_types::Any>) -> anyhow::Result<Groups> {
     let mut groups = Groups::new();
     for any in items {
         anyhow::ensure!(
