@@ -253,6 +253,14 @@ async fn handle_render_png(
         Some(p) => std::path::PathBuf::from(p),
         None => sch_path.with_extension("png"),
     };
+    if let Some(refusal) = schematic_source_refusal(&sch_path, "render_schematic_png")
+        .or_else(|error| erc_filename_error("schematic", error))?
+    {
+        return Ok(refusal);
+    }
+    if let Some(refusal) = png_output_refusal(&output_path) {
+        return Ok(refusal);
+    }
 
     let options = cli::SchematicSvgOptions {
         black_and_white: monochrome,
@@ -264,10 +272,9 @@ async fn handle_render_png(
             Err(refusal) => return Ok(refusal),
         };
 
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
+    if let Err(error) = write_png(&output_path, &rendered.png) {
+        return png_write_refusal(&output_path, error);
     }
-    std::fs::write(&output_path, &rendered.png)?;
 
     // Dimensions come from the produced image, never echoed from the request.
     let response = json!({
@@ -281,6 +288,50 @@ async fn handle_render_png(
         &response,
         inline.then_some(&rendered.png[..]),
     ))
+}
+
+/// Check the requested PNG path before starting kicad-cli.
+fn png_output_refusal(output: &Path) -> Option<CallToolResult> {
+    if output.file_name().is_none()
+        || output.as_os_str().as_encoded_bytes().contains(&0)
+        || output.to_string_lossy().ends_with(std::path::is_separator)
+        || output.is_dir()
+    {
+        return Some(invalid_arg(
+            "output",
+            "must name a PNG file, not a directory, and must not contain NUL",
+        ));
+    }
+    None
+}
+
+fn write_png(output: &Path, png: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(output, png)
+}
+
+/// The typed refusal for a PNG the caller's `output` could not take; any
+/// other write failure stays reportable.
+fn png_write_refusal(output: &Path, error: std::io::Error) -> anyhow::Result<CallToolResult> {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::PermissionDenied
+        | ErrorKind::NotADirectory
+        | ErrorKind::IsADirectory
+        | ErrorKind::AlreadyExists
+        | ErrorKind::ReadOnlyFilesystem
+        | ErrorKind::NotFound
+        | ErrorKind::InvalidFilename => Ok(invalid_arg(
+            "output",
+            format!(
+                "cannot write '{}': {error}. Choose an output path in a writable directory.",
+                output.display()
+            ),
+        )),
+        _ => Err(error.into()),
+    }
 }
 
 /// The JSON report, followed by `png` as an MCP image block when given. An
@@ -330,8 +381,16 @@ async fn render_sheet_png(
 ) -> anyhow::Result<Result<copperpour_render::Rendered, CallToolResult>> {
     // Keep the intermediate SVG away from caller files.
     let svg_dir = tempfile::tempdir()?;
+    let kicad_cli = &ctx.config.kicad_cli;
     let svg_path =
-        cli::render_schematic_svg(&ctx.config.kicad_cli, sch_path, svg_dir.path(), options).await?;
+        match cli::render_schematic_svg(kicad_cli, sch_path, svg_dir.path(), options).await {
+            Ok(path) => path,
+            Err(error) => {
+                return schematic_cli_refusal(error.as_ref(), sch_path, kicad_cli, operation)
+                    .map(Err)
+                    .ok_or(error);
+            }
+        };
     let svg_bytes = std::fs::read(&svg_path)?;
     Ok(
         copperpour_render::svg_to_png(&svg_bytes, width_px).map_err(|error| {
@@ -2211,6 +2270,41 @@ mod tests {
         assert_eq!(
             crate::mcp::error::extract_error_kind(&result).as_deref(),
             Some("conflict")
+        );
+    }
+
+    #[test]
+    fn png_write_refusal_types_the_output_kinds_and_reports_the_rest() {
+        use std::io::{Error, ErrorKind};
+        let output = Path::new("renders/sheet.png");
+        for kind in [
+            ErrorKind::PermissionDenied,
+            ErrorKind::NotADirectory,
+            ErrorKind::IsADirectory,
+            ErrorKind::AlreadyExists,
+            ErrorKind::ReadOnlyFilesystem,
+            ErrorKind::NotFound,
+            ErrorKind::InvalidFilename,
+        ] {
+            let result = png_write_refusal(output, Error::from(kind)).unwrap();
+            let body = copperpour_tool_api::test_support::result_json(&result);
+            assert_eq!(
+                body["error"]["kind"], "invalid_argument",
+                "{kind:?}: {body}"
+            );
+            assert_eq!(body["error"]["field"], "output", "{kind:?}: {body}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Choose an output path in a writable directory"),
+                "{kind:?}: {body}"
+            );
+        }
+        let error = png_write_refusal(output, Error::from(ErrorKind::StorageFull)).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<Error>().map(Error::kind),
+            Some(ErrorKind::StorageFull)
         );
     }
 }

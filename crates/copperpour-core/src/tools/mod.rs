@@ -47,6 +47,8 @@ mod live_write_unready_tests;
 #[cfg(test)]
 mod pcb_gate_tests;
 #[cfg(all(test, feature = "issue-reporting"))]
+mod render_schematic_png_tests;
+#[cfg(all(test, feature = "issue-reporting"))]
 mod sync_reporting_tests;
 #[cfg(all(test, feature = "issue-reporting"))]
 mod unserved_board_refusal_tests;
