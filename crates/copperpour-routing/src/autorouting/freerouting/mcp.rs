@@ -119,7 +119,8 @@ pub struct RouteEvidence {
     /// location could be worked out.
     pub freerouting_log: Option<String>,
     /// Project design rules sent but not applied, e.g. a key an older JAR
-    /// does not have (`hole_to_hole_um` in 2.5.0), as "path: reason".
+    /// does not have (`hole_to_hole_um` in 2.5.0), or a pad-only custom
+    /// rules file it cannot take, as "path: reason".
     pub project_rules_not_applied: Vec<String>,
     /// Freerouting's own `validation_warnings` for the effective settings.
     pub settings_warnings: Vec<Value>,
@@ -188,16 +189,29 @@ pub(super) async fn probe_local(jar: &Path, java: &Path) -> BridgeProbe {
     }
 }
 
+/// The KiCad project's custom rules file (`.kicad_dru`), handed to
+/// Freerouting unchanged with the DSN, which does not carry its rules.
+#[derive(Debug, Clone)]
+pub struct CustomRulesFile {
+    pub path: PathBuf,
+    /// Why a route could break one of its rules; None when every rule binds
+    /// only pads, which routing never creates or changes.
+    pub breakable: Option<String>,
+}
+
 /// Route `dsn` with the caller's `settings`. `project_rules` are the
 /// Freerouting settings read from the KiCad project's design rules
 /// ([`project_route_rules`]), sent under `settings`. A project rule the JAR
 /// does not apply is reported, not refused: the caller did not ask for it.
+/// `custom_rules` goes to a JAR that lists `upload_job_kicad_file`; a JAR
+/// that does not is refused it unless no route can break its rules.
 pub async fn route_local(
     jar: &Path,
     dsn: &Path,
     ses_output: &Path,
     settings: &RouteSettings,
     project_rules: &Map<String, Value>,
+    custom_rules: Option<&CustomRulesFile>,
 ) -> Result<RouteEvidence> {
     validate_inputs(jar, dsn, ses_output, settings)?;
     let java = crate::java_runtime::java_executable();
@@ -239,6 +253,7 @@ pub async fn route_local(
             &temporary,
             settings,
             project_rules,
+            custom_rules,
             started,
             &mut board_taken,
         ),
@@ -265,11 +280,13 @@ pub async fn route_local(
         };
 
     // with_stderr_tail rebuilds the error as text. A refusal of the caller's
-    // settings keeps its type for the handler, which answers it as
-    // invalid_argument; Freerouting's stderr, or why it was not saved, has
-    // nothing to add to it.
+    // settings or of its custom rules file keeps its type for the handler,
+    // which answers it as invalid_argument or plan_blocked; Freerouting's
+    // stderr, or why it was not saved, has nothing to add to it.
     let result = route_result.map_err(|error| {
-        if SettingsNotApplied::in_error(&error).is_some() {
+        if SettingsNotApplied::in_error(&error).is_some()
+            || InputRefused::in_error(&error).is_some()
+        {
             return error;
         }
         // A timeout still needs the diagnostic tail, unlike a settings refusal.
@@ -875,12 +892,14 @@ pub(crate) fn overall_timeout_too_short(overall: u64, optimize: u64) -> Option<S
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_state_machine(
     client: &mut LocalMcpClient,
     dsn: &Path,
     temporary: &Path,
     settings: &RouteSettings,
     project_rules: &Map<String, Value>,
+    custom_rules: Option<&CustomRulesFile>,
     started: Instant,
     board_taken: &mut HeldBoard,
 ) -> Result<RouteEvidence> {
@@ -897,6 +916,40 @@ async fn run_state_machine(
             missing.join(", ")
         );
     }
+    // A JAR that lists upload_job_kicad_file takes the rules file as the
+    // job's rules. One that does not would route blind to it: refused, unless
+    // no route can break its rules.
+    let mut rules_not_sent = None;
+    let rules_to_send = match custom_rules {
+        Some(rules) if tools.contains_key("upload_job_kicad_file") => Some(&rules.path),
+        Some(rules) => match &rules.breakable {
+            None => {
+                rules_not_sent = Some(format!(
+                    "{}: not sent, this Freerouting has no upload_job_kicad_file; its rules \
+                     bind only pads, which routing cannot break",
+                    rules.path.display()
+                ));
+                None
+            }
+            Some(reason) => {
+                let reason = format!(
+                    "this Freerouting cannot take the custom rules file {} (it has no \
+                     upload_job_kicad_file, nor has Freerouting 2.6.0 or earlier), and {reason}. \
+                     Route with a Freerouting that has it, or route in KiCad",
+                    rules.path.display()
+                );
+                return Err(InputRefused::new(
+                    ToolErrorKind::PlanBlocked {
+                        operation: "route_specctra_dsn".to_string(),
+                        reasons: vec![reason.clone()],
+                    },
+                    reason,
+                )
+                .into());
+            }
+        },
+        None => None,
+    };
 
     let session = client.call_tool("create_session", json!({})).await?;
     let session_id = required_string(&session, &["sessionId", "session_id", "id"], "session id")?;
@@ -913,6 +966,16 @@ async fn run_state_machine(
             json!({ "jobId": job_id, "filePath": absolute_utf8(dsn)? }),
         )
         .await?;
+    if let Some(rules) = rules_to_send {
+        // Given a .kicad_dru path, this tool uploads it as upload_job_kicad_file
+        // does: as the job's rules, read on upload, not as its design.
+        client
+            .call_tool(
+                "upload_job_input_from_local_file",
+                json!({ "jobId": job_id, "filePath": absolute_utf8(rules)? }),
+            )
+            .await?;
+    }
 
     // The project rules go under what the caller asked for, which wins.
     let requested = job_settings_body(settings);
@@ -970,6 +1033,7 @@ async fn run_state_machine(
             }
         }
     }
+    project_rules_not_applied.extend(rules_not_sent);
     client
         .call_tool("start_job", json!({ "path": { "jobId": job_id } }))
         .await?;
@@ -2599,6 +2663,7 @@ done
                 &temporary,
                 &quick_poll_settings(),
                 &Map::new(),
+                None,
                 Instant::now(),
                 &mut held,
             ),
@@ -2747,6 +2812,7 @@ done
                 &temporary,
                 &quick_poll_settings(),
                 &Map::new(),
+                None,
                 started,
                 &mut held,
             ),
@@ -2853,6 +2919,7 @@ done
                 &temporary,
                 &settings,
                 &Map::new(),
+                None,
                 started,
                 &mut held,
             ),
@@ -3855,20 +3922,21 @@ done"#,
         );
     }
 
-    /// [`super::route_local`] without project rules, as most tests route.
-    /// It shadows the glob import, so these tests keep their shape.
+    /// [`super::route_local`] without project rules or a custom rules file,
+    /// as most tests route. It shadows the glob import, so these tests keep
+    /// their shape.
     async fn route_local(
         jar: &Path,
         dsn: &Path,
         ses_output: &Path,
         settings: &RouteSettings,
     ) -> Result<RouteEvidence> {
-        super::route_local(jar, dsn, ses_output, settings, &Map::new()).await
+        super::route_local(jar, dsn, ses_output, settings, &Map::new(), None).await
     }
 
-    /// [`super::run_state_machine`] without project rules, as most tests run
-    /// it. It shadows the glob import, like [`route_local`] above. Only the
-    /// unix tests use it.
+    /// [`super::run_state_machine`] without project rules or a custom rules
+    /// file, as most tests run it. It shadows the glob import, like
+    /// [`route_local`] above. Only the unix tests use it.
     #[cfg(unix)]
     async fn run_state_machine(
         client: &mut LocalMcpClient,
@@ -3883,6 +3951,7 @@ done"#,
             temporary,
             settings,
             &Map::new(),
+            None,
             started,
             &mut HeldBoard::default(),
         )
@@ -3999,6 +4068,7 @@ done"#,
                 &temporary,
                 &asking_for(Some(json!({ "hole_clearance_um": 200 }))),
                 project.as_object().unwrap(),
+                None,
                 Instant::now(),
                 &mut HeldBoard::default(),
             ),
@@ -4048,6 +4118,7 @@ done"#,
                 &temporary,
                 &asking_for(Some(json!({ "copper_to_edge_clearance_um": 300.0 }))),
                 project.as_object().unwrap(),
+                None,
                 Instant::now(),
                 &mut HeldBoard::default(),
             ),
@@ -4112,6 +4183,7 @@ done
                 &temporary,
                 &asking_for(None),
                 project.as_object().unwrap(),
+                None,
                 Instant::now(),
                 &mut HeldBoard::default(),
             ),
@@ -4136,6 +4208,7 @@ done
                 &temporary,
                 &asking_for(Some(json!({ "hole_clearance_um": 200 }))),
                 project.as_object().unwrap(),
+                None,
                 Instant::now(),
                 &mut HeldBoard::default(),
             ),
@@ -4150,17 +4223,252 @@ done
         );
     }
 
+    /// A server whose `tools/list` has `upload_job_kicad_file` when
+    /// `takes_kicad_files`, which refuses an uploaded `.kicad_dru` with
+    /// Freerouting's answer when `refuses_rules`. Every call is logged to the
+    /// returned file as its tool and `filePath`.
+    #[cfg(unix)]
+    fn rules_server(
+        temp: &Path,
+        takes_kicad_files: bool,
+        refuses_rules: bool,
+    ) -> (LocalMcpClient, PathBuf) {
+        let calls = temp.join("calls.log");
+        let mut tools = conforming_tools_list();
+        if takes_kicad_files {
+            let by_path = tools["tools"][3]["inputSchema"].clone();
+            tools["tools"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({ "name": "upload_job_kicad_file", "inputSchema": by_path }));
+        }
+        // Freerouting's answer to a .kicad_dru it cannot read (HTTP 400), in a
+        // file, as it quotes the file name.
+        let rules_answer = temp.join("rules-answer.json");
+        let answer = if refuses_rules {
+            json!({ "isError": true, "content": [{ "type": "text", "text": json!({
+                "status": 400,
+                "body": { "error": "Couldn't read the KiCad file 'board.kicad_dru': no rules" }
+            }).to_string() }] })
+        } else {
+            json!({})
+        };
+        std::fs::write(&rules_answer, answer.to_string()).unwrap();
+        let script = temp.join("server.sh");
+        std::fs::write(
+            &script,
+            format!(
+                r#"n=0
+while read -r line; do
+  n=$((n+1))
+  tool=$(printf '%s' "$line" | sed -n 's/.*"name":"\([a-z_]*\)".*/\1/p')
+  file=$(printf '%s' "$line" | sed -n 's/.*"filePath":"\([^"]*\)".*/\1/p')
+  printf '%s %s\n' "${{tool:-tools/list}}" "$file" >> '{calls}'
+  case "$line" in
+    *'"tools/list"'*) result='{tools}' ;;
+    *create_session*) result='{{"sessionId":"s1"}}' ;;
+    *enqueue_job*) result='{{"jobId":"job123"}}' ;;
+    *upload_job_input_from_local_file*)
+      case "$file" in *.kicad_dru) result=$(cat '{rules_answer}') ;; *) result='{{}}' ;; esac ;;
+    *get_job_details*) result='{{"state":"COMPLETED"}}' ;;
+    *download_job_output_to_local_file*) printf '(session board)' > "$file"; result='{{}}'; last=1 ;;
+    *) result='{{}}' ;;
+  esac
+  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$n" "$result"
+  if [ -n "${{last:-}}" ]; then exit 0; fi
+done
+"#,
+                calls = calls.display(),
+                rules_answer = rules_answer.display(),
+            ),
+        )
+        .unwrap();
+        (
+            scripted_client(&format!("exec sh '{}'", script.display())),
+            calls,
+        )
+    }
+
+    /// The project's rules file holding `rules`, as `route_specctra_dsn`
+    /// reads it beside `temp`'s `board.kicad_pro`.
+    fn custom_rules_in(temp: &Path, rules: &str) -> CustomRulesFile {
+        let project = temp.join("board.kicad_pro");
+        std::fs::write(project.with_extension("kicad_dru"), rules).unwrap();
+        super::super::custom_rules_beside(&project)
+            .unwrap()
+            .expect("the rules file parses")
+            .expect("the rules file is found")
+    }
+
+    /// A clearance rule binds tracks and vias: a route can break it.
+    #[cfg(unix)]
+    const BREAKABLE_RULES: &str =
+        "(version 1)\n(rule \"wide\" (constraint clearance (min 0.3mm)))\n";
+
+    /// `run_state_machine` on `board.dsn` in `temp`, with `custom_rules`.
+    #[cfg(unix)]
+    async fn route_with_rules(
+        temp: &Path,
+        client: &mut LocalMcpClient,
+        custom_rules: &CustomRulesFile,
+    ) -> Result<RouteEvidence> {
+        let dsn = temp.join("board.dsn");
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+        timeout(
+            Duration::from_secs(20),
+            super::run_state_machine(
+                client,
+                &dsn,
+                &temp.join("board.ses.tmp"),
+                &asking_for(None),
+                &Map::new(),
+                Some(custom_rules),
+                Instant::now(),
+                &mut HeldBoard::default(),
+            ),
+        )
+        .await
+        .expect("the scripted run ends")
+    }
+
+    /// A JAR that lists `upload_job_kicad_file` is given the rules file
+    /// unchanged, by its path, after the DSN and before the job starts.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_jar_that_takes_kicad_files_is_given_the_rules_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let rules = custom_rules_in(temp.path(), BREAKABLE_RULES);
+        let (mut client, calls) = rules_server(temp.path(), true, false);
+        let evidence = route_with_rules(temp.path(), &mut client, &rules)
+            .await
+            .expect("the job routes");
+        client.close().await;
+        assert_eq!(evidence.final_state, "COMPLETED");
+        assert!(evidence.project_rules_not_applied.is_empty());
+        let calls = calls_made(&calls);
+        let at = |call: String| calls.iter().position(|made| *made == call);
+        let dsn = at(format!(
+            "upload_job_input_from_local_file {}",
+            temp.path().join("board.dsn").display()
+        ));
+        let sent = at(format!(
+            "upload_job_input_from_local_file {}",
+            rules.path.display()
+        ));
+        let started = at("start_job ".to_string());
+        assert!(dsn.is_some() && dsn < sent && sent < started, "{calls:?}");
+    }
+
+    /// A JAR without `upload_job_kicad_file` would route blind to a rules
+    /// file a route can break: `plan_blocked`, naming the rule, before a job
+    /// is created.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_jar_without_kicad_files_is_refused_rules_a_route_can_break() {
+        let temp = tempfile::tempdir().unwrap();
+        let rules = custom_rules_in(temp.path(), BREAKABLE_RULES);
+        let (mut client, calls) = rules_server(temp.path(), false, false);
+        let error = route_with_rules(temp.path(), &mut client, &rules)
+            .await
+            .expect_err("the run is refused");
+        client.close().await;
+        assert_eq!(calls_made(&calls), ["tools/list "]);
+        let refusal = super::super::routing_failed(error).expect("a refusal, not a handler error");
+        assert_eq!(
+            crate::mcp::error::extract_error_kind(&refusal).as_deref(),
+            Some("plan_blocked")
+        );
+        let crate::mcp::protocol::ToolContent::Text { text } = &refusal.content[0] else {
+            panic!("structured error must be text JSON");
+        };
+        let body: Value = serde_json::from_str(text).unwrap();
+        for text in [&body["message"], &body["error"]["reasons"][0]] {
+            let text = text.as_str().unwrap();
+            assert!(
+                text.contains(&format!(
+                    "this Freerouting cannot take the custom rules file {}",
+                    rules.path.display()
+                )),
+                "{body}"
+            );
+            assert!(
+                text.contains("rule 'wide' has a 'clearance' constraint, which a route can break"),
+                "{body}"
+            );
+        }
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("Nothing was routed."),
+            "{body}"
+        );
+    }
+
+    /// Without `upload_job_kicad_file`, a rules file whose every rule binds
+    /// only pads is not sent, as before, and the answer says so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_jar_without_kicad_files_routes_pad_only_rules_unsent() {
+        let temp = tempfile::tempdir().unwrap();
+        let rules = custom_rules_in(
+            temp.path(),
+            "(version 1)\n(rule \"silk\" (condition \"A.Type == 'Pad'\") \
+             (constraint silk_clearance (min 0.15mm)))\n",
+        );
+        assert!(rules.breakable.is_none(), "{rules:?}");
+        let (mut client, calls) = rules_server(temp.path(), false, false);
+        let evidence = route_with_rules(temp.path(), &mut client, &rules)
+            .await
+            .expect("the job routes");
+        client.close().await;
+        assert_eq!(evidence.final_state, "COMPLETED");
+        assert_eq!(
+            evidence.project_rules_not_applied,
+            [format!(
+                "{}: not sent, this Freerouting has no upload_job_kicad_file; its rules bind \
+                 only pads, which routing cannot break",
+                rules.path.display()
+            )]
+        );
+        let calls = calls_made(&calls);
+        assert!(
+            !calls.iter().any(|call| call.ends_with(".kicad_dru")),
+            "{calls:?}"
+        );
+    }
+
+    /// A rules file Freerouting cannot read ends the call with its answer,
+    /// before the job starts.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rules_file_freerouting_refuses_ends_the_call_before_the_job_starts() {
+        let temp = tempfile::tempdir().unwrap();
+        let rules = custom_rules_in(temp.path(), BREAKABLE_RULES);
+        let (mut client, calls) = rules_server(temp.path(), true, true);
+        let error = route_with_rules(temp.path(), &mut client, &rules)
+            .await
+            .expect_err("Freerouting refused the file");
+        client.close().await;
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("Couldn't read the KiCad file 'board.kicad_dru': no rules"),
+            "{message}"
+        );
+        let calls = calls_made(&calls);
+        assert!(
+            !calls.iter().any(|call| call.starts_with("start_job")),
+            "{calls:?}"
+        );
+    }
+
     /// Calls `route_specctra_dsn` with `args` (`jar_path`, `dsn_path` and
     /// `ses_output_path` in `temp` added) behind [`with_fake_java`], against
     /// a server that takes `update_job_settings` but cannot read settings
     /// back. Returns the tool's answer and the settings body it sent.
     #[cfg(unix)]
-    fn route_through_the_tool(temp: &Path, mut args: Value) -> (Value, Value) {
-        let jar = temp.join("freerouting.jar");
-        let dsn = temp.join("board.dsn");
+    fn route_through_the_tool(temp: &Path, args: Value) -> (Value, Value) {
         let sent = temp.join("sent.json");
-        std::fs::write(&jar, "not a jar").unwrap();
-        std::fs::write(&dsn, "(pcb board)").unwrap();
         let mut tools = conforming_tools_list();
         let by_path = tools["tools"][3]["inputSchema"].clone();
         tools["tools"]
@@ -4187,6 +4495,23 @@ done
 done"#,
             sent = sent.display(),
         );
+        let answer = tool_answer(temp, &server, args);
+        let request: Value = serde_json::from_str(
+            &std::fs::read_to_string(&sent).expect("update_job_settings was called"),
+        )
+        .unwrap();
+        (answer, request["params"]["arguments"]["body"].clone())
+    }
+
+    /// `route_specctra_dsn`'s answer to `args` (`jar_path`, `dsn_path` and
+    /// `ses_output_path` in `temp` added) behind [`with_fake_java`], whose
+    /// `java` runs `server`.
+    #[cfg(unix)]
+    fn tool_answer(temp: &Path, server: &str, mut args: Value) -> Value {
+        let jar = temp.join("freerouting.jar");
+        let dsn = temp.join("board.dsn");
+        std::fs::write(&jar, "not a jar").unwrap();
+        std::fs::write(&dsn, "(pcb board)").unwrap();
         let paths = args.as_object_mut().unwrap();
         paths.insert("jar_path".into(), json!(jar.display().to_string()));
         paths.insert("dsn_path".into(), json!(dsn.display().to_string()));
@@ -4208,19 +4533,100 @@ done"#,
         );
         let result = with_fake_java(
             temp,
-            &server,
+            server,
             super::super::route_specctra_dsn(&args, &context),
         )
         .expect("the tool answers");
         let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
             panic!("the answer is text JSON");
         };
-        let answer: Value = serde_json::from_str(text).unwrap();
-        let request: Value = serde_json::from_str(
-            &std::fs::read_to_string(&sent).expect("update_job_settings was called"),
-        )
-        .unwrap();
-        (answer, request["params"]["arguments"]["body"].clone())
+        serde_json::from_str(text).unwrap()
+    }
+
+    /// Through the tool, the project's rules file reaches the run, refused
+    /// as `plan_blocked` when it cannot be routed with: a file that does not
+    /// parse before Freerouting starts, and a file with a rule a route can
+    /// break, by a JAR without `upload_job_kicad_file`, before any tool is
+    /// called.
+    #[cfg(unix)]
+    #[test]
+    fn route_specctra_dsn_refuses_a_rules_file_it_cannot_route_with() {
+        for (rules, reason, started) in [
+            (
+                "(version 1)\n(rule unterminated",
+                "the custom rules file {} does not parse",
+                false,
+            ),
+            (
+                BREAKABLE_RULES,
+                "this Freerouting cannot take the custom rules file {}",
+                true,
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let answer = refusal_through_the_tool(temp.path(), rules);
+            let path = temp.path().join("board.kicad_dru");
+            assert_eq!(answer["error"]["kind"], "plan_blocked", "{answer}");
+            assert_eq!(
+                answer["error"]["operation"], "route_specctra_dsn",
+                "{answer}"
+            );
+            assert!(
+                answer["error"]["reasons"][0]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&reason.replace("{}", &path.display().to_string())),
+                "{answer}"
+            );
+            assert!(
+                answer["message"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("Nothing was routed."),
+                "{answer}"
+            );
+            // The server logs its start and every tool call.
+            let calls = std::fs::read_to_string(temp.path().join("calls.log")).unwrap_or_default();
+            assert_eq!(calls, if started { "started\n" } else { "" }, "{answer}");
+            assert!(!temp.path().join("board.ses").exists());
+        }
+    }
+
+    /// `route_specctra_dsn`'s answer for `board.dsn` in `temp`, beside a
+    /// `board.kicad_pro` with `board.kicad_dru` holding `rules`, against a
+    /// server without `upload_job_kicad_file` that logs its start and every
+    /// tool call to `calls.log`.
+    #[cfg(unix)]
+    fn refusal_through_the_tool(temp: &Path, rules: &str) -> Value {
+        std::fs::write(temp.join("board.kicad_pro"), "{}").unwrap();
+        std::fs::write(temp.join("board.kicad_dru"), rules).unwrap();
+        let calls = temp.join("calls.log");
+        let server = format!(
+            r#"printf 'started\n' >> '{calls}'
+while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"initialize"'*) result='{{"protocolVersion":"2025-06-18"}}' ;;
+    *'"tools/list"'*) result='{tools}' ;;
+    *)
+      printf '%s\n' "$line" >> '{calls}'
+      case "$line" in
+        *create_session*) result='{{"sessionId":"s1"}}' ;;
+        *enqueue_job*) result='{{"jobId":"job123"}}' ;;
+        *get_job_details*) result='{{"state":"COMPLETED"}}' ;;
+        *download_job_output_to_local_file*)
+          file=$(printf '%s' "$line" | sed -n 's/.*"filePath":"\([^"]*\)".*/\1/p')
+          printf '(session board)' > "$file"; result='{{}}' ;;
+        *) result='{{}}' ;;
+      esac ;;
+  esac
+  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$result"
+done"#,
+            tools = conforming_tools_list(),
+            calls = calls.display(),
+        );
+        tool_answer(temp, &server, json!({}))
     }
 
     /// The tool reads the project next to the DSN and sends its rules to
@@ -6032,6 +6438,101 @@ done"#
             "log: {:?}",
             evidence.freerouting_log
         );
+    }
+
+    /// Freerouting's own server, once it lists `upload_job_kicad_file`, takes
+    /// the custom rules file: a file it reads routes, one it cannot read is
+    /// refused at the upload with its reader's message. A JAR without it
+    /// (2.6.0 and earlier) is refused both before a job is created. The
+    /// unterminated file, which `route_specctra_dsn` refuses before routing,
+    /// is handed over here as it is, so that Freerouting's reader answers.
+    #[tokio::test]
+    #[ignore = "requires Java and FREEROUTING_JAR"]
+    async fn native_mcp_takes_the_custom_rules_file_or_is_refused_it() {
+        let jar = PathBuf::from(std::env::var_os("FREEROUTING_JAR").expect("set FREEROUTING_JAR"));
+        let java = crate::java_runtime::java_executable();
+        let mut probe = LocalMcpClient::start(&jar, &java).await.unwrap();
+        let takes = probe
+            .list_tools()
+            .await
+            .unwrap()
+            .contains_key("upload_job_kicad_file");
+        probe.close().await;
+        let source = include_str!(
+            "../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+        );
+        for (rules, readable) in [
+            (
+                "(version 1)\n(rule \"wide\" (constraint clearance (min 0.3mm)))\n",
+                true,
+            ),
+            ("(version 1)\n(rule unterminated", false),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let board = temp.path().join("board.kicad_pcb");
+            let dsn = temp.path().join("board.dsn");
+            let ses = temp.path().join("board.ses");
+            std::fs::write(&board, source).unwrap();
+            let export = crate::specctra::export_dsn(&board, source, &routing_rules()).unwrap();
+            std::fs::write(&dsn, export.dsn).unwrap();
+            let custom_rules = if readable {
+                custom_rules_in(temp.path(), rules)
+            } else {
+                let path = temp.path().join("board.kicad_dru");
+                std::fs::write(&path, rules).unwrap();
+                CustomRulesFile {
+                    path,
+                    breakable: Some("the rules file does not parse".to_string()),
+                }
+            };
+
+            let result = super::route_local(
+                &jar,
+                &dsn,
+                &ses,
+                &RouteSettings {
+                    max_passes: Some(2),
+                    optimizer_enabled: Some(false),
+                    job_timeout_seconds: Some(300),
+                    optimize_seconds: None,
+                    optimizer_max_passes: None,
+                    optimizer_improvement_threshold: None,
+                    plane_nets: None,
+                    plane_as_obstacle: None,
+                    router_settings: None,
+                    poll_interval: Duration::from_secs(2),
+                    overall_timeout: Duration::from_secs(300),
+                },
+                &Map::new(),
+                Some(&custom_rules),
+            )
+            .await;
+            match (takes, readable) {
+                (true, true) => {
+                    let evidence = result.unwrap();
+                    assert_eq!(evidence.final_state, "COMPLETED");
+                    assert!(ses.is_file());
+                }
+                (true, false) => {
+                    let error = format!("{:#}", result.unwrap_err());
+                    assert!(
+                        error.contains("Couldn't read the KiCad file 'board.kicad_dru'"),
+                        "{error}"
+                    );
+                    assert!(!ses.exists());
+                }
+                (false, _) => {
+                    let error = result.unwrap_err();
+                    let refused = InputRefused::in_error(&error)
+                        .unwrap_or_else(|| panic!("a typed refusal, not: {error:#}"));
+                    assert!(
+                        matches!(refused.kind, ToolErrorKind::PlanBlocked { .. }),
+                        "{error:#}"
+                    );
+                    assert!(!ses.exists());
+                }
+            }
+        }
     }
 
     #[tokio::test]

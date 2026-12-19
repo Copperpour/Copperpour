@@ -2141,37 +2141,6 @@ pub(crate) fn commit_routing_copy(
 
 // ─── Layer constraints ───────────────────────────────────────────────────────
 
-fn board_user_layers(board: &Path) -> anyhow::Result<Result<Vec<String>, CallToolResult>> {
-    if board.is_dir() {
-        return Ok(Err(invalid_arg(
-            "board",
-            format!(
-                "expected a .kicad_pcb file, got a directory: '{}'",
-                board.display()
-            ),
-        )));
-    }
-    let text = match crate::tools::read_optional_file_or_refusal(board, "Cannot read board file")? {
-        Ok(Some(text)) => text,
-        Ok(None) => return Ok(Ok(Vec::new())),
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    let tree = match parse_sexp(&text) {
-        Ok(tree) => tree,
-        Err(error) => {
-            return Ok(Err(crate::tools::malformed_file_refusal(
-                board,
-                "Cannot read board layers",
-                error.to_string(),
-            )));
-        }
-    };
-    Ok(Ok(copperpour_sexp::layers::layers(&tree)
-        .into_iter()
-        .filter_map(|layer| layer.user_name)
-        .collect()))
-}
-
 async fn handle_set_layer_constraints(
     args: &serde_json::Value,
     _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
@@ -2245,7 +2214,7 @@ async fn handle_set_layer_constraints(
     }
 
     if !changed.is_empty() {
-        let user_layers = match board_user_layers(&board)? {
+        let user_layers = match crate::tools::board_user_layers(&board)? {
             Ok(layers) => layers,
             Err(refusal) => return Ok(refusal),
         };

@@ -848,6 +848,40 @@ async fn recorded_pad_only_rules_refuse_a_changed_or_missing_rules_file() {
     }
 }
 
+/// A rules file a route can break, as `export_specctra_dsn` records it for
+/// `route_specctra_dsn` to hand to Freerouting.
+const ROUTER_RULES: &str = "(version 1)\n(rule \"wide\"\n\t(constraint clearance (min 0.3mm)))\n";
+
+/// With the rules file the export recorded for the router, the session
+/// applies, and the candidate DRC still runs under that rules file.
+#[tokio::test]
+async fn recorded_router_rules_apply_with_the_full_candidate_drc() {
+    let applied = serve_with_manifest_edit(
+        "apply_specctra_ses",
+        ROUTER_RULES,
+        Some(ROUTER_RULES),
+        json!({}),
+        r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#,
+        ItemFailure::None,
+        |manifest| {
+            manifest["custom_rules_for_router"] = json!({
+                "rules_sha256": crate::hex::sha256_hex(ROUTER_RULES.as_bytes()),
+                "rules": ["wide"],
+            });
+        },
+        true,
+    )
+    .await;
+    let body = &applied.body;
+    assert!(!applied.result.is_error, "{body}");
+    assert_eq!(body["drc"]["project_rules_applied"], true, "{body}");
+    assert_eq!(
+        applied.rules.as_deref(),
+        Some(ROUTER_RULES),
+        "the candidate DRC reads the rules the export recorded"
+    );
+}
+
 #[tokio::test]
 async fn the_candidate_drc_runs_under_the_source_projects_rules() {
     let applied = apply_in_project(RULES, json!({})).await;

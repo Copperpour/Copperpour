@@ -359,11 +359,14 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              boards or rules): an even 2-32-layer copper stack, \
              representable SMD and all-copper through-hole pads on either side (non-plated \
              holes become image keep-outs), complete \
-             effective routing rules, no custom DRC rule a route could break (a .kicad_dru \
-             whose every rule has only annular_width, hole_size or silk_clearance constraints, \
-             no layer clause and a condition of only A.Type == 'Pad' / A.Pad_Type == '<type>' \
-             tests joined by && is accepted, listed in `custom_rules_not_carried` and bound to \
-             the manifest by its SHA-256; the SES import refuses once that file changes), \
+             effective routing rules, a custom rules file (.kicad_dru) that parses (the DSN \
+             carries none of its rules: a file whose every rule has only annular_width, \
+             hole_size or silk_clearance constraints, no layer clause and a condition of only \
+             A.Type == 'Pad' / A.Pad_Type == '<type>' tests joined by && binds nothing a route \
+             creates, and its rules are listed in `custom_rules_not_carried`; any other file's \
+             rules are listed in `custom_rules_for_router`, and route_specctra_dsn hands the \
+             file to Freerouting; either file is bound to the manifest by its SHA-256, the SES \
+             import refuses once it changes, and its candidate DRC checks every rule), \
              only representable routing rule \
              areas (straight, whole-micrometre vertices, no placement or cutouts), and no unlocked \
              tracks/vias or routed arcs. Supported netted copper zones become planes, and \
@@ -1224,11 +1227,13 @@ async fn handle_export_specctra_dsn(
             return Err(error).with_context(|| format!("resolve board {}", board_path.display()))
         }
     };
-    // Custom rules are not carried to the router. A file whose every rule
-    // binds only pads, holes or silkscreen that routing never creates is
-    // accepted and bound to the manifest by its hash; any other is refused.
+    // Custom rules are not carried in the DSN. A file whose every rule binds
+    // only pads, holes or silkscreen that routing never creates needs no
+    // router; any other goes to Freerouting from route_specctra_dsn. Either is
+    // bound to the manifest by its hash, under the key that says which; a file
+    // that does not parse is refused.
     let custom_rules_path = board_path.with_extension("kicad_dru");
-    let mut router_invariant_rules = None;
+    let mut custom_rules = None;
     if custom_rules_path.is_file() {
         let text = match crate::tools::classify_required_file_read(
             std::fs::read_to_string(&custom_rules_path).map_err(copperpour_sexp::SexpError::Io),
@@ -1241,25 +1246,39 @@ async fn handle_export_specctra_dsn(
             Ok(text) => text,
             Err(refusal) => return Ok(refusal),
         };
-        match super::custom_rules::router_invariant_rules(&text) {
-            Ok(names) => {
-                router_invariant_rules = Some(json!({
-                    "rules_sha256": crate::hex::sha256_hex(text.as_bytes()),
-                    "rules": names,
-                }));
-            }
-            Err(why) => {
-                let reason = format!(
-                    "{}: {} ({why})",
-                    crate::specctra_ses::CUSTOM_RULES_NOT_CARRIED,
-                    custom_rules_path.display()
-                );
-                return Ok(specctra_export_blocked(
-                    format!("Specctra export refused: {reason}; native export cannot bypass this check. Fix any parse errors first. For valid rules the router cannot carry, route in KiCad."),
-                    vec![reason],
-                ));
-            }
+        let user_layers = match crate::tools::board_user_layers(&board_path)? {
+            Ok(layers) => layers,
+            Err(refusal) => return Ok(refusal),
+        };
+        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&text, &user_layers);
+        if let Some(fault) = checked.faults.first() {
+            let reason = format!(
+                "{}: {} (the rules file does not parse: {fault})",
+                crate::specctra_ses::CUSTOM_RULES_NOT_CARRIED,
+                custom_rules_path.display()
+            );
+            return Ok(specctra_export_blocked(
+                format!("Specctra export refused: {reason}; native export cannot bypass this check. Fix any parse errors first."),
+                vec![reason],
+            ));
         }
+        let key = if super::custom_rules::router_invariant_rules(&text).is_ok() {
+            "router_invariant_rules"
+        } else {
+            "custom_rules_for_router"
+        };
+        let names: Vec<&str> = checked
+            .rules
+            .iter()
+            .map(|rule| rule.name.as_str())
+            .collect();
+        custom_rules = Some((
+            key,
+            json!({
+                "rules_sha256": crate::hex::sha256_hex(text.as_bytes()),
+                "rules": names,
+            }),
+        ));
     }
     let board_for_ipc = board_path.clone();
     let export = with_bound_board_ipc_classified(ctx, &board_path, move |client, document| {
@@ -1358,11 +1377,11 @@ async fn handle_export_specctra_dsn(
 
     // Record the accepted custom rules and the file's hash, so the import
     // refuses a session once the rules file has changed.
-    let manifest_text = match &router_invariant_rules {
-        Some(record) => {
+    let manifest_text = match &custom_rules {
+        Some((key, record)) => {
             let mut manifest: serde_json::Value = serde_json::from_str(&export.manifest)
                 .context("parse the routing manifest to record its custom rules")?;
-            manifest["router_invariant_rules"] = record.clone();
+            manifest[*key] = record.clone();
             serde_json::to_string_pretty(&manifest)?
         }
         None => export.manifest.clone(),
@@ -1382,6 +1401,10 @@ async fn handle_export_specctra_dsn(
     .await
     .map_err(|error| anyhow::anyhow!("Specctra output writer panicked: {error}"))??;
 
+    let custom_rules_listed = |listed: &str| match &custom_rules {
+        Some((key, record)) if *key == listed => record["rules"].clone(),
+        _ => json!([]),
+    };
     Ok(CallToolResult::text(
         json!({
             "success": true,
@@ -1400,10 +1423,8 @@ async fn handle_export_specctra_dsn(
             "routing_class_count": export.class_count,
             "rule_areas_not_exported": export.rule_areas_not_exported,
             "native_keepouts_dropped": export.native_keepouts_dropped,
-            "custom_rules_not_carried": router_invariant_rules
-                .as_ref()
-                .map(|record| record["rules"].clone())
-                .unwrap_or_else(|| json!([])),
+            "custom_rules_not_carried": custom_rules_listed("router_invariant_rules"),
+            "custom_rules_for_router": custom_rules_listed("custom_rules_for_router"),
             "capabilities": {
                 "dsn_export_available": true,
                 "ses_import_available": false,
