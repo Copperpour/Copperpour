@@ -481,3 +481,401 @@ pub(super) use copperpour_tool_api::test_support::test_ctx;
 pub(super) fn result_text(res: &CallToolResult) -> String {
     copperpour_tool_api::test_support::result_text(res).to_owned()
 }
+
+/// #1663: what KiCad's `GetItemsById` resolves a repaired footprint's KIID
+/// to decides the refusal and its advice. Repair Board renews every item but
+/// a footprint field other than Reference and Value, a point inside a
+/// footprint and a table cell (`BOARD::RepairDuplicateItemUuids`).
+#[test]
+fn a_kiid_that_resolves_elsewhere_names_the_item_and_what_to_do() {
+    use copperpour_ipc::builders::pack_any;
+    use copperpour_ipc::proto::kiapi::board::types::{
+        Field, FootprintInstance, Group, ReferencePoint, TableCell,
+    };
+    use copperpour_ipc::proto::kiapi::common::types::Kiid;
+
+    let kiid = "fp-r1";
+    let id = |value: &str| {
+        Some(Kiid {
+            value: value.to_string(),
+        })
+    };
+    let footprint = |value: &str| {
+        pack_any(
+            &FootprintInstance {
+                id: id(value),
+                ..Default::default()
+            },
+            "kiapi.board.types.FootprintInstance",
+        )
+    };
+    let field = |name: &str| {
+        pack_any(
+            &Field {
+                name: name.to_string(),
+                ..Default::default()
+            },
+            "kiapi.board.types.Field",
+        )
+    };
+    let point = |parent: Option<Kiid>| {
+        pack_any(
+            &ReferencePoint {
+                id: id(kiid),
+                parent,
+                ..Default::default()
+            },
+            "kiapi.board.types.ReferencePoint",
+        )
+    };
+    let group = pack_any(
+        &Group {
+            id: id(kiid),
+            ..Default::default()
+        },
+        "kiapi.board.types.Group",
+    );
+    let cell = pack_any(&TableCell::default(), "kiapi.board.types.TableCell");
+
+    let footprints: std::collections::HashMap<String, usize> =
+        [(kiid.to_string(), 1), ("fp-u1".to_string(), 1)].into();
+    assert_eq!(
+        kiid_resolution_refusal(kiid, &[footprint(kiid)], &footprints),
+        None
+    );
+    let renew = "run Tools > Repair Board in KiCad, which keeps each footprint's KIID and gives \
+                 the other items new ones, then retry";
+    let recreate = "Tools > Repair Board does not renew its KIID, so delete it in KiCad and add \
+                    it again, then retry";
+    let duplicate = "Tools > Repair Board does not renew its KIID and KiCad does not let this \
+                     field be deleted, so duplicate the footprint that holds it in KiCad, which \
+                     gives the copy's items new KIIDs, delete the original, then run the dry run \
+                     again";
+    for (items, what, advice) in [
+        (vec![group.clone()], "a Group".to_string(), renew),
+        (vec![footprint(kiid), group], "a Group".to_string(), renew),
+        (
+            vec![footprint("fp-other")],
+            "a FootprintInstance".to_string(),
+            renew,
+        ),
+        (
+            vec![field("Reference")],
+            "the footprint field \"Reference\"".to_string(),
+            renew,
+        ),
+        (
+            vec![field("Value")],
+            "the footprint field \"Value\"".to_string(),
+            renew,
+        ),
+        (
+            vec![field("Datasheet")],
+            "the footprint field \"Datasheet\"".to_string(),
+            duplicate,
+        ),
+        (
+            vec![field("Description")],
+            "the footprint field \"Description\"".to_string(),
+            duplicate,
+        ),
+        (
+            vec![field("MPN")],
+            "the footprint field \"MPN\"".to_string(),
+            recreate,
+        ),
+        // KiCad sends an empty `Any` for an item it cannot serialize.
+        (
+            vec![prost_types::Any::default()],
+            "an item KiCad's API does not describe".to_string(),
+            renew,
+        ),
+        // KiCad names the board as a board-level point's parent.
+        (vec![point(id("board-uuid"))], "a point".to_string(), renew),
+        (
+            vec![point(id("fp-u1"))],
+            "a point inside a footprint".to_string(),
+            recreate,
+        ),
+        (vec![cell], "a table cell".to_string(), recreate),
+    ] {
+        assert_eq!(
+            kiid_resolution_refusal(kiid, &items, &footprints).as_deref(),
+            Some(
+                format!(
+                    "KiCad's API resolves this footprint's KIID {kiid} to {what} instead of the \
+                     footprint, so the repair would update that item; {advice}"
+                )
+                .as_str()
+            ),
+            "{what}"
+        );
+    }
+    assert_eq!(
+        kiid_resolution_refusal(kiid, &[], &footprints).as_deref(),
+        Some(
+            "KiCad's API resolves this footprint's KIID fp-r1 to no item, so the repair could \
+             not land; run the dry run again"
+        )
+    );
+}
+
+/// #1663: within one `UpdateItems`, KiCad caches every item inside a sent
+/// footprint under its KIID before it looks up the next footprint, so an item
+/// of any kind, in any field, that carries another sent footprint's KIID is
+/// found: one table over every place `FOOTPRINT::Serialize` puts a KIID.
+#[test]
+fn a_kiid_another_sent_footprint_carries_is_found_in_any_item() {
+    use copperpour_ipc::builders::pack_any;
+    use copperpour_ipc::proto::kiapi::board::types::{
+        Barcode, BoardGraphicShape, BoardText, BoardTextBox, Dimension, Field, Footprint,
+        FootprintInstance, Group, Pad, ReferenceImage, ReferencePoint, Table, TableCell, Zone,
+    };
+    use copperpour_ipc::proto::kiapi::common::types::Kiid;
+
+    const A: &str = "0a1b2c3d-0000-4000-8000-00000000000a";
+    const B: &str = "0a1b2c3d-0000-4000-8000-00000000000b";
+    let b = || {
+        Some(Kiid {
+            value: B.to_string(),
+        })
+    };
+    let text = || BoardText {
+        id: b(),
+        ..Default::default()
+    };
+    let field = || Field {
+        text: Some(text()),
+        ..Default::default()
+    };
+    let child = |any: prost_types::Any| FootprintInstance {
+        definition: Some(Footprint {
+            items: vec![any],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let cases: Vec<(&str, FootprintInstance)> = vec![
+        (
+            "pad",
+            child(pack_any(
+                &Pad {
+                    id: b(),
+                    ..Default::default()
+                },
+                "kiapi.board.types.Pad",
+            )),
+        ),
+        (
+            "shape",
+            child(pack_any(
+                &BoardGraphicShape {
+                    id: b(),
+                    ..Default::default()
+                },
+                "kiapi.board.types.BoardGraphicShape",
+            )),
+        ),
+        (
+            "text",
+            child(pack_any(&text(), "kiapi.board.types.BoardText")),
+        ),
+        (
+            "text box",
+            child(pack_any(
+                &BoardTextBox {
+                    id: b(),
+                    ..Default::default()
+                },
+                "kiapi.board.types.BoardTextBox",
+            )),
+        ),
+        (
+            "zone",
+            child(pack_any(
+                &Zone {
+                    id: b(),
+                    ..Default::default()
+                },
+                "kiapi.board.types.Zone",
+            )),
+        ),
+        (
+            "dimension",
+            child(pack_any(
+                &Dimension {
+                    id: b(),
+                    ..Default::default()
+                },
+                "kiapi.board.types.Dimension",
+            )),
+        ),
+        (
+            "point",
+            child(pack_any(
+                &ReferencePoint {
+                    id: b(),
+                    ..Default::default()
+                },
+                "kiapi.board.types.ReferencePoint",
+            )),
+        ),
+        (
+            "barcode",
+            child(pack_any(
+                &Barcode {
+                    id: b(),
+                    ..Default::default()
+                },
+                "kiapi.board.types.Barcode",
+            )),
+        ),
+        (
+            "table",
+            child(pack_any(
+                &Table {
+                    id: b(),
+                    ..Default::default()
+                },
+                "kiapi.board.types.Table",
+            )),
+        ),
+        (
+            "table cell",
+            child(pack_any(
+                &Table {
+                    cells: vec![TableCell {
+                        text_box: Some(BoardTextBox {
+                            id: b(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                "kiapi.board.types.Table",
+            )),
+        ),
+        (
+            "group",
+            child(pack_any(
+                &Group {
+                    id: b(),
+                    ..Default::default()
+                },
+                "kiapi.board.types.Group",
+            )),
+        ),
+        (
+            "reference image",
+            child(pack_any(
+                &ReferenceImage {
+                    id: b(),
+                    ..Default::default()
+                },
+                "kiapi.board.types.ReferenceImage",
+            )),
+        ),
+        (
+            "user field",
+            child(pack_any(&field(), "kiapi.board.types.Field")),
+        ),
+        (
+            "Reference field",
+            FootprintInstance {
+                reference_field: Some(field()),
+                ..Default::default()
+            },
+        ),
+        (
+            "Value field",
+            FootprintInstance {
+                value_field: Some(field()),
+                ..Default::default()
+            },
+        ),
+        (
+            "Datasheet field",
+            FootprintInstance {
+                datasheet_field: Some(field()),
+                ..Default::default()
+            },
+        ),
+        (
+            "Description field",
+            FootprintInstance {
+                description_field: Some(field()),
+                ..Default::default()
+            },
+        ),
+    ];
+    let clean_b = FootprintInstance {
+        id: b(),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    for (name, mut a) in cases {
+        a.id = Some(Kiid {
+            value: A.to_string(),
+        });
+        let a = a.encode_to_vec();
+        let found = kiids_carried_by_other_sent_footprints(&[(A, &a), (B, &clean_b)]);
+        assert_eq!(
+            found.into_iter().collect::<Vec<_>>(),
+            [(B.to_string(), A.to_string())],
+            "{name}"
+        );
+    }
+
+    // A footprint's own KIID in its own message, and children whose parent
+    // is their own footprint, name nothing.
+    let own = FootprintInstance {
+        id: Some(Kiid {
+            value: A.to_string(),
+        }),
+        definition: Some(Footprint {
+            items: vec![pack_any(
+                &BoardGraphicShape {
+                    parent: Some(Kiid {
+                        value: A.to_string(),
+                    }),
+                    ..Default::default()
+                },
+                "kiapi.board.types.BoardGraphicShape",
+            )],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    assert!(kiids_carried_by_other_sent_footprints(&[(A, &own), (B, &clean_b)]).is_empty());
+
+    // Text that names B's KIID, such as the cross-reference KiCad stores as
+    // `${<KIID>:VALUE}`, or the bare KIID as text, is not an item with it.
+    for content in [format!("${{{B}:VALUE}}"), B.to_string()] {
+        let naming = FootprintInstance {
+            id: Some(Kiid {
+                value: A.to_string(),
+            }),
+            definition: Some(Footprint {
+                items: vec![pack_any(
+                    &BoardText {
+                        text: Some(copperpour_ipc::proto::kiapi::common::types::Text {
+                            text: content.clone(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    "kiapi.board.types.BoardText",
+                )],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        assert!(
+            kiids_carried_by_other_sent_footprints(&[(A, &naming), (B, &clean_b)]).is_empty(),
+            "{content}"
+        );
+    }
+}

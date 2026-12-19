@@ -676,6 +676,26 @@ pub mod board_mock {
         id.map(|id| id.value)
     }
 
+    /// The KIID `GetItemsById` finds an item by: [`item_kiid`]'s items, and
+    /// groups and zones, which KiCad also resolves by KIID.
+    fn resolvable_kiid(item: &prost_types::Any) -> Option<String> {
+        use kiapi::board::types as board;
+        use prost::Message;
+        if copperpour_ipc::builders::any_is(item, "kiapi.board.types.Group") {
+            board::Group::decode(item.value.as_slice())
+                .ok()?
+                .id
+                .map(|id| id.value)
+        } else if copperpour_ipc::builders::any_is(item, "kiapi.board.types.Zone") {
+            board::Zone::decode(item.value.as_slice())
+                .ok()?
+                .id
+                .map(|id| id.value)
+        } else {
+            item_kiid(item)
+        }
+    }
+
     /// A KiCad holding `board` whose items live in `store`: `GetItems` lists
     /// them by class, `CreateItems` gives each new item a KIID and keeps it,
     /// `UpdateItems` replaces by KIID, `DeleteItems` removes, and commits
@@ -798,7 +818,7 @@ pub mod board_mock {
                 let items = held
                     .items
                     .iter()
-                    .filter(|item| item_kiid(item).is_some_and(|id| ids.contains(&id)))
+                    .filter(|item| resolvable_kiid(item).is_some_and(|id| ids.contains(&id)))
                     .cloned()
                     .collect();
                 return Some(pack_any(

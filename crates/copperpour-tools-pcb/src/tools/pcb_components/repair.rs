@@ -565,16 +565,59 @@ pub(super) async fn handle_repair_corrupted_footprints(
             // finds, so its update could not land. So a repair whose KIID is
             // empty, nil or shared with another footprint is refused before
             // anything is written (#1663). `ResolveItem` looks the KIID up
-            // across every board item, not only footprints, so a KIID that a
-            // group, track or other item also carries is refused too; Repair
-            // Board gives footprints the first claim and the others new ones.
-            // KiCad's serialization of the live board, read once here, serves
-            // that check and the group check below.
+            // across every board item, not only footprints, and a hand-edited
+            // file can give a group, zone, field or other item the footprint's
+            // KIID, some of which KiCad's saved board leaves out (an empty
+            // group, a teardrop's UUID). So each KIID is resolved the way the
+            // update will resolve it: `GetItemsById` goes through the same
+            // `API_HANDLER_PCB::getItemById`, and a KIID that does not resolve
+            // to this footprint is refused, naming the item it resolves to.
+            let mut resolved_elsewhere: HashMap<String, String> = HashMap::new();
+            for repair in &repairs {
+                if repair.kiid.is_empty()
+                    || repair.kiid == NIL_KIID
+                    || kiid_counts.get(&repair.kiid).copied().unwrap_or(0) != 1
+                {
+                    continue;
+                }
+                let items =
+                    client.get_items_by_id_in(document.clone(), std::slice::from_ref(&repair.kiid))?;
+                if let Some(message) = kiid_resolution_refusal(&repair.kiid, &items, &kiid_counts) {
+                    resolved_elsewhere.insert(repair.kiid.clone(), message);
+                }
+            }
+            // The repairs go in one `UpdateItems`, where KiCad deserializes
+            // each sent footprint onto the board before it looks up the next
+            // target (`handleCreateUpdateItemsInternal`), and `FOOTPRINT::Add`
+            // caches every child's KIID (`BOARD::CacheItemSubtreeById`). So an
+            // item inside one sent footprint that carries another repaired
+            // footprint's KIID would take that lookup over, whatever kind of
+            // item it is. A child that carries its own footprint's KIID is
+            // cached the same way, but its KIID is legitimately in that
+            // message too, so the saved board's count below catches it.
+            let sent: Vec<(&str, &[u8])> = repairs
+                .iter()
+                .map(|repair| (repair.kiid.as_str(), repair.repaired_item.value.as_slice()))
+                .collect();
+            for (kiid, owner) in kiids_carried_by_other_sent_footprints(&sent) {
+                resolved_elsewhere.entry(kiid.clone()).or_insert_with(|| {
+                    format!(
+                        "an item inside the footprint with KIID {owner}, which this repair also sends, carries this footprint's KIID {kiid} too, and KiCad takes it for the footprint once that one is sent, so the repair would update that item; run Tools > Repair Board in KiCad, which keeps each footprint's KIID and gives the other items new ones, or, for a footprint field other than Reference and Value, a point inside a footprint or a table cell, which it does not renew, delete the item and add it again; then retry"
+                    )
+                });
+            }
             let board_text = if repairs.is_empty() {
                 None
             } else {
                 Some(client.save_document_to_string_in(document.clone())?)
             };
+            // `GetItemsById` answers from KiCad's id cache, and once an entry
+            // is dropped (`BOARD::UncacheItemByPtr`, as when Repair Board
+            // renews one of two items that shared the KIID),
+            // `BOARD::ResolveItem` scans and finds a footprint before its
+            // children. So the KIIDs are also counted in the saved board, as
+            // before: a footprint whose KIID another saved item carries, its
+            // own children included, is refused.
             let item_kiids = board_text
                 .as_deref()
                 .and_then(|text| copperpour_sexp::parse_sexp(text).ok())
@@ -586,12 +629,18 @@ pub(super) async fn handle_repair_corrupted_footprints(
             repairs.retain(|repair| {
                 let count = kiid_counts.get(&repair.kiid).copied().unwrap_or(0);
                 let nil = repair.kiid == NIL_KIID;
+                let elsewhere = resolved_elsewhere.get(&repair.kiid);
                 let items = item_kiids
                     .as_ref()
                     .and_then(|uses| uses.get(&repair.kiid))
                     .copied()
                     .unwrap_or(0);
-                if !repair.kiid.is_empty() && !nil && count == 1 && items <= 1 {
+                if !repair.kiid.is_empty()
+                    && !nil
+                    && count == 1
+                    && elsewhere.is_none()
+                    && items <= 1
+                {
                     return true;
                 }
                 let message = if repair.kiid.is_empty() {
@@ -600,8 +649,10 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     "KiCad lists this footprint with the nil KIID (a legacy `(tstamp 0)`), which its API cannot update; repair it in KiCad's PCB editor".to_string()
                 } else if count > 1 {
                     format!("{count} footprints on the board share this footprint's KIID {}, so the repair cannot tell them apart; run Tools > Repair Board in KiCad to give them their own, then retry", repair.kiid)
+                } else if let Some(message) = elsewhere {
+                    message.clone()
                 } else {
-                    format!("{items} items on the board carry this footprint's KIID {}, so KiCad's API could update another item in its place; run Tools > Repair Board in KiCad to give the others their own, then retry", repair.kiid)
+                    format!("{items} items on the board carry this footprint's KIID {}, so KiCad's API could update another item in its place; run Tools > Repair Board in KiCad, which keeps each footprint's KIID and gives the other items new ones, then retry; it does not renew a footprint field other than Reference and Value, a point inside a footprint or a table cell, so delete such an item and add it again, or, for a Datasheet or Description field, which KiCad does not let you delete, duplicate the footprint and delete the original", repair.kiid)
                 };
                 diagnostics.push(json!({
                     "reference": repair.reference,
@@ -852,6 +903,49 @@ pub(super) async fn handle_repair_corrupted_footprints(
     })
 }
 
+/// For each footprint in `sent` (KIID, encoded `FootprintInstance`), the
+/// KIID of another sent footprint whose message carries it as an item's KIID,
+/// wherever: KiCad writes every KIID as a 36-character UUID
+/// (`KIID::AsStdString`) in a `KIID` message, and any item inside the message
+/// would be cached under it. Linear
+/// in the bytes sent.
+pub(super) fn kiids_carried_by_other_sent_footprints(
+    sent: &[(&str, &[u8])],
+) -> BTreeMap<String, String> {
+    let targets: HashSet<&str> = sent.iter().map(|(kiid, _)| *kiid).collect();
+    let mut carried = BTreeMap::new();
+    for (owner, message) in sent {
+        for id in uuid_strings(message) {
+            if id != *owner && targets.contains(id) {
+                carried
+                    .entry(id.to_string())
+                    .or_insert_with(|| (*owner).to_string());
+            }
+        }
+    }
+    carried
+}
+
+/// The UUID-shaped strings (`8-4-4-4-12` hex digits) in `bytes` that are
+/// encoded as a `kiapi.common.types.KIID`: its `value` is field 1, so the
+/// string follows the tag `0x0A` and its length `0x24`. Text that names a
+/// KIID, such as a cross-reference KiCad stores as `${<KIID>:VALUE}`
+/// (`BOARD::ConvertCrossReferencesToKIIDs`), is not an item's KIID and is not
+/// matched: `Text.text` is field 5.
+fn uuid_strings(bytes: &[u8]) -> impl Iterator<Item = &str> {
+    const LEN: usize = 36;
+    const FRAME: [u8; 2] = [0x0A, LEN as u8];
+    bytes.windows(FRAME.len() + LEN).filter_map(|window| {
+        let (frame, uuid) = window.split_at(FRAME.len());
+        let shaped = frame == FRAME
+            && uuid.iter().enumerate().all(|(index, byte)| match index {
+                8 | 13 | 18 | 23 => *byte == b'-',
+                _ => byte.is_ascii_hexdigit(),
+            });
+        shaped.then(|| std::str::from_utf8(uuid).ok()).flatten()
+    })
+}
+
 /// Counts, into `uses`, the items in KiCad's serialization of a board that
 /// carry each KIID: every `(uuid …)` clause, at any depth (footprints, their
 /// pads and fields, groups, tracks, zones and the rest).
@@ -868,4 +962,97 @@ fn count_item_kiids(node: &copperpour_sexp::SexpNode, uses: &mut HashMap<String,
     for child in children {
         count_item_kiids(child, uses);
     }
+}
+
+/// Why a repair of the footprint with `kiid` is refused when KiCad's
+/// `GetItemsById` for it answers `items`: `None` when it resolves to that
+/// footprint alone, which is where the update will land.
+///
+/// For another item, the message names it and what to do in KiCad. Tools >
+/// Repair Board keeps a footprint's KIID and renews the board's other items
+/// (`BOARD::RepairDuplicateItemUuids`), but not a footprint field other than
+/// Reference and Value, a point inside a footprint, or a table cell: those
+/// are deleted and added again, which gives them a new KIID.
+pub(super) fn kiid_resolution_refusal(
+    kiid: &str,
+    items: &[prost_types::Any],
+    footprint_kiids: &HashMap<String, usize>,
+) -> Option<String> {
+    use copperpour_ipc::builders::{any_is, any_type_name};
+    use copperpour_ipc::proto::kiapi::board::types::{Field, FootprintInstance, ReferencePoint};
+
+    let other = items.iter().find(|item| {
+        !(any_is(item, "kiapi.board.types.FootprintInstance")
+            && FootprintInstance::decode(item.value.as_slice())
+                .is_ok_and(|footprint| footprint.id.is_some_and(|id| id.value == kiid)))
+    });
+    let Some(other) = other else {
+        if items.is_empty() {
+            return Some(format!(
+                "KiCad's API resolves this footprint's KIID {kiid} to no item, so the repair could not land; run the dry run again"
+            ));
+        }
+        return None;
+    };
+    enum Fix {
+        RepairBoard,
+        DeleteAndAdd,
+        DuplicateFootprint,
+    }
+    let (what, fix) = if any_is(other, "kiapi.board.types.Field") {
+        let name = Field::decode(other.value.as_slice())
+            .map(|field| field.name)
+            .unwrap_or_default();
+        // `RepairDuplicateItemUuids` renews Reference and Value only, and
+        // `PCB_FIELD::IsMandatory` (pcb_field.cpp) keeps Datasheet and
+        // Description from being deleted, while `FOOTPRINT::Duplicate`
+        // (footprint.cpp) gives every child of the copy a new KIID.
+        let fix = match name.as_str() {
+            "Reference" | "Value" => Fix::RepairBoard,
+            "Datasheet" | "Description" => Fix::DuplicateFootprint,
+            _ => Fix::DeleteAndAdd,
+        };
+        (format!("the footprint field \"{name}\""), fix)
+    } else if any_is(other, "kiapi.board.types.ReferencePoint") {
+        // A board-level point names the board as its parent
+        // (`PCB_POINT::Serialize`), so its parent is checked against the
+        // board's footprints.
+        let in_footprint = ReferencePoint::decode(other.value.as_slice()).is_ok_and(|point| {
+            point
+                .parent
+                .is_some_and(|parent| footprint_kiids.contains_key(&parent.value))
+        });
+        if in_footprint {
+            ("a point inside a footprint".to_string(), Fix::DeleteAndAdd)
+        } else {
+            ("a point".to_string(), Fix::RepairBoard)
+        }
+    } else if any_is(other, "kiapi.board.types.TableCell") {
+        ("a table cell".to_string(), Fix::DeleteAndAdd)
+    } else {
+        // KiCad sends an empty `Any` for an item it cannot serialize
+        // (`SERIALIZABLE::Serialize` is a no-op for tuning patterns,
+        // markers and targets).
+        let name = any_type_name(other).trim_start_matches("kiapi.board.types.");
+        let what = if name.is_empty() {
+            "an item KiCad's API does not describe".to_string()
+        } else {
+            format!("a {name}")
+        };
+        (what, Fix::RepairBoard)
+    };
+    let advice = match fix {
+        Fix::RepairBoard => {
+            "run Tools > Repair Board in KiCad, which keeps each footprint's KIID and gives the other items new ones, then retry"
+        }
+        Fix::DeleteAndAdd => {
+            "Tools > Repair Board does not renew its KIID, so delete it in KiCad and add it again, then retry"
+        }
+        Fix::DuplicateFootprint => {
+            "Tools > Repair Board does not renew its KIID and KiCad does not let this field be deleted, so duplicate the footprint that holds it in KiCad, which gives the copy's items new KIIDs, delete the original, then run the dry run again"
+        }
+    };
+    Some(format!(
+        "KiCad's API resolves this footprint's KIID {kiid} to {what} instead of the footprint, so the repair would update that item; {advice}"
+    ))
 }
