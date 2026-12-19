@@ -126,6 +126,12 @@ pub(super) fn normalized_items(
                 // KiCad names the footprint as each child's parent; a built
                 // child has none until KiCad adds it.
                 pad.parent = None;
+                // KiCad's `PAD::IsLocked()` inherits its parent footprint's
+                // lock, so `PAD::Serialize()` reports `LS_LOCKED` on every pad
+                // of a locked footprint even though the pad itself is unlocked
+                // in the board file (#1569). `FootprintInstance.locked` is
+                // verified separately by `PreservedState`.
+                pad.locked = kiapi::common::types::LockedState::LsUnlocked as i32;
                 pad.net = None;
                 pad.pad_to_die_length = None;
                 pad.symbol_pin = None;
@@ -194,6 +200,7 @@ pub(super) fn normalized_items(
                             shape.parent = None;
                             shape.net = None;
                             shape.layer = 0;
+                            shape.locked = kiapi::common::types::LockedState::LsUnlocked as i32;
                             // A polygon that repeats its first point is sent
                             // open with every point and held open until the
                             // board is reloaded, then closed: the same loop.
@@ -241,6 +248,7 @@ pub(super) fn normalized_items(
                 zone.id = None;
                 // KiCad names the footprint as each child's parent.
                 zone.parent = None;
+                zone.locked = kiapi::common::types::LockedState::LsUnlocked as i32;
                 zone.layers.sort_unstable();
                 // A library outline that repeats its first point is sent
                 // closed, and KiCad drops the point (see `normalize_polyline`).
@@ -262,6 +270,7 @@ pub(super) fn normalized_items(
                 if let Some(text) = field.text.as_mut() {
                     text.id = None;
                     text.parent = None;
+                    text.locked = kiapi::common::types::LockedState::LsUnlocked as i32;
                     normalize_board_text_angle(text);
                 }
                 Ok(field.encode_to_vec())
@@ -500,6 +509,7 @@ fn normalized_graphics(
                         |mut text| {
                             text.id = None;
                             text.parent = None;
+                            text.locked = kiapi::common::types::LockedState::LsUnlocked as i32;
                             normalize_board_text_angle(&mut text);
                             text.encode_to_vec()
                         },
