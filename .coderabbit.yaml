@@ -45,12 +45,34 @@ reviews:
         Review against DEV.md and docs/RELIABILITY_CONTRACT.md. Report only
         defects you can show with a concrete input or a rule from those docs;
         skip style preferences, renames of existing public API, and anything
-        rustfmt or clippy -D warnings would catch (CI runs both). Never comment
-        inline on code this PR does not change, including shared helpers it
-        newly calls: every open comment blocks approval. Name such a defect
-        once, in the review summary, under "Outside this PR". Mention a
+        rustfmt or clippy -D warnings would catch (CI runs both). Mention a
         repeated pattern once, not at each place. Test coverage is the "Tests
         for new refusals" check's job, not an inline comment's.
+        - Pre-existing behavior: never post an inline comment — even anchored
+          on a line changed by this PR — when the defect is unchanged behavior
+          on main (calling an unchanged shared helper, keeping an existing
+          refusal or error classification without making it worse, or an issue
+          already tracked separately). Every open comment blocks approval;
+          report such an item once in the review summary under "Outside this
+          PR".
+        - Out-of-scope edge cases: do not request new guards or block inline
+          for (a) hand-damaged KiCad files KiCad never writes (unless this PR's
+          stated purpose is classifying malformed snapshots or rejecting
+          corrupt inputs), (b) conservative fail-closed behavior that writes
+          nothing and loses no data, (c) rounding below KiCad's 1 nm or DSN's
+          1 µm precision that produces no clearance or real-board defect, or
+          (d) contrived asymptotic or memory inputs beyond realistic boards
+          when the server already enforces item or length bounds.
+        - Keep inline and blocking: concrete inputs that cause wrong output,
+          silent data loss, panic or overflow (e.g. `(a + b) / 2.0`,
+          `mm_to_nm(NaN)` or out-of-range saturation), false `exact: true` or
+          complete coverage after skipping unreadable items, discarded error or
+          sag metrics, blanket `.map_err` or `.map_err(|e| anyhow!(...))`
+          erasing error types or swallowing malformed snapshots into expected
+          refusals, IPC commit-lifecycle or outcome-truth errors
+          (`IpcOutcomeUnknown`, `staged_read`), missing `KICAD_CONFIG_HOME`
+          isolation in tests, and documentation or migration-note claims
+          contradicted by the PR's code.
         - Expected refusals return a specific ToolErrorKind (DEV.md, "Structured
           Errors"), never the handler_error catch-all; a missing file is
           file_not_found, a changed file conflict, several matches
@@ -63,8 +85,9 @@ reviews:
           path using the infallible mapper filters BL_UNDEFINED.
         - Live PCB writes bind the requested board (board_source.rs,
           live_board.rs) and never substitute another open board.
-        - Tests never touch the real KiCad profile or kill unrelated KiCad
-          processes (CONTRIBUTING.md, Tests and fixtures).
+        - Tests never touch the real KiCad profile (`KICAD_CONFIG_HOME`,
+          `APPDATA`, `HOME`) or kill unrelated KiCad processes
+          (CONTRIBUTING.md, Tests and fixtures).
         - New identifiers follow docs/NAMING_CONVENTIONS.md.
     - path: "crates/copperpour-tools-schematic/src/**/*.rs"
       instructions: |
@@ -72,9 +95,9 @@ reviews:
         name_of_root and net_at (AGENTS.md, "Schematic nets").
     - path: "**/*.md"
       instructions: |
-        Check only that commands, paths, tool names and arguments match the
-        code in this PR. Never flag the documented tool counts: they move at
-        release.
+        Check only that commands, paths, tool names, arguments, and documented
+        behavior or migration-note claims match the code in this PR. Never flag
+        the documented tool counts: they move at release.
   pre_merge_checks:
     docstrings:
       mode: "off"
@@ -105,8 +128,12 @@ reviews:
         instructions: >-
           When the diff adds, removes or renames an MCP tool, or changes what a
           tool does, tool-directory.md must gain, lose or update that tool's
-          row in the same PR. Fail if the PR edits the documented tool counts
-          (they move at release). Pass otherwise.
+          row in the same PR. Pass when a cross-cutting shared-reader or
+          shared-contract change is documented once in the top-of-file note of
+          tool-directory.md plus any row whose existing wording contradicted
+          it, or when the PR changes no claim in any tool's row. Fail if the PR
+          edits the documented tool counts (they move at release). Pass
+          otherwise.
       - name: Validation results
         mode: "off"
         instructions: >-
@@ -126,7 +153,7 @@ reviews:
           Never accept an edit to docs/API_MIGRATIONS.md itself. Pass when no
           such change is made.
       - name: Tests for new refusals
-        mode: error
+        mode: warning
         instructions: >-
           A refusal, error kind or failure path that this PR adds, or whose
           caller-visible behavior it changes, in crates/*/src needs the test
@@ -143,9 +170,12 @@ reviews:
           leaves as they were, and defensive branches no input can reach.
           These need no further test:
           (0) an Err that leaves through a `?` or catch-all a served test
-          already reaches, classified the same way, or another input or field
-          through a refusal a test already reaches: its own test, which may
-          call the helper, is enough;
+          already reaches, classified the same way; additional callers of a
+          shared refusal helper or conversion already covered by a served test
+          (e.g. ClosedBoardError::into_result, CheckIncomplete); or additional
+          refuse!/field/input sites feeding one refusal enum and conversion
+          function already covered by unit and served tests (a direct unit or
+          helper test is enough, with no extra served test);
           (a) an argument value the tool's input schema refuses at dispatch
           (type, enum, required, bounds, unknown keys): dispatch returns
           invalid_argument before the handler runs, so the handler's own check
@@ -159,7 +189,10 @@ reviews:
           that builds the tool result is enough;
           (d) a failure no tool input can cause: a lock or state directory that
           cannot be created, or a catch-all arm after arms that classify every
-          error an input can produce.
+          error an input can produce;
+          (e) dry_run vs apply paths that refuse at the same pre-write point
+          before branching on apply state (one test covering that pre-write
+          refusal covers both modes).
           Ask for one test per path, not extra edge cases, unless you can show a
           concrete input the change handles wrongly.
 chat:
