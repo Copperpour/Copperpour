@@ -368,6 +368,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "save_project_config",
     "save_user_config",
     "set_active_layer",
+    "set_board_layer_name",
     "set_board_page",
     "set_board_size",
     "set_board_stackup",

@@ -1,16 +1,21 @@
 //! Stackup, layer list, and active-layer tools, plus layer argument parsing.
 
 use super::common::{close_of_block, entry_indent};
-use super::write_gate::write_board_edits;
+use super::write_gate::{refuse_if_board_open_in_kicad, write_board_edits, FILE_ONLY_EDIT_WARNING};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
+use crate::tool;
 use crate::tools::board_source::{self, BoardSource};
-use crate::tools::{get_path, invalid_arg, require_str, require_str_list, ToolContext};
+use crate::tools::{
+    get_path, invalid_arg, mutation_outcome_uncertain, read_file_or_refusal, replace_if_unchanged,
+    require_str, require_str_list, BoardAccess, ContextFlavor, ToolContext, ToolDef,
+};
+use anyhow::Context;
 use copperpour_ipc::builders;
 use copperpour_sexp::{
-    layers::{is_copper_name, kicad_id, table_layers},
+    layers::{is_copper_name, kicad_id, table_layers, Layer},
     parser::parse_sexp,
-    writer::{apply_edits, read_consistent, SexpEdit},
+    writer::{apply_edits, find_direct_child_blocks, quote_string, read_consistent, SexpEdit},
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -823,6 +828,247 @@ fn copper_run_edit(
     }
     body.push_str(tail);
     Ok(SexpEdit::replace(body_start, close, body))
+}
+
+const SET_LAYER_NAME: &str = "set_board_layer_name";
+
+/// In `verification`, beside Board Setup's other pages, as `pcb_board` is full.
+pub(in crate::tools) fn set_board_layer_name_tool<F: ContextFlavor>() -> ToolDef<F> {
+    tool!(
+        "set_board_layer_name",
+        "Set the user name of a layer the board has, as Board Setup > Board Editor Layers \
+         does, in a board KiCad does not hold open: (39 \"User.1\" user \"Fab Drawing\"). \
+         Refuses a layer the board does not have and a name another layer shows in KiCad. \
+         Giving a layer its own name, such as User.1, writes no user name, as KiCad does; \
+         KiCad then shows a technical layer under its standard name (Eco1.User as \
+         User.Eco1), so Eco1.User named Eco1.User is refused, or changes nothing if it has \
+         no user name. kicad-cli first loads and saves a copy, and nothing is \
+         written unless KiCad reads the name back; the written board is read back. KiCad \
+         10's IPC API cannot name a layer, so a board open in KiCad is refused.",
+        json!({
+            "type": "object",
+            "properties": {
+                "board":     { "type": "string" },
+                "layer":     { "type": "string", "description": "KiCad layer name (e.g. 'User.1'); add_layer adds one the board lacks" },
+                "user_name": { "type": "string", "minLength": 1, "description": "The name to give it (e.g. 'Fab Drawing')" }
+            },
+            "required": ["board", "layer", "user_name"]
+        }),
+        |args, ctx| async move { handle_set_board_layer_name(args, ctx).await }
+    )
+    .with_board_access(BoardAccess::ClosedBoardOnly)
+}
+
+/// Give a layer of the board's `(layers …)` table a user name. KiCad 10's API
+/// cannot name a layer, so the board must be closed; kicad-cli first loads and
+/// saves a copy, and the written board is read back.
+pub(super) async fn handle_set_board_layer_name(
+    args: &serde_json::Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
+    let board_path = get_path(args, "board")?;
+    let layer = match require_str(args, "layer") {
+        Ok(layer) => layer,
+        Err(refusal) => return Ok(refusal),
+    };
+    let user_name = match require_str(args, "user_name") {
+        Ok(user_name) => user_name,
+        Err(refusal) => return Ok(refusal),
+    };
+    // Board Setup: "Layer must have a name." (`PANEL_SETUP_LAYERS::testLayerNames`).
+    if user_name.is_empty() {
+        return Ok(invalid_arg("user_name", "must not be empty"));
+    }
+    // KiCad saves the board from memory, which would discard this write.
+    if let Some(refusal) = refuse_if_board_open_in_kicad(ctx, &board_path, "layer name").await? {
+        return Ok(refusal);
+    }
+
+    let action = format!("{SET_LAYER_NAME} wrote nothing to");
+    let content = match read_file_or_refusal(&board_path, "Board file", &action)? {
+        Ok(content) => content,
+        Err(refusal) => return Ok(refusal),
+    };
+    let refused = |kind: ToolErrorKind, reason: &str| {
+        let message = format!("{action} '{}': {reason}", board_path.display());
+        CallToolResult::error_kind(kind, message)
+    };
+    let malformed = |reason: String| {
+        let kind = ToolErrorKind::MalformedFile {
+            path: board_path.display().to_string(),
+            reason: reason.clone(),
+        };
+        refused(kind, &reason)
+    };
+    let plan_blocked = |reason: String| {
+        let kind = ToolErrorKind::PlanBlocked {
+            operation: SET_LAYER_NAME.to_string(),
+            reasons: vec![reason.clone()],
+        };
+        refused(kind, &reason)
+    };
+    let tree = match parse_sexp(&content) {
+        Ok(tree) => tree,
+        Err(error) => return Ok(malformed(error.to_string())),
+    };
+    if tree.find("layers").is_none() {
+        return Ok(malformed(
+            "no (layers) section in the board file".to_string(),
+        ));
+    }
+    let table = copperpour_sexp::layers::layers(&tree);
+    let Some(current) = table.iter().find(|entry| entry.name == layer) else {
+        return Ok(invalid_arg(
+            "layer",
+            format!("'{layer}' is not in the board's layer table; add it with add_layer first"),
+        ));
+    };
+
+    // KiCad writes no user name for a layer whose name is its own
+    // (`PCB_IO_KICAD_SEXPR::formatBoardLayers`).
+    let written = (user_name != layer).then_some(user_name);
+    let changed = current.user_name.as_deref() != written;
+    let mut body = json!({
+        "board": board_path.display().to_string(),
+        "layer": layer,
+        "user_name": written,
+        "previous_user_name": current.user_name,
+        "changed": changed,
+    });
+    if !changed {
+        return Ok(CallToolResult::json(&body));
+    }
+    let Some((start, end)) = table_entry_span(&content, layer) else {
+        return Ok(plan_blocked(format!(
+            "the {layer} entry of the (layers) table cannot be edited in place. Open and save \
+             the board in KiCad 10, or run kicad-cli pcb upgrade --force on it, then retry"
+        )));
+    };
+    let edit = SexpEdit::replace(start, end, layer_entry(current, written));
+    let next = apply_edits(content.clone(), vec![edit]);
+    let saved = match kicad_save(&ctx.config.kicad_cli, &board_path, &next).await? {
+        Ok(saved) => saved,
+        Err(reason) => return Ok(plan_blocked(reason)),
+    };
+    if let Some(reason) = layer_name_mismatch(&saved, layer, written) {
+        return Ok(plan_blocked(format!("KiCad's save of a copy {reason}")));
+    }
+    // Board Setup refuses a name another enabled layer shows, its user name
+    // or else KiCad's standard name for it: "Layer name '%s' already in use."
+    // (`testLayerNames`). KiCad's save writes each shown name that is not the
+    // layer's own as its user name, so they are read off the copy.
+    if let Some(other) = layer_showing(&saved, layer, user_name) {
+        return Ok(invalid_arg(
+            "user_name",
+            format!("layer name '{user_name}' is already in use by {other}"),
+        ));
+    }
+    // KiCad may have opened the board while kicad-cli loaded the copy.
+    if let Some(refusal) = refuse_if_board_open_in_kicad(ctx, &board_path, "layer name").await? {
+        return Ok(refusal);
+    }
+    if let Some(refusal) =
+        replace_if_unchanged(&board_path, "board", SET_LAYER_NAME, &content, next)?
+    {
+        return Ok(refusal);
+    }
+    let reason = match read_consistent(&board_path) {
+        Ok(text) => layer_name_mismatch(&text, layer, written)
+            .map(|reason| format!("the board read back {reason}")),
+        Err(error) => Some(format!("the board could not be read back: {error}")),
+    };
+    if let Some(reason) = reason {
+        return Ok(mutation_outcome_uncertain(
+            &board_path,
+            SET_LAYER_NAME,
+            reason,
+        ));
+    }
+    body["readback_verified"] = json!(true);
+    body["warning"] = json!(FILE_ONLY_EDIT_WARNING);
+    Ok(CallToolResult::json(&body))
+}
+
+/// The byte range of `name`'s entry in the board's `(layers …)` table.
+fn table_entry_span(content: &str, name: &str) -> Option<(usize, usize)> {
+    find_direct_child_blocks(content, "layers")
+        .into_iter()
+        .find(|&(start, end)| {
+            parse_sexp(&format!("(layers {})", &content[start..end]))
+                .ok()
+                .and_then(|node| table_layers(&node).into_iter().next())
+                .is_some_and(|entry| entry.name == name)
+        })
+}
+
+/// `layer`'s table entry as KiCad 10 writes it (`formatBoardLayers`), under
+/// `user_name`.
+fn layer_entry(layer: &Layer, user_name: Option<&str>) -> String {
+    let user_name = user_name
+        .map(|name| format!(" {}", quote_string(name)))
+        .unwrap_or_default();
+    format!(
+        "({} {} {}{user_name})",
+        layer.id,
+        quote_string(&layer.name),
+        layer.kind
+    )
+}
+
+/// KiCad's save of `next`, loaded and saved by kicad-cli as a copy, or why
+/// there is none.
+async fn kicad_save(
+    cli: &str,
+    board: &std::path::Path,
+    next: &str,
+) -> anyhow::Result<Result<String, String>> {
+    let dir = tempfile::tempdir()?;
+    let copy = dir
+        .path()
+        .join(board.file_name().context("the board path names no file")?);
+    tokio::fs::write(&copy, next).await?;
+    if let Err(error) = crate::tools::cli::resave_board(cli, &copy).await {
+        return Ok(Err(format!(
+            "kicad-cli could not load and save a copy with this name, so KiCad's reading of it \
+             is unknown: {error:#}"
+        )));
+    }
+    Ok(Ok(tokio::fs::read_to_string(&copy).await?))
+}
+
+/// The layer of `text`'s table, other than `layer`, that shows `name`: its
+/// user name, or else its own.
+fn layer_showing(text: &str, layer: &str, name: &str) -> Option<String> {
+    let tree = parse_sexp(text).ok()?;
+    copperpour_sexp::layers::layers(&tree)
+        .into_iter()
+        .find(|other| {
+            other.name != layer && other.user_name.as_deref().unwrap_or(&other.name) == name
+        })
+        .map(|other| other.name)
+}
+
+/// Why `text`'s layer table does not give `layer` the user name `user_name`;
+/// `None` when it does.
+pub(super) fn layer_name_mismatch(
+    text: &str,
+    layer: &str,
+    user_name: Option<&str>,
+) -> Option<String> {
+    let tree = match parse_sexp(text) {
+        Ok(tree) => tree,
+        Err(error) => return Some(format!("does not parse: {error}")),
+    };
+    let table = copperpour_sexp::layers::layers(&tree);
+    match table.iter().find(|entry| entry.name == layer) {
+        None => Some(format!("has no {layer} layer")),
+        Some(entry) if entry.user_name.as_deref() == user_name => None,
+        Some(entry) => Some(format!(
+            "names {layer} '{}', not '{}'",
+            entry.user_name.as_deref().unwrap_or(layer),
+            user_name.unwrap_or(layer)
+        )),
+    }
 }
 
 pub(super) async fn handle_set_active_layer(
