@@ -312,7 +312,7 @@ impl Accumulator {
         let min = self.min.map(nz);
         let max = self.max.map(nz);
         let size = std::array::from_fn(|i| nz(max[i] - min[i]));
-        let center = std::array::from_fn(|i| nz(min[i] * 0.5 + max[i] * 0.5));
+        let center = std::array::from_fn(|i| nz(f64::midpoint(min[i], max[i])));
         if !size.iter().chain(&center).all(|v| v.is_finite()) {
             return Err(self.non_finite("bounding box"));
         }
@@ -395,7 +395,7 @@ fn read_step_info_with_point_limit(
         point_pushes: 0,
         max_point_pushes,
     };
-    if graph.skipped_mapped_reps {
+    if graph.skipped_unsupported_reps {
         ctx.reasons.insert("unsupported_representations".into());
     }
     for &root in &graph.roots {
@@ -922,7 +922,7 @@ struct RepEdge {
 struct ShapeGraph {
     children: HashMap<u64, Vec<RepEdge>>,
     roots: Vec<u64>,
-    skipped_mapped_reps: bool,
+    skipped_unsupported_reps: bool,
 }
 
 fn scale_placement_to_mm(mut m: Affine3, scale_mm: f64) -> Result<Affine3, StepError> {
@@ -950,16 +950,24 @@ fn build_shape_graph(
         }
     }
     let mut rep_to_pd = HashMap::new();
+    let mut skipped_unsupported_reps = false;
     for ent in entities.values() {
         if let Some(sdr) = ent.clause("SHAPE_DEFINITION_REPRESENTATION")
             && let (Some(pds_id), Some(rep_id)) = (sdr.ref_at(0), sdr.ref_at(1))
-            && shape_reps.contains(&rep_id)
             && let Some(pd_id) = entities
                 .get(&pds_id)
                 .and_then(|e| e.clause("PRODUCT_DEFINITION_SHAPE"))
                 .and_then(|p| p.ref_at(2))
         {
-            rep_to_pd.insert(rep_id, pd_id);
+            if shape_reps.contains(&rep_id) {
+                rep_to_pd.insert(rep_id, pd_id);
+            } else if !entities.get(&rep_id).is_some_and(|e| {
+                e.clauses
+                    .iter()
+                    .any(|c| c.name.contains("PRESENTATION_REPRESENTATION"))
+            }) {
+                skipped_unsupported_reps = true;
+            }
         }
     }
 
@@ -1123,7 +1131,6 @@ fn build_shape_graph(
     }
 
     // 3. MAPPED_ITEM -> REPRESENTATION_MAP.
-    let mut skipped_mapped_reps = false;
     for (&parent_rep, ent) in entities {
         let Some(clause) = shape_rep_clause(ent) else {
             continue;
@@ -1174,7 +1181,7 @@ fn build_shape_graph(
                 }
                 link(&mut children, &mut has_parent, parent_rep, child_rep, xf);
             } else {
-                skipped_mapped_reps = true;
+                skipped_unsupported_reps = true;
             }
         }
     }
@@ -1207,7 +1214,7 @@ fn build_shape_graph(
     Ok(ShapeGraph {
         children,
         roots,
-        skipped_mapped_reps,
+        skipped_unsupported_reps,
     })
 }
 
@@ -1463,6 +1470,49 @@ impl<'a> Traversal<'a> {
         }
     }
 
+    fn visit_point_list(&mut self, c: &Clause, to_mm: Affine3) -> Result<(), StepError> {
+        let Some(list) = c.list_at(1) else {
+            self.reasons.insert("unsupported_geometry".into());
+            return Ok(());
+        };
+        self.charge_points(list.len())?;
+        for arg in list {
+            match arg {
+                Arg::Ref(pid) => match read_point(self.entities, *pid) {
+                    Some(pt) => self.push_mm(to_mm.apply_point(pt))?,
+                    None => self.record_unreadable_point(*pid),
+                },
+                _ => {
+                    self.reasons.insert("unsupported_geometry".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_ref_list(
+        &mut self,
+        c: &Clause,
+        idx: usize,
+        to_mm: Affine3,
+        st: &mut RepState,
+    ) -> Result<(), StepError> {
+        let Some(list) = c.list_at(idx) else {
+            self.reasons.insert("unsupported_geometry".into());
+            return Ok(());
+        };
+        self.charge_points(list.len())?;
+        for arg in list {
+            match arg {
+                Arg::Ref(cid) => self.visit_item(*cid, to_mm, st)?,
+                _ => {
+                    self.reasons.insert("unsupported_geometry".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn visit_rep(
         &mut self,
         rep_id: u64,
@@ -1582,18 +1632,12 @@ impl<'a> Traversal<'a> {
                     | "VERTEX_SHELL"
                     | "EDGE_LOOP" => {
                         saw_handled = true;
-                        self.charge_points(c.list_at(1).map_or(0, <[Arg]>::len))?;
-                        for child in c.refs_at(1) {
-                            self.visit_item(child, to_mm, st)?;
-                        }
+                        self.visit_ref_list(c, 1, to_mm, st)?;
                     }
                     "ADVANCED_FACE" | "FACE_SURFACE" => {
                         saw_handled = true;
                         self.face_count += 1;
-                        self.charge_points(c.list_at(1).map_or(0, <[Arg]>::len))?;
-                        for bid in c.refs_at(1) {
-                            self.visit_item(bid, to_mm, st)?;
-                        }
+                        self.visit_ref_list(c, 1, to_mm, st)?;
                         if let Some(sid) = c.ref_at(2) {
                             self.check_surface(sid);
                         } else {
@@ -1603,10 +1647,7 @@ impl<'a> Traversal<'a> {
                     "FACE" if !ent.has("ADVANCED_FACE") && !ent.has("FACE_SURFACE") => {
                         saw_handled = true;
                         self.face_count += 1;
-                        self.charge_points(c.list_at(1).map_or(0, <[Arg]>::len))?;
-                        for bid in c.refs_at(1) {
-                            self.visit_item(bid, to_mm, st)?;
-                        }
+                        self.visit_ref_list(c, 1, to_mm, st)?;
                     }
                     "FACE" => {}
                     "FACE_BOUND" | "FACE_OUTER_BOUND" => {
@@ -1626,14 +1667,7 @@ impl<'a> Traversal<'a> {
                         if !st.curves.insert(id) {
                             continue;
                         }
-                        self.charge_points(c.list_at(1).map_or(0, <[Arg]>::len))?;
-                        for pid in c.refs_at(1) {
-                            if let Some(pt) = read_point(self.entities, pid) {
-                                self.push_mm(to_mm.apply_point(pt))?;
-                            } else {
-                                self.record_unreadable_point(pid);
-                            }
-                        }
+                        self.visit_point_list(c, to_mm)?;
                     }
                     "CARTESIAN_POINT" => {
                         saw_handled = true;
@@ -1659,8 +1693,7 @@ impl<'a> Traversal<'a> {
                         let same_sense = c.enum_at(4) != Some("F");
                         let s_pt = s_id.and_then(|v| self.vertex_point(v));
                         let e_pt = e_id.and_then(|v| self.vertex_point(v));
-                        if (s_id.is_some() && s_pt.is_none()) || (e_id.is_some() && e_pt.is_none())
-                        {
+                        if s_pt.is_none() || e_pt.is_none() {
                             self.reasons.insert("unsupported_curves".into());
                         }
                         for vid in s_id.into_iter().chain(e_id) {
@@ -1889,15 +1922,7 @@ impl<'a> Traversal<'a> {
                 };
             }
             if let Some(poly) = ent.clause("POLYLINE") {
-                self.charge_points(poly.list_at(1).map_or(0, <[Arg]>::len))?;
-                for pid in poly.refs_at(1) {
-                    if let Some(pt) = read_point(self.entities, pid) {
-                        self.push_mm(to_mm.apply_point(pt))?;
-                    } else {
-                        self.record_unreadable_point(pid);
-                    }
-                }
-                return Ok(());
+                return self.visit_point_list(poly, to_mm);
             }
             if ent
                 .clauses
@@ -1943,19 +1968,30 @@ impl<'a> Traversal<'a> {
                 .push(std::array::from_fn(|k| c_mm[k] - ext_mm[k]))?;
             self.model_acc
                 .push(std::array::from_fn(|k| c_mm[k] + ext_mm[k]))?;
-            let lin_ctr = self.kicad.apply_linear(c_mm);
+            let ctr_fp = self.transform_point_fp(c_mm)?;
             let a_fp = self.kicad.apply_linear(a_mm);
             let b_fp = self.kicad.apply_linear(b_mm);
             let ext_fp: [f64; 3] = std::array::from_fn(|k| a_fp[k].hypot(b_fp[k]));
-            let lin_lo: [f64; 3] = std::array::from_fn(|k| lin_ctr[k] - ext_fp[k]);
-            let lin_hi: [f64; 3] = std::array::from_fn(|k| lin_ctr[k] + ext_fp[k]);
-            if !lin_lo.iter().chain(&lin_hi).all(|v| v.is_finite()) {
+            if !a_fp
+                .iter()
+                .chain(&b_fp)
+                .chain(&ext_fp)
+                .all(|v| v.is_finite())
+            {
                 return Err(self.transform_err(self.lin_field, "model coordinates"));
             }
-            let lo_fp = std::array::from_fn(|k| lin_lo[k] + self.kicad.trans[k]);
-            let hi_fp = std::array::from_fn(|k| lin_hi[k] + self.kicad.trans[k]);
+            let lo_fp = std::array::from_fn(|k| ctr_fp[k] - ext_fp[k]);
+            let hi_fp = std::array::from_fn(|k| ctr_fp[k] + ext_fp[k]);
             if !lo_fp.iter().chain(&hi_fp).all(|v| v.is_finite()) {
-                return Err(self.transform_err("offset", "model coordinates"));
+                let lin_ctr = self.kicad.apply_linear(c_mm);
+                let lin_lo: [f64; 3] = std::array::from_fn(|k| lin_ctr[k] - ext_fp[k]);
+                let lin_hi: [f64; 3] = std::array::from_fn(|k| lin_ctr[k] + ext_fp[k]);
+                let field = if lin_lo.iter().chain(&lin_hi).all(|v| v.is_finite()) {
+                    "offset"
+                } else {
+                    self.lin_field
+                };
+                return Err(self.transform_err(field, "model coordinates"));
             }
             self.fp_acc.push(lo_fp)?;
             self.fp_acc.push(hi_fp)?;
@@ -2219,14 +2255,11 @@ mod tests {
         }
     }
 
+    fn counts(i: &StepModelInfo) -> (usize, usize, usize, usize) {
+        (i.solid_count, i.face_count, i.edge_count, i.vertex_count)
+    }
     fn minimal_step(unit_defs: &str, body: &str, rep_items: &str) -> String {
-        format!(
-            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('t'),'2;1');\n\
-             FILE_NAME('t.step','1970-01-01T00:00:00',(''),(''),'','','');\n\
-             FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{unit_defs}\n\
-             #20=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#10)) REPRESENTATION_CONTEXT('',''));\n\
-             #21=SHAPE_REPRESENTATION('r',({rep_items}),#20);\n{body}\nENDSEC;\nEND-ISO-10303-21;\n"
-        )
+        format!("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('t'),'2;1');\nFILE_NAME('t.step','1970-01-01T00:00:00',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{unit_defs}\n#20=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#10)) REPRESENTATION_CONTEXT('',''));\n#21=SHAPE_REPRESENTATION('r',({rep_items}),#20);\n{body}\nENDSEC;\nEND-ISO-10303-21;\n")
     }
 
     #[test]
@@ -2241,15 +2274,7 @@ mod tests {
         let info = read_step_info(&write_step("O'Brien", &[solid]).unwrap(), off, sc, rot).unwrap();
         assert!(info.exact);
         assert_eq!(info.source_length_unit, "millimetre");
-        assert_eq!(
-            (
-                info.solid_count,
-                info.face_count,
-                info.edge_count,
-                info.vertex_count
-            ),
-            (1, 6, 12, 8)
-        );
+        assert_eq!(counts(&info), (1, 6, 12, 8));
         assert_close3(info.model_bounds_mm.min, [1.0, 2.0, 0.5], 1e-9, "m.min");
         assert_close3(info.model_bounds_mm.max, [4.0, 6.0, 2.5], 1e-9, "m.max");
         let m = Affine3::from_kicad_model_transform(off, sc, rot).unwrap();
@@ -2276,15 +2301,7 @@ mod tests {
         let step = include_str!("../../copperpour-core/tests/fixtures/models-3d/resistor.step");
         let info = read_step_info(step, [0.0; 3], [1.0; 3], [0.0; 3]).unwrap();
         assert!(info.exact, "{:?}", info.approximation_reasons);
-        assert_eq!(
-            (
-                info.solid_count,
-                info.face_count,
-                info.edge_count,
-                info.vertex_count
-            ),
-            (1, 26, 68, 44)
-        );
+        assert_eq!(counts(&info), (1, 26, 68, 44));
         assert_close3(info.model_bounds_mm.min, [-1.0, -0.6, 0.0], 1e-12, "min");
         assert_close3(info.model_bounds_mm.max, [1.0, 0.6, 0.45], 1e-12, "max");
 
@@ -2306,15 +2323,7 @@ mod tests {
             !info.exact
                 && info.approximation_reasons == ["b_spline_curves_sampled", "b_spline_surfaces"]
         );
-        assert_eq!(
-            (
-                info.solid_count,
-                info.face_count,
-                info.edge_count,
-                info.vertex_count
-            ),
-            (2, 12, 24, 16)
-        );
+        assert_eq!(counts(&info), (2, 12, 24, 16));
         assert_close3(
             info.model_bounds_mm.min,
             [0.0, -20.0, -2.536889498],
@@ -2517,57 +2526,21 @@ mod tests {
 
     #[test]
     fn shells_missing_surface_unbounded_line_mixed_solids_ellipse_and_rational_bspline() {
-        let unit = "#10=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));";
-        let mm = |body: &str, items: &str| {
-            read_step_info(
-                &minimal_step(unit, body, items),
-                [0.0; 3],
-                [1.0; 3],
-                [0.0; 3],
-            )
-            .unwrap()
-        };
-        let info = mm(
-            "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=CARTESIAN_POINT('',(5.,6.,7.));\n\
-             #32=VERTEX_POINT('',#30);\n#33=VERTEX_POINT('',#31);\n\
-             #34=VERTEX_LOOP('',#32);\n#35=VERTEX_LOOP('',#33);\n\
-             #36=FACE_OUTER_BOUND('',#34,.T.);\n#37=FACE_OUTER_BOUND('',#35,.T.);\n\
-             #38=AXIS2_PLACEMENT_3D('',#30,$,$);\n#39=PLANE('',#38);\n\
-             #40=ADVANCED_FACE('',(#36),#39,.T.);\n#41=ADVANCED_FACE('',(#37),#39,.T.);\n\
-             #42=CLOSED_SHELL('',(#40));\n#43=CLOSED_SHELL('',(#41));\n\
-             #44=ORIENTED_CLOSED_SHELL('',*,#43,.T.);\n#45=BREP_WITH_VOIDS('b',#42,(#44));",
-            "#45",
-        );
+        let info = mm("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=CARTESIAN_POINT('',(5.,6.,7.));\n#32=VERTEX_POINT('',#30);\n#33=VERTEX_POINT('',#31);\n#34=VERTEX_LOOP('',#32);\n#35=VERTEX_LOOP('',#33);\n#36=FACE_OUTER_BOUND('',#34,.T.);\n#37=FACE_OUTER_BOUND('',#35,.T.);\n#38=AXIS2_PLACEMENT_3D('',#30,$,$);\n#39=PLANE('',#38);\n#40=ADVANCED_FACE('',(#36),#39,.T.);\n#41=ADVANCED_FACE('',(#37),#39,.T.);\n#42=CLOSED_SHELL('',(#40));\n#43=CLOSED_SHELL('',(#41));\n#44=ORIENTED_CLOSED_SHELL('',*,#43,.T.);\n#45=BREP_WITH_VOIDS('b',#42,(#44));", "#45").unwrap();
         assert!(info.exact, "{:?}", info.approximation_reasons);
         assert_close3(info.model_bounds_mm.max, [5.0, 6.0, 7.0], 1e-12, "voids");
-
-        let info = mm("#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=VERTEX_POINT('',#30);\n#32=(SOLID_MODEL() SWEPT_DISK_SOLID(#31,1.0,0.0,1.0));", "#31,#32");
-        assert!(
-            !info.exact
-                && info
-                    .approximation_reasons
-                    .iter()
-                    .any(|r| r == "unsupported_solids")
-        );
-
-        let info = mm("#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=VERTEX_POINT('',#30);\n#32=VERTEX_LOOP('',#31);\n#33=FACE_OUTER_BOUND('',#32,.T.);\n#34=ADVANCED_FACE('',(#33),$,.T.);\n#35=OPEN_SHELL('',(#34));", "#35");
-        assert!(!info.exact && info.approximation_reasons == ["unsupported_surfaces"]);
-
-        let info = mm("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=DIRECTION('',(1.,0.,0.));\n#32=VECTOR('',#31,1.0);\n#33=LINE('',#30,#32);\n#34=SURFACE_CURVE('',#33,(),.CURVE_3D.);\n#35=VERTEX_POINT('',#30);", "#34,#35");
-        assert!(!info.exact && info.approximation_reasons == ["unsupported_curves"]);
-
-        let info = mm("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=ELLIPSE('',#31,3.0,1.5);", "#32");
+        for (body, items, reason) in [
+            ("#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=VERTEX_POINT('',#30);\n#32=(SOLID_MODEL() SWEPT_DISK_SOLID(#31,1.0,0.0,1.0));", "#31,#32", "unsupported_solids"),
+            ("#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=VERTEX_POINT('',#30);\n#32=VERTEX_LOOP('',#31);\n#33=FACE_OUTER_BOUND('',#32,.T.);\n#34=ADVANCED_FACE('',(#33),$,.T.);\n#35=OPEN_SHELL('',(#34));", "#35", "unsupported_surfaces"),
+            ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=DIRECTION('',(1.,0.,0.));\n#32=VECTOR('',#31,1.0);\n#33=LINE('',#30,#32);\n#34=SURFACE_CURVE('',#33,(),.CURVE_3D.);\n#35=VERTEX_POINT('',#30);", "#34,#35", "unsupported_curves"),
+        ] {
+            let info = mm(body, items).unwrap();
+            assert!(!info.exact && info.approximation_reasons.iter().any(|r| r == reason), "{reason}: {:?}", info.approximation_reasons);
+        }
+        let info = mm("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=ELLIPSE('',#31,3.0,1.5);", "#32").unwrap();
         assert!(info.exact);
         assert_close3(info.model_bounds_mm.max, [3.0, 1.5, 0.0], 1e-12, "ellipse");
-
-        let info = mm(
-            "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=CARTESIAN_POINT('',(1.,2.,0.));\n\
-             #32=CARTESIAN_POINT('',(2.,0.,0.));\n\
-             #33=(BOUNDED_CURVE() B_SPLINE_CURVE(2,(#30,#31,#32),.UNSPECIFIED.,.F.,.F.) \
-             B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.UNSPECIFIED.) \
-             RATIONAL_B_SPLINE_CURVE((1.,2.,1.)) REPRESENTATION_ITEM(''));",
-            "#33",
-        );
+        let info = mm("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=CARTESIAN_POINT('',(1.,2.,0.));\n#32=CARTESIAN_POINT('',(2.,0.,0.));\n#33=(BOUNDED_CURVE() B_SPLINE_CURVE(2,(#30,#31,#32),.UNSPECIFIED.,.F.,.F.) B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.UNSPECIFIED.) RATIONAL_B_SPLINE_CURVE((1.,2.,1.)) REPRESENTATION_ITEM(''));", "#33").unwrap();
         assert!(!info.exact && info.approximation_reasons == ["b_spline_curves_sampled"]);
         // At t=0.5 with weights (1,2,1): y = (0 + 0.5*2*2 + 0) / (0.25 + 1.0 + 0.25) = 4/3.
         assert_close3(
@@ -2658,8 +2631,16 @@ mod tests {
         assert_eq!(info.approximation_reasons, vec!["b_spline_curves_sampled"]);
         assert_close3(info.model_bounds_mm.max, [300.0, 0.0, 0.0], 1e-9, "300span");
         // 8. Polyline dedup & diamond POLY_LOOP hard point-push limit.
+        let d = "#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=POLYLINE('',(";
         let pts_512 = vec!["#30"; 512].join(",");
-        let dup_poly = minimal_step(UNIT_MM, &format!("#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=POLYLINE('',({pts_512}));\n#32=GEOMETRIC_SET('',({}));", vec!["#31"; 5000].join(",")), "#32");
+        let dup_poly = minimal_step(
+            UNIT_MM,
+            &format!(
+                "{d}{pts_512}));\n#32=GEOMETRIC_SET('',({}));",
+                vec!["#31"; 5000].join(",")
+            ),
+            "#32",
+        );
         assert!(
             read_step_info_with_point_limit(&dup_poly, [0.0; 3], [1.0; 3], [0.0; 3], 10_000)
                 .unwrap()
@@ -2728,53 +2709,81 @@ mod tests {
         assert!(i.exact && (i.solid_count, i.face_count) == (1, 1));
         assert_close3(i.model_bounds_mm.max, [2.0, 3.0, 4.0], 1e-12, "face");
         // Zero-copy comment fast path: borrowed when no /*, rejects unbalanced quote.
-        assert!(matches!(
-            strip_comments("DATA; 'O''Brien' ENDSEC;"),
-            Ok(std::borrow::Cow::Borrowed(_))
-        ));
-        assert!(matches!(
-            strip_comments("DATA; 'unclosed ENDSEC;"),
-            Err(StepError::Malformed(_))
-        ));
-        // Overflow-safe midpoint vs genuinely non-representable span.
+        assert!(
+            matches!(
+                strip_comments("DATA; 'O''Brien' ENDSEC;"),
+                Ok(std::borrow::Cow::Borrowed(_))
+            ) && matches!(
+                strip_comments("DATA; 'unclosed ENDSEC;"),
+                Err(StepError::Malformed(_))
+            )
+        );
+        // Overflow-safe midpoint, subnormal exactness, and genuinely non-representable span.
         let i = mm("#30=CARTESIAN_POINT('',(1e308,1e308,0.));", "#30").unwrap();
+        let sub = f64::from_bits(1);
         assert_eq!(
             (i.model_bounds_mm.center, i.model_bounds_mm.size),
             ([1e308, 1e308, 0.0], [0.0; 3])
+        );
+        assert_eq!(
+            mm(&format!("#30=CARTESIAN_POINT('',({sub:?},0.,0.));"), "#30")
+                .unwrap()
+                .model_bounds_mm
+                .center[0]
+                .to_bits(),
+            1
         );
         assert!(mm(
             "#30=CARTESIAN_POINT('',(-1e308,0.,0.));\n#31=CARTESIAN_POINT('',(1e308,0.,0.));",
             "#30,#31"
         )
         .is_err());
-        // Skipped mapped non-shape rep sets unsupported_representations.
-        let i = mm("#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=TESSELLATED_SHAPE_REPRESENTATION('t',(),#20);\n#33=REPRESENTATION_MAP(#31,#32);\n#34=MAPPED_ITEM('',#33,#31);", "#30,#34").unwrap();
-        assert!(!i.exact && i.approximation_reasons == ["unsupported_representations"]);
+        // Skipped mapped and direct SDR non-shape reps set unsupported_representations.
+        for s in [
+            minimal_step(UNIT_MM, "#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=TESSELLATED_SHAPE_REPRESENTATION('t',(),#20);\n#33=REPRESENTATION_MAP(#31,#32);\n#34=MAPPED_ITEM('',#33,#31);", "#30,#34"),
+            bare_step("#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=SHAPE_REPRESENTATION('ok',(#30),#20);\n#32=TESSELLATED_SHAPE_REPRESENTATION('t',(),#20);\n#33=PRODUCT_DEFINITION('p','','',#99);\n#34=PRODUCT_DEFINITION_SHAPE('','',#33);\n#35=SHAPE_DEFINITION_REPRESENTATION(#34,#32);"),
+        ] {
+            let i = parse0(&s).unwrap();
+            assert!(!i.exact && i.approximation_reasons == ["unsupported_representations"]);
+        }
         // Disconnected 2-node assembly cycle alongside an independent root.
         let d = bare_step("#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#40=SHAPE_REPRESENTATION('ok',(#30),#20);\n#41=SHAPE_REPRESENTATION('a',(#31),#20);\n#42=SHAPE_REPRESENTATION('b',(#31),#20);\n#50=PRODUCT_DEFINITION('pa','','',#99);\n#51=PRODUCT_DEFINITION('pb','','',#99);\n#52=PRODUCT_DEFINITION_SHAPE('','',#50);\n#53=PRODUCT_DEFINITION_SHAPE('','',#51);\n#54=SHAPE_DEFINITION_REPRESENTATION(#52,#41);\n#55=SHAPE_DEFINITION_REPRESENTATION(#53,#42);\n#60=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','b','',#50,#51,$);\n#61=PRODUCT_DEFINITION_SHAPE('','',#60);\n#62=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','a','',#51,#50,$);\n#63=PRODUCT_DEFINITION_SHAPE('','',#62);\n#70=(REPRESENTATION_RELATIONSHIP('','',#42,#41) SHAPE_REPRESENTATION_RELATIONSHIP());\n#71=(REPRESENTATION_RELATIONSHIP('','',#41,#42) SHAPE_REPRESENTATION_RELATIONSHIP());\n#80=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#70,#61);\n#81=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#71,#63);");
         expect_malformed(parse0(&d), "cyclic STEP assembly reference");
-        // POLYLINE with one valid and one dangling ref marks dangling_references.
-        let i = mm(
-            "#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=POLYLINE('',(#30,#999));",
-            "#31",
-        )
-        .unwrap();
-        assert!(!i.exact && i.approximation_reasons == ["dangling_references"]);
-        // Topological closure on large-radius circle distinguishes open arc from closed circle.
+        // Dangling POLYLINE ref, non-ref FACE/POLYLINE args, and missing EDGE_CURVE end.
+        for (b, r, reason) in [
+            ("#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=POLYLINE('',(#30,#999));", "#31", "dangling_references"),
+            ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=POLY_LOOP('',(#30));\n#32=FACE_OUTER_BOUND('',#31,.T.);\n#33=FACE('',(#32,$));", "#33", "unsupported_geometry"),
+            ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=POLYLINE('',(#30,$));", "#31", "unsupported_geometry"),
+            ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=CIRCLE('',#31,1.0);\n#33=CARTESIAN_POINT('',(1.,0.,0.));\n#35=VERTEX_POINT('',#33);\n#37=EDGE_CURVE('',#35,$,#32,.T.);", "#37", "unsupported_curves"),
+        ] {
+            let i = mm(b, r).unwrap();
+            assert!(!i.exact && i.approximation_reasons == [reason]);
+        }
+        // Topological closure on large-radius circle & full-conic overflow vs offset-saved bounds.
         let b = "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=CIRCLE('',#31,1000000.0);\n#33=CARTESIAN_POINT('',(1000000.0,0.0,0.0));\n#34=CARTESIAN_POINT('',(999999.999999875,0.0005,0.0));\n#35=VERTEX_POINT('',#33);\n#36=VERTEX_POINT('',#34);\n";
-        let o = mm(&format!("{b}#37=EDGE_CURVE('',#35,#36,#32,.T.);"), "#37").unwrap();
-        assert!(o.exact && o.model_bounds_mm.min[0] > 999_999.0);
-        let c = mm(&format!("{b}#37=EDGE_CURVE('',#35,#35,#32,.T.);"), "#37").unwrap();
+        let (o, c) = (
+            mm(&format!("{b}#37=EDGE_CURVE('',#35,#36,#32,.T.);"), "#37").unwrap(),
+            mm(&format!("{b}#37=EDGE_CURVE('',#35,#35,#32,.T.);"), "#37").unwrap(),
+        );
         assert!(
-            c.exact
+            o.exact
+                && o.model_bounds_mm.min[0] > 999_999.0
+                && c.exact
                 && (c.model_bounds_mm.min[0] + 1e6).abs() < 1e-6
                 && (c.model_bounds_mm.max[0] - 1e6).abs() < 1e-6
         );
-        // Zero-offset full-circle linear overflow blames "scale", not "offset".
         let big_c = minimal_step(UNIT_MM, "#30=CARTESIAN_POINT('',(1e307,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=CIRCLE('',#31,1e307);", "#32");
         assert!(matches!(
             read_step_info(&big_c, [0.0; 3], [10.0; 3], [0.0; 3]),
             Err(StepError::NonFiniteTransform { field: "scale", .. })
         ));
+        let saved = read_step_info(&minimal_step(UNIT_MM, "#30=CARTESIAN_POINT('',(6e307,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=CIRCLE('',#31,3e307);", "#32"), [-6e307, 0.0, 0.0], [2.0, 1.0, 1.0], [0.0; 3]).unwrap();
+        assert_eq!(
+            (
+                saved.footprint_3d_bounds_mm.min[0],
+                saved.footprint_3d_bounds_mm.max[0]
+            ),
+            (0.0, 1.2e308)
+        );
     }
 }

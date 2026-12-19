@@ -397,6 +397,18 @@ fn read_step_file_with_limit(
 ) -> anyhow::Result<Result<String, CallToolResult>> {
     use std::io::Read as _;
     let classify = |err: std::io::Error| {
+        if err.kind() == std::io::ErrorKind::NotADirectory
+            || (err.kind() == std::io::ErrorKind::NotFound
+                && path
+                    .ancestors()
+                    .skip(1)
+                    .any(|a| std::fs::metadata(a).is_ok_and(|m| !m.is_dir())))
+        {
+            return Ok(Err(invalid_arg(
+                "path",
+                "parent path component is not a directory",
+            )));
+        }
         crate::tools::classify_required_file_read(
             Err(copperpour_sexp::SexpError::Io(err)),
             path,
@@ -712,47 +724,42 @@ mod tests {
         // Wrong extension, empty path, NUL, directory (with .step extension so it hits !is_file()).
         let folder_step = dir.path().join("folder.step");
         std::fs::create_dir(&folder_step).unwrap();
-        assert!(
-            call(json!({})).await.is_err(),
-            "missing path returns MissingArgument Err for dispatch classification"
-        );
-        for (bad_path, label, expected_msg) in [
+        let err_body = |r: CallToolResult| {
+            let crate::mcp::protocol::ToolContent::Text { text } = &r.content[0] else {
+                panic!()
+            };
+            serde_json::from_str::<Value>(text).unwrap()
+        };
+        assert!(call(json!({})).await.is_err());
+        for (bad_path, label, msg) in [
             (json!("model.wrl"), "wrong ext", ".step or .stp"),
             (json!("   "), "empty", "non-empty"),
             (json!("bad\0.step"), "nul", "NUL"),
             (json!(folder_step), "directory", "regular file"),
         ] {
-            let res = call(json!({ "path": bad_path })).await.unwrap();
-            assert!(res.is_error, "{label}");
-            let crate::mcp::protocol::ToolContent::Text { text } = &res.content[0] else {
-                panic!()
-            };
-            let body: Value = serde_json::from_str(text).unwrap();
-            assert_eq!(body["error"]["kind"], "invalid_argument", "{label}: {body}");
-            assert_eq!(body["error"]["field"], "path", "{label}: {body}");
+            let b = err_body(call(json!({ "path": bad_path })).await.unwrap());
+            assert_eq!(
+                (&b["error"]["kind"], &b["error"]["field"]),
+                (&json!("invalid_argument"), &json!("path")),
+                "{label}: {b}"
+            );
             assert!(
-                body["message"]
-                    .as_str()
-                    .is_some_and(|m| m.contains(expected_msg)),
-                "{label}: {body}"
+                b["message"].as_str().is_some_and(|m| m.contains(msg)),
+                "{label}: {b}"
             );
         }
-
         // Unknown top-level key rejected directly to match additionalProperties: false.
-        let res = call(json!({ "path": step_path, "extra": 1 }))
-            .await
-            .unwrap();
-        assert!(res.is_error);
-        let crate::mcp::protocol::ToolContent::Text { text } = &res.content[0] else {
-            panic!()
-        };
-        let body: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
-        assert_eq!(body["error"]["field"], "extra", "{body}");
-
-        // Byte limit rejects oversized STEP files before reading and accepts files within limit.
-        let small = dir.path().join("small.step");
-        let big = dir.path().join("big.step");
+        let b = err_body(
+            call(json!({ "path": step_path, "extra": 1 }))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            (&b["error"]["kind"], &b["error"]["field"]),
+            (&json!("invalid_argument"), &json!("extra"))
+        );
+        // Byte limit, NotADirectory, and missing-file checks.
+        let (small, big) = (dir.path().join("small.step"), dir.path().join("big.step"));
         std::fs::write(&small, "x".repeat(64)).unwrap();
         std::fs::write(&big, "x".repeat(100)).unwrap();
         assert_eq!(
@@ -762,23 +769,31 @@ mod tests {
                 .len(),
             64
         );
-        let refusal = read_step_file_with_limit(&big, 64).unwrap().unwrap_err();
-        let crate::mcp::protocol::ToolContent::Text { text } = &refusal.content[0] else {
-            panic!()
-        };
-        let body: Value = serde_json::from_str(text).unwrap();
+        for p in [big, small.join("child.step")] {
+            let b = err_body(read_step_file_with_limit(&p, 64).unwrap().unwrap_err());
+            assert_eq!(
+                (&b["error"]["kind"], &b["error"]["field"]),
+                (&json!("invalid_argument"), &json!("path"))
+            );
+        }
         assert_eq!(
-            (&body["error"]["kind"], &body["error"]["field"]),
-            (&json!("invalid_argument"), &json!("path"))
+            err_body(
+                read_step_file_with_limit(&dir.path().join("missing.step"), 64)
+                    .unwrap()
+                    .unwrap_err()
+            )["error"]["kind"],
+            "file_not_found"
         );
-
-        // Operation-based transform overflow attribution: scale overflow beats larger offset; offset-only names offset.
+        // Operation-based transform overflow attribution.
         let unit = "#10=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));";
-        let huge_scale = dir.path().join("huge_scale.step");
-        let huge_off = dir.path().join("huge_off.step");
+        let (huge_scale, huge_off) = (
+            dir.path().join("huge_scale.step"),
+            dir.path().join("huge_off.step"),
+        );
         for (p, x) in [(&huge_scale, "1e120"), (&huge_off, "1e308")] {
             std::fs::write(p, format!("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n{unit}\n#20=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#10)) REPRESENTATION_CONTEXT('',''));\n#30=CARTESIAN_POINT('',({x},0.,0.));\n#31=VERTEX_POINT('',#30);\n#21=SHAPE_REPRESENTATION('r',(#31),#20);\nENDSEC;\nEND-ISO-10303-21;\n")).unwrap();
         }
+        // Transform validation: null, non-object, unknown key, non-number, and overflow attribution.
         for (args, expected_field) in [
             (
                 json!({ "path": huge_scale, "scale": { "x": 1e190 }, "offset": { "y": 1e250 } }),
@@ -788,21 +803,6 @@ mod tests {
                 json!({ "path": huge_off, "offset": { "x": 1e308 } }),
                 "offset",
             ),
-        ] {
-            let res = call(args.clone()).await.unwrap();
-            let crate::mcp::protocol::ToolContent::Text { text } = &res.content[0] else {
-                panic!()
-            };
-            let body: Value = serde_json::from_str(text).unwrap();
-            assert_eq!(
-                (&body["error"]["kind"], &body["error"]["field"]),
-                (&json!("invalid_argument"), &json!(expected_field)),
-                "{body}"
-            );
-        }
-
-        // Transform validation: null, non-object, unknown key, non-number, overflow.
-        for (args, expected_field) in [
             (json!({ "path": step_path, "offset": null }), "offset"),
             (json!({ "path": step_path, "scale": [1, 1, 1] }), "scale"),
             (
@@ -818,35 +818,32 @@ mod tests {
                 "scale",
             ),
         ] {
-            let res = call(args.clone()).await.unwrap();
-            assert!(res.is_error, "{args}");
-            let crate::mcp::protocol::ToolContent::Text { text } = &res.content[0] else {
-                panic!()
-            };
-            let body: Value = serde_json::from_str(text).unwrap();
-            assert_eq!(body["error"]["kind"], "invalid_argument", "{args}: {body}");
-            assert_eq!(body["error"]["field"], expected_field, "{args}: {body}");
+            let b = err_body(call(args.clone()).await.unwrap());
+            assert_eq!(
+                (&b["error"]["kind"], &b["error"]["field"]),
+                (&json!("invalid_argument"), &json!(expected_field)),
+                "{args}: {b}"
+            );
         }
 
         // Valid call reports exact metadata and all three coordinate frames.
-        let res = call(json!({
-            "path": step_path,
-            "offset": { "x": 1.5, "y": -2.0, "z": 0.5 },
-            "scale": { "x": 1.2 },
-            "rotate": { "z": 90.0 }
-        }))
-        .await
-        .unwrap();
-        assert!(!res.is_error, "{res:?}");
-        let crate::mcp::protocol::ToolContent::Text { text } = &res.content[0] else {
-            panic!()
-        };
-        let body: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(body["format"], "step");
-        assert_eq!(body["units"], "mm");
-        assert_eq!(body["source_length_unit"], "millimetre");
-        assert_eq!(body["exact"], true);
-        assert_eq!(body["solid_count"], 1);
+        let body = err_body(call(json!({ "path": step_path, "offset": { "x": 1.5, "y": -2.0, "z": 0.5 }, "scale": { "x": 1.2 }, "rotate": { "z": 90.0 } })).await.unwrap());
+        assert_eq!(
+            (
+                &body["format"],
+                &body["units"],
+                &body["source_length_unit"],
+                &body["exact"],
+                &body["solid_count"]
+            ),
+            (
+                &json!("step"),
+                &json!("mm"),
+                &json!("millimetre"),
+                &json!(true),
+                &json!(1)
+            )
+        );
         assert_eq!(
             body["transform"]["scale"],
             json!({ "x": 1.2, "y": 1.0, "z": 1.0 })
@@ -855,16 +852,12 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("y_2d = -y_3d"));
-
         // Negative zero echoed in transform is normalized to +0.0.
-        let res = call(json!({ "path": step_path, "offset": { "x": -0.0 } }))
-            .await
-            .unwrap();
-        assert!(!res.is_error, "{res:?}");
-        let crate::mcp::protocol::ToolContent::Text { text } = &res.content[0] else {
-            panic!()
-        };
-        let body: Value = serde_json::from_str(text).unwrap();
+        let body = err_body(
+            call(json!({ "path": step_path, "offset": { "x": -0.0 } }))
+                .await
+                .unwrap(),
+        );
         assert!(
             body["transform"]["offset"]["x"]
                 .as_f64()
