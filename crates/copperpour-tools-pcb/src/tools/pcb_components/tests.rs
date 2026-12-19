@@ -207,7 +207,9 @@ fn repair_merge_failure_is_scoped_to_one_footprint() {
     let mut repaired = Vec::new();
 
     for (reference, clean) in [("R_BAD", &invalid), ("R_GOOD", &valid)] {
-        if merge_corrupted_footprint_candidate(reference, &valid, clean, &mut diagnostics).is_some()
+        let kiid = format!("kiid-{reference}");
+        if merge_corrupted_footprint_candidate(reference, &kiid, &valid, clean, &mut diagnostics)
+            .is_some()
         {
             repaired.push(reference);
         }
@@ -216,6 +218,7 @@ fn repair_merge_failure_is_scoped_to_one_footprint() {
     assert_eq!(repaired, ["R_GOOD"]);
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0]["reference"], "R_BAD");
+    assert_eq!(diagnostics[0]["kiid"], "kiid-R_BAD");
     assert_eq!(diagnostics[0]["code"], "repair_merge_failed");
     assert!(diagnostics[0]["message"]
         .as_str()

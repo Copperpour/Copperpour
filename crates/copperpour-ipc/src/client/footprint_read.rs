@@ -251,8 +251,9 @@ impl KiCadIpcClient {
         Ok(footprints)
     }
 
-    /// A placed footprint as `list_footprints` reports it.
-    pub(super) fn ipc_footprint(fp: &kiapi::board::types::FootprintInstance) -> IpcFootprint {
+    /// A placed footprint as `list_footprints` reports it, read from the one
+    /// `FootprintInstance` it describes.
+    pub fn ipc_footprint(fp: &kiapi::board::types::FootprintInstance) -> IpcFootprint {
         let pos = fp.position.as_ref();
         let ref_text = crate::builders::footprint_reference(fp).to_string();
         let val_text = crate::builders::field_text(fp.value_field.as_ref()).to_string();

@@ -31,7 +31,7 @@ pub use library_footprint::ReplacementFootprint;
 pub use normalize::normalized_rule_areas;
 #[cfg(test)]
 pub(crate) use owned_groups::OwnedGroupReason;
-pub(crate) use owned_groups::{owned_group_reasons, refuse_owned_groups};
+pub(crate) use owned_groups::{owned_group_reasons_by_kiid_in, refuse_owned_groups};
 
 use plan::{
     coverage_json, parse_filters, plan_response, plan_updates, refuse_group_replacements,
