@@ -5,19 +5,19 @@ use super::pin_contact::can_confirm_pin_contact;
 use super::pin_contact::contact_references_agree;
 use super::pin_contact::kicad_reads_symbol_angle;
 use super::pin_contact::placed_pin_definition;
+use super::wires::Routed;
 use super::wires::insert_wire_with_exits;
 use super::wires::insert_wire_with_junctions;
-use super::wires::Routed;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::sch_connectivity::{schematic_pin_endpoint, COINCIDENT_TOLERANCE as TOLERANCE};
 use crate::tools::NamedPin;
+use crate::tools::sch_connectivity::{COINCIDENT_TOLERANCE as TOLERANCE, schematic_pin_endpoint};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::{
     geometry::round6,
     parser::parse_sexp,
     schematic::{
-        extract_symbol_instances, extract_wires, find_lib_symbol, symbol_geometry_for_instance,
-        Wire,
+        Wire, extract_symbol_instances, extract_wires, find_lib_symbol,
+        symbol_geometry_for_instance,
     },
     text_bounds::text_extents,
 };
@@ -456,7 +456,7 @@ impl RouteGuard {
         use crate::tools::sch_connectivity::{
             net_graph_for, saved_route_net_graph, schematic_point, schematic_point_on_wire,
         };
-        use copperpour_sexp::schematic::{extract_sheet_pins, LabelKind};
+        use copperpour_sexp::schematic::{LabelKind, extract_sheet_pins};
         let labels = Self::labels(before, saved);
         let wires = extract_wires(before);
         let mut graph = if saved {

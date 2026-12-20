@@ -1,7 +1,7 @@
 use super::live_board::create_sync_items_in;
 use crate::test_support::MockIpcServer;
 use anyhow::{Context, Result};
-use copperpour_ipc::{builders::pack_any, proto::kiapi, KiCadIpcClient};
+use copperpour_ipc::{KiCadIpcClient, builders::pack_any, proto::kiapi};
 use prost::Message;
 use std::sync::{Arc, Mutex};
 
@@ -365,5 +365,7 @@ fn sync_chunk_live_one_undo_restores_entire_board() {
     wait_for(&published);
     native_action(&address, "common.Interactive.undo").unwrap();
     wait_for(&baseline);
-    eprintln!("LIVE PASS: 70 footprints in 32/32/6 chunks; one Undo restores full baseline; Redo restores full published state; final Undo leaves baseline.");
+    eprintln!(
+        "LIVE PASS: 70 footprints in 32/32/6 chunks; one Undo restores full baseline; Redo restores full published state; final Undo leaves baseline."
+    );
 }

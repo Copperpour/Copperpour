@@ -3,11 +3,11 @@
 use super::footprint_ops::escape_library_string;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::{get_path, invalid_arg, require_str, ToolContext};
-use copperpour_sexp::parser::{parse_sexp, SexpNode};
+use crate::tools::{ToolContext, get_path, invalid_arg, require_str};
+use copperpour_sexp::parser::{SexpNode, parse_sexp};
 use copperpour_sexp::writer::{
-    apply_edits, as_written_into, find_balanced_block, find_block_starts, find_direct_child_blocks,
-    write_atomic_if_unchanged, write_new_atomic, SexpEdit,
+    SexpEdit, apply_edits, as_written_into, find_balanced_block, find_block_starts,
+    find_direct_child_blocks, write_atomic_if_unchanged, write_new_atomic,
 };
 use serde_json::json;
 use std::path::{Component, Path, PathBuf};
@@ -807,7 +807,7 @@ pub async fn handle_register_footprint_library<F: crate::tools::ContextFlavor>(
                 return Ok(invalid_arg(
                     "replace_existing",
                     "must be a boolean when supplied",
-                ))
+                ));
             }
         },
     };
@@ -1136,7 +1136,7 @@ pub async fn handle_register_symbol_library<F: crate::tools::ContextFlavor>(
                 return Ok(invalid_arg(
                     "replace_existing",
                     "must be a boolean when supplied",
-                ))
+                ));
             }
         },
     };

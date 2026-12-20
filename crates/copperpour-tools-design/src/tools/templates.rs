@@ -7,7 +7,7 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{get_path, invalid_arg, require_str, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, require_str};
 use copperpour_sexp::schematic::{find_lib_symbol, symbol_bounds_for_instance, symbol_instance};
 use copperpour_sexp::text_bounds::symbol_field_extent;
 use serde_json::json;
@@ -688,7 +688,7 @@ async fn handle_apply_template(
                 &sch_path,
                 "apply_template",
                 format!("saved schematic could not be reloaded: {error}"),
-            ))
+            ));
         }
     };
     if let Err(error) = crate::tools::validate_sheet_instance_state(&sch_path, &committed, &context)
@@ -739,16 +739,16 @@ async fn handle_apply_template(
             // Preserve placed identities so recovery never duplicates the template.
             let references = template_references(&tmpl, ref_start);
             return Ok(crate::tools::mutation_outcome_uncertain(
-                    &sch_path,
-                    "apply_template",
-                    format!(
-                        "the parts were placed ({}), with template references placed as {}, but \
+                &sch_path,
+                "apply_template",
+                format!(
+                    "the parts were placed ({}), with template references placed as {}, but \
                          wiring them failed: {error:#}. Do not apply the template again; finish the \
                          remaining nets with batch_connect_to_net on the placed references.",
-                        serde_json::to_string(&placed).unwrap_or_default(),
-                        serde_json::to_string(&references).unwrap_or_default()
-                    ),
-                ));
+                    serde_json::to_string(&placed).unwrap_or_default(),
+                    serde_json::to_string(&references).unwrap_or_default()
+                ),
+            ));
         }
     };
     // Retain the released guide field while callers migrate to observed results.
@@ -1383,7 +1383,7 @@ fn find_next_ref_number(content: &str) -> usize {
 mod tests {
     use super::*;
 
-    use crate::tools::{ServerConfig, KICAD_ENV_LOCK};
+    use crate::tools::{KICAD_ENV_LOCK, ServerConfig};
     use std::path::Path;
     use std::sync::Arc;
 
@@ -2015,7 +2015,9 @@ mod tests {
         if std::fs::File::open(&schematic).is_ok() {
             std::fs::set_permissions(&schematic, std::fs::Permissions::from_mode(original_mode))
                 .unwrap();
-            eprintln!("permission denial unavailable to this user; directory refusal is tested separately");
+            eprintln!(
+                "permission denial unavailable to this user; directory refusal is tested separately"
+            );
             return;
         }
         let load_error = copperpour_schematic_editor::Schematic::load(&schematic)
@@ -2038,10 +2040,12 @@ mod tests {
         .await;
         assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
         assert_eq!(body["error"]["path"], json!(schematic));
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("read permissions"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("read permissions")
+        );
         assert_eq!(
             schematic.metadata().unwrap().permissions().mode() & 0o777,
             0
@@ -2126,7 +2130,11 @@ mod tests {
 
     #[tokio::test]
     async fn apply_template_leaves_malformed_or_unsupported_routes_unresolved() {
-        if !in_isolated_home("tools::templates::tests::apply_template_leaves_malformed_or_unsupported_routes_unresolved") { return; }
+        if !in_isolated_home(
+            "tools::templates::tests::apply_template_leaves_malformed_or_unsupported_routes_unresolved",
+        ) {
+            return;
+        }
         for invalid in [
             json!({"from":"R1.1","to":"R1.2","via":"R2"}),
             json!({"from":"R1.1","to_net":"BAD","via":123}),
@@ -2190,7 +2198,11 @@ mod tests {
 
     #[tokio::test]
     async fn apply_template_keeps_distinct_numbers_with_the_same_pin_name_separate() {
-        if !in_isolated_home("tools::templates::tests::apply_template_keeps_distinct_numbers_with_the_same_pin_name_separate") { return; }
+        if !in_isolated_home(
+            "tools::templates::tests::apply_template_keeps_distinct_numbers_with_the_same_pin_name_separate",
+        ) {
+            return;
+        }
         std::fs::create_dir_all(user_templates_dir().unwrap()).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let ctx = test_ctx();
@@ -2378,7 +2390,11 @@ mod tests {
 
     #[tokio::test]
     async fn apply_template_wires_via_and_pin_pairs_without_claiming_a_conflicting_net() {
-        if !in_isolated_home("tools::templates::tests::apply_template_wires_via_and_pin_pairs_without_claiming_a_conflicting_net") { return; }
+        if !in_isolated_home(
+            "tools::templates::tests::apply_template_wires_via_and_pin_pairs_without_claiming_a_conflicting_net",
+        ) {
+            return;
+        }
         let (_dir, schematic) = wiring_fixture();
         std::fs::write(user_templates_dir().unwrap().join("chain.json"), serde_json::to_vec(&json!({
             "id":"test_chain", "components":[{"ref_prefix":"R", "lib_id":"Device:R", "value":"1k", "quantity":3}],
@@ -2718,11 +2734,13 @@ mod tests {
         )
         .await;
         assert!(!batch.is_error, "{batch:?}");
-        assert!(copperpour_schematic_editor::Schematic::load(&schematic)
-            .unwrap()
-            .symbols
-            .by_reference("R99")
-            .is_some());
+        assert!(
+            copperpour_schematic_editor::Schematic::load(&schematic)
+                .unwrap()
+                .symbols
+                .by_reference("R99")
+                .is_some()
+        );
     }
 
     #[tokio::test]

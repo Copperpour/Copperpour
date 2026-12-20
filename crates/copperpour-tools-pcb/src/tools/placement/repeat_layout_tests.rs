@@ -14,13 +14,13 @@
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::test_support::MockIpcServer;
-use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::{ItemStore, spawn_kicad_holding_items};
 use copperpour_ipc::builders::{any_is, any_type_name, mm_to_nm, pack_any};
 use copperpour_ipc::proto::kiapi;
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -1298,7 +1298,7 @@ async fn a_group_member_a_closed_board_cannot_measure_is_refused_by_name() {
 /// `SHAPE_LINE_CHAIN::Rotate` and `Move` carry it.
 #[test]
 fn the_area_is_the_outline_kicad_draws() {
-    use super::repeat_layout::{area_outline, carried, Rect};
+    use super::repeat_layout::{Rect, area_outline, carried};
     use copperpour_ipc::transform::rotate_point;
     let boxes = kicad_boxes();
     let outline = |items: &[&str]| {

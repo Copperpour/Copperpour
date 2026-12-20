@@ -220,10 +220,12 @@ fn repair_merge_failure_is_scoped_to_one_footprint() {
     assert_eq!(diagnostics[0]["reference"], "R_BAD");
     assert_eq!(diagnostics[0]["kiid"], "kiid-R_BAD");
     assert_eq!(diagnostics[0]["code"], "repair_merge_failed");
-    assert!(diagnostics[0]["message"]
-        .as_str()
-        .unwrap()
-        .contains("invalid clean footprint"));
+    assert!(
+        diagnostics[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid clean footprint")
+    );
 }
 
 #[test]
@@ -419,10 +421,12 @@ fn extracts_all_drawable_graphics_with_layers_and_widths() {
             if layer == "F.Fab" && *filled && *end == (0.25, 0.0)
     ));
 
-    assert!(graphics
-        .iter()
-        .any(|g| matches!(g, Graphic::Arc { layer, mid, .. }
-            if layer == "F.SilkS" && *mid == (0.0, -0.3))));
+    assert!(
+        graphics
+            .iter()
+            .any(|g| matches!(g, Graphic::Arc { layer, mid, .. }
+            if layer == "F.SilkS" && *mid == (0.0, -0.3)))
+    );
 
     let poly = graphics
         .iter()

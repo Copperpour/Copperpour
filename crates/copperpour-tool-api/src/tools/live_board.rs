@@ -15,7 +15,7 @@
 use std::path::Path;
 
 use super::{
-    with_bound_board_ipc_classified, BoardBinding, BoardEditorAbsence, ContextFlavor, ToolContext,
+    BoardBinding, BoardEditorAbsence, ContextFlavor, ToolContext, with_bound_board_ipc_classified,
 };
 
 /// The stable `reason` code for a board this process observed live and can no
@@ -114,7 +114,7 @@ where
 {
     let binding = match with_bound_board_ipc_classified(ctx, board_path, f).await {
         Err(error) if error.is::<copperpour_ipc::MalformedReply>() => {
-            return Ok(LiveBoard::Malformed(error.to_string()))
+            return Ok(LiveBoard::Malformed(error.to_string()));
         }
         binding => binding?,
     };
@@ -125,7 +125,7 @@ where
                 absence,
                 message,
                 observed_live: ctx.board_session.was_observed_live(board_path),
-            })
+            });
         }
         Err(failure) => failure,
     };
@@ -150,8 +150,7 @@ where
         copperpour_ipc::IpcFailure::Target { error, message } if error.proves_not_open() => {
             if !ctx.board_session.authorize_file_fallback(board_path) {
                 LiveBoard::LostAfterObservation {
-                    situation:
-                        "Copperpour previously reached KiCad with this board open, and KiCad \
+                    situation: "Copperpour previously reached KiCad with this board open, and KiCad \
                                 no longer has it open.",
                     ipc_unreachable: false,
                 }
@@ -167,8 +166,7 @@ where
         } => {
             if !ctx.board_session.authorize_file_fallback(board_path) {
                 LiveBoard::LostAfterObservation {
-                    situation:
-                        "Copperpour previously reached KiCad with this board open, but IPC is \
+                    situation: "Copperpour previously reached KiCad with this board open, but IPC is \
                                 now unreachable.",
                     ipc_unreachable: true,
                 }

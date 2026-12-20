@@ -1,18 +1,18 @@
 //! Title block and page/paper tools for the board.
 
 use super::common::{block_tag, entry_indent};
-use super::write_gate::{attempt_ipc_write_in, BoardWrite};
+use super::write_gate::{BoardWrite, attempt_ipc_write_in};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::opt_bool;
 use crate::tools::paper_dimensions;
 use crate::tools::title_block_args::{self, TitleBlockUpdate};
-use crate::tools::{get_path, require_str, ToolContext};
+use crate::tools::{ToolContext, get_path, require_str};
 use copperpour_sexp::{
-    parser::{parse_sexp, SexpNode},
+    SexpError,
+    parser::{SexpNode, parse_sexp},
     title_block::{self, TitleBlock},
     writer::{as_written_into, find_block_starts, find_direct_child_blocks, read_consistent},
-    SexpError,
 };
 use serde_json::json;
 use std::path::Path;
@@ -151,7 +151,7 @@ pub(super) async fn handle_set_board_title_block(
     let (before, intended) = match written {
         Ok(written) => written,
         Err(error @ SexpError::InvalidValue(_)) => {
-            return Ok(title_block_args::unrepresentable(&board_path, &error))
+            return Ok(title_block_args::unrepresentable(&board_path, &error));
         }
         Err(error) => return Err(error.into()),
     };
@@ -173,7 +173,7 @@ pub(super) async fn handle_set_board_title_block(
                 &board_path,
                 OPERATION,
                 reason,
-            ))
+            ));
         }
     };
 
@@ -355,7 +355,7 @@ pub(super) async fn handle_set_board_page(
                         &board_path,
                         OPERATION,
                         reason,
-                    ))
+                    ));
                 }
             }
         }

@@ -28,17 +28,17 @@ mod transform_tests;
 
 use deletion::handle_delete_schematic_component;
 pub(crate) use deletion::{
-    commit_component_deletion, indexed_uuid_items, plan_component_and_item_deletions,
-    ComponentDeleteTargetError,
+    ComponentDeleteTargetError, commit_component_deletion, indexed_uuid_items,
+    plan_component_and_item_deletions,
 };
 use library_ops::{
     handle_add_component_annotation, handle_group_components, handle_replace_component,
     handle_reset_schematic_field_positions, handle_update_symbols_from_library,
 };
 pub use placement::{
-    handle_add_schematic_component, place_one_component, ComponentPlacementExtras,
+    ComponentPlacementExtras, handle_add_schematic_component, place_one_component,
 };
-pub(crate) use placement::{mirror_arg, PlacementFields};
+pub(crate) use placement::{PlacementFields, mirror_arg};
 use properties::handle_edit_schematic_component;
 pub(crate) use properties::{
     dnp_property_refusal, field_placement_unit, is_dnp_property, plan_batch_field_placements,
@@ -50,8 +50,9 @@ use query::{
     handle_list_schematic_components,
 };
 pub(crate) use readback::{
-    compact_placement, load_committed_component_snapshot, placed_component_readback,
-    verify_component_mutation_intents, wants_verbose, ComponentMutationIntent, ComponentTargetUnit,
+    ComponentMutationIntent, ComponentTargetUnit, compact_placement,
+    load_committed_component_snapshot, placed_component_readback,
+    verify_component_mutation_intents, wants_verbose,
 };
 pub(crate) use style_from::style_source;
 pub(crate) use transform::handle_move_region;
@@ -66,23 +67,22 @@ use crate::mcp::protocol::CallToolResult;
 use crate::mcp::protocol::ToolContent;
 #[cfg(test)]
 use crate::tools::{
-    find_all_symbol_instance_blocks, sch_wiring::observed_no_connect_moves, ToolContext,
+    ToolContext, find_all_symbol_instance_blocks, sch_wiring::observed_no_connect_moves,
 };
 #[cfg(test)]
 use copperpour_schematic_editor as cse;
 #[cfg(test)]
 use copperpour_sexp::{
-    commit_command, parse_sexp,
+    SchematicCommand, SexpError, commit_command, parse_sexp,
     schematic::{extract_symbol_instances, parse_at, read_schematic},
-    writer::{apply_edits, find_block_with_leading_whitespace, SexpEdit},
-    SchematicCommand, SexpError,
+    writer::{SexpEdit, apply_edits, find_block_with_leading_whitespace},
 };
 #[cfg(test)]
 use deletion::{component_delete_commit_refusal, plan_component_deletion};
 #[cfg(test)]
 use properties::{
-    placement_landed, set_property_placement, set_property_style, symbol_unit_from_block,
-    FieldPlacement, PlacementRefusal,
+    FieldPlacement, PlacementRefusal, placement_landed, set_property_placement, set_property_style,
+    symbol_unit_from_block,
 };
 #[cfg(test)]
 use query::{pin_locations_for_reference, schematic_view_dir};
@@ -90,16 +90,16 @@ use query::{pin_locations_for_reference, schematic_view_dir};
 pub(crate) use readback::COMPONENT_SAVE_BEFORE_SNAPSHOT;
 #[cfg(test)]
 use readback::{
-    checked_instance_paths, component_mutation_readback_from_schematic,
-    component_target_from_source, tool_error_summary, verified_component_readback,
-    COMPONENT_COMMITTED_LOAD_FAULT, COMPONENT_PROSPECTIVE_FAULT,
+    COMPONENT_COMMITTED_LOAD_FAULT, COMPONENT_PROSPECTIVE_FAULT, checked_instance_paths,
+    component_mutation_readback_from_schematic, component_target_from_source, tool_error_summary,
+    verified_component_readback,
 };
 #[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::tool;
-use crate::tools::reference_hint::component_not_found;
 use crate::tools::ToolDef;
+use crate::tools::reference_hint::component_not_found;
 use serde_json::json;
 
 pub(super) fn component_not_found_error(

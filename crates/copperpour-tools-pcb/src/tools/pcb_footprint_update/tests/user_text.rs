@@ -482,7 +482,9 @@ fn kicad_roundtrip_defaults_do_not_create_false_pad_or_graphic_changes() {
         .map(|bytes| kiapi::board::types::Pad::decode(bytes.as_slice()).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(roundtripped_pads, prepared_pads);
-    assert!(changed_domains(&roundtripped, &prepared)
-        .unwrap()
-        .is_empty());
+    assert!(
+        changed_domains(&roundtripped, &prepared)
+            .unwrap()
+            .is_empty()
+    );
 }

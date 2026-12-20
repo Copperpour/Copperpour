@@ -2,8 +2,8 @@ use super::board::{
     exact_rule_area_um, hole_inside_copper, pin_rotation, roundrect_corner_radius_um,
 };
 use super::native::{
-    dsn_identity, normalize_courtyard_outline_polygons, parse_dsn_sexp, polygons_trace_roundrect,
-    refuse_repeated_padstack_names, validate_dsn_syntax, DsnShapeIdentity, OrderedF64,
+    DsnShapeIdentity, OrderedF64, dsn_identity, normalize_courtyard_outline_polygons,
+    parse_dsn_sexp, polygons_trace_roundrect, refuse_repeated_padstack_names, validate_dsn_syntax,
 };
 use super::outline::outline_arc_points;
 use super::writer::{oval_spine, roundrect_outline};
@@ -210,8 +210,9 @@ fn rotated_45_native_dsn_with_nanometre_pins_is_adopted() {
     let source = include_str!(
         "../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.kicad_pcb"
     );
-    let native =
-        include_str!("../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn");
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn"
+    );
     let baseline = native_baseline(source);
     assert!(baseline.dsn.contains("-499.999 0)"), "{}", baseline.dsn);
     let adopted = adopt_native_dsn(baseline, native.to_string()).unwrap();
@@ -286,8 +287,9 @@ fn freerouting_sessions_of_stock_roundrect_pads_pass_the_import_planner() {
     let current_ses = include_str!(
         "../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.freerouting-2.3.0.ses"
     );
-    let legacy_ses =
-        include_str!("../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.konnect.freerouting-2.3.0.ses");
+    let legacy_ses = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.konnect.freerouting-2.3.0.ses"
+    );
     for (manifest, ses) in [
         (&rust.manifest, current_ses),
         (&legacy, legacy_ses),
@@ -743,10 +745,12 @@ fn oval_pads_export_as_kicad_writes_them() {
         ovals,
         BTreeSet::from([(600, 900), (700, 700), (900, 600), (1200, 1750)])
     );
-    assert!(manifest["supported_profile"]["pad_shapes"]
-        .as_array()
-        .unwrap()
-        .contains(&serde_json::json!("oval")));
+    assert!(
+        manifest["supported_profile"]["pad_shapes"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("oval"))
+    );
 }
 
 #[test]
@@ -1905,9 +1909,11 @@ fn a_half_micrometre_oval_spine_matches_kicads() {
     .to_string();
     assert!(native.contains("(path F.Cu 600  0 -150.5  0 150.5)"));
     let adopted = adopt_native_dsn(baseline, native).unwrap();
-    assert!(adopted
-        .manifest
-        .contains("Oval[T]Pad_600.000000x901.000000_um"));
+    assert!(
+        adopted
+            .manifest
+            .contains("Oval[T]Pad_600.000000x901.000000_um")
+    );
 }
 
 /// Freerouting 2.3.0 routed the fixture's export, oval pads included, and
@@ -2054,7 +2060,9 @@ fn native_adoption_maps_repeated_pad_numbers_by_position() {
 #[test]
 fn native_adoption_renames_repeated_pads_in_their_nets() {
     let (_temp, _board, adopted) = adopt_duplicate_mp(
-        include_str!("../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_split_nets.kicad_pcb"),
+        include_str!(
+            "../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_split_nets.kicad_pcb"
+        ),
         include_str!(
             "../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_split_nets.native-kicad-10-reordered.dsn"
         ),
@@ -2093,8 +2101,12 @@ fn native_adoption_renames_repeated_pads_in_their_nets() {
 fn native_adoption_refuses_unmatched_repeated_pads() {
     // KiCad 10.0.8's board and DSN with both `MP` pads at -1.8 mm.
     let (_temp, _board, adopted) = adopt_duplicate_mp(
-        include_str!("../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_stacked.kicad_pcb"),
-        include_str!("../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_stacked.native-kicad-10.dsn"),
+        include_str!(
+            "../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_stacked.kicad_pcb"
+        ),
+        include_str!(
+            "../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_stacked.native-kicad-10.dsn"
+        ),
     );
     let error = format!("{:#}", adopted.unwrap_err());
     assert!(
@@ -2221,11 +2233,13 @@ fn native_kicad_dsn_rewrites_manifest_identifiers_without_changing_semantics() {
         "Rect[T]Pad_600.000000x500.000000_um"
     );
     assert_eq!(manifest["nets"][0]["class_name"], "kicad_default");
-    assert!(manifest["padstacks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|padstack| padstack["name"] == "Via[0-1]_600:300_um"));
+    assert!(
+        manifest["padstacks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|padstack| padstack["name"] == "Via[0-1]_600:300_um")
+    );
 }
 
 /// Optional local parity check against the Freerouting engine. CI does not
@@ -2588,12 +2602,23 @@ fn footprint_and_pad_profile_restrictions_are_profile_refusals() {
 #[test]
 fn boards_without_routable_pads_are_profile_refusals() {
     for (source, reason) in [
-        (include_str!("../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/board_polygon_closing_kicad10.kicad_pcb"), "at least one footprint"),
-        (include_str!("../../../copperpour-core/tests/fixtures/board_outline_kicad10.kicad_pcb"), "at least one connected pad"),
+        (
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/board_polygon_closing_kicad10.kicad_pcb"
+            ),
+            "at least one footprint",
+        ),
+        (
+            include_str!("../../../copperpour-core/tests/fixtures/board_outline_kicad10.kicad_pcb"),
+            "at least one connected pad",
+        ),
     ] {
         let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap_err();
-        assert!(matches!(error.downcast_ref::<ExportRefusal>(),
-            Some(ExportRefusal::Profile(text)) if text.contains(reason)), "{error:#}");
+        assert!(
+            matches!(error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(text)) if text.contains(reason)),
+            "{error:#}"
+        );
     }
 }
 
@@ -2867,11 +2892,12 @@ fn locked_via_of_another_size_than_its_class_gets_a_padstack_of_its_own() {
     // New vias keep the class's size, and the manifest the session is read against names it
     // alone.
     assert_eq!(pcb.structure.via.names, ["copperpour_via_0001"]);
-    assert!(pcb
-        .network
-        .classes
-        .iter()
-        .all(|class| class.circuit.use_via == "copperpour_via_0001"));
+    assert!(
+        pcb.network
+            .classes
+            .iter()
+            .all(|class| class.circuit.use_via == "copperpour_via_0001")
+    );
     let manifest: serde_json::Value = serde_json::from_str(&export.manifest).unwrap();
     let manifest_vias = manifest["padstacks"]
         .as_array()
@@ -2892,8 +2918,9 @@ fn freerouting_session_preserves_locked_routing_outside_the_import_plan() {
     let native = include_str!(
         "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.native-kicad-10.dsn"
     );
-    let ses =
-        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.freerouting-2.3.0.ses");
+    let ses = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.freerouting-2.3.0.ses"
+    );
     let temp = tempfile::tempdir().unwrap();
     let board_path = temp.path().join("specctra_two_resistors_locked.kicad_pcb");
     std::fs::write(&board_path, source).unwrap();
@@ -4870,8 +4897,9 @@ fn rotated_footprint_pins_carry_the_rotation_kicad_writes() {
     let source = include_str!(
         "../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.kicad_pcb"
     );
-    let native =
-        include_str!("../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn");
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn"
+    );
     let baseline = native_baseline(source);
 
     let expected = [
@@ -4919,11 +4947,15 @@ fn per_layer_padstacks_are_refused() {
     for (mode, source) in [
         (
             "front_inner_back",
-            include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb"
+            ),
         ),
         (
             "custom",
-            include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_custom.kicad_pcb"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/specctra_padstack_custom.kicad_pcb"
+            ),
         ),
     ] {
         let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap_err();
@@ -5122,11 +5154,13 @@ fn four_layer_native_dsn_matches_the_rust_export() {
     let adopted = adopt_native_dsn(baseline, four_layers_native()).unwrap();
     assert_eq!(adopted.dsn, FOUR_LAYERS_NATIVE_FILE);
     let manifest: serde_json::Value = serde_json::from_str(&adopted.manifest).unwrap();
-    assert!(manifest["padstacks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|padstack| padstack["name"] == "Via[0-3]_600:300_um"));
+    assert!(
+        manifest["padstacks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|padstack| padstack["name"] == "Via[0-3]_600:300_um")
+    );
 }
 
 #[test]
@@ -5342,11 +5376,13 @@ fn native_padstacks_merged_across_drills_are_adopted_with_one_entry_per_name() {
         .collect::<BTreeSet<_>>();
     assert_eq!(names.len(), manifest.padstacks.len(), "{names:?}");
     assert!(names.contains("Rect[A]Pad_1700.000000x1700.000000_um"));
-    assert!(manifest
-        .padstacks
-        .iter()
-        .filter(|padstack| padstack.purpose == "pad")
-        .all(|padstack| padstack.drill_um.is_none()));
+    assert!(
+        manifest
+            .padstacks
+            .iter()
+            .filter(|padstack| padstack.purpose == "pad")
+            .all(|padstack| padstack.drill_um.is_none())
+    );
     let drills = pin_drills(&baseline.manifest);
     assert_eq!(drills["J1-1"], Some(1000));
     assert_eq!(drills["J2-1"], Some(800));
@@ -5803,8 +5839,9 @@ const BOTTOM_SIDE: &str =
 const BOTTOM_SIDE_NATIVE_FILE: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_bottom_side.native-kicad-10.dsn"
 );
-const BOTTOM_SIDE_SES: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/specctra_bottom_side.native-kicad-10.freerouting-2.3.0.ses");
+const BOTTOM_SIDE_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_bottom_side.native-kicad-10.freerouting-2.3.0.ses"
+);
 
 fn bottom_side_native() -> String {
     BOTTOM_SIDE_NATIVE_FILE.to_string()
@@ -6110,8 +6147,9 @@ const PASTE_PADS: &str =
     include_str!("../../../copperpour-core/tests/fixtures/specctra_paste_pads.kicad_pcb");
 const PASTE_PADS_NATIVE_FILE: &str =
     include_str!("../../../copperpour-core/tests/fixtures/specctra_paste_pads.native-kicad-10.dsn");
-const PASTE_PADS_SES: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/specctra_paste_pads.native-kicad-10.freerouting-2.5.0.ses");
+const PASTE_PADS_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_paste_pads.native-kicad-10.freerouting-2.5.0.ses"
+);
 
 fn paste_pads_native() -> String {
     PASTE_PADS_NATIVE_FILE.to_string()
@@ -6187,10 +6225,11 @@ fn live_identities_list_the_pads_on_no_copper_layer() {
         .unwrap();
     assert_eq!(u1.pins.len(), 3);
     assert_eq!(u1.non_copper_pads.len(), 4);
-    assert!(u1
-        .non_copper_pads
-        .iter()
-        .all(|pad| pad.pad_number.is_empty() && pad.layers == ["F.Paste"]));
+    assert!(
+        u1.non_copper_pads
+            .iter()
+            .all(|pad| pad.pad_number.is_empty() && pad.layers == ["F.Paste"])
+    );
 }
 
 /// Freerouting routes KiCad's native DSN, which has no aperture pads,
@@ -6267,8 +6306,9 @@ const TWO_RESISTORS: &str =
 const SAME_FOOTPRINT_BOTH_SIDES: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.kicad_pcb"
 );
-const SAME_FOOTPRINT_BOTH_SIDES_NATIVE: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.native-kicad-10.dsn");
+const SAME_FOOTPRINT_BOTH_SIDES_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.native-kicad-10.dsn"
+);
 const SAME_FOOTPRINT_BOTH_SIDES_SES: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.native-kicad-10.freerouting-2.6.0.ses"
 );
@@ -6761,10 +6801,12 @@ fn native_profile_circle_is_adopted_and_its_session_is_bound() {
     let native = model.adopt_native(NATIVE_CIRCLE_DSN.to_string()).unwrap();
     assert_eq!(native.dsn, NATIVE_CIRCLE_DSN);
     let manifest: serde_json::Value = serde_json::from_str(&native.manifest).unwrap();
-    assert!(manifest["supported_profile"]["outline"]
-        .as_str()
-        .unwrap()
-        .contains("KiCad-native"));
+    assert!(
+        manifest["supported_profile"]["outline"]
+            .as_str()
+            .unwrap()
+            .contains("KiCad-native")
+    );
     let plan = crate::specctra_ses::parse_import_plan(
         &board,
         NATIVE_CIRCLE,
@@ -6774,13 +6816,10 @@ fn native_profile_circle_is_adopted_and_its_session_is_bound() {
     .unwrap();
     assert!(!plan.tracks.is_empty());
     let stale = format!("{NATIVE_CIRCLE}\n");
-    assert!(crate::specctra_ses::parse_import_plan(
-        &board,
-        &stale,
-        &native.manifest,
-        NATIVE_CIRCLE_SES
-    )
-    .is_err());
+    assert!(
+        crate::specctra_ses::parse_import_plan(&board, &stale, &native.manifest, NATIVE_CIRCLE_SES)
+            .is_err()
+    );
     let changed = NATIVE_CIRCLE_DSN.replace("(place R1 100000 -50000", "(place R1 101000 -50000");
     assert_ne!(changed, NATIVE_CIRCLE_DSN);
     assert!(model.adopt_native(changed).is_err());
@@ -6790,8 +6829,9 @@ const RULE_AREAS: &str =
     include_str!("../../../copperpour-core/tests/fixtures/specctra_rule_areas.kicad_pcb");
 const RULE_AREAS_NATIVE_FILE: &str =
     include_str!("../../../copperpour-core/tests/fixtures/specctra_rule_areas.native-kicad-10.dsn");
-const RULE_AREAS_SES: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/specctra_rule_areas.native-kicad-10.freerouting-2.5.0.ses");
+const RULE_AREAS_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_rule_areas.native-kicad-10.freerouting-2.5.0.ses"
+);
 
 #[test]
 fn rule_areas_export_as_keepouts_on_each_layer_they_cover() {
@@ -7080,10 +7120,12 @@ fn rule_area_vertices_must_be_exact_whole_micrometres() {
         );
     }
     for mm in [113.0006, -44.0004, 0.000001, -0.000001] {
-        assert!(exact_rule_area_um(Some(mm), "rule area x")
-            .unwrap_err()
-            .to_string()
-            .contains("whole-micrometre grid"));
+        assert!(
+            exact_rule_area_um(Some(mm), "rule area x")
+                .unwrap_err()
+                .to_string()
+                .contains("whole-micrometre grid")
+        );
     }
     // The review's 113.0006-mm edge must not become 113.001 mm: a
     // 0.25-mm track at x=112.876 would then be accepted with 0.4 um of
@@ -7290,8 +7332,9 @@ fn transform_placements_export_like_at_placements() {
     let rotated_45 = include_str!(
         "../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.kicad_pcb"
     );
-    let rotated_45_native =
-        include_str!("../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn");
+    let rotated_45_native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn"
+    );
     for (name, source, native) in [
         ("rotated", ROTATED, ROTATED_NATIVE),
         ("rotated_45", rotated_45, rotated_45_native),

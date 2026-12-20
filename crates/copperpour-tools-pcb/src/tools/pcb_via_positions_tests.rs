@@ -273,12 +273,14 @@ impl Scene {
     }
 
     fn assert_no_writes(&self) {
-        assert!(!self.state.lock().unwrap().sent.iter().any(|c| [
-            "BeginCommit",
-            "UpdateItems",
-            "EndCommit"
-        ]
-        .contains(&c.as_str())));
+        assert!(
+            !self.state.lock().unwrap().sent.iter().any(|c| [
+                "BeginCommit",
+                "UpdateItems",
+                "EndCommit"
+            ]
+            .contains(&c.as_str()))
+        );
     }
 }
 
@@ -307,10 +309,12 @@ async fn twenty_vias_share_one_update_and_preserve_every_native_property() {
         expected.position.as_mut().unwrap().y_nm -= 2_500_000;
         assert_eq!(*via, expected);
     }
-    assert!(!state
-        .sent
-        .iter()
-        .any(|c| ["SaveDocument", "RefillZones"].contains(&c.as_str())));
+    assert!(
+        !state
+            .sent
+            .iter()
+            .any(|c| ["SaveDocument", "RefillZones"].contains(&c.as_str()))
+    );
 }
 
 #[tokio::test]

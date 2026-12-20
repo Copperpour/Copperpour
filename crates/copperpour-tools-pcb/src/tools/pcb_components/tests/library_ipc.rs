@@ -1,4 +1,4 @@
-use super::fallback::{count_parens, fallback_fixture, library_footprint, EMPTY_BOARD};
+use super::fallback::{EMPTY_BOARD, count_parens, fallback_fixture, library_footprint};
 use super::*;
 
 // ─── board_lib_id / helpers (ported from PR #66) ──────────────────────────
@@ -554,46 +554,70 @@ fn the_ipc_item_carries_custom_pads_as_kicad_places_them() {
     let mut custom = 0;
     for (capture, library, name, source) in [
         (
-            &include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_0_ipc.bin")[..],
+            &include_bytes!(
+                "../../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_0_ipc.bin"
+            )[..],
             "Package_DFN_QFN",
             VQFN,
             VQFN_SOURCE,
         ),
         (
-            &include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_90_ipc.bin")[..],
+            &include_bytes!(
+                "../../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_90_ipc.bin"
+            )[..],
             "Package_DFN_QFN",
             VQFN,
             VQFN_SOURCE,
         ),
         (
-            &include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pads_microsd_ipc.bin")[..],
+            &include_bytes!(
+                "../../../../../copperpour-core/tests/fixtures/custom_pads_microsd_ipc.bin"
+            )[..],
             "Connector_Card",
             "SD-SIM_microSD-microSIM_Molex_104168-1620",
-            include_str!("../../../../../copperpour-core/tests/fixtures/pad_primitives_microsd_kicad10.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/pad_primitives_microsd_kicad10.kicad_mod"
+            ),
         ),
         (
-            &include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pads_wuerth_ipc.bin")[..],
+            &include_bytes!(
+                "../../../../../copperpour-core/tests/fixtures/custom_pads_wuerth_ipc.bin"
+            )[..],
             "Mounting_Wuerth",
             "Mounting_Wuerth_WA-SMSE-ExternalM3_H10mm_9771100360",
-            include_str!("../../../../../copperpour-core/tests/fixtures/pad_primitives_wuerth_kicad10.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/pad_primitives_wuerth_kicad10.kicad_mod"
+            ),
         ),
         (
-            &include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pads_fiducial_ipc.bin")[..],
+            &include_bytes!(
+                "../../../../../copperpour-core/tests/fixtures/custom_pads_fiducial_ipc.bin"
+            )[..],
             "Fiducial",
             "Fiducial_Cross_1.5mm_Mask2mm",
-            include_str!("../../../../../copperpour-core/tests/fixtures/pad_primitives_fiducial_kicad10.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/pad_primitives_fiducial_kicad10.kicad_mod"
+            ),
         ),
         (
-            &include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_0_ipc.bin")[..],
+            &include_bytes!(
+                "../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_0_ipc.bin"
+            )[..],
             "OptoDevice",
             "Osram_SFH2201",
-            include_str!("../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod"
+            ),
         ),
         (
-            &include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_270_ipc.bin")[..],
+            &include_bytes!(
+                "../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_270_ipc.bin"
+            )[..],
             "OptoDevice",
             "Osram_SFH2201",
-            include_str!("../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod"
+            ),
         ),
     ] {
         let kicad = board::FootprintInstance::decode(capture).unwrap();
@@ -736,13 +760,19 @@ fn the_ipc_item_carries_pad_solder_margins_as_kicad_places_them() {
             &include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_300_u6.ipc.bin")[..],
             "Package_DFN_QFN",
             "PQFN-8-EP_6x5mm_P1.27mm_Generic",
-            include_str!("../../../../../copperpour-core/tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod"
+            ),
         ),
         (
-            &include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pads_fiducial_ipc.bin")[..],
+            &include_bytes!(
+                "../../../../../copperpour-core/tests/fixtures/custom_pads_fiducial_ipc.bin"
+            )[..],
             "Fiducial",
             "Fiducial_Cross_1.5mm_Mask2mm",
-            include_str!("../../../../../copperpour-core/tests/fixtures/pad_primitives_fiducial_kicad10.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/pad_primitives_fiducial_kicad10.kicad_mod"
+            ),
         ),
     ] {
         let kicad = board::FootprintInstance::decode(capture).unwrap();
@@ -820,7 +850,7 @@ fn a_convexhull_custom_pad_is_refused_with_the_pad_named() {
 #[tokio::test]
 async fn place_component_sends_the_librarys_reference_and_value() {
     use crate::tools::pcb_board::board_mock::{
-        ctx_talking_to, spawn_kicad_holding_items, ItemStore,
+        ItemStore, ctx_talking_to, spawn_kicad_holding_items,
     };
     use copperpour_ipc::proto::kiapi::board::types as board;
     use std::sync::{Arc, Mutex};
@@ -868,7 +898,7 @@ async fn place_component_sends_the_librarys_reference_and_value() {
 
 #[tokio::test]
 async fn served_placement_reports_uncertainty_for_a_missing_live_angle() {
-    use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
+    use crate::tools::pcb_board::board_mock::{ItemStore, spawn_kicad_holding_items};
     use copperpour_ipc::{builders, proto::kiapi};
     use std::sync::{Arc, Mutex};
 
@@ -940,7 +970,7 @@ async fn served_placement_reports_uncertainty_for_a_missing_live_angle() {
 #[tokio::test]
 async fn place_component_says_when_the_librarys_fields_cannot_be_read() {
     use crate::tools::pcb_board::board_mock::{
-        ctx_talking_to, spawn_kicad_holding_items, ItemStore,
+        ItemStore, ctx_talking_to, spawn_kicad_holding_items,
     };
     use copperpour_ipc::proto::kiapi::board::types as board;
     use std::sync::{Arc, Mutex};
@@ -1224,7 +1254,7 @@ async fn place_component_refuses_a_side_that_is_not_f_cu_or_b_cu() {
 #[tokio::test]
 async fn place_component_reaches_b_cu_through_kicads_native_flip() {
     use crate::tools::pcb_board::board_mock::{
-        ctx_talking_to, spawn_kicad_holding_items, ItemStore,
+        ItemStore, ctx_talking_to, spawn_kicad_holding_items,
     };
     use std::sync::{Arc, Mutex};
 
@@ -1318,7 +1348,7 @@ fn flip_mock_footprints(
 
 #[tokio::test]
 async fn served_back_side_custom_padstack_reads_layers_before_writing() {
-    use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
+    use crate::tools::pcb_board::board_mock::{ItemStore, spawn_kicad_holding_items};
     use copperpour_ipc::{builders::pack_any, proto::kiapi};
     use kiapi::board::types::{BoardLayer, FootprintInstance, Pad, PadStackType};
     use std::sync::{Arc, Mutex};

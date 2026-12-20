@@ -18,9 +18,9 @@ use crate::tools::board_source;
 use crate::tools::cli::DrcReport;
 use crate::tools::pcb_components::escape_sexp_string;
 use crate::tools::pcb_routing::wildcard_matches;
-use crate::tools::{get_path, invalid_arg, opt_str_list, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, opt_str_list};
 use anyhow::Context;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -102,7 +102,7 @@ async fn handle_list_net_lengths(
                 &board_path,
                 "Cannot read board",
                 format!("malformed_sexp: {error}"),
-            ))
+            ));
         }
     };
     let names = copperpour_sexp::net::collect_net_keys(&tree);
@@ -135,7 +135,7 @@ async fn handle_list_net_lengths(
                         &project_path,
                         "Cannot read project file",
                         format!("malformed_json: {error}"),
-                    ))
+                    ));
                 }
             },
             Err(refusal) => return Ok(refusal),

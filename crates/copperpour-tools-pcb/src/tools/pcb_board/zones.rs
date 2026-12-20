@@ -4,13 +4,13 @@
 use super::common::optional_positive_mm;
 use super::layers::copper_layer_arg;
 use super::write_gate::{
-    attempt_ipc_write_in, unready, write_board_edits, BoardWrite, UNREADY_STATUSES,
+    BoardWrite, UNREADY_STATUSES, attempt_ipc_write_in, unready, write_board_edits,
 };
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::pcb_board_outline::{beyond_board_limit, board_coordinate_nm};
-use crate::tools::{get_path, invalid_arg, require_str, ToolContext};
-use copperpour_sexp::writer::{new_uuid, SexpEdit};
+use crate::tools::{ToolContext, get_path, invalid_arg, require_str};
+use copperpour_sexp::writer::{SexpEdit, new_uuid};
 use serde_json::json;
 
 // ─── Zone construction, shared by `add_zone` and its `add_copper_pour` alias ──
@@ -255,7 +255,7 @@ impl ZoneFill {
                             "must be a number of mm² from 0 to {MAX_MIN_ISLAND_AREA_MM2}, the \
                              largest island area a KiCad board file holds"
                         ),
-                    ))
+                    ));
                 }
             },
         };
@@ -266,7 +266,7 @@ impl ZoneFill {
                 return Err(invalid_arg(
                     "min_island_area_mm2",
                     "applies only with island_removal 'area'",
-                ))
+                ));
             }
         };
         Ok(Self {
@@ -516,7 +516,7 @@ pub(crate) async fn add_zone_impl(
                     reason: "must be an array".to_string(),
                 },
                 "Missing 'points' array".to_string(),
-            ))
+            ));
         }
     };
 
@@ -648,7 +648,7 @@ pub(crate) async fn add_zone_impl(
                     "layer '{layer}' is not enabled on the board; enabled: {}",
                     enabled.join(", ")
                 ),
-            ))
+            ));
         }
         BoardWrite::Ipc(Ok((zone_id, unfilled))) => {
             let mut body = describe();

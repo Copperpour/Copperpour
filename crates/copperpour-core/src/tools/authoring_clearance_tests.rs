@@ -2,7 +2,7 @@ use super::stub_obstacle_tests::call;
 use copperpour_sexp::schematic::{
     extract_junctions, extract_labels, extract_wires, read_schematic,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {
@@ -99,9 +99,11 @@ async fn a_delegated_stub_keeps_its_label_off_existing_text() {
     assert_eq!(result["text_overlaps"], json!([]));
     assert_eq!(result["bounds_unresolved"], json!([]));
     let (_, tree) = read_schematic(&path).unwrap();
-    assert!(extract_labels(&tree)
-        .iter()
-        .any(|label| label.net == "SIG_OUT" && (label.x, label.y) == (99.06, 91.44)));
+    assert!(
+        extract_labels(&tree)
+            .iter()
+            .any(|label| label.net == "SIG_OUT" && (label.x, label.y) == (99.06, 91.44))
+    );
     assert_eq!(new_findings(&path, &before).await, Vec::<Value>::new());
 }
 
@@ -135,9 +137,11 @@ async fn an_explicit_stub_adds_only_itself_and_reports_the_text_it_covers() {
     assert_eq!(result["text_overlaps"], json!(added_findings));
     assert_eq!(added_findings.len(), 1, "{added_findings:#?}");
     assert_eq!(added_findings[0]["type"], "text_overlap");
-    assert!(["a", "b"]
-        .iter()
-        .any(|side| added_findings[0][side]["text"] == "+3V3"));
+    assert!(
+        ["a", "b"]
+            .iter()
+            .any(|side| added_findings[0][side]["text"] == "+3V3")
+    );
 }
 
 #[tokio::test]
@@ -181,9 +185,11 @@ async fn a_clear_longer_stub_cannot_join_a_foreign_wire() {
     let (_, tree) = read_schematic(&path).unwrap();
     let wires = extract_wires(&tree);
     assert_eq!(wires.len(), extract_wires(&before).len() + 1);
-    assert!(wires
-        .iter()
-        .any(|w| (w.x1, w.y1, w.x2, w.y2) == (93.98, 91.44, 96.52, 91.44)));
+    assert!(
+        wires
+            .iter()
+            .any(|w| (w.x1, w.y1, w.x2, w.y2) == (93.98, 91.44, 96.52, 91.44))
+    );
     assert_eq!(extract_junctions(&tree), extract_junctions(&before));
 }
 
@@ -203,9 +209,11 @@ async fn stub_length_uses_saved_endpoints_and_wire_keeps_the_requested_start() {
         json!({ "x1": 50.8000004, "y1": 45.7200004, "x2": 53.340001, "y2": 45.72 })
     );
     let (_, tree) = read_schematic(&path).unwrap();
-    assert!(extract_wires(&tree)
-        .iter()
-        .any(|w| (w.x1, w.y1, w.x2, w.y2) == (50.8, 45.72, 53.340001, 45.72)));
+    assert!(
+        extract_wires(&tree)
+            .iter()
+            .any(|w| (w.x1, w.y1, w.x2, w.y2) == (50.8, 45.72, 53.340001, 45.72))
+    );
     assert_eq!(result["stub_length"], 2.540001);
 }
 

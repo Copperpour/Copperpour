@@ -13,8 +13,8 @@
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::CallToolResult;
 use crate::test_support::MockIpcServer;
-use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
 use prost::Message;

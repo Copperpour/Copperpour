@@ -1,4 +1,4 @@
-use super::apply::{build_updated_instance, FieldEffectsChange, Resets};
+use super::apply::{FieldEffectsChange, Resets, build_updated_instance};
 use super::library_footprint::parse_library_footprint;
 use super::normalize::normalized_overrides;
 use crate::hex::encode_hex;
@@ -319,7 +319,7 @@ pub(super) fn owned_groups(board_text: &str, changes: &[PlannedUpdate]) -> Owned
                          {error}"
                     ),
                 )],
-            }
+            };
         }
     };
     let mut found = OwnedGroups::default();

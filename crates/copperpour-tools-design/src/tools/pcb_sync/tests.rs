@@ -8,14 +8,14 @@ mod planning;
 mod responses;
 
 use super::footprints::{
-    additions_missing_pads, apply_footprint_fields, apply_symbol_fields, build_added_footprint,
-    net_ties_not_carried, prepare_additions, prepare_footprint_source, prepare_replacements,
-    read_replacement, set_field_text, sorted_difference, update_footprint_item,
-    UnpreparedFootprint,
+    UnpreparedFootprint, additions_missing_pads, apply_footprint_fields, apply_symbol_fields,
+    build_added_footprint, net_ties_not_carried, prepare_additions, prepare_footprint_source,
+    prepare_replacements, read_replacement, set_field_text, sorted_difference,
+    update_footprint_item,
 };
 use super::live_board::{
-    board_footprint_from_instance, board_symbol_path, footprint_shapes, not_carried_by_kiid,
-    references_with_open_polygons, NotCarried,
+    NotCarried, board_footprint_from_instance, board_symbol_path, footprint_shapes,
+    not_carried_by_kiid, references_with_open_polygons,
 };
 use super::netlist::{apply_saved_symbol_flags, normalize_symbol_path, parse_exported_netlist};
 use super::plan::{
@@ -24,10 +24,10 @@ use super::plan::{
     restage_additions, skip_parts,
 };
 use crate::mcp::protocol::{CallToolResult, ToolContent};
+use crate::tools::ToolContext;
 use crate::tools::library::PadFabricationProperty;
 use crate::tools::library_footprint::CarriedByKiCad;
-use crate::tools::pcb_footprint_update::{zone_net, ZoneNet};
-use crate::tools::ToolContext;
+use crate::tools::pcb_footprint_update::{ZoneNet, zone_net};
 use copperpour_ipc::builders::field_text;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
@@ -824,7 +824,7 @@ fn zone_item(bytes: &[u8]) -> prost_types::Any {
 
 /// The captured pour with its net taken out.
 fn pour_without_a_net() -> prost_types::Any {
-    use copperpour_ipc::proto::kiapi::board::types::{zone::Settings, Zone};
+    use copperpour_ipc::proto::kiapi::board::types::{Zone, zone::Settings};
     use prost::Message;
     let mut zone = Zone::decode(GND_POUR).expect("the captured pour decodes");
     let Some(Settings::CopperSettings(copper)) = zone.settings.as_mut() else {
@@ -836,7 +836,7 @@ fn pour_without_a_net() -> prost_types::Any {
 
 /// The captured pour on `net` instead of `GND`.
 fn pour_on(net: &str) -> prost_types::Any {
-    use copperpour_ipc::proto::kiapi::board::types::{zone::Settings, Zone};
+    use copperpour_ipc::proto::kiapi::board::types::{Zone, zone::Settings};
     use prost::Message;
     let mut zone = Zone::decode(GND_POUR).expect("the captured pour decodes");
     let Some(Settings::CopperSettings(copper)) = zone.settings.as_mut() else {
@@ -881,19 +881,27 @@ fn project_with_stock_footprints() -> (tempfile::TempDir, PathBuf) {
     let stock: [(&str, &[u8]); 4] = [
         (
             TEXAS_VQFN,
-            include_bytes!("../../../../copperpour-core/tests/fixtures/custom_pads_texas_rje0020a_kicad10.kicad_mod"),
+            include_bytes!(
+                "../../../../copperpour-core/tests/fixtures/custom_pads_texas_rje0020a_kicad10.kicad_mod"
+            ),
         ),
         (
             GENERIC_VQFN,
-            include_bytes!("../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_kicad10.kicad_mod"),
+            include_bytes!(
+                "../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_kicad10.kicad_mod"
+            ),
         ),
         (
             STOCK_0603,
-            include_bytes!("../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"),
+            include_bytes!(
+                "../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+            ),
         ),
         (
             THERMAL_DFN,
-            include_bytes!("../../../../copperpour-core/tests/fixtures/issue_283_dfn14_thermalvias_kicad10.kicad_mod"),
+            include_bytes!(
+                "../../../../copperpour-core/tests/fixtures/issue_283_dfn14_thermalvias_kicad10.kicad_mod"
+            ),
         ),
     ];
     let convexhull = |source: &[u8]| {
@@ -2295,10 +2303,11 @@ fn replacement_readback(
                 })
                 .unwrap();
             let mut pad = Pad::decode(item.value.as_slice()).unwrap();
-            assert!(pad
-                .symbol_pin
-                .take()
-                .is_some_and(|pin| !pin.name.is_empty() || pin.r#type != 0 || pin.no_connect));
+            assert!(
+                pad.symbol_pin
+                    .take()
+                    .is_some_and(|pin| !pin.name.is_empty() || pin.r#type != 0 || pin.no_connect)
+            );
             item.value = pad.encode_to_vec();
         }
         Some(SyncReplyFault::ReplacementWithoutSymbolUnits) => {
@@ -2706,8 +2715,8 @@ fn r1_on(footprint_id: &str) -> String {
 /// KiCad's own R1 (`Resistor_SMD:R_0402`, linked to the `/Power/`
 /// symbol), its pads given the schematic pins Update PCB writes, a custom
 /// property its old library gave it, and the symbol's `MPN` field.
-fn r1_with_pins_and_an_old_property(
-) -> copperpour_ipc::proto::kiapi::board::types::FootprintInstance {
+fn r1_with_pins_and_an_old_property()
+-> copperpour_ipc::proto::kiapi::board::types::FootprintInstance {
     use copperpour_ipc::proto::kiapi;
     let mut footprint = kiapi::board::types::FootprintInstance::decode(
         schematic_backed_resistor().value.as_slice(),

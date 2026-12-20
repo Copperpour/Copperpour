@@ -1,4 +1,4 @@
-use super::tests::{score_scoped, FIXTURE};
+use super::tests::{FIXTURE, score_scoped};
 use super::*;
 use crate::test_support::{result_json, served_tool, test_ctx};
 use serde_json::Value;

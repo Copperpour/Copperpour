@@ -9,9 +9,9 @@ use super::{
     SymbolField, SymbolSheet, SyncDiagnostic, SyncPlan,
 };
 use crate::tools::library::PadFabricationProperty;
-use crate::tools::library_footprint::{carries_net_ties, CarriedByKiCad};
+use crate::tools::library_footprint::{CarriedByKiCad, carries_net_ties};
 use crate::tools::pcb_footprint_update::apply_library_fields;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use copperpour_ipc::builders::field_text;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -1072,11 +1072,11 @@ fn footprint_extent(
     rule_areas: &[crate::tools::library_footprint::LibraryRuleArea],
     properties: Option<&crate::tools::library_footprint::LibraryProperties>,
 ) -> super::Bounds {
+    use copperpour_ipc::IpcGraphicDefinition as Graphic;
     use copperpour_ipc::builders::nm_to_mm;
     use copperpour_ipc::proto::kiapi::common::types::{
-        graphic_shape::Geometry, poly_line_node, Vector2,
+        Vector2, graphic_shape::Geometry, poly_line_node,
     };
-    use copperpour_ipc::IpcGraphicDefinition as Graphic;
 
     let mut extent = super::Bounds::default();
     let mut include = |x: f64, y: f64| {

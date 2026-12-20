@@ -1,18 +1,18 @@
 use super::*;
 use crate::mcp::handler::McpHandler;
+use crate::tools::ToolContext;
 use crate::tools::sch_analysis::legacy_overlaps;
 use crate::tools::sch_wiring::test_support::{handler, pins, serve};
-use crate::tools::ToolContext;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
-    parser::{parse_sexp, SexpNode},
-    schematic::{extract_symbol_instances, extract_wires, parse_at, read_schematic, Wire},
+    parser::{SexpNode, parse_sexp},
+    schematic::{Wire, extract_symbol_instances, extract_wires, parse_at, read_schematic},
     writer::{
-        apply_edits, direct_children_with_tag, read_consistent, write_atomic_if_unchanged, SexpEdit,
+        SexpEdit, apply_edits, direct_children_with_tag, read_consistent, write_atomic_if_unchanged,
     },
 };
-use serde_json::json;
 use serde_json::Value;
+use serde_json::json;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
@@ -69,9 +69,12 @@ fn remove_one_new_saved_item(
 }
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {
-    copperpour_tool_api::test_support::temp_file("power_orientation.kicad_sch", include_bytes!(
+    copperpour_tool_api::test_support::temp_file(
+        "power_orientation.kicad_sch",
+        include_bytes!(
             "../../../../../copperpour-core/tests/fixtures/power_orientation_kicad10/power_orientation.kicad_sch"
-        ))
+        ),
+    )
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use super::*;
 use crate::mcp::handler::McpHandler;
-use crate::tools::{cli, ServerConfig};
+use crate::tools::{ServerConfig, cli};
 use copperpour_sexp::read_consistent;
 use std::path::{Path, PathBuf};
 

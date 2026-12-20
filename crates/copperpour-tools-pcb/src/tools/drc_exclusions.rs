@@ -22,12 +22,12 @@
 //! otherwise. A check this DRC does not run, or stops recording at KiCad's
 //! per-check limit, excludes nothing, as in KiCad's own run.
 
-use super::{board_source, drc, get_path, ToolContext, ToolDef};
+use super::{ToolContext, ToolDef, board_source, drc, get_path};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
 use crate::tools::cli::DrcViolation;
 use anyhow::Context;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 const UNCONNECTED: &str = "unconnected_items";
@@ -261,7 +261,7 @@ mod tests {
     //! The fake kicad-cli returns those reports, so the board checked here is a
     //! stand-in.
     use crate::tools::ServerConfig;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
 
     use copperpour_tool_api::test_support::fixture_path as fixture;
@@ -509,10 +509,12 @@ mod tests {
             let body = served(&handler, &board).await;
             assert_eq!(body["is_error"], true, "{extension}: {body:#}");
             assert_eq!(body["error"]["kind"], "conflict", "{extension}");
-            assert!(body["message"]
-                .as_str()
-                .unwrap()
-                .contains("changed while DRC ran"));
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("changed while DRC ran")
+            );
             assert!(reporter.captured().is_empty(), "{extension}");
         }
     }
@@ -542,10 +544,12 @@ mod tests {
             body["error"]["path"],
             copperpour_sexp::paths::display_path(&board.with_extension("kicad_pro"))
         );
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("KiCad stores DRC exclusions in the .kicad_pro"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("KiCad stores DRC exclusions in the .kicad_pro")
+        );
         assert_eq!(reporter.captured().len(), 1, "the refusal was captured");
 
         std::fs::write(
@@ -556,10 +560,12 @@ mod tests {
         let body = served(&handler, &board).await;
         assert_eq!(body["is_error"], true, "{body:#}");
         assert_eq!(body["error"]["kind"], "malformed_file");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("Cannot read DRC exclusions from"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("Cannot read DRC exclusions from")
+        );
         assert_eq!(reporter.captured().len(), 1, "the refusal was captured");
     }
 }

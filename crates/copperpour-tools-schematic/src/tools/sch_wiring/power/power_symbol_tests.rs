@@ -585,10 +585,12 @@ async fn older_spellings_on_the_sheet_are_counted_and_left_alone() {
 // twice and `cell` four times, and the pages differ from the walk and from
 // the path strings.
 
-const NESTED_PRO: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_pro");
-const NESTED_ROOT: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch");
+const NESTED_PRO: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_pro"
+);
+const NESTED_ROOT: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch"
+);
 const NESTED_BANK: &str = include_str!(
     "../../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"
 );

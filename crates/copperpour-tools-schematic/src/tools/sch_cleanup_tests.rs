@@ -1,8 +1,8 @@
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::{served_call, text_of};
-use crate::tools::sch_wiring::insert_before_close;
 use crate::tools::ServerConfig;
+use crate::tools::sch_wiring::insert_before_close;
 use copperpour_sexp::schematic::{format_wire, symbol_instance};
 use std::path::PathBuf;
 
@@ -18,8 +18,9 @@ pub(super) const CARRIED_NO_CONNECT: &str = include_str!(
 pub(super) const REDUNDANT_POWER: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/redundant-power.kicad_sch"
 );
-const CONSTRAINED: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/constrained/constrained.kicad_sch");
+const CONSTRAINED: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/constrained/constrained.kicad_sch"
+);
 const SPARSE: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/sparse/sparse.kicad_sch"
 );
@@ -471,11 +472,13 @@ fn the_preservation_check_sees_a_pinless_label_join_even_if_the_power_name_wins(
     let to = (119.38, 76.2);
     let candidate =
         super::super::sch_wiring::draw_route_with_drawn_pins(&moved, &[from, to]).unwrap();
-    assert!(RouteGuard::for_drawn_pins(&base, from, &[to])
-        .unwrap()
-        .refusal("straight route", &candidate)
-        .unwrap()
-        .is_none());
+    assert!(
+        RouteGuard::for_drawn_pins(&base, from, &[to])
+            .unwrap()
+            .refusal("straight route", &candidate)
+            .unwrap()
+            .is_none()
+    );
     let after = parse_sexp(&candidate).unwrap();
     assert!(super::super::sch_block_move::pin_net_changes(&before, &after).is_empty());
     let findings = sch_layout_score::cleanup_gate(&before, &after, &[]);
@@ -932,9 +935,11 @@ async fn shared_tip_does_not_move_the_only_power_symbol_on_the_node() {
 async fn a_listed_power_flag_stays_put() {
     let result = Preview::new(CROWDED).await.plan(&["#FLG01"]).await;
     assert_eq!(skipped_reason(&result, "#FLG01"), "PWR_FLAG never moves");
-    assert!(array(&result, "steps")
-        .iter()
-        .all(|step| step["symbols_moved"] == json!([])));
+    assert!(
+        array(&result, "steps")
+            .iter()
+            .all(|step| step["symbols_moved"] == json!([]))
+    );
 }
 
 #[tokio::test]
@@ -1223,9 +1228,11 @@ async fn another_copy_of_the_rail_elsewhere_is_not_redundancy() {
         skipped_reason(&result, "#PWR99").contains("C1 pin 2"),
         "{result}"
     );
-    assert!(array(&result, "steps")
-        .iter()
-        .all(|step| step["power_symbols_removed"] == json!([])));
+    assert!(
+        array(&result, "steps")
+            .iter()
+            .all(|step| step["power_symbols_removed"] == json!([]))
+    );
 }
 
 #[tokio::test]
@@ -1328,9 +1335,11 @@ async fn a_malformed_sheet_names_the_target_and_writes_nothing() {
         let result: Value = serde_json::from_str(text_of(&result)).unwrap();
         assert_eq!(result["error"]["kind"], "malformed_file");
         assert_eq!(result["error"]["path"], json!(preview.path));
-        assert!(result["error"]["reason"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty()));
+        assert!(
+            result["error"]["reason"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
         assert_eq!(std::fs::read(&preview.path).unwrap(), source);
         assert_eq!(std::fs::read_dir(preview._dir.path()).unwrap().count(), 1);
     }

@@ -9,18 +9,18 @@ use crate::tool;
 use crate::tools::pcb_board::block_tag;
 use crate::tools::pcb_components::escape_sexp_string;
 use crate::tools::{
-    get_path, invalid_arg, opt_str, require_f64, require_str, ContextInternals, ToolContext,
-    ToolDef,
+    ContextInternals, ToolContext, ToolDef, get_path, invalid_arg, opt_str, require_f64,
+    require_str,
 };
 use copperpour_sexp::board::{exact_coordinate_pair, footprint_reference_str};
 use copperpour_sexp::geometry::round6;
 use copperpour_sexp::net::{collect_net_keys, names_nets_in_place, net_name};
 use copperpour_sexp::writer::{
-    apply_edits, find_direct_child_blocks, new_uuid, read_consistent, write_atomic_if_unchanged,
-    SexpEdit,
+    SexpEdit, apply_edits, find_direct_child_blocks, new_uuid, read_consistent,
+    write_atomic_if_unchanged,
 };
-use copperpour_sexp::{parse_sexp, SexpError, SexpNode};
-use serde_json::{json, Value};
+use copperpour_sexp::{SexpError, SexpNode, parse_sexp};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tokio::task;
@@ -513,7 +513,7 @@ fn malformed_rules_file(rules_path: &Path, reason: String) -> CallToolResult {
 }
 
 fn named_rule_range(content: &str, name: &str) -> Result<Option<(usize, usize)>, String> {
-    use copperpour_tool_api::tools::dru_rules::{lex, line_of, Tok};
+    use copperpour_tool_api::tools::dru_rules::{Tok, lex, line_of};
 
     let tokens = lex(content)
         .map_err(|(offset, fault)| format!("line {}: {fault}", line_of(content, offset)))?;
@@ -665,7 +665,7 @@ async fn handle_set_design_rules(
                     &project_path,
                     "set_design_rules",
                     format!("the project could not be re-read: {error}"),
-                ))
+                ));
             }
         };
         let missing = rules_not_holding(&project, &requested);
@@ -1197,7 +1197,7 @@ async fn handle_launch_kicad_ui(
             return Ok(editor_unavailable(
                 "kicad",
                 format!("Failed to launch KiCAD ({}): {}", binary, e),
-            ))
+            ));
         }
     };
     // Its exit report then says the display is missing; this adds the remedy.
@@ -1661,7 +1661,7 @@ async fn open_board(
             return Ok(CallToolResult::error_kind(
                 ToolErrorKind::file_not_found(&requested),
                 format!("No board at {}.", requested.display()),
-            ))
+            ));
         }
     };
     let timeout_seconds = match timeout_seconds(args, 30) {
@@ -1787,7 +1787,7 @@ async fn open_board(
             return Ok(editor_unavailable(
                 "pcb",
                 format!("Failed to launch KiCad's PCB editor ({binary}): {e}"),
-            ))
+            ));
         }
     };
     editor.on_no_display(
@@ -2128,7 +2128,7 @@ pub(crate) fn commit_routing_copy(
                 },
                 "No routing was copied because the board changed after it was read. Read it \
                  again and retry.",
-            ))
+            ));
         }
         Err(error) => return Err(error.into()),
     }
@@ -2690,7 +2690,7 @@ mod tests {
     /// that skips dispatch.
     #[tokio::test]
     async fn set_design_rules_refuses_out_of_range_without_dispatch() {
-        use crate::tools::design_rules_tests::{assert_untouched, backdate, RANGES};
+        use crate::tools::design_rules_tests::{RANGES, assert_untouched, backdate};
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("board.kicad_pcb");
         let project = dir.path().join("board.kicad_pro");
@@ -3131,10 +3131,15 @@ mod tests {
                 "copperpour:F.Cu:track_width",
             ]
         );
-        assert!(updated
-            .contains("(rule \"konnect:F.Cu:clearance\"\n  (constraint clearance (min 0.2mm))"));
-        assert!(updated
-            .contains("(rule \"copperpour:F.Cu:clearance\"\n  (constraint clearance (min 0.4mm))"));
+        assert!(
+            updated
+                .contains("(rule \"konnect:F.Cu:clearance\"\n  (constraint clearance (min 0.2mm))")
+        );
+        assert!(
+            updated.contains(
+                "(rule \"copperpour:F.Cu:clearance\"\n  (constraint clearance (min 0.4mm))"
+            )
+        );
         assert!(updated.contains(
             "(rule \"konnect:F.Cu:track_width\"\n  (constraint track_width (min 0.15mm))"
         ));
@@ -3154,10 +3159,8 @@ mod tests {
         )
         .unwrap();
         let rules_path = dir.path().join("board.kicad_dru");
-        let clearance_comment =
-            "# (rule \"copperpour:F.Cu:clearance\" (constraint clearance (min 0.2mm)) (layer \"F.Cu\"))";
-        let width_comment =
-            "# (rule \"copperpour:F.Cu:track_width\" (constraint track_width (min 0.2mm)) (layer \"F.Cu\"))";
+        let clearance_comment = "# (rule \"copperpour:F.Cu:clearance\" (constraint clearance (min 0.2mm)) (layer \"F.Cu\"))";
+        let width_comment = "# (rule \"copperpour:F.Cu:track_width\" (constraint track_width (min 0.2mm)) (layer \"F.Cu\"))";
         let initial = format!(
             "\
 (version 1)
@@ -3608,10 +3611,12 @@ mod tests {
         let dy = value["pos2"]["y"].as_f64().unwrap() - value["pos1"]["y"].as_f64().unwrap();
         let expected = ((dx * dx + dy * dy).sqrt() * 1000.0).round() / 1000.0;
         assert_eq!(value["anchor_distance_mm"].as_f64().unwrap(), expected);
-        assert!(value["note"]
-            .as_str()
-            .unwrap()
-            .contains("not pad, trace or courtyard clearance"));
+        assert!(
+            value["note"]
+                .as_str()
+                .unwrap()
+                .contains("not pad, trace or courtyard clearance")
+        );
     }
 
     fn sexp_fixture(name: &str) -> std::path::PathBuf {
@@ -3867,13 +3872,12 @@ mod required_coordinate_tests {
 mod kicad_launch_tests {
     use crate::{test_support::MockIpcServer, tools::ServerConfig};
     use copperpour_ipc::proto::kiapi;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::time::{Duration, Instant};
 
     /// What KiCad 10.0.6 prints, and its exit code, when started with
     /// `DISPLAY` and `WAYLAND_DISPLAY` unset (the issue's reproduction).
-    const NO_DISPLAY: &str =
-        "echo '00:41:31: Error: Unable to initialize GTK+, is DISPLAY set properly?' >&2; exit 255\n";
+    const NO_DISPLAY: &str = "echo '00:41:31: Error: Unable to initialize GTK+, is DISPLAY set properly?' >&2; exit 255\n";
 
     /// Calls `launch_kicad_ui` through the served dispatch and returns the
     /// result's `isError` and text.
@@ -4242,18 +4246,18 @@ mod kicad_launch_tests {
 #[cfg(all(test, unix))]
 mod open_board_tests {
     use super::{
-        handle_open_board, look_for_board, open_board, EndpointSeen, Looking, OpenBoardCall,
+        EndpointSeen, Looking, OpenBoardCall, handle_open_board, look_for_board, open_board,
     };
 
     use crate::router::ToolRouter;
     use crate::test_support::write_executable_script;
-    use crate::test_support::{resolved_dir, MockIpcServer};
+    use crate::test_support::{MockIpcServer, resolved_dir};
     use crate::tools::pcb_board::board_mock::{
         board_document, spawn_kicad_holding_board, spawn_kicad_holding_board_refusing,
     };
     use crate::tools::{ServerConfig, ToolContext};
     use copperpour_ipc::proto::kiapi;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
@@ -5008,9 +5012,11 @@ mod open_board_tests {
                 Arc::new(ToolRouter::empty()),
             )
         };
-        assert!(Looking::for_context(&configured(&spelled))
-            .unreachable_editor
-            .is_none());
+        assert!(
+            Looking::for_context(&configured(&spelled))
+                .unreachable_editor
+                .is_none()
+        );
         assert!(
             Looking::for_context(&configured("ipc:///elsewhere/api.sock"))
                 .unreachable_editor

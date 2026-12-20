@@ -7,16 +7,16 @@ use super::wires::cse_wires_to_sexp;
 use super::wires::new_wire_junctions;
 use super::wires::pins_mid_segment;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::sch_connectivity::{schematic_pin_endpoint, COINCIDENT_TOLERANCE as TOLERANCE};
-use crate::tools::{get_path, require_array, require_f64, require_str, PlacedPins, ToolContext};
+use crate::tools::sch_connectivity::{COINCIDENT_TOLERANCE as TOLERANCE, schematic_pin_endpoint};
+use crate::tools::{PlacedPins, ToolContext, get_path, require_array, require_f64, require_str};
 use copperpour_schematic_editor as cse;
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::{
     geometry::round6,
     parser::parse_sexp,
     schematic::{
-        extract_symbol_instances, extract_wires, find_lib_symbol, find_t_junctions, parse_at,
-        pin_endpoint, symbol_geometry_for_instance, wire_end_needs_junction, Wire,
+        Wire, extract_symbol_instances, extract_wires, find_lib_symbol, find_t_junctions, parse_at,
+        pin_endpoint, symbol_geometry_for_instance, wire_end_needs_junction,
     },
     text_bounds::text_extents,
     writer::read_consistent,
@@ -713,7 +713,7 @@ pub(super) fn power_corridor_crossings(
 ) -> Vec<serde_json::Value> {
     use copperpour_sexp::geometry::{point_on_segment, points_coincident};
     use copperpour_sexp::schematic::{
-        pin_outward_direction, PinSegment, SymbolBounds, SymbolGeometry,
+        PinSegment, SymbolBounds, SymbolGeometry, pin_outward_direction,
     };
     use copperpour_sexp::text_bounds::TextOwner;
 
@@ -1134,14 +1134,14 @@ pub(super) async fn handle_add_power_symbol(
         match crate::tools::add_pin_midwire_junctions(&sch_path, &pwr_ref) {
             Ok(junctions) => junctions,
             Err(error) if crate::tools::readback_mismatch_path(&error).is_some() => {
-                return Err(error)
+                return Err(error);
             }
             Err(error) => {
                 return Ok(crate::tools::mutation_outcome_uncertain(
                     &sch_path,
                     "add_power_symbol",
                     format!("post-write junction processing failed: {error}"),
-                ))
+                ));
             }
         }
     };
@@ -1155,7 +1155,7 @@ pub(super) async fn handle_add_power_symbol(
         Err(error) => {
             return Ok(uncertain(format!(
                 "saved schematic could not be read: {error}"
-            )))
+            )));
         }
     };
     let committed = match cse::Schematic::from_source(&sch_path, committed_source.as_str()) {
@@ -1163,7 +1163,7 @@ pub(super) async fn handle_add_power_symbol(
         Err(error) => {
             return Ok(uncertain(format!(
                 "saved schematic could not be loaded: {error}"
-            )))
+            )));
         }
     };
     let mut observed = match crate::tools::sch_components::placed_component_readback(
@@ -1186,17 +1186,19 @@ pub(super) async fn handle_add_power_symbol(
     observed["added_power"] = observed["value"].clone();
     observed["lib_id_source"] = json!(lib_id_source);
     numbering.disclose(&mut observed);
-    observed["junctions_added"] = json!(junctions_added
-        .iter()
-        .map(|(x, y)| json!({"x": x, "y": y}))
-        .collect::<Vec<_>>());
+    observed["junctions_added"] = json!(
+        junctions_added
+            .iter()
+            .map(|(x, y)| json!({"x": x, "y": y}))
+            .collect::<Vec<_>>()
+    );
     if let Some(pin) = pin_placement {
         let tree = match parse_sexp(&committed_source) {
             Ok(tree) => tree,
             Err(error) => {
                 return Ok(uncertain(format!(
                     "saved pin placement could not be read: {error}"
-                )))
+                )));
             }
         };
         let saved_dots = copperpour_sexp::schematic::extract_junctions(&tree);
@@ -1240,11 +1242,12 @@ impl PowerPoint {
     }
 
     fn pins_json(&self) -> serde_json::Value {
-        json!(self
-            .pins
-            .iter()
-            .map(|(r, n)| json!({"reference": r, "pin_number": n}))
-            .collect::<Vec<_>>())
+        json!(
+            self.pins
+                .iter()
+                .map(|(r, n)| json!({"reference": r, "pin_number": n}))
+                .collect::<Vec<_>>()
+        )
     }
 }
 
@@ -1496,7 +1499,7 @@ pub(super) struct PlannedPower {
 }
 
 pub(super) fn power_junction_exits(tree: &copperpour_sexp::SexpNode) -> Vec<(f64, f64)> {
-    use crate::tools::sch_connectivity::{bus_entry_wire_ends, COINCIDENT_TOLERANCE};
+    use crate::tools::sch_connectivity::{COINCIDENT_TOLERANCE, bus_entry_wire_ends};
     use copperpour_sexp::schematic::{extract_buses, extract_sheet_pins};
     crate::tools::junction_exits(
         &crate::tools::sch_pin_contacts::clearance_pin_inventory(tree).0,
@@ -1550,7 +1553,7 @@ pub(crate) async fn handle_batch_add_power_symbol(
                 return Ok(crate::tools::invalid_arg(
                     "max_gap",
                     "must be a number of mm, 0 or more",
-                ))
+                ));
             }
         },
     };
@@ -1599,7 +1602,7 @@ pub(crate) async fn handle_batch_add_power_symbol(
                 return Ok(crate::tools::invalid_arg(
                     &format!("pins[{index}].rotation"),
                     "must be a finite number of degrees",
-                ))
+                ));
             }
         };
         if obstacles.pin_geometry_unresolved(&reference) {
@@ -1959,7 +1962,7 @@ pub(crate) async fn handle_batch_add_power_symbol(
                 return uncertain(format!(
                     "saved power symbol readback failed: {}",
                     crate::tools::sch_batch::error_text(&error)
-                ))
+                ));
             }
         };
         let pins: Vec<serde_json::Value> = plan

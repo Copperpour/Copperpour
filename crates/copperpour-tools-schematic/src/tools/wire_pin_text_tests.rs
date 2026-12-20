@@ -4,8 +4,8 @@
 
 use super::request;
 use crate::tools::ServerConfig;
-use copperpour_sexp::schematic::{extract_wires, Wire};
-use serde_json::{json, Value};
+use copperpour_sexp::schematic::{Wire, extract_wires};
+use serde_json::{Value, json};
 
 const SHEET: &str =
     include_str!("../../../copperpour-core/tests/fixtures/wire_pin_text_kicad10.kicad_sch");
@@ -196,18 +196,20 @@ async fn a_wire_through_a_pin_name_is_reported_beside_the_body_crossing() {
         pin_text_findings(&body),
         [row(wire, "X1", "1", "name", "A")]
     );
-    assert!(body["overlaps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|o| o["type"] == "wire_overlap" && o["a"]["uuid"] == wire));
+    assert!(
+        body["overlaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["type"] == "wire_overlap" && o["a"]["uuid"] == wire)
+    );
 }
 
 /// A wire along a run's edge only touches it; one a hair inside enters it.
 #[test]
 fn an_edge_touch_is_not_an_entry() {
     use copperpour_sexp::schematic::{find_lib_symbol, symbol_instance};
-    use copperpour_sexp::text_bounds::{pin_text_bounds, PinNameChoice, PinTextRole};
+    use copperpour_sexp::text_bounds::{PinNameChoice, PinTextRole, pin_text_bounds};
     let tree = copperpour_sexp::parse_sexp(SHEET).unwrap();
     // The exact run, not the reported one rounded to six decimals.
     let instance = tree
@@ -286,9 +288,11 @@ async fn unmeasured_pin_text_is_named_not_cleared() {
         "{body}"
     );
     assert_eq!(body["bounds_unresolved"], json!([]), "{body}");
-    assert!(!pin_text_findings(&body)
-        .iter()
-        .any(|(_, reference, pin, _, _)| reference == "U2" && pin == "2"));
+    assert!(
+        !pin_text_findings(&body)
+            .iter()
+            .any(|(_, reference, pin, _, _)| reference == "U2" && pin == "2")
+    );
 
     // With pin 4 numbered 2 as well, the saved choice for pin 2 could
     // belong to either drawn pin.
@@ -328,10 +332,12 @@ async fn the_layout_score_counts_pin_text_crossings() {
     let score = served("compare_schematic_layout", SHEET, json!({})).await;
     assert_eq!(score["score"]["wire_pin_text_overlap"], 4, "{score}");
     assert_eq!(score["score"]["pin_text_unresolved"], json!([]), "{score}");
-    assert!(!score["not_compared"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("wire_pin_text_overlap")));
+    assert!(
+        !score["not_compared"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("wire_pin_text_overlap"))
+    );
 
     let undefined = SHEET.replace("(alternate \"TMS\")", "(alternate \"NOPE\")");
     let score = served("compare_schematic_layout", &undefined, json!({})).await;
@@ -340,10 +346,12 @@ async fn the_layout_score_counts_pin_text_crossings() {
         Value::Null,
         "{score}"
     );
-    assert!(score["not_compared"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("wire_pin_text_overlap")));
+    assert!(
+        score["not_compared"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("wire_pin_text_overlap"))
+    );
     for term in ["component_overlap", "wire_overlap", "text_overlap_body"] {
         assert!(score["score"][term].is_number(), "{term}: {score}");
     }

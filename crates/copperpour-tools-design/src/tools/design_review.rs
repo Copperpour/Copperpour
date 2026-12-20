@@ -9,23 +9,24 @@ use super::cli;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::sch_connectivity::{
-    net_graph_for, saved_net_labels, schematic_pin_endpoint, NetGraph, NetRoot,
-    COINCIDENT_TOLERANCE,
+    COINCIDENT_TOLERANCE, NetGraph, NetRoot, net_graph_for, saved_net_labels,
+    schematic_pin_endpoint,
 };
 use crate::tools::{
-    get_path, is_power_symbol_reference, placed_pins_by_reference, project_name_for, sch_hierarchy,
-    ToolContext, ToolDef,
+    ToolContext, ToolDef, get_path, is_power_symbol_reference, placed_pins_by_reference,
+    project_name_for, sch_hierarchy,
 };
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     geometry::points_coincident,
     parser::parse_sexp,
     schematic::{
-        extract_all_net_labels, extract_lib_pins, extract_lib_pins_for_unit, extract_no_connects,
-        extract_symbol_instances, extract_wires, find_lib_symbol, read_schematic, Label, LabelKind,
+        Label, LabelKind, extract_all_net_labels, extract_lib_pins, extract_lib_pins_for_unit,
+        extract_no_connects, extract_symbol_instances, extract_wires, find_lib_symbol,
+        read_schematic,
     },
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use tracing::info;
@@ -1209,12 +1210,14 @@ async fn handle_scoped_schematic_audit(
         }
         StandaloneSchematicAudit::Connections => {}
         StandaloneSchematicAudit::PowerRails => {
-            body["power_nets"] = json!(sheet_results
-                .iter()
-                .filter_map(|result| result.get("power_nets").and_then(Value::as_array))
-                .flatten()
-                .cloned()
-                .collect::<Vec<_>>());
+            body["power_nets"] = json!(
+                sheet_results
+                    .iter()
+                    .filter_map(|result| result.get("power_nets").and_then(Value::as_array))
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            );
         }
         StandaloneSchematicAudit::BomHealth => {
             for key in [
@@ -2178,9 +2181,11 @@ mod review_completion_tests {
     #[test]
     fn audit_errors_and_shape_mismatches_are_not_empty_successes() {
         assert!(extract_findings(&CallToolResult::error("boom")).is_err());
-        assert!(extract_findings(&CallToolResult::text("{}"))
-            .unwrap_err()
-            .contains("findings array"));
+        assert!(
+            extract_findings(&CallToolResult::text("{}"))
+                .unwrap_err()
+                .contains("findings array")
+        );
         assert!(
             extract_findings(&CallToolResult::text(r#"{"findings":["not an object"]}"#))
                 .unwrap_err()
@@ -2202,16 +2207,20 @@ mod review_completion_tests {
             "INCOMPLETE — review could not evaluate the full design"
         );
         assert_eq!(report["coverage"]["schematic"]["symbol_instances"], 0);
-        assert!(report["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["code"] == "zero_symbol_instances"));
-        assert!(report["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["code"] == "zero_named_nets"));
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["code"] == "zero_symbol_instances")
+        );
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["code"] == "zero_named_nets")
+        );
     }
 
     #[tokio::test]
@@ -2228,11 +2237,13 @@ mod review_completion_tests {
         assert_eq!(report["coverage"]["schematic"]["schematic_files"], 2);
         assert_eq!(report["coverage"]["schematic"]["symbol_instances"], 1);
         assert_ne!(report["verdict"], "LOOKS GOOD — no critical issues found");
-        assert!(report["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|finding| finding["source"] == child.display().to_string()));
+        assert!(
+            report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["source"] == child.display().to_string())
+        );
     }
 
     #[test]
@@ -2368,11 +2379,13 @@ mod review_completion_tests {
             .unwrap(),
         );
         assert_eq!(missing["status"], "partial", "{missing}");
-        assert!(missing["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|diagnostic| diagnostic["code"] == "hierarchy_error"));
+        assert!(
+            missing["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|diagnostic| diagnostic["code"] == "hierarchy_error")
+        );
 
         let cyclic_root = tmp.path().join("cyclic_root.kicad_sch");
         std::fs::write(&cyclic_root, root_with_child("cyclic_root.kicad_sch")).unwrap();
@@ -2388,13 +2401,15 @@ mod review_completion_tests {
             .unwrap(),
         );
         assert_eq!(cyclic["status"], "partial", "{cyclic}");
-        assert!(cyclic["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|diagnostic| diagnostic["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("cycle detected"))));
+        assert!(
+            cyclic["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|diagnostic| diagnostic["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("cycle detected")))
+        );
     }
 
     #[tokio::test]
@@ -2442,11 +2457,13 @@ mod review_completion_tests {
         let report = &result["design_review"];
         assert_eq!(report["status"], "partial");
         assert_eq!(report["coverage"]["schematic"]["unresolved_symbols"], 1);
-        assert!(report["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["code"] == "unresolved_library_symbol"));
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["code"] == "unresolved_library_symbol")
+        );
     }
 
     #[tokio::test]
@@ -2469,11 +2486,13 @@ mod review_completion_tests {
         let report = &result["design_review"];
         assert_eq!(report["status"], "partial");
         assert_eq!(report["coverage"]["board"]["footprints"], 0);
-        assert!(report["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["code"] == "zero_footprints"));
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["code"] == "zero_footprints")
+        );
     }
 
     /// A board KiCad wrote, in KiCad's own tab-indented layout, with pads
@@ -2524,11 +2543,13 @@ mod review_completion_tests {
             "INCOMPLETE — review could not evaluate the full design"
         );
         assert!(report["drc"].is_null(), "no DRC ran, so no DRC summary");
-        assert!(report["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["code"] == "drc_unavailable"));
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["code"] == "drc_unavailable")
+        );
     }
 
     /// A schematic-only review is unaffected: DRC is required when a board is
@@ -2547,11 +2568,13 @@ mod review_completion_tests {
         let result = review(&root, None).await;
         let report = &result["design_review"];
         assert_eq!(report["status"], "complete");
-        assert!(!report["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["code"] == "drc_unavailable"));
+        assert!(
+            !report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["code"] == "drc_unavailable")
+        );
     }
 
     /// #246: `find_all` is direct-children-only and pads are nested, so the
@@ -2782,7 +2805,9 @@ mod review_completion_tests {
             .collect();
         assert_eq!(
             track_findings,
-            ["Configured minimum track width (0.1mm) is below the generic profile's capability (0.150mm)"],
+            [
+                "Configured minimum track width (0.1mm) is below the generic profile's capability (0.150mm)"
+            ],
             "{acme_below}"
         );
         assert!(
@@ -2869,11 +2894,13 @@ mod review_completion_tests {
         assert_eq!(report["coverage"]["board"]["pads"], 0);
         assert_eq!(report["status"], "partial");
         assert_ne!(report["verdict"], "LOOKS GOOD — no critical issues found");
-        assert!(report["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["code"] == "zero_pads"));
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["code"] == "zero_pads")
+        );
     }
 
     const LOAD_SHEET: &str = r##"(kicad_sch

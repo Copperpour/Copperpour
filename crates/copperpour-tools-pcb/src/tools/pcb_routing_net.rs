@@ -2,18 +2,18 @@
 //! one revision-bound live KiCad commit (#95, Scope C).
 
 use super::pcb_routing_items::{
-    blocked, board_snapshot, counts, parse_mode, parse_picked, read_back, read_first, read_inside,
-    revision, select, selection_properties, serve, stale, Item, Picked, Refusal, Selected,
+    Item, Picked, Refusal, Selected, blocked, board_snapshot, counts, parse_mode, parse_picked,
+    read_back, read_first, read_inside, revision, select, selection_properties, serve, stale,
 };
 use super::pcb_via_positions::uncertain;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{invalid_arg, opt_bool_flag, BoardAccess, ToolContext, ToolDef};
+use crate::tools::{BoardAccess, ToolContext, ToolDef, invalid_arg, opt_bool_flag};
+use copperpour_ipc::IpcNet;
 use copperpour_ipc::builders;
 use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier;
-use copperpour_ipc::IpcNet;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 

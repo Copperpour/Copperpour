@@ -18,14 +18,14 @@ use crate::tools::library::skip_sexp_token;
 use crate::tools::sch_batch::escaped_text;
 use crate::tools::sch_hierarchy::commit_sheets;
 use crate::tools::sch_shapes::{millimetres, num};
-use crate::tools::{get_path, invalid_arg, require_str, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, require_str};
 use copperpour_sexp::schematic::parse_at;
 use copperpour_sexp::writer::{apply_edits, direct_children_with_tag, find_direct_child_blocks};
 use copperpour_sexp::{
-    parse_sexp, prepare_command, read_consistent, DocumentRevision, FileTransition, ItemId,
-    SchematicCommand, SexpEdit, SexpNode,
+    DocumentRevision, FileTransition, ItemId, SchematicCommand, SexpEdit, SexpNode, parse_sexp,
+    prepare_command, read_consistent,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -436,7 +436,7 @@ pub(super) fn commit_checked<T>(
                     "{operation} checked the sheet it would write and nothing was written: \
                      {reason}"
                 ),
-            )))
+            )));
         }
     };
     let root = match crate::tools::resolve_schematic_ownership(schematic) {
@@ -644,7 +644,7 @@ async fn handle_edit_schematic_text(
                     format!(
                         "must be from {MIN_SIZE_MM} to {MAX_SIZE_MM} mm, the sizes KiCad holds"
                     ),
-                ))
+                ));
             }
             Err(refusal) => return Ok(refusal),
         }

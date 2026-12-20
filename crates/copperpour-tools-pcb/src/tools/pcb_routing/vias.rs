@@ -6,8 +6,8 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::handler::ToolFailureCapture;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::{
-    get_path, invalid_arg, require_f64, require_str, with_bound_board_ipc_classified, BoardBinding,
-    ToolContext,
+    BoardBinding, ToolContext, get_path, invalid_arg, require_f64, require_str,
+    with_bound_board_ipc_classified,
 };
 use serde_json::json;
 
@@ -122,7 +122,9 @@ fn via_net_mismatch_result(
             operation: operation.to_string(),
             reasons: vec![reason.clone()],
         },
-        format!("{operation} refused: {reason}. {restored} Choose a position clear of other nets' copper."),
+        format!(
+            "{operation} refused: {reason}. {restored} Choose a position clear of other nets' copper."
+        ),
     )
 }
 

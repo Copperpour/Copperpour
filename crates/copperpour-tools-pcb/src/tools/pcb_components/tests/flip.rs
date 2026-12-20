@@ -1,4 +1,4 @@
-use super::fallback::{spawn_rejecting_kicad, FLIP_FOOTPRINT};
+use super::fallback::{FLIP_FOOTPRINT, spawn_rejecting_kicad};
 use super::*;
 use copperpour_sexp::board::footprint_reference_str;
 
@@ -277,11 +277,11 @@ fn spawn_flip_capable_kicad(
         std::sync::Mutex<copperpour_ipc::proto::kiapi::board::types::FootprintInstance>,
     >,
     flip_items: impl Fn(
-            &copperpour_ipc::proto::kiapi::board::commands::FlipItems,
-            &mut copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
-        ) -> copperpour_ipc::proto::kiapi::board::commands::FlipItemsResponse
-        + Send
-        + 'static,
+        &copperpour_ipc::proto::kiapi::board::commands::FlipItems,
+        &mut copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
+    ) -> copperpour_ipc::proto::kiapi::board::commands::FlipItemsResponse
+    + Send
+    + 'static,
 ) -> crate::test_support::MockIpcServer {
     use copperpour_ipc::proto::kiapi;
     use prost::Message;

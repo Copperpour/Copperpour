@@ -177,11 +177,13 @@ fn a_field_missing_only_its_thickness_gets_the_library_thickness() {
         text_effects_not_held(&[unchanged], std::slice::from_ref(&change)),
         ["Reference field of SW1", "Value field of SW1"]
     );
-    assert!(text_effects_not_held(
-        std::slice::from_ref(&prepared.item),
-        std::slice::from_ref(&change)
-    )
-    .is_empty());
+    assert!(
+        text_effects_not_held(
+            std::slice::from_ref(&prepared.item),
+            std::slice::from_ref(&change)
+        )
+        .is_empty()
+    );
     // Gone from the board entirely is not held either.
     assert_eq!(text_effects_not_held(&[], &[change]).len(), 2);
 }
@@ -193,9 +195,11 @@ fn without_a_text_reset_placed_fields_are_kept() {
     assert_eq!(updated.reference_field, current.reference_field);
     assert_eq!(updated.value_field, current.value_field);
     assert!(prepared.text_effects.is_empty());
-    assert!(!prepared
-        .changed_domains
-        .contains(&ChangedDomain::TextEffects));
+    assert!(
+        !prepared
+            .changed_domains
+            .contains(&ChangedDomain::TextEffects)
+    );
 }
 
 #[test]
@@ -281,10 +285,12 @@ async fn a_reset_the_board_does_not_hold_is_uncertain() {
         body["error"]["kind"], "mutation_outcome_uncertain",
         "{body}"
     );
-    assert!(body["error"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("Reference field of SW1"));
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Reference field of SW1")
+    );
     assert_eq!(body["commit_acknowledged"], true);
     assert_eq!(body["unverified_footprints"][0]["reference"], "SW1");
     assert_eq!(body["outcome"]["status"], "uncertain");

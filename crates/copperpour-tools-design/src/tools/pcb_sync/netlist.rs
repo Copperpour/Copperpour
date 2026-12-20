@@ -6,9 +6,9 @@ use super::{
 };
 use crate::mcp::error::ToolErrorKind;
 use crate::tools::canonical_or_raw;
-use anyhow::{bail, Context, Result};
-use copperpour_sexp::paths::display_path;
+use anyhow::{Context, Result, bail};
 use copperpour_sexp::SexpNode;
+use copperpour_sexp::paths::display_path;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 

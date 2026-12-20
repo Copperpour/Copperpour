@@ -1241,7 +1241,7 @@ fn additions_out_of_range(
     plan: &SyncPlan,
     prepared: &BTreeMap<String, PreparedFootprint>,
 ) -> Vec<SyncDiagnostic> {
-    use crate::tools::pcb_board_outline::{mm_text, COORDINATE_LIMIT_NM};
+    use crate::tools::pcb_board_outline::{COORDINATE_LIMIT_NM, mm_text};
 
     let in_range = |mm: f64| (mm * 1e6).round().abs() <= COORDINATE_LIMIT_NM as f64;
     plan.changes

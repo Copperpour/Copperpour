@@ -19,21 +19,21 @@ use crate::tools::library::skip_sexp_token;
 use crate::tools::sch_batch::escaped_text;
 use crate::tools::sch_components::malformed_schematic_error;
 use crate::tools::sch_connectivity::UnitNotation;
-use crate::tools::sch_hierarchy::{load_saved_hierarchy, SavedHierarchyError};
+use crate::tools::sch_hierarchy::{SavedHierarchyError, load_saved_hierarchy};
 use crate::tools::sch_shapes::{millimetres, new_item_anchor, num};
 use crate::tools::sch_texts::{commit_checked, number_tokens, only_child};
 use crate::tools::{
-    get_path, invalid_arg, opt_bool_flag, opt_string, require_str, ToolContext, ToolDef,
+    ToolContext, ToolDef, get_path, invalid_arg, opt_bool_flag, opt_string, require_str,
 };
 use copperpour_sexp::schematic::{find_lib_symbol, symbol_instance};
 use copperpour_sexp::writer::{
     apply_edits, as_written_into, direct_children_with_tag, find_direct_child_blocks, new_uuid,
 };
 use copperpour_sexp::{
-    parse_sexp, prettify, DocumentRevision, ItemChange, ItemId, SchematicCommand, SexpEdit,
-    SexpNode,
+    DocumentRevision, ItemChange, ItemId, SchematicCommand, SexpEdit, SexpNode, parse_sexp,
+    prettify,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 const ADD: &str = "add_schematic_table";

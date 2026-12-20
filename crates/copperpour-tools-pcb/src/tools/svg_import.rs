@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 #[cfg(test)]
 use copperpour_tool_api::tools::geometry::BEZIER_SEGMENTS;
-pub use copperpour_tool_api::tools::geometry::{cubic_bezier_points, quad_to_cubic, Point2};
+pub use copperpour_tool_api::tools::geometry::{Point2, cubic_bezier_points, quad_to_cubic};
 
 /// One command from an SVG path's `d` attribute, decoupled from any specific
 /// SVG parsing library's types so the flattening logic below can be unit

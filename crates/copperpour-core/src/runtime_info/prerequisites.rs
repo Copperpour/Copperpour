@@ -1,16 +1,16 @@
 //! Read-only startup evidence. Operational tools still resolve and validate
 //! their own targets at the point of use.
 
-use super::{display_path, ipc_block, probe_command_version, VersionCommand, VersionProbe};
+use super::{VersionCommand, VersionProbe, display_path, ipc_block, probe_command_version};
 use crate::tools::{ContextInternals, IpcEndpoint, IpcEndpointOrigin, ToolContext};
 use copperpour_ipc::client::HealthProbePayloadError;
 use copperpour_ipc::proto::kiapi::common::ApiStatusCode;
-use copperpour_ipc::{unreachable_reason, ApiStatusError, IpcEditorKind};
-use serde_json::{json, Value};
+use copperpour_ipc::{ApiStatusError, IpcEditorKind, unreachable_reason};
+use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{watch, Mutex};
+use tokio::sync::{Mutex, watch};
 
 const IPC_BUDGET: Duration = Duration::from_secs(2);
 const MIN_KICAD_MAJOR: u32 = 10;
@@ -241,14 +241,46 @@ async fn cli_health(configured: &str) -> CliAssessment {
     };
     let version = probe.version.as_deref().and_then(kicad_version);
     let (status, reason, guidance) = match (source, probe.status, version) {
-        ("disabled", _, _) => ("unavailable", "disabled", "Set kicad_cli to a KiCad 10 executable."),
-        (_, "ok", Some((_, major))) if major >= MIN_KICAD_MAJOR => ("ready", "version_reported", "Use the CLI-backed tools as needed."),
-        (_, "ok", Some(_)) => ("unavailable", "unsupported_version", "Configure a KiCad 10 or newer CLI."),
-        (_, "timed_out", _) => ("unavailable", "timed_out", "Run kicad-cli --version under the account running Copperpour and check that it exits promptly."),
-        (_, "not_found", _) | (_, "launch_failed", _) if probe.not_found => ("unavailable", "not_found", "Install KiCad 10 or correct kicad_cli or the server process PATH."),
-        (_, "launch_failed", _) => ("unavailable", "unexecutable", "Check execute permissions and dependencies for the configured CLI."),
-        (_, "nonzero_exit", _) => ("unavailable", "nonzero_exit", "Run the configured executable with --version and correct the reported failure."),
-        _ => ("unavailable", "unrecognized_version", "Check that kicad_cli points to KiCad's CLI and reports its version."),
+        ("disabled", _, _) => (
+            "unavailable",
+            "disabled",
+            "Set kicad_cli to a KiCad 10 executable.",
+        ),
+        (_, "ok", Some((_, major))) if major >= MIN_KICAD_MAJOR => (
+            "ready",
+            "version_reported",
+            "Use the CLI-backed tools as needed.",
+        ),
+        (_, "ok", Some(_)) => (
+            "unavailable",
+            "unsupported_version",
+            "Configure a KiCad 10 or newer CLI.",
+        ),
+        (_, "timed_out", _) => (
+            "unavailable",
+            "timed_out",
+            "Run kicad-cli --version under the account running Copperpour and check that it exits promptly.",
+        ),
+        (_, "not_found", _) | (_, "launch_failed", _) if probe.not_found => (
+            "unavailable",
+            "not_found",
+            "Install KiCad 10 or correct kicad_cli or the server process PATH.",
+        ),
+        (_, "launch_failed", _) => (
+            "unavailable",
+            "unexecutable",
+            "Check execute permissions and dependencies for the configured CLI.",
+        ),
+        (_, "nonzero_exit", _) => (
+            "unavailable",
+            "nonzero_exit",
+            "Run the configured executable with --version and correct the reported failure.",
+        ),
+        _ => (
+            "unavailable",
+            "unrecognized_version",
+            "Check that kicad_cli points to KiCad's CLI and reports its version.",
+        ),
     };
     CliAssessment {
         health: json!({
@@ -304,7 +336,11 @@ async fn ipc_health(endpoint: IpcEndpoint) -> IpcAssessment {
     match &endpoint {
         IpcEndpoint::Ambiguous(_) => return ambiguous(),
         IpcEndpoint::Address(address) if address.trim().is_empty() => {
-            return IpcAssessment::new("unavailable", "not_configured", "Check that KiCad is running, check its Enable KiCad API setting, and verify the endpoint.");
+            return IpcAssessment::new(
+                "unavailable",
+                "not_configured",
+                "Check that KiCad is running, check its Enable KiCad API setting, and verify the endpoint.",
+            );
         }
         IpcEndpoint::Address(_) => {}
     }
@@ -328,7 +364,11 @@ async fn ipc_health(endpoint: IpcEndpoint) -> IpcAssessment {
 }
 
 fn ambiguous() -> IpcAssessment {
-    IpcAssessment::new("unavailable", "ambiguous_endpoint", "Use the endpoint shown by the intended KiCad instance or launch Copperpour from that instance.")
+    IpcAssessment::new(
+        "unavailable",
+        "ambiguous_endpoint",
+        "Use the endpoint shown by the intended KiCad instance or launch Copperpour from that instance.",
+    )
 }
 
 fn probe_ipc(endpoint: &IpcEndpoint, deadline: Instant) -> IpcAssessment {
@@ -369,11 +409,26 @@ fn probe_ipc(endpoint: &IpcEndpoint, deadline: Instant) -> IpcAssessment {
 fn ipc_failure(error: &anyhow::Error, communicated: bool) -> IpcAssessment {
     if let Some(status) = ApiStatusError::from_error(error) {
         let (reason, guidance) = match ApiStatusCode::try_from(status.code).ok() {
-            Some(ApiStatusCode::AsNotReady | ApiStatusCode::AsBusy) => ("editor_not_ready", "Allow KiCad to finish starting or complete any open dialog, then refresh."),
-            Some(ApiStatusCode::AsTokenMismatch) => ("token_mismatch", "Launch Copperpour from the intended KiCad session or verify its configured endpoint."),
-            Some(ApiStatusCode::AsUnhandled) if communicated => ("pcb_editor_unavailable", "Open the PCB Editor and verify that Copperpour uses its endpoint."),
-            _ if status.is_unsupported() => ("protocol_unsupported", "Verify that the endpoint belongs to a supported KiCad instance."),
-            _ => ("request_refused", "Check the reported KiCad API status and verify the intended endpoint."),
+            Some(ApiStatusCode::AsNotReady | ApiStatusCode::AsBusy) => (
+                "editor_not_ready",
+                "Allow KiCad to finish starting or complete any open dialog, then refresh.",
+            ),
+            Some(ApiStatusCode::AsTokenMismatch) => (
+                "token_mismatch",
+                "Launch Copperpour from the intended KiCad session or verify its configured endpoint.",
+            ),
+            Some(ApiStatusCode::AsUnhandled) if communicated => (
+                "pcb_editor_unavailable",
+                "Open the PCB Editor and verify that Copperpour uses its endpoint.",
+            ),
+            _ if status.is_unsupported() => (
+                "protocol_unsupported",
+                "Verify that the endpoint belongs to a supported KiCad instance.",
+            ),
+            _ => (
+                "request_refused",
+                "Check the reported KiCad API status and verify the intended endpoint.",
+            ),
         };
         return IpcAssessment {
             api_status: Some(status.code_name.clone()),
@@ -398,27 +453,35 @@ fn ipc_failure(error: &anyhow::Error, communicated: bool) -> IpcAssessment {
             "unreachable"
         };
         let guidance = match reason {
-            copperpour_ipc::UnreachableReason::AccessDenied => "Verify the endpoint is accessible to the same account running Copperpour.",
-            _ => "Verify the configured endpoint, whether KiCad is running, and its Enable KiCad API setting.",
+            copperpour_ipc::UnreachableReason::AccessDenied => {
+                "Verify the endpoint is accessible to the same account running Copperpour."
+            }
+            _ => {
+                "Verify the configured endpoint, whether KiCad is running, and its Enable KiCad API setting."
+            }
         };
         return IpcAssessment::new(status, reason.as_str(), guidance);
     }
-    IpcAssessment::new("unknown", "reply_unverified", "Verify that the endpoint belongs to a supported and responsive KiCad instance, then refresh.")
+    IpcAssessment::new(
+        "unknown",
+        "reply_unverified",
+        "Verify that the endpoint belongs to a supported and responsive KiCad instance, then refresh.",
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use crate::mcp::handler::McpHandler;
     use crate::test_support::MockIpcServer;
-    use crate::tools::{pcb_board::board_mock::board_document, IpcEndpoint, ServerConfig};
+    use crate::tools::{IpcEndpoint, ServerConfig, pcb_board::board_mock::board_document};
     use copperpour_ipc::{
         builders::{any_type_name, pack_any},
-        proto::kiapi::common::{commands, types, ApiResponse, ApiResponseStatus, ApiStatusCode},
+        proto::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode, commands, types},
     };
     use prost::Message;
-    use serde_json::{json, Value};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use serde_json::{Value, json};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     async fn health(handler: &McpHandler, arguments: Value) -> Value {
         let response = handler

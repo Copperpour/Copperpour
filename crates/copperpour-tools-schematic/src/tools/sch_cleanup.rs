@@ -3,30 +3,30 @@
 use super::sch_analysis::added_clearance_findings;
 use super::sch_block_move::Region;
 use super::sch_connectivity::{
-    coincident, exact_drawn_net_graph, same_schematic_point, schematic_pin_endpoint,
-    schematic_point, schematic_point_on_wire, ConnectivityIndex, PlacedPin, COINCIDENT_TOLERANCE,
+    COINCIDENT_TOLERANCE, ConnectivityIndex, PlacedPin, coincident, exact_drawn_net_graph,
+    same_schematic_point, schematic_pin_endpoint, schematic_point, schematic_point_on_wire,
 };
-use super::sch_layout_score::{self, collinear_overlap, Score};
-use super::sch_pin_contacts::{touches, touches_interior, wire_chains, WireChain};
+use super::sch_layout_score::{self, Score, collinear_overlap};
+use super::sch_pin_contacts::{WireChain, touches, touches_interior, wire_chains};
 use super::sch_wiring::{
-    apply_no_connect_carries, library_power_clearance_reason, ordered_route_paths,
-    plan_drawn_no_connect_carry, route_paths, select_power_symbol_rotation, RouteGuard,
+    RouteGuard, apply_no_connect_carries, library_power_clearance_reason, ordered_route_paths,
+    plan_drawn_no_connect_carry, route_paths, select_power_symbol_rotation,
 };
 use super::{
-    drawn_symbol_pins, get_path, opt_str_list, require_f64, stub_direction, ToolDef,
-    UNRESOLVED_PIN_GEOMETRY,
+    ToolDef, UNRESOLVED_PIN_GEOMETRY, drawn_symbol_pins, get_path, opt_str_list, require_f64,
+    stub_direction,
 };
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::geometry::round6;
 use copperpour_sexp::schematic::{
-    extract_all_net_labels, extract_buses, extract_sheet_pins, extract_wires, parse_at,
-    pin_outward_direction, Label, LabelKind, SymbolInstance, Wire,
+    Label, LabelKind, SymbolInstance, Wire, extract_all_net_labels, extract_buses,
+    extract_sheet_pins, extract_wires, parse_at, pin_outward_direction,
 };
 use copperpour_sexp::writer::find_direct_child_blocks;
-use copperpour_sexp::{apply_edits, parse_sexp, DocumentRevision, SexpEdit, SexpNode};
-use serde_json::{json, Value};
+use copperpour_sexp::{DocumentRevision, SexpEdit, SexpNode, apply_edits, parse_sexp};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 

@@ -26,15 +26,15 @@ use anyhow::Context;
 use copperpour_ipc::builders::{any_is, is_copper_layer, mm_to_nm, nm_to_mm, vec2};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi;
-use copperpour_ipc::transform::{placement_xforms, transform_polygon, Xform};
+use copperpour_ipc::transform::{Xform, placement_xforms, transform_polygon};
 use copperpour_ipc::{PreflightCause, PreflightRefusal};
 pub(crate) use copperpour_sexp::geometry::segment_distance;
-use copperpour_sexp::layers::{flip_layer, CopperStack};
+use copperpour_sexp::layers::{CopperStack, flip_layer};
 use kiapi::board::types::BoardLayer;
 use kiapi::common::types::{DocumentSpecifier, KiCadObjectType as Kot, Kiid, Vector2};
 use prost::Message;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 
 /// Arcs are flattened into chords no further than this from the arc, and the
@@ -48,21 +48,18 @@ pub(crate) const ARC_CHORD_ERROR_NM: f64 = 100.0;
 const TOUCH_TOLERANCE_NM: f64 = 0.5;
 
 /// The schema description of the `dry_run` argument the placement tools share.
-pub(crate) const DRY_RUN_DESCRIPTION: &str =
-    "Report the copper check and each footprint's current and target pose without moving \
+pub(crate) const DRY_RUN_DESCRIPTION: &str = "Report the copper check and each footprint's current and target pose without moving \
      anything. Default false.";
 
 /// The schema description of the `allow_copper_conflicts` argument.
-pub(crate) const ALLOW_COPPER_CONFLICTS_DESCRIPTION: &str =
-    "Apply even when a moved pad would overlap a via, track or arc of another net, for a caller \
+pub(crate) const ALLOW_COPPER_CONFLICTS_DESCRIPTION: &str = "Apply even when a moved pad would overlap a via, track or arc of another net, for a caller \
      that removes that copper next. The conflicts are still reported. This cannot override an \
      incomplete check: a missing or unreadable inventory or an outline missing a centred pad \
      blocks even a preview (plan_blocked). The outline test cannot detect stale outlines for \
      off-centre pads. Default false.";
 
 /// Why the closed-file path reports the check as not run.
-const NO_LIVE_BOARD_DETAIL: &str =
-    "No live KiCad holds this board. The copper check needs KiCad's own pad shapes over IPC, so \
+const NO_LIVE_BOARD_DETAIL: &str = "No live KiCad holds this board. The copper check needs KiCad's own pad shapes over IPC, so \
      it did not run on the saved file: a pad may land on another net's via or track unreported.";
 
 /// The two options the check adds to each placement tool.
@@ -223,11 +220,7 @@ impl CopperConflict {
 }
 
 fn net_label(net: &str) -> &str {
-    if net.is_empty() {
-        "no net"
-    } else {
-        net
-    }
+    if net.is_empty() { "no net" } else { net }
 }
 
 /// Vias, tracks and arcs that move with the footprints, as KiCad will hold
@@ -1515,7 +1508,7 @@ pub(super) fn ring_points(
 mod geometry_tests {
     use super::*;
     use copperpour_sexp::geometry::point_segment_distance;
-    use kiapi::common::types::{poly_line_node, PolyLine, PolyLineNode, PolygonWithHoles};
+    use kiapi::common::types::{PolyLine, PolyLineNode, PolygonWithHoles, poly_line_node};
 
     fn vector(x: i64, y: i64) -> Vector2 {
         Vector2 { x_nm: x, y_nm: y }
@@ -1608,8 +1601,10 @@ mod geometry_tests {
     #[test]
     fn a_45_degree_track_crossing_a_rotated_pad_with_no_vertex_inside_overlaps() {
         let rotated = kiapi::board::commands::PadShapeAsPolygonResponse::decode(
-            include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_polygons_case2_rot45_F_Cu.ipc.bin")
-                .as_slice(),
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_96_polygons_case2_rot45_F_Cu.ipc.bin"
+            )
+            .as_slice(),
         )
         .unwrap();
         let pad = Region::from_polygon(&rotated.polygons[0]).unwrap();
@@ -2069,15 +2064,21 @@ mod transform_evidence_tests {
         let r1 = r1();
         let poses: [(&[u8], f64); 3] = [
             (
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_polygons_case2_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_96_polygons_case2_F_Cu.ipc.bin"
+                ),
                 0.0,
             ),
             (
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_polygons_case2_rot90_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_96_polygons_case2_rot90_F_Cu.ipc.bin"
+                ),
                 90.0,
             ),
             (
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_polygons_case2_rot45_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_96_polygons_case2_rot45_F_Cu.ipc.bin"
+                ),
                 45.0,
             ),
         ];
@@ -2167,37 +2168,49 @@ mod transform_evidence_tests {
                 "A",
                 "R1",
                 130.825,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_A_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_A_F_Cu.ipc.bin"
+                ),
             ),
             (
                 "B",
                 "R1",
                 140.825,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_B_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_B_F_Cu.ipc.bin"
+                ),
             ),
             (
                 "C",
                 "R1",
                 146.825,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_C_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_C_F_Cu.ipc.bin"
+                ),
             ),
             (
                 "D",
                 "R1",
                 155.825,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_D_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_D_F_Cu.ipc.bin"
+                ),
             ),
             (
                 "E",
                 "R1",
                 165.825,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_E_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_E_F_Cu.ipc.bin"
+                ),
             ),
             (
                 "F",
                 "R3",
                 175.0,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_F_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_F_F_Cu.ipc.bin"
+                ),
             ),
         ];
         for (spot, reference, x, capture) in spots {
@@ -2233,7 +2246,7 @@ mod served_tests {
     use crate::mcp::handler::McpHandler;
     use crate::test_support::MockIpcServer;
     use crate::tools::pcb_board::board_mock::{
-        item_responder, spawn_kicad_holding_board_with_reply_override, ItemStore,
+        ItemStore, item_responder, spawn_kicad_holding_board_with_reply_override,
     };
     use copperpour_ipc::builders::{any_type_name, pack_any};
     use copperpour_ipc::proto::kiapi;
@@ -2241,7 +2254,7 @@ mod served_tests {
     use kiapi::board::types::BoardLayer;
     use kiapi::common::types::KiCadObjectType as Kot;
     use prost::Message;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
 
     const FOOTPRINTS: &[u8] =
@@ -2307,18 +2320,30 @@ mod served_tests {
     static LAYERS: Capture = Capture {
         board_name: "issue_96_layers.kicad_pcb",
         board: include_str!("../../../copperpour-core/tests/fixtures/issue_96_layers.kicad_pcb"),
-        footprints: include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_footprints.ipc.bin"),
-        tracks: include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_tracks.ipc.bin"),
-        vias: include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_vias.ipc.bin"),
-        arcs: include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_arcs.ipc.bin"),
+        footprints: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_96_layers_footprints.ipc.bin"
+        ),
+        tracks: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_96_layers_tracks.ipc.bin"
+        ),
+        vias: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_96_layers_vias.ipc.bin"
+        ),
+        arcs: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_96_layers_arcs.ipc.bin"
+        ),
         enabled_layers: include_bytes!(
             "../../../copperpour-core/tests/fixtures/issue_96_layers_enabled_layers.ipc.bin"
         ),
-        presence: include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_presence.ipc.bin"),
+        presence: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_96_layers_presence.ipc.bin"
+        ),
         outlines: &[
             (
                 BoardLayer::BlFCu,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_before_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_before_F_Cu.ipc.bin"
+                ),
             ),
             (
                 BoardLayer::BlIn1Cu,
@@ -2334,7 +2359,9 @@ mod served_tests {
             ),
             (
                 BoardLayer::BlBCu,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_before_B_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_96_layers_polygons_before_B_Cu.ipc.bin"
+                ),
             ),
         ],
     };
@@ -2346,20 +2373,30 @@ mod served_tests {
     static FLIPPED: Capture = Capture {
         board_name: "issue_1287_flip.kicad_pcb",
         board: include_str!("../../../copperpour-core/tests/fixtures/issue_1287_flip.kicad_pcb"),
-        footprints: include_bytes!("../../../copperpour-core/tests/fixtures/issue_1287_footprints.ipc.bin"),
+        footprints: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_1287_footprints.ipc.bin"
+        ),
         tracks: include_bytes!("../../../copperpour-core/tests/fixtures/issue_1287_tracks.ipc.bin"),
         vias: include_bytes!("../../../copperpour-core/tests/fixtures/issue_1287_vias.ipc.bin"),
         arcs: include_bytes!("../../../copperpour-core/tests/fixtures/issue_1287_arcs.ipc.bin"),
-        enabled_layers: include_bytes!("../../../copperpour-core/tests/fixtures/issue_1287_enabled_layers.ipc.bin"),
-        presence: include_bytes!("../../../copperpour-core/tests/fixtures/issue_1287_presence.ipc.bin"),
+        enabled_layers: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_1287_enabled_layers.ipc.bin"
+        ),
+        presence: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_1287_presence.ipc.bin"
+        ),
         outlines: &[
             (
                 BoardLayer::BlFCu,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_1287_polygons_before_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_1287_polygons_before_F_Cu.ipc.bin"
+                ),
             ),
             (
                 BoardLayer::BlBCu,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_1287_polygons_before_B_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_1287_polygons_before_B_Cu.ipc.bin"
+                ),
             ),
         ],
     };
@@ -2369,18 +2406,26 @@ mod served_tests {
     static FLIP_261: Capture = Capture {
         board_name: "issue_261_flip.kicad_pcb",
         board: include_str!("../../../copperpour-core/tests/fixtures/issue_261_flip.kicad_pcb"),
-        footprints: include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_footprints.ipc.bin"),
-        tracks: include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_tracks.ipc.bin"),
+        footprints: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_261_flip_footprints.ipc.bin"
+        ),
+        tracks: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_261_flip_tracks.ipc.bin"
+        ),
         vias: include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_vias.ipc.bin"),
         arcs: include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_arcs.ipc.bin"),
-        enabled_layers: include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_enabled_layers.ipc.bin"),
-        presence: include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_presence.ipc.bin"),
-        outlines: &[
-            (
-                BoardLayer::BlFCu,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_polygons_before_F_Cu.ipc.bin"),
+        enabled_layers: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_261_flip_enabled_layers.ipc.bin"
+        ),
+        presence: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_261_flip_presence.ipc.bin"
+        ),
+        outlines: &[(
+            BoardLayer::BlFCu,
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_261_flip_polygons_before_F_Cu.ipc.bin"
             ),
-        ],
+        )],
     };
 
     /// The same board right after KiCad flipped R1 to B.Cu: R1 is held on
@@ -2394,11 +2439,15 @@ mod served_tests {
         outlines: &[
             (
                 BoardLayer::BlFCu,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_polygons_before_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_261_flip_polygons_before_F_Cu.ipc.bin"
+                ),
             ),
             (
                 BoardLayer::BlBCu,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_polygons_before_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_261_flip_polygons_before_F_Cu.ipc.bin"
+                ),
             ),
         ],
         ..FLIP_261
@@ -2840,10 +2889,12 @@ mod served_tests {
             body["copper_check"]["conflicts"],
             json!([conflict("R1", "1", "NET_A", "via", LONE_VIA)])
         );
-        assert!(body["warning"]
-            .as_str()
-            .unwrap()
-            .contains("allow_copper_conflicts"));
+        assert!(
+            body["warning"]
+                .as_str()
+                .unwrap()
+                .contains("allow_copper_conflicts")
+        );
     }
 
     #[tokio::test]
@@ -3108,7 +3159,7 @@ mod served_tests {
         mut arguments: Value,
         diagnostic: &str,
     ) -> Value {
-        use crate::test_support::{result_json, served_call, RecordingCaptureSink};
+        use crate::test_support::{RecordingCaptureSink, result_json, served_call};
         use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
         use kiapi::common::commands::GetItems;
 
@@ -3186,9 +3237,9 @@ mod served_tests {
 
     #[tokio::test]
     async fn a_kicad_status_in_the_copper_check_preserves_the_plan_block() {
+        use Kot::{KotPcbFootprint, KotPcbVia};
         use kiapi::common::ApiStatusCode::{AsBadRequest, AsBusy, AsNotReady};
         use kiapi::common::{ApiResponse, ApiResponseStatus};
-        use Kot::{KotPcbFootprint, KotPcbVia};
         let rejected = (AsBadRequest, "AS_BAD_REQUEST", "preflight_refusal", false);
         let busy = (AsBusy, "AS_BUSY", "kicad_api_rejection", true);
         let starting = (AsNotReady, "AS_NOT_READY", "kicad_not_ready", true);
@@ -3219,10 +3270,12 @@ mod served_tests {
             assert_eq!(recovery["mutation_outcome"], "none");
             assert_eq!(recovery["retry_safe"], retry);
             if retry {
-                assert!(recovery["evidence"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("inventory refused"));
+                assert!(
+                    recovery["evidence"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("inventory refused")
+                );
             }
         }
     }
@@ -3442,9 +3495,11 @@ mod served_tests {
             assert!(!is_error, "{tool}: {body:#}");
             not_run(&body);
         }
-        assert!(std::fs::read_to_string(&board)
-            .unwrap()
-            .contains("(layer \"B.Cu\")\n\t\t(uuid \"10037c7b-af43-4fde-a3cd-11a43a5c9055\")"));
+        assert!(
+            std::fs::read_to_string(&board)
+                .unwrap()
+                .contains("(layer \"B.Cu\")\n\t\t(uuid \"10037c7b-af43-4fde-a3cd-11a43a5c9055\")")
+        );
     }
 
     /// A dry run moving R1 to `(x, 90)` on the four-layer board, which puts
@@ -3706,22 +3761,36 @@ mod served_tests {
     static ISSUE_270_UNKNOWN: Capture = Capture {
         board_name: "issue270_unknown.kicad_pcb",
         board: include_str!("../../../copperpour-core/tests/fixtures/issue_270_unknown.kicad_pcb"),
-        footprints: include_bytes!("../../../copperpour-core/tests/fixtures/issue_270_unknown_footprints.ipc.bin"),
-        tracks: include_bytes!("../../../copperpour-core/tests/fixtures/issue_270_unknown_tracks.ipc.bin"),
-        vias: include_bytes!("../../../copperpour-core/tests/fixtures/issue_270_unknown_vias.ipc.bin"),
-        arcs: include_bytes!("../../../copperpour-core/tests/fixtures/issue_270_unknown_arcs.ipc.bin"),
+        footprints: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_270_unknown_footprints.ipc.bin"
+        ),
+        tracks: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_270_unknown_tracks.ipc.bin"
+        ),
+        vias: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_270_unknown_vias.ipc.bin"
+        ),
+        arcs: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_270_unknown_arcs.ipc.bin"
+        ),
         enabled_layers: include_bytes!(
             "../../../copperpour-core/tests/fixtures/issue_270_unknown_enabled_layers.ipc.bin"
         ),
-        presence: include_bytes!("../../../copperpour-core/tests/fixtures/issue_270_unknown_presence.ipc.bin"),
+        presence: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_270_unknown_presence.ipc.bin"
+        ),
         outlines: &[
             (
                 BoardLayer::BlFCu,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_270_unknown_polygons_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_270_unknown_polygons_F_Cu.ipc.bin"
+                ),
             ),
             (
                 BoardLayer::BlBCu,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_270_unknown_polygons_B_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_270_unknown_polygons_B_Cu.ipc.bin"
+                ),
             ),
         ],
     };
@@ -3736,8 +3805,7 @@ mod served_tests {
     // The refusals, written out rather than read from the code under test.
     const ROUNDED_RECTANGLE: &str = "cannot rotate footprint 'Y1' by a non-90° angle: its \
          rounded-rectangle graphic on F.Fab has no off-axis form; use a multiple of 90°";
-    const TEXTBOX: &str =
-        "cannot rotate footprint 'U1' by a non-90° angle: it contains a textbox; use a multiple \
+    const TEXTBOX: &str = "cannot rotate footprint 'U1' by a non-90° angle: it contains a textbox; use a multiple \
          of 90°";
     const BARCODE: &str = "footprint 'J1' contains an item of unsupported type \
          'kiapi.board.types.Barcode'; refusing to move/rotate it via IPC to avoid detaching it";
@@ -4119,7 +4187,7 @@ mod served_tests {
                             },
                             "kiapi.common.commands.GetOpenDocumentsResponse",
                         )),
-                    )
+                    );
                 }
                 "UpdateItems" => {
                     log.lock().unwrap().push(name);
@@ -4769,10 +4837,12 @@ mod served_tests {
         let (failed, repeated) = kicad.call("flip_component", back).await;
         assert!(failed, "{repeated}");
         assert_eq!(repeated["error"]["kind"], "ipc_outcome_unknown");
-        assert!(repeated["message"]
-            .as_str()
-            .unwrap()
-            .contains("staged changes"));
+        assert!(
+            repeated["message"]
+                .as_str()
+                .unwrap()
+                .contains("staged changes")
+        );
         assert_eq!(repeated["recovery"]["retry_safe"], false);
         assert_eq!(
             kicad.commits(),
@@ -4784,10 +4854,12 @@ mod served_tests {
             .await;
         assert!(blocked, "{cleanup}");
         assert_eq!(cleanup["error"]["kind"], "ipc_outcome_unknown", "{cleanup}");
-        assert!(cleanup["message"]
-            .as_str()
-            .unwrap()
-            .contains("staged changes"));
+        assert!(
+            cleanup["message"]
+                .as_str()
+                .unwrap()
+                .contains("staged changes")
+        );
         assert!(!kicad.sent("UpdateItems"));
         assert_eq!(held_layer(&kicad, "R1"), BoardLayer::BlFCu as i32);
         let (failed, fresh) = kicad.call("flip_component", front).await;

@@ -6,8 +6,8 @@
 //! paths it is given, in either the KiCad 10 symdir layout
 //! (`Device.kicad_symdir/R.kicad_sym`) or a single-file `Device.kicad_sym`.
 
-use crate::sexp::{parser, SexpNode};
 use crate::Schematic;
+use crate::sexp::{SexpNode, parser};
 use std::path::{Path, PathBuf};
 
 /// Locates the on-disk libraries that may define a library nickname.
@@ -1157,17 +1157,19 @@ mod suggestion_tests {
 
         let conn = resolve_lib_symbol_node("TestLib:Conn_02x20_Row_Letter_Last", &src)
             .expect("symbol with unbalanced ')' and '\\\"' in Description must resolve");
-        assert!(conn
-            .find_all("symbol")
-            .iter()
-            .any(|s| s.value() == Some("Conn_02x20_Row_Letter_Last_1_1")));
+        assert!(
+            conn.find_all("symbol")
+                .iter()
+                .any(|s| s.value() == Some("Conn_02x20_Row_Letter_Last_1_1"))
+        );
 
         let mcu = resolve_lib_symbol_node("TestLib:STM32H503CBTx", &src)
             .expect("symbol with unbalanced '(' in pin name must resolve");
-        assert!(mcu
-            .find_all("symbol")
-            .iter()
-            .any(|s| s.value() == Some("STM32H503CBTx_0_1")));
+        assert!(
+            mcu.find_all("symbol")
+                .iter()
+                .any(|s| s.value() == Some("STM32H503CBTx_0_1"))
+        );
     }
 
     #[test]

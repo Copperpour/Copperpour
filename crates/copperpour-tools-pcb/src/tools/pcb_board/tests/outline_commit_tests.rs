@@ -3,8 +3,8 @@
 //! leaving the accepted ones on the live board (#1482).
 
 use super::mounting_hole_tests::blank_board;
-use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
 use copperpour_ipc::builders::pack_any as pack;
 use copperpour_ipc::proto::kiapi::common::commands::{self as cmd, CommitAction};
 use copperpour_ipc::proto::kiapi::common::types::{ItemRequestStatus, Kiid};

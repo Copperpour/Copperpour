@@ -178,8 +178,9 @@ mod tests {
                     .expect("every record has an explicit policy");
                 if policy != false {
                     assert!(
-                        matches!(path,
-                        "add_schematic_component/properties/fields" |
+                        matches!(
+                            path,
+                            "add_schematic_component/properties/fields" |
                         "batch_place_components/properties/components/items/properties/fields" |
                         "edit_schematic_component/properties/fields" |
                         "edit_schematic_component/properties/field_placements" |
@@ -206,7 +207,7 @@ mod tests {
                         "get_placement_overview/properties/net_groups" |
                         // Caller-named groups of nets.
                         "list_net_lengths/properties/net_groups"
-                    ),
+                        ),
                         "unreviewed open input record: {path}"
                     );
                 }

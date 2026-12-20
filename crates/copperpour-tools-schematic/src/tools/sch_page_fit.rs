@@ -1,26 +1,27 @@
 use super::{
-    get_path, invalid_arg, resolve_schematic_ownership, sch_hierarchy::paper_dimensions,
-    sch_shapes::saved_shape_bounds, ToolDef,
+    ToolDef, get_path, invalid_arg, resolve_schematic_ownership, sch_hierarchy::paper_dimensions,
+    sch_shapes::saved_shape_bounds,
 };
 use crate::{mcp::protocol::CallToolResult, tool};
 use copperpour_sexp::{
+    PinTransform, SexpError, SexpNode,
     bounds::Bbox,
     drawing_sheet::DrawingArea,
     geometry::{point_segment_distance, round6},
     parse_sexp,
     schematic::{
-        find_lib_symbol, parse_lib_pin, read_schematic, symbol_instance,
-        symbol_parts_for_body_style, LabelKind, LibPin, SymbolBounds,
+        LabelKind, LibPin, SymbolBounds, find_lib_symbol, parse_lib_pin, read_schematic,
+        symbol_instance, symbol_parts_for_body_style,
     },
     text_bounds::{
-        check_text_extent, free_note_bounds, label_placement, pin_text_bounds, saved_field_bounds,
-        symbol_field_extent, unwrapped_text_box_bounds, LabelPlacement, PinNameChoice, TextExtent,
+        LabelPlacement, PinNameChoice, TextExtent, check_text_extent, free_note_bounds,
+        label_placement, pin_text_bounds, saved_field_bounds, symbol_field_extent,
+        unwrapped_text_box_bounds,
     },
     transform_pin,
     writer::read_consistent,
-    PinTransform, SexpError, SexpNode,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
@@ -151,7 +152,7 @@ fn drawing_area(
             return (
                 json!({ "kind": "builtin" }),
                 paper.and_then(DrawingArea::builtin),
-            )
+            );
         }
         Err(_) => return unresolved(json!({}), "unresolved_project_owner"),
     };

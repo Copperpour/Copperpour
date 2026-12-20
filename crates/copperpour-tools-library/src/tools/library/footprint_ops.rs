@@ -1,16 +1,16 @@
 //! Footprint creation and pad editing tools (`create_footprint`, `edit_footprint_pad`).
 
-use super::{footprint_drill_sexp, parse_drill_offset_request, DrillOffsetRequest};
+use super::{DrillOffsetRequest, footprint_drill_sexp, parse_drill_offset_request};
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::footprint_kicad10;
 use crate::tools::solder_margins;
-use crate::tools::{get_path, invalid_arg, require_array, require_str, ToolContext};
+use crate::tools::{ToolContext, get_path, invalid_arg, require_array, require_str};
 use copperpour_ipc::builders::mm_to_nm;
-use copperpour_sexp::bounds::{pad_bbox, Bbox};
-use copperpour_sexp::parser::{parse_sexp, SexpNode};
+use copperpour_sexp::bounds::{Bbox, pad_bbox};
+use copperpour_sexp::parser::{SexpNode, parse_sexp};
 use copperpour_sexp::writer::{
-    apply_edits, edits_as_written_into, find_direct_child_blocks, new_uuid, quote_string,
-    write_atomic_if_unchanged, SexpEdit,
+    SexpEdit, apply_edits, edits_as_written_into, find_direct_child_blocks, new_uuid, quote_string,
+    write_atomic_if_unchanged,
 };
 use serde_json::json;
 
@@ -705,7 +705,7 @@ pub async fn create_footprint_with_source(
                 return Ok(invalid_arg(
                     "replace_existing",
                     "must be a boolean when supplied",
-                ))
+                ));
             }
         },
     };
@@ -1158,7 +1158,7 @@ fn validate_footprint_pad_items(pads: &[serde_json::Value]) -> Result<(), CallTo
                 return Err(invalid_arg(
                     &format!("pads[{index}].custom_shape"),
                     "shape 'custom' needs custom_shape, the pad's anchor and primitives",
-                ))
+                ));
             }
             ("custom", Some(value)) => {
                 if let Err((field, reason)) =
@@ -1176,7 +1176,7 @@ fn validate_footprint_pad_items(pads: &[serde_json::Value]) -> Result<(), CallTo
                 return Err(invalid_arg(
                     &format!("pads[{index}].custom_shape"),
                     format!("applies to a custom pad, but shape is '{other}'"),
-                ))
+                ));
             }
             _ => {}
         }
@@ -1245,9 +1245,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
     let shape = match args.get("shape") {
         None | Some(serde_json::Value::Null) => None,
         Some(value) => match value.as_str() {
-            Some(shape)
-                if matches!(shape, "circle" | "rect" | "oval" | "roundrect" | "custom") =>
-            {
+            Some(shape) if matches!(shape, "circle" | "rect" | "oval" | "roundrect" | "custom") => {
                 Some(shape)
             }
             Some(shape) => {
@@ -1256,14 +1254,9 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
                     format!(
                         "unsupported shape '{shape}'; expected circle, rect, oval, roundrect, or custom"
                     ),
-                ))
+                ));
             }
-            None => {
-                return Ok(invalid_arg(
-                    "shape",
-                    "must be a string when supplied",
-                ))
-            }
+            None => return Ok(invalid_arg("shape", "must be a string when supplied")),
         },
     };
     // Omission leaves the pad as it is; null is not a value the schema accepts, so it is refused here too.
@@ -1278,14 +1271,14 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
                         format!(
                             "unsupported zone connection '{name}'; expected inherited, solid, thermal, or none"
                         ),
-                    ))
+                    ));
                 }
             },
             None => {
                 return Ok(invalid_arg(
                     "zone_connect",
                     "must be a string when supplied",
-                ))
+                ));
             }
         },
     };
@@ -1327,7 +1320,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
                 return Ok(invalid_arg(
                     "layers",
                     "must be an array of layer names when supplied",
-                ))
+                ));
             }
         },
     };
@@ -1351,13 +1344,13 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
             return Ok(invalid_arg(
                 "custom_shape",
                 "shape 'custom' needs custom_shape, the pad's anchor and primitives",
-            ))
+            ));
         }
         (Some(shape), Some(_)) if shape != "custom" => {
             return Ok(invalid_arg(
                 "custom_shape",
                 format!("applies to a custom pad, but shape is '{shape}'"),
-            ))
+            ));
         }
         _ => {}
     }
@@ -1394,13 +1387,13 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
             return Ok(invalid_arg(
                 "footprint_path",
                 crate::tools::footprint_root_reason(root.head()),
-            ))
+            ));
         }
         Err(error) => {
             return Ok(invalid_arg(
                 "footprint_path",
                 format!("footprint is malformed: {error}"),
-            ))
+            ));
         }
     };
     if let Err(refusal) = solder_margins::refuse_zero_in_older_file(file_version, &margins) {
@@ -1781,19 +1774,23 @@ fn set_pad_chamfer(
                 format!(
                     "pad '{pad_number}' is {other}; only a rect or roundrect pad can be chamfered"
                 ),
-            ))
+            ));
         }
     };
     let missing = |field| {
         (
             field,
-            format!("pad '{pad_number}' has no saved {field} to keep; pass both chamfer_ratio and chamfered_corners"),
+            format!(
+                "pad '{pad_number}' has no saved {field} to keep; pass both chamfer_ratio and chamfered_corners"
+            ),
         )
     };
     let invalid_saved = |field, reason| {
         (
             field,
-            format!("pad '{pad_number}' has a saved {field} that cannot be kept ({reason}); pass both chamfer_ratio and chamfered_corners"),
+            format!(
+                "pad '{pad_number}' has a saved {field} that cannot be kept ({reason}); pass both chamfer_ratio and chamfered_corners"
+            ),
         )
     };
     let ratio = match ratio {

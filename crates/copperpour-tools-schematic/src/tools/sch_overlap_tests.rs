@@ -1,10 +1,10 @@
 use super::request;
-use crate::tools::sch_analysis::legacy_overlaps;
 use crate::tools::ServerConfig;
+use crate::tools::sch_analysis::legacy_overlaps;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     schematic::{LabelKind, SymbolBounds},
-    text_bounds::{text_extents, TextOwner},
+    text_bounds::{TextOwner, text_extents},
 };
 use serde_json::json;
 

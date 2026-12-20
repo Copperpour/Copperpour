@@ -8,10 +8,10 @@ use crate::tools::require_array;
 use crate::tools::require_f64;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::geometry::snap_point;
+use copperpour_sexp::writer::SexpEdit;
 use copperpour_sexp::writer::apply_edits;
 use copperpour_sexp::writer::read_consistent;
 use copperpour_sexp::writer::write_atomic_if_unchanged;
-use copperpour_sexp::writer::SexpEdit;
 use serde_json::json;
 
 /// Edits translating every `(property …)` anchor inside the symbol block at

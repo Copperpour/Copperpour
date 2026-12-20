@@ -95,7 +95,7 @@ fn parse_new_pin(args: &serde_json::Value) -> Result<NewPin, CallToolResult> {
             return Err(invalid_arg(
                 "angle",
                 format!("{angle} is not one of 0, 90, 180, 270, the directions KiCad reads"),
-            ))
+            ));
         }
     };
     let length = measure_arg(args, "length", 0.0)?.unwrap_or(25_400);

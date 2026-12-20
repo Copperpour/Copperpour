@@ -2,14 +2,14 @@
 //! refuses, with nothing written, when the footprint owns a group, which
 //! KiCad 10.0.8 drops on every footprint update over its API.
 
-use super::{owned_group_reasons_by_kiid_in, owned_group_reasons_in, OwnedGroupReason};
+use super::{OwnedGroupReason, owned_group_reasons_by_kiid_in, owned_group_reasons_in};
 use crate::mcp::handler::McpHandler;
 use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
 use copperpour_ipc::builders::{any_type_name, pack_any};
 use copperpour_ipc::proto::kiapi;
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 

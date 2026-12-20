@@ -10,7 +10,7 @@
 //! sinks (stdio): unlike `tools/list_changed`, which stdio flushes after the
 //! response, progress is only worth anything while the call is still running.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 type Emit = Arc<dyn Fn(String) + Send + Sync>;

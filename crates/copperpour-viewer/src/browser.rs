@@ -3,15 +3,15 @@
 //! Instances own one root, their listener, watcher and render worker. HTTP
 //! clients can select cached sheets, never supply paths to read or execute.
 use axum::{
+    Json, Router,
     extract::{DefaultBodyLimit, Query, Request, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{
-        sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
     },
     routing::{get, post},
-    Json, Router,
 };
 use notify::{EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -24,10 +24,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio::{
-    sync::{mpsc, oneshot, watch, RwLock},
+    sync::{RwLock, mpsc, oneshot, watch},
     task::JoinHandle,
 };
-use tokio_stream::{wrappers::WatchStream, StreamExt};
+use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 const PAGE: &str = include_str!("../frontend/index.html");
 const SCRIPT: &str = include_str!("../frontend/viewer.js");
@@ -265,9 +265,7 @@ async fn serve_accepting<F, Fut>(
 ) -> std::io::Result<()>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<
-        Output = std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>,
-    >,
+    Fut: std::future::Future<Output = std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>>,
 {
     let mut connections = tokio::task::JoinSet::new();
     loop {
@@ -880,10 +878,10 @@ async fn refresh(State(shared): State<Arc<Shared>>, Json(request): Json<FileRequ
     }) {
         Ok(()) => {}
         Err(mpsc::error::TrySendError::Full(_)) => {
-            return StatusCode::TOO_MANY_REQUESTS.into_response()
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
         }
         Err(mpsc::error::TrySendError::Closed(_)) => {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response()
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     }
     match receive.await {
@@ -933,7 +931,7 @@ async fn open_in_kicad(
                 StatusCode::SERVICE_UNAVAILABLE,
                 format!("launch KiCad: {error}"),
             )
-                .into_response()
+                .into_response();
         }
     };
     // A KiCad that cannot open a window exits at once (#496).
@@ -1613,10 +1611,12 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
             .await
             .unwrap();
         assert_eq!(root.status(), 200);
-        assert!(root.headers()["content-security-policy"]
-            .to_str()
-            .unwrap()
-            .starts_with("sandbox;"));
+        assert!(
+            root.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .starts_with("sandbox;")
+        );
         assert_eq!(root.headers()["x-content-type-options"], "nosniff");
         assert_eq!(root.headers()["referrer-policy"], "no-referrer");
         for file in [
@@ -1654,10 +1654,12 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
             );
         }
         let page = client.http.get(&viewer.url).send().await.unwrap();
-        assert!(page.headers()["content-security-policy"]
-            .to_str()
-            .unwrap()
-            .contains("script-src 'self'"));
+        assert!(
+            page.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .contains("script-src 'self'")
+        );
         assert!(page.text().await.unwrap().contains("src=\"viewer.js\""));
         let script = client
             .get("/viewer.js")
@@ -1686,11 +1688,13 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
         );
         for response in [a.unwrap(), b.unwrap()] {
             assert_eq!(response.status(), 200);
-            assert!(response
-                .json::<String>()
-                .await
-                .unwrap()
-                .contains(&format!(">{}</text>", source.len())));
+            assert!(
+                response
+                    .json::<String>()
+                    .await
+                    .unwrap()
+                    .contains(&format!(">{}</text>", source.len()))
+            );
         }
         let after = client.state().await;
         assert!(after["revision"].as_u64().unwrap() > before["revision"].as_u64().unwrap());
@@ -1867,10 +1871,12 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
                 .status(),
             503
         );
-        assert!(!client.state().await["errors"]
-            .as_array()
-            .unwrap()
-            .is_empty());
+        assert!(
+            !client.state().await["errors"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         viewer.shutdown().await;
     }
     #[tokio::test]
@@ -1879,7 +1885,10 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
         let viewer = fixture.start().await;
         let client = Client::new(&viewer);
         client.quiet().await;
-        write_executable_script(&fixture.cli, "#!/bin/sh\nmkdir -p \"$5\"\nprintf '<html/>' > \"$5/$(basename \"$6\" .kicad_sch).svg\"\n");
+        write_executable_script(
+            &fixture.cli,
+            "#!/bin/sh\nmkdir -p \"$5\"\nprintf '<html/>' > \"$5/$(basename \"$6\" .kicad_sch).svg\"\n",
+        );
         assert_eq!(
             client
                 .post("/refresh", &fixture.root)
@@ -1916,15 +1925,17 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
             50.0,
         ));
         schematic.overwrite().unwrap();
-        assert!(BrowserViewer::start(
-            &fixture.root,
-            fixture.cli.to_str().unwrap(),
-            Duration::from_secs(2)
-        )
-        .await
-        .err()
-        .unwrap()
-        .contains("relative child paths"));
+        assert!(
+            BrowserViewer::start(
+                &fixture.root,
+                fixture.cli.to_str().unwrap(),
+                Duration::from_secs(2)
+            )
+            .await
+            .err()
+            .unwrap()
+            .contains("relative child paths")
+        );
     }
     #[tokio::test]
     async fn browser_refuses_a_cyclic_hierarchy_instead_of_rendering_a_partial_tree() {
@@ -1939,15 +1950,17 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
             50.0,
         ));
         sch.overwrite().unwrap();
-        assert!(BrowserViewer::start(
-            &fixture.root,
-            fixture.cli.to_str().unwrap(),
-            Duration::from_secs(2)
-        )
-        .await
-        .err()
-        .unwrap()
-        .contains("cyclic"));
+        assert!(
+            BrowserViewer::start(
+                &fixture.root,
+                fixture.cli.to_str().unwrap(),
+                Duration::from_secs(2)
+            )
+            .await
+            .err()
+            .unwrap()
+            .contains("cyclic")
+        );
     }
 
     #[tokio::test]
@@ -1968,15 +1981,17 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
             50.0,
         ));
         sch.overwrite().unwrap();
-        assert!(BrowserViewer::start(
-            &fixture.root,
-            fixture.cli.to_str().unwrap(),
-            Duration::from_secs(2)
-        )
-        .await
-        .err()
-        .unwrap()
-        .contains("outside the root"));
+        assert!(
+            BrowserViewer::start(
+                &fixture.root,
+                fixture.cli.to_str().unwrap(),
+                Duration::from_secs(2)
+            )
+            .await
+            .err()
+            .unwrap()
+            .contains("outside the root")
+        );
         let fixture = Fixture::new();
         let source = std::fs::read(&fixture.root).unwrap();
         let mut previous = fixture.root.clone();
@@ -1991,15 +2006,17 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
             sch.overwrite().unwrap();
             previous = child;
         }
-        assert!(BrowserViewer::start(
-            &fixture.root,
-            fixture.cli.to_str().unwrap(),
-            Duration::from_secs(2)
-        )
-        .await
-        .err()
-        .unwrap()
-        .contains("discovery depth"));
+        assert!(
+            BrowserViewer::start(
+                &fixture.root,
+                fixture.cli.to_str().unwrap(),
+                Duration::from_secs(2)
+            )
+            .await
+            .err()
+            .unwrap()
+            .contains("discovery depth")
+        );
     }
     #[tokio::test]
     async fn browser_refuses_zero_render_timeout_before_launch() {
@@ -2052,9 +2069,11 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
         )
         .await;
         assert!(cache.is_empty());
-        assert!(errors
-            .iter()
-            .any(|error| error.contains("project snapshot copy failed")));
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("project snapshot copy failed"))
+        );
         assert!(
             !fixture.cli.with_extension("calls").exists(),
             "renderer must not run after failed project snapshot"
@@ -2229,9 +2248,11 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
         assert!(error.contains("renderer pidfile"), "{error}");
         assert!(error.contains(&*pidfile.to_string_lossy()), "{error}");
         std::fs::write(&pidfile, "0\n").unwrap();
-        assert!(wait_for_pidfile(&pidfile, Duration::from_millis(40))
-            .await
-            .is_err());
+        assert!(
+            wait_for_pidfile(&pidfile, Duration::from_millis(40))
+                .await
+                .is_err()
+        );
 
         let writer_path = pidfile.clone();
         let writer = tokio::spawn(async move {

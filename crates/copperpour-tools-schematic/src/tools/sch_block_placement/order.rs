@@ -8,17 +8,17 @@ mod tests;
 mod trial;
 
 use super::{
-    accept_candidate, inventory::Inventory, placed_items, stale_item, symbol_id_schema, SymbolId,
-    MAX_MOVABLE,
+    MAX_MOVABLE, SymbolId, accept_candidate, inventory::Inventory, placed_items, stale_item,
+    symbol_id_schema,
 };
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    get_path, invalid_arg, sch_layout_score::read_saved_sheet, sch_page_fit::SheetBounds, ToolDef,
+    ToolDef, get_path, invalid_arg, sch_layout_score::read_saved_sheet, sch_page_fit::SheetBounds,
 };
 use copperpour_sexp::SexpNode;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_NODES: usize = 12;
@@ -360,7 +360,9 @@ fn handle_preview_block_order(args: &Value) -> anyhow::Result<CallToolResult> {
         report["comparison"] = comparison.json();
         report["comparison"]["excluded_supply_stubs"] = exclusions;
         if candidate != tree && comparison.verdict != Some("improved") {
-            return Err(vec!["trial does not improve the shared layout score".into()]);
+            return Err(vec![
+                "trial does not improve the shared layout score".into(),
+            ]);
         }
         if candidate == tree {
             report["status"] = json!("unchanged");

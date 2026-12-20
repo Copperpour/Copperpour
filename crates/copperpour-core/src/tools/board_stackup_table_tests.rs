@@ -3,15 +3,15 @@
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::test_support::MockIpcServer;
-use crate::tools::pcb_board::board_mock::board_document;
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::board_document;
 use copperpour_ipc::builders::{any_is, pack_any};
 use copperpour_ipc::proto::kiapi;
-use copperpour_ipc::proto::kiapi::common::commands::ItemStatusCode;
 use copperpour_ipc::proto::kiapi::common::ApiStatusCode;
+use copperpour_ipc::proto::kiapi::common::commands::ItemStatusCode;
 use copperpour_sexp::parser::parse_sexp;
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 

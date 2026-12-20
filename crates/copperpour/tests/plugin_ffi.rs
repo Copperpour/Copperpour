@@ -5,7 +5,7 @@
 //! process-global `RUNTIME`, `HOME`, `XDG_CONFIG_HOME`, working directory, and
 //! stdio pipes never leak across cases.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::ffi::CString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

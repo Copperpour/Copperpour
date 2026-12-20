@@ -1,7 +1,7 @@
 use super::{ConnectorRole, Feedback, PortId, Selection};
 use crate::tools::sch_block_placement::inventory::{Inventory, Part, Pin};
 use crate::tools::sch_connectivity::NetRoot;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
@@ -155,7 +155,9 @@ pub(super) fn edges<'a>(
             ));
         };
         if a.node == b.node || (a.through_series && b.through_series) {
-            return Err(format!("signal on {description} needs one unambiguous port per node and at most one series resistor"));
+            return Err(format!(
+                "signal on {description} needs one unambiguous port per node and at most one series resistor"
+            ));
         }
         let (from, to) = match (a.direction, b.direction) {
             (Direction::Drive, Direction::Receive | Direction::PassiveConnector)

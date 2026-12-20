@@ -8,7 +8,7 @@
 //! kicad-manufacture — toolset names that have never existed. The class is
 //! mechanically checkable, so check it.
 
-use copperpour_core::router::{registry, ToolRouter};
+use copperpour_core::router::{ToolRouter, registry};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

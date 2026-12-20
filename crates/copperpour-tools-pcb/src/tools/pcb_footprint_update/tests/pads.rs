@@ -221,23 +221,23 @@ fn a_refresh_keeps_each_pads_schematic_pin() {
 /// schematic pins, and their stock library files
 /// (`pin_functions_ipc.README.md`).
 const PIN_FUNCTION_CAPTURES: [(&[u8], &str, &str, &str); 2] = [
-        (
-            include_bytes!("../../../../../copperpour-core/tests/fixtures/pin_functions_j1.ipc.bin"),
-            "Connector_PinHeader_2.54mm",
-            "PinHeader_1x03_P2.54mm_Vertical",
-            include_str!(
-                "../../../../../copperpour-core/tests/fixtures/pin_functions_pinheader_1x03_p2.54mm_vertical_kicad10.kicad_mod"
-            ),
+    (
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/pin_functions_j1.ipc.bin"),
+        "Connector_PinHeader_2.54mm",
+        "PinHeader_1x03_P2.54mm_Vertical",
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/pin_functions_pinheader_1x03_p2.54mm_vertical_kicad10.kicad_mod"
         ),
-        (
-            include_bytes!("../../../../../copperpour-core/tests/fixtures/pin_functions_j2.ipc.bin"),
-            "Connector_JST",
-            "JST_SH_SM02B-SRSS-TB_1x02-1MP_P1.00mm_Horizontal",
-            include_str!(
-                "../../../../../copperpour-core/tests/fixtures/pin_functions_jst_sh_sm02b-srss-tb_1x02-1mp_p1.00mm_horizontal_kicad10.kicad_mod"
-            ),
+    ),
+    (
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/pin_functions_j2.ipc.bin"),
+        "Connector_JST",
+        "JST_SH_SM02B-SRSS-TB_1x02-1MP_P1.00mm_Horizontal",
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/pin_functions_jst_sh_sm02b-srss-tb_1x02-1mp_p1.00mm_horizontal_kicad10.kicad_mod"
         ),
-    ];
+    ),
+];
 
 /// A capture as KiCad reported it, and the update its library builds.
 fn pin_functions_refresh(

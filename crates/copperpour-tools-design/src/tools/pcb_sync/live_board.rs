@@ -10,8 +10,8 @@ use super::{
     RoutedCopper, StagingEvidence, SymbolSheet, SyncDiagnostic, SyncPlan,
 };
 use crate::tools::library::PadFabricationProperty;
-use crate::tools::library_footprint::{reported_fab_property, CarriedByKiCad};
-use crate::tools::pcb_footprint_update::{zone_net_from_settings, ZoneNet};
+use crate::tools::library_footprint::{CarriedByKiCad, reported_fab_property};
+use crate::tools::pcb_footprint_update::{ZoneNet, zone_net_from_settings};
 use anyhow::bail;
 use anyhow::{Context, Result};
 use copperpour_ipc::builders::field_text;
@@ -1742,7 +1742,7 @@ pub(super) fn copper_net_updates(
     snapshot: &LiveSnapshot,
 ) -> Result<Vec<prost_types::Any>> {
     use copperpour_ipc::proto::kiapi::board::types::{
-        zone::Settings, Arc, Net, NetCode, Track, Via, Zone,
+        Arc, Net, NetCode, Track, Via, Zone, zone::Settings,
     };
 
     plan.copper_net_changes

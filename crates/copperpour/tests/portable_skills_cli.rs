@@ -121,45 +121,53 @@ fn invalid_explicit_targets_refuse_without_native_fallback() {
             vec!["--skills-dir", "--client"],
             vec!["--typo"],
         ] {
-            assert!(!command()
-                .current_dir(temp.path())
-                .arg(action)
-                .args(args)
-                .output()
-                .unwrap()
-                .status
-                .success());
+            assert!(
+                !command()
+                    .current_dir(temp.path())
+                    .arg(action)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
         }
-        assert!(!command()
-            .current_dir(temp.path())
-            .arg(action)
-            .args(["--skills-dir"])
-            .arg(temp.path())
-            .args(["--skills-dir"])
-            .arg(temp.path())
-            .output()
-            .unwrap()
-            .status
-            .success());
-        for value in ["", "relative"] {
-            assert!(!command()
+        assert!(
+            !command()
                 .current_dir(temp.path())
-                .env("COPPERPOUR_SKILLS_DIR", value)
                 .arg(action)
+                .args(["--skills-dir"])
+                .arg(temp.path())
+                .args(["--skills-dir"])
+                .arg(temp.path())
                 .output()
                 .unwrap()
                 .status
-                .success());
+                .success()
+        );
+        for value in ["", "relative"] {
+            assert!(
+                !command()
+                    .current_dir(temp.path())
+                    .env("COPPERPOUR_SKILLS_DIR", value)
+                    .arg(action)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
         }
     }
-    assert!(success(
-        command()
-            .current_dir(temp.path())
-            .args(["init", "--skills-dir", "", "--help"])
-            .output()
-            .unwrap()
-    )
-    .contains("--skills-dir"));
+    assert!(
+        success(
+            command()
+                .current_dir(temp.path())
+                .args(["init", "--skills-dir", "", "--help"])
+                .output()
+                .unwrap()
+        )
+        .contains("--skills-dir")
+    );
 }
 
 #[test]
@@ -305,14 +313,16 @@ fn preset_arguments_still_refuse_duplicates_unknown_clients_and_bad_paths() {
         vec!["--client", "agy", "--typo"],
         vec!["--client", "agy", "--skills-dir", ""],
     ] {
-        assert!(!command()
-            .arg("init")
-            .env("COPPERPOUR_SKILLS_DIR", temp.path())
-            .args(args)
-            .output()
-            .unwrap()
-            .status
-            .success());
+        assert!(
+            !command()
+                .arg("init")
+                .env("COPPERPOUR_SKILLS_DIR", temp.path())
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
     }
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
 }
@@ -345,10 +355,11 @@ fn presets_install_to_documented_home_directories() {
                     .unwrap(),
             );
             if action == "init" {
-                assert!(home
-                    .join(relative)
-                    .join(".copperpour-skills.json")
-                    .is_file());
+                assert!(
+                    home.join(relative)
+                        .join(".copperpour-skills.json")
+                        .is_file()
+                );
             }
         }
         assert!(home.join(relative).is_dir());
@@ -439,9 +450,11 @@ fn files_retired_by_a_newer_release_stay_upgradable_and_removable() {
     );
     let ownership: serde_json::Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
     assert!(ownership["files"].get("konnect/SKILL.md").is_none());
-    assert!(ownership["files"]
-        .get("kicad-pcb/references/dropped.md")
-        .is_some());
+    assert!(
+        ownership["files"]
+            .get("kicad-pcb/references/dropped.md")
+            .is_some()
+    );
 
     // A marker written before the upgrade is removable as well.
     let mut ownership = ownership;

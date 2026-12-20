@@ -186,7 +186,7 @@ async fn router_loads_all_toolsets() {
 
 #[test]
 fn structured_error_round_trips_through_extract() {
-    use copperpour_core::mcp::error::{extract_error_kind, ToolErrorKind};
+    use copperpour_core::mcp::error::{ToolErrorKind, extract_error_kind};
     use copperpour_core::mcp::protocol::{CallToolResult, ToolContent};
 
     let result = CallToolResult::error_kind(
@@ -224,9 +224,9 @@ fn structured_error_round_trips_through_extract() {
 #[tokio::test]
 async fn observability_meta_tools_surface_recorded_calls() {
     use copperpour_core::observability::{
-        new_call_id, unix_ms, CallObserver, CallRecord, CallStatus,
+        CallObserver, CallRecord, CallStatus, new_call_id, unix_ms,
     };
-    use copperpour_core::router::{meta_tools, ToolRouter};
+    use copperpour_core::router::{ToolRouter, meta_tools};
     use copperpour_core::tools::{ServerConfig, ToolContext};
     use std::sync::Arc;
 

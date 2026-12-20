@@ -21,13 +21,13 @@ use crate::observability::CallObserver;
 use crate::observability::CallStatus;
 #[cfg(test)]
 use crate::outcome::OutcomeStatus;
-use crate::router::{meta_tools, ToolRouter};
+use crate::router::{ToolRouter, meta_tools};
 use crate::tools::{ServerConfig, ToolContext};
 use axum::response::sse::Event;
 use copperpour_tool_api::hooks::{BoxFuture, ServerHooks};
+use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
-use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -952,9 +952,11 @@ mod no_connect_carry_dispatch_tests {
         assert_eq!(body["no_connects_moved_count"], 1, "{body}");
         assert_eq!(body["no_connects_moved"][0]["uuid"], R2_MARKER, "{body}");
         assert_eq!(body["junctions_added_count"], 0, "{body}");
-        assert!(std::fs::read_to_string(&schematic)
-            .unwrap()
-            .contains("(at 154.94 160.02)"));
+        assert!(
+            std::fs::read_to_string(&schematic)
+                .unwrap()
+                .contains("(at 154.94 160.02)")
+        );
     }
 
     /// The refusal has to survive the same boundary, structured and with the
@@ -1534,9 +1536,11 @@ mod rotate_junction_dispatch_tests {
         assert_eq!(body["junctions_pruned_count"], 0, "{body}");
         // R2 pin 1 turns onto the NETB wire mid-span; without the dot KiCad
         // leaves it on unconnected-(R2-Pad1).
-        assert!(std::fs::read_to_string(&schematic)
-            .unwrap()
-            .contains("(at 154.94 160.02)"));
+        assert!(
+            std::fs::read_to_string(&schematic)
+                .unwrap()
+                .contains("(at 154.94 160.02)")
+        );
     }
 }
 
@@ -2482,14 +2486,16 @@ mod schema_validation_dispatch_tests {
             )
             .await;
         assert!(!result.is_error, "{result:?}");
-        assert!(std::fs::read_to_string(&output)
-            .unwrap()
-            .contains("(at 0 0 90)"));
+        assert!(
+            std::fs::read_to_string(&output)
+                .unwrap()
+                .contains("(at 0 0 90)")
+        );
     }
 
     #[tokio::test]
     async fn create_footprint_silkscreen_and_courtyards_over_json_rpc() {
-        use copperpour_sexp::parser::{parse_sexp, SexpNode};
+        use copperpour_sexp::parser::{SexpNode, parse_sexp};
 
         let handler = handler().await;
         let load = handler
@@ -2786,9 +2792,11 @@ mod schema_validation_dispatch_tests {
         let replaced_result: CallToolResult =
             serde_json::from_value(replaced.result.unwrap()).unwrap();
         assert!(!replaced_result.is_error, "{replaced_result:?}");
-        assert!(std::fs::read_to_string(&output)
-            .unwrap()
-            .starts_with("(footprint \"Other\""));
+        assert!(
+            std::fs::read_to_string(&output)
+                .unwrap()
+                .starts_with("(footprint \"Other\"")
+        );
     }
 
     #[tokio::test]
@@ -3440,9 +3448,7 @@ mod erc_report_shape_dispatch_tests {
         crate::tools::cli::test_support::write_script(
             dir,
             stem,
-            &format!(
-                "#!/bin/sh\n: > \"$0.started\"\nprintf '%s' '{report}' > \"$4\"\nexit 0\n"
-            ),
+            &format!("#!/bin/sh\n: > \"$0.started\"\nprintf '%s' '{report}' > \"$4\"\nexit 0\n"),
             &format!(
                 "@echo off\r\ntype nul > \"%~f0.started\"\r\n> \"%~4\" echo {report}\r\nexit /b 0\r\n"
             ),
@@ -3670,10 +3676,12 @@ mod erc_report_shape_dispatch_tests {
         let body =
             assert_erc_failure(&missing, args.clone(), "plan_blocked", "Install KiCad 10").await;
         assert_eq!(body["error"]["operation"], "run_erc");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains(missing.to_str().unwrap()));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains(missing.to_str().unwrap())
+        );
 
         let failing_cli = |code, message: &str| {
             crate::tools::cli::test_support::write_script(
@@ -3729,10 +3737,12 @@ mod erc_report_shape_dispatch_tests {
             )
             .await;
             assert_eq!(body["error"]["field"], "output");
-            assert!(body["message"]
-                .as_str()
-                .unwrap()
-                .contains(output.to_str().unwrap()));
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(output.to_str().unwrap())
+            );
         }
         std::fs::set_permissions(&restricted, original).unwrap();
         assert_eq!(std::fs::read_to_string(output).unwrap(), "previous");
@@ -3898,10 +3908,12 @@ mod sheet_pin_geometry_dispatch_tests {
         assert_eq!(issue["sheet"], "child");
         assert_eq!(issue["pin"], "A");
         assert_eq!(issue["file"], "child.kicad_sch");
-        assert!(issue["schematic"]
-            .as_str()
-            .unwrap()
-            .ends_with("sheet_pin_edges.kicad_sch"));
+        assert!(
+            issue["schematic"]
+                .as_str()
+                .unwrap()
+                .ends_with("sheet_pin_edges.kicad_sch")
+        );
         assert_eq!(
             issue["stored_position"],
             json!({"x":101.6,"y":106.68,"rotation":0.0})
@@ -3917,10 +3929,12 @@ mod sheet_pin_geometry_dispatch_tests {
         ] {
             assert!((edge[field].as_f64().unwrap() - expected).abs() < 1e-6);
         }
-        assert!(issue["recovery"]
-            .as_str()
-            .unwrap()
-            .contains("edit_sheet_pin"));
+        assert!(
+            issue["recovery"]
+                .as_str()
+                .unwrap()
+                .contains("edit_sheet_pin")
+        );
     }
 
     #[tokio::test]
@@ -3976,7 +3990,7 @@ mod sheet_pin_geometry_dispatch_tests {
 mod ipc_uncertainty_dispatch_tests {
     use super::*;
     use crate::test_support::MockIpcServer;
-    use crate::tools::{pcb_board::board_mock::board_document, ServerConfig};
+    use crate::tools::{ServerConfig, pcb_board::board_mock::board_document};
     use copperpour_ipc::{builders::pack_any, proto::kiapi};
 
     #[tokio::test]
@@ -4380,8 +4394,8 @@ mod label_children_dispatch_tests {
 mod zone_deletion_dispatch_tests {
     use super::*;
     use crate::test_support::MockIpcServer;
-    use crate::tools::pcb_board::board_mock::board_document;
     use crate::tools::ServerConfig;
+    use crate::tools::pcb_board::board_mock::board_document;
     use copperpour_ipc::{builders::pack_any, proto::kiapi};
     use prost::Message;
     use std::collections::HashMap;
@@ -4947,12 +4961,16 @@ mod zone_deletion_dispatch_tests {
                 .any(|request| request.starts_with("items:")),
             "source-switch refusal must precede live zone inventory: {delete_requests:?}"
         );
-        assert!(!delete_requests
-            .iter()
-            .any(|request| request == "begin_commit"));
-        assert!(!delete_requests
-            .iter()
-            .any(|request| request.starts_with("delete:")));
+        assert!(
+            !delete_requests
+                .iter()
+                .any(|request| request == "begin_commit")
+        );
+        assert!(
+            !delete_requests
+                .iter()
+                .any(|request| request.starts_with("delete:"))
+        );
         assert!(state.delete_ids.is_empty());
     }
 
@@ -5043,11 +5061,13 @@ mod zone_deletion_dispatch_tests {
         let observed = body(&listing);
         assert_eq!(observed["source"], "saved_board");
         assert_eq!(observed["zones"].as_array().unwrap().len(), 2);
-        assert!(!observed["zones"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|zone| zone["uuid"] == TRACK_UUID));
+        assert!(
+            !observed["zones"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|zone| zone["uuid"] == TRACK_UUID)
+        );
 
         let result = call(
             &handler,
@@ -5139,10 +5159,12 @@ mod zone_deletion_dispatch_tests {
             state.delete_ids.is_empty(),
             "stale revision reached DeleteItems"
         );
-        assert!(!state
-            .requests
-            .iter()
-            .any(|request| request.starts_with("delete:")));
+        assert!(
+            !state
+                .requests
+                .iter()
+                .any(|request| request.starts_with("delete:"))
+        );
     }
 
     #[tokio::test]
@@ -5180,15 +5202,21 @@ mod zone_deletion_dispatch_tests {
         assert!(result.is_error, "closed-board observation must be refused");
         let state = state.lock().unwrap();
         let delete_requests = &state.requests[before_requests..];
-        assert!(!delete_requests
-            .iter()
-            .any(|request| request.starts_with("items:")));
-        assert!(!delete_requests
-            .iter()
-            .any(|request| request == "begin_commit"));
-        assert!(!delete_requests
-            .iter()
-            .any(|request| request.starts_with("delete:")));
+        assert!(
+            !delete_requests
+                .iter()
+                .any(|request| request.starts_with("items:"))
+        );
+        assert!(
+            !delete_requests
+                .iter()
+                .any(|request| request == "begin_commit")
+        );
+        assert!(
+            !delete_requests
+                .iter()
+                .any(|request| request.starts_with("delete:"))
+        );
         assert!(state.delete_ids.is_empty());
     }
 
@@ -5237,17 +5265,19 @@ mod zone_deletion_dispatch_tests {
                     .any(|request| request == "begin_commit"),
                 "{fault} passed the complete inventory/snapshot guard"
             );
-            assert!(!state
-                .requests
-                .iter()
-                .any(|request| request.starts_with("delete:")));
+            assert!(
+                !state
+                    .requests
+                    .iter()
+                    .any(|request| request.starts_with("delete:"))
+            );
             assert!(state.delete_ids.is_empty());
         }
     }
 
     #[tokio::test]
-    async fn served_zone_live_revision_change_inside_commit_skips_delete_and_failed_rollback_is_uncertain(
-    ) {
+    async fn served_zone_live_revision_change_inside_commit_skips_delete_and_failed_rollback_is_uncertain()
+     {
         for fail_rollback in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let board = dir.path().join("live.kicad_pcb");
@@ -5289,19 +5319,23 @@ mod zone_deletion_dispatch_tests {
                 if fail_rollback { "uncertain" } else { "failed" }
             );
             let state = state.lock().unwrap();
-            assert!(state
-                .requests
-                .iter()
-                .any(|request| request == "begin_commit"));
+            assert!(
+                state
+                    .requests
+                    .iter()
+                    .any(|request| request == "begin_commit")
+            );
             assert_eq!(
                 state.end_commit_actions,
                 vec![kiapi::common::commands::CommitAction::CmaDrop as i32],
                 "failed prewrite validation attempts rollback"
             );
-            assert!(!state
-                .requests
-                .iter()
-                .any(|request| request.starts_with("delete:")));
+            assert!(
+                !state
+                    .requests
+                    .iter()
+                    .any(|request| request.starts_with("delete:"))
+            );
             assert!(state.delete_ids.is_empty());
         }
     }
@@ -5407,18 +5441,26 @@ mod zone_deletion_dispatch_tests {
         assert_eq!(std::fs::read(&second).unwrap(), before_second);
         let state = state.lock().unwrap();
         let requests = &state.requests;
-        assert!(requests
-            .iter()
-            .any(|request| request == &format!("items:{second_path}")));
-        assert!(requests
-            .iter()
-            .any(|request| request == &format!("save:{second_path}")));
-        assert!(requests
-            .iter()
-            .any(|request| request == &format!("delete:{second_path}")));
-        assert!(!requests
-            .iter()
-            .any(|request| request.ends_with(&first_path)));
+        assert!(
+            requests
+                .iter()
+                .any(|request| request == &format!("items:{second_path}"))
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|request| request == &format!("save:{second_path}"))
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|request| request == &format!("delete:{second_path}"))
+        );
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.ends_with(&first_path))
+        );
         assert!(!state.deleted.contains(&first_path));
         assert!(state.deleted.contains(&second_path));
         assert_eq!(state.delete_ids, vec![rule_uuid]);
@@ -5702,9 +5744,11 @@ mod call_tool_tests {
         let handler = lazy_handler().await;
         let before = find_tools_listed_names(&handler).await;
         assert!(before.iter().any(|name| name == "find_tools"));
-        assert!(!before
-            .iter()
-            .any(|name| name == "update_pcb_from_schematic"));
+        assert!(
+            !before
+                .iter()
+                .any(|name| name == "update_pcb_from_schematic")
+        );
 
         let (is_error, exact) =
             find_tools_call(&handler, json!({"query": "  UPDATE_PCB_FROM_SCHEMATIC  "})).await;
@@ -5908,14 +5952,16 @@ mod call_tool_tests {
     #[tokio::test]
     async fn runs_a_tool_whose_toolset_is_not_loaded() {
         let handler = lazy_handler().await;
-        assert!(!handler
-            .inner
-            .context()
-            .router
-            .active_names()
-            .await
-            .iter()
-            .any(|name| name == "templates"));
+        assert!(
+            !handler
+                .inner
+                .context()
+                .router
+                .active_names()
+                .await
+                .iter()
+                .any(|name| name == "templates")
+        );
         let before = listed(&handler).await;
 
         let (via, status, kind) = handler
@@ -5925,14 +5971,16 @@ mod call_tool_tests {
             )
             .await;
         assert_eq!(listed(&handler).await, before, "tools/list must not change");
-        assert!(!handler
-            .inner
-            .context()
-            .router
-            .active_names()
-            .await
-            .iter()
-            .any(|name| name == "templates"));
+        assert!(
+            !handler
+                .inner
+                .context()
+                .router
+                .active_names()
+                .await
+                .iter()
+                .any(|name| name == "templates")
+        );
 
         handler.inner.context().router.load("templates").await;
         let (direct, direct_status, direct_kind) = handler
@@ -6143,7 +6191,12 @@ mod jsonrpc_notification_tests {
     async fn notification_tools_call_is_ignored_without_side_effects() {
         let handler = handler().await;
         assert!(
-            !handler.inner.context().router.is_active("manufacturing").await,
+            !handler
+                .inner
+                .context()
+                .router
+                .is_active("manufacturing")
+                .await,
             "manufacturing should start unloaded so load_toolset produces an observable side effect"
         );
 

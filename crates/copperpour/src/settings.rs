@@ -1,19 +1,19 @@
 mod client_setup;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use axum::{
+    Json, Router,
     extract::{Path as RoutePath, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{
-        sse::{Event, Sse},
         Html, IntoResponse, Response,
+        sse::{Event, Sse},
     },
     routing::{get, post},
-    Json, Router,
 };
 use copperpour_sexp::writer::{new_uuid, write_atomic_if_unchanged, write_new_atomic_verified};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, value::RawValue, Value};
+use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,

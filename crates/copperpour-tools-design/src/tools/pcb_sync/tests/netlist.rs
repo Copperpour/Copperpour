@@ -1098,7 +1098,9 @@ fn excluded_symbols_with_foreign_instances_resolve_to_this_hierarchy() {
         board_resistor("R3", Some("/d1a57d40-4f0f-47c4-b115-df592005a20b")),
         board_resistor(
             "R4",
-            Some("/8631f762-28ca-4b46-9a77-580c49a715b8/6fdcbd51-c009-4892-813a-cd643e2b2f7a/bc8b0001-33da-4719-a210-a76cec91947d"),
+            Some(
+                "/8631f762-28ca-4b46-9a77-580c49a715b8/6fdcbd51-c009-4892-813a-cd643e2b2f7a/bc8b0001-33da-4719-a210-a76cec91947d",
+            ),
         ),
     ]);
     let plan = plan_sync(&netlist, &design, &board);

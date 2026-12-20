@@ -486,19 +486,27 @@ async fn a_rename_is_ambiguous_on_a_sheet_placed_twice() {
 const NESTED_PAGES: [(&str, &str); 4] = [
     (
         "nested_pages.kicad_pro",
-        include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_pro"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_pro"
+        ),
     ),
     (
         "nested_pages.kicad_sch",
-        include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch"
+        ),
     ),
     (
         "bank.kicad_sch",
-        include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"
+        ),
     ),
     (
         "cell.kicad_sch",
-        include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/cell.kicad_sch"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/cell.kicad_sch"
+        ),
     ),
 ];
 
@@ -2234,11 +2242,13 @@ async fn edit_updates_shared_fields_on_every_unit() {
     );
     assert_eq!(result["value"], "NEW");
     assert_eq!(result["fields"]["MPN"], "A\\\"B");
-    assert!(result["units"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|unit| unit["fields"]["Value"] == "NEW" && unit["fields"]["MPN"] == "A\\\"B"));
+    assert!(
+        result["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|unit| unit["fields"]["Value"] == "NEW" && unit["fields"]["MPN"] == "A\\\"B")
+    );
     let source = std::fs::read_to_string(&path).unwrap();
     assert_eq!(source.matches("(property \"Value\" \"NEW\"").count(), 2);
     assert_eq!(
@@ -2273,9 +2283,11 @@ async fn remove_fields_deletes_a_field_from_every_unit() {
     assert_eq!(result["absent_fields"], json!([]));
     let units = result["units"].as_array().unwrap();
     assert_eq!(units.len(), 3);
-    assert!(units
-        .iter()
-        .all(|unit| unit["fields"].get("MPN").is_none() && unit["fields"]["LCSC"] == "C679002"));
+    assert!(
+        units
+            .iter()
+            .all(|unit| unit["fields"].get("MPN").is_none() && unit["fields"]["LCSC"] == "C679002")
+    );
 
     // KiCad 10.0.6 resaves this output byte for byte (provenance in
     // component_fields_kicad10.removed.README.md): U1's three MPN blocks
@@ -2830,12 +2842,14 @@ async fn rename_updates_rendered_and_netlist_references_on_every_unit() {
     );
     assert_eq!(result["reference"], "U9");
     assert_eq!(result["requested_reference"], "U1");
-    assert!(result["units"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|unit| unit["fields"]["Reference"] == "U9"
-            && unit["instance_references"] == json!(["U9"])));
+    assert!(
+        result["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|unit| unit["fields"]["Reference"] == "U9"
+                && unit["instance_references"] == json!(["U9"]))
+    );
     let source = std::fs::read_to_string(&path).unwrap();
     assert_eq!(source.matches("(property \"Reference\" \"U9\"").count(), 2);
     assert_eq!(source.matches("(reference \"U9\")").count(), 2);
@@ -2860,11 +2874,13 @@ async fn annotation_repairs_a_field_missing_from_one_unit() {
     );
     assert_eq!(result["updated_units"], 1);
     assert_eq!(result["added_units"], 1);
-    assert!(result["units"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|unit| unit["fields"]["Note"] == "NEW"));
+    assert!(
+        result["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|unit| unit["fields"]["Note"] == "NEW")
+    );
     let source = std::fs::read_to_string(&path).unwrap();
     assert_eq!(source.matches("(property \"Note\" \"NEW\"").count(), 2);
 }
@@ -2890,11 +2906,13 @@ async fn grouping_adds_one_property_to_every_unit() {
         result["components"][0]["schematic"],
         path.display().to_string()
     );
-    assert!(result["components"][0]["units"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|unit| unit["fields"]["Group"] == "Logic"));
+    assert!(
+        result["components"][0]["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|unit| unit["fields"]["Group"] == "Logic")
+    );
     let source = std::fs::read_to_string(&path).unwrap();
     assert_eq!(source.matches("(property \"Group\" \"Logic\"").count(), 2);
 }
@@ -2912,16 +2930,20 @@ async fn pin_locations_include_every_units_real_placement() {
     );
     assert_eq!(result["unit_count"], 2);
     assert_eq!(result["pins"].as_array().unwrap().len(), 2);
-    assert!(result["pins"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|pin| pin["number"] == "1" && pin["unit"] == 1 && pin["y"] == 100.0));
-    assert!(result["pins"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|pin| pin["number"] == "2" && pin["unit"] == 2 && pin["y"] == 120.0));
+    assert!(
+        result["pins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|pin| pin["number"] == "1" && pin["unit"] == 1 && pin["y"] == 100.0)
+    );
+    assert!(
+        result["pins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|pin| pin["number"] == "2" && pin["unit"] == 2 && pin["y"] == 120.0)
+    );
 }
 
 #[tokio::test]
@@ -2940,11 +2962,13 @@ async fn component_summary_lists_every_placement() {
         result["unit_count"].as_u64().unwrap() as usize,
         result["units"].as_array().unwrap().len()
     );
-    assert!(result["units"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|unit| unit["unit"] == 2 && unit["y"] == 120.0));
+    assert!(
+        result["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|unit| unit["unit"] == 2 && unit["y"] == 120.0)
+    );
 }
 
 #[tokio::test]
@@ -3036,9 +3060,11 @@ async fn replace_changes_every_unit_and_preserves_unit_numbers() {
             .collect::<Vec<_>>(),
         vec![1, 2]
     );
-    assert!(placed
-        .iter()
-        .all(|instance| instance.lib_id == "Test:DUAL_NEW"));
+    assert!(
+        placed
+            .iter()
+            .all(|instance| instance.lib_id == "Test:DUAL_NEW")
+    );
 }
 
 #[tokio::test]
@@ -3496,8 +3522,10 @@ fn a_post_commit_verification_failure_says_the_file_may_have_changed() {
     let body: serde_json::Value = serde_json::from_str(text).unwrap();
     assert_eq!(body["error"]["path"], path.display().to_string());
     assert_eq!(body["error"]["operation"], "edit_schematic_component");
-    assert!(body["message"]
-        .as_str()
-        .unwrap()
-        .contains("may have changed"));
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("may have changed")
+    );
 }

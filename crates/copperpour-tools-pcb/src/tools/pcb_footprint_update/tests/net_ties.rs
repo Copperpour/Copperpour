@@ -146,8 +146,9 @@ fn a_changed_net_tie_group_plans_net_ties_alone() {
 /// refresh still refuses, is left out of the library here.
 #[test]
 fn kicad_reports_a_placed_net_tie_as_the_refresh_builds_it() {
-    let source =
-        include_str!("../../../../../copperpour-core/tests/fixtures/issue_300_antenova_sr4g013_kicad10.kicad_mod");
+    let source = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/issue_300_antenova_sr4g013_kicad10.kicad_mod"
+    );
     let start = source.find("\t(zone\n").unwrap();
     let end = start + source[start..].find("\n\t)\n").unwrap() + "\n\t)\n".len();
     let without_zone = format!("{}{}", &source[..start], &source[end..]);
@@ -190,9 +191,11 @@ fn kicad_10_0_0_refuses_a_net_tie_refresh() {
             plan.diagnostics
         );
         assert_eq!(plan.status, PlanStatus::Ready, "{}", version.full_version);
-        assert!(plan.changes[0]
-            .changed_domains
-            .contains(&ChangedDomain::NetTies));
+        assert!(
+            plan.changes[0]
+                .changed_domains
+                .contains(&ChangedDomain::NetTies)
+        );
     }
     let plan = plan_on(&kicad(10, 0, 0), "Test:Socket", KICAD_LIBRARY_FOOTPRINT);
     assert!(
@@ -231,11 +234,13 @@ fn a_malformed_net_tie_group_refuses_the_refresh() {
         "{}",
         plan.skipped_footprints[0].message
     );
-    assert!(ReplacementFootprint::parse(
-        NET_TIE_3_THT_ID,
-        &net_tie_3_with("(net_tie_pad_groups \"1,2\")")
-    )
-    .is_err());
+    assert!(
+        ReplacementFootprint::parse(
+            NET_TIE_3_THT_ID,
+            &net_tie_3_with("(net_tie_pad_groups \"1,2\")")
+        )
+        .is_err()
+    );
 }
 
 /// A board holding NT1 placed from the stock net tie, beside a library

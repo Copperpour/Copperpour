@@ -14,18 +14,18 @@ use crate::tool;
 use crate::tools::pcb_board::canonical_copper_layer;
 use crate::tools::pcb_board_outline::{beyond_board_limit, board_coordinate_nm};
 use crate::tools::{
-    get_path, invalid_arg, ipc_failure_result, opt_bool_flag, with_bound_board_ipc_classified,
-    BoardAccess, BoardBinding, ToolContext, ToolDef,
+    BoardAccess, BoardBinding, ToolContext, ToolDef, get_path, invalid_arg, ipc_failure_result,
+    opt_bool_flag, with_bound_board_ipc_classified,
 };
-use copperpour_ipc::builders::{self, nm_to_mm, RuleAreaSpec};
+use copperpour_ipc::builders::{self, RuleAreaSpec, nm_to_mm};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::proto::kiapi::board::types::{
-    zone::Settings as ZoneSettings, BoardLayer, RuleAreaSettings, Zone, ZoneType,
+    BoardLayer, RuleAreaSettings, Zone, ZoneType, zone::Settings as ZoneSettings,
 };
-use copperpour_ipc::proto::kiapi::common::types::{poly_line_node::Geometry, DocumentSpecifier};
+use copperpour_ipc::proto::kiapi::common::types::{DocumentSpecifier, poly_line_node::Geometry};
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
@@ -36,8 +36,7 @@ pub(super) const REFILL_SETTLE_DELAY: Duration = Duration::from_millis(500);
 pub(super) const REFILL_POLL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Export-profile guidance for callers creating rule areas.
-pub(crate) const FREEROUTING_RULE_AREA_WARNING: &str =
-    "Freerouting supports straight, netless rule areas on copper layers with whole-micrometre \
+pub(crate) const FREEROUTING_RULE_AREA_WARNING: &str = "Freerouting supports straight, netless rule areas on copper layers with whole-micrometre \
      vertices: tracks/vias keep-outs become DSN keep-outs, and pour/pad/footprint-only areas \
      are left out of the DSN and enforced by refill and DRC after apply. export_specctra_dsn \
      refuses enabled placement, cutouts and arc edges.";
@@ -184,7 +183,7 @@ async fn handle_add_rule_area(
                 result,
                 board_path.display().to_string(),
                 "pre_ipc",
-            ))
+            ));
         }
     };
 
@@ -199,7 +198,7 @@ async fn handle_add_rule_area(
                 crate::tools::malformed_reply_result(&error.to_string()),
                 board_target,
                 "ipc",
-            ))
+            ));
         }
         live => live?,
     };
@@ -439,13 +438,13 @@ pub(super) fn parse_layers(args: &Value) -> Result<LayerSelection, CallToolResul
             return Err(invalid_arg(
                 "layers",
                 "must contain at least one copper layer or '*.Cu'",
-            ))
+            ));
         }
         _ => {
             return Err(invalid_arg(
                 "layers",
                 "missing or not a non-empty array of copper layer names",
-            ))
+            ));
         }
     };
 
@@ -671,7 +670,7 @@ fn execute_live(
                 kiid: Some(kiid),
                 reason: format!("post-commit readback failed: {error:#}"),
                 observed: None,
-            })
+            });
         }
     };
 
@@ -805,7 +804,7 @@ fn decode_observed_rule_area(zone: &Zone) -> Result<ObservedRuleArea, String> {
         _ => {
             return Err(format!(
                 "rule area '{uuid}' read back without RuleAreaSettings"
-            ))
+            ));
         }
     };
 
@@ -868,7 +867,7 @@ fn extract_outline_points(zone: &Zone, uuid: &str) -> Result<Vec<(i64, i64)>, St
             other => {
                 return Err(format!(
                     "rule area '{uuid}' read back with non-point outline geometry {other:?}"
-                ))
+                ));
             }
         }
     }
@@ -1115,8 +1114,8 @@ mod tests {
     use crate::mcp::error::extract_error_kind;
     use crate::mcp::handler::McpHandler;
     use crate::test_support::MockIpcServer;
-    use crate::tools::pcb_board::board_mock::board_document;
     use crate::tools::ServerConfig;
+    use crate::tools::pcb_board::board_mock::board_document;
     use kiapi::common::commands as cmd;
     use kiapi::common::types::{ItemRequestStatus, Kiid};
     use kiapi::common::{ApiRequest, ApiResponse, ApiResponseStatus, ApiStatusCode};
@@ -1542,9 +1541,10 @@ mod tests {
             assert!(def.description.contains(detail), "{detail}");
             assert!(FREEROUTING_RULE_AREA_WARNING.contains(detail), "{detail}");
         }
-        assert!(def
-            .description
-            .contains("refuses without modifying the file"));
+        assert!(
+            def.description
+                .contains("refuses without modifying the file")
+        );
     }
 
     #[tokio::test]
@@ -1602,12 +1602,14 @@ mod tests {
         assert_eq!(extract_error_kind(&res).as_deref(), Some("wrong_document"));
         assert_eq!(body(&res)["outcome"]["status"], "failed");
         assert!(state.lock().unwrap().committed_zones.is_empty());
-        assert!(!state
-            .lock()
-            .unwrap()
-            .sent_commands
-            .iter()
-            .any(|c| c == "CreateItems"));
+        assert!(
+            !state
+                .lock()
+                .unwrap()
+                .sent_commands
+                .iter()
+                .any(|c| c == "CreateItems")
+        );
     }
 
     #[tokio::test]
@@ -1638,12 +1640,14 @@ mod tests {
         assert_eq!(json["error"]["field"], "layers");
         assert!(json["error"]["reason"].as_str().unwrap().contains("In1.Cu"));
         assert_eq!(json["outcome"]["status"], "failed");
-        assert!(!state
-            .lock()
-            .unwrap()
-            .sent_commands
-            .iter()
-            .any(|c| c == "BeginCommit" || c == "CreateItems"));
+        assert!(
+            !state
+                .lock()
+                .unwrap()
+                .sent_commands
+                .iter()
+                .any(|c| c == "BeginCommit" || c == "CreateItems")
+        );
     }
 
     #[tokio::test]
@@ -1699,12 +1703,14 @@ mod tests {
         assert!(guidance.contains("whole-micrometre"));
         assert!(guidance.contains("tracks/vias"));
         assert!(guidance.contains("pour/pad/footprint-only areas are left out of the DSN"));
-        assert!(state
-            .lock()
-            .unwrap()
-            .sent_commands
-            .iter()
-            .any(|c| c == "RefillZones"));
+        assert!(
+            state
+                .lock()
+                .unwrap()
+                .sent_commands
+                .iter()
+                .any(|c| c == "RefillZones")
+        );
     }
 
     #[tokio::test]
@@ -1911,10 +1917,12 @@ mod tests {
         assert_eq!(json["refill_completed"], false);
         assert_eq!(json["copper_zones_filled"], false);
         assert_eq!(json["outcome"]["status"], "partial");
-        assert!(json["diagnostic"]
-            .as_str()
-            .unwrap()
-            .contains("applied, but zone refill failed"));
+        assert!(
+            json["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("applied, but zone refill failed")
+        );
     }
 
     #[tokio::test]
@@ -1978,12 +1986,14 @@ mod tests {
         let json = body(&res);
         assert_eq!(json["outcome"]["status"], "uncertain");
         assert!(json["uuid"].as_str().is_some());
-        assert!(state
-            .lock()
-            .unwrap()
-            .sent_commands
-            .iter()
-            .any(|c| c == "RefillZones"));
+        assert!(
+            state
+                .lock()
+                .unwrap()
+                .sent_commands
+                .iter()
+                .any(|c| c == "RefillZones")
+        );
     }
 
     #[test]

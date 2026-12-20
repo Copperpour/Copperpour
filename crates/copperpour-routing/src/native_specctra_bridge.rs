@@ -12,7 +12,7 @@
 use std::path::Path;
 #[cfg(feature = "native-bridge")]
 use {
-    anyhow::{bail, Context, Result},
+    anyhow::{Context, Result, bail},
     reqwest::Url,
     serde::{Deserialize, Serialize},
     std::path::PathBuf,
@@ -26,8 +26,7 @@ const MAX_DSN_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Why no bridge is tried in a build without the `native-bridge` feature.
 #[cfg(not(feature = "native-bridge"))]
-pub const NOT_IN_THIS_BUILD: &str =
-    "this build of Copperpour has no native Specctra bridge (built without the 'native-bridge' feature)";
+pub const NOT_IN_THIS_BUILD: &str = "this build of Copperpour has no native Specctra bridge (built without the 'native-bridge' feature)";
 
 #[derive(Debug, Clone)]
 #[cfg_attr(not(feature = "native-bridge"), allow(dead_code))]
@@ -406,9 +405,11 @@ mod tests {
     #[test]
     fn discovery_is_empty_for_a_missing_directory() {
         let temp = tempfile::tempdir().unwrap();
-        assert!(registrations(&temp.path().join("missing"))
-            .unwrap()
-            .is_empty());
+        assert!(
+            registrations(&temp.path().join("missing"))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -449,13 +450,16 @@ mod tests {
                 let mut request = vec![0u8; 16 * 1024];
                 let count = stream.read(&mut request).await.unwrap();
                 let request = String::from_utf8_lossy(&request[..count]);
-                assert!(request
-                    .to_ascii_lowercase()
-                    .contains("authorization: bearer tttttttttttttttttttttttttttttttt"));
+                assert!(
+                    request
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer tttttttttttttttttttttttttttttttt")
+                );
                 let body = response.to_string();
                 let reply = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(), body
+                    body.len(),
+                    body
                 );
                 stream.write_all(reply.as_bytes()).await.unwrap();
             }

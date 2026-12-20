@@ -32,19 +32,18 @@ pub(in crate::tools) use graphics::{
 pub use info::unavailable_item_class;
 pub(in crate::tools) use layers::{board_layer_arg, canonical_copper_layer, copper_layer_arg};
 pub use write_gate::{
-    attempt_ipc_write, attempt_ipc_write_naming, preflight_refusal_kind,
-    refuse_if_board_open_in_kicad, unready, write_project_if_unchanged, BoardWrite,
-    UNREADY_STATUSES,
+    BoardWrite, UNREADY_STATUSES, attempt_ipc_write, attempt_ipc_write_naming,
+    preflight_refusal_kind, refuse_if_board_open_in_kicad, unready, write_project_if_unchanged,
 };
 pub(crate) use write_gate::{
-    attempt_ipc_write_in, preflight_refusal_result, refuse_if_project_locked_by_kicad,
-    write_board_edits, NoLiveBoard, FILE_ONLY_EDIT_WARNING,
+    FILE_ONLY_EDIT_WARNING, NoLiveBoard, attempt_ipc_write_in, preflight_refusal_result,
+    refuse_if_project_locked_by_kicad, write_board_edits,
 };
 pub(crate) use zones::{
-    add_zone_impl, zone_schema, IslandRemoval, PadConnection, MAX_MIN_ISLAND_AREA_MM2,
+    IslandRemoval, MAX_MIN_ISLAND_AREA_MM2, PadConnection, add_zone_impl, zone_schema,
 };
 
-use graphics::{handle_delete_graphics, GRAPHIC_KINDS};
+use graphics::{GRAPHIC_KINDS, handle_delete_graphics};
 use info::{handle_get_board_extents, handle_get_board_info};
 use layers::{handle_add_layer, handle_get_layer_list, handle_set_active_layer};
 use mounting_hole::handle_add_mounting_hole;
@@ -55,10 +54,10 @@ use text::handle_add_board_text;
 use zones::handle_add_zone;
 
 use crate::tool;
+use crate::tools::PAPER_SIZES;
+use crate::tools::ToolDef;
 use crate::tools::board_source;
 use crate::tools::title_block_args;
-use crate::tools::ToolDef;
-use crate::tools::PAPER_SIZES;
 use serde_json::json;
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────

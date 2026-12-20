@@ -11,7 +11,7 @@
 
 pub(crate) mod jlcpcb;
 
-use crate::tools::{cli, ToolContext};
+use crate::tools::{ToolContext, cli};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -459,9 +459,11 @@ mod tests {
         assert!(!native.bom_excludes_dnp());
         assert!(jlcpcb.bom_excludes_dnp());
         assert!(native.after_upload().is_none());
-        assert!(jlcpcb
-            .after_upload()
-            .is_some_and(|then| then.contains("Component Placements")));
+        assert!(
+            jlcpcb
+                .after_upload()
+                .is_some_and(|then| then.contains("Component Placements"))
+        );
     }
 
     /// JLCPCB checks the written BOM and compares it with the CPL; KiCad's
@@ -491,9 +493,11 @@ mod tests {
 
         let cpl = BTreeSet::from(["R1".to_string(), "R2".to_string()]);
         let bom_refs = BTreeSet::from(["R1".to_string()]);
-        assert!(jlcpcb
-            .designator_mismatch(&cpl, &bom_refs)
-            .is_some_and(|warning| warning.contains("R2")));
+        assert!(
+            jlcpcb
+                .designator_mismatch(&cpl, &bom_refs)
+                .is_some_and(|warning| warning.contains("R2"))
+        );
         assert_eq!(jlcpcb.designator_mismatch(&cpl, &cpl), None);
         assert_eq!(native.designator_mismatch(&cpl, &bom_refs), None);
     }

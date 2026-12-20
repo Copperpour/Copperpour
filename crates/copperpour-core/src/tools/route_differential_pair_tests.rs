@@ -15,13 +15,13 @@
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::CallToolResult;
 use crate::test_support::MockIpcServer;
-use crate::tools::pcb_board::board_mock::board_document;
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::board_document;
 use copperpour_ipc::builders::{distance, net, pack_any, vec2};
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, Track};
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 

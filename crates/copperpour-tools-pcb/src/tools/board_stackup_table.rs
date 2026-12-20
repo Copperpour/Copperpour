@@ -11,32 +11,32 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_stackup_set::{
-    copper_stack, read_stack_raw, CANONICAL_LAYERS_VERSION, DIELECTRIC_EPSILON_R,
-    DIELECTRIC_LOSS_TANGENT, DIELECTRIC_MATERIAL, MASK_EPSILON_R, MASK_THICKNESS_NM,
+    CANONICAL_LAYERS_VERSION, DIELECTRIC_EPSILON_R, DIELECTRIC_LOSS_TANGENT, DIELECTRIC_MATERIAL,
+    MASK_EPSILON_R, MASK_THICKNESS_NM, copper_stack, read_stack_raw,
 };
 use crate::tools::pcb_board::{
-    attempt_ipc_write_in, board_layer_arg, entry_indent, read_saved_board_for, write_board_edits,
-    BoardWrite,
+    BoardWrite, attempt_ipc_write_in, board_layer_arg, entry_indent, read_saved_board_for,
+    write_board_edits,
 };
 use crate::tools::{
-    get_path, invalid_arg, mm_text, mutation_outcome_uncertain, require_f64, BoardAccess,
-    ToolContext, ToolDef,
+    BoardAccess, ToolContext, ToolDef, get_path, invalid_arg, mm_text, mutation_outcome_uncertain,
+    require_f64,
 };
 use copperpour_ipc::builders::{
-    self, build_board_table, mm_to_nm, nm_to_mm, pack_any, BoardTableCellSpec, BoardTableSpec,
-    BOARD_TABLE_BORDER_WIDTH_NM, BOARD_TABLE_CELL_MARGIN_NM, BOARD_TABLE_DATA_STROKE_NM,
-    BOARD_TABLE_HEADER_STROKE_NM, BOARD_TABLE_TEXT_SIZE_NM,
+    self, BOARD_TABLE_BORDER_WIDTH_NM, BOARD_TABLE_CELL_MARGIN_NM, BOARD_TABLE_DATA_STROKE_NM,
+    BOARD_TABLE_HEADER_STROKE_NM, BOARD_TABLE_TEXT_SIZE_NM, BoardTableCellSpec, BoardTableSpec,
+    build_board_table, mm_to_nm, nm_to_mm, pack_any,
 };
 use copperpour_ipc::client::{
     ApiStatusError, CreateItemRejection, IpcOutcomeUnknown, ItemRejection, KiCadIpcClient,
 };
 use copperpour_ipc::proto::kiapi;
 use copperpour_sexp::layers;
-use copperpour_sexp::parser::{parse_sexp, SexpNode};
+use copperpour_sexp::parser::{SexpNode, parse_sexp};
 use copperpour_sexp::title_block::quote;
-use copperpour_sexp::writer::{new_uuid, read_consistent, SexpEdit};
+use copperpour_sexp::writer::{SexpEdit, new_uuid, read_consistent};
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -955,11 +955,7 @@ fn trim_decimal(mut s: String) -> String {
             s.pop();
         }
     }
-    if s == "-0" {
-        "0".to_string()
-    } else {
-        s
-    }
+    if s == "-0" { "0".to_string() } else { s }
 }
 
 fn format_unscaled(val: f64) -> String {

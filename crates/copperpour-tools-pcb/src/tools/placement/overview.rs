@@ -15,14 +15,14 @@
 //! ratsnest draws for an unrouted net. Routed copper is not considered: this
 //! describes the placement, not the routing.
 
-use super::{live_or_saved_board, ObservedBoardSnapshot};
+use super::{ObservedBoardSnapshot, live_or_saved_board};
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source::{self, BoardSource};
 use crate::tools::pcb_routing::wildcard_matches;
-use crate::tools::{get_path, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, get_path};
 use copperpour_sexp::board::{
-    board_outline_shape, footprint_courtyards, FootprintCourtyard, PadSite, PcbConnectivityIndex,
+    FootprintCourtyard, PadSite, PcbConnectivityIndex, board_outline_shape, footprint_courtyards,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

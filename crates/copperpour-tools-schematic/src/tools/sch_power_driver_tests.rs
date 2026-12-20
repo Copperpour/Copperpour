@@ -1,9 +1,9 @@
-use super::{cleanup_net_graph, net_graph_for, snapshot_net_graph, NetGraph};
+use super::{NetGraph, cleanup_net_graph, net_graph_for, snapshot_net_graph};
 use crate::mcp::handler::McpHandler;
-use crate::tools::power_witness::{rows, string_column, Witness};
 use crate::tools::ServerConfig;
+use crate::tools::power_witness::{Witness, rows, string_column};
 use copperpour_sexp::schematic::{extract_all_net_labels, extract_wires, read_schematic};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 async fn handler() -> McpHandler {
@@ -475,7 +475,7 @@ async fn pin_derived_names_use_the_selected_alternate_type() {
 fn an_inactive_power_pin_and_a_hidden_passive_alternate_cannot_supply_a_name() {
     use super::{PinNetNames, UnitNotation};
     use copperpour_sexp::schematic::extract_placed_pins;
-    use copperpour_sexp::{parse_sexp, SexpNode};
+    use copperpour_sexp::{SexpNode, parse_sexp};
 
     // Small parser-level witness: no full schematic fixture or file mutation.
     let lib = parse_sexp(

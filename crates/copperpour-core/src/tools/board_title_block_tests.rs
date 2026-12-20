@@ -10,12 +10,12 @@
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::CallToolResult;
 use crate::test_support::MockIpcServer;
-use crate::tools::pcb_board::board_mock::board_document;
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::board_document;
 use copperpour_ipc::builders::pack_any;
 use copperpour_ipc::proto::kiapi;
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -209,10 +209,12 @@ async fn refusals_leave_the_board_untouched() {
         refusal["error"]["capability"], "unrepresentable_title_block",
         "{refusal}"
     );
-    assert!(refusal["message"]
-        .as_str()
-        .unwrap()
-        .contains("repeats revision"));
+    assert!(
+        refusal["message"]
+            .as_str()
+            .unwrap()
+            .contains("repeats revision")
+    );
     assert_eq!(std::fs::read_to_string(&board).unwrap(), repeated);
 }
 
@@ -356,7 +358,7 @@ fn live_kicad(board: &Path, behaviour: SetBehaviour) -> LiveKiCad {
                             }),
                             header: None,
                             message: None,
-                        }
+                        };
                     }
                     SetBehaviour::DropComment9 => sent.comment9.clear(),
                     SetBehaviour::Store => {}
@@ -436,12 +438,14 @@ async fn a_live_value_already_stored_sends_no_write() {
     assert!(!result.is_error, "{}", body(&result));
     assert_eq!(body(&result)["changed"], json!([]));
     assert_eq!(body(&result)["undo"], Value::Null);
-    assert!(kicad
-        .requests
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|(command, _)| *command == "get"));
+    assert!(
+        kicad
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(command, _)| *command == "get")
+    );
 }
 
 #[tokio::test]
@@ -489,12 +493,14 @@ async fn a_live_noop_under_an_unresolved_commit_is_ipc_outcome_unknown() {
         assert!(reporter.list_pending().is_empty(), "{body}");
         assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0, "{body}");
     }
-    assert!(kicad
-        .requests
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|(command, _)| *command == "get"));
+    assert!(
+        kicad
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(command, _)| *command == "get")
+    );
 }
 
 #[tokio::test]

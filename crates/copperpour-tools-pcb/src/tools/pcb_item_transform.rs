@@ -2,18 +2,18 @@
 //! lines are cited at 10.0.6.
 
 use super::pcb_board::{preflight_refusal_kind, preflight_refusal_result};
-use super::pcb_copper_check::{self, footprint_reference, MovedCopper, PoseRequest};
+use super::pcb_copper_check::{self, MovedCopper, PoseRequest, footprint_reference};
 use super::pcb_via_positions::{blocked, envelope, point, snapshot, stale, uncertain, with_key};
 use crate::hex::encode_hex;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    get_path, invalid_arg, ipc_failure_result, opt_bool_flag, require_array, require_f64,
-    with_bound_board_ipc_classified, BoardAccess, BoardBinding, ToolContext, ToolDef,
+    BoardAccess, BoardBinding, ToolContext, ToolDef, get_path, invalid_arg, ipc_failure_result,
+    opt_bool_flag, require_array, require_f64, with_bound_board_ipc_classified,
 };
 use copperpour_ipc::builders::{any_is, any_type_name, nm_to_mm, pack_any};
 use copperpour_ipc::client::{
-    diff_nodes, IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient, DIFF_NODES_LIMIT,
+    DIFF_NODES_LIMIT, IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient, diff_nodes,
 };
 use copperpour_ipc::proto::kiapi::{
     board::types::{
@@ -21,19 +21,19 @@ use copperpour_ipc::proto::kiapi::{
         ReferencePoint, Track, Via, Zone, ZoneType,
     },
     common::types::{
-        graphic_shape::Geometry, poly_line_node, Angle, DocumentSpecifier, KiCadObjectType as Kot,
-        Kiid, LockedState, PolySet, TextAttributes, Vector2,
+        Angle, DocumentSpecifier, KiCadObjectType as Kot, Kiid, LockedState, PolySet,
+        TextAttributes, Vector2, graphic_shape::Geometry, poly_line_node,
     },
 };
 use copperpour_ipc::transform::{
-    keep_footprint_text_upright, normalize_deg, rotate_point, transform_board_graphic,
-    transform_board_text_box, transform_footprint_children, transform_zone, within_a_turn, Xform,
+    Xform, keep_footprint_text_upright, normalize_deg, rotate_point, transform_board_graphic,
+    transform_board_text_box, transform_footprint_children, transform_zone, within_a_turn,
 };
 use copperpour_ipc::types::IpcFootprintPlacement;
 use copperpour_ipc::{IpcFailure, PreflightRefusal};
 use copperpour_sexp::SexpNode;
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -248,7 +248,7 @@ fn parse(args: &Value) -> Refusal<Request> {
         (None, Some(_), None) => return Err(invalid_arg("origin", "required with rotation")),
         (None, None, Some(_)) => return Err(invalid_arg("rotation", "required with origin")),
         (None, None, None) => {
-            return Err(invalid_arg("offset", "required, or rotation with origin"))
+            return Err(invalid_arg("offset", "required, or rotation with origin"));
         }
     };
     Ok(Request {
@@ -1398,7 +1398,7 @@ fn owned_group_reasons(tree: &SexpNode, targets: &Items) -> Vec<String> {
         Err(error) => {
             return vec![format!(
                 "could not verify footprint group ownership: {error}"
-            )]
+            )];
         }
     };
     footprints
@@ -2079,10 +2079,12 @@ fn apply(
         let mut body = rows(targets, &touched, seen);
         body["copper_check"] = check.report();
         body["boundary_connection_count"] = json!(connections.len());
-        body["boundary_connections"] = json!(connections
-            .iter()
-            .take(SHOWN_BOUNDARY_CONNECTIONS)
-            .collect::<Vec<_>>());
+        body["boundary_connections"] = json!(
+            connections
+                .iter()
+                .take(SHOWN_BOUNDARY_CONNECTIONS)
+                .collect::<Vec<_>>()
+        );
         if connections.len() > SHOWN_BOUNDARY_CONNECTIONS {
             body["boundary_connections_truncated"] = json!(true);
         }
@@ -2228,7 +2230,7 @@ fn apply(
             return Ok(uncertain(
                 &named,
                 format!("committed items cannot be read back: {error:#}"),
-            ))
+            ));
         }
     };
     let mut seen = held.clone();

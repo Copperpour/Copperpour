@@ -8,8 +8,8 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    extension_is, get_path, invalid_arg, require_array, with_bound_board_ipc_classified,
-    BoardBinding, ToolContext, ToolDef,
+    BoardBinding, ToolContext, ToolDef, extension_is, get_path, invalid_arg, require_array,
+    with_bound_board_ipc_classified,
 };
 use anyhow::Context;
 use serde_json::json;
@@ -1224,7 +1224,7 @@ async fn handle_export_specctra_dsn(
             ));
         }
         Err(error) => {
-            return Err(error).with_context(|| format!("resolve board {}", board_path.display()))
+            return Err(error).with_context(|| format!("resolve board {}", board_path.display()));
         }
     };
     // Custom rules are not carried in the DSN. A file whose every rule binds
@@ -1258,7 +1258,9 @@ async fn handle_export_specctra_dsn(
                 custom_rules_path.display()
             );
             return Ok(specctra_export_blocked(
-                format!("Specctra export refused: {reason}; native export cannot bypass this check. Fix any parse errors first."),
+                format!(
+                    "Specctra export refused: {reason}; native export cannot bypass this check. Fix any parse errors first."
+                ),
                 vec![reason],
             ));
         }
@@ -1354,7 +1356,9 @@ async fn handle_export_specctra_dsn(
                 Err(error) => {
                     let reason = format!("{error:#}");
                     return Ok(specctra_export_blocked(
-                        format!("KiCad native Specctra export was required but its semantic validation failed: {reason}"),
+                        format!(
+                            "KiCad native Specctra export was required but its semantic validation failed: {reason}"
+                        ),
                         vec![reason],
                     ));
                 }
@@ -2009,10 +2013,12 @@ mod fabrication_option_tests {
             .into_iter()
             .find(|tool| tool.name == "export_gerber")
             .unwrap();
-        assert!(gerber.input_schema["properties"]["layers"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("auto-select"));
+        assert!(
+            gerber.input_schema["properties"]["layers"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("auto-select")
+        );
 
         let position = tools::<crate::tools::Standalone>()
             .into_iter()
@@ -2073,7 +2079,7 @@ mod default_plot_layers_tests {
     use super::*;
 
     use crate::tools::ServerConfig;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     /// The promised front view, bottom layer first; restated here rather than
     /// read from the code. `kicad-cli` 10.0.6 plots this fixture with these
@@ -2201,11 +2207,11 @@ mod default_plot_layers_tests {
 #[cfg(test)]
 mod specctra_roundrect_served_tests {
 
-    use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
     use crate::tools::ServerConfig;
+    use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
     use copperpour_ipc::builders::pack_any;
     use copperpour_ipc::proto::kiapi;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     const STOCK_ROUNDRECT: &str =
         include_str!("../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.kicad_pcb");
@@ -2439,17 +2445,18 @@ mod specctra_roundrect_served_tests {
 mod specctra_rotation_served_tests {
 
     use crate::specctra::test_pin_rotations as pin_rotations;
-    use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
     use crate::tools::ServerConfig;
+    use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
     use copperpour_ipc::builders::{distance, pack_any, vec2};
     use copperpour_ipc::proto::kiapi;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     const ROTATED: &str = include_str!(
         "../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.kicad_pcb"
     );
-    const ROTATED_NATIVE: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn");
+    const ROTATED_NATIVE: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn"
+    );
 
     /// KiCad's default netclass: 0.2 mm track and clearance, 0.6/0.3 mm via.
     fn default_class() -> kiapi::common::project::NetClass {
@@ -2660,11 +2667,11 @@ mod specctra_rotation_served_tests {
 #[cfg(test)]
 mod specctra_padstack_served_tests {
 
-    use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
     use crate::tools::ServerConfig;
+    use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
     use copperpour_ipc::builders::{distance, net, pack_any, vec2};
     use copperpour_ipc::proto::kiapi;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     const FRONT_INNER_BACK: &str = include_str!(
         "../../../copperpour-core/tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb"
@@ -2765,10 +2772,12 @@ mod specctra_padstack_served_tests {
             let error: Value = serde_json::from_str(text).unwrap();
             assert_eq!(error["error"]["kind"], "plan_blocked", "{mode}: {text}");
             assert_eq!(error["error"]["operation"], "export_specctra_dsn");
-            assert!(error["message"]
-                .as_str()
-                .unwrap()
-                .contains("route it in KiCad"));
+            assert!(
+                error["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("route it in KiCad")
+            );
             assert!(
                 error["error"]["reasons"][0]
                     .as_str()
@@ -2791,7 +2800,7 @@ mod specctra_padstack_served_tests {
 
     #[test]
     fn check_3d_models_resolves_real_embedded_models_in_either_owner() {
-        use copperpour_sexp::{parse_sexp, SexpNode};
+        use copperpour_sexp::{SexpNode, parse_sexp};
         fn without_embedded(mut node: SexpNode) -> SexpNode {
             if let SexpNode::List(children) = &mut node {
                 children.retain(|n| n.head() != Some("embedded_files"));
@@ -2885,10 +2894,12 @@ mod specctra_padstack_served_tests {
                     "${KICAD8_3DMODEL_DIR}/LED_SMD.3dshapes/LED_Wurth_150044M155260.wrl"
                 );
             }
-            assert!(broken.iter().all(|m| !m["model_path"]
-                .as_str()
-                .unwrap()
-                .starts_with("kicad-embed://")));
+            assert!(broken.iter().all(|m| {
+                !m["model_path"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("kicad-embed://")
+            }));
             if include_dnp {
                 assert_eq!(parsed["skipped_dnp"], 0);
             } else {
@@ -2923,7 +2934,7 @@ mod netlist_export_tests {
     use super::*;
 
     use crate::tools::ServerConfig;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     struct Run {
         dir: tempfile::TempDir,

@@ -74,10 +74,12 @@ async fn served_pcb_board_refusals_return_structured_error_kinds() {
     )
     .await;
     assert_eq!(err["error"]["kind"], "malformed_file");
-    assert!(err["message"]
-        .as_str()
-        .unwrap()
-        .contains("No (layers) section found"));
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("No (layers) section found")
+    );
 
     // 3. add_layer: a layer the table has, `Rescue`, which KiCad drops at its
     // next save, or a type KiCad does not give the layer -> invalid_argument,
@@ -114,10 +116,12 @@ async fn served_pcb_board_refusals_return_structured_error_kinds() {
     )
     .await;
     assert_eq!(err["error"]["kind"], "malformed_file");
-    assert!(err["message"]
-        .as_str()
-        .unwrap()
-        .contains("Unbalanced (layers) block"));
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("Unbalanced (layers) block")
+    );
 
     // 5. set_board_size: non-segment Edge.Cuts -> plan_blocked
     let arc_outline = dir.path().join("arc_outline.kicad_pcb");

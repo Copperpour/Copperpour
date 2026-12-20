@@ -55,15 +55,15 @@ mod structured_refusal_tests;
 
 pub use connect_to_net::handle_batch_connect_to_net;
 #[cfg(test)]
-pub(crate) use edit::{observed_dnp, BATCH_WRITE_FAULT};
+pub(crate) use edit::{BATCH_WRITE_FAULT, observed_dnp};
 pub use place::error_text;
 pub(crate) use text::{escaped_text, schematic_text_color};
 
 use crate::tool;
+use crate::tools::ToolDef;
 use crate::tools::sch_components::{
     field_placement_unit_schema, field_placements_schema, style_from_schema,
 };
-use crate::tools::ToolDef;
 use serde_json::json;
 
 use bulk_move::handle_bulk_move;
@@ -90,7 +90,7 @@ use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     parser::parse_sexp,
     schematic::{extract_labels, extract_symbol_instances, extract_wires, read_schematic},
-    writer::{apply_edits, read_consistent, write_atomic_if_unchanged, SexpEdit},
+    writer::{SexpEdit, apply_edits, read_consistent, write_atomic_if_unchanged},
 };
 #[cfg(test)]
 use delete::is_deletable_schematic_tag;

@@ -14,12 +14,12 @@
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::CallToolResult;
 use crate::test_support::MockIpcServer;
-use crate::tools::pcb_board::board_mock::{board_document, spawn_kicad_holding_board};
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::{board_document, spawn_kicad_holding_board};
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 // ─── What the two sides say ──────────────────────────────────────────────────

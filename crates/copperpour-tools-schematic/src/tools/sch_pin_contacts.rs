@@ -1,17 +1,17 @@
 //! Drawing-style checks that do not change electrical or overlap analysis.
 
 use super::sch_connectivity::{
-    coincident, pt_key, ConnectivityIndex, PlacedPin, COINCIDENT_TOLERANCE,
+    COINCIDENT_TOLERANCE, ConnectivityIndex, PlacedPin, coincident, pt_key,
 };
-use super::{drawn_symbol_pins, get_path, invalid_arg, ToolDef, UNRESOLVED_PIN_GEOMETRY};
+use super::{ToolDef, UNRESOLVED_PIN_GEOMETRY, drawn_symbol_pins, get_path, invalid_arg};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
 use copperpour_sexp::{
-    geometry::{point_on_segment, round6},
-    schematic::{extract_buses, extract_labels, extract_wires, parse_at, read_schematic, Wire},
     SexpNode,
+    geometry::{point_on_segment, round6},
+    schematic::{Wire, extract_buses, extract_labels, extract_wires, parse_at, read_schematic},
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 const DEFAULT_MIN_WIRE_MM: f64 = 2.54;
@@ -71,7 +71,7 @@ fn handle_find_pin_contacts(args: &Value) -> anyhow::Result<CallToolResult> {
             return Ok(invalid_arg(
                 "min_wire_mm",
                 "expected a nonnegative number in mm",
-            ))
+            ));
         }
     };
     let (_, tree) = read_schematic(&path)?;

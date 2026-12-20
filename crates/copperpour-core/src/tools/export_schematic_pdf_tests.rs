@@ -1,10 +1,10 @@
 use crate::issue_reporting::PendingReport;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::{isolated_issue_reporter, served_call};
-use crate::tools::cli::test_support::{schematic_only_cli, write_script};
 use crate::tools::ServerConfig;
+use crate::tools::cli::test_support::{schematic_only_cli, write_script};
 use copperpour_tool_api::test_support::result_json;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -38,8 +38,12 @@ impl Case {
         write_script(
             self.dir.path(),
             &format!("fake-kicad-cli-{code}"),
-            &format!("#!/bin/sh\n: > \"$(dirname \"$0\")/ran\"\n# Mock a partial staged artifact.\nprintf 'partial' > \"$5\"\nprintf '%s\\n' '{diagnostic}' >&2\nexit {code}\n"),
-            &format!("@echo off\r\ntype nul > \"%~dp0ran\"\r\necho partial>\"%~5\"\r\necho {diagnostic} 1>&2\r\nexit /b {code}\r\n"),
+            &format!(
+                "#!/bin/sh\n: > \"$(dirname \"$0\")/ran\"\n# Mock a partial staged artifact.\nprintf 'partial' > \"$5\"\nprintf '%s\\n' '{diagnostic}' >&2\nexit {code}\n"
+            ),
+            &format!(
+                "@echo off\r\ntype nul > \"%~dp0ran\"\r\necho partial>\"%~5\"\r\necho {diagnostic} 1>&2\r\nexit /b {code}\r\n"
+            ),
         )
     }
 
@@ -383,10 +387,12 @@ async fn missing_cli_blocks_export_but_other_spawn_failures_stay_reported() {
     )
     .await;
     assert_eq!(body["error"]["operation"], TOOL);
-    assert!(body["error"]["reasons"][0]
-        .as_str()
-        .unwrap()
-        .contains(absent.to_str().unwrap()));
+    assert!(
+        body["error"]["reasons"][0]
+            .as_str()
+            .unwrap()
+            .contains(absent.to_str().unwrap())
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -395,10 +401,12 @@ async fn missing_cli_blocks_export_but_other_spawn_failures_stay_reported() {
         let args = json!({"schematic": case.schematic, "output": case.output});
         let (body, captured) = served(&not_executable, args, true).await;
         assert_eq!(body["error"]["kind"], "handler_error", "{body}");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("Failed to spawn kicad-cli"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("Failed to spawn kicad-cli")
+        );
         assert_eq!(captured.len(), 1);
         assert!(!case.dir.path().join("ran").exists());
     }
@@ -440,10 +448,12 @@ async fn cli_exit_refusals_do_not_replace_the_pdf_or_capture_reports() {
     let cli = case.cli(2, "Unexpected failure");
     let (body, captured) = served(&cli, args.clone(), true).await;
     assert_eq!(body["error"]["kind"], "handler_error", "{body}");
-    assert!(body["message"]
-        .as_str()
-        .unwrap()
-        .contains("Unexpected failure"));
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Unexpected failure")
+    );
     assert_eq!(captured.len(), 1, "{captured:?}");
     assert_eq!(captured[0].count, 1);
     assert_eq!(captured[0].payload.tool.as_deref(), Some(TOOL));

@@ -227,9 +227,11 @@ impl KiCadIpcClient {
                 "kiapi.board.types.FootprintInstance",
                 |fp: &kiapi::board::types::FootprintInstance| fp.id.as_ref(),
             )?;
-            vec![inventory
-                .remove(id)
-                .context("readback does not list the created footprint KIID")?]
+            vec![
+                inventory
+                    .remove(id)
+                    .context("readback does not list the created footprint KIID")?,
+            ]
         } else {
             self.get_items_in(document, kind)?
                 .into_iter()

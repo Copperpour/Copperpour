@@ -5,17 +5,17 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::sch_label_rename::escape_name_slashes;
 use crate::tools::{
-    get_path, opt_f64, opt_str, require_array, require_f64, require_str, ToolContext,
+    ToolContext, get_path, opt_f64, opt_str, require_array, require_f64, require_str,
 };
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     geometry::round6,
-    parser::{parse_sexp, SexpNode},
+    parser::{SexpNode, parse_sexp},
     schematic::{parse_at, read_schematic},
     writer::{
-        apply_edits, direct_children_with_tag, find_balanced_block, find_block_starts,
+        SexpEdit, apply_edits, direct_children_with_tag, find_balanced_block, find_block_starts,
         find_block_with_leading_whitespace, find_direct_child_blocks, read_consistent,
-        write_atomic_if_unchanged, SexpEdit,
+        write_atomic_if_unchanged,
     },
 };
 use serde_json::json;
@@ -317,7 +317,7 @@ pub(crate) async fn handle_batch_add_schematic_net_label(
         Err(error) => {
             return Ok(uncertain(format!(
                 "the sheet could not be read back: {error}"
-            )))
+            )));
         }
     };
     let Some(added) = added_labels(&before, &placed_labels(&written), &requests) else {

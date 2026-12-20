@@ -3,6 +3,7 @@
 
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
+use crate::tools::PlacedPins;
 use crate::tools::get_path;
 use crate::tools::invalid_arg;
 use crate::tools::opt_f64;
@@ -14,7 +15,6 @@ use crate::tools::sch_wiring::add_stub_label;
 use crate::tools::sch_wiring::add_stub_wire;
 use crate::tools::sch_wiring::check_net_label_pin;
 use crate::tools::sch_wiring::clear_stub_direction;
-use crate::tools::PlacedPins;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::geometry::round6;
 use copperpour_sexp::schematic::extract_labels;

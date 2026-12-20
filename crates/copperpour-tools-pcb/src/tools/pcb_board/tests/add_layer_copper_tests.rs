@@ -99,8 +99,7 @@ enum Expect {
 async fn add_layer_keeps_the_copper_count_even_and_without_gaps() {
     use Expect::{Refused, Written};
     let pair: &[&str] = &["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"];
-    let cases: Vec<(&str, &[&str], serde_json::Value, Expect)> =
-        vec![
+    let cases: Vec<(&str, &[&str], serde_json::Value, Expect)> = vec![
         (
             "one inner layer on two",
             TWO,
@@ -125,7 +124,12 @@ async fn add_layer_keeps_the_copper_count_even_and_without_gaps() {
                 None,
             ),
         ),
-        ("the pair", TWO, json!({"layer_names": ["In1.Cu", "In2.Cu"]}), Written(pair)),
+        (
+            "the pair",
+            TWO,
+            json!({"layer_names": ["In1.Cu", "In2.Cu"]}),
+            Written(pair),
+        ),
         (
             "the pair in either order",
             TWO,
@@ -188,7 +192,11 @@ async fn add_layer_keeps_the_copper_count_even_and_without_gaps() {
             "an odd count with no single layer missing gets no hint",
             TWO,
             json!({"layer_name": "In5.Cu"}),
-            Refused("layer_name", "3 copper layers (F.Cu, In5.Cu, B.Cu)", Some("layer_names [")),
+            Refused(
+                "layer_name",
+                "3 copper layers (F.Cu, In5.Cu, B.Cu)",
+                Some("layer_names ["),
+            ),
         ),
         (
             "a pair after a gap",
@@ -205,13 +213,21 @@ async fn add_layer_keeps_the_copper_count_even_and_without_gaps() {
             "a gap on four",
             FOUR,
             json!({"layer_names": ["In4.Cu", "In5.Cu"]}),
-            Refused("layer_names", "F.Cu, In1.Cu, In2.Cu, In4.Cu, In5.Cu, B.Cu", None),
+            Refused(
+                "layer_names",
+                "F.Cu, In1.Cu, In2.Cu, In4.Cu, In5.Cu, B.Cu",
+                None,
+            ),
         ),
         (
             "a layer the board has",
             FOUR,
             json!({"layer_names": ["In2.Cu", "In3.Cu"]}),
-            Refused("layer_names", "'In2.Cu' is already in the board's layer table", None),
+            Refused(
+                "layer_names",
+                "'In2.Cu' is already in the board's layer table",
+                None,
+            ),
         ),
         (
             "a name twice",
@@ -225,7 +241,12 @@ async fn add_layer_keeps_the_copper_count_even_and_without_gaps() {
             json!({"layer_name": "User.1", "layer_names": ["User.2"]}),
             Refused("layer_names", "not both", None),
         ),
-        ("neither argument", TWO, json!({}), Refused("layer_name", "missing", None)),
+        (
+            "neither argument",
+            TWO,
+            json!({}),
+            Refused("layer_name", "missing", None),
+        ),
         (
             "no names",
             TWO,
@@ -236,7 +257,11 @@ async fn add_layer_keeps_the_copper_count_even_and_without_gaps() {
             "a type for every name",
             TWO,
             json!({"layer_names": ["In1.Cu", "In2.Cu", "User.1"], "layer_type": "power"}),
-            Refused("layer_type", "KiCad does not give User.1 the type 'power'", None),
+            Refused(
+                "layer_type",
+                "KiCad does not give User.1 the type 'power'",
+                None,
+            ),
         ),
         (
             "Rescue among the names",

@@ -241,11 +241,7 @@ struct LengthUnit {
 }
 
 fn nz(v: f64) -> f64 {
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
+    if v == 0.0 { 0.0 } else { v }
 }
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -2231,11 +2227,13 @@ pub fn coordinate_frames_json() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model_3d::{write_step, BoxSolid};
+    use crate::model_3d::{BoxSolid, write_step};
 
     const UNIT_MM: &str = "#10=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));";
     fn bare_step(body: &str) -> String {
-        format!("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n{UNIT_MM}\n#20=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#10)) REPRESENTATION_CONTEXT('',''));\n{body}\nENDSEC;\nEND-ISO-10303-21;\n")
+        format!(
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n{UNIT_MM}\n#20=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#10)) REPRESENTATION_CONTEXT('',''));\n{body}\nENDSEC;\nEND-ISO-10303-21;\n"
+        )
     }
     fn parse0(s: &str) -> Result<StepModelInfo, StepError> {
         read_step_info(s, [0.0; 3], [1.0; 3], [0.0; 3])
@@ -2265,7 +2263,9 @@ mod tests {
         (i.solid_count, i.face_count, i.edge_count, i.vertex_count)
     }
     fn minimal_step(unit_defs: &str, body: &str, rep_items: &str) -> String {
-        format!("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('t'),'2;1');\nFILE_NAME('t.step','1970-01-01T00:00:00',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{unit_defs}\n#20=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#10)) REPRESENTATION_CONTEXT('',''));\n#21=SHAPE_REPRESENTATION('r',({rep_items}),#20);\n{body}\nENDSEC;\nEND-ISO-10303-21;\n")
+        format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('t'),'2;1');\nFILE_NAME('t.step','1970-01-01T00:00:00',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{unit_defs}\n#20=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#10)) REPRESENTATION_CONTEXT('',''));\n#21=SHAPE_REPRESENTATION('r',({rep_items}),#20);\n{body}\nENDSEC;\nEND-ISO-10303-21;\n"
+        )
     }
 
     #[test]
@@ -2384,7 +2384,11 @@ mod tests {
 
     #[test]
     fn full_circle_rotated_and_partial_arc_same_sense_give_exact_extrema() {
-        let c = minimal_step(UNIT_MM, "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=DIRECTION('',(0.,0.,1.));\n#32=DIRECTION('',(1.,0.,0.));\n#33=AXIS2_PLACEMENT_3D('',#30,#31,#32);\n#34=CIRCLE('',#33,2.0);", "#34");
+        let c = minimal_step(
+            UNIT_MM,
+            "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=DIRECTION('',(0.,0.,1.));\n#32=DIRECTION('',(1.,0.,0.));\n#33=AXIS2_PLACEMENT_3D('',#30,#31,#32);\n#34=CIRCLE('',#33,2.0);",
+            "#34",
+        );
         let i = read_step_info(&c, [0.0; 3], [2.0, 1.0, 1.0], [0.0, 0.0, 45.0]).unwrap();
         let e = 10.0_f64.sqrt();
         assert!(i.exact);
@@ -2429,7 +2433,11 @@ mod tests {
             assert!(matches!(parse0(bad), Err(StepError::Malformed(_))));
         }
         assert!(matches!(mm("", ""), Err(StepError::Malformed(_))));
-        let pt = minimal_step(UNIT_MM, "/* block 'comment' */\n#30=CARTESIAN_POINT('O''Brien /* keep */',(10.,2.,3.));\n#31=VERTEX_POINT('',#30);", "#31");
+        let pt = minimal_step(
+            UNIT_MM,
+            "/* block 'comment' */\n#30=CARTESIAN_POINT('O''Brien /* keep */',(10.,2.,3.));\n#31=VERTEX_POINT('',#30);",
+            "#31",
+        );
         assert_close3(
             parse0(&pt).unwrap().model_bounds_mm.min,
             [10.0, 2.0, 3.0],
@@ -2465,7 +2473,11 @@ mod tests {
     fn refuses_utf8_outside_strings_cycles_huge_knots_and_bad_secondary_unit() {
         let bad_utf8 =
             "ISO-10303-21;\n/*ok*/\u{00e9} HEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n";
-        let bad_secondary = minimal_step("#10=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n#11=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.FOOT.));\n#22=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#11)) REPRESENTATION_CONTEXT('',''));", "#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=VERTEX_POINT('',#30);", "#31");
+        let bad_secondary = minimal_step(
+            "#10=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n#11=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.FOOT.));\n#22=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#11)) REPRESENTATION_CONTEXT('',''));",
+            "#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=VERTEX_POINT('',#30);",
+            "#31",
+        );
         for bad in [bad_utf8, &bad_secondary] {
             assert!(matches!(parse0(bad), Err(StepError::Malformed(_))));
         }
@@ -2506,8 +2518,15 @@ mod tests {
         for i in 1..=70 {
             units.push_str(&format!("#{}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.0),#{});\n#{}=(CONVERSION_BASED_UNIT('U',#{}) LENGTH_UNIT() NAMED_UNIT(*));\n", 1000 + i, 99 + i, 100 + i, 1000 + i));
         }
-        expect_malformed(parse0(&format!("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n{units}#20=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#170)) REPRESENTATION_CONTEXT('',''));\n#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=VERTEX_POINT('',#30);\n#21=SHAPE_REPRESENTATION('r',(#31),#20);\nENDSEC;\nEND-ISO-10303-21;\n")), "maximum depth");
-        let cyc = bare_step("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#40=SHAPE_REPRESENTATION('a',(#31),#20);\n#41=SHAPE_REPRESENTATION('b',(#31),#20);\n#50=PRODUCT_DEFINITION('pa','','',#99);\n#51=PRODUCT_DEFINITION('pb','','',#99);\n#52=PRODUCT_DEFINITION_SHAPE('','',#50);\n#53=PRODUCT_DEFINITION_SHAPE('','',#51);\n#54=SHAPE_DEFINITION_REPRESENTATION(#52,#40);\n#55=SHAPE_DEFINITION_REPRESENTATION(#53,#41);\n#60=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','b','',#50,#51,$);\n#61=PRODUCT_DEFINITION_SHAPE('','',#60);\n#62=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','a','',#51,#50,$);\n#63=PRODUCT_DEFINITION_SHAPE('','',#62);\n#70=(REPRESENTATION_RELATIONSHIP('','',#41,#40) SHAPE_REPRESENTATION_RELATIONSHIP());\n#71=(REPRESENTATION_RELATIONSHIP('','',#40,#41) SHAPE_REPRESENTATION_RELATIONSHIP());\n#80=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#70,#61);\n#81=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#71,#63);");
+        expect_malformed(
+            parse0(&format!(
+                "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n{units}#20=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#170)) REPRESENTATION_CONTEXT('',''));\n#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=VERTEX_POINT('',#30);\n#21=SHAPE_REPRESENTATION('r',(#31),#20);\nENDSEC;\nEND-ISO-10303-21;\n"
+            )),
+            "maximum depth",
+        );
+        let cyc = bare_step(
+            "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#40=SHAPE_REPRESENTATION('a',(#31),#20);\n#41=SHAPE_REPRESENTATION('b',(#31),#20);\n#50=PRODUCT_DEFINITION('pa','','',#99);\n#51=PRODUCT_DEFINITION('pb','','',#99);\n#52=PRODUCT_DEFINITION_SHAPE('','',#50);\n#53=PRODUCT_DEFINITION_SHAPE('','',#51);\n#54=SHAPE_DEFINITION_REPRESENTATION(#52,#40);\n#55=SHAPE_DEFINITION_REPRESENTATION(#53,#41);\n#60=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','b','',#50,#51,$);\n#61=PRODUCT_DEFINITION_SHAPE('','',#60);\n#62=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','a','',#51,#50,$);\n#63=PRODUCT_DEFINITION_SHAPE('','',#62);\n#70=(REPRESENTATION_RELATIONSHIP('','',#41,#40) SHAPE_REPRESENTATION_RELATIONSHIP());\n#71=(REPRESENTATION_RELATIONSHIP('','',#40,#41) SHAPE_REPRESENTATION_RELATIONSHIP());\n#80=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#70,#61);\n#81=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#71,#63);",
+        );
         expect_malformed(parse0(&cyc), "cyclic");
     }
 
@@ -2523,8 +2542,12 @@ mod tests {
             "mapped op",
         );
         for bad in [
-            bare_step("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=CARTESIAN_POINT('',(1.,0.,0.));\n#33=VERTEX_POINT('',#32);\n#40=SHAPE_REPRESENTATION('parent',(#31),#20);\n#41=SHAPE_REPRESENTATION('child',(#31,#33),#20);\n#50=ITEM_DEFINED_TRANSFORMATION('','',#31,#999);\n#51=(REPRESENTATION_RELATIONSHIP('','',#41,#40) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#50) SHAPE_REPRESENTATION_RELATIONSHIP());"),
-            bare_step("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#40=SHAPE_REPRESENTATION('child',(#31),#20);\n#41=REPRESENTATION_MAP(#31,#40);\n#42=MAPPED_ITEM('',#41,#999);\n#43=SHAPE_REPRESENTATION('parent',(#31,#42),#20);"),
+            bare_step(
+                "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=CARTESIAN_POINT('',(1.,0.,0.));\n#33=VERTEX_POINT('',#32);\n#40=SHAPE_REPRESENTATION('parent',(#31),#20);\n#41=SHAPE_REPRESENTATION('child',(#31,#33),#20);\n#50=ITEM_DEFINED_TRANSFORMATION('','',#31,#999);\n#51=(REPRESENTATION_RELATIONSHIP('','',#41,#40) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#50) SHAPE_REPRESENTATION_RELATIONSHIP());",
+            ),
+            bare_step(
+                "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#40=SHAPE_REPRESENTATION('child',(#31),#20);\n#41=REPRESENTATION_MAP(#31,#40);\n#42=MAPPED_ITEM('',#41,#999);\n#43=SHAPE_REPRESENTATION('parent',(#31,#42),#20);",
+            ),
         ] {
             assert!(matches!(parse0(&bad), Err(StepError::Malformed(_))));
         }
@@ -2536,9 +2559,21 @@ mod tests {
         assert!(info.exact, "{:?}", info.approximation_reasons);
         assert_close3(info.model_bounds_mm.max, [5.0, 6.0, 7.0], 1e-12, "voids");
         for (body, items, reason) in [
-            ("#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=VERTEX_POINT('',#30);\n#32=(SOLID_MODEL() SWEPT_DISK_SOLID(#31,1.0,0.0,1.0));", "#31,#32", "unsupported_solids"),
-            ("#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=VERTEX_POINT('',#30);\n#32=VERTEX_LOOP('',#31);\n#33=FACE_OUTER_BOUND('',#32,.T.);\n#34=ADVANCED_FACE('',(#33),$,.T.);\n#35=OPEN_SHELL('',(#34));", "#35", "unsupported_surfaces"),
-            ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=DIRECTION('',(1.,0.,0.));\n#32=VECTOR('',#31,1.0);\n#33=LINE('',#30,#32);\n#34=SURFACE_CURVE('',#33,(),.CURVE_3D.);\n#35=VERTEX_POINT('',#30);", "#34,#35", "unsupported_curves"),
+            (
+                "#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=VERTEX_POINT('',#30);\n#32=(SOLID_MODEL() SWEPT_DISK_SOLID(#31,1.0,0.0,1.0));",
+                "#31,#32",
+                "unsupported_solids",
+            ),
+            (
+                "#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=VERTEX_POINT('',#30);\n#32=VERTEX_LOOP('',#31);\n#33=FACE_OUTER_BOUND('',#32,.T.);\n#34=ADVANCED_FACE('',(#33),$,.T.);\n#35=OPEN_SHELL('',(#34));",
+                "#35",
+                "unsupported_surfaces",
+            ),
+            (
+                "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=DIRECTION('',(1.,0.,0.));\n#32=VECTOR('',#31,1.0);\n#33=LINE('',#30,#32);\n#34=SURFACE_CURVE('',#33,(),.CURVE_3D.);\n#35=VERTEX_POINT('',#30);",
+                "#34,#35",
+                "unsupported_curves",
+            ),
         ] {
             let info = mm(body, items).unwrap();
             assert!(
@@ -2587,7 +2622,9 @@ mod tests {
             "duplicate entity ID",
         );
         // 3. Assembly nesting depth (70-deep MAPPED_ITEM chain).
-        let mut s = String::from("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=VERTEX_POINT('',#30);\n#32=AXIS2_PLACEMENT_3D('',#30,$,$);\n#100=SHAPE_REPRESENTATION('r',(#31,#32),#20);\n");
+        let mut s = String::from(
+            "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=VERTEX_POINT('',#30);\n#32=AXIS2_PLACEMENT_3D('',#30,$,$);\n#100=SHAPE_REPRESENTATION('r',(#31,#32),#20);\n",
+        );
         for i in 1..=70 {
             s.push_str(&format!("#{}=REPRESENTATION_MAP(#32,#{});\n#{}=MAPPED_ITEM('',#{},#32);\n#{}=SHAPE_REPRESENTATION('r',(#32,#{}),#20);\n", 200+i, 99+i, 300+i, 200+i, 100+i, 300+i));
         }
@@ -2597,7 +2634,9 @@ mod tests {
         );
         // 4. MAX_REP_VISITS (20-level diamond of SHAPE_REPRESENTATIONs).
         let diamond_reps = |levels: u64, leaf: &str| {
-            let mut b = format!("#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31={leaf};\n#100=SHAPE_REPRESENTATION('r',(#31),#20);\n");
+            let mut b = format!(
+                "#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31={leaf};\n#100=SHAPE_REPRESENTATION('r',(#31),#20);\n"
+            );
             for l in 1..=levels {
                 b.push_str(&format!("#{}=SHAPE_REPRESENTATION('r',(),#20);\n#{}=(REPRESENTATION_RELATIONSHIP('','',#{},#{}) SHAPE_REPRESENTATION_RELATIONSHIP());\n#{}=(REPRESENTATION_RELATIONSHIP('','',#{},#{}) SHAPE_REPRESENTATION_RELATIONSHIP());\n", 100+l, 200+l*2, 99+l, 100+l, 201+l*2, 99+l, 100+l));
             }
@@ -2608,8 +2647,12 @@ mod tests {
             "maximum representation visits",
         );
         // 5-6. Geometry & curve wrapper nesting depth (70-deep chains).
-        let mut dg = String::from("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=VERTEX_POINT('',#30);\n#100=GEOMETRIC_SET('',(#31));\n");
-        let mut dc = String::from("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=DIRECTION('',(1.,0.,0.));\n#32=VECTOR('',#31,1.0);\n#100=LINE('',#30,#32);\n");
+        let mut dg = String::from(
+            "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=VERTEX_POINT('',#30);\n#100=GEOMETRIC_SET('',(#31));\n",
+        );
+        let mut dc = String::from(
+            "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=DIRECTION('',(1.,0.,0.));\n#32=VECTOR('',#31,1.0);\n#100=LINE('',#30,#32);\n",
+        );
         for i in 1..=70 {
             dg.push_str(&format!("#{}=GEOMETRIC_SET('',(#{}));\n", 100 + i, 99 + i));
             dc.push_str(&format!(
@@ -2690,7 +2733,16 @@ mod tests {
             format!("#50=B_SPLINE_CURVE('',2,({bad100}),.UNSPECIFIED.,.F.,.F.);"),
             format!("#50=POLYLINE('',({bad100}));"),
         ] {
-            pt_lim(&minimal_step(UNIT_MM, &format!("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=VERTEX_POINT('',#30);\n{c}\n{edges}"), &id_refs(200..400)), 10_000);
+            pt_lim(
+                &minimal_step(
+                    UNIT_MM,
+                    &format!(
+                        "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=VERTEX_POINT('',#30);\n{c}\n{edges}"
+                    ),
+                    &id_refs(200..400),
+                ),
+                10_000,
+            );
         }
         pt_lim(
             &minimal_step(
@@ -2743,21 +2795,31 @@ mod tests {
                 .to_bits(),
             1
         );
-        assert!(mm(
-            "#30=CARTESIAN_POINT('',(-1e308,0.,0.));\n#31=CARTESIAN_POINT('',(1e308,0.,0.));",
-            "#30,#31"
-        )
-        .is_err());
+        assert!(
+            mm(
+                "#30=CARTESIAN_POINT('',(-1e308,0.,0.));\n#31=CARTESIAN_POINT('',(1e308,0.,0.));",
+                "#30,#31"
+            )
+            .is_err()
+        );
         // Skipped mapped and direct SDR non-shape reps set unsupported_representations.
         for s in [
-            minimal_step(UNIT_MM, "#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=TESSELLATED_SHAPE_REPRESENTATION('t',(),#20);\n#33=REPRESENTATION_MAP(#31,#32);\n#34=MAPPED_ITEM('',#33,#31);", "#30,#34"),
-            bare_step("#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=SHAPE_REPRESENTATION('ok',(#30),#20);\n#32=TESSELLATED_SHAPE_REPRESENTATION('t',(),#20);\n#33=PRODUCT_DEFINITION('p','','',#99);\n#34=PRODUCT_DEFINITION_SHAPE('','',#33);\n#35=SHAPE_DEFINITION_REPRESENTATION(#34,#32);"),
+            minimal_step(
+                UNIT_MM,
+                "#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=TESSELLATED_SHAPE_REPRESENTATION('t',(),#20);\n#33=REPRESENTATION_MAP(#31,#32);\n#34=MAPPED_ITEM('',#33,#31);",
+                "#30,#34",
+            ),
+            bare_step(
+                "#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=SHAPE_REPRESENTATION('ok',(#30),#20);\n#32=TESSELLATED_SHAPE_REPRESENTATION('t',(),#20);\n#33=PRODUCT_DEFINITION('p','','',#99);\n#34=PRODUCT_DEFINITION_SHAPE('','',#33);\n#35=SHAPE_DEFINITION_REPRESENTATION(#34,#32);",
+            ),
         ] {
             let i = parse0(&s).unwrap();
             assert!(!i.exact && i.approximation_reasons == ["unsupported_representations"]);
         }
         // Disconnected 2-node assembly cycle alongside an independent root.
-        let d = bare_step("#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#40=SHAPE_REPRESENTATION('ok',(#30),#20);\n#41=SHAPE_REPRESENTATION('a',(#31),#20);\n#42=SHAPE_REPRESENTATION('b',(#31),#20);\n#50=PRODUCT_DEFINITION('pa','','',#99);\n#51=PRODUCT_DEFINITION('pb','','',#99);\n#52=PRODUCT_DEFINITION_SHAPE('','',#50);\n#53=PRODUCT_DEFINITION_SHAPE('','',#51);\n#54=SHAPE_DEFINITION_REPRESENTATION(#52,#41);\n#55=SHAPE_DEFINITION_REPRESENTATION(#53,#42);\n#60=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','b','',#50,#51,$);\n#61=PRODUCT_DEFINITION_SHAPE('','',#60);\n#62=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','a','',#51,#50,$);\n#63=PRODUCT_DEFINITION_SHAPE('','',#62);\n#70=(REPRESENTATION_RELATIONSHIP('','',#42,#41) SHAPE_REPRESENTATION_RELATIONSHIP());\n#71=(REPRESENTATION_RELATIONSHIP('','',#41,#42) SHAPE_REPRESENTATION_RELATIONSHIP());\n#80=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#70,#61);\n#81=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#71,#63);");
+        let d = bare_step(
+            "#30=CARTESIAN_POINT('',(1.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#40=SHAPE_REPRESENTATION('ok',(#30),#20);\n#41=SHAPE_REPRESENTATION('a',(#31),#20);\n#42=SHAPE_REPRESENTATION('b',(#31),#20);\n#50=PRODUCT_DEFINITION('pa','','',#99);\n#51=PRODUCT_DEFINITION('pb','','',#99);\n#52=PRODUCT_DEFINITION_SHAPE('','',#50);\n#53=PRODUCT_DEFINITION_SHAPE('','',#51);\n#54=SHAPE_DEFINITION_REPRESENTATION(#52,#41);\n#55=SHAPE_DEFINITION_REPRESENTATION(#53,#42);\n#60=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','b','',#50,#51,$);\n#61=PRODUCT_DEFINITION_SHAPE('','',#60);\n#62=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','a','',#51,#50,$);\n#63=PRODUCT_DEFINITION_SHAPE('','',#62);\n#70=(REPRESENTATION_RELATIONSHIP('','',#42,#41) SHAPE_REPRESENTATION_RELATIONSHIP());\n#71=(REPRESENTATION_RELATIONSHIP('','',#41,#42) SHAPE_REPRESENTATION_RELATIONSHIP());\n#80=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#70,#61);\n#81=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#71,#63);",
+        );
         expect_malformed(parse0(&d), "cyclic STEP assembly reference");
         // Dangling POLYLINE ref, non-ref FACE/POLYLINE/SHAPE_REPRESENTATION args, and missing EDGE_CURVE end.
         let sr = parse0(&bare_step(
@@ -2766,11 +2828,31 @@ mod tests {
         .unwrap();
         assert!(!sr.exact && sr.approximation_reasons == ["unsupported_geometry"]);
         for (b, r, reason) in [
-            ("#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=POLYLINE('',(#30,#999));", "#31", "dangling_references"),
-            ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=POLY_LOOP('',(#30));\n#32=FACE_OUTER_BOUND('',#31,.T.);\n#33=FACE('',(#32,$));", "#33", "unsupported_geometry"),
-            ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=POLYLINE('',(#30,$));", "#31", "unsupported_geometry"),
-            ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=VERTEX_LOOP('',$);\n#32=VERTEX_SHELL('',#31);", "#30,#32", "unsupported_geometry"),
-            ("#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=CIRCLE('',#31,1.0);\n#33=CARTESIAN_POINT('',(1.,0.,0.));\n#35=VERTEX_POINT('',#33);\n#37=EDGE_CURVE('',#35,$,#32,.T.);", "#37", "unsupported_curves"),
+            (
+                "#30=CARTESIAN_POINT('',(1.,2.,3.));\n#31=POLYLINE('',(#30,#999));",
+                "#31",
+                "dangling_references",
+            ),
+            (
+                "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=POLY_LOOP('',(#30));\n#32=FACE_OUTER_BOUND('',#31,.T.);\n#33=FACE('',(#32,$));",
+                "#33",
+                "unsupported_geometry",
+            ),
+            (
+                "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=POLYLINE('',(#30,$));",
+                "#31",
+                "unsupported_geometry",
+            ),
+            (
+                "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=VERTEX_LOOP('',$);\n#32=VERTEX_SHELL('',#31);",
+                "#30,#32",
+                "unsupported_geometry",
+            ),
+            (
+                "#30=CARTESIAN_POINT('',(0.,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=CIRCLE('',#31,1.0);\n#33=CARTESIAN_POINT('',(1.,0.,0.));\n#35=VERTEX_POINT('',#33);\n#37=EDGE_CURVE('',#35,$,#32,.T.);",
+                "#37",
+                "unsupported_curves",
+            ),
         ] {
             let i = mm(b, r).unwrap();
             assert!(!i.exact && i.approximation_reasons == [reason]);
@@ -2788,7 +2870,11 @@ mod tests {
                 && (c.model_bounds_mm.min[0] + 1e6).abs() < 1e-6
                 && (c.model_bounds_mm.max[0] - 1e6).abs() < 1e-6
         );
-        let big_c = minimal_step(UNIT_MM, "#30=CARTESIAN_POINT('',(1e307,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=CIRCLE('',#31,1e307);", "#32");
+        let big_c = minimal_step(
+            UNIT_MM,
+            "#30=CARTESIAN_POINT('',(1e307,0.,0.));\n#31=AXIS2_PLACEMENT_3D('',#30,$,$);\n#32=CIRCLE('',#31,1e307);",
+            "#32",
+        );
         assert!(matches!(
             read_step_info(&big_c, [0.0; 3], [10.0; 3], [0.0; 3]),
             Err(StepError::NonFiniteTransform { field: "scale", .. })

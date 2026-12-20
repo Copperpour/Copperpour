@@ -1,10 +1,10 @@
 //! `get_sheet_hierarchy` — the recursive hierarchy and page-number query.
 
-use super::sheet_files::{owner_project_name, parent_dir, sheet_json, MAX_HIERARCHY_DEPTH};
+use super::sheet_files::{MAX_HIERARCHY_DEPTH, owner_project_name, parent_dir, sheet_json};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
-use crate::tools::{get_path, opt_str, project_name_for, ToolContext};
+use crate::tools::{ToolContext, get_path, opt_str, project_name_for};
 use copperpour_schematic_editor as cse;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 

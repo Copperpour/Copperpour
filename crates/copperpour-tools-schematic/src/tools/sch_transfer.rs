@@ -3,15 +3,15 @@
 //! Planning edits raw object blocks, not typed round trips. KiCad independently
 //! checks the complete candidate hierarchy before the journaled write begins.
 
-use super::{cli, invalid_arg, ToolContext, ToolDef};
+use super::{ToolContext, ToolDef, cli, invalid_arg};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use copperpour_sexp::writer::{find_balanced_block, find_direct_child_blocks, quote_string};
 use copperpour_sexp::{
-    apply_edits, parse_sexp, read_consistent, FileTransition, SexpEdit, SexpNode,
+    FileTransition, SexpEdit, SexpNode, apply_edits, parse_sexp, read_consistent,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -213,7 +213,9 @@ fn stale_plan(operation: &str, target: &Path) -> CallToolResult {
             target: target.display().to_string(),
             reason: "the project or verification changed since the dry run".into(),
         },
-        format!("Transfer was not applied: run {operation} as a dry run again and pass its plan_revision."),
+        format!(
+            "Transfer was not applied: run {operation} as a dry run again and pass its plan_revision."
+        ),
     )
 }
 
@@ -346,15 +348,16 @@ async fn transfer(
             return Ok(blocked(
                 operation,
                 format!("KiCad candidate verification failed: {error:#}"),
-            ))
+            ));
         }
     }
-    plan.report["affected_files"] = json!(plan
-        .documents
-        .iter()
-        .filter(|(_, doc)| doc.before != doc.after)
-        .map(|(path, _)| path)
-        .collect::<Vec<_>>());
+    plan.report["affected_files"] = json!(
+        plan.documents
+            .iter()
+            .filter(|(_, doc)| doc.before != doc.after)
+            .map(|(path, _)| path)
+            .collect::<Vec<_>>()
+    );
     let revision = plan.revision();
     plan.report["plan_revision"] = json!(revision);
     if request.dry_run {
@@ -500,7 +503,10 @@ fn board_state_refusal(
             candidates,
             ..
         } if candidates.is_empty() => super::live_board::board_lock_refusal(board),
-        _ => Some(blocked(operation, "Cannot prove that the project PCB is closed. Close it cleanly and retry; live or uncertain board state cannot accept saved schematic-path edits.")),
+        _ => Some(blocked(
+            operation,
+            "Cannot prove that the project PCB is closed. Close it cleanly and retry; live or uncertain board state cannot accept saved schematic-path edits.",
+        )),
     }
 }
 
@@ -817,8 +823,11 @@ impl Plan {
             "Source and destination must be different schematic files"
         );
         for path in [&source_path, &destination_path] {
-            ensure!(instances.values().filter(|value| *value == path).count() == 1,
-                "Sheet '{}' has repeated instances. Moving one instance without cloning identities is unsupported", path.display());
+            ensure!(
+                instances.values().filter(|value| *value == path).count() == 1,
+                "Sheet '{}' has repeated instances. Moving one instance without cloning identities is unsupported",
+                path.display()
+            );
         }
         let source = &documents[&source_path].before;
         let destination = &documents[&destination_path].before;
@@ -866,8 +875,13 @@ impl Plan {
                     .context("Malformed schematic group")?
                     .children()
                     .context("Malformed group members")?;
-                ensure!(!members.iter().skip(1).any(|member| member.as_str().is_some_and(|uuid| selected.contains(uuid))),
-                    "Selected objects belong to a schematic group. Ungroup them explicitly before transferring; group membership cannot span sheet files");
+                ensure!(
+                    !members
+                        .iter()
+                        .skip(1)
+                        .any(|member| member.as_str().is_some_and(|uuid| selected.contains(uuid))),
+                    "Selected objects belong to a schematic group. Ungroup them explicitly before transferring; group membership cannot span sheet files"
+                );
             }
             for tag in [
                 "bus",
@@ -876,7 +890,10 @@ impl Plan {
                 "netclass_flag",
                 "directive_label",
             ] {
-                ensure!(tree.find(tag).is_none(), "Affected sheet uses unsupported '{tag}'; resolve bus, netclass directive or legacy instance-table semantics before transfer");
+                ensure!(
+                    tree.find(tag).is_none(),
+                    "Affected sheet uses unsupported '{tag}'; resolve bus, netclass directive or legacy instance-table semantics before transfer"
+                );
             }
         }
         let split = boundary
@@ -912,8 +929,20 @@ impl Plan {
             let block = &source[start..end];
             let tree = parse_sexp(block)?;
             let kind = tree.head().context("Object has no type")?;
-            ensure!(matches!(kind, "symbol" | "wire" | "junction" | "label" | "global_label" | "no_connect" | "text" | "text_box"),
-                "Object {uuid} has unsupported type '{kind}'. Hierarchical labels and sheet ports require explicit boundary rewiring; sheets are never moved implicitly");
+            ensure!(
+                matches!(
+                    kind,
+                    "symbol"
+                        | "wire"
+                        | "junction"
+                        | "label"
+                        | "global_label"
+                        | "no_connect"
+                        | "text"
+                        | "text_box"
+                ),
+                "Object {uuid} has unsupported type '{kind}'. Hierarchical labels and sheet ports require explicit boundary rewiring; sheets are never moved implicitly"
+            );
             collect_uuids(&tree, &mut moved_ids)?;
             let mut transferred = translate(block, request.offset_x_mm, request.offset_y_mm)?;
             if kind == "symbol" {
@@ -953,7 +982,10 @@ impl Plan {
                     "Derived library definitions require flattening before transfer"
                 );
                 if let Some(existing) = library_definition(destination, name)? {
-                    ensure!(parse_sexp(&lib)? == parse_sexp(&existing)?, "Destination library definition '{name}' conflicts with the source; resolve it explicitly");
+                    ensure!(
+                        parse_sexp(&lib)? == parse_sexp(&existing)?,
+                        "Destination library definition '{name}' conflicts with the source; resolve it explicitly"
+                    );
                 } else {
                     definitions.insert(name.to_owned(), lib);
                 }
@@ -971,8 +1003,14 @@ impl Plan {
                     .property_value("Reference")
                     .is_some_and(|reference| moved_references.contains(reference))
                 {
-                    ensure!(*path == source_path && symbol.find_str("uuid").is_some_and(|uuid| selected.contains(uuid)),
-                        "All units of a moved reference must be selected in the source; a reference/unit conflict exists in '{}'", path.display());
+                    ensure!(
+                        *path == source_path
+                            && symbol
+                                .find_str("uuid")
+                                .is_some_and(|uuid| selected.contains(uuid)),
+                        "All units of a moved reference must be selected in the source; a reference/unit conflict exists in '{}'",
+                        path.display()
+                    );
                 }
             }
             let mut ids = BTreeSet::new();
@@ -1910,8 +1948,10 @@ fn check_pcb_diff_pair_membership(
             .filter(|(_, peer)| before.contains(peer.as_str()))
             .map(|(positive, peer)| (positive, new_name(&peer)));
         let observed = pcb_diff_pair_peer(new).filter(|(_, peer)| after.contains(peer));
-        ensure!(expected == observed,
-            "Renaming PCB net {old:?} to {new:?} would change differential-pair membership or polarity");
+        ensure!(
+            expected == observed,
+            "Renaming PCB net {old:?} to {new:?} would change differential-pair membership or polarity"
+        );
     }
     Ok(())
 }
@@ -2130,7 +2170,13 @@ fn check_boundary(
         let crosses = occurrences.iter().any(|(is_selected, _)| *is_selected)
             && occurrences.iter().any(|(is_selected, _)| !*is_selected);
         let local = occurrences.iter().any(|(_, local)| *local);
-        ensure!(!crosses || !local || split_local_aliases.is_some_and(|aliases| aliases.contains(&name)), "Sheet-local label or power name '{name}' crosses the {} selection boundary. Explicitly rewire or rename it before transfer", if destination {"destination"} else {"source"});
+        ensure!(
+            !crosses
+                || !local
+                || split_local_aliases.is_some_and(|aliases| aliases.contains(&name)),
+            "Sheet-local label or power name '{name}' crosses the {} selection boundary. Explicitly rewire or rename it before transfer",
+            if destination { "destination" } else { "source" }
+        );
     }
     let touch = |point: Point, g: &Geometry| {
         g.points
@@ -2142,8 +2188,13 @@ fn check_boundary(
     };
     for a in geometry.iter().filter(|g| g.selected) {
         for b in geometry.iter().filter(|g| !g.selected) {
-            ensure!(!a.points.iter().any(|&p|touch(p,b)) && !b.points.iter().any(|&p|touch(p,a)),
-                "Physical {} boundary connection between {} and {}. Select the complete connected geometry or explicitly rewire before transfer", if destination {"destination"} else {"source"},a.uuid,b.uuid);
+            ensure!(
+                !a.points.iter().any(|&p| touch(p, b)) && !b.points.iter().any(|&p| touch(p, a)),
+                "Physical {} boundary connection between {} and {}. Select the complete connected geometry or explicitly rewire before transfer",
+                if destination { "destination" } else { "source" },
+                a.uuid,
+                b.uuid
+            );
         }
     }
     Ok(())
@@ -2679,8 +2730,11 @@ impl ErcIdentityIndex {
             .iter()
             .map(|pin| pin.identity.as_str())
             .collect::<BTreeSet<_>>();
-        ensure!(identities.len()==1 && candidates.iter().all(|pin|!pin.repeated),
-            "Cannot uniquely bind transient ERC item '{}' to one saved symbol pin; save/repair pin identities in KiCad before transfer",item.description);
+        ensure!(
+            identities.len() == 1 && candidates.iter().all(|pin| !pin.repeated),
+            "Cannot uniquely bind transient ERC item '{}' to one saved symbol pin; save/repair pin identities in KiCad before transfer",
+            item.description
+        );
         Ok(identities.first().unwrap().to_string())
     }
 }
@@ -3565,7 +3619,12 @@ mod tests {
             (
                 "hierarchical label",
                 Box::new(|_, r| {
-                    append(&r.schematic, &format!("(hierarchical_label \"H\" (shape input) (at 0 0 0) (effects (font (size 1.27 1.27))) (uuid \"{OTHER}\"))"));
+                    append(
+                        &r.schematic,
+                        &format!(
+                            "(hierarchical_label \"H\" (shape input) (at 0 0 0) (effects (font (size 1.27 1.27))) (uuid \"{OTHER}\"))"
+                        ),
+                    );
                     r.object_uuids = vec![OTHER.into()];
                 }),
                 "unsupported type 'hierarchical_label'",
@@ -3579,7 +3638,13 @@ mod tests {
                 "sheet pin",
                 Box::new(|_, r| {
                     let anchor = format!("(uuid \"{SHEET_UUID}\")");
-                    replace(&r.schematic, &anchor, &format!("{anchor} (pin \"P\" input (at 10 15 180) (effects (font (size 1.27 1.27))) (uuid \"{OTHER}\"))"));
+                    replace(
+                        &r.schematic,
+                        &anchor,
+                        &format!(
+                            "{anchor} (pin \"P\" input (at 10 15 180) (effects (font (size 1.27 1.27))) (uuid \"{OTHER}\"))"
+                        ),
+                    );
                     r.object_uuids = vec![OTHER.into()];
                 }),
                 "exactly one top-level source object",
@@ -3630,7 +3695,12 @@ mod tests {
                 Box::new(|_, r| {
                     const SECOND: &str = "0b8f5c1e-6a2d-4e3f-9c7b-5d1a2e3f4c5d";
                     for (uuid, at) in [(OTHER, "20 20 0"), (SECOND, "30 30 0")] {
-                        append(&r.schematic, &format!("(label \"SCOPE\" (at {at}) (effects (font (size 1.27 1.27))) (uuid \"{uuid}\"))"));
+                        append(
+                            &r.schematic,
+                            &format!(
+                                "(label \"SCOPE\" (at {at}) (effects (font (size 1.27 1.27))) (uuid \"{uuid}\"))"
+                            ),
+                        );
                     }
                     r.object_uuids.push(OTHER.into());
                 }),
@@ -3806,11 +3876,13 @@ mod tests {
         let (dir, mut request) = fixture();
         request.object_uuids = vec!["37dfbfbc-5926-4718-b154-59425486a365".into()];
         let before = snapshot(dir.path());
-        assert!(Plan::prepare(&request)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("All units"));
+        assert!(
+            Plan::prepare(&request)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("All units")
+        );
         assert_eq!(before, snapshot(dir.path()));
         request.object_uuids.extend([
             "734a8165-fecd-4968-a9b8-6990edf43995".into(),
@@ -3854,11 +3926,13 @@ mod tests {
             apply_edits(source, vec![SexpEdit::insert(close, repeated)]),
         )
         .unwrap();
-        assert!(Plan::prepare(&request)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("repeated instances"));
+        assert!(
+            Plan::prepare(&request)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("repeated instances")
+        );
     }
 
     #[test]
@@ -3882,11 +3956,13 @@ mod tests {
         );
         std::fs::write(&dest, &source).unwrap();
         let before = snapshot(dir.path());
-        assert!(Plan::prepare(&request)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("conflicts"));
+        assert!(
+            Plan::prepare(&request)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("conflicts")
+        );
         assert_eq!(before, snapshot(dir.path()));
         let close = original.rfind(')').unwrap();
         source = apply_edits(
@@ -3897,11 +3973,13 @@ mod tests {
             )],
         );
         std::fs::write(&dest, &source).unwrap();
-        assert!(Plan::prepare(&request)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("UUID conflicts"));
+        assert!(
+            Plan::prepare(&request)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("UUID conflicts")
+        );
     }
 
     #[test]
@@ -3920,11 +3998,13 @@ mod tests {
             }
         }
         let tree=parse_sexp("(kicad_sch (lib_symbols) (label \"SCOPE\" (at 0 0 0) (uuid selected)) (label \"SCOPE\" (at 50 50 0) (uuid other)))").unwrap();
-        assert!(check_boundary(&tree, &selected, false, None)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("Sheet-local"));
+        assert!(
+            check_boundary(&tree, &selected, false, None)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Sheet-local")
+        );
         let tree=parse_sexp("(kicad_sch (lib_symbols) (global_label \"GND\" (at 0 0 0) (uuid selected)) (global_label \"GND\" (at 50 50 0) (uuid other)))").unwrap();
         check_boundary(&tree, &selected, false, None).unwrap();
     }
@@ -3998,10 +4078,12 @@ mod tests {
             before.replace("(net \"/source/LIMIT\")", "(net \"/destination/LIMIT\")")
         );
         let conflicting = before.replace("(net \"/source/LIMIT\")", "(net \"/destination/LIMIT\")");
-        assert!(move_pcb_net_names(&conflicting, &mapping)
-            .unwrap_err()
-            .to_string()
-            .contains("destination net"));
+        assert!(
+            move_pcb_net_names(&conflicting, &mapping)
+                .unwrap_err()
+                .to_string()
+                .contains("destination net")
+        );
         let legacy = r#"(kicad_pcb (net 7 "/source/LIMIT") (segment (net 7)) (zone (net 7) (net_name "/source/LIMIT")))"#;
         assert_eq!(
             move_pcb_net_names(legacy, &mapping).unwrap().0,
@@ -4013,23 +4095,29 @@ mod tests {
             (harmless, BTreeMap::new())
         );
         let unsupported = before.replace("(segment", "(future_copper");
-        assert!(move_pcb_net_names(&unsupported, &mapping)
-            .unwrap_err()
-            .to_string()
-            .contains("Unsupported PCB net-name occurrence"));
+        assert!(
+            move_pcb_net_names(&unsupported, &mapping)
+                .unwrap_err()
+                .to_string()
+                .contains("Unsupported PCB net-name occurrence")
+        );
         let tuning = before.replace(
             "(gr_text",
             "(generated (last_netname \"/source/LIMIT\")) (gr_text",
         );
-        assert!(move_pcb_net_names(&tuning, &mapping)
-            .unwrap_err()
-            .to_string()
-            .contains("Unsupported PCB net-name occurrence"));
+        assert!(
+            move_pcb_net_names(&tuning, &mapping)
+                .unwrap_err()
+                .to_string()
+                .contains("Unsupported PCB net-name occurrence")
+        );
         let inconsistent = legacy.replace("(zone (net 7)", "(zone (net 9)");
-        assert!(move_pcb_net_names(&inconsistent, &mapping)
-            .unwrap_err()
-            .to_string()
-            .contains("Conflicting PCB name"));
+        assert!(
+            move_pcb_net_names(&inconsistent, &mapping)
+                .unwrap_err()
+                .to_string()
+                .contains("Conflicting PCB name")
+        );
     }
 
     #[test]
@@ -4081,15 +4169,19 @@ mod tests {
         ]);
         assert!(move_pcb_net_names(&paired, &both).is_ok());
         let split = BTreeMap::from([("/Source/USB_P_12".into(), "/Dest/USB_P_12".into())]);
-        assert!(move_pcb_net_names(&paired, &split)
-            .unwrap_err()
-            .to_string()
-            .contains("differential-pair membership"));
+        assert!(
+            move_pcb_net_names(&paired, &split)
+                .unwrap_err()
+                .to_string()
+                .contains("differential-pair membership")
+        );
         let unpaired = board("/Source/USB_P_12", "/Dest/USB_N_12");
-        assert!(move_pcb_net_names(&unpaired, &split)
-            .unwrap_err()
-            .to_string()
-            .contains("differential-pair membership"));
+        assert!(
+            move_pcb_net_names(&unpaired, &split)
+                .unwrap_err()
+                .to_string()
+                .contains("differential-pair membership")
+        );
         let polarity = BTreeMap::from([
             ("/Source/USB_P_12".into(), "/Dest/USB_N_12".into()),
             ("/Source/USB_N_12".into(), "/Dest/USB_P_12".into()),
@@ -4135,10 +4227,12 @@ mod tests {
                 .contains("Multiple PCB footprints")
         );
         let aliases = BTreeMap::from([(pcb_uuid_path(&short).unwrap(), 2)]);
-        assert!(move_pcb_paths(&board(&[&short]), &mapping, true, &aliases)
-            .unwrap_err()
-            .to_string()
-            .contains("Ambiguous root-relative PCB path"));
+        assert!(
+            move_pcb_paths(&board(&[&short]), &mapping, true, &aliases)
+                .unwrap_err()
+                .to_string()
+                .contains("Ambiguous root-relative PCB path")
+        );
     }
 
     #[test]
@@ -4172,10 +4266,12 @@ mod tests {
         }})
         .to_string();
         let mapping = BTreeMap::from([("/source/LIMIT".into(), "/destination/LIMIT".into())]);
-        assert!(check_project_net_dependencies(&source, &mapping, true)
-            .unwrap_err()
-            .to_string()
-            .contains("updating saved project net assignments"));
+        assert!(
+            check_project_net_dependencies(&source, &mapping, true)
+                .unwrap_err()
+                .to_string()
+                .contains("updating saved project net assignments")
+        );
         let harmless = source.replace("\"/source/LIMIT\"", "\"/unrelated/LIMIT\"");
         assert!(check_project_net_dependencies(&harmless, &mapping, true).is_ok());
         let collision = json!({"net_settings":{"netclass_assignments":{
@@ -4193,10 +4289,12 @@ mod tests {
         ]}})
         .to_string();
         let mapping = BTreeMap::from([("/source/LIMIT".into(), "/destination/LIMIT".into())]);
-        assert!(check_project_net_dependencies(&source, &mapping, true)
-            .unwrap_err()
-            .to_string()
-            .contains("changes the match of netclass pattern"));
+        assert!(
+            check_project_net_dependencies(&source, &mapping, true)
+                .unwrap_err()
+                .to_string()
+                .contains("changes the match of netclass pattern")
+        );
         let equivalent = source
             .replace("/source/*", "/.*/LIMIT")
             .replace("/destination/*", ".*LIMIT");
@@ -4204,15 +4302,19 @@ mod tests {
         let wildcard = equivalent.replace(".*LIMIT", "*/LIMIT");
         assert!(check_project_net_dependencies(&wildcard, &mapping, true).is_ok());
         let lookahead = equivalent.replace(".*LIMIT", "(?=LIMIT)");
-        assert!(check_project_net_dependencies(&lookahead, &mapping, true)
-            .unwrap_err()
-            .to_string()
-            .contains("unsupported netclass pattern"));
+        assert!(
+            check_project_net_dependencies(&lookahead, &mapping, true)
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported netclass pattern")
+        );
         let alternation = equivalent.replace(".*LIMIT", "/source/LIM|/other/LIMIT");
-        assert!(check_project_net_dependencies(&alternation, &mapping, true)
-            .unwrap_err()
-            .to_string()
-            .contains("unsupported netclass pattern"));
+        assert!(
+            check_project_net_dependencies(&alternation, &mapping, true)
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported netclass pattern")
+        );
         let escaped_dollar = json!({"net_settings":{"netclass_patterns":[
             {"pattern":r"^/Source/SIG\$","netclass":"Fast"},
             {"pattern":"*","netclass":"Fast"}
@@ -4468,9 +4570,11 @@ mod tests {
         let plan = Plan::prepare(&request).unwrap();
         let commit =
             copperpour_sexp::try_commit_file_transaction(dir.path(), plan.transitions()).unwrap();
-        assert!(copperpour_sexp::inspect_file_transactions(dir.path())
-            .unwrap()
-            .is_empty());
+        assert!(
+            copperpour_sexp::inspect_file_transactions(dir.path())
+                .unwrap()
+                .is_empty()
+        );
         let destination = dir.path().join("logic.kicad_sch");
         let mut newer = std::fs::read(&destination).unwrap();
         newer.push(b'\n');
@@ -4542,9 +4646,11 @@ mod tests {
             assert_eq!(planned["error"]["kind"], "plan_blocked", "{planned}");
             assert!(planned.to_string().contains(reason), "{planned}");
             assert_eq!(snapshot(dir.path()), before);
-            assert!(copperpour_sexp::inspect_file_transactions(dir.path())
-                .unwrap()
-                .is_empty());
+            assert!(
+                copperpour_sexp::inspect_file_transactions(dir.path())
+                    .unwrap()
+                    .is_empty()
+            );
             return;
         }
         let revision = planned["plan_revision"].as_str().unwrap().to_owned();
@@ -4594,9 +4700,11 @@ mod tests {
                         .result
                         .unwrap();
                     assert_eq!(snapshot(dir.path()), before, "{response}");
-                    assert!(copperpour_sexp::inspect_file_transactions(dir.path())
-                        .unwrap()
-                        .is_empty());
+                    assert!(
+                        copperpour_sexp::inspect_file_transactions(dir.path())
+                            .unwrap()
+                            .is_empty()
+                    );
                     assert_eq!(kind(&response), "plan_blocked", "{response}");
                     assert!(response.to_string().contains(reason), "{response}");
                 }
@@ -4666,9 +4774,11 @@ mod tests {
                 std::fs::remove_file(rules).unwrap();
                 copperpour_sexp::recover_file_transaction(dir.path(), &transaction.id).unwrap();
                 assert_ne!(std::fs::read(&destination).unwrap(), before[&destination]);
-                assert!(copperpour_sexp::inspect_file_transactions(dir.path())
-                    .unwrap()
-                    .is_empty());
+                assert!(
+                    copperpour_sexp::inspect_file_transactions(dir.path())
+                        .unwrap()
+                        .is_empty()
+                );
             } else {
                 let rules = board.with_extension("kicad_dru");
                 std::fs::write(&rules, "(version 1)\n").unwrap();
@@ -4820,11 +4930,13 @@ mod tests {
         let mut schematic = copperpour_schematic_editor::Schematic::load(&destination).unwrap();
         schematic.add_no_connect(50.8, 97.79);
         schematic.overwrite().unwrap();
-        assert!(Plan::prepare(&request)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("Physical destination boundary"));
+        assert!(
+            Plan::prepare(&request)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Physical destination boundary")
+        );
         let changed = snapshot(dir.path());
         let refused = handler
             .handle_message(call(false, Some(&revision)))
@@ -4874,7 +4986,7 @@ mod tests {
         before: BTreeMap<PathBuf, Vec<u8>>,
     ) {
         use copperpour_sexp::{
-            inspect_file_transactions, recover_file_transaction, TransactionTargetState,
+            TransactionTargetState, inspect_file_transactions, recover_file_transaction,
         };
         let destination = dir.join("logic.kicad_sch");
         let late = b"late save during apply".to_vec();
@@ -4920,7 +5032,7 @@ mod tests {
         before: BTreeMap<PathBuf, Vec<u8>>,
     ) {
         use copperpour_sexp::{
-            inspect_file_transactions, recover_file_transaction, TransactionTargetState,
+            TransactionTargetState, inspect_file_transactions, recover_file_transaction,
         };
         let destination = dir.join("logic.kicad_sch");
         let lock = copperpour_sexp::writer::kicad_editor_lock_path(&destination).unwrap();
@@ -4948,10 +5060,12 @@ mod tests {
             result["error"]["path"],
             copperpour_sexp::paths::display_path(&std::fs::canonicalize(&destination).unwrap())
         );
-        assert!(result["message"]
-            .as_str()
-            .unwrap()
-            .contains(&copperpour_sexp::paths::display_path(&transaction.journal)));
+        assert!(
+            result["message"]
+                .as_str()
+                .unwrap()
+                .contains(&copperpour_sexp::paths::display_path(&transaction.journal))
+        );
         for (path, state) in [
             (&request.schematic, TransactionTargetState::Applied),
             (&destination, TransactionTargetState::Pending),
@@ -5030,10 +5144,12 @@ mod tests {
         assert!(after.keys().eq(before.keys()));
         assert_eq!(after[&request.schematic], published_source);
         let destination = parse_sexp(std::str::from_utf8(&after[&destination]).unwrap()).unwrap();
-        assert!(destination
-            .find_all("symbol")
-            .into_iter()
-            .any(|symbol| symbol.find_str("uuid") == Some(RESISTOR)));
+        assert!(
+            destination
+                .find_all("symbol")
+                .into_iter()
+                .any(|symbol| symbol.find_str("uuid") == Some(RESISTOR))
+        );
         assert_eq!(after[&project], before[&project]);
     }
 
@@ -5154,11 +5270,13 @@ mod tests {
         )
         .unwrap();
         let before = snapshot(dir.path());
-        assert!(Plan::prepare(&request)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("Ungroup"));
+        assert!(
+            Plan::prepare(&request)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Ungroup")
+        );
         assert_eq!(before, snapshot(dir.path()));
         let tree=parse_sexp("(kicad_sch (lib_symbols) (label \"GND\" (at 0 0 0) (uuid selected)) (global_label \"GND\" (at 50 50 0) (uuid other)))").unwrap();
         assert!(check_boundary(&tree, &BTreeSet::from(["selected".into()]), true, None).is_err());
@@ -5214,9 +5332,11 @@ mod tests {
         }});
         let response = handler.handle_message(call).await.unwrap().result.unwrap();
         assert_eq!(snapshot(dir.path()), before, "{response}");
-        assert!(copperpour_sexp::inspect_file_transactions(dir.path())
-            .unwrap()
-            .is_empty());
+        assert!(
+            copperpour_sexp::inspect_file_transactions(dir.path())
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(response["isError"], true, "{response}");
         let result: Value =
             serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -5342,9 +5462,11 @@ fi
                 "{result}"
             );
             assert_eq!(before, snapshot(dir.path()));
-            assert!(copperpour_sexp::inspect_file_transactions(dir.path())
-                .unwrap()
-                .is_empty());
+            assert!(
+                copperpour_sexp::inspect_file_transactions(dir.path())
+                    .unwrap()
+                    .is_empty()
+            );
         }
     }
 

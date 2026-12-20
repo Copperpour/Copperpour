@@ -2,12 +2,12 @@
 
 use super::properties;
 use crate::tools::{
-    library_upgrade::{new_overbars, NEW_OVERBARS},
+    library_upgrade::{NEW_OVERBARS, new_overbars},
     sch_connectivity::schematic_point,
     symbol_pins::TILDE_IS_TEXT,
 };
-use copperpour_sexp::schematic::{lib_pin_nodes_for_body_style, lib_pin_nodes_for_unit};
 use copperpour_sexp::SexpNode;
+use copperpour_sexp::schematic::{lib_pin_nodes_for_body_style, lib_pin_nodes_for_unit};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -117,8 +117,12 @@ impl<'a> Unit<'a> {
     fn ordered_pin_numbers(&self) -> Option<Vec<&'a str>> {
         let mut positions = BTreeMap::new();
         for pin in &self.pins {
-            let [SexpNode::Atom(tag), SexpNode::Atom(x), SexpNode::Atom(y), SexpNode::Atom(angle)] =
-                pin.record("at")?
+            let [
+                SexpNode::Atom(tag),
+                SexpNode::Atom(x),
+                SexpNode::Atom(y),
+                SexpNode::Atom(angle),
+            ] = pin.record("at")?
             else {
                 return None;
             };

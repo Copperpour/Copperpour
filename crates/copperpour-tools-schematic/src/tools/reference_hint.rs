@@ -16,7 +16,7 @@
 //! It only ever reads, and only on the not-found path, so it costs nothing on
 //! a call that succeeds.
 
-use copperpour_sexp::{parser::parse_sexp, SexpNode};
+use copperpour_sexp::{SexpNode, parser::parse_sexp};
 use std::path::{Path, PathBuf};
 
 /// Sheet files searched at most, so a directory full of schematics cannot

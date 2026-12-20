@@ -722,9 +722,11 @@ mod diagnostic_tests {
             all.iter().map(|r| r.explanation()).collect();
         assert_eq!(names.len(), all.len());
         assert_eq!(explanations.len(), all.len());
-        assert!(AccessDenied
-            .explanation()
-            .contains("same operating-system user"));
+        assert!(
+            AccessDenied
+                .explanation()
+                .contains("same operating-system user")
+        );
     }
 
     /// An ambiguous client refuses as not configured, names every
@@ -811,8 +813,8 @@ mod diagnostic_tests {
 #[cfg(test)]
 mod accepted_change_tests {
     use super::*;
-    use kiapi::common::commands::{CommitAction, Ping};
     use kiapi::common::ApiStatusCode::{self, AsBadRequest, AsBusy, AsNotReady, AsOk};
+    use kiapi::common::commands::{CommitAction, Ping};
 
     const END_COMMIT_RESPONSE: &str = "kiapi.common.commands.EndCommitResponse";
 
@@ -1002,9 +1004,11 @@ mod accepted_change_tests {
                 panic!("{case}: unconfirmed rollback");
             };
             assert!(reason.contains("drop reply did not carry an EndCommitResponse"));
-            assert!(send(&client, "UpdateItems")
-                .unwrap_err()
-                .is::<IpcOutcomeUnknown>());
+            assert!(
+                send(&client, "UpdateItems")
+                    .unwrap_err()
+                    .is::<IpcOutcomeUnknown>()
+            );
             socket.close();
         }
     }

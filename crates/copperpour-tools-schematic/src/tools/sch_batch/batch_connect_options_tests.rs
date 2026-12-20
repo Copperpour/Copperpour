@@ -31,10 +31,11 @@ fn fixture_named(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 fn pins() -> Value {
-    json!(PINS
-        .iter()
-        .map(|(r, n)| json!({ "reference": r, "pin_number": n }))
-        .collect::<Vec<_>>())
+    json!(
+        PINS.iter()
+            .map(|(r, n)| json!({ "reference": r, "pin_number": n }))
+            .collect::<Vec<_>>()
+    )
 }
 
 fn body(result: &CallToolResult) -> Value {
@@ -233,11 +234,13 @@ async fn rerunning_a_stubbed_batch_adds_nothing() {
     let before = std::fs::read_to_string(&path).unwrap();
     let result = batch(&path, options).await;
     assert!(!result.is_error, "{result:?}");
-    assert!(body(&result)["added"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|e| e["deduplicated"] == json!(true) && e.get("wire").is_none()));
+    assert!(
+        body(&result)["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["deduplicated"] == json!(true) && e.get("wire").is_none())
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 

@@ -1,8 +1,8 @@
 use super::*;
 use crate::mcp::handler::McpHandler;
-use crate::tools::library_footprint::{rule_areas as lib_rule_areas, validate_supported_children};
 use crate::tools::ServerConfig;
-use serde_json::{json, Value};
+use crate::tools::library_footprint::{rule_areas as lib_rule_areas, validate_supported_children};
+use serde_json::{Value, json};
 use std::path::Path;
 
 use copperpour_tool_api::test_support::test_ctx;
@@ -25,8 +25,9 @@ const LAYER_MARKER: &str = include_str!(
 );
 const OSCILLATOR: &str =
     include_str!("../../../copperpour-core/tests/fixtures/rule_areas_oscillator_kicad10.kicad_mod");
-const LEGACY_MODULE: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/library_upgrade/kicad5.pretty/Fiducial_Legacy.kicad_mod");
+const LEGACY_MODULE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/library_upgrade/kicad5.pretty/Fiducial_Legacy.kicad_mod"
+);
 
 fn mask_uuids(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -408,10 +409,12 @@ async fn copper_zones_are_preserved_and_excluded_from_rule_area_edits() {
     assert!(stale.is_error);
     let stale_body = parse_body(&stale);
     assert_eq!(stale_body["error"]["kind"], "stale_target");
-    assert!(stale_body["error"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("copper zone"));
+    assert!(
+        stale_body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("copper zone")
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), with_copper);
 
     // Deleting all rule areas leaves the copper zone intact.
@@ -1055,10 +1058,12 @@ async fn served_refusals_classify_errors_without_mutating_file() {
     assert!(res.is_error);
     let legacy_body = parse_body(&res);
     assert_eq!(legacy_body["error"]["kind"], "malformed_file");
-    assert!(legacy_body["error"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("kicad-cli fp upgrade"));
+    assert!(
+        legacy_body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("kicad-cli fp upgrade")
+    );
 
     // Missing item_id -> stale_target.
     let res = call_tool(

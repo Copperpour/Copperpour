@@ -1,7 +1,7 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use copperpour_sexp::{
-    abandon_file_transaction, inspect_file_transactions, recover_file_transactions,
-    TransactionTargetState,
+    TransactionTargetState, abandon_file_transaction, inspect_file_transactions,
+    recover_file_transactions,
 };
 use std::path::Path;
 

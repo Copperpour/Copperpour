@@ -5,8 +5,8 @@ use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::outcome::{self, OutcomeStatus};
 use crate::tool;
 use crate::tools::{
-    get_path, invalid_arg, ipc_failure_result, opt_bool_flag, require_array, require_f64,
-    require_str, with_bound_board_ipc_classified, BoardAccess, BoardBinding, ToolContext, ToolDef,
+    BoardAccess, BoardBinding, ToolContext, ToolDef, get_path, invalid_arg, ipc_failure_result,
+    opt_bool_flag, require_array, require_f64, require_str, with_bound_board_ipc_classified,
 };
 use copperpour_ipc::builders::{any_is, mm_to_nm, nm_to_mm, pack_any};
 use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
@@ -15,7 +15,7 @@ use copperpour_ipc::proto::kiapi::{
     common::types::{DocumentSpecifier, LockedState, Vector2},
 };
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -353,14 +353,14 @@ async fn handle_request(
             return Ok(invalid_arg(
                 "expected_plan_revision",
                 "required when dry_run is false",
-            ))
+            ));
         }
         Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
         _ => {
             return Ok(invalid_arg(
                 "expected_plan_revision",
                 "must be a nonempty string",
-            ))
+            ));
         }
     };
     let target = path.clone();
@@ -462,7 +462,7 @@ fn apply(
             return Ok(blocked(
                 OPERATION,
                 vec![format!("cannot resolve all requested vias: {error:#}")],
-            ))
+            ));
         }
     };
     let after = match plan(request, &before) {
@@ -552,7 +552,7 @@ fn apply(
                 path,
                 &ids,
                 format!("committed vias cannot be read back: {error:#}"),
-            ))
+            ));
         }
     };
     if observed == after {

@@ -101,10 +101,12 @@ fn kicads_captured_teardrop_settings_are_what_its_board_file_declares() {
     assert_eq!(via.settings.max_track_width_ratio, 0.8);
     assert!(targets.iter().any(|t| !t.settings.enabled));
     // Every pad names its footprint, which a whole-footprint update needs.
-    assert!(targets
-        .iter()
-        .filter(|t| t.kind == IpcTeardropTargetKind::Pad)
-        .all(|t| t.footprint_uuid.is_some()));
+    assert!(
+        targets
+            .iter()
+            .filter(|t| t.kind == IpcTeardropTargetKind::Pad)
+            .all(|t| t.footprint_uuid.is_some())
+    );
 }
 
 /// KiCad 10.0.7 and later always send both length limits, as 0 when there is none
@@ -145,7 +147,9 @@ fn the_fixture_board_is_kicads_output_with_its_teardrop_zones() {
         })
         .count();
     assert_eq!(teardrop_zones, 3);
-    assert!(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/teardrops_kicad10.README.md")
-        .exists());
+    assert!(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/teardrops_kicad10.README.md")
+            .exists()
+    );
 }

@@ -8,8 +8,8 @@ use crate::hex::encode_hex;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::tools::{
-    get_path, invalid_arg, ipc_failure_result, ipc_unserved_result,
-    with_bound_board_ipc_classified, BoardBinding, ToolContext,
+    BoardBinding, ToolContext, get_path, invalid_arg, ipc_failure_result, ipc_unserved_result,
+    with_bound_board_ipc_classified,
 };
 use copperpour_ipc::builders::{any_type_name, pack_any};
 use copperpour_ipc::client::{IpcOutcomeUnknown, KiCadIpcClient};
@@ -18,7 +18,7 @@ use copperpour_ipc::proto::kiapi::{
     common::types::{DocumentSpecifier, KiCadObjectType as Kot, LockedState},
 };
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -225,7 +225,7 @@ pub(super) fn parse_picked(args: &Value) -> Refusal<Picked> {
             return Err(invalid_arg(
                 "uuids",
                 "give exactly one of uuids, nets or all",
-            ))
+            ));
         }
     };
     let kinds = match &args["item_types"] {
@@ -260,14 +260,14 @@ pub(super) fn parse_mode(args: &Value) -> Refusal<(bool, Option<String>)> {
             return Err(invalid_arg(
                 "expected_plan_revision",
                 "required when dry_run is false",
-            ))
+            ));
         }
         Value::String(value) if !value.is_empty() => Some(value.clone()),
         _ => {
             return Err(invalid_arg(
                 "expected_plan_revision",
                 "must be a nonempty string",
-            ))
+            ));
         }
     };
     Ok((dry, expected))

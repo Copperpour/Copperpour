@@ -1,13 +1,13 @@
 //! Component placement and library symbol resolution/embedding.
 
 use super::readback::{
-    compact_placement, load_committed_component_snapshot, placed_component_readback,
-    tool_error_summary, wants_verbose, ComponentTargetUnit,
+    ComponentTargetUnit, compact_placement, load_committed_component_snapshot,
+    placed_component_readback, tool_error_summary, wants_verbose,
 };
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::lcsc_catalog::{CatalogLookup, LcscCatalogProvider, LcscPartInfo};
 use crate::tools::{
-    get_path, invalid_arg, opt_bool_flag, opt_str, opt_u32, require_f64, require_str, ToolContext,
+    ToolContext, get_path, invalid_arg, opt_bool_flag, opt_str, opt_u32, require_f64, require_str,
 };
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::geometry::snap_point;
@@ -61,7 +61,7 @@ pub async fn handle_add_schematic_component(
             return Ok(failed_component_placement(
                 error.into_tool_result(),
                 &sch_path,
-            ))
+            ));
         }
     };
     if let Err(error) = crate::tools::validate_sheet_instance_state(&sch_path, &sch, &context) {
@@ -76,7 +76,7 @@ pub async fn handle_add_schematic_component(
             return Ok(failed_component_placement(
                 error.into_tool_result(),
                 &sch_path,
-            ))
+            ));
         }
     };
 
@@ -265,10 +265,12 @@ pub async fn handle_add_schematic_component(
         compact["schematic"] = result["schematic"].clone();
         result = compact;
     }
-    result["junctions_added"] = json!(junctions
-        .iter()
-        .map(|(x, y)| json!({ "x": x, "y": y }))
-        .collect::<Vec<_>>());
+    result["junctions_added"] = json!(
+        junctions
+            .iter()
+            .map(|(x, y)| json!({ "x": x, "y": y }))
+            .collect::<Vec<_>>()
+    );
     if let Some(report) = &placed.lcsc_catalog {
         result["lcsc_catalog"] = report.clone();
     }
@@ -289,7 +291,7 @@ pub async fn handle_add_schematic_component(
                         0,
                         Some(crate::outcome::inspect_before_retry()),
                     ),
-                ))
+                ));
             }
         }
     }

@@ -8,8 +8,8 @@
 #![allow(clippy::await_holding_lock)]
 
 use super::*;
-use crate::tools::sch_hierarchy::handle_create_schematic;
 use crate::tools::ServerConfig;
+use crate::tools::sch_hierarchy::handle_create_schematic;
 
 use copperpour_tool_api::test_support::test_ctx;
 
@@ -34,8 +34,8 @@ fn stub_symbol_dir() -> (tempfile::TempDir, std::sync::MutexGuard<'static, ()>) 
     std::fs::create_dir_all(&symdir).unwrap();
     let symbol = |name: &str| {
         format!(
-                "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"{name}\"\n\t\t(property \"Reference\" \"R\" (at 0 0 0))\n\t\t(property \"Value\" \"{name}\" (at 0 0 0))\n\t\t(property \"Datasheet\" \"{STUB_MARKER}\" (at 0 0 0))\n\t\t(symbol \"{name}_0_1\"\n\t\t\t(pin passive line (at 0 3.81 270) (length 1.27)\n\t\t\t\t(name \"~\" (effects (font (size 1.27 1.27))))\n\t\t\t\t(number \"1\" (effects (font (size 1.27 1.27))))\n\t\t\t)\n\t\t\t(pin passive line (at 0 -3.81 90) (length 1.27)\n\t\t\t\t(name \"~\" (effects (font (size 1.27 1.27))))\n\t\t\t\t(number \"2\" (effects (font (size 1.27 1.27))))\n\t\t\t)\n\t\t)\n\t)\n)\n"
-            )
+            "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"{name}\"\n\t\t(property \"Reference\" \"R\" (at 0 0 0))\n\t\t(property \"Value\" \"{name}\" (at 0 0 0))\n\t\t(property \"Datasheet\" \"{STUB_MARKER}\" (at 0 0 0))\n\t\t(symbol \"{name}_0_1\"\n\t\t\t(pin passive line (at 0 3.81 270) (length 1.27)\n\t\t\t\t(name \"~\" (effects (font (size 1.27 1.27))))\n\t\t\t\t(number \"1\" (effects (font (size 1.27 1.27))))\n\t\t\t)\n\t\t\t(pin passive line (at 0 -3.81 90) (length 1.27)\n\t\t\t\t(name \"~\" (effects (font (size 1.27 1.27))))\n\t\t\t\t(number \"2\" (effects (font (size 1.27 1.27))))\n\t\t\t)\n\t\t)\n\t)\n)\n"
+        )
     };
     std::fs::write(symdir.join("R.kicad_sym"), symbol("R")).unwrap();
     std::fs::write(symdir.join("C_Polarized.kicad_sym"), symbol("C_Polarized")).unwrap();
@@ -62,20 +62,20 @@ fn stub_symbol_dir() -> (tempfile::TempDir, std::sync::MutexGuard<'static, ()>) 
     // unit 3 = power pins 4/8 (#35 repro shape).
     let pin = |num: &str, x: f64, y: f64, angle: u32| {
         format!(
-                "\t\t\t(pin passive line (at {x} {y} {angle}) (length 2.54)\n\t\t\t\t(name \"~\" (effects (font (size 1.27 1.27))))\n\t\t\t\t(number \"{num}\" (effects (font (size 1.27 1.27))))\n\t\t\t)\n"
-            )
+            "\t\t\t(pin passive line (at {x} {y} {angle}) (length 2.54)\n\t\t\t\t(name \"~\" (effects (font (size 1.27 1.27))))\n\t\t\t\t(number \"{num}\" (effects (font (size 1.27 1.27))))\n\t\t\t)\n"
+        )
     };
     let opamp = format!(
-            "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"OPAMP_DUAL\"\n\t\t(property \"Reference\" \"U\" (at 0 0 0))\n\t\t(property \"Value\" \"OPAMP_DUAL\" (at 0 0 0))\n\t\t(symbol \"OPAMP_DUAL_1_1\"\n{}{}{}\t\t)\n\t\t(symbol \"OPAMP_DUAL_2_1\"\n{}{}{}\t\t)\n\t\t(symbol \"OPAMP_DUAL_3_1\"\n{}{}\t\t)\n\t)\n)\n",
-            pin("1", -7.62, 2.54, 0),
-            pin("2", -7.62, -2.54, 0),
-            pin("3", 7.62, 0.0, 180),
-            pin("5", -7.62, 2.54, 0),
-            pin("6", -7.62, -2.54, 0),
-            pin("7", 7.62, 0.0, 180),
-            pin("4", 0.0, -7.62, 90),
-            pin("8", 0.0, 7.62, 270),
-        );
+        "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"OPAMP_DUAL\"\n\t\t(property \"Reference\" \"U\" (at 0 0 0))\n\t\t(property \"Value\" \"OPAMP_DUAL\" (at 0 0 0))\n\t\t(symbol \"OPAMP_DUAL_1_1\"\n{}{}{}\t\t)\n\t\t(symbol \"OPAMP_DUAL_2_1\"\n{}{}{}\t\t)\n\t\t(symbol \"OPAMP_DUAL_3_1\"\n{}{}\t\t)\n\t)\n)\n",
+        pin("1", -7.62, 2.54, 0),
+        pin("2", -7.62, -2.54, 0),
+        pin("3", 7.62, 0.0, 180),
+        pin("5", -7.62, 2.54, 0),
+        pin("6", -7.62, -2.54, 0),
+        pin("7", 7.62, 0.0, 180),
+        pin("4", 0.0, -7.62, 90),
+        pin("8", 0.0, 7.62, 270),
+    );
     std::fs::write(symdir.join("OPAMP_DUAL.kicad_sym"), opamp).unwrap();
     // Derived symbol: an extends stub with no drawing of its own, like
     // Amplifier_Operational:NE5532 → LM2904.
@@ -1560,7 +1560,9 @@ async fn update_symbols_from_library_does_not_refresh_a_legacy_nickname_from_out
     assert!(!is_error, "{body}");
     assert_eq!(
         body["errors"],
-        json!(["'../outside/MyParts:74LS00' no longer resolves in any registered library — the embedded copy is left as it is"]),
+        json!([
+            "'../outside/MyParts:74LS00' no longer resolves in any registered library — the embedded copy is left as it is"
+        ]),
         "{body}"
     );
     assert_eq!(body["updated_count"], 0, "{body}");

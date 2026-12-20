@@ -2,13 +2,13 @@
 //! delete_graphics tool.
 
 use super::common::{block_origin, block_tag};
-use super::write_gate::{attempt_ipc_write, write_board_edits, BoardWrite, NoLiveBoard};
+use super::write_gate::{BoardWrite, NoLiveBoard, attempt_ipc_write, write_board_edits};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::{get_path, opt_str_list, ToolContext};
+use crate::tools::{ToolContext, get_path, opt_str_list};
 use copperpour_sexp::{
     parser::parse_sexp,
-    writer::{find_block_with_leading_whitespace, find_direct_child_blocks, new_uuid, SexpEdit},
+    writer::{SexpEdit, find_block_with_leading_whitespace, find_direct_child_blocks, new_uuid},
 };
 use serde_json::json;
 

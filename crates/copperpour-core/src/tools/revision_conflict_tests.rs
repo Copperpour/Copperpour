@@ -11,7 +11,7 @@
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
 use copperpour_sexp::writer::test_hooks;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// Tools whose one write hands a `Conflict` to dispatch with `?`: through

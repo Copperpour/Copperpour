@@ -4,7 +4,7 @@
 
 use super::*;
 use kiapi::common::types::{
-    poly_line_node::Geometry, ArcStartMidEnd, PolyLine, PolyLineNode, Vector2,
+    ArcStartMidEnd, PolyLine, PolyLineNode, Vector2, poly_line_node::Geometry,
 };
 
 fn xy(x_nm: i64, y_nm: i64) -> Vector2 {

@@ -9,7 +9,7 @@
 //! initialize tracing through this module so neither can hit that panic.
 
 use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::{fmt, EnvFilter};
+use tracing_subscriber::{EnvFilter, fmt};
 
 #[derive(Debug, PartialEq, Eq)]
 struct RejectedFilter {

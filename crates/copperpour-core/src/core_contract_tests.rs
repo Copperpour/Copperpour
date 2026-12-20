@@ -197,7 +197,7 @@ mod board_source_catalogue_tests {
     use crate::router::registry;
     use crate::tools::board_source::*;
     use crate::tools::{BoardAccess, ServerConfig, ToolDef};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::collections::BTreeMap;
 
     fn all_registered_tools() -> Vec<ToolDef> {
@@ -386,9 +386,9 @@ mod live_board_consumer_tests {
     }
 
     async fn clean_close_recovers_consumers(endpoint: String) {
-        use crate::tools::board_source::{read_board, BoardRead, BoardSource};
+        use crate::tools::board_source::{BoardRead, BoardSource, read_board};
         use crate::tools::pcb_board::{
-            attempt_ipc_write, refuse_if_board_open_in_kicad, BoardWrite,
+            BoardWrite, attempt_ipc_write, refuse_if_board_open_in_kicad,
         };
         let dir = tempfile::tempdir().unwrap();
         let requested = board(dir.path());
@@ -405,10 +405,12 @@ mod live_board_consumer_tests {
                         .unwrap(),
                     BoardWrite::File(_)
                 )),
-                1 => assert!(refuse_if_board_open_in_kicad(&ctx, &requested, "test")
-                    .await
-                    .unwrap()
-                    .is_none()),
+                1 => assert!(
+                    refuse_if_board_open_in_kicad(&ctx, &requested, "test")
+                        .await
+                        .unwrap()
+                        .is_none()
+                ),
                 2 => assert!(matches!(
                     read_board(&ctx, &requested, BoardSource::Auto, "test", |_, _| Ok(()))
                         .await
@@ -1014,7 +1016,7 @@ fn served_route_specctra_dsn_refuses_missing_or_old_java_dedup() {
 #[tokio::test]
 async fn a_repeated_upload_failure_joins_its_report_whatever_its_text() {
     use copperpour_tools_fab::order_test_support::{
-        board_files_cli, endpoint_responding, ORDER_BOARD, ORDER_ENDPOINT,
+        ORDER_BOARD, ORDER_ENDPOINT, board_files_cli, endpoint_responding,
     };
     let dir = tempfile::tempdir().unwrap();
     let board = dir.path().join("order.kicad_pcb");

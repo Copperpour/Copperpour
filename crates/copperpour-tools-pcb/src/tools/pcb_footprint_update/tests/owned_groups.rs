@@ -222,10 +222,12 @@ async fn refresh_returns_a_failed_board_read_as_an_error() {
         body["diagnostics"][0]["code"], "preflight_conflict",
         "{body}"
     );
-    assert!(body["diagnostics"][0]["message"]
-        .as_str()
-        .unwrap()
-        .contains("empty PCB snapshot"));
+    assert!(
+        body["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("empty PCB snapshot")
+    );
     assert_eq!(body["outcome"]["status"], "failed");
     assert_eq!(body["outcome"]["source"], "live_editor");
     assert_eq!(body["outcome"]["completed"], 0);

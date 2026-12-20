@@ -1,20 +1,20 @@
 //! Compare two snapshots of one saved sheet, independent of the editor.
 
 use super::sch_analysis::{
-    orphan_findings, overlap_findings, pin_text_findings, ORPHAN_TOLERANCE, OVERLAP_TOLERANCE,
+    ORPHAN_TOLERANCE, OVERLAP_TOLERANCE, orphan_findings, overlap_findings, pin_text_findings,
 };
-use super::sch_block_move::{snapshot_net_changes, NetComparison};
-use super::sch_connectivity::{drawn_net_graph_for, ConnectivityIndex, COINCIDENT_TOLERANCE};
+use super::sch_block_move::{NetComparison, snapshot_net_changes};
+use super::sch_connectivity::{COINCIDENT_TOLERANCE, ConnectivityIndex, drawn_net_graph_for};
 use super::sch_pin_contacts::default_contact_counts;
-use super::{get_path, invalid_arg, opt_str_list, resolved_placed_pins_by_reference, ToolContext};
+use super::{ToolContext, get_path, invalid_arg, opt_str_list, resolved_placed_pins_by_reference};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use copperpour_sexp::geometry::points_coincident;
 use copperpour_sexp::schematic::{
-    extract_all_net_labels, extract_buses, extract_labels, extract_wires, find_lib_symbol,
-    symbol_instance, LabelKind, Wire,
+    LabelKind, Wire, extract_all_net_labels, extract_buses, extract_labels, extract_wires,
+    find_lib_symbol, symbol_instance,
 };
-use copperpour_sexp::{parse_sexp, SexpNode};
-use serde_json::{json, Value};
+use copperpour_sexp::{SexpNode, parse_sexp};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
@@ -24,7 +24,7 @@ mod library;
 mod properties;
 #[path = "sch_layout_wire_hazards.rs"]
 mod wire_hazards;
-use wire_hazards::{WireHazards, CLEARANCE, CROSSINGS};
+use wire_hazards::{CLEARANCE, CROSSINGS, WireHazards};
 
 #[cfg(test)]
 #[path = "sch_layout_score_tests.rs"]

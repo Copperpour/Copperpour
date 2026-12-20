@@ -6,10 +6,12 @@ use copperpour_ipc::proto::kiapi;
 fn spawn_one_document_response(board: &std::path::Path) -> MockIpcServer {
     let board = board.display().to_string();
     MockIpcServer::spawn("one-document", move |request| {
-        assert!(request
-            .message
-            .as_ref()
-            .is_some_and(|message| message.type_url.ends_with("GetOpenDocuments")));
+        assert!(
+            request
+                .message
+                .as_ref()
+                .is_some_and(|message| message.type_url.ends_with("GetOpenDocuments"))
+        );
         let document = kiapi::common::types::DocumentSpecifier {
             r#type: kiapi::common::types::DocumentType::DoctypePcb as i32,
             project: None,
@@ -673,9 +675,11 @@ async fn a_kicad_holding_another_project_edits_this_board_file() {
         serde_json::from_str(&super::mounting_hole_tests::result_text(&result)).unwrap();
     assert_eq!(body["source"], json!("file"));
     assert_eq!(body["fallback_reason"]["kind"], json!("board_not_open"));
-    assert!(body["fallback_reason"]["message"]
-        .as_str()
-        .is_some_and(|message| message.contains("other.kicad_pcb")));
+    assert!(
+        body["fallback_reason"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("other.kicad_pcb"))
+    );
     assert!(std::fs::read_to_string(&board).unwrap().contains("H1"));
     assert!(
         body["warning"]

@@ -468,10 +468,12 @@ async fn a_dry_run_plans_and_writes_nothing() {
         plan["after"],
         json!({"expansion_mm": 0.0, "min_web_width_mm": 0.0, "allow_bridges_in_footprints": false})
     );
-    assert!(plan["plan_revision"]
-        .as_str()
-        .unwrap()
-        .starts_with("sha256:"));
+    assert!(
+        plan["plan_revision"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
     assert_eq!(std::fs::read_to_string(&board).unwrap(), SET);
 }
 
@@ -742,9 +744,11 @@ async fn a_board_older_than_the_bridges_flag_is_not_written() {
         }
     }
     let unversioned = SET.replace("\t(version 20260206)\n", "");
-    assert!(older_than_the_bridges_flag(&unversioned)
-        .unwrap()
-        .contains("version none"));
+    assert!(
+        older_than_the_bridges_flag(&unversioned)
+            .unwrap()
+            .contains("version none")
+    );
 }
 
 #[tokio::test]
@@ -824,12 +828,15 @@ async fn a_board_held_open_in_kicad_is_refused() {
 #[test]
 fn a_misspelt_argument_is_refused_by_the_served_schema() {
     let tool = set_tool::<crate::tools::Standalone>();
-    assert!(tool
-        .input_validator
-        .is_valid(&json!({"board": "b.kicad_pcb", "expansion_mm": 0})));
-    assert!(!tool
-        .input_validator
-        .is_valid(&json!({"board": "b.kicad_pcb", "expansion": 0})));
+    assert!(
+        tool.input_validator
+            .is_valid(&json!({"board": "b.kicad_pcb", "expansion_mm": 0}))
+    );
+    assert!(
+        !tool
+            .input_validator
+            .is_valid(&json!({"board": "b.kicad_pcb", "expansion": 0}))
+    );
 }
 
 /// Live, against a real kicad-cli: KiCad's own load and save of the written

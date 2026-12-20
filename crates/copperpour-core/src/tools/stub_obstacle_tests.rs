@@ -6,7 +6,7 @@
 use super::ServerConfig;
 use crate::mcp::handler::McpHandler;
 use copperpour_sexp::schematic::{extract_junctions, extract_wires, read_schematic};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {
@@ -211,10 +211,12 @@ async fn a_label_only_write_reports_unresolved_symbol_bounds() {
     remove_library_symbols(&path);
     let (is_error, coverage) = call(&path, "check_schematic_overlaps", json!({})).await;
     assert!(!is_error, "{coverage}");
-    assert!(coverage["bounds_unresolved"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("R9")));
+    assert!(
+        coverage["bounds_unresolved"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("R9"))
+    );
 
     let (is_error, body) = call(
         &path,
@@ -226,9 +228,11 @@ async fn a_label_only_write_reports_unresolved_symbol_bounds() {
     assert_eq!(body["text_overlaps"], json!([]));
     assert_eq!(body["bounds_unresolved"], coverage["bounds_unresolved"]);
     let (_, tree) = read_schematic(&path).unwrap();
-    assert!(copperpour_sexp::schematic::extract_labels(&tree)
-        .iter()
-        .any(|label| label.net == "N9" && (label.x, label.y) == (127.0, 54.61)));
+    assert!(
+        copperpour_sexp::schematic::extract_labels(&tree)
+            .iter()
+            .any(|label| label.net == "N9" && (label.x, label.y) == (127.0, 54.61))
+    );
     assert!(extract_wires(&tree).is_empty());
 }
 

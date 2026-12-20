@@ -3,8 +3,9 @@
 mod connector_pin_signals;
 
 use super::{
-    sch_analysis::handle_check_overlaps, sch_layout_score::handle_compare_schematic_layout,
-    sch_page_fit, sch_pin_contacts, sch_placement_check, sch_wire_runs, ToolDef,
+    ToolDef, sch_analysis::handle_check_overlaps,
+    sch_layout_score::handle_compare_schematic_layout, sch_page_fit, sch_pin_contacts,
+    sch_placement_check, sch_wire_runs,
 };
 use crate::tool;
 use serde_json::json;
@@ -147,11 +148,13 @@ mod tests {
             .await
             .expect("sch_readability registered");
         let loaded = request(&handler, "tools/list", json!({})).await;
-        assert!(loaded["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["name"] == name));
+        assert!(
+            loaded["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == name)
+        );
     }
 
     #[tokio::test]

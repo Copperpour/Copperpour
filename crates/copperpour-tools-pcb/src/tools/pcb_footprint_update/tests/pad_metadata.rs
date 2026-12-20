@@ -109,10 +109,12 @@ async fn c2_pad_metadata_is_checked_after_served_apply() {
                 body["error"]["kind"], "mutation_outcome_uncertain",
                 "{body}"
             );
-            assert!(body["message"]
-                .as_str()
-                .unwrap()
-                .contains("planned pad definitions"));
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("planned pad definitions")
+            );
         }
         let capture = mock.capture.lock().unwrap();
         assert_eq!(capture.update_batches, [1]);
@@ -193,10 +195,12 @@ async fn c2_pad_metadata_refuses_unsupported_drill_before_ipc_write() {
         plan["skipped_footprints"][0]["code"],
         "unsupported_library_footprint"
     );
-    assert!(plan["skipped_footprints"][0]["message"]
-        .as_str()
-        .unwrap()
-        .contains("nested drill"));
+    assert!(
+        plan["skipped_footprints"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nested drill")
+    );
     assert!(mock.capture.lock().unwrap().update_batches.is_empty());
 }
 
@@ -246,10 +250,12 @@ fn c2_pad_metadata_preserves_clearance_presence_and_annular_modes() {
         );
         assert_ne!(source, modified);
         let library = parse_library_footprint("Test:Annular", &modified).unwrap();
-        assert!(library
-            .pads
-            .iter()
-            .all(|pad| pad.metadata.unconnected_layer_removal == expected));
+        assert!(
+            library
+                .pads
+                .iter()
+                .all(|pad| pad.metadata.unconnected_layer_removal == expected)
+        );
     }
 }
 
@@ -262,10 +268,12 @@ fn c2_pad_metadata_refuses_annular_removal_for_surface_mount() {
     let error = parse_library_footprint("Test:Fiducial", &source).unwrap_err();
     assert!(format!("{error:#}").contains("non-plated-through-hole pad"));
     let root = copperpour_sexp::parse_sexp(&source).unwrap();
-    assert!(crate::tools::library_footprint::unsupported_features(&root)
-        .unwrap()
-        .iter()
-        .any(|warning| warning.contains("non-plated-through-hole pad")));
+    assert!(
+        crate::tools::library_footprint::unsupported_features(&root)
+            .unwrap()
+            .iter()
+            .any(|warning| warning.contains("non-plated-through-hole pad"))
+    );
     let pad = &crate::tools::pcb_components::extract_pad_definitions(&source).unwrap()[0];
     assert_eq!(pad.metadata.unconnected_layer_removal, None);
 }

@@ -4,7 +4,7 @@
 
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 fn fixture_board() -> PathBuf {

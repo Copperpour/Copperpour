@@ -3,11 +3,11 @@
 use super::common::invalid_field;
 use super::common::saved_wire_point;
 use super::pin_contact::contact_instance_paths;
+use super::routing::PinRoute;
+use super::routing::RouteGuard;
 use super::routing::route_between;
 use super::routing::route_between_pins;
 use super::routing::route_blocked;
-use super::routing::PinRoute;
-use super::routing::RouteGuard;
 use super::wires::add_missing_junctions;
 use super::wires::cse_wires_to_sexp;
 use super::wires::new_wire_junctions;
@@ -16,16 +16,16 @@ use crate::mcp::protocol::CallToolResult;
 use crate::outcome::{self, OutcomeStatus};
 use crate::tools::sch_connectivity::schematic_pin_endpoint;
 use crate::tools::{
-    get_path, opt_f64, opt_str, require_f64, require_str, NamedPin, PlacedPins, StubDirection,
-    ToolContext,
+    NamedPin, PlacedPins, StubDirection, ToolContext, get_path, opt_f64, opt_str, require_f64,
+    require_str,
 };
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
+    SexpError,
     geometry::round6,
     parser::parse_sexp,
     schematic::{extract_wires, parse_at},
     writer::write_atomic_if_unchanged,
-    SexpError,
 };
 use serde_json::json;
 
@@ -97,7 +97,9 @@ pub(super) async fn handle_connect_to_net(
                     (x, y, Some(pin.outward()))
                 }
                 Err(refusal) => {
-                    return Ok(refusal.result("connect", "Give pin_x + pin_y for the one you mean."))
+                    return Ok(
+                        refusal.result("connect", "Give pin_x + pin_y for the one you mean.")
+                    );
                 }
             }
         }

@@ -24,8 +24,8 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    get_path, invalid_arg, ipc_recovered_result, ipc_target_error_result, ipc_uncertain_result,
-    require_str, with_bound_board_ipc_classified, BoardAccess, BoardBinding, ToolContext, ToolDef,
+    BoardAccess, BoardBinding, ToolContext, ToolDef, get_path, invalid_arg, ipc_recovered_result,
+    ipc_target_error_result, ipc_uncertain_result, require_str, with_bound_board_ipc_classified,
 };
 use copperpour_ipc::builders::nm_to_mm;
 use copperpour_ipc::client::{FootprintTargetError, KiCadIpcClient, TextTargetError};
@@ -34,7 +34,7 @@ use copperpour_ipc::{
     IpcBoardTextItem, IpcBox2, IpcFootprintField, IpcFootprintFieldSlot, IpcHorizontalAlignment,
     IpcTextEdit, IpcTextEditOutcome, IpcTextState, IpcVerticalAlignment,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -42,11 +42,9 @@ use std::path::Path;
 /// clamped on the way in and then fail its own readback.
 const MAX_TEXT_SIZE_MM: f64 = 250.0;
 
-const EDITABLE_FIELD_PROPERTIES: &str =
-    "x and y, rotation, size_x, size_y, thickness, visible, layer, mirrored (or mirror 'auto'), \
+const EDITABLE_FIELD_PROPERTIES: &str = "x and y, rotation, size_x, size_y, thickness, visible, layer, mirrored (or mirror 'auto'), \
      horizontal_alignment, vertical_alignment, bold, italic, keep_upright, knockout, locked, font";
-const EDITABLE_TEXT_PROPERTIES: &str =
-    "x and y, rotation, size_x, size_y, thickness, layer, text, mirrored (or mirror 'auto'), \
+const EDITABLE_TEXT_PROPERTIES: &str = "x and y, rotation, size_x, size_y, thickness, layer, text, mirrored (or mirror 'auto'), \
      horizontal_alignment, vertical_alignment, bold, italic, keep_upright, knockout, locked, font";
 
 /// The style properties `edit_board_text` and `edit_footprint_field` share,
@@ -315,13 +313,13 @@ fn parse_text_edit(
             return Err(invalid_arg(
                 "y",
                 "is required with x: a position needs both coordinates",
-            ))
+            ));
         }
         (None, Some(_)) => {
             return Err(invalid_arg(
                 "x",
                 "is required with y: a position needs both coordinates",
-            ))
+            ));
         }
     };
     let angle_degrees = opt_number(args, "rotation")?;
@@ -350,11 +348,11 @@ fn parse_text_edit(
             return Err(invalid_arg(
                 "text",
                 "a field's text is not edited here; use edit_component for the value",
-            ))
+            ));
         }
         Some("") => return Err(invalid_arg("text", "must not be empty")),
         Some(text) if text.contains('\0') => {
-            return Err(invalid_arg("text", "must not contain NUL"))
+            return Err(invalid_arg("text", "must not contain NUL"));
         }
         Some(text) => Some(text.to_string()),
     };
@@ -379,10 +377,10 @@ fn parse_text_edit(
         // it is given, so anything else would come back intact and "prove"
         // an edit that names no font at all.
         Some(font) if font.chars().any(char::is_control) => {
-            return Err(invalid_arg("font", "must not contain control characters"))
+            return Err(invalid_arg("font", "must not contain control characters"));
         }
         Some(font) if font != font.trim() => {
-            return Err(invalid_arg("font", "must not start or end with whitespace"))
+            return Err(invalid_arg("font", "must not start or end with whitespace"));
         }
         Some(font) => Some(font.to_string()),
     };
@@ -393,7 +391,7 @@ fn parse_text_edit(
             return Err(invalid_arg(
                 "mirror",
                 "'auto' cannot be combined with 'mirrored': one of them decides the flag",
-            ))
+            ));
         }
         Some("auto") => true,
         Some(_) => return Err(invalid_arg("mirror", "must be 'keep' or 'auto'")),
@@ -966,7 +964,7 @@ async fn handle_list_footprint_fields(
     let board = get_path(args, "board")?;
     let reference = match opt_string(args, "reference") {
         Ok(Some(reference)) if reference.trim().is_empty() => {
-            return Ok(invalid_arg("reference", "must not be empty"))
+            return Ok(invalid_arg("reference", "must not be empty"));
         }
         Ok(reference) => reference.map(str::to_string),
         Err(result) => return Ok(result),
@@ -1472,9 +1470,10 @@ mod tests {
             .into_iter()
             .find(|tool| tool.name == "edit_footprint_field")
             .unwrap();
-        assert!(tool
-            .description
-            .contains("drop symbol-unit mappings on KiCad 10.0–10.0.7"));
+        assert!(
+            tool.description
+                .contains("drop symbol-unit mappings on KiCad 10.0–10.0.7")
+        );
         assert!(tool.description.contains("Troubleshooting"));
     }
 
@@ -2159,10 +2158,12 @@ mod tests {
         ] {
             let (failed, result) = scene.call(tool, args).await;
             assert!(failed, "{tool}: {result}");
-            assert!(result["message"]
-                .as_str()
-                .unwrap()
-                .contains("staged changes"));
+            assert!(
+                result["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("staged changes")
+            );
             assert_eq!(
                 result["error"]["kind"], "ipc_outcome_unknown",
                 "{tool}: {result}"

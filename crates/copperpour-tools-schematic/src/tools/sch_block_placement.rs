@@ -8,24 +8,24 @@ mod poses;
 mod tests;
 mod topology;
 
-use super::sch_analysis::{overlap_findings, OVERLAP_TOLERANCE};
+use super::sch_analysis::{OVERLAP_TOLERANCE, overlap_findings};
 use super::sch_connectivity::same_schematic_point;
-use super::sch_layout_score::{compare_layout, read_saved_sheet, LayoutComparison};
+use super::sch_layout_score::{LayoutComparison, compare_layout, read_saved_sheet};
 use super::sch_pin_contacts::pin_contact_findings;
-use super::{get_path, invalid_arg, ToolContext, ToolDef};
+use super::{ToolContext, ToolDef, get_path, invalid_arg};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use candidate::Changes;
+use copperpour_sexp::SexpNode;
 use copperpour_sexp::schematic::{
-    extract_labels, extract_wires, symbol_geometry_for_instance, Wire,
+    Wire, extract_labels, extract_wires, symbol_geometry_for_instance,
 };
 use copperpour_sexp::text_bounds::free_note_bounds;
-use copperpour_sexp::SexpNode;
 use inventory::{Inventory, Part, Pin, Role, SymbolId};
-use poses::{direction, local_poses, span, step, Pose, CONNECTOR_GAP, MAX_CONNECTOR_RUN, MIN_WIRE};
+use poses::{CONNECTOR_GAP, MAX_CONNECTOR_RUN, MIN_WIRE, Pose, direction, local_poses, span, step};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use topology::{length, mandatory_stubs};
 

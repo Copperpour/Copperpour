@@ -6,7 +6,7 @@ use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::{
     parser::parse_sexp,
     schematic::{parse_at, pin_endpoint},
-    writer::{apply_edits, find_balanced_block, find_block_starts, read_consistent, SexpEdit},
+    writer::{SexpEdit, apply_edits, find_balanced_block, find_block_starts, read_consistent},
 };
 use serde_json::json;
 

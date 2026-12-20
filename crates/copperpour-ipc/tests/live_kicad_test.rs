@@ -57,7 +57,7 @@ use copperpour_ipc::types::{
     IpcFlipOutcome, IpcFootprint3DModel, IpcFootprint3DModelEdit, IpcFootprint3DModelEditOutcome,
     IpcVector3,
 };
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use std::path::Path;
 
 mod common;
@@ -961,7 +961,7 @@ fn adding_a_zone_creates_it_on_the_live_board() {
                         .iter()
                         .filter_map(|item| Zone::decode(item.value.as_slice()).ok())
                         .filter(|zone| zone.name == name)
-                        .collect()
+                        .collect();
                 }
                 Err(error)
                     if error.to_string().contains("AS_BUSY")

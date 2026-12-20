@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use copperpour_ipc::builders::field_text;
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::{rotate_point, within_a_turn};
-use kiapi::common::types::{graphic_shape::Geometry, poly_line_node, Angle, Vector2};
+use kiapi::common::types::{Angle, Vector2, graphic_shape::Geometry, poly_line_node};
 use prost::Message;
 use std::collections::BTreeSet;
 
@@ -537,11 +537,7 @@ fn normalized_graphics(
 /// up to `period`.
 pub(super) fn degrees_modulo(degrees: f64, period: f64) -> f64 {
     let degrees = degrees.rem_euclid(period);
-    if degrees >= period {
-        0.0
-    } else {
-        degrees
-    }
+    if degrees >= period { 0.0 } else { degrees }
 }
 
 /// `degrees` in [0°, 180°).

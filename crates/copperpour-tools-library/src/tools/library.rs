@@ -31,14 +31,15 @@ mod symbol_info_pins_tests;
 mod symbol_tests;
 
 pub use footprint_ops::{
-    create_footprint_with_source, handle_create_footprint, skip_sexp_token, CourtyardSides,
-    PadFabricationProperty, SourceBody,
+    CourtyardSides, PadFabricationProperty, SourceBody, create_footprint_with_source,
+    handle_create_footprint, skip_sexp_token,
 };
-use footprint_ops::{handle_edit_footprint_pad, PAD_LAYER_NAMES};
+use footprint_ops::{PAD_LAYER_NAMES, handle_edit_footprint_pad};
 pub use lib_tables::{
-    expand_lib_uri, footprint_lib_nickname_for_dir, handle_register_footprint_library,
-    handle_register_symbol_library, handle_unregister_footprint_library,
-    handle_unregister_symbol_library, is_lib_id, resolve_footprint_path, KiCadSymbolSource,
+    KiCadSymbolSource, expand_lib_uri, footprint_lib_nickname_for_dir,
+    handle_register_footprint_library, handle_register_symbol_library,
+    handle_unregister_footprint_library, handle_unregister_symbol_library, is_lib_id,
+    resolve_footprint_path,
 };
 use lib_tables::{handle_list_footprint_libraries, handle_list_symbol_libraries};
 #[cfg(any(test, feature = "test-support"))]
@@ -51,8 +52,8 @@ use search_and_info::{
     handle_search_symbols,
 };
 pub use symbol_ops::{
-    handle_create_symbol, handle_delete_symbol, is_on_symbol_grid, off_grid_pin_coordinate_warning,
-    validate_graphics, ALLOWED_PIN_ELECTRICAL_TYPES,
+    ALLOWED_PIN_ELECTRICAL_TYPES, handle_create_symbol, handle_delete_symbol, is_on_symbol_grid,
+    off_grid_pin_coordinate_warning, validate_graphics,
 };
 
 #[cfg(test)]
@@ -62,21 +63,21 @@ use crate::tools::ToolContext;
 #[cfg(test)]
 use copperpour_sexp::geometry::round6;
 #[cfg(test)]
-use copperpour_sexp::parser::{parse_sexp, SexpNode};
+use copperpour_sexp::parser::{SexpNode, parse_sexp};
 #[cfg(test)]
 use copperpour_sexp::writer::{
-    apply_edits, find_balanced_block, find_block_starts, find_direct_child_blocks, SexpEdit,
+    SexpEdit, apply_edits, find_balanced_block, find_block_starts, find_direct_child_blocks,
 };
 #[cfg(test)]
 use footprint_ops::{
-    build_footprint_graphics, silk_pieces, FootprintOutlines, Silkscreen, SILK_PAD_CLEARANCE,
-    SILK_WIDTH,
+    FootprintOutlines, SILK_PAD_CLEARANCE, SILK_WIDTH, Silkscreen, build_footprint_graphics,
+    silk_pieces,
 };
 #[cfg(test)]
 use footprint_ops::{
-    build_model_sexp, chamfered_rect_points, courtyard_clearance, edit_footprint_pad_block,
-    escape_library_string, format_ratio, kicad_pad_layers, pads_bbox, pin1_index, report_observed,
-    set_pad_fabrication_property, set_pad_zone_connect, PadGeom, PadZoneConnect,
+    PadGeom, PadZoneConnect, build_model_sexp, chamfered_rect_points, courtyard_clearance,
+    edit_footprint_pad_block, escape_library_string, format_ratio, kicad_pad_layers, pads_bbox,
+    pin1_index, report_observed, set_pad_fabrication_property, set_pad_zone_connect,
 };
 #[cfg(test)]
 use lib_table_tests::{result_text, test_ctx};
@@ -90,20 +91,20 @@ use lib_tables::{
 };
 #[cfg(test)]
 use search_and_info::{
-    collect_3d_models_in_dir, duplicate_pin_warnings, is_3d_model_file, resolve_symbol_pins,
-    search_footprint_entries, search_lib_symbols, search_response, search_symbol_entries,
-    stacked_pin_count, top_level_symbol_names, SymbolNameCache, SymbolPin,
+    SymbolNameCache, SymbolPin, collect_3d_models_in_dir, duplicate_pin_warnings, is_3d_model_file,
+    resolve_symbol_pins, search_footprint_entries, search_lib_symbols, search_response,
+    search_symbol_entries, stacked_pin_count, top_level_symbol_names,
 };
 #[cfg(test)]
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use symbol_ops::{
-    build_symbol_unit, graphics_primitive_keys, grow_to, names_span, pin_name_width, pin_root,
-    symbol_body_rect, Axis, PinGeom, PIN_NAME_GAP, PIN_NAME_OFFSET, PIN_TEXT, SYMBOL_GRID,
+    Axis, PIN_NAME_GAP, PIN_NAME_OFFSET, PIN_TEXT, PinGeom, SYMBOL_GRID, build_symbol_unit,
+    graphics_primitive_keys, grow_to, names_span, pin_name_width, pin_root, symbol_body_rect,
 };
 
 use crate::tool;
-use crate::tools::{solder_margins, ToolDef};
+use crate::tools::{ToolDef, solder_margins};
 use serde_json::json;
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────

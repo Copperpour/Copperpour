@@ -26,10 +26,10 @@ mod teardrops;
 mod text_edit;
 pub use footprint_pads::FootprintEditTargetError;
 pub use teardrops::{
-    diff_nodes, legacy_teardrops_in_board_text, supports_teardrop_settings,
-    teardrop_targets_from_items, IpcTeardropApplied, IpcTeardropApplyOutcome, IpcTeardropEdit,
+    DIFF_NODES_LIMIT, IpcTeardropApplied, IpcTeardropApplyOutcome, IpcTeardropEdit,
     IpcTeardropRefusal, IpcTeardropSettings, IpcTeardropTarget, IpcTeardropTargetKind,
-    IpcTeardropZone, TeardropReadError, DIFF_NODES_LIMIT, TEARDROP_SETTINGS_MIN_KICAD_VERSION,
+    IpcTeardropZone, TEARDROP_SETTINGS_MIN_KICAD_VERSION, TeardropReadError, diff_nodes,
+    legacy_teardrops_in_board_text, supports_teardrop_settings, teardrop_targets_from_items,
 };
 pub use text_edit::TextTargetError;
 
@@ -47,15 +47,14 @@ mod transport;
 // the module split (issue #742): nothing caller-visible moves.
 pub use commit::{CommitBlocked, IpcBatchRecovered, UnexpectedCommitReply};
 pub use errors::{
-    ambiguous_endpoint_message, is_commit_gate_timeout, is_transport_unreachable,
-    unreachable_candidates, unreachable_reason, ApiStatusError, BoardTargetError,
-    CommitGateTimeout, CreateItemRejection, DeleteItemRejection, FootprintTargetError,
-    IpcDocumentObservationError, IpcEditorIdentityUnsupported, IpcFailure, IpcOutcomeUnknown,
-    ItemRejection, ItemRejectionRollback, MalformedReply, PreflightCause, PreflightRefusal,
-    TransportUnreachable, UnreachableReason,
+    ApiStatusError, BoardTargetError, CommitGateTimeout, CreateItemRejection, DeleteItemRejection,
+    FootprintTargetError, IpcDocumentObservationError, IpcEditorIdentityUnsupported, IpcFailure,
+    IpcOutcomeUnknown, ItemRejection, ItemRejectionRollback, MalformedReply, PreflightCause,
+    PreflightRefusal, TransportUnreachable, UnreachableReason, ambiguous_endpoint_message,
+    is_commit_gate_timeout, is_transport_unreachable, unreachable_candidates, unreachable_reason,
 };
 pub use footprint_read::MANDATORY_FOOTPRINT_FIELDS;
-pub use items::{IpcItemCreation, GET_ITEMS_BY_ID_NONE_FOUND};
+pub use items::{GET_ITEMS_BY_ID_NONE_FOUND, IpcItemCreation};
 pub use tracks::AddedZone;
 pub use transport::{HealthProbePayloadError, KiCadIpcClient, PingOutcome};
 
@@ -64,11 +63,11 @@ pub use transport::{HealthProbePayloadError, KiCadIpcClient, PingOutcome};
 use commit::{LateReply, RecoveryWindow};
 use documents::board_document_path;
 use errors::{
-    missing_footprint, unreachable_error, unreachable_error_with_candidates, ItemRejectionDropped,
+    ItemRejectionDropped, missing_footprint, unreachable_error, unreachable_error_with_candidates,
 };
 use footprints::is_cardinal_rotation;
-use items::{ensure_item_request_ok, ItemStatusError};
-use transport::{unpack_health_response, BoundBoardTarget, Listed};
+use items::{ItemStatusError, ensure_item_request_ok};
+use transport::{BoundBoardTarget, Listed, unpack_health_response};
 
 /// How long the per-layer name lookups behind `get_enabled_layers_with_names_in`
 /// may wait on KiCad in total. One socket and one round trip each, and up to

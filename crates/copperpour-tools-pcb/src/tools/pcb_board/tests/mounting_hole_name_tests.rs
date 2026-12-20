@@ -214,10 +214,12 @@ async fn the_default_drill_writes_a_name_stock_kicad_resolves() {
                 updated.contains("(size 3.2 3.2)"),
                 "no annulus, like KiCad's: {updated}"
             );
-            assert!(parsed["geometry_note"]
-                .as_str()
-                .unwrap()
-                .contains("not resolvable"));
+            assert!(
+                parsed["geometry_note"]
+                    .as_str()
+                    .unwrap()
+                    .contains("not resolvable")
+            );
         }
         other => panic!("geometry must be library or inline, got {other:?}"),
     }

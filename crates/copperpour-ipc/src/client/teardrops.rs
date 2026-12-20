@@ -452,7 +452,7 @@ impl KiCadIpcClient {
             Err(error) => {
                 return stale(format!(
                     "could not verify footprint group ownership: {error}"
-                ))
+                ));
             }
         };
         let mut grouped = BTreeMap::new();
@@ -645,7 +645,7 @@ impl KiCadIpcClient {
             Ok(footprint_pads::FootprintPadUpdate::Applied { before, after }) => (before, after),
             // Every edit changes its target, so something is always sent.
             Ok(footprint_pads::FootprintPadUpdate::Unchanged) => {
-                return uncertain("the footprint update path sent nothing".to_string())
+                return uncertain("the footprint update path sent nothing".to_string());
             }
             Ok(footprint_pads::FootprintPadUpdate::PreviousValues(error)) => {
                 if error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
@@ -653,9 +653,11 @@ impl KiCadIpcClient {
                 }
                 let after = match self.save_document_to_string_in(document) {
                     Ok(after) => after,
-                    Err(read_error) => return uncertain(format!(
-                        "the update returned an error and the board could not be read back: {error:#}; {read_error:#}"
-                    )),
+                    Err(read_error) => {
+                        return uncertain(format!(
+                            "the update returned an error and the board could not be read back: {error:#}; {read_error:#}"
+                        ));
+                    }
                 };
                 if after != before_text {
                     return uncertain(format!(
@@ -673,10 +675,10 @@ impl KiCadIpcClient {
                     reason
                 } else {
                     format!("{reason}: {}", mismatches.join("; "))
-                })
+                });
             }
             Err(error) if error.downcast_ref::<FootprintEditTargetError>().is_some() => {
-                return stale(format!("{error:#}"))
+                return stale(format!("{error:#}"));
             }
             Err(error) => return Err(error),
         };
@@ -746,7 +748,7 @@ impl KiCadIpcClient {
             Err(error) => {
                 return uncertain(format!(
                     "could not compare the board after the commit: {error:#}"
-                ))
+                ));
             }
         };
         if !changes.is_empty() {
@@ -1192,7 +1194,9 @@ mod tests {
     }
 
     fn board_text(general: &str, body: &str) -> String {
-        format!("(kicad_pcb\n\t(version 20260206)\n\t(general\n\t\t(thickness 1.6){general}\n\t)\n{body})\n")
+        format!(
+            "(kicad_pcb\n\t(version 20260206)\n\t(general\n\t\t(thickness 1.6){general}\n\t)\n{body})\n"
+        )
     }
 
     #[test]
@@ -1268,9 +1272,11 @@ mod tests {
     fn targeted_settings_and_generated_zones_are_the_only_allowed_changes() {
         let before = board_text("", &format!("{VIA_A}{VIA_B}"));
         let after = board_text("", &format!("{VIA_A_ON}{VIA_B}{TEARDROP_ZONE}"));
-        assert!(changes_besides_teardrops(&before, &after, &[edit("va")])
-            .unwrap()
-            .is_empty());
+        assert!(
+            changes_besides_teardrops(&before, &after, &[edit("va")])
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1320,9 +1326,11 @@ mod tests {
         let swapped = format!("{SECOND_LINE}\n{FIRST_LINE}");
         assert!(fixture.contains(&pair));
         let reordered = fixture.replacen(&pair, &swapped, 1);
-        assert!(changes_besides_teardrops(fixture, &reordered, &[])
-            .unwrap()
-            .is_empty());
+        assert!(
+            changes_besides_teardrops(fixture, &reordered, &[])
+                .unwrap()
+                .is_empty()
+        );
 
         let mutated = reordered.replacen(
             FIRST_LINE,

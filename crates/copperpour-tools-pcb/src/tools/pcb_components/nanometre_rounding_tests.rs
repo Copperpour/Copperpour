@@ -4,14 +4,14 @@
 //! literals, never `mm_to_nm`, so truncation inside the conversion fails them.
 
 use crate::tools::library_footprint::test_margins::{
-    expected_margins, placed_margins, NO_MARGINS, SOLDER_MARGIN_FOOTPRINTS,
+    NO_MARGINS, SOLDER_MARGIN_FOOTPRINTS, expected_margins, placed_margins,
 };
-use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
+use crate::tools::pcb_board::board_mock::{ItemStore, spawn_kicad_holding_items};
 use copperpour_ipc::builders::{any_is, pack_any};
 use copperpour_ipc::proto::kiapi;
 use kiapi::board::types::{FootprintInstance, Pad};
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -230,13 +230,13 @@ async fn a_placement_notes_a_polygon_that_repeats_its_first_point() {
 #[tokio::test]
 async fn a_duplicate_cannot_copy_a_staged_rotation_across_clients() {
     use crate::test_support::{
-        ok_json, result_json, served_call, MockIpcServer, RecordingCaptureSink,
+        MockIpcServer, RecordingCaptureSink, ok_json, result_json, served_call,
     };
     use crate::tools::pcb_board::board_mock::{board_document, item_responder};
     use crate::tools::pcb_routing_items::tests::busy_reply;
     use kiapi::common::{
-        commands::GetOpenDocumentsResponse, ApiResponse, ApiResponseHeader, ApiResponseStatus,
-        ApiStatusCode,
+        ApiResponse, ApiResponseHeader, ApiResponseStatus, ApiStatusCode,
+        commands::GetOpenDocumentsResponse,
     };
     use std::cell::Cell;
 
@@ -339,11 +339,11 @@ async fn a_duplicate_cannot_copy_a_staged_rotation_across_clients() {
 
 #[tokio::test]
 async fn a_duplicate_refuses_a_staged_missing_source_as_uncertain() {
-    use crate::test_support::{result_json, served_call, MockIpcServer, RecordingCaptureSink};
+    use crate::test_support::{MockIpcServer, RecordingCaptureSink, result_json, served_call};
     use crate::tools::pcb_board::board_mock::{board_document, item_responder};
     use crate::tools::pcb_routing_items::tests::busy_reply;
     use kiapi::common::{
-        commands::GetOpenDocumentsResponse, ApiResponse, ApiResponseStatus, ApiStatusCode,
+        ApiResponse, ApiResponseStatus, ApiStatusCode, commands::GetOpenDocumentsResponse,
     };
 
     let dir = tempfile::tempdir().unwrap();
@@ -622,8 +622,8 @@ fn kicad_version_responder(
     &prost_types::Any,
     &mut crate::tools::pcb_board::board_mock::ItemStore,
 ) -> Option<prost_types::Any>
-       + Send
-       + 'static {
++ Send
++ 'static {
     use copperpour_ipc::builders::{any_is, pack_any};
     use copperpour_ipc::proto::kiapi::common::{commands, types::KiCadVersion};
     move |cmd, _| {
@@ -701,7 +701,9 @@ async fn place_component_carries_pad_properties_and_zone_settings_matching_kicad
         dir.path(),
         "Package_SON",
         "WSON-6-1EP_2x2mm_P0.65mm_EP1x1.6mm_ThermalVias",
-        include_str!("../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"
+        ),
     );
     let store = Arc::new(Mutex::new(ItemStore::default()));
     let (is_error, text) = served_with_version(
@@ -830,7 +832,9 @@ async fn place_component_before_10_0_7_places_and_reports_not_carried() {
         dir.path(),
         "Package_SON",
         "WSON-6-1EP_2x2mm_P0.65mm_EP1x1.6mm_ThermalVias",
-        include_str!("../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"
+        ),
     );
     let store = Arc::new(Mutex::new(ItemStore::default()));
     let (is_error, text) = served_with_version(
@@ -866,11 +870,12 @@ async fn place_component_before_10_0_7_places_and_reports_not_carried() {
     // Fab properties are omitted on 10.0.6 (`PfpUnknown` = 0), but
     // zone_settings are still carried.
     assert!(pads.iter().all(|p| p.fab_property == 0));
-    assert!(pads.iter().any(|p| p
-        .pad_stack
-        .as_ref()
-        .and_then(|s| s.zone_settings.as_ref())
-        .is_some_and(|z| z.zone_connection == ZoneConnectionStyle::ZcsFull as i32)));
+    assert!(pads.iter().any(|p| {
+        p.pad_stack
+            .as_ref()
+            .and_then(|s| s.zone_settings.as_ref())
+            .is_some_and(|z| z.zone_connection == ZoneConnectionStyle::ZcsFull as i32)
+    }));
 }
 
 /// A footprint with features typed placement cannot carry (footprint zone,
@@ -1272,7 +1277,9 @@ async fn array_and_duplicate_carry_pad_properties_and_zone_settings() {
         dir.path(),
         "Package_SON",
         "WSON-6-1EP_2x2mm_P0.65mm_EP1x1.6mm_ThermalVias",
-        include_str!("../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"
+        ),
     );
     let store = Arc::new(Mutex::new(ItemStore::default()));
     let (is_error, text) = served_with_version(
@@ -1439,7 +1446,7 @@ async fn corrupted_footprints_kicad_on(
     source: &str,
     footprints: Vec<kiapi::board::types::FootprintInstance>,
 ) -> CorruptedFootprintKiCad {
-    use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
+    use crate::tools::pcb_board::board_mock::{ItemStore, spawn_kicad_holding_items};
     use copperpour_ipc::builders::pack_any;
     use std::sync::{Arc, Mutex};
 
@@ -2557,7 +2564,7 @@ async fn repair_corrupted_footprints_names_the_footprint_it_cannot_rebuild() {
 /// anything is sent, as a malformed `zone_connect` does.
 #[tokio::test]
 async fn repair_corrupted_footprints_carries_pad_solder_margins() {
-    use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
+    use crate::tools::pcb_board::board_mock::{ItemStore, spawn_kicad_holding_items};
     use copperpour_ipc::builders::{any_is, pack_any};
     use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad, PadStack};
     use copperpour_ipc::proto::kiapi::common::types::Kiid;
@@ -2846,7 +2853,9 @@ async fn place_component_carries_the_net_tie_kicad_reports() {
         dir.path(),
         "RF_Antenna",
         "Antenova_SR4G013_GPS",
-        include_str!("../../../../copperpour-core/tests/fixtures/issue_300_antenova_sr4g013_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/issue_300_antenova_sr4g013_kicad10.kicad_mod"
+        ),
     );
     let store = Arc::new(Mutex::new(ItemStore::default()));
     let (is_error, text) = served_with_version(
@@ -3356,7 +3365,7 @@ async fn spawn_repair_mock(
 ) {
     use crate::tools::pcb_board::board_mock::item_kiid;
     use kiapi::common::{
-        commands, types::KiCadObjectType as Kot, ApiResponse, ApiResponseStatus, ApiStatusCode,
+        ApiResponse, ApiResponseStatus, ApiStatusCode, commands, types::KiCadObjectType as Kot,
     };
 
     let board_path = board.display().to_string();

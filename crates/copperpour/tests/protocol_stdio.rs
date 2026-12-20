@@ -4,7 +4,7 @@
 //! toolset loading for the entire registry, a real file-based tool call, and
 //! the structured-error taxonomy the LLM relies on for recovery.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -660,11 +660,13 @@ fn installation_info_reports_the_serving_process_without_leaking_endpoint_secret
     let mut p = McpProcess::spawn_in_dir(Some(tmp.path()));
 
     let list = p.request("tools/list", json!({}));
-    assert!(list["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|tool| tool["name"] == "get_installation_info"));
+    assert!(
+        list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "get_installation_info")
+    );
 
     let result = p.call_tool("get_installation_info", json!({}));
     assert_ne!(result["isError"], json!(true), "{result:#?}");
@@ -1297,7 +1299,14 @@ fn browser_viewer_stdio_case(native_cli: bool) {
     let shell = executable("sh");
     let mkdir = executable("mkdir");
     let cli = bin.join("cli");
-    write_executable_script(&cli, format!("#!{}\n{} -p \"$5\"\nprintf '<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><text>saved</text></svg>' > \"$5/root.svg\"\n", shell.display(), mkdir.display()));
+    write_executable_script(
+        &cli,
+        format!(
+            "#!{}\n{} -p \"$5\"\nprintf '<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><text>saved</text></svg>' > \"$5/root.svg\"\n",
+            shell.display(),
+            mkdir.display()
+        ),
+    );
     #[cfg(not(target_os = "macos"))]
     let opener = bin.join("xdg-open");
     // macOS uses `open`; Windows uses rundll32 and is tested separately.
@@ -1903,11 +1912,13 @@ fn a_legacy_guidance_marker_is_reported_on_the_first_start_only() {
     assert_eq!(guidance["claude"]["checked"], "now");
     assert_eq!(guidance["claude"]["marker"]["version"], "0.2.2");
     assert_eq!(guidance["codex"]["state"], "not_installed");
-    assert!(guidance["claude"]["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|file| file["status"] == "missing"));
+    assert!(
+        guidance["claude"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|file| file["status"] == "missing")
+    );
     drop(p);
 
     let mut p = McpProcess::spawn_configured(Some(tmp.path()), true);
@@ -2975,10 +2986,12 @@ fn server_guidance_works_over_stdio_without_init_or_profile_skill_writes() {
     let profile = tempfile::tempdir().unwrap();
     let mut process = McpProcess::spawn_configured(Some(profile.path()), true);
     let init = &process.initialized["result"];
-    assert!(init["instructions"]
-        .as_str()
-        .unwrap()
-        .contains("Never hand-edit"));
+    assert!(
+        init["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Never hand-edit")
+    );
     assert_eq!(init["capabilities"]["resources"], json!({}));
     assert_eq!(init["capabilities"]["tools"]["listChanged"], json!(true));
     let listed = McpProcess::tool_body(&process.call_tool("get_guidance", json!({})));
@@ -3284,9 +3297,11 @@ fn call_tool_allow_writes_is_the_operators_opt_in() {
     let loaded = fenced_result(&lines);
     assert_ne!(loaded["isError"], json!(true), "{loaded}");
     assert_eq!(list_changed_count(&lines), 1, "{lines:#?}");
-    assert!(listed_tools(&mut p)
-        .iter()
-        .any(|name| name == "get_template"));
+    assert!(
+        listed_tools(&mut p)
+            .iter()
+            .any(|name| name == "get_template")
+    );
 
     let r = p.call_tool(
         "call_tool",

@@ -176,10 +176,12 @@ mod tests {
 
         let resolution = ConfigResolution::search_path(&selected, &[skipped]);
         assert!(resolution.selected_path().expect("selected").is_absolute());
-        assert!(resolution
-            .skipped_existing_paths()
-            .iter()
-            .all(|path| path.is_absolute()));
+        assert!(
+            resolution
+                .skipped_existing_paths()
+                .iter()
+                .all(|path| path.is_absolute())
+        );
     }
 
     #[test]

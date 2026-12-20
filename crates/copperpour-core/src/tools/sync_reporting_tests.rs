@@ -4,13 +4,13 @@ use super::pcb_board::board_mock::{
 };
 use super::project_file_writer_tests::{body_of, served_call};
 use crate::mcp::handler::McpHandler;
-use crate::tools::{cli::test_support::write_script, ServerConfig};
+use crate::tools::{ServerConfig, cli::test_support::write_script};
 use copperpour_ipc::{builders::pack_any, proto::kiapi};
-use kiapi::common::{commands, types, ApiResponse, ApiResponseStatus, ApiStatusCode};
+use kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode, commands, types};
 use prost::Message;
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::Ordering, Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::Ordering};
 
 fn sync_cli(dir: &Path) -> PathBuf {
     write_script(
@@ -104,11 +104,13 @@ async fn sync_deduplicates_distinct_planning_failures_separately() {
         Vec::new(),
     );
     assert_eq!(reporter.list_pending().len(), 3);
-    assert!(!commands
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|name| name == "BeginCommit"));
+    assert!(
+        !commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == "BeginCommit")
+    );
     assert_eq!(sent.load(Ordering::SeqCst), 0);
 }
 

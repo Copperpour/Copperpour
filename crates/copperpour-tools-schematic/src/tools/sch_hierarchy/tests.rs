@@ -1093,11 +1093,15 @@ fn nested_hierarchy_copy() -> TempDir {
         ),
         (
             "bank.kicad_sch",
-            include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"),
+            include_str!(
+                "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"
+            ),
         ),
         (
             "cell.kicad_sch",
-            include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/cell.kicad_sch"),
+            include_str!(
+                "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/cell.kicad_sch"
+            ),
         ),
     ] {
         std::fs::write(tmp.path().join(name), content).unwrap();
@@ -2865,12 +2869,14 @@ async fn delete_sheet_pin_removes_it() {
     assert!(!result.is_error);
 
     let parent = cse::Schematic::load(&root).unwrap();
-    assert!(parent
-        .sheets
-        .by_name("A")
-        .unwrap()
-        .pin_by_name("VCC")
-        .is_none());
+    assert!(
+        parent
+            .sheets
+            .by_name("A")
+            .unwrap()
+            .pin_by_name("VCC")
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -2929,16 +2935,20 @@ async fn validate_sheet_pins_reports_mismatches() {
     assert_eq!(report["issue_count"], 1);
     let issue = &report["issues"][0];
     assert_eq!(issue["sheet"], "Power");
-    assert!(issue["labels_without_pins"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|v| v == "VIN"));
-    assert!(issue["pins_without_labels"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|v| v == "GND"));
+    assert!(
+        issue["labels_without_pins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "VIN")
+    );
+    assert!(
+        issue["pins_without_labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "GND")
+    );
 }
 
 #[tokio::test]

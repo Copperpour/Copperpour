@@ -6,8 +6,8 @@
 
 use crate::tools::{canonical_or_raw, extension_is};
 use copperpour_ipc::{IpcEditorKind, IpcProjectIdentity, IpcSheetInstancePath};
-use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::SexpNode;
+use copperpour_sexp::board::footprint_reference;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 

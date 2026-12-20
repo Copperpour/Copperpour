@@ -12,9 +12,9 @@ use copperpour_ipc::proto::kiapi::board::commands as board_commands;
 use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, Field};
 use copperpour_ipc::proto::kiapi::common::commands;
 use copperpour_ipc::proto::kiapi::common::types::{
-    graphic_shape::Geometry as Shape, poly_line_node::Geometry as Node, ItemRequestStatus,
+    ItemRequestStatus, graphic_shape::Geometry as Shape, poly_line_node::Geometry as Node,
 };
-use copperpour_ipc::transform::{transform_polygon, Xform};
+use copperpour_ipc::transform::{Xform, transform_polygon};
 use std::sync::Mutex;
 
 /// One board's captured KiCad answers, as the double serves them.
@@ -107,14 +107,30 @@ static KINDS: Capture = Capture {
         "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb"
     ),
     items: &[
-        include_bytes!("../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/footprints.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/tracks.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/vias.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/arcs.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/texts.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/text_boxes.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/shapes.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/zones.ipc.bin"),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/footprints.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/tracks.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/vias.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/arcs.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/texts.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/text_boxes.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/shapes.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/zones.ipc.bin"
+        ),
     ],
     groups: Some(include_bytes!(
         "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/groups.ipc.bin"
@@ -122,7 +138,9 @@ static KINDS: Capture = Capture {
     enabled_layers: include_bytes!(
         "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/enabled_layers.ipc.bin"
     ),
-    presence: include_bytes!("../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/presence.ipc.bin"),
+    presence: include_bytes!(
+        "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/presence.ipc.bin"
+    ),
     outlines: [
         (
             BoardLayer::BlFCu,
@@ -150,17 +168,29 @@ static BOARD_POLYGON: Capture = Capture {
         "../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/board_polygon_closing_kicad10.kicad_pcb"
     ),
     items: &[
-        include_bytes!("../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/footprints.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/tracks.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/vias.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/arcs.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/shapes.ipc.bin"),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/footprints.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/tracks.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/vias.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/arcs.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/shapes.ipc.bin"
+        ),
     ],
     groups: None,
     enabled_layers: include_bytes!(
         "../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/enabled_layers.ipc.bin"
     ),
-    presence: include_bytes!("../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/presence.ipc.bin"),
+    presence: include_bytes!(
+        "../../../copperpour-core/tests/fixtures/board_polygon_closing_kicad10/presence.ipc.bin"
+    ),
     outlines: [
         (
             BoardLayer::BlFCu,
@@ -190,16 +220,26 @@ static POLYGON_CLOSING: Capture = Capture {
         "../../../copperpour-core/tests/fixtures/polygon_closing_kicad10/polygon_closing_kicad10.kicad_pcb"
     ),
     items: &[
-        include_bytes!("../../../copperpour-core/tests/fixtures/polygon_closing_kicad10/footprints.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/polygon_closing_kicad10/tracks.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/polygon_closing_kicad10/vias.ipc.bin"),
-        include_bytes!("../../../copperpour-core/tests/fixtures/polygon_closing_kicad10/arcs.ipc.bin"),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/polygon_closing_kicad10/footprints.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/polygon_closing_kicad10/tracks.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/polygon_closing_kicad10/vias.ipc.bin"
+        ),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/polygon_closing_kicad10/arcs.ipc.bin"
+        ),
     ],
     groups: None,
     enabled_layers: include_bytes!(
         "../../../copperpour-core/tests/fixtures/polygon_closing_kicad10/enabled_layers.ipc.bin"
     ),
-    presence: include_bytes!("../../../copperpour-core/tests/fixtures/polygon_closing_kicad10/presence.ipc.bin"),
+    presence: include_bytes!(
+        "../../../copperpour-core/tests/fixtures/polygon_closing_kicad10/presence.ipc.bin"
+    ),
     outlines: [
         (
             BoardLayer::BlFCu,
@@ -2400,7 +2440,7 @@ async fn a_teardrop_zone_refuses() {
     // teardrop type as the kind of teardrop it is (measured: ZTDT_VIA_PAD).
     state.edit(K_ZONE_GND, |item| {
         use copperpour_ipc::proto::kiapi::board::types::{
-            zone::Settings, ZoneTeardropSettings, ZoneTeardropType,
+            ZoneTeardropSettings, ZoneTeardropType, zone::Settings,
         };
         let Item::Zone(zone) = item else {
             panic!("a zone")
@@ -3149,10 +3189,12 @@ async fn a_dry_run_only_reads_and_reports_the_plan_and_the_copper_check() {
     assert!(!error, "{result}");
     assert_eq!(result["dry_run"], true);
     assert_eq!(result["source"], "ipc_plan");
-    assert!(result["plan_revision"]
-        .as_str()
-        .unwrap()
-        .starts_with("sha256:"));
+    assert!(
+        result["plan_revision"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
     assert_eq!(
         result["footprints"],
         json!([{"reference": "R1", "uuid": R1, "x": 111.0, "y": 97.0, "rotation": 0.0}])
@@ -4269,10 +4311,12 @@ async fn a_refused_update_is_dropped_and_proves_the_originals_or_reports_uncerta
             assert_eq!(result["uuids"].as_array().unwrap().len(), 7);
         } else {
             assert_eq!(result["error"]["kind"], "plan_blocked");
-            assert!(result["message"]
-                .as_str()
-                .unwrap()
-                .contains("the board is as it was"));
+            assert!(
+                result["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("the board is as it was")
+            );
             assert_eq!(scene.items(), before);
         }
     }
@@ -4347,7 +4391,9 @@ async fn a_dropped_grouped_commit_is_uncertain_once_its_groups_were_sent() {
             "{case}: {result}"
         );
         assert!(
-            message.contains("can leave group members outside their groups; check these groups in the PCB Editor"),
+            message.contains(
+                "can leave group members outside their groups; check these groups in the PCB Editor"
+            ),
             "{case}: {result}"
         );
         assert!(
@@ -4379,10 +4425,12 @@ async fn a_copper_check_that_cannot_complete_refuses_as_a_plan_not_an_ipc_failur
         .await;
     assert!(error, "{result}");
     assert_eq!(result["error"]["kind"], "plan_blocked", "{result}");
-    assert!(result["message"]
-        .as_str()
-        .unwrap()
-        .contains("copper check could not complete"));
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .contains("copper check could not complete")
+    );
     scene.assert_no_writes();
 }
 

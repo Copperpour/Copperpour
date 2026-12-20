@@ -5,4 +5,4 @@ pub(crate) mod easyeda;
 pub(crate) mod lcsc_api;
 pub(crate) use copperpour_tools_fab::sourcing::LcscCatalog;
 #[cfg(feature = "jlcpcb")]
-pub(crate) use copperpour_tools_fab::sourcing::{catalog, retry, Lookup};
+pub(crate) use copperpour_tools_fab::sourcing::{Lookup, catalog, retry};

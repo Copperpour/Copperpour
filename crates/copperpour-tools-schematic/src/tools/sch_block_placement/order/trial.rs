@@ -1,21 +1,21 @@
-use super::drawing::{Boundary, Drawing};
-use super::placement::{translated, Placement};
 use super::Selection;
+use super::drawing::{Boundary, Drawing};
+use super::placement::{Placement, translated};
 use crate::tools::sch_analysis::added_clearance_findings;
 use crate::tools::sch_block_placement::{
     candidate::to_source,
     inventory::Point,
-    poses::{span, MAX_CONNECTOR_RUN, MIN_WIRE},
+    poses::{MAX_CONNECTOR_RUN, MIN_WIRE, span},
     topology::length,
 };
 use crate::tools::sch_connectivity::same_schematic_point;
 use crate::tools::sch_page_fit::SheetBounds;
 use crate::tools::sch_wire_runs::measure_wire_runs;
-use crate::tools::sch_wiring::{draw_route, ordered_route_paths, RouteGuard};
+use crate::tools::sch_wiring::{RouteGuard, draw_route, ordered_route_paths};
 use copperpour_sexp::geometry::round6;
-use copperpour_sexp::schematic::{extract_junctions, extract_wires, SymbolBounds, Wire};
-use copperpour_sexp::{parse_sexp, SexpNode};
-use serde_json::{json, Value};
+use copperpour_sexp::schematic::{SymbolBounds, Wire, extract_junctions, extract_wires};
+use copperpour_sexp::{SexpNode, parse_sexp};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn build(

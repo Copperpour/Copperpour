@@ -6,14 +6,14 @@
 mod geometry;
 
 use super::{
-    finite_number, project_rule_mm, ExportRefusal, NativeExportOnly, DEFAULT_OUTLINE_ARC_ERROR_UM,
-    I64_UPPER_EXCLUSIVE, MAX_OUTLINE_ARC_SEGMENTS, UM_PER_MM,
+    DEFAULT_OUTLINE_ARC_ERROR_UM, ExportRefusal, I64_UPPER_EXCLUSIVE, MAX_OUTLINE_ARC_SEGMENTS,
+    NativeExportOnly, UM_PER_MM, finite_number, project_rule_mm,
 };
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use copperpour_ipc::builders::mm_to_nm;
 use copperpour_ipc::transform::rotate_point;
-use copperpour_sexp::board::{footprint_placement, footprint_reference_str};
 use copperpour_sexp::SexpNode;
+use copperpour_sexp::board::{footprint_placement, footprint_reference_str};
 use geometry::{clipped_area, first_self_intersection, loops_meet, point_inside};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
@@ -1312,11 +1312,7 @@ fn close_outline(mut edges: Vec<Vec<(i64, i64)>>) -> Result<Vec<(i64, i64)>> {
         let canonical = |points: &[(i64, i64)]| {
             let forward = points.to_vec();
             let reverse = points.iter().rev().copied().collect::<Vec<_>>();
-            if forward <= reverse {
-                forward
-            } else {
-                reverse
-            }
+            if forward <= reverse { forward } else { reverse }
         };
         canonical(left).cmp(&canonical(right))
     });

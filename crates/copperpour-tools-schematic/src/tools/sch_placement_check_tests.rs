@@ -1,7 +1,7 @@
 use crate::mcp::handler::McpHandler;
 use crate::test_support::{served_call, text_of};
 use crate::tools::ServerConfig;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -271,12 +271,16 @@ async fn duplicate_symbol_uuid_is_ambiguous_even_if_only_one_copy_has_the_pin() 
     );
     let candidates = body["error"]["candidates"].as_array().unwrap();
     assert_eq!(candidates.len(), 2, "{body}");
-    assert!(candidates
-        .iter()
-        .any(|row| row.as_str().unwrap().contains("R1 unit 1")));
-    assert!(candidates
-        .iter()
-        .any(|row| row.as_str().unwrap().contains("U1 unit 3")));
+    assert!(
+        candidates
+            .iter()
+            .any(|row| row.as_str().unwrap().contains("R1 unit 1"))
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|row| row.as_str().unwrap().contains("U1 unit 3"))
+    );
     assert_eq!(std::fs::read_to_string(&sheet.path).unwrap(), source);
 }
 
@@ -310,14 +314,18 @@ async fn same_number_at_one_point_resolves_but_at_two_points_refuses() {
     );
     let candidates = body["error"]["candidates"].as_array().unwrap();
     assert_eq!(candidates.len(), 2, "{body}");
-    assert!(candidates[0]
-        .as_str()
-        .unwrap()
-        .ends_with("pin 1 at (12.7, 25.4) mm"));
-    assert!(candidates[1]
-        .as_str()
-        .unwrap()
-        .ends_with("pin 1 at (13.97, 25.4) mm"));
+    assert!(
+        candidates[0]
+            .as_str()
+            .unwrap()
+            .ends_with("pin 1 at (12.7, 25.4) mm")
+    );
+    assert!(
+        candidates[1]
+            .as_str()
+            .unwrap()
+            .ends_with("pin 1 at (13.97, 25.4) mm")
+    );
 }
 
 /// Half a grid step moves only U1's three pins off the grid. Their expected

@@ -12,8 +12,8 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::tool;
-use crate::tools::{invalid_arg, ToolContext, ToolDef};
-use copperpour_sexp::{try_commit_file_transaction, FileTransition, SexpError, SexpNode};
+use crate::tools::{ToolContext, ToolDef, invalid_arg};
+use copperpour_sexp::{FileTransition, SexpError, SexpNode, try_commit_file_transaction};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1297,7 +1297,7 @@ fn content_differences(kind: Kind, before: &str, after: &str) -> Vec<String> {
                 (Ok(old), Ok(new)) => (old, new),
                 (Err(reason), _) => return vec![format!("the original cannot be read: {reason}")],
                 (_, Err(reason)) => {
-                    return vec![format!("the upgraded copy cannot be read: {reason}")]
+                    return vec![format!("the upgraded copy cannot be read: {reason}")];
                 }
             };
             let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
@@ -1429,13 +1429,13 @@ async fn handle_upgrade_library<F: crate::tools::ContextFlavor>(
                      dry_run, which settles them first, or inspect them with `copperpour \
                      transaction status {shown_dir}`.",
                     pending.len()
-                )))
+                )));
             }
             Err(error) => {
                 return Ok(unsettled(format!(
                     "An unfinished transaction in {shown_dir} could not be inspected ({error}); \
                      inspect it with `copperpour transaction status {shown_dir}`."
-                )))
+                )));
             }
         }
     } else {
@@ -1470,7 +1470,7 @@ async fn handle_upgrade_library<F: crate::tools::ContextFlavor>(
                     "An unfinished transaction in {shown_dir} could not be settled ({error}), so \
                      upgrade_library read and wrote nothing of its own. Inspect it with \
                      `copperpour transaction status {shown_dir}`, then recover or abandon it."
-                )))
+                )));
             }
         }
     };
@@ -1542,7 +1542,7 @@ async fn handle_upgrade_library<F: crate::tools::ContextFlavor>(
             return Ok(crate::tools::handler_error_result(format!(
                 "upgrade_library wrote nothing: kicad-cli could not upgrade '{}': {error:#}",
                 path.display()
-            )))
+            )));
         }
     };
 
@@ -1607,7 +1607,7 @@ async fn handle_upgrade_library<F: crate::tools::ContextFlavor>(
                     ),
                     upgrade: None,
                     differences: vec![
-                        "kicad-cli wrote a footprint the library does not have".to_string()
+                        "kicad-cli wrote a footprint the library does not have".to_string(),
                     ],
                     notes: Vec::new(),
                 });
@@ -1792,8 +1792,8 @@ async fn handle_upgrade_library<F: crate::tools::ContextFlavor>(
 mod tests {
     use super::*;
     use crate::mcp::handler::McpHandler;
-    use crate::tools::cli::test_support::{noop_cli, write_script};
     use crate::tools::ServerConfig;
+    use crate::tools::cli::test_support::{noop_cli, write_script};
 
     /// A symbol as KiCad 9 writes it (version 20241209, so `~` is empty),
     /// with a KiCad 7 `ki_description`, a bare `hide` on a pin and no
@@ -1894,20 +1894,24 @@ mod tests {
 
     /// Hand-written legacy files and kicad-cli 10.0.8's upgrade of each; see
     /// the fixtures' README.
-    const KICAD5_THT: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/library_upgrade/kicad5.pretty/THT_Legacy.kicad_mod");
-    const KICAD10_THT: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/library_upgrade/kicad10.pretty/THT_Legacy.kicad_mod");
+    const KICAD5_THT: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/library_upgrade/kicad5.pretty/THT_Legacy.kicad_mod"
+    );
+    const KICAD10_THT: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/library_upgrade/kicad10.pretty/THT_Legacy.kicad_mod"
+    );
     const KICAD5_FIDUCIAL: &str = include_str!(
         "../../../copperpour-core/tests/fixtures/library_upgrade/kicad5.pretty/Fiducial_Legacy.kicad_mod"
     );
     const KICAD10_FIDUCIAL: &str = include_str!(
         "../../../copperpour-core/tests/fixtures/library_upgrade/kicad10.pretty/Fiducial_Legacy.kicad_mod"
     );
-    const KICAD6_NET_TIE: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/library_upgrade/kicad5.pretty/NetTie_Legacy.kicad_mod");
-    const KICAD10_NET_TIE: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/library_upgrade/kicad10.pretty/NetTie_Legacy.kicad_mod");
+    const KICAD6_NET_TIE: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/library_upgrade/kicad5.pretty/NetTie_Legacy.kicad_mod"
+    );
+    const KICAD10_NET_TIE: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/library_upgrade/kicad10.pretty/NetTie_Legacy.kicad_mod"
+    );
     const KICAD6_SYMBOLS: &str = include_str!(
         "../../../copperpour-core/tests/fixtures/library_upgrade/kicad6_symbols/legacy.kicad_sym"
     );
@@ -2029,7 +2033,8 @@ mod tests {
                 "gained pad '1' (thru_hole circle) at (-1, 0) angle 0 size 1.5 x 1.5 drill 0.8 x 0.8 layers *.Cu *.Mask {\"solder_mask_margin\": \"50000\"}",
             ),
             (
-                FOOTPRINT_KICAD10.replace("(attr through_hole)", "(attr through_hole) (clearance 0.2)"),
+                FOOTPRINT_KICAD10
+                    .replace("(attr through_hole)", "(attr through_hole) (clearance 0.2)"),
                 r#"setting "clearance": None → Some("200000")"#,
             ),
             (
@@ -2051,7 +2056,9 @@ mod tests {
         ] {
             let differences = content_differences(Kind::Footprint, FOOTPRINT_OLD, &changed);
             assert!(
-                differences.iter().any(|difference| difference.starts_with(says)),
+                differences
+                    .iter()
+                    .any(|difference| difference.starts_with(says)),
                 "{says}: {differences:?}"
             );
         }

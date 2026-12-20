@@ -9,7 +9,7 @@
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
 use copperpour_sexp::writer::test_hooks;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// One tool from each way a caller used to report the readback: a

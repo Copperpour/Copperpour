@@ -10,8 +10,8 @@ use crate::tools::pcb_board::board_mock::{
     board_document, ctx_talking_to, spawn_kicad_reporting_documents,
 };
 use copperpour_ipc::proto::kiapi;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn kind_of(result: &CallToolResult) -> Option<String> {
     crate::mcp::error::extract_error_kind(result)

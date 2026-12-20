@@ -18,18 +18,18 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::tool;
 use crate::tools::{
-    get_path, ipc_failure_result, response_limit, with_bound_board_ipc_classified, BoardAccess,
-    BoardBinding, BoundedList, ToolContext, ToolDef,
+    BoardAccess, BoardBinding, BoundedList, ToolContext, ToolDef, get_path, ipc_failure_result,
+    response_limit, with_bound_board_ipc_classified,
 };
+use copperpour_ipc::IpcKiCadVersion;
 use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
 use copperpour_ipc::client::{
-    supports_teardrop_settings, IpcTeardropApplyOutcome, IpcTeardropEdit, IpcTeardropRefusal,
-    IpcTeardropSettings, IpcTeardropTarget, IpcTeardropTargetKind, IpcTeardropZone, KiCadIpcClient,
-    TEARDROP_SETTINGS_MIN_KICAD_VERSION,
+    IpcTeardropApplyOutcome, IpcTeardropEdit, IpcTeardropRefusal, IpcTeardropSettings,
+    IpcTeardropTarget, IpcTeardropTargetKind, IpcTeardropZone, KiCadIpcClient,
+    TEARDROP_SETTINGS_MIN_KICAD_VERSION, supports_teardrop_settings,
 };
 use copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier;
-use copperpour_ipc::IpcKiCadVersion;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -1002,7 +1002,7 @@ fn set_live(
         IpcTeardropApplyOutcome::Applied(applied) => applied,
         IpcTeardropApplyOutcome::Refused(refusal) => return Ok(apply_refusal(board, refusal)),
         IpcTeardropApplyOutcome::Uncertain { reason } => {
-            return Ok(uncertain(board, &reason, None))
+            return Ok(uncertain(board, &reason, None));
         }
     };
     if edits.is_empty() {
@@ -1640,7 +1640,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_lost_teardrop_begin_is_reported_but_the_blocked_via_move_is_not() {
-        use crate::test_support::{served_call, RecordingCaptureSink};
+        use crate::test_support::{RecordingCaptureSink, served_call};
         use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("teardrops_kicad10.kicad_pcb");
@@ -1892,10 +1892,12 @@ mod tests {
             let (error, body) = scene.set(args).await;
             assert!(error, "{body}");
             assert_eq!(body["error"]["kind"], "stale_target", "{body}");
-            assert!(body["error"]["reason"]
-                .as_str()
-                .unwrap()
-                .contains("absent from the board serialization"));
+            assert!(
+                body["error"]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("absent from the board serialization")
+            );
         }
         assert!(scene.writes().is_empty(), "{:?}", scene.writes());
     }
@@ -1928,7 +1930,7 @@ mod tests {
 
     #[tokio::test]
     async fn staged_teardrops_cannot_confirm_unchanged_settings() {
-        use crate::test_support::{served_call, RecordingCaptureSink};
+        use crate::test_support::{RecordingCaptureSink, served_call};
         use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
         use crate::tools::pcb_routing_items::tests::{busy_reply, leave_busy_drop};
         let dir = tempfile::tempdir().unwrap();
@@ -1961,10 +1963,12 @@ mod tests {
         );
         assert!(failed, "{result}");
         assert_eq!(result["error"]["kind"], "ipc_outcome_unknown", "{result}");
-        assert!(result["message"]
-            .as_str()
-            .unwrap()
-            .contains("staged changes"));
+        assert!(
+            result["message"]
+                .as_str()
+                .unwrap()
+                .contains("staged changes")
+        );
         assert_eq!(result["recovery"]["retry_safe"], false);
         assert!(reports.captured().is_empty());
         assert_eq!(held.lock().unwrap().writes(), ["BeginCommit"]);

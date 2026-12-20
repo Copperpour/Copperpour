@@ -2,9 +2,9 @@
 
 use std::path::PathBuf;
 #[cfg(feature = "jlcpcb")]
-use std::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(feature = "jlcpcb")]
 use std::sync::Arc;
+#[cfg(feature = "jlcpcb")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(feature = "jlcpcb")]
 tokio::task_local! {

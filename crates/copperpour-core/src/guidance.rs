@@ -1,7 +1,7 @@
 //! Embedded MCP guidance and read-only installed-guidance drift reporting.
 
 mod bundle;
-pub use bundle::{SkillManifest, OPERATING_RULES_SKILL, SKILLS};
+pub use bundle::{OPERATING_RULES_SKILL, SKILLS, SkillManifest};
 
 use serde_json::Value;
 
@@ -231,7 +231,10 @@ pub(crate) fn get_guidance(args: &Value) -> crate::mcp::protocol::CallToolResult
                 return crate::tools::invalid_arg("path", "expected an exact bundle-path string");
             };
             let Some(doc) = documents().find(|doc| doc.path == path) else {
-                return crate::tools::invalid_arg("path", "unknown guidance path; call get_guidance with no arguments to list valid paths");
+                return crate::tools::invalid_arg(
+                    "path",
+                    "unknown guidance path; call get_guidance with no arguments to list valid paths",
+                );
             };
             resource_content(doc)
         }
@@ -314,11 +317,13 @@ mod tests {
             .await
             .result
             .unwrap();
-        assert!(tools["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["name"] == "get_guidance"));
+        assert!(
+            tools["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "get_guidance")
+        );
         let listed = tool(&handler, json!({})).await;
         assert_eq!(listed["count"], 17);
         assert_eq!(listed["resources"].as_array().unwrap().len(), 17);
@@ -518,11 +523,13 @@ mod tests {
             assert_eq!(content["contents"][0]["mimeType"], "text/markdown");
             assert_eq!(content["contents"][0]["text"], expected[path]);
             assert_eq!(tool(&handler, json!({"path":path})).await, content);
-            assert!(tool_list["resources"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|r| r["path"] == path && r["uri"] == uri));
+            assert!(
+                tool_list["resources"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["path"] == path && r["uri"] == uri)
+            );
         }
         assert!(listed.get("nextCursor").is_none());
         assert_eq!(

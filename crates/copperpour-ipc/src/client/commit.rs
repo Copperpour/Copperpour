@@ -60,7 +60,11 @@ pub struct IpcBatchRecovered {
 
 impl std::fmt::Display for IpcBatchRecovered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "KiCad batch {} aborted after a late reply; rollback confirmed and exact live snapshot restored", self.commit_id)
+        write!(
+            f,
+            "KiCad batch {} aborted after a late reply; rollback confirmed and exact live snapshot restored",
+            self.commit_id
+        )
     }
 }
 
@@ -604,7 +608,9 @@ impl KiCadIpcClient {
                 if let Err(rollback_error) = finish(CmaDrop, "") {
                     return Err(anyhow::Error::new(IpcOutcomeUnknown {
                         command: "EndCommit".to_string(),
-                        reason: format!("commit {commit_id}: batch panicked and rollback failed ({rollback_error:#})"),
+                        reason: format!(
+                            "commit {commit_id}: batch panicked and rollback failed ({rollback_error:#})"
+                        ),
                     }));
                 }
                 std::panic::resume_unwind(panic)
@@ -1514,15 +1520,19 @@ mod concurrency_tests {
 
         let client = KiCadIpcClient::new(&mock.address);
         // A client without the old binding cannot authorize a drop.
-        assert!(client
-            .run_commit("unbound", |_| Ok(()))
-            .unwrap_err()
-            .is::<IpcOutcomeUnknown>());
+        assert!(
+            client
+                .run_commit("unbound", |_| Ok(()))
+                .unwrap_err()
+                .is::<IpcOutcomeUnknown>()
+        );
         let doc = client.get_board_document().unwrap();
-        assert!(client
-            .update_items(vec![track_any("blocked")])
-            .unwrap_err()
-            .is::<IpcOutcomeUnknown>());
+        assert!(
+            client
+                .update_items(vec![track_any("blocked")])
+                .unwrap_err()
+                .is::<IpcOutcomeUnknown>()
+        );
         client
             .run_commit_recovering_checked_in(doc, "second", |c| {
                 c.update_items(vec![track_any("b")])
@@ -1630,10 +1640,12 @@ mod concurrency_tests {
             state.open_by_client = open;
             state.next_commit = 1;
         });
-        assert!(client
-            .update_items_in(dummy_doc(), vec![track_any("blocked")])
-            .unwrap_err()
-            .is::<IpcOutcomeUnknown>());
+        assert!(
+            client
+                .update_items_in(dummy_doc(), vec![track_any("blocked")])
+                .unwrap_err()
+                .is::<IpcOutcomeUnknown>()
+        );
         client.run_commit("online", |_| Ok(())).unwrap();
         assert_eq!(
             mock.state.lock().unwrap().events,
@@ -1772,10 +1784,12 @@ mod concurrency_tests {
             .into();
         });
         let client = KiCadIpcClient::new(&mock.address);
-        assert!(client
-            .run_commit("first", |_| Ok(()))
-            .unwrap_err()
-            .is::<IpcOutcomeUnknown>());
+        assert!(
+            client
+                .run_commit("first", |_| Ok(()))
+                .unwrap_err()
+                .is::<IpcOutcomeUnknown>()
+        );
         mock.state.lock().unwrap().instance = "restarted";
         let error = client.run_commit("second", |_| Ok(())).unwrap_err();
         assert!(error.is::<IpcOutcomeUnknown>(), "{error:#}");
@@ -1883,10 +1897,12 @@ mod concurrency_tests {
         });
         let client = KiCadIpcClient::new(&mock.address);
         let write = || client.update_items_in(dummy_doc(), vec![track_any("a")]);
-        assert!(client
-            .run_commit_checked("first", |_| write())
-            .unwrap_err()
-            .is::<IpcOutcomeUnknown>());
+        assert!(
+            client
+                .run_commit_checked("first", |_| write())
+                .unwrap_err()
+                .is::<IpcOutcomeUnknown>()
+        );
         let error = client.run_commit("second", |_| Ok(())).unwrap_err();
         assert!(
             error.is::<IpcOutcomeUnknown>()

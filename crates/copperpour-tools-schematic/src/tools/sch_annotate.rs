@@ -29,19 +29,19 @@
 
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::outcome::{self, OutcomeStatus};
-use crate::tools::sch_hierarchy::{load_saved_hierarchy, SavedHierarchy};
+use crate::tools::sch_hierarchy::{SavedHierarchy, load_saved_hierarchy};
 use copperpour_sexp::{
-    inspect_file_transactions, parse_sexp, recover_file_transactions,
+    FileTransition, SexpError, SexpNode, TransactionFailure, inspect_file_transactions, parse_sexp,
+    recover_file_transactions,
     schematic::parse_subsymbol_unit,
     try_commit_file_transaction,
     writer::{
-        apply_edits, find_enclosing_block, kicad_editor_lock_path, read_consistent,
-        write_atomic_if_unchanged, SexpEdit,
+        SexpEdit, apply_edits, find_enclosing_block, kicad_editor_lock_path, read_consistent,
+        write_atomic_if_unchanged,
     },
-    FileTransition, SexpError, SexpNode, TransactionFailure,
 };
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use tracing::info;
@@ -315,30 +315,23 @@ const REASON_DUPLICATE: &str = "duplicate designator in this project; set resolv
 const REASON_AMBIGUOUS: &str = "shared by different library symbols, at least one of them \
                                 multi-unit; whether these are separate parts or units of one \
                                 package is not proven, so nothing is renumbered";
-const REASON_UNPROVEN_PACKAGE: &str =
-    "units of one multi-unit part share this designator but do not form one package (a unit \
+const REASON_UNPROVEN_PACKAGE: &str = "units of one multi-unit part share this designator but do not form one package (a unit \
      repeats or is out of range, the values differ, or their definitions declare different \
      unit counts); which units belong together is not proven, so nothing is renumbered";
 /// Hierarchy scope's keeper is eeschema's first, by page and then X.
-const REASON_DUPLICATE_IN_HIERARCHY: &str =
-    "duplicate designator in this project; set resolve_duplicates to keep the first by page, \
+const REASON_DUPLICATE_IN_HIERARCHY: &str = "duplicate designator in this project; set resolve_duplicates to keep the first by page, \
      then ascending X, and renumber the rest";
-const REASON_UNPROVEN_NEW_PACKAGE: &str =
-    "unannotated units of one multi-unit part on this sheet instance do not form one package \
+const REASON_UNPROVEN_NEW_PACKAGE: &str = "unannotated units of one multi-unit part on this sheet instance do not form one package \
      (a unit repeats or is out of range, or their definitions declare different unit counts); \
      which units belong together is not proven, so they stay unannotated";
-const REASON_NO_DEFINITION: &str =
-    "the library definition is missing from lib_symbols, so the unit count and package \
+const REASON_NO_DEFINITION: &str = "the library definition is missing from lib_symbols, so the unit count and package \
      identity cannot be proven; nothing is renumbered";
-const REASON_NO_INSTANCE: &str =
-    "no (instances …) entry ties this symbol to a sheet instance, so it \
+const REASON_NO_INSTANCE: &str = "no (instances …) entry ties this symbol to a sheet instance, so it \
                                   is left alone";
-const REASON_SPLIT_PACKAGE: &str =
-    "unannotated units of one multi-unit part sit on different sheet instances, and an \
+const REASON_SPLIT_PACKAGE: &str = "unannotated units of one multi-unit part sit on different sheet instances, and an \
      earlier one lacks a unit these have; eeschema would pack them into one package, which \
      units belong together is not proven, so they stay unannotated";
-const REASON_JOINS_PACKAGE: &str =
-    "a numbered package of this multi-unit part lacks a unit these unannotated units have; \
+const REASON_JOINS_PACKAGE: &str = "a numbered package of this multi-unit part lacks a unit these unannotated units have; \
      eeschema would add them to it, which is not reproduced, so they stay unannotated";
 
 /// What a set of placements sharing one designator provably is.
@@ -1956,7 +1949,7 @@ fn annotate_hierarchy_with_persistence(
                      schematic_scope 'file' to annotate the file alone",
                     path.display()
                 ),
-            )
+            );
         }
         Err(error) => return error.into_tool_result(),
     };
@@ -1998,7 +1991,7 @@ fn annotate_hierarchy_with_persistence(
             return CallToolResult::error_kind(
                 ToolErrorKind::file_not_found(path),
                 format!("Schematic not found: {}", path.display()),
-            )
+            );
         }
     };
     let shown = directory.display();
@@ -2017,7 +2010,7 @@ fn annotate_hierarchy_with_persistence(
                      it does not settle them. Run without dry_run, which settles them first, or \
                      inspect them with `copperpour transaction status {shown}`."
                 ),
-            )
+            );
         }
         Err(SexpError::TransactionConflict {
             path: conflict_path,
@@ -2029,7 +2022,7 @@ fn annotate_hierarchy_with_persistence(
                 crate::tools::transaction_after_image_result(&journal, &conflict_path, OPERATION),
                 "saved_file",
                 0,
-            )
+            );
         }
         Err(copperpour_sexp::SexpError::TransactionConflict {
             path: conflict_path,
@@ -2041,7 +2034,7 @@ fn annotate_hierarchy_with_persistence(
                 &journal,
                 &conflict_path,
                 OPERATION,
-            )
+            );
         }
         Err(error) => {
             return conflict(
@@ -2050,7 +2043,7 @@ fn annotate_hierarchy_with_persistence(
                     "An unfinished transaction in {shown} could not be settled ({error}); \
                      inspect it with `copperpour transaction status {shown}`."
                 ),
-            )
+            );
         }
     }
 
@@ -2107,10 +2100,10 @@ fn annotate_hierarchy_with_persistence(
                     reason: reason.clone(),
                 },
                 format!("Could not read the schematic's symbols: {reason}"),
-            )
+            );
         }
         Err(HierarchyPlanError::Records(reason)) => {
-            return refused_hierarchy(path, &AnnotationPlan::default(), reason)
+            return refused_hierarchy(path, &AnnotationPlan::default(), reason);
         }
     };
     let plan = &planned.plan;
@@ -2249,7 +2242,7 @@ fn annotate_hierarchy_with_persistence(
             return uncertain(
                 format!("the saved hierarchy could not be reloaded: {error:?}"),
                 requested,
-            )
+            );
         }
     };
     for (index, file) in hierarchy.files.iter().enumerate() {
@@ -2277,7 +2270,7 @@ fn annotate_hierarchy_with_persistence(
             return uncertain(
                 format!("the saved hierarchy no longer plans cleanly: {reason}"),
                 requested,
-            )
+            );
         }
     };
     let status = if remaining.assignments.is_empty() && remaining.unresolved.is_empty() {
@@ -3106,9 +3099,11 @@ mod tests {
             2,
             "1k and 3k only: {plan:?}"
         );
-        assert!(!plan.duplicates_before[0]
-            .uuids
-            .contains(&UUID_2K.to_string()));
+        assert!(
+            !plan.duplicates_before[0]
+                .uuids
+                .contains(&UUID_2K.to_string())
+        );
         assert_eq!(plan.outside_project.len(), 1, "{plan:?}");
         assert_eq!(plan.outside_project[0].uuid, UUID_2K);
         assert_eq!(plan.outside_project[0].projects, vec!["other".to_string()]);
@@ -3370,15 +3365,21 @@ mod tests {
     const NESTED: [(&str, &str); 3] = [
         (
             "nested_pages.kicad_sch",
-            include_str!("../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch"
+            ),
         ),
         (
             "bank.kicad_sch",
-            include_str!("../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"
+            ),
         ),
         (
             "cell.kicad_sch",
-            include_str!("../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/cell.kicad_sch"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/cell.kicad_sch"
+            ),
         ),
     ];
     const NESTED_ROOT: &str = "970f1adb-65bd-4ca9-bbaf-b939cab8549c";
@@ -3692,10 +3693,12 @@ mod tests {
         assert_eq!(assigned[0]["from"], "Y?");
         assert_eq!(assigned[0]["to"], "Y3");
         assert_eq!(assigned[0]["path"], instance(&[NORTH, WEST]));
-        assert!(assigned[0]["schematic"]
-            .as_str()
-            .unwrap()
-            .ends_with("cell.kicad_sch"));
+        assert!(
+            assigned[0]["schematic"]
+                .as_str()
+                .unwrap()
+                .ends_with("cell.kicad_sch")
+        );
         let after = saved(dir.path(), &nested_names());
         assert_eq!(after[..2], before[..2], "root and bank are not written");
         assert_eq!(hierarchy_designators(&after), nested_expected());
@@ -3726,15 +3729,19 @@ mod tests {
         assert_eq!(group["reference"], "R6", "{body}");
         assert_eq!(group["reason"], REASON_DUPLICATE_IN_HIERARCHY);
         assert_eq!(group["members"][0]["path"], instance(&[SOUTH, EAST]));
-        assert!(group["members"][0]["schematic"]
-            .as_str()
-            .unwrap()
-            .ends_with("cell.kicad_sch"));
+        assert!(
+            group["members"][0]["schematic"]
+                .as_str()
+                .unwrap()
+                .ends_with("cell.kicad_sch")
+        );
         assert_eq!(group["members"][1]["path"], page10);
-        assert!(group["members"][1]["schematic"]
-            .as_str()
-            .unwrap()
-            .ends_with("bank.kicad_sch"));
+        assert!(
+            group["members"][1]["schematic"]
+                .as_str()
+                .unwrap()
+                .ends_with("bank.kicad_sch")
+        );
 
         let resolve = AnnotateOptions {
             resolve_duplicates: true,

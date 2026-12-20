@@ -2,7 +2,7 @@
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::tools::pcb_board::board_mock::{
-    board_document, spawn_kicad_holding_board, spawn_kicad_holding_items, ItemStore,
+    ItemStore, board_document, spawn_kicad_holding_board, spawn_kicad_holding_items,
 };
 use copperpour_ipc::{builders::pack_any, proto::kiapi};
 use prost::Message;

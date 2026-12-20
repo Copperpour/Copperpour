@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use copperpour_ipc::client::IpcTeardropSettings;
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::{SexpNode, parse_sexp};
 
 /// KiCad's own file form of a pad's or via's settings, read independently of
 /// the IPC decoder. No block is KiCad's default (`isDefaultTeardropParameters`).

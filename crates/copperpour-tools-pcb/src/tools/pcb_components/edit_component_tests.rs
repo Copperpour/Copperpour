@@ -14,9 +14,10 @@ fn edit_component_describes_the_unit_mapping_risk() {
         .into_iter()
         .find(|tool| tool.name == "edit_component")
         .unwrap();
-    assert!(tool
-        .description
-        .contains("drop symbol-unit mappings on KiCad 10.0–10.0.7"));
+    assert!(
+        tool.description
+            .contains("drop symbol-unit mappings on KiCad 10.0–10.0.7")
+    );
     assert!(tool.description.contains("Troubleshooting"));
 }
 

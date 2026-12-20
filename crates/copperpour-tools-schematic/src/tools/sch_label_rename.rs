@@ -11,22 +11,22 @@ use crate::tool;
 use crate::tools::library::skip_sexp_token;
 use crate::tools::sch_annotate::opt_bool;
 use crate::tools::sch_connectivity::{
-    net_graph_for, saved_power_labels, schematic_pin_endpoint, NetRoot,
+    NetRoot, net_graph_for, saved_power_labels, schematic_pin_endpoint,
 };
-use crate::tools::sch_hierarchy::{commit_sheets, load_saved_hierarchy, SavedHierarchy};
-use crate::tools::sch_wiring::{same_point, stale_item, LABEL_TAGS};
+use crate::tools::sch_hierarchy::{SavedHierarchy, commit_sheets, load_saved_hierarchy};
+use crate::tools::sch_wiring::{LABEL_TAGS, same_point, stale_item};
 use crate::tools::{
-    get_path, invalid_arg, opt_str, require_f64, require_str, ToolContext, ToolDef,
+    ToolContext, ToolDef, get_path, invalid_arg, opt_str, require_f64, require_str,
 };
 use copperpour_sexp::schematic::{
-    extract_lib_pins_for_unit, extract_symbol_instances, extract_wires, find_lib_symbol, parse_at,
-    Label, LabelKind,
+    Label, LabelKind, extract_lib_pins_for_unit, extract_symbol_instances, extract_wires,
+    find_lib_symbol, parse_at,
 };
 use copperpour_sexp::writer::{
     apply_edits, direct_children_with_tag, find_direct_child_blocks, quote_string,
 };
-use copperpour_sexp::{parse_sexp, read_consistent, FileTransition, SexpEdit, SexpNode};
-use serde_json::{json, Value};
+use copperpour_sexp::{FileTransition, SexpEdit, SexpNode, parse_sexp, read_consistent};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -1122,7 +1122,9 @@ fn checked_name(field: &str, name: &str) -> Result<String, CallToolResult> {
     if stored.contains("${") {
         return Err(invalid_arg(
             field,
-            format!("'{stored}' holds a text variable, which KiCad resolves per sheet; it is not renamed"),
+            format!(
+                "'{stored}' holds a text variable, which KiCad resolves per sheet; it is not renamed"
+            ),
         ));
     }
     if is_bus_name(&stored) {
@@ -1294,7 +1296,9 @@ impl Design {
                     [] => {
                         let found: Vec<String> = named
                             .iter()
-                            .map(|&k| format!("{} at ({}, {})", labels[k].tag, labels[k].x, labels[k].y))
+                            .map(|&k| {
+                                format!("{} at ({}, {})", labels[k].tag, labels[k].x, labels[k].y)
+                            })
                             .collect();
                         Err(stale_item(
                             format!("label '{net}' at ({x}, {y})"),

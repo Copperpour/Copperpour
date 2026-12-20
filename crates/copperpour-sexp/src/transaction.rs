@@ -7,9 +7,9 @@
 //! file. The check and rename are not atomic against noncooperating writers.
 
 use crate::writer::{
-    ensure_kicad_design_document_is_closed, lock_document_exclusive, parent_directory,
-    read_string_unlocked, sync_parent_directory, write_atomic_unlocked_with,
-    write_new_atomic_unlocked_private, write_new_atomic_unlocked_with, ExclusiveDocumentLock,
+    ExclusiveDocumentLock, ensure_kicad_design_document_is_closed, lock_document_exclusive,
+    parent_directory, read_string_unlocked, sync_parent_directory, write_atomic_unlocked_with,
+    write_new_atomic_unlocked_private, write_new_atomic_unlocked_with,
 };
 use crate::{SexpError, TransactionConflictKind};
 use serde::{Deserialize, Serialize};
@@ -594,7 +594,7 @@ fn recover_journal(
                     &path,
                     TransactionConflictKind::Recovery,
                     "content matches neither the before image nor replacement",
-                ))
+                ));
             }
         }
     }
@@ -939,7 +939,7 @@ fn current_content(path: &Path) -> Result<Option<String>, SexpError> {
             return Err(SexpError::InvalidValue(format!(
                 "transaction target must not be a symlink: {}",
                 path.display()
-            )))
+            )));
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1059,9 +1059,9 @@ fn classify_replay_failure(journal: &Path, mut error: SexpError, wrote_targets: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schematic::{format_hierarchical_sheet, HierarchicalSheetSpec};
+    use crate::schematic::{HierarchicalSheetSpec, format_hierarchical_sheet};
     use crate::writer::test_hooks::save_before_final_check;
-    use crate::{prepare_command, ItemAnchor, SchematicCommand};
+    use crate::{ItemAnchor, SchematicCommand, prepare_command};
 
     #[test]
     fn apply_preserves_a_save_before_replacing_a_pending_target() {
@@ -1131,10 +1131,12 @@ mod tests {
         let original_journal = std::fs::read(&journal).unwrap();
         let status = inspect_file_transactions(&root).unwrap();
         assert_eq!(status[0].targets.len(), 2);
-        assert!(status[0]
-            .targets
-            .iter()
-            .all(|target| target.state == TransactionTargetState::Pending));
+        assert!(
+            status[0]
+                .targets
+                .iter()
+                .all(|target| target.state == TransactionTargetState::Pending)
+        );
         save_before_final_check(&second, "external save");
 
         let result = recover_file_transaction(&root, "crash");
@@ -1274,10 +1276,12 @@ mod tests {
             });
 
             assert_eq!(failure.journal.as_deref(), Some(journal.as_path()));
-            assert!(failure
-                .error
-                .to_string()
-                .contains("injected directory sync failure"));
+            assert!(
+                failure
+                    .error
+                    .to_string()
+                    .contains("injected directory sync failure")
+            );
             assert_journaled_conflict(failure.error, &journal, &journal);
             assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"after");
             assert!(!new_target.exists());
@@ -1318,9 +1322,11 @@ mod tests {
         assert_eq!(outcome.files, 2);
         assert_eq!(std::fs::read_to_string(parent).unwrap(), "parent after");
         assert_eq!(std::fs::read_to_string(child).unwrap(), "child after");
-        assert!(recover_file_transactions(directory.path())
-            .unwrap()
-            .is_empty());
+        assert!(
+            recover_file_transactions(directory.path())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[cfg(unix)]
@@ -1365,9 +1371,11 @@ mod tests {
             failure.error
         );
         assert_eq!(failure.journal, None);
-        assert!(inspect_file_transactions(directory.path())
-            .unwrap()
-            .is_empty());
+        assert!(
+            inspect_file_transactions(directory.path())
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(std::fs::read_to_string(target).unwrap(), "saved meanwhile");
     }
 
@@ -1497,9 +1505,11 @@ mod tests {
         recover_file_transaction(&root, &journal.id).expect("non-Unicode recovery commits");
 
         assert_eq!(std::fs::read_to_string(target).unwrap(), "created");
-        assert!(recover_file_transactions(directory.path())
-            .unwrap()
-            .is_empty());
+        assert!(
+            recover_file_transactions(directory.path())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1527,9 +1537,11 @@ mod tests {
         ));
         assert_eq!(std::fs::read_to_string(parent).unwrap(), "external edit");
         assert!(!child.exists());
-        assert!(recover_file_transactions(directory.path())
-            .unwrap()
-            .is_empty());
+        assert!(
+            recover_file_transactions(directory.path())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1992,9 +2004,11 @@ mod tests {
             .to_string();
             std::fs::write(&journal, &content).unwrap();
             let error = recover_file_transactions(&root).unwrap_err();
-            assert!(error
-                .to_string()
-                .contains(&format!("missing field `{field}`")));
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("missing field `{field}`"))
+            );
             assert_eq!(std::fs::read_to_string(&sheet).unwrap(), "before");
             assert!(!root.join("create.kicad_sch").exists());
             assert_eq!(std::fs::read_to_string(&journal).unwrap(), content);

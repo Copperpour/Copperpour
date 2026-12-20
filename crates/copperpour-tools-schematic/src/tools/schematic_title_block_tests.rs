@@ -7,7 +7,7 @@
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::ServerConfig;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const ROOT: &str = "complex_hierarchy.kicad_sch";
@@ -173,10 +173,12 @@ async fn refusals_leave_every_sheet_untouched() {
         refusal["error"]["capability"], "unrepresentable_title_block",
         "{refusal}"
     );
-    assert!(refusal["message"]
-        .as_str()
-        .unwrap()
-        .contains("repeats revision"));
+    assert!(
+        refusal["message"]
+            .as_str()
+            .unwrap()
+            .contains("repeats revision")
+    );
     assert_eq!(read(dir.path(), ROOT), fixture(ROOT));
     assert_eq!(read(dir.path(), CHILD), repeated);
 

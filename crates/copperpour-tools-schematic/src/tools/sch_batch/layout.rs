@@ -4,8 +4,9 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::get_path;
 use crate::tools::invalid_arg;
-use crate::tools::sch_connectivity::ConnectivityIndex;
 use crate::tools::sch_connectivity::COINCIDENT_TOLERANCE;
+use crate::tools::sch_connectivity::ConnectivityIndex;
+use copperpour_sexp::schematic::SymbolBounds;
 use copperpour_sexp::schematic::extract_all_net_labels;
 use copperpour_sexp::schematic::extract_buses;
 use copperpour_sexp::schematic::extract_labels;
@@ -14,10 +15,9 @@ use copperpour_sexp::schematic::extract_wires;
 use copperpour_sexp::schematic::find_lib_symbol;
 use copperpour_sexp::schematic::read_schematic;
 use copperpour_sexp::schematic::symbol_bounds_for_instance;
-use copperpour_sexp::schematic::SymbolBounds;
 use copperpour_sexp::text_bounds::free_note_bounds;
-use serde_json::json;
 use serde_json::Value;
+use serde_json::json;
 use std::collections::HashSet;
 
 pub(super) async fn handle_get_layout(

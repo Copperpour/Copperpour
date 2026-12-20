@@ -89,9 +89,11 @@ async fn the_alias_carries_add_zone_s_defaults_and_fallback_warning() {
 
     let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
     assert_eq!(body["source"], json!("file"));
-    assert!(body["warning"]
-        .as_str()
-        .is_some_and(|w| w.contains("current Copperpour server session")));
+    assert!(
+        body["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("current Copperpour server session"))
+    );
 }
 
 /// The new arguments reach the alias too — it is the same handler, and a

@@ -19,11 +19,11 @@ use crate::tools::ServerConfig;
 use copperpour_ipc::builders;
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::proto::kiapi::common::types::{
-    document_specifier::Identifier, DocumentSpecifier, DocumentType, Kiid, ProjectSpecifier,
-    SheetPath,
+    DocumentSpecifier, DocumentType, Kiid, ProjectSpecifier, SheetPath,
+    document_specifier::Identifier,
 };
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const FIXTURE_DIR: &str = concat!(

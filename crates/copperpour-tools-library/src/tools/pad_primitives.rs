@@ -210,7 +210,7 @@ impl CustomPadShape {
                         return Err(format!(
                             "custom pad option '{}' is not supported",
                             other.unwrap_or("?")
-                        ))
+                        ));
                     }
                 }
             }
@@ -453,11 +453,7 @@ pub fn inline(block: &str) -> String {
 /// A length in millimetres on KiCad's 1 nm grid, without a negative zero.
 fn nanometres(value: f64) -> f64 {
     let snapped = (value * 1e6).round() / 1e6;
-    if snapped == 0.0 {
-        0.0
-    } else {
-        snapped
-    }
+    if snapped == 0.0 { 0.0 } else { snapped }
 }
 
 /// Snap every coordinate, radius and width of `primitive` to 1 nm.
@@ -554,7 +550,7 @@ fn read_primitive(item: &SexpNode) -> Result<FootprintGraphic, String> {
         "gr_poly" => &["pts", "width", "fill"],
         "gr_curve" => return Err("Bezier curve primitives (gr_curve) are not supported".into()),
         "gr_bbox" | "gr_vector" => {
-            return Err(format!("{head} is a KiCad proxy item, not a pad primitive"))
+            return Err(format!("{head} is a KiCad proxy item, not a pad primitive"));
         }
         other => return Err(format!("unknown primitive type '{other}'")),
     };

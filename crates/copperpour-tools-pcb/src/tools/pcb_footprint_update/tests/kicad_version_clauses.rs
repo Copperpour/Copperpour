@@ -32,10 +32,12 @@ fn a_library_reference_point_is_read() {
             layer: "F.Fab".to_string(),
         }]
     );
-    assert!(library
-        .pad_properties
-        .iter()
-        .all(|property| *property == PadFabricationProperty::None));
+    assert!(
+        library
+            .pad_properties
+            .iter()
+            .all(|property| *property == PadFabricationProperty::None)
+    );
     assert_eq!(
         library.needs_kicad_10_0_7().as_deref(),
         Some("a reference point")

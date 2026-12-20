@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use copperpour_sexp::{writer::write_new_atomic_verified, SexpError};
+use copperpour_sexp::{SexpError, writer::write_new_atomic_verified};
 
 use super::{sha256_hex, sync_parent_directory};
 

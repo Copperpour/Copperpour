@@ -1,9 +1,9 @@
 use super::super::handle_compare_schematic_layout;
-use super::{assert_verdict, handler, ok, rpc, symbol_uuid, McpHandler, Sheet, SPARSE, TOOL};
+use super::{McpHandler, SPARSE, Sheet, TOOL, assert_verdict, handler, ok, rpc, symbol_uuid};
 use crate::mcp::protocol::ToolContent;
 use crate::router::ToolRouter;
 use crate::tools::{MissingArgument, ServerConfig, ToolContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

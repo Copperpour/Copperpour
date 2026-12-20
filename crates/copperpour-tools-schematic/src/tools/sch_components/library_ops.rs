@@ -2,12 +2,12 @@
 
 use super::deletion::ComponentDeleteTargetError;
 use super::properties::{
-    dnp_property_refusal, is_dnp_property, is_reserved_property, set_property_value,
-    PropertyWriteError,
+    PropertyWriteError, dnp_property_refusal, is_dnp_property, is_reserved_property,
+    set_property_value,
 };
 use super::readback::{
-    commit_verified_component_mutation, component_target_from_source, copy_component_observation,
-    load_component_mutation_readback, tool_error_summary, ComponentMutationIntent,
+    ComponentMutationIntent, commit_verified_component_mutation, component_target_from_source,
+    copy_component_observation, load_component_mutation_readback, tool_error_summary,
 };
 use super::{component_not_found_error, invalid_unit_error, malformed_schematic_error};
 use crate::mcp::error::ToolErrorKind;
@@ -17,18 +17,17 @@ use crate::tools::sch_wiring::{
     plan_no_connect_carry_for_replacement, reconcile_junctions_for_placement,
 };
 use crate::tools::{
-    find_all_symbol_instance_blocks, get_path, lib_symbol_name, opt_u32, reembed_lib_symbols,
-    require_array, require_str, ReembedOutcome, ToolContext,
+    ReembedOutcome, ToolContext, find_all_symbol_instance_blocks, get_path, lib_symbol_name,
+    opt_u32, reembed_lib_symbols, require_array, require_str,
 };
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
-    parse_sexp,
+    SchematicCommand, parse_sexp,
     schematic::{extract_symbol_instances, read_schematic},
     writer::{
-        apply_edits, direct_children_with_tag, escape_string, find_balanced_block,
-        find_block_starts, find_direct_child_blocks, write_atomic_if_unchanged, SexpEdit,
+        SexpEdit, apply_edits, direct_children_with_tag, escape_string, find_balanced_block,
+        find_block_starts, find_direct_child_blocks, write_atomic_if_unchanged,
     },
-    SchematicCommand,
 };
 use serde_json::json;
 use std::borrow::Cow;
@@ -111,7 +110,7 @@ pub(super) async fn handle_add_component_annotation(
             return Ok(malformed_schematic_error(
                 &sch_path,
                 format!("{key}: {why}"),
-            ))
+            ));
         }
     };
     let item_ids = match target.item_ids() {
@@ -572,7 +571,7 @@ pub(super) async fn handle_reset_schematic_field_positions(
 /// Rewrite a property's `(at …)` in place. Returns whether anything changed,
 /// so an already-correct field is not reported as moved.
 fn set_property_at(prop: &mut cse::types::Property, x: f64, y: f64, rotation: f64) -> bool {
-    use cse::sexp::{atom, SexpNode};
+    use cse::sexp::{SexpNode, atom};
     use cse::types::fmt_f64;
 
     let at = SexpNode::List(vec![
@@ -799,7 +798,7 @@ pub(super) async fn handle_replace_component(
                 format!(
                     "Cannot update the fields of '{reference}': {reason}. Nothing was written."
                 ),
-            ))
+            ));
         }
     };
 

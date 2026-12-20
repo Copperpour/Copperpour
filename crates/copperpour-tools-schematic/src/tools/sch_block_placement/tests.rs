@@ -2,7 +2,7 @@ use super::*;
 
 use crate::tools::ServerConfig;
 use copperpour_sexp::parse_sexp;
-use copperpour_sexp::schematic::{extract_junctions, format_junction, format_wire, Wire};
+use copperpour_sexp::schematic::{Wire, extract_junctions, format_junction, format_wire};
 use std::path::Path;
 
 #[test]
@@ -637,9 +637,11 @@ async fn feedback_preview_refuses_a_staggered_lane() {
 async fn missing_placed_targets_return_stale_target() {
     let sheet = Sheet::fixture("opamp_stage");
     let absent = "00000000-0000-0000-0000-000000000000";
-    assert!(!std::fs::read_to_string(&sheet.path)
-        .unwrap()
-        .contains(absent));
+    assert!(
+        !std::fs::read_to_string(&sheet.path)
+            .unwrap()
+            .contains(absent)
+    );
     for (field, value) in [
         ("anchor", json!({"uuid": absent, "unit": 1})),
         ("fixed_uuids", json!([absent])),
@@ -655,10 +657,12 @@ async fn missing_placed_targets_return_stale_target() {
     args["assignments"][0]["member"]["uuid"] = json!(absent);
     let error = sheet.refuses(args, "stale_target").await;
     assert_eq!(error["target"], absent);
-    assert!(error["reason"]
-        .as_str()
-        .unwrap()
-        .contains("assignments[0].member.uuid"));
+    assert!(
+        error["reason"]
+            .as_str()
+            .unwrap()
+            .contains("assignments[0].member.uuid")
+    );
 }
 
 #[tokio::test]
@@ -1864,10 +1868,12 @@ async fn a_fixed_wire_in_a_redrawn_island_cannot_be_replaced() {
         .find(|wire| wire.ends().contains(&tip))
         .unwrap();
     let id = wire.uuid.as_deref().unwrap();
-    assert!(plan["plan"]["remove_wire_uuids"]
-        .as_array()
-        .unwrap()
-        .contains(&json!(id)));
+    assert!(
+        plan["plan"]["remove_wire_uuids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(id))
+    );
     args["fixed_uuids"] = json!([id]);
     let report = sheet.serve(args).await;
     assert_eq!(report["status"], "blocked", "{report}");
@@ -2235,11 +2241,13 @@ async fn an_explicit_shared_rail_assignment_can_be_a_wire_adding_tradeoff() {
             .unwrap()
             > 0.0
     );
-    assert!(report["plan"]["poses"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|p| p["uuid"] != sheet.id("C2")["uuid"]));
+    assert!(
+        report["plan"]["poses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["uuid"] != sheet.id("C2")["uuid"])
+    );
     assert_eq!(
         report["plan"]["removed_power_symbol_uuids"],
         json!([sheet.id("#PWR07")["uuid"]])
@@ -2423,17 +2431,21 @@ async fn ldo_preview_groups_separate_local_supply_islands() {
             .len(),
         4
     );
-    assert!(report["plan"]["field_moves"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|p| p["uuid"] == sheet.id("U1")["uuid"]));
+    assert!(
+        report["plan"]["field_moves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["uuid"] == sheet.id("U1")["uuid"])
+    );
     assert_eq!(report["plan"]["no_connect_moves"], json!([]));
-    assert!(report["plan"]["poses"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|p| p["uuid"] != sheet.id("U1")["uuid"] && p["uuid"] != sheet.id("J1")["uuid"]));
+    assert!(
+        report["plan"]["poses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["uuid"] != sheet.id("U1")["uuid"] && p["uuid"] != sheet.id("J1")["uuid"])
+    );
     let replay = sheet.replay(&report["plan"]);
     sheet.export_fixture_pair(&replay);
     let replayed = sheet.with_tree(replay);
@@ -2450,11 +2462,13 @@ async fn an_explicitly_fixed_anchor_keeps_its_fields() {
     args["fixed_uuids"] = json!([anchor]);
     let report = sheet.serve(args).await;
     assert_eq!(report["status"], "improved", "{report}");
-    assert!(report["plan"]["field_moves"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|p| p["uuid"] != anchor));
+    assert!(
+        report["plan"]["field_moves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["uuid"] != anchor)
+    );
 }
 
 #[tokio::test]
@@ -3038,10 +3052,12 @@ fn custom_rail_route_refuses_to_pick_up_an_unrelated_label() {
         .expect("at least one baseline trial can route");
     let [a, b] = changes.rail_routes.values().next().unwrap()[0];
     let at = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-    assert!(!inventory
-        .wires
-        .iter()
-        .any(|w| topology::on_wire(at, w.ends())));
+    assert!(
+        !inventory
+            .wires
+            .iter()
+            .any(|w| topology::on_wire(at, w.ends()))
+    );
     let mut tree = sheet.tree.clone();
     let SexpNode::List(items) = &mut tree else {
         unreachable!()
@@ -3116,9 +3132,11 @@ async fn bypass_can_use_an_existing_rail_tee_without_redrawing_its_branch() {
         json!([sheet.id("#PWR06")["uuid"]])
     );
     let removed = report["plan"]["remove_wire_uuids"].as_array().unwrap();
-    assert!(!removed
-        .iter()
-        .any(|id| id == &branch_uuid || id == &original_wire));
+    assert!(
+        !removed
+            .iter()
+            .any(|id| id == &branch_uuid || id == &original_wire)
+    );
 }
 
 #[test]

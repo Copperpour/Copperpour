@@ -3,9 +3,9 @@
 
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::live_board::{self, LiveBoard};
 use crate::tools::ToolContext;
-use copperpour_sexp::writer::{apply_edits, edits_as_written_into, SexpEdit};
+use crate::tools::live_board::{self, LiveBoard};
+use copperpour_sexp::writer::{SexpEdit, apply_edits, edits_as_written_into};
 use serde_json::json;
 use std::path::Path;
 
@@ -243,9 +243,13 @@ where
         }
         LiveBoard::Rejected { message, status } => {
             let what_failed = if status.is_some() {
-                format!("KiCAD rejected the {what} over IPC: {message}. The board file was not modified — KiCAD is reachable and may hold this board open")
+                format!(
+                    "KiCAD rejected the {what} over IPC: {message}. The board file was not modified — KiCAD is reachable and may hold this board open"
+                )
             } else {
-                format!("The live {what} failed: {message}. The board file was not modified — KiCad may hold this board open")
+                format!(
+                    "The live {what} failed: {message}. The board file was not modified — KiCad may hold this board open"
+                )
             };
             let recovery = crate::tools::ipc_recovery::for_ipc_failure(
                 &copperpour_ipc::IpcFailure::Rejected {
@@ -320,7 +324,7 @@ pub(crate) fn preflight_refusal_result(
     }
 }
 
-pub use copperpour_tool_api::tools::{unready, UNREADY_STATUSES};
+pub use copperpour_tool_api::tools::{UNREADY_STATUSES, unready};
 
 /// The structured kind of a [`copperpour_ipc::PreflightRefusal`] made inside
 /// `tool`. `argument(reference, name)` is the tool's own name for argument
@@ -463,8 +467,7 @@ pub async fn refuse_if_board_open_in_kicad(
 
 /// Warning for a board operation that has no live IPC implementation. Its
 /// preflight established only that no live KiCad is holding this board.
-pub(crate) const FILE_ONLY_EDIT_WARNING: &str =
-    "No live KiCad is holding this board, and it has not been observed live during the current \
+pub(crate) const FILE_ONLY_EDIT_WARNING: &str = "No live KiCad is holding this board, and it has not been observed live during the current \
      Copperpour server session, and no KiCad sibling lock was present, so Copperpour edited the saved \
      board file directly. If KiCad crashed or was force-quit before this server started without \
      leaving a lock, reconcile any unsaved work before relying on this change. Reload the file in \

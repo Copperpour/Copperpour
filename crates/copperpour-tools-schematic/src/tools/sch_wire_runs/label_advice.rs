@@ -1,16 +1,16 @@
 //! Readability evidence for a drawn run measured by the wire-run check.
 
 use super::{
-    drawn_symbol_pin_inventory, label_edit::native_bus_entry_wire_ends, mm, point, WireRun,
-    WireRuns,
+    WireRun, WireRuns, drawn_symbol_pin_inventory, label_edit::native_bus_entry_wire_ends, mm,
+    point,
 };
-use crate::tools::sch_connectivity::{label_roots, net_graph_for, NetGraph, NetRoot};
+use crate::tools::sch_connectivity::{NetGraph, NetRoot, label_roots, net_graph_for};
 use copperpour_sexp::{
-    schematic::{extract_buses, extract_sheet_pins, pin_endpoint, Label, LabelKind, Wire},
     SexpNode,
+    schematic::{Label, LabelKind, Wire, extract_buses, extract_sheet_pins, pin_endpoint},
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Point = (f64, f64);
@@ -509,8 +509,9 @@ mod tests {
     use crate::tools::sch_wire_runs::measure_wire_runs;
     use copperpour_sexp::parse_sexp;
 
-    const CROSSING: &str =
-        include_str!("../../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/crossing/crossing.kicad_sch");
+    const CROSSING: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/crossing/crossing.kicad_sch"
+    );
     const CROSSING_WIRE: &str = "0bb4199c-0170-4fa5-beb8-87ea04205c3a";
 
     fn wire((x1, y1): Point, (x2, y2): Point) -> Wire {
@@ -631,9 +632,11 @@ mod tests {
         .unwrap();
         let reports = report(&region, &tree, &measured, 10.0).unwrap();
         assert!(reports.iter().any(|report| report == run));
-        assert!(reports
-            .iter()
-            .all(|report| report["recommendation"] != "consider_labels"));
+        assert!(
+            reports
+                .iter()
+                .all(|report| report["recommendation"] != "consider_labels")
+        );
     }
 
     #[test]

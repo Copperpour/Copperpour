@@ -8,7 +8,7 @@
 //! depends on text elements (rather than KiCad's stroke-font path data)
 //! fails loudly instead of rendering differently on every machine.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use resvg::{tiny_skia, usvg};
 
 /// Identity of the rendering stack, stored in every visual baseline and

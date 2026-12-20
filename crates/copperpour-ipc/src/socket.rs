@@ -1032,10 +1032,10 @@ mod tests {
             fn spawn(
                 address: String,
                 respond: impl Fn(
-                        crate::proto::kiapi::common::ApiRequest,
-                    ) -> crate::proto::kiapi::common::ApiResponse
-                    + Send
-                    + 'static,
+                    crate::proto::kiapi::common::ApiRequest,
+                ) -> crate::proto::kiapi::common::ApiResponse
+                + Send
+                + 'static,
             ) -> Self {
                 use prost::Message;
                 let socket = nng::Socket::new(nng::Protocol::Rep0).unwrap();
@@ -1103,7 +1103,7 @@ mod tests {
         }
 
         fn spawn_pcb_endpoint(path: &Path) -> MockEndpoint {
-            use crate::proto::kiapi::common::{commands, ApiStatusCode};
+            use crate::proto::kiapi::common::{ApiStatusCode, commands};
             use prost::Message;
             MockEndpoint::spawn(format_address(path), |req| {
                 let cmd = req.message.expect("command");

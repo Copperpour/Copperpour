@@ -3,10 +3,11 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::footprint_field_placements::FieldPlacement;
 use crate::tools::solder_margins::{self, Margin, Setting};
-use crate::tools::{invalid_arg, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, invalid_arg};
 use copperpour_sexp::writer::{
-    apply_edits, edits_as_written_into, find_balanced_block, find_block_with_leading_whitespace,
-    find_direct_child_blocks, quote_string, write_atomic_if_unchanged, SexpEdit,
+    SexpEdit, apply_edits, edits_as_written_into, find_balanced_block,
+    find_block_with_leading_whitespace, find_direct_child_blocks, quote_string,
+    write_atomic_if_unchanged,
 };
 use serde_json::json;
 use std::path::Path;
@@ -756,22 +757,30 @@ mod tests {
             prepared.changed_fields,
             vec!["description", "tags", "attributes"]
         );
-        assert!(prepared
-            .replacement
-            .contains(r#"(descr "socket \"quoted\" \\ path")"#));
-        assert!(prepared
-            .replacement
-            .contains(r#"(tags "keyboard hot_swap")"#));
-        assert!(prepared
-            .replacement
-            .contains("(attr exclude_from_pos_files)"));
+        assert!(
+            prepared
+                .replacement
+                .contains(r#"(descr "socket \"quoted\" \\ path")"#)
+        );
+        assert!(
+            prepared
+                .replacement
+                .contains(r#"(tags "keyboard hot_swap")"#)
+        );
+        assert!(
+            prepared
+                .replacement
+                .contains("(attr exclude_from_pos_files)")
+        );
         assert!(
             prepared.replacement.find("(attr ").unwrap()
                 < prepared.replacement.find("(pad \"1\"").unwrap()
         );
-        assert!(prepared
-            .replacement
-            .contains("(model \"../models/keep.step\""));
+        assert!(
+            prepared
+                .replacement
+                .contains("(model \"../models/keep.step\"")
+        );
         copperpour_sexp::parse_sexp(&prepared.replacement).unwrap();
     }
 
@@ -787,17 +796,23 @@ mod tests {
         assert_eq!(prepared.changed_fields, vec!["attributes"]);
         assert!(prepared.replacement.contains("(descr \"old description\")"));
         assert!(prepared.replacement.contains("(tags \"old tags\")"));
-        assert!(prepared
-            .replacement
-            .contains("(attr exclude_from_pos_files)"));
+        assert!(
+            prepared
+                .replacement
+                .contains("(attr exclude_from_pos_files)")
+        );
         assert!(!prepared.replacement.contains("exclude_from_bom"));
-        assert!(prepared
-            .replacement
-            .contains("(fp_line (start 0 0) (end 1 1)"));
+        assert!(
+            prepared
+                .replacement
+                .contains("(fp_line (start 0 0) (end 1 1)")
+        );
         assert!(prepared.replacement.contains("(pad \"1\" thru_hole circle"));
-        assert!(prepared
-            .replacement
-            .contains("(model \"../models/keep.step\""));
+        assert!(
+            prepared
+                .replacement
+                .contains("(model \"../models/keep.step\"")
+        );
     }
 
     #[test]
@@ -862,9 +877,11 @@ mod tests {
         let prepared = prepare_mutation(source, &update).unwrap();
 
         assert_eq!(prepared.replacement.matches("(footprint ").count(), 1);
-        assert!(prepared
-            .replacement
-            .contains("(attr exclude_from_pos_files)"));
+        assert!(
+            prepared
+                .replacement
+                .contains("(attr exclude_from_pos_files)")
+        );
         copperpour_sexp::parse_sexp(&prepared.replacement).unwrap();
     }
 
@@ -887,9 +904,11 @@ mod tests {
         assert!(!result.is_error, "{:?}", result.content);
         let body: serde_json::Value = serde_json::from_str(&result_text(&result)).unwrap();
         assert_eq!(body["changed_fields"], json!(["attributes"]));
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("(attr exclude_from_pos_files)"));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("(attr exclude_from_pos_files)")
+        );
     }
 
     #[test]
@@ -1321,8 +1340,9 @@ mod tests {
 
     #[test]
     fn an_unchanged_value_is_not_reported() {
-        let source =
-            include_str!("../../../copperpour-core/tests/fixtures/rename_footprint_kept_source_kicad10.kicad_mod");
+        let source = include_str!(
+            "../../../copperpour-core/tests/fixtures/rename_footprint_kept_source_kicad10.kicad_mod"
+        );
         let update = parse_update(&json!({ "value": "FH12-24S" })).unwrap();
         let prepared = prepare_mutation(source, &update).unwrap();
         assert_eq!(prepared.replacement, source);

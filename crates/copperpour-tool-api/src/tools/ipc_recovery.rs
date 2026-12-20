@@ -715,10 +715,12 @@ mod tests {
         );
         assert_eq!(guidance.cause, "no_listener");
         assert!(!guidance.observed.to_lowercase().contains("disabled"));
-        assert!(guidance
-            .next_steps
-            .iter()
-            .any(|s| s.action.contains("Listening on")));
+        assert!(
+            guidance
+                .next_steps
+                .iter()
+                .any(|s| s.action.contains("Listening on"))
+        );
     }
 
     #[test]
@@ -732,10 +734,12 @@ mod tests {
         assert_eq!(guidance.cause, "access_denied");
         assert!(guidance.observed.contains("operating system refused"));
         assert!(!guidance.observed.contains("sandbox"));
-        assert!(guidance
-            .next_steps
-            .iter()
-            .any(|s| s.action.contains("same OS account") && s.action.contains("127.0.0.1")));
+        assert!(
+            guidance
+                .next_steps
+                .iter()
+                .any(|s| s.action.contains("same OS account") && s.action.contains("127.0.0.1"))
+        );
     }
 
     #[test]
@@ -824,10 +828,12 @@ mod tests {
         assert_eq!(access["error"]["kind"], "editor_unavailable");
         assert_eq!(access["recovery"]["cause"], "access_denied");
         assert_eq!(access["recovery"]["retry_safe"], false);
-        assert!(!access["message"]
-            .as_str()
-            .unwrap()
-            .contains("must be running with the board loaded"));
+        assert!(
+            !access["message"]
+                .as_str()
+                .unwrap()
+                .contains("must be running with the board loaded")
+        );
 
         let uncertain = parse_result(&ipc_failure_result(IpcFailure::Uncertain(
             "receive timed out".to_string(),
@@ -883,10 +889,12 @@ mod tests {
         assert_eq!(recovery["cause"], "kicad_api_rejection");
         assert_eq!(recovery["mutation_outcome"], "unknown");
         assert_eq!(recovery["retry_safe"], false);
-        assert!(recovery["troubleshooting_url"]
-            .as_str()
-            .unwrap()
-            .ends_with("#kicad-rejected-items-during-an-ipc-write"));
+        assert!(
+            recovery["troubleshooting_url"]
+                .as_str()
+                .unwrap()
+                .ends_with("#kicad-rejected-items-during-an-ipc-write")
+        );
         assert_eq!(recovery["evidence"]["command"], "DeleteItems");
         assert_eq!(
             recovery["evidence"]["rejected_items"],
@@ -975,10 +983,12 @@ mod tests {
             requested: "/proj/a.kicad_pcb".to_string(),
             open_documents: vec!["/proj/b.kicad_pcb".to_string()],
         });
-        assert!(wrong
-            .next_steps
-            .iter()
-            .any(|s| s.action.contains("Do not switch targets automatically")));
+        assert!(
+            wrong
+                .next_steps
+                .iter()
+                .any(|s| s.action.contains("Do not switch targets automatically"))
+        );
 
         let no_listener = for_unreachable(
             UnreachableReason::NoListener,
@@ -986,10 +996,12 @@ mod tests {
             &[],
             "connection refused",
         );
-        assert!(no_listener
-            .next_steps
-            .iter()
-            .any(|s| s.actor == "agent" && s.action.contains("open_board")));
+        assert!(
+            no_listener
+                .next_steps
+                .iter()
+                .any(|s| s.actor == "agent" && s.action.contains("open_board"))
+        );
 
         // Ambiguous, unresolved, unimplemented, permission, and uncertain-mutation
         // errors must not suggest open_board as an automatic fix.

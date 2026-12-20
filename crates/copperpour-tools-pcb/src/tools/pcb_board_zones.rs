@@ -5,13 +5,13 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source::{self, BoardRead, BoardSource};
-use crate::tools::pcb_board::{IslandRemoval, PadConnection, MAX_MIN_ISLAND_AREA_MM2};
-use crate::tools::{get_path, require_str, ToolContext, ToolDef};
+use crate::tools::pcb_board::{IslandRemoval, MAX_MIN_ISLAND_AREA_MM2, PadConnection};
+use crate::tools::{ToolContext, ToolDef, get_path, require_str};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi;
-use copperpour_sexp::{parse_sexp, read_consistent, transact_atomic, writer::block_tag, SexpNode};
+use copperpour_sexp::{SexpNode, parse_sexp, read_consistent, transact_atomic, writer::block_tag};
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -74,7 +74,7 @@ impl OutlinePolygon {
     /// From KiCad's `PolySet` (KiCad 10.0.8 `PackPolySet`,
     /// `common/api/api_utils.cpp:125-198`).
     fn from_ipc(outline: Option<&kiapi::common::types::PolySet>) -> Option<Vec<Self>> {
-        use kiapi::common::types::{poly_line_node::Geometry, PolyLine, Vector2};
+        use kiapi::common::types::{PolyLine, Vector2, poly_line_node::Geometry};
         let xy = |point: Option<&Vector2>| point.map(|point| (point.x_nm, point.y_nm));
         let path = |line: &PolyLine| {
             line.nodes
@@ -413,7 +413,7 @@ async fn delete_zone(
                     return Ok(Some(LiveAttempt::Refused(stale_result(
                         &target_uuid,
                         &format!("{error:#}"),
-                    ))))
+                    ))));
                 }
             };
 
@@ -985,7 +985,7 @@ fn delete_saved_zone(
                     reason: format!("complete saved-board zone inventory failed: {error:#}"),
                 },
                 format!("Saved-board zone deletion refused before writing: {error:#}"),
-            ))
+            ));
         }
     };
     if let Err(error) = ensure_revision(&observed.revision, expected_revision, uuid) {
@@ -1052,7 +1052,7 @@ fn delete_saved_zone(
                 board_path,
                 uuid,
                 &format!("postwrite saved-board inventory failed: {error:#}"),
-            ))
+            ));
         }
     };
     if after.zones.iter().any(|zone| zone.uuid == uuid) {
@@ -1137,8 +1137,13 @@ fn stale(uuid: &str, reason: &str) -> anyhow::Error {
 
 fn stale_result(uuid: &str, reason: &str) -> CallToolResult {
     CallToolResult::error_kind(
-        ToolErrorKind::StaleTarget { target: uuid.to_string(), reason: reason.to_string() },
-        format!("delete_zone refused for UUID '{uuid}': {reason}. Run list_zones again and use its current source and revision."),
+        ToolErrorKind::StaleTarget {
+            target: uuid.to_string(),
+            reason: reason.to_string(),
+        },
+        format!(
+            "delete_zone refused for UUID '{uuid}': {reason}. Run list_zones again and use its current source and revision."
+        ),
     )
 }
 
@@ -1149,7 +1154,9 @@ fn uncertain_result(board_path: &Path, uuid: &str, reason: &str) -> CallToolResu
             path: board_path.display().to_string(),
             reason: format!("UUID '{uuid}': {reason}"),
         },
-        format!("The saved-board zone deletion may have changed UUID '{uuid}', but readback could not prove the complete result ({reason}). Re-read the board before retrying."),
+        format!(
+            "The saved-board zone deletion may have changed UUID '{uuid}', but readback could not prove the complete result ({reason}). Re-read the board before retrying."
+        ),
     )
 }
 
@@ -1513,16 +1520,18 @@ mod tests {
             crate::mcp::error::extract_error_kind(&result).as_deref(),
             Some("invalid_argument")
         );
-        assert!(body(&result)["message"]
-            .as_str()
-            .unwrap()
-            .contains("mystery"));
+        assert!(
+            body(&result)["message"]
+                .as_str()
+                .unwrap()
+                .contains("mystery")
+        );
     }
 
     #[test]
     fn settled_inventory_needs_two_matching_reads_and_retries_only_busy() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let inventory = ZoneInventory {
             revision: "stable-revision".to_string(),
@@ -1643,9 +1652,11 @@ mod tests {
         assert!(copper.iter().all(|zone| zone.kind == ZoneKind::Copper));
         let rule_areas = parse_file_zones(REAL_RULE_AREA_BOARD).unwrap();
         assert_eq!(rule_areas.len(), 2);
-        assert!(rule_areas
-            .iter()
-            .all(|zone| zone.kind == ZoneKind::RuleArea && zone.net.is_none()));
+        assert!(
+            rule_areas
+                .iter()
+                .all(|zone| zone.kind == ZoneKind::RuleArea && zone.net.is_none())
+        );
     }
 
     /// pcbnew 10.0.8's board with zones of non-default settings, and KiCad's
@@ -2651,8 +2662,16 @@ mod tests {
         let listed = handle_list_zones(&args, &ctx).await.unwrap();
         assert!(!listed.is_error, "{}", body(&listed));
         let inventory = body(&listed);
-        assert!(inventory["zones"].as_array().unwrap().iter().filter(|zone| zone["kind"] == "copper").count() >= 2,
-            "disposable board needs at least two copper zones so refill has remaining zones to verify");
+        assert!(
+            inventory["zones"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|zone| zone["kind"] == "copper")
+                .count()
+                >= 2,
+            "disposable board needs at least two copper zones so refill has remaining zones to verify"
+        );
         let target = inventory["zones"]
             .as_array()
             .unwrap()
@@ -2675,10 +2694,12 @@ mod tests {
         assert_eq!(result["outcome"]["status"], "complete", "{result}");
         assert_eq!(result["deleted"], true);
         let after = body(&handle_list_zones(&args, &ctx).await.unwrap());
-        assert!(!after["zones"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|zone| zone["uuid"] == uuid));
+        assert!(
+            !after["zones"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|zone| zone["uuid"] == uuid)
+        );
     }
 }

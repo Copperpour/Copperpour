@@ -66,14 +66,14 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source::{self, BoardRead, BoardSource};
 use crate::tools::opt_string;
-use crate::tools::{get_path, invalid_arg, opt_positive_f64, opt_str_list, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, opt_positive_f64, opt_str_list};
 #[cfg(test)]
 use copperpour_sexp::board::board_outline_bbox;
 use copperpour_sexp::board::{
+    ContourRole, CourtyardSource, FootprintCourtyard, FootprintOutline,
+    OUTLINE_CHAINING_EPSILON_MM, OutlineOwner, OutlineShape, PcbConnectivityIndex, Side,
     board_outline_shape, footprint_courtyard, footprint_courtyards, footprint_outline,
-    footprint_reference_str, footprints, footprints_with_hole_on_outline, ContourRole,
-    CourtyardSource, FootprintCourtyard, FootprintOutline, OutlineOwner, OutlineShape,
-    PcbConnectivityIndex, Side, OUTLINE_CHAINING_EPSILON_MM,
+    footprint_reference_str, footprints, footprints_with_hole_on_outline,
 };
 use copperpour_sexp::geometry::round6;
 use copperpour_sexp::parser::SexpNode;
@@ -355,13 +355,13 @@ async fn handle_score_placement(
     };
     let references = match opt_str_list(args, "references") {
         Ok(Some(references)) if references.is_empty() => {
-            return Ok(invalid_arg("references", "must not be empty"))
+            return Ok(invalid_arg("references", "must not be empty"));
         }
         Ok(Some(references)) if references.iter().any(String::is_empty) => {
             return Ok(invalid_arg(
                 "references",
                 "every entry must be a non-empty string",
-            ))
+            ));
         }
         Ok(references) => references,
         Err(refusal) => return Ok(refusal),
@@ -385,7 +385,7 @@ async fn handle_score_placement(
     // and below, but not `/CH10/`.
     let sheet_name = match opt_string(args, "sheet_name") {
         Ok(Some(sheet_name)) if sheet_name.is_empty() => {
-            return Ok(invalid_arg("sheet_name", "must not be empty"))
+            return Ok(invalid_arg("sheet_name", "must not be empty"));
         }
         Ok(Some(sheet_name)) if !sheet_name.ends_with('/') => Some(format!("{sheet_name}/")),
         Ok(sheet_name) => sheet_name,
@@ -1367,13 +1367,13 @@ async fn handle_bga_fanout(
 
     // Grid membership: map each pad to (col, row); outer ring = touching the
     // grid's perimeter; inner pads get vias.
-    let xs = sorted_unique(pads.iter().map(|p| p.1 .0));
-    let ys = sorted_unique(pads.iter().map(|p| p.1 .1));
+    let xs = sorted_unique(pads.iter().map(|p| p.1.0));
+    let ys = sorted_unique(pads.iter().map(|p| p.1.1));
     let col_of = |x: f64| xs.iter().position(|v| (v - x).abs() < pitch / 4.0);
     let row_of = |y: f64| ys.iter().position(|v| (v - y).abs() < pitch / 4.0);
     let (cx, cy) = (
-        pads.iter().map(|p| p.1 .0).sum::<f64>() / pads.len() as f64,
-        pads.iter().map(|p| p.1 .1).sum::<f64>() / pads.len() as f64,
+        pads.iter().map(|p| p.1.0).sum::<f64>() / pads.len() as f64,
+        pads.iter().map(|p| p.1.1).sum::<f64>() / pads.len() as f64,
     );
 
     let mut vias = Vec::new();
@@ -1706,10 +1706,12 @@ async fn handle_auto_place(
     let cluster_report: Vec<serde_json::Value> = clusters
         .values()
         .map(|members| {
-            json!(members
-                .iter()
-                .map(|&i| parts[i].reference.as_deref().expect("filtered"))
-                .collect::<Vec<_>>())
+            json!(
+                members
+                    .iter()
+                    .map(|&i| parts[i].reference.as_deref().expect("filtered"))
+                    .collect::<Vec<_>>()
+            )
         })
         .collect();
 
@@ -2203,8 +2205,8 @@ fn detect_grid_pitch(pads: &[(String, (f64, f64), Option<String>)]) -> Option<f6
             .all(|d| (d / min - (d / min).round()).abs() < 0.05)
             .then_some(min)
     };
-    let px = step(pads.iter().map(|p| p.1 .0).collect())?;
-    let py = step(pads.iter().map(|p| p.1 .1).collect())?;
+    let px = step(pads.iter().map(|p| p.1.0).collect())?;
+    let py = step(pads.iter().map(|p| p.1.1).collect())?;
     ((px - py).abs() < 0.05).then_some((px + py) / 2.0)
 }
 
@@ -4749,10 +4751,12 @@ mod tests {
         assert_eq!(a["applied"], false);
         assert_eq!(a["source"], "saved_file");
         assert_eq!(a["plan_status"], "blocked");
-        assert!(a["blocking_reasons"][0]
-            .as_str()
-            .unwrap()
-            .contains("autonomous whole-board mutation is retired"));
+        assert!(
+            a["blocking_reasons"][0]
+                .as_str()
+                .unwrap()
+                .contains("autonomous whole-board mutation is retired")
+        );
         assert_eq!(a["planned_moves"].as_array().unwrap().len(), 8, "{a}");
         assert_ne!(
             a["verdict_after_plan"], "hard_fail",
@@ -4778,10 +4782,12 @@ mod tests {
             body["error"]["operation"], "auto_place_from_schematic",
             "{body}"
         );
-        assert!(body["error"]["reasons"][0]
-            .as_str()
-            .unwrap()
-            .contains("autonomous whole-board mutation is retired"));
+        assert!(
+            body["error"]["reasons"][0]
+                .as_str()
+                .unwrap()
+                .contains("autonomous whole-board mutation is retired")
+        );
         assert_eq!(std::fs::read(&board).unwrap(), before);
     }
 
@@ -5528,11 +5534,13 @@ mod tests {
         let board = fixture_copy(&dir);
         let before = std::fs::read(&board).unwrap();
         let server = crate::test_support::MockIpcServer::spawn("fanout-no-editor", |request| {
-            assert!(request
-                .message
-                .unwrap()
-                .type_url
-                .ends_with("GetOpenDocuments"));
+            assert!(
+                request
+                    .message
+                    .unwrap()
+                    .type_url
+                    .ends_with("GetOpenDocuments")
+            );
             ApiResponse {
                 status: Some(ApiResponseStatus {
                     status: ApiStatusCode::AsUnhandled as i32,
@@ -5562,7 +5570,7 @@ mod tests {
         use crate::tools::pcb_board::board_mock::{board_document, ctx_talking_to};
         use copperpour_ipc::builders::pack_any;
         use copperpour_ipc::proto::kiapi::common::{
-            commands as cmd, types, ApiResponse, ApiResponseStatus, ApiStatusCode,
+            ApiResponse, ApiResponseStatus, ApiStatusCode, commands as cmd, types,
         };
         use prost::Message;
         use std::sync::{Arc, Mutex};

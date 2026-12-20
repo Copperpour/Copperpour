@@ -2,8 +2,8 @@
 //! `pcb_routing_items_tests` (two GND tracks, a ROW1 track and arc, KiCad's
 //! GND via and a locked ROW1 via; nets GND, ROW1 and VCC).
 
-use super::super::pcb_routing_items::tests::*;
 use super::super::pcb_routing_items::Item;
+use super::super::pcb_routing_items::tests::*;
 use super::{classify_commit_transport_error, parse};
 use copperpour_ipc::client::IpcBatchRecovered;
 use copperpour_ipc::proto::kiapi::board::types::{Net, NetCode};

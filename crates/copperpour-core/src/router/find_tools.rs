@@ -1,7 +1,7 @@
 use super::registry;
 use crate::mcp::protocol::{CallToolResult, McpToolDescription};
-use crate::tools::{invalid_arg, opt_bool, require_str, response_limit, BoundedList, ToolContext};
-use serde_json::{json, Value};
+use crate::tools::{BoundedList, ToolContext, invalid_arg, opt_bool, require_str, response_limit};
+use serde_json::{Value, json};
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
@@ -65,7 +65,7 @@ pub(super) async fn handle_find_tools(args: &Value, ctx: &ToolContext) -> CallTo
             return invalid_arg(
                 "limit",
                 format!("must be between {MIN_LIMIT} and {MAX_LIMIT}"),
-            )
+            );
         }
         Err(error) => return error,
     };

@@ -4,18 +4,18 @@
 //! `check_schematic_overlaps`, at its default tolerance. Pin positions
 //! come from [`drawn_symbol_pins`], the selected unit and body style KiCad draws.
 
-use super::sch_analysis::{overlap_findings, OVERLAP_TOLERANCE};
+use super::sch_analysis::{OVERLAP_TOLERANCE, overlap_findings};
 use super::sch_layout_score::read_saved_sheet;
 use super::{
-    drawn_symbol_pins, get_path, invalid_arg, PlacedPinsByReference, ToolDef,
-    UNRESOLVED_PIN_GEOMETRY,
+    PlacedPinsByReference, ToolDef, UNRESOLVED_PIN_GEOMETRY, drawn_symbol_pins, get_path,
+    invalid_arg,
 };
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
-use copperpour_sexp::geometry::{is_on_schematic_pin_grid, round6, SCHEMATIC_PIN_GRID_MM};
-use copperpour_sexp::schematic::{extract_wires, parse_at, pin_endpoint, SymbolInstance};
+use copperpour_sexp::geometry::{SCHEMATIC_PIN_GRID_MM, is_on_schematic_pin_grid, round6};
+use copperpour_sexp::schematic::{SymbolInstance, extract_wires, parse_at, pin_endpoint};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]

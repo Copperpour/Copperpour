@@ -308,8 +308,8 @@ fn multi_point_schematic() -> (tempfile::TempDir, std::path::PathBuf) {
     let lib_sym = format!("\t\t(symbol \"Test:PT\"\n{pin_def}\t\t)\n");
     let inst = |reference: &str, x: f64, y: f64, uuid: &str| {
         format!(
-                "\t(symbol\n\t\t(lib_id \"Test:PT\")\n\t\t(at {x} {y} 0)\n\t\t(uuid \"{uuid}\")\n\t\t(property \"Reference\" \"{reference}\"\n\t\t\t(at {x} {y} 0)\n\t\t)\n\t)\n"
-            )
+            "\t(symbol\n\t\t(lib_id \"Test:PT\")\n\t\t(at {x} {y} 0)\n\t\t(uuid \"{uuid}\")\n\t\t(property \"Reference\" \"{reference}\"\n\t\t\t(at {x} {y} 0)\n\t\t)\n\t)\n"
+        )
     };
     let label = |x: f64, y: f64| format!("\t(label \"N\"\n\t\t(at {x} {y} 0)\n\t)\n");
     let dir = tempfile::tempdir().unwrap();

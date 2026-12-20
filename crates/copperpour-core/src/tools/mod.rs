@@ -164,7 +164,7 @@ mod route_obstacle_tests;
 mod schematic_host_tests;
 pub mod sch_analysis {
     pub use copperpour_tools_schematic::tools::sch_analysis::{
-        added_clearance_findings, ClearanceReport,
+        ClearanceReport, added_clearance_findings,
     };
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_schematic::tools::sch_analysis::tools()
@@ -237,25 +237,24 @@ pub mod verification {
 
 pub(crate) use copperpour_tool_api::tools::*;
 pub use copperpour_tool_api::tools::{
-    blank_schematic_template, blank_schematic_template_with_paper, ensure_lib_symbol_in_schematic,
-    ensure_root_uuid, find_all_symbol_instance_blocks, find_symbol_instance_block, get_path,
-    ipc_failure_evidence, ipc_failure_evidence_for_endpoint, kicad_config_dir,
-    lib_symbol_not_found_error, opt_bool_flag, opt_f64, opt_positive_f64, opt_str, opt_str_list,
-    opt_u32, project_name_for, require_array, require_f64, require_str, require_str_list,
-    require_u64, with_ipc_classified, BoardAccess, IpcEndpoint, IpcEndpointOrigin, MissingArgument,
-    QueryCache, ServerConfig, SheetInstanceContext,
+    BoardAccess, IpcEndpoint, IpcEndpointOrigin, MissingArgument, QueryCache, ServerConfig,
+    SheetInstanceContext, blank_schematic_template, blank_schematic_template_with_paper,
+    ensure_lib_symbol_in_schematic, ensure_root_uuid, find_all_symbol_instance_blocks,
+    find_symbol_instance_block, get_path, ipc_failure_evidence, ipc_failure_evidence_for_endpoint,
+    kicad_config_dir, lib_symbol_not_found_error, opt_bool_flag, opt_f64, opt_positive_f64,
+    opt_str, opt_str_list, opt_u32, project_name_for, require_array, require_f64, require_str,
+    require_str_list, require_u64, with_ipc_classified,
 };
 pub mod cli {
     pub(crate) use copperpour_tool_api::tools::cli::*;
     pub use copperpour_tool_api::tools::cli::{
-        export_3d, export_bom, export_drill, export_dxf, export_gencad, export_gerber,
-        export_ipc2581, export_ipcd356, export_netlist, export_odb, export_pdf,
-        export_position_file, export_schematic_pdf, export_schematic_svg, export_svg_pcb,
-        long_timeout, netlist_cli_format, render_pcb_png, render_schematic_svg, run_drc,
-        run_drc_as_project, run_drc_with, run_erc, set_long_timeout, BomOptions, DrcReport,
-        DrcViolation, ErcCoordinateStatus, ErcCoordinates, ErcReport, ErcViolation, IgnoredCheck,
-        OwnershipStatus, ReportItem, ReportPos, SchematicPdfOptions, SchematicSvgOptions,
-        DEFAULT_LONG_TIMEOUT_SECS,
+        BomOptions, DEFAULT_LONG_TIMEOUT_SECS, DrcReport, DrcViolation, ErcCoordinateStatus,
+        ErcCoordinates, ErcReport, ErcViolation, IgnoredCheck, OwnershipStatus, ReportItem,
+        ReportPos, SchematicPdfOptions, SchematicSvgOptions, export_3d, export_bom, export_drill,
+        export_dxf, export_gencad, export_gerber, export_ipc2581, export_ipcd356, export_netlist,
+        export_odb, export_pdf, export_position_file, export_schematic_pdf, export_schematic_svg,
+        export_svg_pcb, long_timeout, netlist_cli_format, render_pcb_png, render_schematic_svg,
+        run_drc, run_drc_as_project, run_drc_with, run_erc, set_long_timeout,
     };
 }
 
@@ -911,9 +910,11 @@ mod ipc_failure_evidence_tests {
                 status: Some(status),
             })
         };
-        assert!(failed(ApiStatusCode::AsNotReady)["note"]
-            .as_str()
-            .is_some_and(|note| note.contains("modal dialog")));
+        assert!(
+            failed(ApiStatusCode::AsNotReady)["note"]
+                .as_str()
+                .is_some_and(|note| note.contains("modal dialog"))
+        );
         assert!(failed(ApiStatusCode::AsBusy).get("note").is_none());
     }
 }
@@ -1444,8 +1445,8 @@ mod ipc_rediscovery_tests {
     /// window, so only one of them pings (#32).
     #[test]
     fn concurrent_ambiguous_probes_share_backoff_without_spinning() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Barrier;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         const WORKERS: usize = 8;
         let backoff = Arc::new(std::sync::Mutex::new(IpcProbeBackoff::default()));
@@ -1492,7 +1493,7 @@ pub(super) mod multi_endpoint_discovery_tests {
     use crate::test_support::MockIpcServer;
     use copperpour_ipc::proto::kiapi;
     #[cfg(unix)]
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn reply(
         status: kiapi::common::ApiStatusCode,
@@ -2965,8 +2966,8 @@ pub(super) mod multi_endpoint_discovery_tests {
     ///    present a dead address as responsive.
     #[cfg(unix)]
     #[tokio::test]
-    async fn served_check_kicad_ui_discovers_kicad_after_startup_then_observes_disappearance_and_stale_socket(
-    ) {
+    async fn served_check_kicad_ui_discovers_kicad_after_startup_then_observes_disappearance_and_stale_socket()
+     {
         let dir = tempfile::tempdir().unwrap();
         let kicad_dir = dir.path().join("kicad");
         std::fs::create_dir_all(&kicad_dir).unwrap();

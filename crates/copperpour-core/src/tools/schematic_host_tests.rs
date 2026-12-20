@@ -4,8 +4,8 @@ use serde_json::json;
 #[cfg(feature = "jlcpcb")]
 use {
     super::{
-        sch_batch::handle_batch_place_components, sch_components::handle_add_schematic_component,
-        ServerConfig, ToolContext, ToolRouter,
+        ServerConfig, ToolContext, ToolRouter, sch_batch::handle_batch_place_components,
+        sch_components::handle_add_schematic_component,
     },
     copperpour_schematic_editor as cse,
     std::sync::Arc,
@@ -198,10 +198,12 @@ async fn batch_place_components_reports_the_catalog_per_entry() {
     let placed = body["placed"].as_array().expect("placed");
     assert_eq!(placed.len(), 2, "{body}");
     assert_eq!(placed[0]["lcsc_catalog"]["read"], false, "{body}");
-    assert!(placed[0]["lcsc_catalog"]["reason"]
-        .as_str()
-        .unwrap()
-        .starts_with("cannot read the catalog at "));
+    assert!(
+        placed[0]["lcsc_catalog"]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("cannot read the catalog at ")
+    );
     assert!(placed[1].get("lcsc_catalog").is_none(), "{body}");
 }
 
@@ -320,7 +322,7 @@ mod transfer {
     #[cfg(all(unix, feature = "issue-reporting"))]
     #[tokio::test]
     async fn transfer_reports_a_malformed_sibling_reply_and_writes_nothing() {
-        use crate::tools::multi_endpoint_discovery_tests::{call_served, SiblingRig};
+        use crate::tools::multi_endpoint_discovery_tests::{SiblingRig, call_served};
         let (dir, board, args, _) = host_fixture(None);
         std::fs::write(
             &board,
@@ -411,9 +413,11 @@ mod transfer {
                     .result
                     .unwrap();
                 assert_eq!(snapshot(dir.path()), before, "{response}");
-                assert!(copperpour_sexp::inspect_file_transactions(dir.path())
-                    .unwrap()
-                    .is_empty());
+                assert!(
+                    copperpour_sexp::inspect_file_transactions(dir.path())
+                        .unwrap()
+                        .is_empty()
+                );
                 assert_eq!(kind(&response), "plan_blocked", "{response}");
                 assert!(
                     response

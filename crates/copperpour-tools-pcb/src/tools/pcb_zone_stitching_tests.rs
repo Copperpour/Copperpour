@@ -247,10 +247,12 @@ async fn net_with_no_zones_returns_a_clear_result() {
     assert_eq!(body["status"], "no_zones");
     assert_eq!(body["zone_count"], 0);
     assert_eq!(body["island_count"], 0);
-    assert!(body["note"]
-        .as_str()
-        .unwrap()
-        .contains("no zone on net 'SIG'"));
+    assert!(
+        body["note"]
+            .as_str()
+            .unwrap()
+            .contains("no zone on net 'SIG'")
+    );
 }
 
 #[tokio::test]
@@ -806,10 +808,12 @@ async fn a_net_class_whose_drill_is_not_smaller_than_its_via_blocks_the_plan() {
             "net class 'Power': the via drill (0.8 mm) must be smaller than its diameter (0.8 mm)"
         ])
     );
-    assert!(body["message"]
-        .as_str()
-        .unwrap()
-        .contains("pass via_diameter_mm and via_drill_mm"));
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("pass via_diameter_mm and via_drill_mm")
+    );
 
     // A caller's size overrides the class, and a caller's size that is not
     // larger than the class drill names that argument.
@@ -853,10 +857,12 @@ async fn a_net_class_whose_drill_is_not_smaller_than_its_via_blocks_the_plan() {
     .await;
     assert!(is_error, "{body:#}");
     assert_eq!(body["error"]["field"], "via_drill_mm", "{body:#}");
-    assert!(body["error"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("min_through_hole_diameter 0.3"));
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("min_through_hole_diameter 0.3")
+    );
 }
 
 /// Every expected refusal through the served `tools/call`, each with its
@@ -938,10 +944,12 @@ async fn served_refusals_are_typed_and_add_no_issue_report() {
     let body = call(json!({ "board": directory })).await;
     assert_eq!(body["error"]["kind"], "invalid_argument", "{body:#}");
     assert_eq!(body["error"]["field"], "board");
-    assert!(body["error"]["reason"]
-        .as_str()
-        .unwrap()
-        .starts_with("expected a .kicad_pcb file"));
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("expected a .kicad_pcb file")
+    );
 
     for (board, reason_part) in [
         (&not_utf8, "UTF-8"),
@@ -1151,8 +1159,9 @@ async fn kicad_drc_agrees_before_and_after_the_plan() {
             .collect()
     };
 
-    let with_footprint =
-        include_str!("../../../copperpour-core/tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb");
+    let with_footprint = include_str!(
+        "../../../copperpour-core/tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb"
+    );
     for (case, text, with_project) in [
         ("defaults", FIXTURE, false),
         ("power class", FIXTURE, true),
@@ -1270,8 +1279,12 @@ async fn kicad_drc_agrees_before_and_after_the_plan() {
             copper += &format!(
                 "\t(via\n\t\t(at {} {})\n\t\t(size {})\n\t\t(drill {})\n\t\t(layers \"F.Cu\" \"B.Cu\")\n\
                  \t\t(net \"{}\")\n\t\t(uuid \"{}\")\n\t)\n",
-                at.0, at.1, via["size"], via["drill"],
-                via["net"].as_str().unwrap(), uuid::Uuid::new_v4()
+                at.0,
+                at.1,
+                via["size"],
+                via["drill"],
+                via["net"].as_str().unwrap(),
+                uuid::Uuid::new_v4()
             );
         }
         for track in body["plan"]["tracks"].as_array().unwrap() {
@@ -1279,8 +1292,13 @@ async fn kicad_drc_agrees_before_and_after_the_plan() {
             copper += &format!(
                 "\t(segment\n\t\t(start {} {})\n\t\t(end {} {})\n\t\t(width {})\n\t\t(layer \"{}\")\n\
                  \t\t(net \"{}\")\n\t\t(uuid \"{}\")\n\t)\n",
-                a.0, a.1, b.0, b.1, track["width"],
-                track["layer"].as_str().unwrap(), track["net"].as_str().unwrap(),
+                a.0,
+                a.1,
+                b.0,
+                b.1,
+                track["width"],
+                track["layer"].as_str().unwrap(),
+                track["net"].as_str().unwrap(),
                 uuid::Uuid::new_v4()
             );
         }
@@ -1303,9 +1321,11 @@ async fn kicad_drc_agrees_before_and_after_the_plan() {
     let board = dir.path().join("zone_stitching.kicad_pcb");
     std::fs::write(&board, with_via_keepout()).unwrap();
     crate::tools::cli::resave_board(&cli, &board).await.unwrap();
-    assert!(std::fs::read_to_string(&board)
-        .unwrap()
-        .contains("(vias not_allowed)"));
+    assert!(
+        std::fs::read_to_string(&board)
+            .unwrap()
+            .contains("(vias not_allowed)")
+    );
     assert_via_below_the_keepout(&board).await;
 
     // KiCad keeps the unfilled form the coverage test writes, unfilled.
@@ -3015,10 +3035,12 @@ fn a_saved_pad_of_no_size_is_skipped_not_a_panic() {
     assert_ne!(text, content);
     let model = saved_model(&text, "GND").unwrap();
     assert_eq!(model.skipped.get("pad"), Some(&1));
-    assert!(!model
-        .pads
-        .iter()
-        .any(|p| p.number == "1" && dist(p.center, (100.0, 50.0)) < 1e-9));
+    assert!(
+        !model
+            .pads
+            .iter()
+            .any(|p| p.number == "1" && dist(p.center, (100.0, 50.0)) < 1e-9)
+    );
 }
 
 #[test]
@@ -3430,8 +3452,9 @@ fn a_footprints_copper_shape_is_placed_on_the_board() {
 #[test]
 fn a_footprints_copper_text_and_fields_are_counted_unless_hidden() {
     // MK1 in the keep-out fixture: "1" on F.Cu and "2" on B.Cu.
-    let fixture =
-        include_str!("../../../copperpour-core/tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb");
+    let fixture = include_str!(
+        "../../../copperpour-core/tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb"
+    );
     assert_eq!(saved_model(fixture, "GND").unwrap().copper_text, 2);
     // Its hidden reference moved to F.Cu is still not copper.
     let moved = fixture.replacen(
@@ -3465,8 +3488,9 @@ fn a_footprints_copper_text_and_fields_are_counted_unless_hidden() {
 #[test]
 fn copper_text_makes_a_plan_partial_and_is_named_unchecked() {
     // The keep-out fixture's answer adds copper next to MK1's copper text.
-    let fixture =
-        include_str!("../../../copperpour-core/tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb");
+    let fixture = include_str!(
+        "../../../copperpour-core/tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb"
+    );
     let body = plan_gnd(&saved_model(fixture, "GND").unwrap(), &default_rules());
     assert!(
         !body["plan"]["vias"].as_array().unwrap().is_empty(),
@@ -3650,10 +3674,12 @@ fn copper_shapes_and_text_are_read_from_kicads_live_board() {
     assert_eq!(model.areas[0].layer, "F.Cu");
     let on = |layer: &str| model.tracks.iter().filter(|t| t.layer == layer).count();
     assert_eq!((on("F.Cu"), on("B.Cu")), (4, 4), "{:#?}", model.tracks);
-    assert!(model
-        .tracks
-        .iter()
-        .all(|t| (t.half_width - 0.1).abs() < 1e-9));
+    assert!(
+        model
+            .tracks
+            .iter()
+            .all(|t| (t.half_width - 0.1).abs() < 1e-9)
+    );
     // F.Cu board text, the footprint's B.Cu text, its visible user field and
     // its visible reference; not the silk text, the silk shape, the hidden
     // field or the hidden value.
@@ -3770,10 +3796,12 @@ fn a_live_copper_polygons_holes_are_not_filled() {
 
     assert_eq!(areas, [0.0, 20.0]);
     assert_eq!(model.tracks.len(), 12);
-    assert!(model
-        .tracks
-        .iter()
-        .all(|t| t.half_width == 0.0 && t.net.is_none()));
+    assert!(
+        model
+            .tracks
+            .iter()
+            .all(|t| t.half_width == 0.0 && t.net.is_none())
+    );
 }
 
 #[test]
@@ -3837,16 +3865,26 @@ fn a_kicad_10_99_board_reads_like_its_kicad_10_original() {
     const DIR: &str = "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame";
     let pairs = [
         (
-            include_str!("../../../copperpour-core/tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb"),
-            include_str!("../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/zone_stitching_footprint_keepout.kicad_pcb"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb"
+            ),
+            include_str!(
+                "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/zone_stitching_footprint_keepout.kicad_pcb"
+            ),
         ),
         (
-            include_str!("../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/footprint_rule_areas_kicad10.kicad_pcb"),
-            include_str!("../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/footprint_rule_areas.kicad_pcb"),
+            include_str!(
+                "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/footprint_rule_areas_kicad10.kicad_pcb"
+            ),
+            include_str!(
+                "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/footprint_rule_areas.kicad_pcb"
+            ),
         ),
         (
             include_str!("../../../copperpour-sexp/tests/fixtures/pic_programmer.kicad_pcb"),
-            include_str!("../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/pic_programmer.kicad_pcb"),
+            include_str!(
+                "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/pic_programmer.kicad_pcb"
+            ),
         ),
     ];
     for (case, (kicad10, kicad10_99)) in pairs.into_iter().enumerate() {

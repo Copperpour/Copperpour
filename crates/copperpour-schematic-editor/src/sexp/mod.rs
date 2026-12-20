@@ -34,11 +34,7 @@ impl SexpNode {
     /// Children after the tag.
     pub fn args(&self) -> &[SexpNode] {
         let c = self.children();
-        if c.is_empty() {
-            &[]
-        } else {
-            &c[1..]
-        }
+        if c.is_empty() { &[] } else { &c[1..] }
     }
 
     pub fn find(&self, tag: &str) -> Option<&SexpNode> {

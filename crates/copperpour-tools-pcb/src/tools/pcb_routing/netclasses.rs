@@ -4,7 +4,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::board_source::{self, BoardSource};
 use crate::tools::{
-    get_path, invalid_arg, opt_f64, opt_positive_f64, opt_str, require_str, ToolContext,
+    ToolContext, get_path, invalid_arg, opt_f64, opt_positive_f64, opt_str, require_str,
 };
 use serde_json::json;
 use std::collections::HashSet;
@@ -536,18 +536,20 @@ pub(super) async fn handle_get_netclasses(
     // the answer is unknown, and the field says so with null rather than an
     // empty list that would claim every pattern matched.
     let unmatched_patterns: serde_json::Value = if nets_readable {
-        json!(patterns
-            .iter()
-            .filter(|p| {
-                let target = p["netclass"].as_str().unwrap_or_default();
-                let class_exists = classes.iter().any(|c| c["name"] == json!(target));
-                class_exists
-                    && p["pattern"]
-                        .as_str()
-                        .is_some_and(|pat| !net_names.iter().any(|net| wildcard_matches(pat, net)))
-            })
-            .cloned()
-            .collect::<Vec<_>>())
+        json!(
+            patterns
+                .iter()
+                .filter(|p| {
+                    let target = p["netclass"].as_str().unwrap_or_default();
+                    let class_exists = classes.iter().any(|c| c["name"] == json!(target));
+                    class_exists
+                        && p["pattern"].as_str().is_some_and(|pat| {
+                            !net_names.iter().any(|net| wildcard_matches(pat, net))
+                        })
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        )
     } else {
         serde_json::Value::Null
     };

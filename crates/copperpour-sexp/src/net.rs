@@ -88,11 +88,7 @@ pub fn collect_net_keys(tree: &SexpNode) -> HashSet<String> {
     let mut names = HashSet::new();
     let mut ids = HashSet::new();
     walk(tree, &mut names, &mut ids);
-    if names.is_empty() {
-        ids
-    } else {
-        names
-    }
+    if names.is_empty() { ids } else { names }
 }
 
 /// How many distinct real nets a board tree contains. See [`collect_net_keys`].

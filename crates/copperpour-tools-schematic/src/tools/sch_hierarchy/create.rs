@@ -2,10 +2,10 @@
 //! project, if any, owns the directory it lands in.
 
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::{get_path, opt_str, ToolContext};
+use crate::tools::{ToolContext, get_path, opt_str};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::writer::write_new_atomic;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub(crate) async fn handle_create_schematic(
     args: &serde_json::Value,

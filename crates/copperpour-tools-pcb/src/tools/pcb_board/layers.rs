@@ -1,21 +1,22 @@
 //! Stackup, layer list, and active-layer tools, plus layer argument parsing.
 
 use super::common::{close_of_block, entry_indent};
-use super::write_gate::{refuse_if_board_open_in_kicad, write_board_edits, FILE_ONLY_EDIT_WARNING};
+use super::write_gate::{FILE_ONLY_EDIT_WARNING, refuse_if_board_open_in_kicad, write_board_edits};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source::{self, BoardSource};
 use crate::tools::{
-    get_path, invalid_arg, mutation_outcome_uncertain, read_file_or_refusal, replace_if_unchanged,
-    require_str, require_str_list, BoardAccess, ContextFlavor, ToolContext, ToolDef,
+    BoardAccess, ContextFlavor, ToolContext, ToolDef, get_path, invalid_arg,
+    mutation_outcome_uncertain, read_file_or_refusal, replace_if_unchanged, require_str,
+    require_str_list,
 };
 use anyhow::Context;
 use copperpour_ipc::builders;
 use copperpour_sexp::{
-    layers::{is_copper_name, kicad_id, table_layers, Layer},
+    layers::{Layer, is_copper_name, kicad_id, table_layers},
     parser::parse_sexp,
-    writer::{apply_edits, find_direct_child_blocks, quote_string, read_consistent, SexpEdit},
+    writer::{SexpEdit, apply_edits, find_direct_child_blocks, quote_string, read_consistent},
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -283,7 +284,7 @@ pub(super) async fn handle_add_layer(
                     reason: "No (layers) section found".to_string(),
                 },
                 "No (layers) section found".to_string(),
-            ))
+            ));
         }
     };
 
@@ -300,7 +301,7 @@ pub(super) async fn handle_add_layer(
                     reason: "Unbalanced (layers) block; refusing to write".to_string(),
                 },
                 "Unbalanced (layers) block; refusing to write".to_string(),
-            ))
+            ));
         }
     };
 
@@ -367,7 +368,7 @@ pub(super) async fn handle_add_layer(
                         reason: reason.clone(),
                     },
                     format!("{reason}; refusing to write"),
-                ))
+                ));
             }
         };
         // The checks above look at the table and the names asked for; this one

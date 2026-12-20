@@ -1,6 +1,6 @@
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::sch_wiring::labels::*;
 use crate::tools::ToolContext;
+use crate::tools::sch_wiring::labels::*;
 use copperpour_sexp::parser::parse_sexp;
 use serde_json::json;
 

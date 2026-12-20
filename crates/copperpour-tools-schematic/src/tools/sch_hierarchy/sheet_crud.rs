@@ -2,25 +2,25 @@
 //! `move_sheet`, `delete_sheet` and `duplicate_sheet`.
 
 use super::sheet_files::{
-    argument_refusal, commit_edited_sheet_item, commit_edited_sheet_item_with_children,
-    commit_verified_sheet_mutation, ensure_hierarchy_root_footer, ensure_source_root_uuid,
-    files_below, is_valid_relative_sheet_file, locate_sheet_parent, next_free_page,
-    page_allocation_conflict, parent_dir, regenerate_item_uuids, remaining_child_links,
-    replace_source_root_uuid, resolve_edit_sheet_project_name, sheet_json, sheet_not_found,
-    verify_committed_sheet, ChildLink, FilesBelow, SheetMutationIntent,
+    ChildLink, FilesBelow, SheetMutationIntent, argument_refusal, commit_edited_sheet_item,
+    commit_edited_sheet_item_with_children, commit_verified_sheet_mutation,
+    ensure_hierarchy_root_footer, ensure_source_root_uuid, files_below,
+    is_valid_relative_sheet_file, locate_sheet_parent, next_free_page, page_allocation_conflict,
+    parent_dir, regenerate_item_uuids, remaining_child_links, replace_source_root_uuid,
+    resolve_edit_sheet_project_name, sheet_json, sheet_not_found, verify_committed_sheet,
 };
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tools::{
-    get_path, invalid_arg, opt_bool_flag, opt_f64, opt_positive_f64, opt_str, require_f64,
-    require_str, ToolContext,
+    ToolContext, get_path, invalid_arg, opt_bool_flag, opt_f64, opt_positive_f64, opt_str,
+    require_f64, require_str,
 };
 use copperpour_schematic_editor as cse;
-use copperpour_sexp::schematic::{format_hierarchical_sheet, HierarchicalSheetSpec};
+use copperpour_sexp::schematic::{HierarchicalSheetSpec, format_hierarchical_sheet};
 use copperpour_sexp::writer::read_consistent;
 use copperpour_sexp::{
-    commit_file_transaction, prepare_command, FileTransition, ItemAnchor, ItemId, SchematicCommand,
+    FileTransition, ItemAnchor, ItemId, SchematicCommand, commit_file_transaction, prepare_command,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub(super) async fn handle_add_hierarchical_sheet(
@@ -502,7 +502,7 @@ pub(super) async fn handle_edit_sheet(
                         reason: format!("sheet '{sheet_name}' has no {field} property"),
                     },
                     format!("Sheet '{sheet_name}' has no {field} field"),
-                ))
+                ));
             }
         }
     }

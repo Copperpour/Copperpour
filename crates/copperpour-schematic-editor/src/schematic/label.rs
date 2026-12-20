@@ -1,6 +1,6 @@
 use crate::error::{Error, Result};
-use crate::sexp::{atom, qstr, tagged, SexpNode};
-use crate::types::{translate_field_ats, At, Effects, Property};
+use crate::sexp::{SexpNode, atom, qstr, tagged};
+use crate::types::{At, Effects, Property, translate_field_ats};
 
 // ---- Label text effects -----------------------------------------------------
 

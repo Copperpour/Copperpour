@@ -754,7 +754,7 @@ mod tests {
     /// The only test in this crate that touches the process-wide kicad-cli timeout.
     #[test]
     fn applying_the_config_sets_the_kicad_cli_timeout() {
-        use copperpour_core::tools::cli::{long_timeout, DEFAULT_LONG_TIMEOUT_SECS};
+        use copperpour_core::tools::cli::{DEFAULT_LONG_TIMEOUT_SECS, long_timeout};
         use std::time::Duration;
 
         let f = write_temp("toml", "kicad_cli_timeout_seconds = 1800\n");

@@ -11,8 +11,8 @@
 
 use super::ServerConfig;
 use copperpour_schematic_editor as cse;
-use copperpour_sexp::{parse_sexp, SexpNode};
-use serde_json::{json, Value};
+use copperpour_sexp::{SexpNode, parse_sexp};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 use tempfile::TempDir;
@@ -208,7 +208,7 @@ fn kind(body: &Value) -> &str {
 
 #[tokio::test]
 async fn project_connectivity_refuses_a_second_top_level_sheet() {
-    use crate::test_support::{result_json, served_call, RecordingCaptureSink};
+    use crate::test_support::{RecordingCaptureSink, result_json, served_call};
     use crate::tools::sch_transfer::test_support::snapshot;
 
     let project = Project::new(Some(both(NIL, NIL)));

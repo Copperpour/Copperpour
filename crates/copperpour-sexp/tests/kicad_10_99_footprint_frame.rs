@@ -4,9 +4,9 @@
 //! KiCad 10 board re-saved by a KiCad 10.99 build (see its README), so both
 //! files hold the same board: every item must measure the same in each.
 
-use copperpour_sexp::board::{footprint_zones_in_footprint_frame, FOOTPRINT_FRAME_ZONES_VERSION};
-use copperpour_sexp::bounds::{board_item_bounds, ItemClass};
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::board::{FOOTPRINT_FRAME_ZONES_VERSION, footprint_zones_in_footprint_frame};
+use copperpour_sexp::bounds::{ItemClass, board_item_bounds};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

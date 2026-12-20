@@ -54,14 +54,14 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source::{self, BoardRead, BoardSource};
-use crate::tools::{get_path, invalid_arg, BoardAccess, ToolContext, ToolDef};
+use crate::tools::{BoardAccess, ToolContext, ToolDef, get_path, invalid_arg};
 use copperpour_ipc::builders::{any_is, layer_name, mm_to_nm, nm_to_mm};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi;
 use copperpour_sexp::geometry::point_segment_distance;
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -2422,8 +2422,8 @@ fn live_via(copper: &[String], v: &kiapi::board::types::Via) -> Option<Via> {
 /// `copper shape`.
 fn live_graphic(model: &mut Model, shape: &kiapi::board::types::BoardGraphicShape) {
     use kiapi::board::types::BoardLayer;
-    use kiapi::common::types::graphic_shape::Geometry;
     use kiapi::common::types::GraphicFillType;
+    use kiapi::common::types::graphic_shape::Geometry;
     let edge = shape.layer == BoardLayer::BlEdgeCuts as i32;
     let copper = layer_label(shape.layer).filter(|l| model.on_copper(l));
     if !edge && copper.is_none() {
@@ -2557,7 +2557,7 @@ fn live_copper_text(model: &mut Model, layer: Option<i32>) {
 }
 
 fn live_zone(model: &mut Model, z: &kiapi::board::types::Zone, net: &str) {
-    use kiapi::board::types::{zone::Settings, ZoneType};
+    use kiapi::board::types::{ZoneType, zone::Settings};
     let names: Vec<&str> = z.layers.iter().filter_map(|l| layer_label(*l)).collect();
     let layers = expand_copper(&model.copper, &names);
     match (ZoneType::try_from(z.r#type).ok(), z.settings.as_ref()) {
@@ -2750,7 +2750,7 @@ impl Rules {
                          substituted.",
                         project.display()
                     ),
-                )))
+                )));
             }
             Err(error) => {
                 return Ok(Err(CallToolResult::error_kind(
@@ -2763,7 +2763,7 @@ impl Rules {
                          are unknown and no default was substituted.",
                         project.display()
                     ),
-                )))
+                )));
             }
         };
         // KiCad's `net_settings.cpp` (`getInPcbUnits`) skips a netclass value
@@ -3815,7 +3815,7 @@ async fn handle_plan_zone_stitching(
                             "Could not read the saved board {}: {error}",
                             board_path.display()
                         ),
-                    ))
+                    ));
                 }
             };
             (model, board_source::FROM_SAVED_BOARD, why.evidence())

@@ -3,7 +3,7 @@
 
 use super::MAX_HIERARCHY_DEPTH;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
-use copperpour_sexp::{parse_sexp, read_consistent_with_stage, DocumentReadError, SexpNode};
+use copperpour_sexp::{DocumentReadError, SexpNode, parse_sexp, read_consistent_with_stage};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -236,13 +236,13 @@ fn load_saved_sheet_file(
                 SavedHierarchyError::Missing {
                     path: path.to_path_buf(),
                 },
-            ))
+            ));
         }
         Err(error) => {
             return Err(StagedHierarchyError::Resolve {
                 path: path.to_path_buf(),
                 error,
-            })
+            });
         }
     };
     if let Some(&index) = by_canonical.get(&canonical) {

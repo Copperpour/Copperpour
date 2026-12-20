@@ -8,16 +8,16 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::library::{
-    off_grid_pin_coordinate_warning, skip_sexp_token, ALLOWED_PIN_ELECTRICAL_TYPES,
+    ALLOWED_PIN_ELECTRICAL_TYPES, off_grid_pin_coordinate_warning, skip_sexp_token,
 };
 use crate::tools::opt_string;
 use crate::tools::symbol_fields::{header, symbol_block, unusable, write_checked};
 use crate::tools::symbol_rename::symbols;
-use crate::tools::{invalid_arg, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, invalid_arg};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::writer::{
-    apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, quote_string,
-    SexpEdit,
+    SexpEdit, apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks,
+    quote_string,
 };
 use serde_json::json;
 use std::path::Path;
@@ -361,11 +361,7 @@ pub fn stacked(number: &str) -> Vec<Stacked> {
             _ => return whole(),
         }
     }
-    if parts.is_empty() {
-        whole()
-    } else {
-        parts
-    }
+    if parts.is_empty() { whole() } else { parts }
 }
 
 /// A number two pin numbers both stand for, written as KiCad writes one taken
@@ -577,13 +573,13 @@ fn parse_batch(args: &serde_json::Value) -> Result<(&str, Vec<Request<'_>>), Cal
     let entries = match args.get("pins") {
         Some(serde_json::Value::Array(entries)) if !entries.is_empty() => entries,
         Some(serde_json::Value::Array(_)) => {
-            return Err(invalid_arg("pins", "give at least one pin to change"))
+            return Err(invalid_arg("pins", "give at least one pin to change"));
         }
         _ => {
             return Err(invalid_arg(
                 "pins",
                 "must be a list of pins to change, one entry each",
-            ))
+            ));
         }
     };
     let mut requests = Vec::with_capacity(entries.len());
@@ -817,7 +813,7 @@ fn keeping_the_body<'a>(pin: &Pin, request: &Request<'a>) -> Result<Request<'a>,
                     pin.place(),
                     pin.angle
                 ),
-            ))
+            ));
         }
     };
     let shift = old - length;
@@ -2861,10 +2857,12 @@ mod tests {
     const DELETE_SOURCE: &str = include_str!(
         "../../../copperpour-core/tests/fixtures/delete_symbol_pin_source_kicad10.kicad_sym"
     );
-    const DUPLICATE_REMOVED: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/delete_symbol_pin_duplicate_removed_kicad10.kicad_sym");
-    const DE_MORGAN_REMOVED: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/delete_symbol_pin_de_morgan_removed_kicad10.kicad_sym");
+    const DUPLICATE_REMOVED: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/delete_symbol_pin_duplicate_removed_kicad10.kicad_sym"
+    );
+    const DE_MORGAN_REMOVED: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/delete_symbol_pin_de_morgan_removed_kicad10.kicad_sym"
+    );
 
     async fn delete_pin(arguments: serde_json::Value) -> (CallToolResult, String) {
         let tmp = tempfile::tempdir().unwrap();
@@ -3432,9 +3430,11 @@ mod tests {
             answers.push(response);
         }
         assert_eq!(answers[0]["isError"], false, "{}", answers[0]);
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("(at 0 7.62 270)"));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("(at 0 7.62 270)")
+        );
         assert_eq!(answers[1]["isError"], true, "{}", answers[1]);
         let refusal: serde_json::Value =
             serde_json::from_str(answers[1]["content"][0]["text"].as_str().unwrap()).unwrap();

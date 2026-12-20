@@ -7,18 +7,18 @@
 //! move/rotate requests arrive with every child transformed, not just the
 //! anchor.
 
+use copperpour_ipc::KiCadIpcClient;
 use copperpour_ipc::builders;
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::types::{
     IpcFootprint3DModel, IpcFootprint3DModelEdit, IpcFootprint3DModelEditOutcome, IpcVector3,
 };
-use copperpour_ipc::KiCadIpcClient;
 use prost::Message;
 use std::sync::{Arc, Mutex};
 
 mod mock_kicad;
 use mock_kicad::{
-    doc_for, mk_field, mock_project_dir, ok_response, reply_with, spawn_mock, MockKicad,
+    MockKicad, doc_for, mk_field, mock_project_dir, ok_response, reply_with, spawn_mock,
 };
 
 fn error_response(message: &str) -> kiapi::common::ApiResponse {

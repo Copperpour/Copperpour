@@ -3,13 +3,13 @@
 use super::common::invalid_field;
 use super::common::stale_item;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::{get_path, require_array, require_f64, ToolContext};
+use crate::tools::{ToolContext, get_path, require_array, require_f64};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     parser::parse_sexp,
     writer::{
-        apply_edits, find_balanced_block, find_block_starts, find_block_with_leading_whitespace,
-        read_consistent, write_atomic_if_unchanged, SexpEdit,
+        SexpEdit, apply_edits, find_balanced_block, find_block_starts,
+        find_block_with_leading_whitespace, read_consistent, write_atomic_if_unchanged,
     },
 };
 use serde_json::json;

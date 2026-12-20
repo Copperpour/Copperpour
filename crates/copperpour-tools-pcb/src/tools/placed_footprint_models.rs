@@ -5,8 +5,8 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    get_path, invalid_arg, ipc_target_error_result, require_str, with_bound_board_ipc_classified,
-    BoardAccess, BoardBinding, ToolContext, ToolDef,
+    BoardAccess, BoardBinding, ToolContext, ToolDef, get_path, invalid_arg,
+    ipc_target_error_result, require_str, with_bound_board_ipc_classified,
 };
 use anyhow::Error;
 use copperpour_ipc::client::FootprintTargetError;
@@ -14,7 +14,7 @@ use copperpour_ipc::{
     IpcFootprint3DModel, IpcFootprint3DModelEdit, IpcFootprint3DModelEditOutcome,
     IpcFootprint3DModelSnapshot, IpcVector3,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
@@ -110,7 +110,7 @@ async fn handle_set_placed_footprint_models(
                 return Ok(invalid_arg(
                     "expected_models_revision",
                     "is required for append, replace, and remove; inspect first",
-                ))
+                ));
             }
         }
     } else {
@@ -173,10 +173,10 @@ async fn handle_set_placed_footprint_models(
     let live = match live {
         Ok(BoardBinding::Bound(value)) => value,
         Ok(BoardBinding::Unserved { absence, message }) => {
-            return Ok(crate::tools::ipc_unserved_result(absence, &message))
+            return Ok(crate::tools::ipc_unserved_result(absence, &message));
         }
         Err(copperpour_ipc::IpcFailure::Target { error, .. }) => {
-            return Ok(ipc_target_error_result(&error))
+            return Ok(ipc_target_error_result(&error));
         }
         Err(
             error @ (copperpour_ipc::IpcFailure::Rejected { .. }
@@ -223,23 +223,27 @@ async fn handle_set_placed_footprint_models(
             Ok(CallToolResult::error_kind(
                 ToolErrorKind::StaleTarget {
                     target: format!("{} footprint {reference}", board.display()),
-                    reason: format!("3D-model list changed immediately before mutation; revision is now {actual}"),
+                    reason: format!(
+                        "3D-model list changed immediately before mutation; revision is now {actual}"
+                    ),
                 },
-                format!("The model list changed before KiCad could apply the edit. Re-inspect and retry with revision {actual}."),
+                format!(
+                    "The model list changed before KiCad could apply the edit. Re-inspect and retry with revision {actual}."
+                ),
             ))
         }
-        LiveResult::Edited(Ok(IpcFootprint3DModelEditOutcome::Uncertain {
-            reason, ..
-        })) => Ok(CallToolResult::error_kind(
-            ToolErrorKind::MutationOutcomeUncertain {
-                operation: "set_placed_footprint_models".to_string(),
-                path: board.display().to_string(),
-                reason: reason.clone(),
-            },
-            format!(
-                "KiCad may have changed footprint {reference}, but fresh readback did not prove the requested model list. Inspect before retrying. {reason}"
-            ),
-        )),
+        LiveResult::Edited(Ok(IpcFootprint3DModelEditOutcome::Uncertain { reason, .. })) => {
+            Ok(CallToolResult::error_kind(
+                ToolErrorKind::MutationOutcomeUncertain {
+                    operation: "set_placed_footprint_models".to_string(),
+                    path: board.display().to_string(),
+                    reason: reason.clone(),
+                },
+                format!(
+                    "KiCad may have changed footprint {reference}, but fresh readback did not prove the requested model list. Inspect before retrying. {reason}"
+                ),
+            ))
+        }
     }
 }
 
@@ -396,7 +400,7 @@ fn footprint_error(error: Error, reference: &str) -> CallToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{served_call, text_of, MockIpcServer, RecordingCaptureSink};
+    use crate::test_support::{MockIpcServer, RecordingCaptureSink, served_call, text_of};
     use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
     use copperpour_ipc::builders::{any_type_name, pack_any};
     use copperpour_ipc::proto::kiapi;
@@ -499,8 +503,8 @@ mod tests {
     impl Kicad {
         async fn answering(
             reply: impl Fn(&str, &prost_types::Any) -> Option<kiapi::common::ApiResponse>
-                + Send
-                + 'static,
+            + Send
+            + 'static,
         ) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let board = dir.path().join("board.kicad_pcb");
@@ -761,12 +765,12 @@ mod tests {
 
     #[tokio::test]
     async fn busy_transaction_requires_confirmed_rollback_and_readback_for_retry() {
+        use kiapi::common::ApiStatusCode::AsBusy;
         use kiapi::common::commands::{
             BeginCommitResponse, CommitAction, EndCommit, EndCommitResponse, ItemStatus,
             ItemStatusCode, ItemUpdateResult, UpdateItemsResponse,
         };
         use kiapi::common::types::{ItemRequestStatus, Kiid};
-        use kiapi::common::ApiStatusCode::AsBusy;
         for (busy_at, drop_fails, readback_fails, kind) in [
             ("UpdateItems", false, false, "editor_unavailable"),
             ("EndCommit", false, false, "editor_unavailable"),
@@ -898,10 +902,12 @@ mod tests {
                         .await;
                     assert!(blocked, "{result}");
                     assert_eq!(result["error"]["kind"], "ipc_outcome_unknown", "{result}");
-                    assert!(result["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains("staged changes"));
+                    assert!(
+                        result["message"]
+                            .as_str()
+                            .unwrap()
+                            .contains("staged changes")
+                    );
                     assert_eq!(result["recovery"]["retry_safe"], false);
                     // The next call reads the same model list before cleanup.
                     let (blocked, result) = kicad.call(edit).await;

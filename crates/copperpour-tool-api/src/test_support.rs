@@ -317,8 +317,8 @@ impl MockIpcServer {
     pub fn spawn_at_with_optional_reply(
         address: String,
         respond: impl Fn(kiapi::common::ApiRequest) -> Option<kiapi::common::ApiResponse>
-            + Send
-            + 'static,
+        + Send
+        + 'static,
     ) -> Self {
         Self::spawn_at_raw(address, move |request| {
             respond(request).map(|response| response.encode_to_vec())
@@ -419,8 +419,8 @@ pub mod board_mock {
         board: &std::path::Path,
         refused: Vec<kiapi::common::types::KiCadObjectType>,
         override_reply: impl Fn(&prost_types::Any) -> Option<kiapi::common::ApiResponse>
-            + Send
-            + 'static,
+        + Send
+        + 'static,
         respond: impl Fn(&prost_types::Any) -> Option<prost_types::Any> + Send + 'static,
     ) -> MockIpcServer {
         use prost::Message;
@@ -887,8 +887,8 @@ mod tests {
     use super::*;
     use nng::options::Options;
     use std::collections::HashSet;
-    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
     /// How long closing the socket and joining the worker may take.

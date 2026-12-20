@@ -12,10 +12,10 @@ use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::{
     board_document, ctx_talking_to, spawn_kicad_holding_board,
 };
-use crate::tools::{write_hook, BoardAccess, ServerConfig};
+use crate::tools::{BoardAccess, ServerConfig, write_hook};
 use copperpour_ipc::builders::pack_any;
 use copperpour_ipc::proto::kiapi;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 

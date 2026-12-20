@@ -3,11 +3,12 @@
 use super::outline::closed_outline;
 use super::writer::{kicad_text, offset_um, oval_spine, roundrect_outline};
 use super::{
-    class_name, dsn_resolution_nm, DsnPinNames, ExportBundle, Manifest, ManifestPadstack, PadShape,
-    RoutingSnapshot, RuleAreaKind, I64_UPPER_EXCLUSIVE, PIN_POSITION_TOLERANCE_UM,
+    DsnPinNames, ExportBundle, I64_UPPER_EXCLUSIVE, Manifest, ManifestPadstack,
+    PIN_POSITION_TOLERANCE_UM, PadShape, RoutingSnapshot, RuleAreaKind, class_name,
+    dsn_resolution_nm,
 };
-use anyhow::{bail, Context, Result};
-use copperpour_sexp::{parse_sexp, SexpNode};
+use anyhow::{Context, Result, bail};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use specctra::read::{ListTokenizer, ReadDsn};
 use specctra::structure as dsn;
 use std::collections::{BTreeMap, BTreeSet};

@@ -9,7 +9,7 @@ use crate::mcp::handler::McpHandler;
 use crate::tools::project_file_writer_tests::{body_of, handler_talking_to, served_call};
 use copperpour_sexp::schematic::{extract_junctions, extract_wires, read_schematic};
 use copperpour_sexp::writer::test_hooks;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// R1.2 -> R2.1: the horizontal-first route crosses R3.1.
@@ -494,7 +494,9 @@ async fn a_route_refuses_when_pins_cannot_be_resolved() {
     // The promised wording, restated rather than read from the code under test.
     assert_eq!(
         reasons(&body),
-        ["cannot check what the route would join: one or more placed symbols have unresolved library pin geometry"]
+        [
+            "cannot check what the route would join: one or more placed symbols have unresolved library pin geometry"
+        ]
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }

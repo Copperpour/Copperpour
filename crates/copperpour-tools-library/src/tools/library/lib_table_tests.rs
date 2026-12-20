@@ -1070,9 +1070,11 @@ async fn bounded_footprint_search_proves_an_extra_match_across_libraries() {
         assert_eq!(body["truncated"], truncated);
         assert_eq!(body["results"].as_array().unwrap().len(), shown);
     }
-    assert!(search_footprint_entries(libraries, "absent", 0)
-        .await
-        .is_empty());
+    assert!(
+        search_footprint_entries(libraries, "absent", 0)
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -2373,10 +2375,11 @@ mod symbol_source_tests {
             Some(global.clone()),
         );
         assert_eq!(src.candidates("Parts"), Vec::<PathBuf>::new());
-        assert!(src
-            .unavailable("Parts")
-            .unwrap()
-            .starts_with("disabled in "));
+        assert!(
+            src.unavailable("Parts")
+                .unwrap()
+                .starts_with("disabled in ")
+        );
 
         std::fs::write(&global, sym_lib_table(&[("Parts", &file, true)])).unwrap();
         std::fs::write(
@@ -2396,8 +2399,9 @@ mod symbol_source_tests {
     /// the reason says to enable it in KiCad; `Connector`, still enabled, is.
     #[test]
     fn a_kicad_saved_disabled_row_is_not_used() {
-        const TABLE: &str =
-            include_str!("../../../../copperpour-core/tests/fixtures/disabled_symbol_library_kicad10/sym-lib-table");
+        const TABLE: &str = include_str!(
+            "../../../../copperpour-core/tests/fixtures/disabled_symbol_library_kicad10/sym-lib-table"
+        );
         let rows = parse_lib_table(TABLE);
         let disabled: Vec<(&str, bool)> = rows
             .iter()
@@ -2514,11 +2518,10 @@ mod symbol_source_tests {
         let src =
             KiCadSymbolSource::with_global_table(Some(proj.path().to_path_buf()), Some(global));
         assert_eq!(src.candidates("Parts"), vec![project_parts]);
-        assert!(copperpour_schematic_editor::library::resolve_lib_symbol(
-            "Parts:ONLY_PROJECT",
-            &src
-        )
-        .is_some());
+        assert!(
+            copperpour_schematic_editor::library::resolve_lib_symbol("Parts:ONLY_PROJECT", &src)
+                .is_some()
+        );
         assert_eq!(
             copperpour_schematic_editor::library::resolve_lib_symbol("Parts:ONLY_GLOBAL", &src),
             None

@@ -1,6 +1,6 @@
 //! The reserved areas of a KiCad drawing sheet, independent of the editor.
 
-use crate::{bounds::Bbox, SexpNode};
+use crate::{SexpNode, bounds::Bbox};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DrawingArea {

@@ -868,18 +868,21 @@ async fn a_pad_margin_that_is_not_a_number_is_refused_on_its_argument() {
 
 // KiCad 10.0.6 wrote every one of these; provenance in
 // tests/fixtures/pad_fabrication_property_kicad10.README.md.
-const PAD_PROP_MECHANICAL: &str =
-    include_str!("../../../../copperpour-core/tests/fixtures/pad_fabrication_property_mechanical_kicad10.kicad_mod");
-const PAD_PROP_CASTELLATED: &str =
-    include_str!("../../../../copperpour-core/tests/fixtures/pad_fabrication_property_castellated_kicad10.kicad_mod");
+const PAD_PROP_MECHANICAL: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/pad_fabrication_property_mechanical_kicad10.kicad_mod"
+);
+const PAD_PROP_CASTELLATED: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/pad_fabrication_property_castellated_kicad10.kicad_mod"
+);
 const PAD_PROP_FIRST_CASTELLATED: &str = include_str!(
     "../../../../copperpour-core/tests/fixtures/pad_fabrication_property_first_castellated_kicad10.kicad_mod"
 );
 const PAD_PROP_NONE: &str = include_str!(
     "../../../../copperpour-core/tests/fixtures/pad_fabrication_property_none_kicad10.kicad_mod"
 );
-const PAD_PROP_TESTPOINT: &str =
-    include_str!("../../../../copperpour-core/tests/fixtures/pad_fabrication_property_testpoint_kicad10.kicad_mod");
+const PAD_PROP_TESTPOINT: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/pad_fabrication_property_testpoint_kicad10.kicad_mod"
+);
 const PAD_PROP_FOOTPRINT: &str = "USB_C_Receptacle_GCT_USB4125-xx-x_6P_TopMnt_Horizontal.kicad_mod";
 
 /// KiCad 10's `PAD_PROP` names (`pcb_io_kicad_sexpr.cpp`), the promise the
@@ -989,9 +992,23 @@ async fn edit_footprint_pad_passes_on_kicads_padstack_warning() {
     // KiCad 10.0.6 DRC on castellated A5 (SMD) reports "Padstack is
     // questionable ('castellated' pads are normally PTH)"; see the README.
     let cases = [
-        ("A5", "castellated", Some("pad 'A5': Padstack is questionable ('castellated' pads are normally PTH)")),
-        ("SH", "pressfit", Some("pad 'SH': Padstack is questionable ('press-fit' pads are normally PTH with round holes)")),
-        ("SH", "bga", Some("pad 'SH': Padstack is questionable ('BGA' property is for SMD pads)")),
+        (
+            "A5",
+            "castellated",
+            Some("pad 'A5': Padstack is questionable ('castellated' pads are normally PTH)"),
+        ),
+        (
+            "SH",
+            "pressfit",
+            Some(
+                "pad 'SH': Padstack is questionable ('press-fit' pads are normally PTH with round holes)",
+            ),
+        ),
+        (
+            "SH",
+            "bga",
+            Some("pad 'SH': Padstack is questionable ('BGA' property is for SMD pads)"),
+        ),
         ("A5", "bga", None),
         ("SH", "heatsink", None),
     ];
@@ -1032,9 +1049,19 @@ async fn padstack_warning_judges_the_pad_as_written() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join(PAD_PROP_FOOTPRINT);
     for (extra, warning) in [
-        (json!({}), Some("pad 'SH': Padstack is questionable ('press-fit' pads are normally PTH with round holes)")),
+        (
+            json!({}),
+            Some(
+                "pad 'SH': Padstack is questionable ('press-fit' pads are normally PTH with round holes)",
+            ),
+        ),
         (json!({ "drill": 1.0 }), None),
-        (json!({ "new_number": "S1" }), Some("pad 'S1': Padstack is questionable ('press-fit' pads are normally PTH with round holes)")),
+        (
+            json!({ "new_number": "S1" }),
+            Some(
+                "pad 'S1': Padstack is questionable ('press-fit' pads are normally PTH with round holes)",
+            ),
+        ),
     ] {
         std::fs::write(&path, PAD_PROP_MECHANICAL).unwrap();
         let mut args = json!({
@@ -1312,9 +1339,11 @@ async fn create_footprint_passes_on_kicads_padstack_warning() {
         output["warnings"],
         json!(["pad '1': Padstack is questionable ('castellated' pads are normally PTH)"])
     );
-    assert!(std::fs::read_to_string(&out)
-        .unwrap()
-        .contains("(property pad_prop_castellated)"));
+    assert!(
+        std::fs::read_to_string(&out)
+            .unwrap()
+            .contains("(property pad_prop_castellated)")
+    );
 }
 
 #[tokio::test]
@@ -1416,12 +1445,14 @@ fn chamfered_rect_cuts_the_pin1_corner() {
     assert_eq!(pts.len(), 5, "one corner chamfered adds a vertex: {pts:?}");
     // The sharp corner is gone, replaced by two edge points.
     assert!(!pts.iter().any(|&(x, y)| x.abs() < 1e-9 && y.abs() < 1e-9));
-    assert!(pts
-        .iter()
-        .any(|&(x, y)| (x - 0.0).abs() < 1e-9 && (y - 1.0).abs() < 1e-9));
-    assert!(pts
-        .iter()
-        .any(|&(x, y)| (x - 1.0).abs() < 1e-9 && (y - 0.0).abs() < 1e-9));
+    assert!(
+        pts.iter()
+            .any(|&(x, y)| (x - 0.0).abs() < 1e-9 && (y - 1.0).abs() < 1e-9)
+    );
+    assert!(
+        pts.iter()
+            .any(|&(x, y)| (x - 1.0).abs() < 1e-9 && (y - 0.0).abs() < 1e-9)
+    );
 }
 
 #[test]

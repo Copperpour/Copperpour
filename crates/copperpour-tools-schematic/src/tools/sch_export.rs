@@ -8,19 +8,19 @@ use crate::hex::sha256_hex;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
 use crate::tools::{
-    get_path, invalid_arg, placed_pins, placed_pins_by_reference, ToolContext, ToolDef,
+    ToolContext, ToolDef, get_path, invalid_arg, placed_pins, placed_pins_by_reference,
 };
 use copperpour_sexp::{
+    SexpError,
     geometry::{point_on_segment, points_coincident, round6},
-    parser::{parse_sexp, SexpNode},
+    parser::{SexpNode, parse_sexp},
     schematic::{
         extract_labels, extract_symbol_instances, extract_wires, pin_endpoint, read_schematic,
     },
     writer::{
-        apply_edits, direct_children_with_tag, find_direct_child_blocks, write_atomic_if_unchanged,
-        SexpEdit,
+        SexpEdit, apply_edits, direct_children_with_tag, find_direct_child_blocks,
+        write_atomic_if_unchanged,
     },
-    SexpError,
 };
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -242,7 +242,7 @@ async fn handle_render_png(
                         reason: "must be an integer in 1..=4096".into(),
                     },
                     "Argument 'width_px' must be an integer between 1 and 4096",
-                ))
+                ));
             }
         },
     };
@@ -421,7 +421,7 @@ async fn handle_baseline_set(
                         reason: "must be an integer in 1..=4096".into(),
                     },
                     "Argument 'width_px' must be an integer between 1 and 4096",
-                ))
+                ));
             }
         },
     };
@@ -963,7 +963,7 @@ async fn handle_run_erc(
             return Ok(invalid_arg(
                 "severity",
                 "expected 'error', 'warning' or 'info'",
-            ))
+            ));
         }
     };
     let output = match args.get("output") {
@@ -2091,10 +2091,11 @@ mod tests {
     #[test]
     fn baseline_paths_live_under_the_projects_state_dir() {
         let (png, meta) = baseline_paths(std::path::Path::new("C:/proj/amp.kicad_sch")).unwrap();
-        assert!(png
-            .to_string_lossy()
-            .replace('\\', "/")
-            .ends_with(".copperpour/baselines/amp.png"));
+        assert!(
+            png.to_string_lossy()
+                .replace('\\', "/")
+                .ends_with(".copperpour/baselines/amp.png")
+        );
         assert!(meta.to_string_lossy().ends_with("amp.json"));
     }
 
@@ -2209,10 +2210,12 @@ mod tests {
         let output: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(output["error"]["kind"], "invalid_argument");
         assert_eq!(output["error"]["field"], "schematic");
-        assert!(output["error"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("proj.kicad_sch"));
+        assert!(
+            output["error"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("proj.kicad_sch")
+        );
     }
 
     /// Sitting beside a project is not the same as belonging to it — the file
@@ -2463,8 +2466,10 @@ mod image_content_tests {
 
         let with = json_with_png(&report, Some(&png));
         assert!(!with.is_error);
-        let [ToolContent::Text { text }, ToolContent::Image { data, mime_type }] =
-            &with.content[..]
+        let [
+            ToolContent::Text { text },
+            ToolContent::Image { data, mime_type },
+        ] = &with.content[..]
         else {
             panic!("expected text then image, got {:?}", with.content);
         };
@@ -2804,12 +2809,16 @@ mod svg_output_filename_tests {
             ]),
             "{body}"
         );
-        assert!(std::fs::read_to_string(&output)
-            .unwrap()
-            .starts_with("ROOT "));
-        assert!(std::fs::read_to_string(out.join("MyBoard-Child.svg"))
-            .unwrap()
-            .starts_with("CHILD "));
+        assert!(
+            std::fs::read_to_string(&output)
+                .unwrap()
+                .starts_with("ROOT ")
+        );
+        assert!(
+            std::fs::read_to_string(out.join("MyBoard-Child.svg"))
+                .unwrap()
+                .starts_with("CHILD ")
+        );
         let mut names: Vec<String> = std::fs::read_dir(&out)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -2894,12 +2903,16 @@ mod svg_output_filename_tests {
             json!([output.display().to_string(), child.display().to_string()]),
             "{body}"
         );
-        assert!(std::fs::read_to_string(&output)
-            .unwrap()
-            .starts_with("ROOT "));
-        assert!(std::fs::read_to_string(&child)
-            .unwrap()
-            .starts_with("CHILD "));
+        assert!(
+            std::fs::read_to_string(&output)
+                .unwrap()
+                .starts_with("ROOT ")
+        );
+        assert!(
+            std::fs::read_to_string(&child)
+                .unwrap()
+                .starts_with("CHILD ")
+        );
     }
 
     /// Callers migrating from the old directory-only semantics may pass an

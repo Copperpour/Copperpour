@@ -158,9 +158,11 @@ async fn filters_combine() {
 
     assert_eq!(body["deleted"], json!(1));
     assert_eq!(body["graphics"][0]["uuid"], json!("silk-dot"));
-    assert!(std::fs::read_to_string(&board)
-        .unwrap()
-        .contains("silk-text"));
+    assert!(
+        std::fs::read_to_string(&board)
+            .unwrap()
+            .contains("silk-text")
+    );
 }
 
 /// Omitting every filter would wipe the board's artwork, which no caller

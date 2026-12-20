@@ -445,8 +445,8 @@ fn old_java_message(java: &Path, found: u32, required: u32) -> String {
 
 /// Build the Freerouting MCP tools (`check_freerouting` and `route_specctra_dsn`)
 /// for any [`copperpour_tool_api::tools::ContextFlavor`].
-pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>(
-) -> Vec<copperpour_tool_api::tools::ToolDef<F>> {
+pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>()
+-> Vec<copperpour_tool_api::tools::ToolDef<F>> {
     vec![
         copperpour_tool_api::tool!(
             @context F;
@@ -780,7 +780,7 @@ fn read_project_rules(project: RouteProject) -> Result<ProjectRules, CallToolRes
                         .to_string(),
                 ),
                 ..ProjectRules::default()
-            })
+            });
         }
         RouteProject::Several(dir) => {
             return Ok(ProjectRules {
@@ -790,7 +790,7 @@ fn read_project_rules(project: RouteProject) -> Result<ProjectRules, CallToolRes
                     dir.display()
                 )),
                 ..ProjectRules::default()
-            })
+            });
         }
     };
     if !path.is_file() {
@@ -1543,9 +1543,11 @@ mod freerouting_tests {
         let env = HashMap::from([("KICAD8_3RD_PARTY", temp.path().join("k8").into_os_string())]);
         let bundle = Path::new("/Applications/freerouting.app/Contents/app");
         let bundle = temp.path().join(bundle);
-        assert!(!test_roots(&env, temp.path(), false)
-            .iter()
-            .any(|r| r.path == bundle));
+        assert!(
+            !test_roots(&env, temp.path(), false)
+                .iter()
+                .any(|r| r.path == bundle)
+        );
         let mut roots = test_roots(&env, temp.path(), true);
         roots.retain(|r| {
             r.location == FreeroutingLocation::KicadThirdPartyVariable || r.path == bundle
@@ -1738,9 +1740,11 @@ mod freerouting_tests {
         for root in &roots {
             assert!(root.path.is_absolute(), "{root:?}");
         }
-        assert!(roots
-            .iter()
-            .any(|root| root.path == cwd.join("third-party")));
+        assert!(
+            roots
+                .iter()
+                .any(|root| root.path == cwd.join("third-party"))
+        );
         assert!(roots.iter().any(|root| root.path == cwd.join("bin")));
         for home in ["home", "profile"] {
             assert!(
@@ -1901,7 +1905,7 @@ mod freerouting_tests {
     #[cfg(unix)]
     #[test]
     fn served_route_specctra_dsn_refuses_missing_or_old_java_without_capturing_refusals() {
-        use copperpour_tool_api::test_support::{write_executable_script, RecordingCaptureSink};
+        use copperpour_tool_api::test_support::{RecordingCaptureSink, write_executable_script};
 
         let _env = crate::java_runtime::JAVA_ENV_LOCK
             .lock()
@@ -2008,10 +2012,12 @@ mod freerouting_tests {
         for response in crashes {
             let crash = error_body(response);
             assert_eq!(crash["error"]["kind"], "handler_error", "{crash}");
-            assert!(crash["message"]
-                .as_str()
-                .unwrap()
-                .contains("Freerouting failed during startup"));
+            assert!(
+                crash["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Freerouting failed during startup")
+            );
         }
         for (response, reason) in [
             (
@@ -2589,7 +2595,9 @@ mod freerouting_tests {
         assert!(several.sent.is_empty());
         assert_eq!(
             several.note.as_deref(),
-            Some("several .kicad_pro in /work: no project rules sent; pass project_path to choose one")
+            Some(
+                "several .kicad_pro in /work: no project rules sent; pass project_path to choose one"
+            )
         );
     }
 
@@ -2886,10 +2894,12 @@ mod freerouting_tests {
         let body = served_route_in(temp.path(), json!({ "neck_to_min_track_width": true })).await;
         assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
         assert_eq!(body["error"]["field"], "neck_to_min_track_width", "{body}");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .ends_with(". Nothing was routed."));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .ends_with(". Nothing was routed.")
+        );
 
         // With a min_track_width, or an explicit neck_width_um, the call
         // reaches the (missing) JAR.

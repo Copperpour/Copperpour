@@ -3,10 +3,10 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::{
-    get_path, require_str, with_bound_board_ipc_classified, BoardBinding, ToolContext,
+    BoardBinding, ToolContext, get_path, require_str, with_bound_board_ipc_classified,
 };
 use anyhow::Context;
-use copperpour_sexp::writer::{apply_edits, escape_string, write_atomic_if_unchanged, SexpEdit};
+use copperpour_sexp::writer::{SexpEdit, apply_edits, escape_string, write_atomic_if_unchanged};
 use serde_json::json;
 
 pub(super) async fn handle_add_net(
@@ -112,13 +112,13 @@ pub(super) async fn handle_get_nets_list(
             return Ok(crate::tools::ipc_target_error_result(&error));
         }
         Ok(BoardBinding::Unserved { absence, message }) => {
-            return Ok(crate::tools::ipc_unserved_result(absence, &message))
+            return Ok(crate::tools::ipc_unserved_result(absence, &message));
         }
         Err(copperpour_ipc::IpcFailure::Uncertain(message)) => {
-            return Ok(crate::tools::ipc_uncertain_result(&message))
+            return Ok(crate::tools::ipc_uncertain_result(&message));
         }
         Err(copperpour_ipc::IpcFailure::Recovered(message)) => {
-            return Ok(crate::tools::ipc_recovered_result(&message))
+            return Ok(crate::tools::ipc_recovered_result(&message));
         }
         Err(failure) => {
             let recovery = crate::tools::ipc_recovery::for_ipc_failure(&failure);

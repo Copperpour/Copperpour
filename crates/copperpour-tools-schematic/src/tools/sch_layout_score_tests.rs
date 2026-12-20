@@ -1,9 +1,9 @@
 use crate::mcp::handler::McpHandler;
-use crate::tools::layout_fixture::*;
 use crate::tools::ServerConfig;
-use copperpour_sexp::schematic::extract_wires;
+use crate::tools::layout_fixture::*;
 use copperpour_sexp::SexpNode;
-use serde_json::{json, Value};
+use copperpour_sexp::schematic::extract_wires;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1366,7 +1366,7 @@ fn a_lower_tier_breaks_a_tied_sum_but_not_a_worse_sum() {
 
 #[test]
 fn collinear_overlap_is_invariant_under_wire_and_endpoint_order() {
-    use super::{collinear_overlap, Wire};
+    use super::{Wire, collinear_overlap};
     let wire = |[x1, y1, x2, y2]: [f64; 4]| Wire {
         x1,
         y1,

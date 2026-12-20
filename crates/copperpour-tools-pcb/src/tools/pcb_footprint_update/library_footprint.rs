@@ -1,10 +1,10 @@
 use crate::tools::library::PadFabricationProperty;
 use crate::tools::library_footprint::{
-    footprint_clearance, footprint_private_layers, footprint_zone_connection,
-    needs_kicad_10_0_7_summary, pad_margins, pad_zones, points, rule_areas,
-    validate_supported_children, LibraryPoint, LibraryRuleArea, PadZoneSettings, SolderMargins,
+    LibraryPoint, LibraryRuleArea, PadZoneSettings, SolderMargins, footprint_clearance,
+    footprint_private_layers, footprint_zone_connection, needs_kicad_10_0_7_summary, pad_margins,
+    pad_zones, points, rule_areas, validate_supported_children,
 };
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use copperpour_ipc::proto::kiapi;
 use std::collections::BTreeSet;
 

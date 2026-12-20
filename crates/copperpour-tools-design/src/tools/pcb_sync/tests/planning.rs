@@ -534,10 +534,11 @@ fn removing_a_pad_from_a_routed_net_conflicts_the_whole_plan() {
 
     assert_eq!(plan.status, PlanStatus::Conflict);
     assert!(plan.changes.is_empty());
-    assert!(plan
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.code == "routed_pad_net_change"));
+    assert!(
+        plan.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "routed_pad_net_change")
+    );
 }
 
 /// #38: each routed pad net change named exactly, as its diagnostic
@@ -764,11 +765,13 @@ fn a_changed_footprint_is_replaced_unless_locked_and_an_unrouted_net_change_is_p
 /// alone.
 fn planned_pins(plan: &SyncPlan) -> (&BTreeMap<String, PadPin>, bool) {
     match plan.changes.as_slice() {
-        [PlannedChange::Update {
-            pad_pins,
-            sheet_only,
-            ..
-        }] => (pad_pins, *sheet_only),
+        [
+            PlannedChange::Update {
+                pad_pins,
+                sheet_only,
+                ..
+            },
+        ] => (pad_pins, *sheet_only),
         changes => panic!("expected one update, planned {changes:?}"),
     }
 }
@@ -1160,10 +1163,11 @@ fn reference_only_possible_rename_is_a_conflict() {
     );
 
     assert_eq!(plan.status, PlanStatus::Conflict);
-    assert!(plan
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.code == "reference_only_rename_ambiguous"));
+    assert!(
+        plan.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "reference_only_rename_ambiguous")
+    );
 }
 
 #[test]
@@ -1419,10 +1423,9 @@ fn issue_452_an_unlinked_lookalike_blocks_a_new_component_instead_of_duplicating
     let plan = plan_sync(
         "netlist",
         &design,
-        &board_with(vec![board_footprint_from_instance(&unlinked_instance(
-            "R1-kiid", "R1",
-        ))
-        .unwrap()]),
+        &board_with(vec![
+            board_footprint_from_instance(&unlinked_instance("R1-kiid", "R1")).unwrap(),
+        ]),
     );
 
     // This plan was `Ready` before #452, and it added a second identical
@@ -1431,10 +1434,11 @@ fn issue_452_an_unlinked_lookalike_blocks_a_new_component_instead_of_duplicating
     // fix that can newly block a sync, and that belongs in the notes.
     assert_eq!(plan.status, PlanStatus::Conflict);
     assert_eq!(plan.counts.added.planned, 0);
-    assert!(plan
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.code == "reference_only_rename_ambiguous"));
+    assert!(
+        plan.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "reference_only_rename_ambiguous")
+    );
 }
 
 #[test]
@@ -1541,10 +1545,11 @@ fn issue_452_a_duplicate_reference_the_schematic_does_use_is_still_a_conflict() 
     let plan = plan_sync("netlist", &design, &board);
 
     assert_eq!(plan.status, PlanStatus::Conflict);
-    assert!(plan
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.code == "duplicate_board_reference"));
+    assert!(
+        plan.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "duplicate_board_reference")
+    );
     assert!(
         plan.changes.is_empty(),
         "an ambiguous adoption target must not be written to: {:?}",
@@ -1583,10 +1588,11 @@ fn issue_452_a_duplicate_reference_only_an_on_board_no_instance_uses_still_confl
     let plan = plan_sync("netlist", &design, &board);
 
     assert_eq!(plan.status, PlanStatus::Conflict);
-    assert!(plan
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.code == "duplicate_board_reference"));
+    assert!(
+        plan.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "duplicate_board_reference")
+    );
 }
 
 /// One of a duplicate pair *can* still be written to — when the schematic

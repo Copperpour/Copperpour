@@ -145,7 +145,7 @@ pub(super) fn schematic_text_justify(value: &str) -> Result<String, String> {
             _ => {
                 return Err(format!(
                     "unknown justify token '{token}' - use left, right, top, bottom, or center"
-                ))
+                ));
             }
         }
     }

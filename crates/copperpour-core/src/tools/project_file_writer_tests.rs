@@ -19,9 +19,9 @@
 
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::pcb_board::board_mock::spawn_kicad_holding_boards;
 use crate::tools::ServerConfig;
-use serde_json::{json, Value};
+use crate::tools::pcb_board::board_mock::spawn_kicad_holding_boards;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const FIXTURE_DIR: &str = concat!(
@@ -198,20 +198,24 @@ async fn each_writer_still_writes_while_kicad_holds_a_different_board() {
                 written["board"]["design_settings"]["rules"]["min_track_width"],
                 json!(0.35)
             ),
-            "create_netclass" => assert!(net_settings["classes"]
+            "create_netclass" => {
+                assert!(net_settings["classes"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|class| class["name"] == "Power" && class["track_width"] == json!(0.5))),
+                .any(|class| class["name"] == "Power" && class["track_width"] == json!(0.5)))
+            }
             "assign_net_to_class" => assert_eq!(
                 net_settings["netclass_patterns"],
                 json!([{ "netclass": "Default", "pattern": "VCC" }])
             ),
-            "delete_netclass" => assert!(!net_settings["classes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|class| class["name"] == "Power")),
+            "delete_netclass" => assert!(
+                !net_settings["classes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|class| class["name"] == "Power")
+            ),
             _ => unreachable!(),
         }
     }

@@ -1,14 +1,14 @@
 //! Read routing features and footprint identities from a KiCad board snapshot.
 
 use super::{
-    finite_nm, finite_number, finite_um, finite_um_f64, point_um, positive_um, snap_nm_um,
     CopperZoneModel, ExportRefusal, FootprintModel, HoleIdentity, HoleModel, LiveFootprint,
     LockedRouting, LockedTrackModel, LockedViaModel, ManifestPointUm, ManifestRuleArea,
     ManifestZoneCount, NonCopperPadIdentity, NonCopperPadModel, PadModel, PadShape, PadstackKey,
-    PinIdentity, RuleAreaKind, RuleAreaModel, Side, SlotModel, UM_PER_MM,
+    PinIdentity, RuleAreaKind, RuleAreaModel, Side, SlotModel, UM_PER_MM, finite_nm, finite_number,
+    finite_um, finite_um_f64, point_um, positive_um, snap_nm_um,
 };
-use anyhow::{bail, Context, Result};
-use copperpour_sexp::{parse_sexp, SexpNode};
+use anyhow::{Context, Result, bail};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn profile_refusal(message: impl Into<String>) -> anyhow::Error {
@@ -1186,7 +1186,10 @@ fn resolve_net(net: &SexpNode, table: &BTreeMap<String, String>) -> Option<Strin
 /// KiCad omits `(padstack ...)` for a normal padstack. Any other mode can give
 /// B.Cu or inner layers a shape the front geometry does not describe (#842).
 fn refuse_per_layer_padstack(item: &SexpNode, label: &str) -> Result<()> {
-    match item.find("padstack").map(|padstack| padstack.find_str("mode")) {
+    match item
+        .find("padstack")
+        .map(|padstack| padstack.find_str("mode"))
+    {
         None | Some(Some("normal")) => Ok(()),
         Some(Some(mode)) => Err(profile_refusal(format!(
             "unsupported first routing profile: {label} has a '{mode}' padstack, which can shape copper layers differently"

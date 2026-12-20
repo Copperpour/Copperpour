@@ -339,11 +339,13 @@ fn merge_preserves_instance_state_and_nets_by_logical_pad_number() {
 
     let pads = decoded_pads(&updated);
     assert_eq!(pads.iter().filter(|pad| pad.number == "1").count(), 2);
-    assert!(pads.iter().filter(|pad| pad.number == "1").all(|pad| pad
-        .net
-        .as_ref()
-        .map(|net| net.name.as_str())
-        == Some("ROW1")));
+    assert!(
+        pads.iter().filter(|pad| pad.number == "1").all(|pad| pad
+            .net
+            .as_ref()
+            .map(|net| net.name.as_str())
+            == Some("ROW1"))
+    );
     assert_eq!(
         pads.iter()
             .find(|pad| pad.number == "2")
@@ -351,12 +353,13 @@ fn merge_preserves_instance_state_and_nets_by_logical_pad_number() {
             .map(|net| net.name.as_str()),
         Some("COL1")
     );
-    assert!(pads
-        .iter()
-        .find(|pad| pad.number == "3")
-        .unwrap()
-        .net
-        .is_none());
+    assert!(
+        pads.iter()
+            .find(|pad| pad.number == "3")
+            .unwrap()
+            .net
+            .is_none()
+    );
     let flipped_pad = pads
         .iter()
         .find(|pad| pad.number == "3")
@@ -511,9 +514,11 @@ fn by_default_a_refresh_keeps_field_text_and_fabrication_attributes() {
     assert_eq!(field_text(definition.datasheet_field.as_ref()), "");
     assert_eq!(field_text(definition.description_field.as_ref()), "");
     assert_eq!(updated.attributes, current.attributes);
-    assert!(!prepared
-        .changed_domains
-        .contains(&ChangedDomain::Attributes));
+    assert!(
+        !prepared
+            .changed_domains
+            .contains(&ChangedDomain::Attributes)
+    );
 }
 
 #[test]

@@ -2,13 +2,13 @@
 //! courtyards cover, read as [`footprint_courtyard`] reads them for
 //! `score_placement`.
 
-use super::{live_or_saved_board, ObservedBoardSnapshot};
+use super::{ObservedBoardSnapshot, live_or_saved_board};
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source::{self, BoardSource};
-use crate::tools::{get_path, invalid_arg, require_array, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, require_array};
 use copperpour_sexp::board::{
-    footprint_courtyard, footprint_reference, footprints, CourtyardSource, FootprintCourtyard, Side,
+    CourtyardSource, FootprintCourtyard, Side, footprint_courtyard, footprint_reference, footprints,
 };
 use copperpour_sexp::geometry::round6;
 use copperpour_sexp::parser::SexpNode;

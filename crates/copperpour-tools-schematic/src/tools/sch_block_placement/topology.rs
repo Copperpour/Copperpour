@@ -1,14 +1,14 @@
 use super::inventory::{Inventory, Part, Pin, Point};
 use super::poses::MIN_WIRE;
 use crate::tools::sch_connectivity::{
-    kicad_schematic_mm, redraw_net_graph, same_schematic_point, schematic_point, NetRoot,
-    DRAWN_ATTACHMENT_TOLERANCE,
-};
-use copperpour_sexp::geometry::point_on_segment;
-use copperpour_sexp::schematic::{
-    extract_junctions, extract_labels, extract_no_connects, Label, Wire,
+    DRAWN_ATTACHMENT_TOLERANCE, NetRoot, kicad_schematic_mm, redraw_net_graph,
+    same_schematic_point, schematic_point,
 };
 use copperpour_sexp::SexpNode;
+use copperpour_sexp::geometry::point_on_segment;
+use copperpour_sexp::schematic::{
+    Label, Wire, extract_junctions, extract_labels, extract_no_connects,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 const EPSILON: f64 = 1e-5;

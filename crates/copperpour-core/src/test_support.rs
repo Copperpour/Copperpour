@@ -2,7 +2,7 @@
 //! fixture helpers from `copperpour-tool-api::test_support` and keeping the
 //! core-only `isolated_issue_reporter` and full-catalogue `served_tool`.
 
-pub(crate) use copperpour_tool_api::test_support::{resolved_dir, MockIpcServer};
+pub(crate) use copperpour_tool_api::test_support::{MockIpcServer, resolved_dir};
 
 #[cfg(feature = "issue-reporting")]
 use std::sync::atomic::Ordering;
@@ -37,8 +37,8 @@ pub(crate) fn isolated_issue_reporter(
     std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) {
     use crate::issue_reporting::{IssueReporter, IssueReportingConfig};
-    use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
 
     struct RecordingTransport(Arc<AtomicUsize>);
 

@@ -1,13 +1,13 @@
 //! Component mutation readback, prospective verification, and observation formatting.
 
-use super::deletion::{indexed_uuid_items, ComponentDeleteTargetError};
+use super::deletion::{ComponentDeleteTargetError, indexed_uuid_items};
 use super::placement::PlacementFields;
-use super::properties::{placement_landed, FieldPlacement};
+use super::properties::{FieldPlacement, placement_landed};
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
-    commit_command, parse_sexp, prepare_command, schematic::extract_symbol_instances, ItemId,
-    SchematicCommand,
+    ItemId, SchematicCommand, commit_command, parse_sexp, prepare_command,
+    schematic::extract_symbol_instances,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -973,7 +973,7 @@ pub(super) fn commit_verified_component_mutation(
                 path,
                 format!("prospective schematic is not readable: {error}"),
             )
-            .into_result()))
+            .into_result()));
         }
     };
     if let Err(error) =
@@ -990,7 +990,7 @@ pub(super) fn commit_verified_component_mutation(
                 path,
                 operation,
                 format!("The committed schematic could not be loaded: {error}"),
-            )))
+            )));
         }
     };
     match verify_component_mutation_intents(path, &committed, intents, "post-commit") {

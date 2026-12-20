@@ -4,13 +4,13 @@
 //! and a wire delete judge their dots by the same count. #570: so does a
 //! split.
 
+use crate::tools::ToolContext;
 use crate::tools::sch_wiring::connections::*;
 use crate::tools::sch_wiring::wires::*;
-use crate::tools::ToolContext;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     parser::parse_sexp,
-    schematic::{extract_symbol_instances, extract_wires, parse_at, read_schematic, Wire},
+    schematic::{Wire, extract_symbol_instances, extract_wires, parse_at, read_schematic},
     writer::{find_block_starts, find_block_with_leading_whitespace},
 };
 use serde_json::json;
@@ -505,9 +505,11 @@ async fn compare_batch_wire_deletes(
             assert_eq!(result["deleted_item_uuids"], json!(uuids), "{tool}");
         }
         assert_eq!(surviving_wires.len(), wires.len() - uuids.len(), "{tool}");
-        assert!(surviving_wires
-            .iter()
-            .all(|w| !uuids.contains(&w.uuid.as_deref().unwrap())));
+        assert!(
+            surviving_wires
+                .iter()
+                .all(|w| !uuids.contains(&w.uuid.as_deref().unwrap()))
+        );
         results.push(after);
     }
     assert_eq!(results[0], results[1], "the tools must save the same items");
@@ -827,12 +829,16 @@ async fn delete_symbol_and_wire(
     assert_eq!(result["junctions_pruned_count"], actual.len(), "{result}");
     assert_eq!(result["junctions_added_count"], 0, "{result}");
     assert_eq!(result["junctions_added_uuids"], json!([]), "{result}");
-    assert!(!extract_wires(&after)
-        .iter()
-        .any(|w| w.uuid.as_deref() == Some(wire)));
-    assert!(!extract_symbol_instances(&after)
-        .iter()
-        .any(|i| i.reference == reference));
+    assert!(
+        !extract_wires(&after)
+            .iter()
+            .any(|w| w.uuid.as_deref() == Some(wire))
+    );
+    assert!(
+        !extract_symbol_instances(&after)
+            .iter()
+            .any(|i| i.reference == reference)
+    );
 }
 
 #[tokio::test]

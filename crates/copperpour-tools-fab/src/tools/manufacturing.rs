@@ -5,7 +5,7 @@
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{get_path, invalid_arg, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg};
 use anyhow::Context;
 use serde_json::json;
 use std::path::PathBuf;
@@ -320,7 +320,7 @@ pub(crate) async fn build_package(
             None
         }
         Ok(super::BoardBinding::Unserved { absence, message }) => {
-            return Ok(Err(midpoint_binding_refusal(absence, &message)))
+            return Ok(Err(midpoint_binding_refusal(absence, &message)));
         }
         Err(error) => return Ok(Err(midpoint_failure(error))),
     };
@@ -649,10 +649,10 @@ pub(crate) async fn build_package(
 
     let next_steps = if complete {
         let upload = format!(
-                "Upload only the verified paths listed in `files` from {} to {}'s order page. Gerbers go in the PCB order; BOM and CPL/positions go in the assembly order.",
-                output_dir.display(),
-                fab_house.to_uppercase()
-            );
+            "Upload only the verified paths listed in `files` from {} to {}'s order page. Gerbers go in the PCB order; BOM and CPL/positions go in the assembly order.",
+            output_dir.display(),
+            fab_house.to_uppercase()
+        );
         match assembly.after_upload().filter(|_| include_assembly) {
             Some(then) => format!("{upload} {then}"),
             None => upload,
@@ -972,9 +972,11 @@ async fn upload_order_package(
             Ok(report) => report,
             Err(error) => {
                 return Ok(order_not_uploaded(
-                    format!("DRC could not run: {error:#}. Fix the kicad-cli path, or pass skip_drc: true after checking the board yourself"),
+                    format!(
+                        "DRC could not run: {error:#}. Fix the kicad-cli path, or pass skip_drc: true after checking the board yourself"
+                    ),
                     json!({}),
-                ))
+                ));
             }
         };
         if let Some(refusal) = drc_refusal(&report) {
@@ -1239,7 +1241,9 @@ fn midpoint_binding_refusal(absence: super::BoardEditorAbsence, reason: &str) ->
 fn midpoint_failure(error: copperpour_ipc::IpcFailure) -> CallToolResult {
     use crate::mcp::error::ToolErrorKind;
     use copperpour_ipc::IpcFailure;
-    let message = format!("JLCPCB assembly requires native midpoint geometry from the exact board open in KiCad with IPC enabled; no package was exported. {error}");
+    let message = format!(
+        "JLCPCB assembly requires native midpoint geometry from the exact board open in KiCad with IPC enabled; no package was exported. {error}"
+    );
     match error {
         IpcFailure::Target { error, .. } => crate::tools::ipc_target_error_result(&error),
         IpcFailure::Unreachable {
@@ -1802,9 +1806,9 @@ mod order_link_tests {
     //! #208: the order link's checks run before its one request.
 
     use super::*;
-    use crate::order_test_support::{endpoint_responding, ORDER_BOARD, ORDER_ENDPOINT};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::order_test_support::{ORDER_BOARD, ORDER_ENDPOINT, endpoint_responding};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn ctx() -> ToolContext {
         ToolContext::<crate::tools::Standalone>::new(
@@ -2461,10 +2465,12 @@ mod order_link_tests {
         assert!(failure.get("uploaded").is_some(), "{failure}");
         assert_eq!(failure["uploaded"], serde_json::Value::Null, "{failure}");
         assert_eq!(failure["upload_outcome"], "uncertain");
-        assert!(failure["recovery"]
-            .as_str()
-            .unwrap()
-            .contains("Do not retry automatically"));
+        assert!(
+            failure["recovery"]
+                .as_str()
+                .unwrap()
+                .contains("Do not retry automatically")
+        );
         assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 
@@ -2518,11 +2524,13 @@ mod order_link_tests {
     /// Errors refuse the upload; warnings don't.
     #[test]
     fn drc_errors_refuse_the_upload() {
-        assert!(drc_refusal(&report(
-            json!([violation("warning", "silk_overlap")]),
-            json!([])
-        ))
-        .is_none());
+        assert!(
+            drc_refusal(&report(
+                json!([violation("warning", "silk_overlap")]),
+                json!([])
+            ))
+            .is_none()
+        );
         let refused = drc_refusal(&report(
             json!([
                 violation("error", "clearance"),
@@ -2802,10 +2810,12 @@ mod package_export_option_tests {
         assert_eq!(body["complete"], false);
         assert_eq!(body["files"], json!([]));
         assert!(body["warnings"].as_array().unwrap().len() >= 2, "{body}");
-        assert!(body["next_steps"]
-            .as_str()
-            .unwrap()
-            .starts_with("Do not upload"));
+        assert!(
+            body["next_steps"]
+                .as_str()
+                .unwrap()
+                .starts_with("Do not upload")
+        );
     }
 
     /// The Gerbers land and the drill export fails: the served error still
@@ -2846,9 +2856,11 @@ mod package_export_option_tests {
         assert!(!files.is_empty(), "{body}");
         for file in files {
             let written = output.join(file.as_str().unwrap());
-            assert!(std::fs::read_to_string(&written)
-                .unwrap()
-                .starts_with("G04 "));
+            assert!(
+                std::fs::read_to_string(&written)
+                    .unwrap()
+                    .starts_with("G04 ")
+            );
         }
         assert!(
             body["warnings"]
@@ -2858,10 +2870,12 @@ mod package_export_option_tests {
                 .any(|warning| warning.as_str().unwrap().starts_with("Drill export failed")),
             "{body}"
         );
-        assert!(body["next_steps"]
-            .as_str()
-            .unwrap()
-            .starts_with("Do not upload"));
+        assert!(
+            body["next_steps"]
+                .as_str()
+                .unwrap()
+                .starts_with("Do not upload")
+        );
 
         // The verdict still comes first (#69); a served notice can re-sort
         // the keys, so read the handler's own text.
@@ -3024,14 +3038,18 @@ mod package_export_option_tests {
             assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
             assert_eq!(body["recovery"]["retry_safe"], false, "{body}");
             assert_eq!(body["recovery"]["evidence"]["status"], status.as_str_name());
-            assert!(body["message"]
-                .as_str()
-                .unwrap()
-                .contains("No package was exported or uploaded"));
-            assert!(body["recovery"]["troubleshooting_url"]
-                .as_str()
-                .unwrap()
-                .ends_with("#jlcpcb-assembly-cannot-obtain-native-midpoint-geometry"));
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("No package was exported or uploaded")
+            );
+            assert!(
+                body["recovery"]["troubleshooting_url"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("#jlcpcb-assembly-cannot-obtain-native-midpoint-geometry")
+            );
         }
     }
 
@@ -3609,8 +3627,8 @@ mod readiness_evidence_tests {
     /// names the generic profile in `summary` even when the track-width check
     /// passes, and attributes the generic 0.150mm limit to the generic profile.
     #[tokio::test]
-    async fn validate_for_manufacturing_takes_the_fab_house_in_any_case_and_names_the_generic_profile(
-    ) {
+    async fn validate_for_manufacturing_takes_the_fab_house_in_any_case_and_names_the_generic_profile()
+     {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("board.kicad_pcb");
         let project_path = board.with_extension("kicad_pro");
@@ -3703,7 +3721,9 @@ mod readiness_evidence_tests {
         let acme_below = check("Acme").await;
         assert_eq!(
             track_issues(&acme_below),
-            ["Configured minimum track width 0.1mm is below the generic profile's minimum (0.150mm)"],
+            [
+                "Configured minimum track width 0.1mm is below the generic profile's minimum (0.150mm)"
+            ],
             "{acme_below}"
         );
         assert!(
@@ -3723,7 +3743,7 @@ mod bounded_issue_tests {
 
     use super::*;
     use crate::mcp::handler::McpHandler;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     /// A board and a stand-in kicad-cli whose DRC report has `errors` errors
     /// and no `schematic_parity`, and no project file: two issues more say
@@ -4156,7 +4176,9 @@ mod copper_layer_count_tests {
         assert_eq!(oshpark["cost_estimate"]["components_estimate"], "$0.00");
         assert_eq!(
             notes(&oshpark, "bare boards"),
-            ["OSHPARK has no price model of its own: this estimate prices bare boards only, at rough generic figures with no cited source"],
+            [
+                "OSHPARK has no price model of its own: this estimate prices bare boards only, at rough generic figures with no cited source"
+            ],
             "{oshpark}"
         );
         assert_eq!(
@@ -4179,7 +4201,9 @@ mod copper_layer_count_tests {
         assert_eq!(other["cost_estimate"]["pcb_fabrication"], "$20.00");
         assert_eq!(
             notes(&other, "generic"),
-            ["fab_house 'Acme' uses the generic fab profile: only jlcpcb, oshpark, pcbway have profiles of their own. It prices bare boards only, at rough figures with no cited source"],
+            [
+                "fab_house 'Acme' uses the generic fab profile: only jlcpcb, oshpark, pcbway have profiles of their own. It prices bare boards only, at rough figures with no cited source"
+            ],
             "{other}"
         );
         // The generic prices include no parts, so none is priced at an average.
@@ -4195,10 +4219,12 @@ mod copper_layer_count_tests {
     async fn validate_for_manufacturing_counts_copper_structurally() {
         let report = validate(SIX_LAYER).await;
         assert_eq!(report["board_info"]["copper_layers"], 6, "{report}");
-        assert!(report["summary"]
-            .as_str()
-            .unwrap()
-            .contains("6 copper layers"));
+        assert!(
+            report["summary"]
+                .as_str()
+                .unwrap()
+                .contains("6 copper layers")
+        );
 
         let control = validate(TWO_LAYER).await;
         assert_eq!(control["board_info"]["copper_layers"], 2);
@@ -4470,9 +4496,11 @@ mod estimate_cost_catalog_tests {
         }
         assert_eq!(components["priced_from_catalog"], json!([]));
         let estimated = components["estimated"].as_array().unwrap();
-        assert!(estimated[1..]
-            .iter()
-            .all(|part| part["reason"] == "catalog not read"));
+        assert!(
+            estimated[1..]
+                .iter()
+                .all(|part| part["reason"] == "catalog not read")
+        );
         // Eight parts the BOM lists, at 0.05, for 5 boards; no Extended fee.
         assert_eq!(report["cost_estimate"]["components_estimate"], "$2.00");
         assert_eq!(report["cost_estimate"]["extended_parts_fee"], "$0.00");
@@ -4488,10 +4516,12 @@ mod estimate_cost_catalog_tests {
         let catalog = &report["components"]["catalog"];
         assert_eq!(catalog["read"], true, "{report}");
         assert_eq!(catalog["price_breaks"], false);
-        assert!(catalog["reason"]
-            .as_str()
-            .unwrap()
-            .contains("download_jlcpcb_database"));
+        assert!(
+            catalog["reason"]
+                .as_str()
+                .unwrap()
+                .contains("download_jlcpcb_database")
+        );
         let resistor = priced(&report, "C25744");
         assert_eq!(resistor["unit_price"], 0.014, "{report}");
         assert_eq!(resistor["price_break"], json!(null));

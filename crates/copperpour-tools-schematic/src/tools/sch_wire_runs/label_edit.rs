@@ -1,40 +1,39 @@
 //! Exact item changes for the standalone-sheet wire/label exchange.
 
-use super::{mm, point, WireRun, WireRuns};
+use super::{WireRun, WireRuns, mm, point};
 use crate::{
     mcp::{error::ToolErrorKind, protocol::CallToolResult},
     tool,
     tools::{
-        get_path, invalid_arg, non_regular_write_refusal, resolve_schematic_ownership,
+        ToolDef, get_path, invalid_arg, non_regular_write_refusal, resolve_schematic_ownership,
         revision_conflict_result, same_schematic_document,
         sch_connectivity::{
-            kicad_schematic_mm, net_graph_for, placed_pin_alternates, redraw_net_graph,
-            same_schematic_point, saved_label_touches_wire, schematic_pin_endpoint,
-            schematic_point_on_wire, select_pin_alternate, NamingPin, NetRoot, PinNetNames,
-            UnitNotation,
+            NamingPin, NetRoot, PinNetNames, UnitNotation, kicad_schematic_mm, net_graph_for,
+            placed_pin_alternates, redraw_net_graph, same_schematic_point,
+            saved_label_touches_wire, schematic_pin_endpoint, schematic_point_on_wire,
+            select_pin_alternate,
         },
-        ToolDef,
     },
 };
 use copperpour_schematic_editor::{
     schematic::{label::Label as NewLabel, wire::Wire},
     sexp::{
-        writer::{detect_indent, write_schematic_item},
         SexpNode as ItemNode,
+        writer::{detect_indent, write_schematic_item},
     },
 };
 use copperpour_sexp::{
-    command::{prepare_command, ItemAnchor, ItemChange, ItemId, SchematicCommand},
+    SexpError, SexpNode,
+    command::{ItemAnchor, ItemChange, ItemId, SchematicCommand, prepare_command},
     geometry::point_on_segment,
     schematic::{
-        extract_bus_entries, extract_buses, extract_junctions, extract_wires, parse_at,
-        pin_endpoint, read_schematic, Label, LabelKind,
+        Label, LabelKind, extract_bus_entries, extract_buses, extract_junctions, extract_wires,
+        parse_at, pin_endpoint, read_schematic,
     },
     writer::write_atomic_if_unchanged,
-    SexpError, SexpNode,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -109,7 +108,7 @@ fn handle_exchange_schematic_wires_and_labels(args: &Value) -> anyhow::Result<Ca
             return Ok(invalid_arg(
                 "revision",
                 "must be a nonempty preview revision",
-            ))
+            ));
         }
     };
     let (source, before) = match read_schematic(&path) {
@@ -212,7 +211,7 @@ fn handle_exchange_schematic_wires_and_labels(args: &Value) -> anyhow::Result<Ca
         match prepare_candidate(&path, &source, &before, &measured, &edit, &inputs, notation) {
             Ok(plan) => plan,
             Err(PlanRefusal::Selection(error)) => {
-                return Ok(invalid_arg("edit", error.to_string()))
+                return Ok(invalid_arg("edit", error.to_string()));
             }
             Err(PlanRefusal::Unsafe(error)) => {
                 let reason = error.to_string();
@@ -1219,10 +1218,12 @@ mod tests {
     const CROSSING: &[u8] = include_bytes!(
         "../../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/crossing/crossing.kicad_sch"
     );
-    const CROSSING_PROJECT: &str =
-        include_str!("../../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/crossing/crossing.kicad_pro");
-    const ADJACENT_PROJECT: &str =
-        include_str!("../../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/adjacent/adjacent.kicad_pro");
+    const CROSSING_PROJECT: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/crossing/crossing.kicad_pro"
+    );
+    const ADJACENT_PROJECT: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/adjacent/adjacent.kicad_pro"
+    );
     const ADJACENT: &[u8] = include_bytes!(
         "../../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/adjacent/adjacent.kicad_sch"
     );
@@ -1495,10 +1496,12 @@ mod tests {
             if let Some(old) = prior.get(uuid) {
                 assert_eq!(wire, *old, "kept wire {uuid} changed");
             } else {
-                assert!(applied["added_uuids"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(uuid)));
+                assert!(
+                    applied["added_uuids"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(uuid))
+                );
                 assert_eq!(
                     wire.find("stroke"),
                     Some(&expected),
@@ -1532,16 +1535,19 @@ mod tests {
         assert_new_wire_stroke(&before, &tree, &applied);
         let new = preview["added_uuids"].as_array().unwrap();
         for id in new {
-            assert!(tree
-                .children()
-                .unwrap()
-                .iter()
-                .any(|n| n.find_str("uuid") == id.as_str()));
+            assert!(
+                tree.children()
+                    .unwrap()
+                    .iter()
+                    .any(|n| n.find_str("uuid") == id.as_str())
+            );
         }
         assert_eq!(tree.find_all("label").len(), 2);
-        assert!(!extract_wires(&tree)
-            .iter()
-            .any(|w| w.uuid.as_deref() == edit["wire_uuids"][0].as_str()));
+        assert!(
+            !extract_wires(&tree)
+                .iter()
+                .any(|w| w.uuid.as_deref() == edit["wire_uuids"][0].as_str())
+        );
         assert_eq!(before.find_all("symbol"), tree.find_all("symbol"));
         assert!((wire_length(&before) - 200.66).abs() < 1e-6);
         assert!((wire_length(&tree) - 59.69).abs() < 1e-6);
@@ -1794,10 +1800,12 @@ mod tests {
             include_bytes!("../../../../copperpour-core/tests/fixtures/top_level_sheets_kicad10/child.kicad_sch"),
         )
         .await;
-        let root =
-            include_bytes!("../../../../copperpour-core/tests/fixtures/top_level_sheets_kicad10/toplevel.kicad_sch");
-        let project =
-            include_bytes!("../../../../copperpour-core/tests/fixtures/top_level_sheets_kicad10/toplevel.kicad_pro");
+        let root = include_bytes!(
+            "../../../../copperpour-core/tests/fixtures/top_level_sheets_kicad10/toplevel.kicad_sch"
+        );
+        let project = include_bytes!(
+            "../../../../copperpour-core/tests/fixtures/top_level_sheets_kicad10/toplevel.kicad_pro"
+        );
         fs::write(sheet._dir.path().join("toplevel.kicad_sch"), root).unwrap();
         fs::write(sheet._dir.path().join("toplevel.kicad_pro"), project).unwrap();
         let (result, body) = sheet.readonly(json!({"edit":crossing_edit()})).await;
@@ -1841,10 +1849,12 @@ mod tests {
             }}))
             .await;
         assert_eq!(result["isError"], true, "{body:#}");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("variable-expanded"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("variable-expanded")
+        );
     }
 
     #[tokio::test]
@@ -2299,12 +2309,14 @@ mod tests {
         assert_ne!(result["isError"], true, "{body:#}");
         let (_, tree) = read_schematic(&sheet.path).unwrap();
         let buses = extract_buses(&tree);
-        assert!(crate::tools::sch_connectivity::bus_entry_wire_ends(
-            &tree,
-            &buses,
-            0.5 / super::super::NM_PER_MM,
-        )
-        .is_empty());
+        assert!(
+            crate::tools::sch_connectivity::bus_entry_wire_ends(
+                &tree,
+                &buses,
+                0.5 / super::super::NM_PER_MM,
+            )
+            .is_empty()
+        );
         let (result, body) = sheet.readonly(json!({"edit":reverse_edit()})).await;
         assert_eq!(result["isError"], true, "{body:#}");
         assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
@@ -2422,10 +2434,12 @@ mod tests {
             "label_uuids":["30544d14-6e0a-47a2-aa69-bec165fbf2af", "1c5fd64f-c1d6-4285-bb22-fd1d9ed8de01"]
         }})).await;
         assert_eq!(result["isError"], true, "{body:#}");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("branch or through-run"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("branch or through-run")
+        );
     }
 
     #[tokio::test]
@@ -2576,10 +2590,12 @@ mod tests {
         });
         let (result, body) = sheet.readonly(json!({"edit":edit})).await;
         assert_eq!(result["isError"], true, "{body:#}");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("already names another net"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("already names another net")
+        );
     }
 
     #[tokio::test]
@@ -2645,9 +2661,11 @@ mod tests {
         assert_ne!(result["isError"], true, "{applied:#}");
         assert_eq!(applied["status"], "applied");
         let (_, tree) = read_schematic(&sheet.path).unwrap();
-        assert!(extract_wires(&tree)
-            .iter()
-            .all(|wire| { wire.uuid.as_deref() != edit["wire_uuids"][0].as_str() }));
+        assert!(
+            extract_wires(&tree)
+                .iter()
+                .all(|wire| { wire.uuid.as_deref() != edit["wire_uuids"][0].as_str() })
+        );
         assert_eq!(
             copperpour_sexp::schematic::extract_labels(&tree)
                 .iter()
@@ -2668,10 +2686,12 @@ mod tests {
             "wire_uuids":["2c916bc8-ab76-48b2-8781-3529b4c4a9e0","893a179b-551c-4296-93d4-3e0cc6c4ab00"]
         }})).await;
         assert_eq!(result["isError"], true, "{body:#}");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("neither may be a branch"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("neither may be a branch")
+        );
     }
 
     #[tokio::test]

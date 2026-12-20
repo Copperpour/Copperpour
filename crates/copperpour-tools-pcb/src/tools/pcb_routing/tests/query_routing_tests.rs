@@ -3,7 +3,7 @@ use crate::mcp::protocol::ToolContent;
 use crate::tools::ServerConfig;
 use copperpour_ipc::proto::kiapi;
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 

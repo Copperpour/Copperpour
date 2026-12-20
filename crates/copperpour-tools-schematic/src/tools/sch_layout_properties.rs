@@ -1,8 +1,8 @@
 //! Saved export properties for layout comparison.
 
 use crate::tools::{
-    resolve_schematic_ownership_with, ProjectConflictReason, SchematicOwnership,
-    SchematicTargetError,
+    ProjectConflictReason, SchematicOwnership, SchematicTargetError,
+    resolve_schematic_ownership_with,
 };
 use copperpour_schematic_editor::Schematic;
 use copperpour_sexp::SexpNode;

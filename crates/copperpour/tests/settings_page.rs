@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -470,9 +470,11 @@ fn settings_page_preserves_legacy_and_unedited_values() {
     assert!(html.contains("<h1>Copperpour Settings</h1>"));
     let (status, icon_headers, icon_bytes) = page.request_raw("GET", "/icon.png", "", &host, "");
     assert_eq!(status, 200);
-    assert!(icon_headers
-        .to_ascii_lowercase()
-        .contains("content-type: image/png"));
+    assert!(
+        icon_headers
+            .to_ascii_lowercase()
+            .contains("content-type: image/png")
+    );
     assert_eq!(
         icon_bytes,
         include_bytes!("../../../packaging/resources/icon.png")
@@ -775,10 +777,12 @@ fn client_setup_preserves_profiles_and_verifies_registration() {
         std::os::unix::fs::symlink(&target, &custom_config).unwrap();
         assert_eq!(setup_client(&page, "claude")["mcp"], "configured");
         assert_eq!(page.request("POST", "/client-setup/claude/mcp", "").0, 200);
-        assert!(fs::symlink_metadata(&custom_config)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            fs::symlink_metadata(&custom_config)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(
             fs::read_to_string(&target).unwrap(),
             "transport = \"http\"\n"
@@ -1230,9 +1234,11 @@ fn client_setup_updates_antigravity_guidance_and_preserves_local_edits() {
     assert!(!retired.exists());
     let updated_marker: Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
     assert_eq!(updated_marker["files"]["copperpour/SKILL.md"], current);
-    assert!(updated_marker["files"]
-        .get("retired-skill/SKILL.md")
-        .is_none());
+    assert!(
+        updated_marker["files"]
+            .get("retired-skill/SKILL.md")
+            .is_none()
+    );
 
     // Restore the locally edited file, then verify stale ownership marker repair.
     let output = Command::new(env!("CARGO_BIN_EXE_copperpour"))

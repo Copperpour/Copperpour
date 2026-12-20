@@ -28,11 +28,11 @@ mod zone_net_format_tests;
 use super::*;
 
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::live_board::{self};
 use crate::tools::ToolContext;
-use crate::tools::{with_bound_board_ipc_classified, BoardBinding};
+use crate::tools::live_board::{self};
+use crate::tools::{BoardBinding, with_bound_board_ipc_classified};
 use copperpour_ipc::builders;
-use copperpour_sexp::{parser::parse_sexp, writer::find_direct_child_blocks, SexpError};
+use copperpour_sexp::{SexpError, parser::parse_sexp, writer::find_direct_child_blocks};
 use serde_json::json;
 use std::path::Path;
 
@@ -40,10 +40,10 @@ use super::common::{close_of_block, entry_indent};
 use super::graphics::{format_gr_poly, read_file_graphics};
 use super::layers::board_layer_arg;
 use super::mounting_hole::{
-    format_npth_footprint, insert_mounting_hole_file, mounting_hole_lib_id, mounting_hole_pad,
-    mounting_hole_text_offset, verify_mounting_hole_readback, MountingHoleSpec,
-    MOUNTING_HOLE_NAMES,
+    MOUNTING_HOLE_NAMES, MountingHoleSpec, format_npth_footprint, insert_mounting_hole_file,
+    mounting_hole_lib_id, mounting_hole_pad, mounting_hole_text_offset,
+    verify_mounting_hole_readback,
 };
-use super::outline::{partition_edge_cuts_shapes, rounded_rectangle_outline, OutlinePrimitive};
-use super::text::{gr_text_landed, GrTextEffects};
+use super::outline::{OutlinePrimitive, partition_edge_cuts_shapes, rounded_rectangle_outline};
+use super::text::{GrTextEffects, gr_text_landed};
 use super::write_gate::{board_lock_refusal_from, project_lock_refusal_from};

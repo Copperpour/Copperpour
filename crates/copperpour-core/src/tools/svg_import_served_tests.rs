@@ -8,8 +8,8 @@
 
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
 use copperpour_ipc::proto::kiapi;
 use copperpour_sexp::parser::parse_sexp;
 use prost::Message;

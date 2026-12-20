@@ -1,14 +1,14 @@
 //! Serialize the Rust DSN and its routing manifest.
 
 use super::board::{rule_area_inventory, zone_inventory};
-use super::outline::{closed_outline, Boundary};
+use super::outline::{Boundary, closed_outline};
 use super::{
-    class_name, CopperZoneModel, DsnPinNames, ExportRefusal, FootprintModel, LockedRouting,
-    Manifest, ManifestComponent, ManifestHole, ManifestLayer, ManifestNet, ManifestNonCopperPad,
-    ManifestPadstack, ManifestPin, PadShape, PadstackKey, RuleAreaModel, RuleKey, Side,
-    SupportedProfile, DSN_RESOLUTION, MANIFEST_SCHEMA_VERSION, NM_PER_UM,
+    CopperZoneModel, DSN_RESOLUTION, DsnPinNames, ExportRefusal, FootprintModel, LockedRouting,
+    MANIFEST_SCHEMA_VERSION, Manifest, ManifestComponent, ManifestHole, ManifestLayer, ManifestNet,
+    ManifestNonCopperPad, ManifestPadstack, ManifestPin, NM_PER_UM, PadShape, PadstackKey,
+    RuleAreaModel, RuleKey, Side, SupportedProfile, class_name,
 };
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use specctra::read::{ListTokenizer, ReadDsn};
 use specctra::structure as dsn;
 use specctra::write::{ListWriter, WriteSes};

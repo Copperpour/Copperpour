@@ -10,10 +10,10 @@
 //! (see `field_style_kicad10.README.md`). The live path runs through served
 //! `tools/call` against the KiCad double the other text tools share.
 
-use super::super::tests::{held_footprint, LiveScene};
+use super::super::tests::{LiveScene, held_footprint};
 use super::*;
-use crate::tools::pcb_board::board_mock::ctx_talking_to;
 use crate::tools::BoardAccess;
+use crate::tools::pcb_board::board_mock::ctx_talking_to;
 use copperpour_ipc::proto::kiapi;
 
 const FIXTURE: &str = include_str!(concat!(
@@ -230,9 +230,11 @@ async fn the_file_path_sets_size_on_named_fields_and_keeps_the_thickness() {
     let expected = with_font(&expected, "R2", "Value", "4.7k", &resized);
     assert_eq!(closed.content(), expected);
     // R1 was not named.
-    assert!(closed
-        .content()
-        .contains(&FIXTURE[..FIXTURE.find("(property \"Reference\" \"R2\"").unwrap()]));
+    assert!(
+        closed
+            .content()
+            .contains(&FIXTURE[..FIXTURE.find("(property \"Reference\" \"R2\"").unwrap()])
+    );
 }
 
 /// A saved size is read height first, as KiCad writes it
@@ -580,9 +582,10 @@ fn the_tool_prefers_the_live_board_and_requires_only_the_board() {
         .expect("set_footprint_field_style is registered");
     assert_eq!(def.board_access, BoardAccess::LivePreferredWithFallback);
     assert_eq!(def.input_schema["required"], json!(["board"]));
-    assert!(def
-        .description
-        .contains("drop symbol-unit mappings on KiCad 10.0–10.0.7"));
+    assert!(
+        def.description
+            .contains("drop symbol-unit mappings on KiCad 10.0–10.0.7")
+    );
     assert!(def.description.contains("Troubleshooting"));
 }
 

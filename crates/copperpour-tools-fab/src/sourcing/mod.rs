@@ -316,11 +316,13 @@ mod tests {
             }
             assert!(matches!(catalog.part_info("C1"), Lookup::Missing(_)));
         }
-        assert!(missing
-            .part_info("C1")
-            .reason()
-            .unwrap()
-            .contains("download_jlcpcb_database"));
+        assert!(
+            missing
+                .part_info("C1")
+                .reason()
+                .unwrap()
+                .contains("download_jlcpcb_database")
+        );
 
         let lookups = [
             unreadable.part_info("C1").reason().map(String::from),

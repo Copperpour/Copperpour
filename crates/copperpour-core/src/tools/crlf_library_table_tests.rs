@@ -4,11 +4,11 @@
 //! whose every line ends in CRLF, and checks that the tool made its edit and
 //! left every line ending in CRLF.
 
-use super::crlf_table_tests::{breaks_other_than_crlf, call, crlf_fixture, Row};
+use super::crlf_table_tests::{Row, breaks_other_than_crlf, call, crlf_fixture};
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
 use copperpour_sexp::writer::find_balanced_block;
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use serde_json::json;
 use std::path::Path;
 

@@ -1,11 +1,11 @@
-use super::sch_connectivity::{net_graph_for, pt_key, NetRoot};
+use super::sch_connectivity::{NetRoot, net_graph_for, pt_key};
 use crate::mcp::handler::McpHandler;
-use crate::tools::{is_power_symbol_reference, PlacedPins, ServerConfig};
+use crate::tools::{PlacedPins, ServerConfig, is_power_symbol_reference};
 use copperpour_sexp::schematic::{
     extract_all_net_labels, extract_no_connects, extract_symbol_instances, extract_wires,
     read_schematic,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

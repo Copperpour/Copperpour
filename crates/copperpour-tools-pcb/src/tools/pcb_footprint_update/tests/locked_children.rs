@@ -122,9 +122,11 @@ async fn served_refresh_of_real_kicad_10_0_8_locked_captures_applies_and_converg
         let before = decode_captured_footprint(before_bytes);
         let after = decode_captured_footprint(after_bytes);
         assert_eq!(after.locked, LockedState::LsLocked as i32);
-        assert!(decoded_pads(&after)
-            .iter()
-            .all(|pad| pad.locked == LockedState::LsLocked as i32));
+        assert!(
+            decoded_pads(&after)
+                .iter()
+                .all(|pad| pad.locked == LockedState::LsLocked as i32)
+        );
 
         let mock = spawn_planner_mock_with_readback(
             &board,

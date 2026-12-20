@@ -120,16 +120,20 @@ fn mcp_start_does_not_reverse_an_explicit_uninstall() {
     for client in ["claude", "codex"] {
         let temp = tempfile::tempdir().unwrap();
 
-        assert!(copperpour(temp.path())
-            .args(["init", "--client", client])
-            .status()
-            .unwrap()
-            .success());
-        assert!(copperpour(temp.path())
-            .args(["uninstall", "--client", client])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            copperpour(temp.path())
+                .args(["init", "--client", client])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            copperpour(temp.path())
+                .args(["uninstall", "--client", client])
+                .status()
+                .unwrap()
+                .success()
+        );
 
         let before = guidance_snapshot(temp.path());
         start_and_initialize_server(temp.path(), client);
@@ -262,12 +266,14 @@ fn init_replaces_hooks_from_another_executable_path() {
     )
     .unwrap();
 
-    assert!(copperpour(home)
-        .args(["init", "--client", "claude"])
-        .stdout(Stdio::null())
-        .status()
-        .unwrap()
-        .success());
+    assert!(
+        copperpour(home)
+            .args(["init", "--client", "claude"])
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
 
     let settings: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();

@@ -1,14 +1,15 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{invalid_arg, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, invalid_arg};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::layers::GraphicLayer;
 use copperpour_sexp::writer::{
-    apply_edits, edits_as_written_into, find_balanced_block, find_block_with_leading_whitespace,
-    find_direct_child_blocks, new_uuid, write_atomic_if_unchanged, SexpEdit,
+    SexpEdit, apply_edits, edits_as_written_into, find_balanced_block,
+    find_block_with_leading_whitespace, find_direct_child_blocks, new_uuid,
+    write_atomic_if_unchanged,
 };
-use copperpour_sexp::{parse_sexp, SexpError, SexpNode};
+use copperpour_sexp::{SexpError, SexpNode, parse_sexp};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -1118,7 +1119,7 @@ fn take_shape_mask(item: &mut serde_json::Value) -> Result<ShapeMask, String> {
                     "solder_mask_margin_mm must be a number, or 'inherited' for none of the \
                      shape's own"
                         .to_string(),
-                )
+                );
             }
         },
     };
@@ -1815,10 +1816,12 @@ fn prepare_mutation(
         .unwrap_or_else(|| "  ".to_string());
     let serialized = match (selected.as_slice(), graphics) {
         (
-            [SelectedGraphic {
-                text_block: Some((start, end)),
-                ..
-            }],
+            [
+                SelectedGraphic {
+                    text_block: Some((start, end)),
+                    ..
+                },
+            ],
             [FootprintItem::Text(text)],
         ) => format!("\n{indent}{}", rewritten_text(text, &source[*start..*end])?),
         _ => serialize_graphics(&effective_layer, graphics, &indent, preserved_id),
@@ -1955,10 +1958,12 @@ mod tests {
             assert!(result.is_error);
             let body = result_body(&result);
             assert_eq!(body["error"]["kind"], "plan_blocked");
-            assert!(body["message"]
-                .as_str()
-                .unwrap()
-                .contains("Close the program"));
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Close the program")
+            );
         }
         #[cfg(not(windows))]
         assert!(result.is_err());
@@ -2019,10 +2024,10 @@ mod tests {
         assert_eq!(output.matches("(stroke (width 0.05)").count(), 5);
         assert_eq!(output.matches("(fill none)").count(), 2);
         assert_eq!(output.matches("(fill solid)").count(), 1);
-        assert!(copperpour_sexp::parse_sexp(&format!(
-            "(footprint \"T\" (layer \"F.Cu\"){output}\n)"
-        ))
-        .is_ok());
+        assert!(
+            copperpour_sexp::parse_sexp(&format!("(footprint \"T\" (layer \"F.Cu\"){output}\n)"))
+                .is_ok()
+        );
     }
 
     #[test]
@@ -2156,12 +2161,16 @@ mod tests {
         assert_eq!(prepared.matched_count, 2);
         assert_eq!(prepared.added_count, 1);
         assert_eq!(prepared.replacement.matches("(fp_poly").count(), 1);
-        assert!(!prepared
-            .replacement
-            .contains("20000000-0000-4000-8000-000000000001"));
-        assert!(!prepared
-            .replacement
-            .contains("20000000-0000-4000-8000-000000000002"));
+        assert!(
+            !prepared
+                .replacement
+                .contains("20000000-0000-4000-8000-000000000001")
+        );
+        assert!(
+            !prepared
+                .replacement
+                .contains("20000000-0000-4000-8000-000000000002")
+        );
         for unchanged in [
             r#"(fp_line (start -1 -1) (end 1 -1)
     (stroke (width 0.1) (type solid)) (layer "F.SilkS")
@@ -2223,12 +2232,16 @@ mod tests {
         assert_eq!(prepared.matched_count, 2);
         assert_eq!(prepared.added_count, 2);
         assert_eq!(prepared.replacement.matches("(fp_poly").count(), 4);
-        assert!(prepared
-            .replacement
-            .contains("20000000-0000-4000-8000-000000000001"));
-        assert!(prepared
-            .replacement
-            .contains("20000000-0000-4000-8000-000000000002"));
+        assert!(
+            prepared
+                .replacement
+                .contains("20000000-0000-4000-8000-000000000001")
+        );
+        assert!(
+            prepared
+                .replacement
+                .contains("20000000-0000-4000-8000-000000000002")
+        );
         assert!(copperpour_sexp::parse_sexp(&prepared.replacement).is_ok());
     }
 
@@ -2245,9 +2258,11 @@ mod tests {
         assert_eq!(prepared.matched_count, 2);
         assert_eq!(prepared.added_count, 0);
         assert!(!prepared.replacement.contains("(fp_poly"));
-        assert!(prepared
-            .replacement
-            .contains(r#"(fp_text user "KEEP ON B.CrtYd""#));
+        assert!(
+            prepared
+                .replacement
+                .contains(r#"(fp_text user "KEEP ON B.CrtYd""#)
+        );
         assert!(prepared.replacement.contains("(pad \"1\""));
         assert!(prepared.replacement.contains("(model \"KEEP.step\""));
         assert!(copperpour_sexp::parse_sexp(&prepared.replacement).is_ok());
@@ -2574,9 +2589,10 @@ mod tests {
             (rect.solder_mask, rect.solder_mask_margin_mm),
             (Some(true), Some(0.1))
         );
-        assert!(kept
-            .replacement
-            .contains("(layers \"B.Cu\" \"B.Mask\") (solder_mask_margin 0.1)"));
+        assert!(
+            kept.replacement
+                .contains("(layers \"B.Cu\" \"B.Mask\") (solder_mask_margin 0.1)")
+        );
 
         // false closes it.
         let closed = prepare_mutation(
@@ -2666,13 +2682,15 @@ mod tests {
                     if field == "graphics" && reason.contains(layer)),
                 "{layer}: {error:?}"
             );
-            assert!(prepare_mutation(
-                OLD_FOOTPRINT,
-                GraphicsSelector::Layer(layer),
-                GraphicsMode::Append,
-                &[masked_rect(Some(false), None)],
-            )
-            .is_ok());
+            assert!(
+                prepare_mutation(
+                    OLD_FOOTPRINT,
+                    GraphicsSelector::Layer(layer),
+                    GraphicsMode::Append,
+                    &[masked_rect(Some(false), None)],
+                )
+                .is_ok()
+            );
         }
     }
 
@@ -2792,13 +2810,15 @@ mod tests {
             // Copper with no margin of its own needs none.
             (MASKED_F_CU, masked_rect(Some(true), None)),
         ] {
-            assert!(prepare_mutation(
-                MASKED_COPPER,
-                GraphicsSelector::ItemId(selector),
-                GraphicsMode::Replace,
-                &[graphics],
-            )
-            .is_ok());
+            assert!(
+                prepare_mutation(
+                    MASKED_COPPER,
+                    GraphicsSelector::ItemId(selector),
+                    GraphicsMode::Replace,
+                    &[graphics],
+                )
+                .is_ok()
+            );
         }
     }
 
@@ -3163,9 +3183,11 @@ mod tests {
                 .count(),
             2
         );
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("(fp_circle"));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("(fp_circle")
+        );
 
         let delete = json!({
             "footprint_path": path,
@@ -3500,7 +3522,9 @@ mod tests {
         let updated = std::fs::read_to_string(&path).unwrap();
         let after = inspect_graphics(&updated, None).unwrap();
         let before = inspect_graphics(
-            include_str!("../../../copperpour-core/tests/fixtures/issue_300_omron_b3f_100x_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/issue_300_omron_b3f_100x_kicad10.kicad_mod"
+            ),
             None,
         )
         .unwrap();
@@ -3514,9 +3538,11 @@ mod tests {
         assert_eq!(replaced.end, Some(Point { x: 5.0, y: -1.0 }));
         assert_eq!(replaced.stroke_width_mm, Some(0.15));
         // Neighbours on the same layer are untouched
-        assert!(after
-            .iter()
-            .any(|g| g.item_id.as_deref() == Some("27fe9b6a-c6bf-49f0-b603-ec6c5d9b1ab9")));
+        assert!(
+            after
+                .iter()
+                .any(|g| g.item_id.as_deref() == Some("27fe9b6a-c6bf-49f0-b603-ec6c5d9b1ab9"))
+        );
     }
 
     #[tokio::test]
@@ -3564,17 +3590,23 @@ mod tests {
         let updated = std::fs::read_to_string(&path).unwrap();
         let after = inspect_graphics(&updated, None).unwrap();
         let before = inspect_graphics(
-            include_str!("../../../copperpour-core/tests/fixtures/issue_300_omron_b3f_100x_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/issue_300_omron_b3f_100x_kicad10.kicad_mod"
+            ),
             None,
         )
         .unwrap();
         assert_eq!(after.len(), before.len() - 1);
-        assert!(!after
-            .iter()
-            .any(|g| g.item_id.as_deref() == Some(target_id)));
-        assert!(after
-            .iter()
-            .any(|g| g.item_id.as_deref() == Some("27fe9b6a-c6bf-49f0-b603-ec6c5d9b1ab9")));
+        assert!(
+            !after
+                .iter()
+                .any(|g| g.item_id.as_deref() == Some(target_id))
+        );
+        assert!(
+            after
+                .iter()
+                .any(|g| g.item_id.as_deref() == Some("27fe9b6a-c6bf-49f0-b603-ec6c5d9b1ab9"))
+        );
     }
 
     #[tokio::test]
@@ -3756,9 +3788,11 @@ mod tests {
         let after = inspect_graphics(&written, Some("B.CrtYd")).unwrap();
         // The two polygons and the user text "KEEP ON B.CrtYd".
         assert_eq!(after.len(), 3);
-        assert!(after
-            .iter()
-            .any(|g| g.item_id.as_deref() == Some("20000000-0000-4000-8000-000000000001")));
+        assert!(
+            after
+                .iter()
+                .any(|g| g.item_id.as_deref() == Some("20000000-0000-4000-8000-000000000001"))
+        );
         assert!(after.iter().any(|g| g.graphic_type == "rect"
             && g.item_id.as_deref() == Some("20000000-0000-4000-8000-000000000002")));
     }
@@ -3790,12 +3824,16 @@ mod tests {
         assert_eq!(prepared.matched_count, 1);
         assert_eq!(prepared.added_count, 2);
         assert_eq!(prepared.layer, "B.CrtYd");
-        assert!(!prepared
-            .replacement
-            .contains("20000000-0000-4000-8000-000000000002"));
-        assert!(prepared
-            .replacement
-            .contains("20000000-0000-4000-8000-000000000001"));
+        assert!(
+            !prepared
+                .replacement
+                .contains("20000000-0000-4000-8000-000000000002")
+        );
+        assert!(
+            prepared
+                .replacement
+                .contains("20000000-0000-4000-8000-000000000001")
+        );
     }
 
     /// #106: a user text is written as KiCad 10 writes one, mirrored on a

@@ -16,20 +16,20 @@ use crate::hex::encode_hex;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::pcb_board::{refuse_if_board_open_in_kicad, FILE_ONLY_EDIT_WARNING};
+use crate::tools::pcb_board::{FILE_ONLY_EDIT_WARNING, refuse_if_board_open_in_kicad};
 use crate::tools::pcb_board_outline::mm_text;
 use crate::tools::{
-    get_path, invalid_arg, mutation_outcome_uncertain, opt_bool_flag, replace_if_unchanged,
-    BoardAccess, ToolContext, ToolDef,
+    BoardAccess, ToolContext, ToolDef, get_path, invalid_arg, mutation_outcome_uncertain,
+    opt_bool_flag, replace_if_unchanged,
 };
 use anyhow::Context;
 use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
-use copperpour_sexp::parser::{parse_sexp, SexpNode};
+use copperpour_sexp::parser::{SexpNode, parse_sexp};
 use copperpour_sexp::writer::{
     direct_children_with_tag, find_block_starts, find_block_with_leading_whitespace,
     read_consistent,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -556,7 +556,7 @@ async fn handle_set(
                 &board,
                 OPERATION,
                 format!("the board could not be read back: {error}"),
-            ))
+            ));
         }
     };
     // Defensive: `replace_if_unchanged` has already read back exactly `next`,

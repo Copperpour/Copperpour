@@ -681,10 +681,12 @@ async fn refresh_reports_the_verified_footprint_and_the_graphics_change_not_kept
     let body = result_json(&result);
     assert!(result.is_error, "{body}");
     assert_eq!(body["error"]["kind"], "mutation_outcome_uncertain");
-    assert!(body["error"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("Graphics"));
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Graphics")
+    );
     assert_eq!(body["commit_acknowledged"], true);
     assert_eq!(
         body["verified_footprints"],

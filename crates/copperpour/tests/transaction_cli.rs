@@ -35,9 +35,11 @@ fn claude_pretooluse_hook_emits_only_structured_json() {
     assert!(output.stderr.is_empty(), "{output:?}");
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PreToolUse");
-    assert!(value["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .is_some_and(|message| message.contains("live-IPC-only")));
+    assert!(
+        value["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .is_some_and(|message| message.contains("live-IPC-only"))
+    );
     assert_eq!(value.as_object().unwrap().len(), 1);
 }
 
@@ -74,10 +76,12 @@ fn malformed_journal_requires_force_and_can_be_abandoned() {
 
     assert!(abandoned.status.success(), "{abandoned:?}");
     assert!(!active.exists());
-    assert!(project
-        .path()
-        .join(".copperpour-transaction-malformed-fixture.abandoned.json")
-        .exists());
+    assert!(
+        project
+            .path()
+            .join(".copperpour-transaction-malformed-fixture.abandoned.json")
+            .exists()
+    );
     let stdout = String::from_utf8(abandoned.stdout).unwrap();
     assert!(stdout.contains("without modifying target files"));
     assert!(stdout.contains("complete before/after schematic images"));

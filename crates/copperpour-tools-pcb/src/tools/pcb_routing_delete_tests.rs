@@ -1,11 +1,11 @@
 //! Served-dispatch checks of `delete_routing` against the fake KiCad in
 //! `pcb_routing_items_tests` (two GND tracks, a ROW1 track and arc, KiCad's
 //! GND via and a locked ROW1 via).
-use super::super::pcb_routing_items::tests::*;
 use super::super::pcb_routing_items::Item;
+use super::super::pcb_routing_items::tests::*;
 use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, PadStackType, ViaType};
 use copperpour_ipc::proto::kiapi::common::types::{Kiid, LockedState, Vector2};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const TOOL: &str = "delete_routing";
 

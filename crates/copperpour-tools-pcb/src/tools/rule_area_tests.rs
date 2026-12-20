@@ -2,7 +2,7 @@
 //! refresh, against KiCad 10.0.8's own placement of stock footprints
 //! (`rule_areas_ipc.README.md`).
 
-use super::apply::{build_updated_instance, Resets};
+use super::apply::{Resets, build_updated_instance};
 use super::library_footprint::parse_library_footprint;
 use super::normalize::normalized_items;
 use super::plan::ChangedDomain;
@@ -347,9 +347,11 @@ fn what_a_rule_area_cannot_carry_is_refused() {
             vec![format!("{reason} is not carried by typed placement")]
         );
         // Placement goes ahead without that zone.
-        assert!(crate::tools::library_footprint::rule_areas(&root)
-            .unwrap()
-            .is_empty());
+        assert!(
+            crate::tools::library_footprint::rule_areas(&root)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
 

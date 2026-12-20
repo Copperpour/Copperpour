@@ -166,7 +166,7 @@
 //! come first, the expanded rows after them.
 
 use super::pcb_copper_check::{
-    flatten_arc, footprint_reference, ring_points, Point, ARC_CHORD_ERROR_NM,
+    ARC_CHORD_ERROR_NM, Point, flatten_arc, footprint_reference, ring_points,
 };
 use super::pcb_item_transform::{angle_of, decode_groups, graphic_row, hatched_ids, zone_locked};
 use super::pcb_via_positions::snapshot;
@@ -174,27 +174,27 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    board_source, get_path, invalid_arg, ipc_failure_result, response_limit,
-    with_bound_board_ipc_classified, BoardAccess, BoardBinding, BoundedList, ToolContext, ToolDef,
+    BoardAccess, BoardBinding, BoundedList, ToolContext, ToolDef, board_source, get_path,
+    invalid_arg, ipc_failure_result, response_limit, with_bound_board_ipc_classified,
 };
+use copperpour_ipc::IpcEnabledLayers;
 use copperpour_ipc::builders::{
     any_type_name, is_copper_layer, layer_name, mm_to_nm, nm_to_mm, try_layer_from_name,
 };
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi::board::types::{
-    zone::Settings as ZoneSettings, Arc, BoardGraphicShape, BoardLayer, BoardText, BoardTextBox,
-    FootprintInstance, Group, Track, Via, Zone, ZoneType,
+    Arc, BoardGraphicShape, BoardLayer, BoardText, BoardTextBox, FootprintInstance, Group, Track,
+    Via, Zone, ZoneType, zone::Settings as ZoneSettings,
 };
 use copperpour_ipc::proto::kiapi::common::types::{
-    graphic_shape::Geometry, poly_line_node::Geometry as NodeGeometry, Box2, DocumentSpecifier,
-    GraphicFillType, GraphicShape, KiCadObjectType as Kot, LockedState, PolyLine, PolygonWithHoles,
-    Vector2,
+    Box2, DocumentSpecifier, GraphicFillType, GraphicShape, KiCadObjectType as Kot, LockedState,
+    PolyLine, PolygonWithHoles, Vector2, graphic_shape::Geometry,
+    poly_line_node::Geometry as NodeGeometry,
 };
-use copperpour_ipc::IpcEnabledLayers;
-use copperpour_sexp::geometry::segment_distance;
 use copperpour_sexp::SexpNode;
+use copperpour_sexp::geometry::segment_distance;
 use prost::Message;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -789,7 +789,7 @@ fn parse(args: &Value) -> Refusal<Query> {
                 return Err(invalid_arg(
                     "match",
                     "must be 'contained' or 'intersecting'",
-                ))
+                ));
             }
         },
     };
@@ -811,7 +811,7 @@ fn parse(args: &Value) -> Refusal<Query> {
                 return Err(invalid_arg(
                     &format!("layers[{index}]"),
                     format!("'{name}' is not a KiCad board layer name"),
-                ))
+                ));
             }
         }
     }
@@ -1228,10 +1228,12 @@ fn row_of(id: &str, item: &Item, read: &Read, query: &Query) -> anyhow::Result<O
             row.insert("y".into(), json!(nm_to_mm(y as i64)));
             row.insert(
                 "rotation".into(),
-                json!(footprint
-                    .orientation
-                    .as_ref()
-                    .map_or(0.0, |a| a.value_degrees)),
+                json!(
+                    footprint
+                        .orientation
+                        .as_ref()
+                        .map_or(0.0, |a| a.value_degrees)
+                ),
             );
             row.insert("locked".into(), locked(footprint.locked));
             if query.geometry {

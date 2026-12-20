@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::test_support::spelled;
-use crate::tools::symbol_fields::symbol_block;
 use crate::tools::ServerConfig;
+use crate::tools::symbol_fields::symbol_block;
 
 const SOURCE: &str =
     include_str!("../../../copperpour-core/tests/fixtures/copy_symbol_kicad10.source.kicad_sym");
@@ -1783,10 +1783,12 @@ async fn a_symbolic_link_as_target_is_refused() {
     .await;
     assert!(refused, "{body}");
     assert_eq!(body["error"]["kind"], "invalid_write_target", "{body}");
-    assert!(std::fs::symlink_metadata(&link)
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(std::fs::read_to_string(&target).unwrap(), TARGET);
 }
 

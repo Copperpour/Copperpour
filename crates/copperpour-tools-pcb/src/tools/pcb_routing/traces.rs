@@ -3,8 +3,8 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::{
-    get_path, invalid_arg, require_f64, require_str, with_bound_board_ipc_classified, BoardBinding,
-    ToolContext,
+    BoardBinding, ToolContext, get_path, invalid_arg, require_f64, require_str,
+    with_bound_board_ipc_classified,
 };
 use copperpour_ipc::types::{IpcNetChange, IpcTraceModify};
 use serde_json::json;

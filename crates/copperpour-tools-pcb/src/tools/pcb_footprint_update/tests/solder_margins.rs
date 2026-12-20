@@ -61,8 +61,9 @@ const SOLDER_MARGINS_EP_CHANGED: &str = include_str!(
     "../../../../../copperpour-core/tests/fixtures/solder_margins_ep_changed_kicad10.kicad_mod"
 );
 
-const SOLDER_MARGINS_FOOTPRINT_CHANGED: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/solder_margins_footprint_changed_kicad10.kicad_mod");
+const SOLDER_MARGINS_FOOTPRINT_CHANGED: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/solder_margins_footprint_changed_kicad10.kicad_mod"
+);
 
 const SOLDER_MARGINS_CLEARANCE: &str = include_str!(
     "../../../../../copperpour-core/tests/fixtures/solder_margins_clearance_kicad10.kicad_mod"

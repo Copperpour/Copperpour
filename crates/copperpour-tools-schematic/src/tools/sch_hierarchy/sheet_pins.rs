@@ -3,15 +3,15 @@
 //! `validate_sheet_pins`).
 
 use super::sheet_files::{
-    argument_refusal, commit_edited_sheet_item, parent_dir, sheet_not_found, MAX_HIERARCHY_DEPTH,
+    MAX_HIERARCHY_DEPTH, argument_refusal, commit_edited_sheet_item, parent_dir, sheet_not_found,
 };
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tools::{
-    get_path, invalid_arg, opt_f64, opt_str, require_f64, require_str, ToolContext,
+    ToolContext, get_path, invalid_arg, opt_f64, opt_str, require_f64, require_str,
 };
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::writer::read_consistent;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -27,15 +27,13 @@ const SHEET_PIN_SPACING_MM: f64 = 2.54;
 /// nanometre KiCad stores a coordinate in is far below anything a file can
 /// express and far above the error the division introduces.
 const SLOT_EPSILON: f64 = 1e-9;
-pub(super) const SHEET_PIN_SIDE_DESC: &str =
-    "Which edge of the sheet box the pin sits on. This is what KiCad reads the pin's \
+pub(super) const SHEET_PIN_SIDE_DESC: &str = "Which edge of the sheet box the pin sits on. This is what KiCad reads the pin's \
      orientation from (right 0°, top 90°, left 180°, bottom 270°); it is not \
      inferred from the position. When given, the position must already be on that edge or \
      the call is refused, because KiCad would otherwise move the pin to the named edge on \
      load. Default: 'right', which is what these tools have always written.";
 
-pub(super) const EDIT_SHEET_PIN_SIDE_DESC: &str =
-    "Which edge of the sheet box the pin sits on. This is what KiCad reads the pin's \
+pub(super) const EDIT_SHEET_PIN_SIDE_DESC: &str = "Which edge of the sheet box the pin sits on. This is what KiCad reads the pin's \
      orientation from (right 0°, top 90°, left 180°, bottom 270°). When given, the position \
      the pin ends up with must be on that edge or the call is refused, because KiCad would \
      otherwise move the pin to the named edge on load. When omitted with x+y, the side follows \
@@ -762,7 +760,7 @@ pub(super) async fn handle_edit_sheet_pin(
             return Ok(argument_refusal(
                 "pin_name",
                 format!("Pin '{pin_name}' not found on sheet '{sheet_name}'"),
-            ))
+            ));
         }
     };
 

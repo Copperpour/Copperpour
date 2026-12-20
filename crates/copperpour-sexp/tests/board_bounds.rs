@@ -5,7 +5,7 @@
 //! KiCad boards, captured over its IPC API with the board open in pcbnew. Each
 //! item measured from the file must land where KiCad put it.
 
-use copperpour_sexp::bounds::{board_item_bounds, pad_bbox, Bbox, ItemClass};
+use copperpour_sexp::bounds::{Bbox, ItemClass, board_item_bounds, pad_bbox};
 use copperpour_sexp::parse_sexp;
 use std::collections::{BTreeMap, HashMap};
 
