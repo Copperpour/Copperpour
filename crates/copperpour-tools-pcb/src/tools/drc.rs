@@ -329,7 +329,7 @@ fn kicad_rule_limit(rule: &str) -> usize {
 /// count, which is then a floor: KiCad 10.0.6 and later record no more of a
 /// rule once it reaches the limit, and earlier KiCad can record past it, so a
 /// count over the limit is named too.
-fn rules_at_kicad_limit(report: &cli::DrcReport) -> BTreeMap<&str, usize> {
+pub(crate) fn rules_at_kicad_limit(report: &cli::DrcReport) -> BTreeMap<&str, usize> {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for finding in report.all() {
         *counts.entry(finding.rule.as_str()).or_default() += 1;

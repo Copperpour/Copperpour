@@ -1,0 +1,287 @@
+{
+    "$schema": "https://schemas.kicad.org/drc.v1.json",
+    "coordinate_units": "mm",
+    "ignored_checks": [
+        {
+            "description": "Footprint has no courtyard defined",
+            "key": "missing_courtyard"
+        },
+        {
+            "description": "Track endpoint not centered on via",
+            "key": "track_not_centered_on_via"
+        },
+        {
+            "description": "Tuning profile track geometries",
+            "key": "tuning_profile_track_geometries"
+        },
+        {
+            "description": "Footprint doesn't match symbol's footprint filters",
+            "key": "footprint_filters_mismatch"
+        },
+        {
+            "description": "Footprint component type doesn't match footprint pads",
+            "key": "footprint_type_mismatch"
+        }
+    ],
+    "included_severities": [
+        "error",
+        "warning"
+    ],
+    "kicad_version": "10.0.8",
+    "schematic_parity": [],
+    "source": "issue_96.kicad_pcb",
+    "unconnected_items": [
+        {
+            "description": "Missing connection between items",
+            "items": [
+                {
+                    "description": "Track [NET_C] on F.Cu, length 15.8250 mm",
+                    "pos": {
+                        "x": 99.175,
+                        "y": 106.0
+                    },
+                    "uuid": "e86c73df-a536-483a-8c1e-cf0b7f96cf64"
+                },
+                {
+                    "description": "Via [NET_C] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 120.0,
+                        "y": 100.0
+                    },
+                    "uuid": "424e71ba-90b9-4287-835a-410e3510db12"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "description": "Missing connection between items",
+            "items": [
+                {
+                    "description": "Track [NET_C] on F.Cu, length 3.0000 mm",
+                    "pos": {
+                        "x": 125.0,
+                        "y": 100.0
+                    },
+                    "uuid": "3236141c-2c15-4b0f-9c9f-b39f826067c1"
+                },
+                {
+                    "description": "Via [NET_C] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 120.0,
+                        "y": 100.0
+                    },
+                    "uuid": "424e71ba-90b9-4287-835a-410e3510db12"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "description": "Missing connection between items",
+            "items": [
+                {
+                    "description": "Track [NET_D] on F.Cu, length 8.0000 mm",
+                    "pos": {
+                        "x": 106.0,
+                        "y": 95.7
+                    },
+                    "uuid": "902f4b35-1c39-4403-b0cb-0d1df6fc1ee0"
+                },
+                {
+                    "description": "Pad 2 [NET_D] of R2 on F.Cu",
+                    "pos": {
+                        "x": 100.825,
+                        "y": 110.0
+                    },
+                    "uuid": "bcd8d1a0-eaaf-47d8-8263-214f2aa07c59"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "description": "Missing connection between items",
+            "items": [
+                {
+                    "description": "Track [NET_D] on F.Cu, length 5.0000 mm",
+                    "pos": {
+                        "x": 130.0,
+                        "y": 90.0
+                    },
+                    "uuid": "ef30b2e2-bce5-4790-a3bd-a7a3fbd49b1d"
+                },
+                {
+                    "description": "Track [NET_D] on F.Cu, length 8.0000 mm",
+                    "pos": {
+                        "x": 106.0,
+                        "y": 95.7
+                    },
+                    "uuid": "902f4b35-1c39-4403-b0cb-0d1df6fc1ee0"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        }
+    ],
+    "violations": [
+        {
+            "description": "Board has malformed outline (no edges found on Edge.Cuts layer)",
+            "items": [
+                {
+                    "description": "PCB",
+                    "pos": {
+                        "x": 0.0,
+                        "y": 0.0
+                    },
+                    "uuid": "4708feb7-ec2d-4a2c-929f-fe790451a6cb"
+                }
+            ],
+            "severity": "error",
+            "type": "invalid_outline"
+        },
+        {
+            "description": "Clearance violation ( clearance 0.2000 mm; actual 0.1000 mm)",
+            "items": [
+                {
+                    "description": "Pad 1 [NET_A] of R1 on F.Cu",
+                    "pos": {
+                        "x": 109.175,
+                        "y": 95.0
+                    },
+                    "uuid": "868530b1-e4d1-41a1-9f30-416b9442cd39"
+                },
+                {
+                    "description": "Track [NET_D] on F.Cu, length 8.0000 mm",
+                    "pos": {
+                        "x": 106.0,
+                        "y": 95.7
+                    },
+                    "uuid": "902f4b35-1c39-4403-b0cb-0d1df6fc1ee0"
+                }
+            ],
+            "severity": "error",
+            "type": "clearance"
+        },
+        {
+            "description": "Track has unconnected end",
+            "items": [
+                {
+                    "description": "Track [NET_C] on F.Cu, length 3.0000 mm",
+                    "pos": {
+                        "x": 125.0,
+                        "y": 100.0
+                    },
+                    "uuid": "3236141c-2c15-4b0f-9c9f-b39f826067c1"
+                }
+            ],
+            "severity": "warning",
+            "type": "track_dangling"
+        },
+        {
+            "description": "Via is not connected or connected on only one layer",
+            "items": [
+                {
+                    "description": "Via [NET_C] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 120.0,
+                        "y": 100.0
+                    },
+                    "uuid": "424e71ba-90b9-4287-835a-410e3510db12"
+                }
+            ],
+            "severity": "warning",
+            "type": "via_dangling"
+        },
+        {
+            "description": "Via is not connected or connected on only one layer",
+            "items": [
+                {
+                    "description": "Via [NET_C] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 115.0,
+                        "y": 106.0
+                    },
+                    "uuid": "df431fc3-7c5e-4772-b3f8-33744514f439"
+                }
+            ],
+            "severity": "warning",
+            "type": "via_dangling"
+        },
+        {
+            "description": "Track has unconnected end",
+            "items": [
+                {
+                    "description": "Track [NET_D] on F.Cu, length 5.0000 mm",
+                    "pos": {
+                        "x": 130.0,
+                        "y": 90.0
+                    },
+                    "uuid": "ef30b2e2-bce5-4790-a3bd-a7a3fbd49b1d"
+                }
+            ],
+            "severity": "warning",
+            "type": "track_dangling"
+        },
+        {
+            "description": "Track has unconnected end",
+            "items": [
+                {
+                    "description": "Track [NET_C] on F.Cu, length 4.1750 mm",
+                    "pos": {
+                        "x": 95.0,
+                        "y": 110.0
+                    },
+                    "uuid": "d1e170f6-b422-47c0-8ce6-b93da98b577a"
+                }
+            ],
+            "severity": "warning",
+            "type": "track_dangling"
+        },
+        {
+            "description": "Track has unconnected end",
+            "items": [
+                {
+                    "description": "Track [NET_D] on F.Cu, length 8.0000 mm",
+                    "pos": {
+                        "x": 106.0,
+                        "y": 95.7
+                    },
+                    "uuid": "902f4b35-1c39-4403-b0cb-0d1df6fc1ee0"
+                }
+            ],
+            "severity": "warning",
+            "type": "track_dangling"
+        },
+        {
+            "description": "Via is not connected or connected on only one layer",
+            "items": [
+                {
+                    "description": "Via [NET_D] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 135.0,
+                        "y": 90.0
+                    },
+                    "uuid": "42ec32d3-901f-41be-9479-c1c9d36b8bf8"
+                }
+            ],
+            "severity": "warning",
+            "type": "via_dangling"
+        },
+        {
+            "description": "Via is not connected or connected on only one layer",
+            "items": [
+                {
+                    "description": "Via [NET_A] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 109.175,
+                        "y": 95.0
+                    },
+                    "uuid": "7de099fb-3753-4917-a9e9-ee98a48919fe"
+                }
+            ],
+            "severity": "warning",
+            "type": "via_dangling"
+        }
+    ]
+}

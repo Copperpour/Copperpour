@@ -330,7 +330,7 @@ In the `pcb_copper` toolset. A planned batch of straight tracks and through vias
 created in one KiCad commit.
 
 ```
-apply_copper(board, tracks?: [{start, end, width, layer, net}], vias?: [{position, drill, size, net}], dry_run?, expected_plan_revision?, allow_copper_conflicts?)
+apply_copper(board, tracks?: [{start, end, width, layer, net}], vias?: [{position, drill, size, net}], dry_run?, expected_plan_revision?, allow_copper_conflicts?, drc?, skip_creepage?)
 ```
 
 - Dry run first (the default), then apply with `dry_run: false` and the revision
@@ -339,8 +339,9 @@ apply_copper(board, tracks?: [{start, end, width, layer, net}], vias?: [{positio
   apply is refused before anything is sent to KiCad; send the arrays again
 - The dry run lists each item that would touch a pad, via, track or arc of another
   net, and the apply refuses those with `plan_blocked` unless
-  `allow_copper_conflicts: true`. Only contact is checked: `run_drc` checks
-  clearance after a save
+  `allow_copper_conflicts: true`. Only contact is checked: `drc: true` on the dry
+  run checks the plan with KiCad's DRC on a copy of the board, and `drc.findings`
+  lists each finding that names a planned item
 - One undo step, and the board is not saved: `save_project` saves it
 - One commit plus a read-back, not an atomic transaction: KiCad can store an item
   on the net of the copper it touches. Such a batch is removed again and refused
