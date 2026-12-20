@@ -1771,6 +1771,31 @@ mod tests {
             "{error:#}"
         );
 
+        // A GND entry with a via alone, or a wire alone, is refused too.
+        let (_dir, board, source, manifest) = unrouted_fixture(&["GND"]);
+        for (label, gnd) in [
+            (
+                "via",
+                "      (net GND\n        \
+                 (via copperpour_via_0001 1050000 -510000 (net GND) (type protect))\n      )\n",
+            ),
+            (
+                "wire",
+                "      (net GND\n        \
+                 (wire (path F.Cu 2500 1095000 -500000 1050000 -500000))\n      )\n",
+            ),
+        ] {
+            let ses = sample_ses()
+                .replace("GND", "VCC")
+                .replace("    (network_out\n", &format!("    (network_out\n{gnd}"));
+            let error = parse_import_plan(&board, &source, &manifest, &ses).unwrap_err();
+            assert!(
+                format!("{error:#}")
+                    .contains("SES routes net 'GND', which the export left out of routing"),
+                "{label}: {error:#}"
+            );
+        }
+
         let vcc_and_empty_gnd = sample_ses()
             .replace("GND", "VCC")
             .replace("    (network_out\n", "    (network_out\n      (net GND)\n");

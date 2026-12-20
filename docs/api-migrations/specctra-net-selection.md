@@ -21,8 +21,12 @@ the caller lists there. It sends them as if the caller had set them, so a
 Freerouting that does not apply the setting refuses the run. A caller's
 `router_settings.autorouter` that is not an object, or an
 `ignore_net_classes` that is not an array of names, is refused with
-`invalid_argument` when the DSN has such classes. Every response now names
-the ignored classes in `ignored_net_classes`, empty when there are none.
+`invalid_argument` when the DSN has such classes, as is such a DSN that does
+not parse. Classes are read only from the DSN's `(network (class …))`
+declarations. A finished run's response names them in
+`ignored_net_classes`, empty when the DSN has none. It doesn't list classes
+the caller ignores through `router_settings`, and an error response doesn't
+carry the field.
 
 A Freerouting older than 2.6.0 skips ignored classes only in its routing
 passes: its fanout and optimizer still put copper on those nets
@@ -33,9 +37,12 @@ before a job is created. A release that does not name its version is
 routed, and the import still refuses any copper on a left-out net.
 
 Freerouting still counts the open connections of the nets it ignores, so
-`unrouted_connections` is the board's count and `success` still means the
-board is complete. When nets were left out and the count is not zero, the
-message says it can include their connections.
+`unrouted_connections` is the board's count, and `success` is `false` while
+any connection is open, left-out nets included. When nets were left out and
+the count is not zero, the message says it can include their connections.
+As before this change, when Freerouting's log can't be read the count is
+`null` and `success` can be `true` though completeness wasn't checked; the
+message says so. Don't take `success` alone as proof the board is complete.
 
 The reverse manifest moves to schema 11, which lists the nets as
 `unrouted_nets` and names their class in each net's `class_name`.

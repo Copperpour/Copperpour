@@ -986,6 +986,24 @@ fn class_name(index: usize) -> String {
 /// `route_specctra_dsn` tells Freerouting to ignore every class named so.
 pub const UNROUTED_CLASS_PREFIX: &str = "copperpour_unrouted_";
 
+/// The classes of `dsn` that hold nets an export left out of routing: the
+/// names of its `(network (class NAME …))` declarations that start with
+/// [`UNROUTED_CLASS_PREFIX`], sorted, each once. Text in quoted names
+/// elsewhere in the DSN is not read as a declaration.
+pub fn unrouted_classes_in_dsn(dsn: &str) -> Result<Vec<String>> {
+    let root = native::parse_dsn_sexp(dsn)?;
+    let classes = root
+        .find("network")
+        .map(|network| network.find_all("class"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|class| class.get(1).and_then(SexpNode::as_str))
+        .filter(|name| name.starts_with(UNROUTED_CLASS_PREFIX))
+        .map(str::to_string)
+        .collect::<BTreeSet<_>>();
+    Ok(classes.into_iter().collect())
+}
+
 /// The DSN name of the class holding the `index`th rule group's nets that are
 /// left out of routing: the same rules, under a name the router ignores.
 fn unrouted_class_name(index: usize) -> String {
