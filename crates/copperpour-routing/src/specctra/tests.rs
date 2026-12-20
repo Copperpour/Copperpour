@@ -4231,6 +4231,11 @@ fn a_session_for_the_rust_dsn_of_a_board_with_a_hole_is_planned() {
     let board = temp.path().join("slot.kicad_pcb");
     std::fs::write(&board, FOOTPRINT_OUTLINE_SLOT).unwrap();
     let export = export_dsn(&board, FOOTPRINT_OUTLINE_SLOT, &native_fixture_rules()).unwrap();
+    // The fixture was written by v0.20.0; only the writer's own version may differ.
+    let dsn = dsn.replace(
+        "(host_version 0.20.0)",
+        &format!("(host_version {})", env!("CARGO_PKG_VERSION")),
+    );
     assert_eq!(export.dsn, dsn);
     assert_eq!(keepout_polygons(&export.dsn).len(), 1);
     let plan = crate::specctra_ses::parse_import_plan(

@@ -393,7 +393,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
 name = "copperpour"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "copperpour-core"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "copperpour-ipc"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "copperpour-sexp",
@@ -477,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "copperpour-render"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "image",
@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "copperpour-routing"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "copperpour-ipc",
@@ -505,7 +505,7 @@ dependencies = [
 
 [[package]]
 name = "copperpour-schematic-editor"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "copperpour-sexp",
  "tempfile",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "copperpour-sexp"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "dirs",
  "fs4",
@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "copperpour-tool-api"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -558,7 +558,7 @@ dependencies = [
 
 [[package]]
 name = "copperpour-tools-design"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "copperpour-ipc",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "copperpour-tools-fab"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "copperpour-ipc",
@@ -611,7 +611,7 @@ dependencies = [
 
 [[package]]
 name = "copperpour-tools-library"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "copperpour-ipc",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "copperpour-tools-pcb"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "copperpour-tools-schematic"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "copperpour-viewer"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "axum",
  "copperpour-schematic-editor",
