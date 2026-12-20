@@ -330,13 +330,17 @@ In the `pcb_copper` toolset. A planned batch of straight tracks and through vias
 created in one KiCad commit.
 
 ```
-apply_copper(board, tracks?: [{start, end, width, layer, net}], vias?: [{position, drill, size, net}], dry_run?, expected_plan_revision?)
+apply_copper(board, tracks?: [{start, end, width, layer, net}], vias?: [{position, drill, size, net}], dry_run?, expected_plan_revision?, allow_copper_conflicts?)
 ```
 
 - Dry run first (the default), then apply with `dry_run: false` and the revision
   it returned as `expected_plan_revision`. The apply can omit `tracks` and `vias`:
   the server keeps its last 8 dry-run plans. If it does not hold the plan, the
   apply is refused before anything is sent to KiCad; send the arrays again
+- The dry run lists each item that would touch a pad, via, track or arc of another
+  net, and the apply refuses those with `plan_blocked` unless
+  `allow_copper_conflicts: true`. Only contact is checked: `run_drc` checks
+  clearance after a save
 - One undo step, and the board is not saved: `save_project` saves it
 - One commit plus a read-back, not an atomic transaction: KiCad can store an item
   on the net of the copper it touches. Such a batch is removed again and refused
