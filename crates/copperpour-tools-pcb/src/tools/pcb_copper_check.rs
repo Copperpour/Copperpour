@@ -19,6 +19,12 @@
 //! `transform_pcb_items` moves vias, tracks and arcs with the footprints
 //! (#652), so [`check_live_with_copper`] also tests the pads of the footprints
 //! that stay against that copper where it is planned to go.
+//!
+//! `apply_copper` plans tracks and vias that are not on the board yet (#1699):
+//! [`check_planned`] tests each against the same pad outlines of other nets on
+//! its layers, and against the vias, tracks and arcs of other nets. Again only
+//! contact counts: not clearance, holes, zones or rule areas, and the items of
+//! one batch are not tested against each other.
 
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
@@ -601,17 +607,7 @@ fn test_copper(
         return Ok(check);
     }
 
-    let copper: Vec<BoardLayer> = client
-        .get_enabled_layers_in(document.clone())?
-        .layers
-        .iter()
-        .filter_map(|layer| BoardLayer::try_from(layer.id).ok())
-        .filter(|layer| is_copper_layer(*layer))
-        .collect();
-    anyhow::ensure!(
-        !copper.is_empty(),
-        "KiCad reported no enabled copper layer on this board"
-    );
+    let copper = enabled_copper(client, &document)?;
 
     let mut vias = inventory::<kiapi::board::types::Via>(
         client,
@@ -647,59 +643,23 @@ fn test_copper(
     check.arc_count = arcs.len();
     let staying = staying_poses(client, &document, footprints, &check.poses, moved, &copper)?;
 
-    // `GetPadShapeAsPolygon` answers for layers a pad has no copper on, so
-    // presence decides which layers hold copper. A pair KiCad leaves out or
-    // calls unknown does not exclude a layer the pad lists: a needless test,
-    // never a missed one.
-    //
-    // Presence is stale right after KiCad's native `FlipItems`: in the live
-    // capture behind #1287 (`issue_1287_footprints.ipc.bin`) the footprint,
-    // its layer, and each pad's padstack layers are on B.Cu while presence
-    // still answers F.Cu present and B.Cu not present, and it keeps doing so
-    // until the board is saved and reloaded. A pad KiCad calls present on a
-    // layer its own padstack does not list therefore has an unusable
-    // presence answer, and its listed layers decide alone. Where presence
-    // does not contradict the padstack, both must agree, so a shape KiCad
-    // removes on an unconnected layer stays excluded.
     let via_ids: Vec<String> = vias.iter().map(|via| kiid(&via.id)).collect();
     let moved_via_ids: Vec<String> = moved.vias.iter().map(|via| kiid(&via.id)).collect();
-    let mut ids: Vec<String> = check
+    let pads: Vec<&PadCopper> = check
         .poses
         .iter()
         .chain(&staying)
-        .flat_map(|pose| pose.pads.iter().map(|pad| pad.kiid.clone()))
+        .flat_map(|pose| &pose.pads)
         .collect();
-    ids.extend(via_ids.iter().chain(&moved_via_ids).cloned());
-    let presence = client.check_padstack_presence_in(document.clone(), &ids, &copper)?;
-    let present = |id: &str, layer: BoardLayer| {
-        presence.get(&(id.to_string(), layer as i32))
-            != Some(&kiapi::board::commands::PadstackPresence::PspNotPresent)
-    };
-    let stale_presence: HashSet<String> = check
-        .poses
-        .iter()
-        .chain(&staying)
-        .flat_map(|pose| pose.pads.iter())
-        .filter(|pad| {
-            // A pad with no listed layers has only presence to go by.
-            !pad.copper_layers.is_empty()
-                && copper.iter().any(|&layer| {
-                    presence.get(&(pad.kiid.clone(), layer as i32))
-                        == Some(&kiapi::board::commands::PadstackPresence::PspPresent)
-                        && !pad.copper_layers.contains(&layer)
-                })
-        })
-        .map(|pad| pad.kiid.clone())
-        .collect();
-    let present_pad = |pad: &PadCopper, layer: BoardLayer| {
-        if pad.copper_layers.is_empty() {
-            present(&pad.kiid, layer)
-        } else if stale_presence.contains(&pad.kiid) {
-            pad.copper_layers.contains(&layer)
-        } else {
-            pad.copper_layers.contains(&layer) && present(&pad.kiid, layer)
-        }
-    };
+    let presence = Presence::read(
+        client,
+        &document,
+        &pads,
+        via_ids.iter().chain(&moved_via_ids),
+        &copper,
+    )?;
+    let present = |id: &str, layer: BoardLayer| presence.on(id, layer);
+    let present_pad = |pad: &PadCopper, layer: BoardLayer| presence.pad_on(pad, layer);
     // The copper on `layer` of the given vias, tracks and arcs.
     let obstacles_on = |layer: BoardLayer,
                         vias: &[kiapi::board::types::Via],
@@ -801,7 +761,7 @@ fn test_copper(
                 ring_contains(&held.rings[0], pad.position)
             };
             if pose.mirror_about_y_nm.is_some() {
-                if stale_presence.contains(&pad.kiid) || !covered {
+                if presence.stale.contains(&pad.kiid) || !covered {
                     anyhow::bail!(
                         "KiCad still answers {} pad {} on {layer_name} as before an earlier \
                          flip, so where this flip puts it cannot be read; save the board and \
@@ -811,12 +771,7 @@ fn test_copper(
                     );
                 }
             } else if !covered {
-                anyhow::bail!(
-                    "KiCad's outline of {} pad {} on {layer_name} misses its live position; \
-                     save the board and reopen it in KiCad, then retry",
-                    pose.reference,
-                    pad.number
-                );
+                return Err(stale_outline(&pose.reference, pad, &layer_name));
             }
             for xform in &pose.xforms {
                 transform_polygon(&mut outline, xform);
@@ -866,14 +821,8 @@ fn test_copper(
 }
 
 /// The footprints that stay, where they stand, whose pads could touch
-/// `moved`: KiCad's box of each footprint (`GetBoundingBox`, without its
-/// text) grown by the touch tolerance must meet the box of a moved item's
-/// copper. That narrowing never drops a pad that could touch: a footprint's
-/// box holds every pad's box (`pcbnew/footprint.cpp:1802-1803` at 10.0.6), a
-/// pad's box its shape on every layer (`pcbnew/pad.cpp:1108-1140`), and the
-/// outline the test reads is drawn inside that shape (`ERROR_INSIDE`,
-/// `pcbnew/api/api_handler_pcb.cpp:1302-1303`); the moved copper's box is
-/// taken from the capsules the test itself uses, at their widest layer.
+/// `moved` ([`footprints_meeting`]); the moved copper's box is taken from the
+/// capsules the test itself uses, at their widest layer.
 fn staying_poses(
     client: &KiCadIpcClient,
     document: &DocumentSpecifier,
@@ -897,9 +846,47 @@ fn staying_poses(
     for arc in &moved.arcs {
         reach.push(arc_obstacle(arc)?);
     }
-    let reach: Vec<(Point, Point)> = reach
+    let capsules: Vec<Capsule> = reach
         .iter()
-        .flat_map(|obstacle| &obstacle.capsules)
+        .flat_map(|obstacle| obstacle.capsules.iter().copied())
+        .collect();
+    let moving: HashSet<&str> = poses.iter().map(|pose| pose.reference.as_str()).collect();
+    let staying: Vec<_> = footprints
+        .iter()
+        .filter(|footprint| !moving.contains(footprint_reference(footprint)))
+        .collect();
+    let mut near = Vec::new();
+    for footprint in footprints_meeting(client, document, staying, &capsules)? {
+        let reference = footprint_reference(footprint).to_string();
+        let held = Pose::held_by(footprint);
+        near.push(PlannedPose {
+            pads: pads_of(footprint, &reference)?,
+            reference,
+            current: held,
+            target: held,
+            xforms: Vec::new(),
+            mirror_about_y_nm: None,
+        });
+    }
+    Ok(near)
+}
+
+/// Of `footprints`, those whose pads could touch one of `capsules`: KiCad's
+/// box of the footprint (`GetBoundingBox`, without its text) must meet the
+/// capsule's box grown by the touch tolerance. That narrowing never drops a
+/// pad that could touch: a footprint's box holds every pad's box
+/// (`pcbnew/footprint.cpp:1802-1803` at 10.0.6), a pad's box its shape on
+/// every layer (`pcbnew/pad.cpp:1108-1140`), and the outline the test reads
+/// is drawn inside that shape (`ERROR_INSIDE`,
+/// `pcbnew/api/api_handler_pcb.cpp:1302-1303`).
+fn footprints_meeting<'a>(
+    client: &KiCadIpcClient,
+    document: &DocumentSpecifier,
+    footprints: Vec<&'a kiapi::board::types::FootprintInstance>,
+    capsules: &[Capsule],
+) -> anyhow::Result<Vec<&'a kiapi::board::types::FootprintInstance>> {
+    let reach: Vec<(Point, Point)> = capsules
+        .iter()
         .map(|capsule| {
             let grow = capsule.radius_nm + TOUCH_TOLERANCE_NM;
             (
@@ -914,18 +901,13 @@ fn staying_poses(
             )
         })
         .collect();
-    let moving: HashSet<&str> = poses.iter().map(|pose| pose.reference.as_str()).collect();
-    let staying: Vec<_> = footprints
-        .iter()
-        .filter(|footprint| !moving.contains(footprint_reference(footprint)))
-        .collect();
-    let ids: Vec<String> = staying
+    let ids: Vec<String> = footprints
         .iter()
         .map(|footprint| kiid(&footprint.id))
         .collect();
     let boxes = client.get_item_boxes_in(document.clone(), &ids)?;
     let mut near = Vec::new();
-    for (footprint, id) in staying.into_iter().zip(&ids) {
+    for (footprint, id) in footprints.into_iter().zip(&ids) {
         let bounds = boxes
             .get(id)
             .with_context(|| format!("KiCad gave no box for footprint {id}"))?;
@@ -937,19 +919,335 @@ fn staying_poses(
             low.0 <= at.0 + size.0 && at.0 <= high.0 && low.1 <= at.1 + size.1 && at.1 <= high.1
         };
         if reach.iter().any(meets) {
-            let reference = footprint_reference(footprint).to_string();
-            let held = Pose::held_by(footprint);
-            near.push(PlannedPose {
-                pads: pads_of(footprint, &reference)?,
-                reference,
-                current: held,
-                target: held,
-                xforms: Vec::new(),
-                mirror_about_y_nm: None,
-            });
+            near.push(footprint);
         }
     }
     Ok(near)
+}
+
+/// A track or via `apply_copper` plans: the request's name for it
+/// (`tracks[1]`), its net, the copper layers it spans and its copper there. A
+/// via's pad is its planned size on every layer of its drill span.
+pub(crate) struct PlannedCopper {
+    item: String,
+    kind: &'static str,
+    net: String,
+    /// The first and last copper layer it has copper on, in KiCad's order
+    /// (`BL_F_Cu`, `BL_In1_Cu` … `BL_In30_Cu`, `BL_B_Cu` ascend).
+    span: (BoardLayer, BoardLayer),
+    capsule: Capsule,
+}
+
+impl PlannedCopper {
+    pub(crate) fn track(
+        item: String,
+        start: (i64, i64),
+        end: (i64, i64),
+        width_nm: i64,
+        layer: BoardLayer,
+        net: &str,
+    ) -> Self {
+        Self {
+            item,
+            kind: "track",
+            net: net.to_string(),
+            span: (layer, layer),
+            capsule: Capsule {
+                a: (start.0 as f64, start.1 as f64),
+                b: (end.0 as f64, end.1 as f64),
+                radius_nm: width_nm as f64 / 2.0,
+            },
+        }
+    }
+
+    /// A via; `span` is its drill's ends, the one nearer F.Cu first.
+    pub(crate) fn via(
+        item: String,
+        position: (i64, i64),
+        size_nm: i64,
+        span: (BoardLayer, BoardLayer),
+        net: &str,
+    ) -> Self {
+        let center = (position.0 as f64, position.1 as f64);
+        Self {
+            item,
+            kind: "via",
+            net: net.to_string(),
+            span,
+            capsule: Capsule {
+                a: center,
+                b: center,
+                radius_nm: size_nm as f64 / 2.0,
+            },
+        }
+    }
+
+    fn on(&self, layer: BoardLayer) -> bool {
+        (self.span.0 as i32..=self.span.1 as i32).contains(&(layer as i32))
+    }
+
+    fn conflict(&self, layer: &str, with: Touched) -> PlannedConflict {
+        PlannedConflict {
+            planned: self.item.clone(),
+            planned_kind: self.kind,
+            planned_net: self.net.clone(),
+            layer: layer.to_string(),
+            item_kind: with.kind,
+            item_uuid: with.uuid,
+            item_net: with.net,
+            item_reference: with.reference,
+            item_pad: with.pad,
+        }
+    }
+}
+
+/// The board copper a planned item touches.
+struct Touched {
+    kind: &'static str,
+    uuid: String,
+    net: String,
+    reference: Option<String>,
+    pad: Option<String>,
+}
+
+/// A planned track or via that would touch copper of another net. `item_*`
+/// is the board's copper, as in [`CopperConflict`]; for a pad, its footprint's
+/// reference and its number too.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct PlannedConflict {
+    planned: String,
+    planned_kind: &'static str,
+    planned_net: String,
+    layer: String,
+    item_kind: &'static str,
+    item_uuid: String,
+    item_net: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    item_reference: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    item_pad: Option<String>,
+}
+
+impl PlannedConflict {
+    fn describe(&self) -> String {
+        let item = match (&self.item_reference, &self.item_pad) {
+            (Some(reference), Some(pad)) => format!("{reference} pad {pad}"),
+            _ => format!("{} {}", self.item_kind, self.item_uuid),
+        };
+        format!(
+            "{} ({} on {}) touches {item} ({}) on {}",
+            self.planned,
+            self.planned_kind,
+            self.planned_net,
+            net_label(&self.item_net),
+            self.layer
+        )
+    }
+}
+
+/// What the check found for a planned batch, and what it read to find it.
+pub(crate) struct PlannedCheck {
+    conflicts: Vec<PlannedConflict>,
+    pad_count: usize,
+    layers: Vec<String>,
+    via_count: usize,
+    track_count: usize,
+    arc_count: usize,
+}
+
+impl PlannedCheck {
+    pub(crate) fn conflict_count(&self) -> usize {
+        self.conflicts.len()
+    }
+
+    pub(crate) fn has_conflicts(&self) -> bool {
+        !self.conflicts.is_empty()
+    }
+
+    /// The `copper_check` object of a response, in the placement tools' form.
+    pub(crate) fn report(&self) -> Value {
+        json!({
+            "status": if self.has_conflicts() { "conflicts" } else { "clear" },
+            "conflict_count": self.conflicts.len(),
+            "conflicts": self.conflicts,
+            "coverage": {
+                "pad_count": self.pad_count,
+                "layers": self.layers,
+                "via_count": self.via_count,
+                "track_count": self.track_count,
+                "arc_count": self.arc_count,
+            },
+        })
+    }
+
+    /// Each conflict in words, as a refusal's reasons name it.
+    pub(crate) fn conflict_reasons(&self) -> Vec<String> {
+        self.conflicts
+            .iter()
+            .map(PlannedConflict::describe)
+            .collect()
+    }
+}
+
+/// Test `planned` against the board KiCad holds: each item against the pads
+/// of other nets on its layers, with KiCad's own outlines, and against the
+/// vias, tracks and arcs of other nets. Reads only. A check that cannot
+/// complete is Copperpour's `check_incomplete` refusal, but KiCad turning a
+/// read away as busy keeps its retry guidance.
+pub(crate) fn check_planned(
+    client: &KiCadIpcClient,
+    document: DocumentSpecifier,
+    planned: &[PlannedCopper],
+) -> anyhow::Result<PlannedCheck> {
+    test_planned(client, document, planned).map_err(|error| {
+        if copperpour_ipc::ApiStatusError::refused_before_any_change(&error).is_some() {
+            return error;
+        }
+        let refusal =
+            PreflightRefusal::check_incomplete("the copper check could not complete", &error);
+        error.context(refusal)
+    })
+}
+
+fn test_planned(
+    client: &KiCadIpcClient,
+    document: DocumentSpecifier,
+    planned: &[PlannedCopper],
+) -> anyhow::Result<PlannedCheck> {
+    let copper = enabled_copper(client, &document)?;
+    let footprints = inventory::<kiapi::board::types::FootprintInstance>(
+        client,
+        &document,
+        Kot::KotPcbFootprint,
+        "kiapi.board.types.FootprintInstance",
+        |footprint| footprint.id.as_ref(),
+    )?;
+    let vias = inventory::<kiapi::board::types::Via>(
+        client,
+        &document,
+        Kot::KotPcbVia,
+        "kiapi.board.types.Via",
+        |via| via.id.as_ref(),
+    )?;
+    let tracks = inventory::<kiapi::board::types::Track>(
+        client,
+        &document,
+        Kot::KotPcbTrace,
+        "kiapi.board.types.Track",
+        |track| track.id.as_ref(),
+    )?;
+    let arcs = inventory::<kiapi::board::types::Arc>(
+        client,
+        &document,
+        Kot::KotPcbArc,
+        "kiapi.board.types.Arc",
+        |arc| arc.id.as_ref(),
+    )?;
+
+    let capsules: Vec<Capsule> = planned.iter().map(|item| item.capsule).collect();
+    let mut pads = Vec::new();
+    for footprint in footprints_meeting(client, &document, footprints.iter().collect(), &capsules)?
+    {
+        let reference = footprint_reference(footprint);
+        for pad in pads_of(footprint, reference)? {
+            pads.push((reference.to_string(), pad));
+        }
+    }
+    let via_ids: Vec<String> = vias.iter().map(|via| kiid(&via.id)).collect();
+    let pad_refs: Vec<&PadCopper> = pads.iter().map(|(_, pad)| pad).collect();
+    let presence = Presence::read(client, &document, &pad_refs, &via_ids, &copper)?;
+
+    // Each conflict with the planned item and layer it is found for, so the
+    // report follows the plan's order.
+    let mut found = Vec::new();
+    let mut tested_pads = HashSet::new();
+    let mut layers = Vec::new();
+    for (layer_index, &layer) in copper.iter().enumerate() {
+        let on_layer: Vec<(usize, &PlannedCopper)> = planned
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.on(layer))
+            .collect();
+        if on_layer.is_empty() {
+            continue;
+        }
+        let layer_name = layer_label(layer);
+        layers.push(layer_name.clone());
+
+        let present: Vec<&(String, PadCopper)> = pads
+            .iter()
+            .filter(|(_, pad)| presence.pad_on(pad, layer))
+            .collect();
+        let ids: Vec<String> = present.iter().map(|(_, pad)| pad.kiid.clone()).collect();
+        let outlines = client.get_pad_shapes_as_polygons_in(document.clone(), &ids, layer)?;
+        for ((reference, pad), outline) in present.into_iter().zip(outlines) {
+            let region = Region::from_polygon(&outline).with_context(|| {
+                format!(
+                    "KiCad's outline of {reference} pad {} on {layer_name}",
+                    pad.number
+                )
+            })?;
+            if pad.centred && !ring_contains(&region.rings[0], pad.position) {
+                return Err(stale_outline(reference, pad, &layer_name));
+            }
+            tested_pads.insert(pad.kiid.clone());
+            for &(index, item) in &on_layer {
+                if same_net(&pad.net, &item.net) || !region.touches(&item.capsule) {
+                    continue;
+                }
+                let with = Touched {
+                    kind: "pad",
+                    uuid: pad.kiid.clone(),
+                    net: pad.net.clone(),
+                    reference: Some(reference.clone()),
+                    pad: Some(pad.number.clone()),
+                };
+                found.push(((index, layer_index), item.conflict(&layer_name, with)));
+            }
+        }
+
+        let mut obstacles = Vec::new();
+        for (via, id) in vias.iter().zip(&via_ids) {
+            if presence.on(id, layer) {
+                obstacles.push(via_obstacle(via, layer)?);
+            }
+        }
+        for track in tracks.iter().filter(|track| track.layer == layer as i32) {
+            obstacles.push(track_obstacle(track)?);
+        }
+        for arc in arcs.iter().filter(|arc| arc.layer == layer as i32) {
+            obstacles.push(arc_obstacle(arc)?);
+        }
+        for &(index, item) in &on_layer {
+            for obstacle in &obstacles {
+                let touches = obstacle
+                    .capsules
+                    .iter()
+                    .any(|capsule| capsule.touches(&item.capsule));
+                if same_net(&obstacle.net, &item.net) || !touches {
+                    continue;
+                }
+                let with = Touched {
+                    kind: obstacle.kind,
+                    uuid: obstacle.uuid.clone(),
+                    net: obstacle.net.clone(),
+                    reference: None,
+                    pad: None,
+                };
+                found.push(((index, layer_index), item.conflict(&layer_name, with)));
+            }
+        }
+    }
+    // Stable, so pads come before other copper for one item on one layer.
+    found.sort_by_key(|(order, _)| *order);
+    Ok(PlannedCheck {
+        conflicts: found.into_iter().map(|(_, conflict)| conflict).collect(),
+        pad_count: tested_pads.len(),
+        layers,
+        via_count: vias.len(),
+        track_count: tracks.len(),
+        arc_count: arcs.len(),
+    })
 }
 
 /// Resolve each request against the footprint it names, as the placement
@@ -1176,6 +1474,93 @@ fn inventory<M: Message + Default>(
         .collect())
 }
 
+/// The board's enabled copper layers, as KiCad orders them.
+fn enabled_copper(
+    client: &KiCadIpcClient,
+    document: &DocumentSpecifier,
+) -> anyhow::Result<Vec<BoardLayer>> {
+    let copper: Vec<BoardLayer> = client
+        .get_enabled_layers_in(document.clone())?
+        .layers
+        .iter()
+        .filter_map(|layer| BoardLayer::try_from(layer.id).ok())
+        .filter(|layer| is_copper_layer(*layer))
+        .collect();
+    anyhow::ensure!(
+        !copper.is_empty(),
+        "KiCad reported no enabled copper layer on this board"
+    );
+    Ok(copper)
+}
+
+/// Which copper layers hold each pad's and via's copper.
+///
+/// `GetPadShapeAsPolygon` answers for layers a pad has no copper on, so
+/// presence decides which layers hold copper. A pair KiCad leaves out or
+/// calls unknown does not exclude a layer the pad lists: a needless test,
+/// never a missed one.
+///
+/// Presence is stale right after KiCad's native `FlipItems`: in the live
+/// capture behind #1287 (`issue_1287_footprints.ipc.bin`) the footprint,
+/// its layer, and each pad's padstack layers are on B.Cu while presence
+/// still answers F.Cu present and B.Cu not present, and it keeps doing so
+/// until the board is saved and reloaded. A pad KiCad calls present on a
+/// layer its own padstack does not list therefore has an unusable
+/// presence answer, and its listed layers decide alone. Where presence
+/// does not contradict the padstack, both must agree, so a shape KiCad
+/// removes on an unconnected layer stays excluded.
+struct Presence {
+    answers: std::collections::HashMap<(String, i32), kiapi::board::commands::PadstackPresence>,
+    /// The pads whose presence answer is stale.
+    stale: HashSet<String>,
+}
+
+impl Presence {
+    /// KiCad's answer for `pads` and the vias with KIIDs `vias`, on `copper`.
+    fn read<'a>(
+        client: &KiCadIpcClient,
+        document: &DocumentSpecifier,
+        pads: &[&PadCopper],
+        vias: impl IntoIterator<Item = &'a String>,
+        copper: &[BoardLayer],
+    ) -> anyhow::Result<Self> {
+        let mut ids: Vec<String> = pads.iter().map(|pad| pad.kiid.clone()).collect();
+        ids.extend(vias.into_iter().cloned());
+        let answers = client.check_padstack_presence_in(document.clone(), &ids, copper)?;
+        let stale = pads
+            .iter()
+            .filter(|pad| {
+                // A pad with no listed layers has only presence to go by.
+                !pad.copper_layers.is_empty()
+                    && copper.iter().any(|&layer| {
+                        answers.get(&(pad.kiid.clone(), layer as i32))
+                            == Some(&kiapi::board::commands::PadstackPresence::PspPresent)
+                            && !pad.copper_layers.contains(&layer)
+                    })
+            })
+            .map(|pad| pad.kiid.clone())
+            .collect();
+        Ok(Self { answers, stale })
+    }
+
+    /// Whether the pad or via with KIID `id` may hold copper on `layer`.
+    fn on(&self, id: &str, layer: BoardLayer) -> bool {
+        self.answers.get(&(id.to_string(), layer as i32))
+            != Some(&kiapi::board::commands::PadstackPresence::PspNotPresent)
+    }
+
+    /// Whether `pad` holds copper on `layer`.
+    fn pad_on(&self, pad: &PadCopper, layer: BoardLayer) -> bool {
+        if pad.copper_layers.is_empty() {
+            self.on(&pad.kiid, layer)
+        } else if self.stale.contains(&pad.kiid) {
+            pad.copper_layers.contains(&layer)
+        } else {
+            pad.copper_layers.contains(&layer) && self.on(&pad.kiid, layer)
+        }
+    }
+}
+
 fn kiid(id: &Option<kiapi::common::types::Kiid>) -> String {
     id.as_ref().map(|id| id.value.clone()).unwrap_or_default()
 }
@@ -1215,6 +1600,31 @@ struct Capsule {
     a: Point,
     b: Point,
     radius_nm: f64,
+}
+
+impl Capsule {
+    /// Whether the two capsules' copper share any point. Touching counts; a
+    /// gap of a nanometre does not. Boxes apart by more than the reach are
+    /// rejected first, as in [`Region::touches`], since a batch is tested
+    /// against every via, track and arc on its layers.
+    fn touches(&self, other: &Capsule) -> bool {
+        let reach = self.radius_nm + other.radius_nm + TOUCH_TOLERANCE_NM;
+        let span = |capsule: &Capsule| {
+            (
+                (capsule.a.0.min(capsule.b.0), capsule.a.1.min(capsule.b.1)),
+                (capsule.a.0.max(capsule.b.0), capsule.a.1.max(capsule.b.1)),
+            )
+        };
+        let ((lo, hi), (other_lo, other_hi)) = (span(self), span(other));
+        if other_lo.0 - reach > hi.0
+            || other_hi.0 + reach < lo.0
+            || other_lo.1 - reach > hi.1
+            || other_hi.1 + reach < lo.1
+        {
+            return false;
+        }
+        segment_distance(self.a, self.b, other.a, other.b) <= reach
+    }
 }
 
 fn net_name(net: &Option<kiapi::board::types::Net>) -> String {
@@ -1464,6 +1874,16 @@ impl Region {
     }
 }
 
+/// The refusal for an outline of a centred pad, `pad` of `reference`, that
+/// misses where KiCad holds the pad: KiCad answered a stale outline.
+fn stale_outline(reference: &str, pad: &PadCopper, layer_name: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "KiCad's outline of {reference} pad {} on {layer_name} misses its live position; save \
+         the board and reopen it in KiCad, then retry",
+        pad.number
+    )
+}
+
 /// Whether `(px, py)` is inside the closed `ring`, even-odd.
 fn ring_contains(ring: &[Point], (px, py): Point) -> bool {
     let Some(&last) = ring.last() else {
@@ -1577,6 +1997,38 @@ mod geometry_tests {
         let diagonal = 400_000.0 + 300_000.0 / std::f64::consts::SQRT_2;
         assert!(square_pad().touches(&via(diagonal, diagonal, 600_000.0)));
         assert!(!square_pad().touches(&via(diagonal + 1.0, diagonal + 1.0, 600_000.0)));
+    }
+
+    #[test]
+    fn copper_touches_copper_at_their_half_widths_and_not_a_nanometre_further() {
+        let along = track((0.0, 0.0), (1e6, 0.0), 250_000.0);
+        let beside = |y: f64| track((0.0, y), (1e6, y), 250_000.0);
+        assert!(along.touches(&beside(250_000.0)), "touching");
+        assert!(!along.touches(&beside(250_001.0)), "near miss");
+        // A via past a track's end reaches it at the track's round end.
+        assert!(along.touches(&via(1_425_000.0, 0.0, 600_000.0)));
+        assert!(!along.touches(&via(1_425_001.0, 0.0, 600_000.0)));
+        // Off the end's corner the boxes meet and the copper need not: 424 264
+        // nm from the end touches, 425 678 nm does not.
+        assert!(along.touches(&via(1_300_000.0, 300_000.0, 600_000.0)));
+        assert!(!along.touches(&via(1_301_000.0, 301_000.0, 600_000.0)));
+    }
+
+    #[test]
+    fn a_planned_via_is_on_each_layer_of_its_span_and_no_other() {
+        let blind = PlannedCopper::via(
+            "vias[0]".to_string(),
+            (0, 0),
+            600_000,
+            (BoardLayer::BlFCu, BoardLayer::BlIn2Cu),
+            "NET_A",
+        );
+        for layer in [BoardLayer::BlFCu, BoardLayer::BlIn1Cu, BoardLayer::BlIn2Cu] {
+            assert!(blind.on(layer), "{layer:?}");
+        }
+        for layer in [BoardLayer::BlIn3Cu, BoardLayer::BlBCu] {
+            assert!(!blind.on(layer), "{layer:?}");
+        }
     }
 
     #[test]

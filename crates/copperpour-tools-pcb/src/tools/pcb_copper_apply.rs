@@ -12,6 +12,12 @@
 //! the revision, and may name the plan by it alone: the server keeps its last
 //! few dry runs' plans (#1018).
 //!
+//! The dry run and the apply alike then test every item against the copper on
+//! the board (#1699, [`pcb_copper_check::check_planned`]): a track or via that
+//! would touch a pad, via, track or arc of another net is reported, and an
+//! apply with any is refused before anything is sent unless the caller allows
+//! it. Only contact counts; clearance, holes, zones and rule areas are DRC's.
+//!
 //! An apply is one commit plus a read-back, not an atomic transaction. KiCad
 //! answers `CreateItems` per item, and its answer echoes the request: it names
 //! the requested net even for an item it then stores on the net of the copper
@@ -25,10 +31,11 @@
 
 use crate::hex::encode_hex;
 use crate::mcp::error::ToolErrorKind;
-use crate::mcp::protocol::CallToolResult;
+use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::tool;
 use crate::tools::footprint_graphics::point_schema;
 use crate::tools::pcb_board_outline::{beyond_board_limit, board_coordinate_nm, mm_text};
+use crate::tools::pcb_copper_check::{self, PlannedCheck, PlannedCopper};
 use crate::tools::{
     BoardAccess, BoardBinding, ContextInternals, ToolContext, ToolDef, get_path, invalid_arg,
     ipc_failure_result, with_bound_board_ipc_classified,
@@ -121,7 +128,14 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          anything is written: a net the board does not have (an empty net is refused, never bound to no \
          net), a layer that is not a copper layer of the board, a width, drill or size of zero \
          or less, a drill not smaller than its via, a via span that is not its via_type's, a \
-         zero-length track, an empty plan, a missing or stale revision. KiCad answers per item \
+         zero-length track, an empty plan, a missing or stale revision. Then the dry run and \
+         the apply test every item against the copper on the board: a track or via that would \
+         touch a pad (KiCad's own outline), via, track or arc of another net is listed in \
+         copper_check, and an apply with any is refused as plan_blocked before anything is \
+         sent, unless allow_copper_conflicts is true; a check that cannot complete is \
+         plan_blocked. Only contact with those counts, not clearance, holes, zones, copper \
+         graphic shapes or text, or rule areas, and the items of one batch are not tested \
+         against each other: run_drc checks those after a save. KiCad answers per item \
          and can store an item on the net of the copper it touches, so this \
          is one commit plus a read-back, not an atomic transaction: every created item is read \
          back by UUID after the commit and the response comes from that read-back. If KiCad \
@@ -129,7 +143,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          and the call fails with plan_blocked naming each item and the net KiCad chose; if \
          KiCad created only some items, the commit is dropped and the call fails. A removal \
          that cannot be confirmed returns mutation_outcome_uncertain with the UUIDs to inspect. \
-         Copper already on the board is not matched or skipped; no arcs.",
+         An item equal to copper already on the board is not matched or skipped; no arcs.",
         json!({
             "type": "object",
             "properties": {
@@ -160,6 +174,11 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 "expected_plan_revision": {
                     "type": "string",
                     "description": "Required when dry_run is false: the plan_revision of a current dry run. With tracks and vias omitted, the apply takes that dry run's plan from this server process"
+                },
+                "allow_copper_conflicts": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Apply even when an item would touch a pad, via, track or arc of another net, for a caller that removes that copper next. The conflicts are still reported, and an item KiCad stores on another net still removes the whole batch. This cannot override a check that cannot complete (plan_blocked)"
                 }
             },
             "required": ["board"],
@@ -845,6 +864,30 @@ impl Plan {
         tracks.chain(vias).collect()
     }
 
+    /// The items as the copper check tests them, in the order they are sent.
+    fn planned_copper(&self) -> Vec<PlannedCopper> {
+        let tracks = self.tracks.iter().enumerate().map(|(index, (track, _))| {
+            PlannedCopper::track(
+                format!("tracks[{index}]"),
+                track.start,
+                track.end,
+                track.width,
+                track.layer,
+                &track.net,
+            )
+        });
+        let vias = self.vias.iter().enumerate().map(|(index, (via, _))| {
+            PlannedCopper::via(
+                format!("vias[{index}]"),
+                via.position,
+                via.size,
+                via.span(),
+                &via.net,
+            )
+        });
+        tracks.chain(vias).collect()
+    }
+
     /// The `CreateItems` payload, in exact nanometres: the builders take
     /// millimetres, so the plan's nanometre geometry is set after them rather
     /// than converted back and forth.
@@ -1157,6 +1200,46 @@ fn uncertain(board_path: &Path, reason: String, kiids: &[String]) -> CallToolRes
     )
 }
 
+/// The copper check found conflicts the caller did not allow. Nothing was
+/// sent to KiCad but reads.
+fn conflicts_refused(check: &PlannedCheck) -> CallToolResult {
+    let reasons = check.conflict_reasons();
+    let more = reasons.len().saturating_sub(LISTED_FAULTS);
+    let message = format!(
+        "apply_copper refused: {count} copper conflict{plural}: {listed}{more}. Nothing was \
+         written. KiCad can store a track or via that touches a pad on the pad's net, and copper \
+         of two nets that touch is one short. Move those items clear, or pass \
+         allow_copper_conflicts: true to apply anyway and remove that copper next.",
+        count = reasons.len(),
+        plural = if reasons.len() == 1 { "" } else { "s" },
+        listed = reasons
+            .iter()
+            .take(LISTED_FAULTS)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("; "),
+        more = if more > 0 {
+            format!("; and {more} more")
+        } else {
+            String::new()
+        },
+    );
+    let body = json!({
+        "message": message,
+        "error": ToolErrorKind::PlanBlocked {
+            operation: "apply_copper".to_string(),
+            reasons,
+        },
+        "copper_check": check.report(),
+    });
+    CallToolResult {
+        content: vec![ToolContent::Text {
+            text: body.to_string(),
+        }],
+        is_error: true,
+    }
+}
+
 // ─── The handler ──────────────────────────────────────────────────────────────
 
 async fn handle_apply_copper(
@@ -1173,6 +1256,11 @@ async fn handle_apply_copper(
         Value::Null => None,
         Value::String(revision) => Some(revision.clone()),
         _ => return Ok(invalid_arg("expected_plan_revision", "must be a string")),
+    };
+    let allow_copper_conflicts = match &args["allow_copper_conflicts"] {
+        Value::Null => false,
+        Value::Bool(allow) => *allow,
+        _ => return Ok(invalid_arg("allow_copper_conflicts", "must be a boolean")),
     };
     if !dry_run && expected.is_none() {
         return Ok(CallToolResult::error_kind(
@@ -1224,6 +1312,7 @@ async fn handle_apply_copper(
             &request,
             expected.as_deref().filter(|_| !dry_run),
             dry_run.then_some(&*kept),
+            allow_copper_conflicts,
         )
     })
     .await?;
@@ -1232,13 +1321,23 @@ async fn handle_apply_copper(
         Ok(BoardBinding::Unserved { absence, message }) => {
             crate::tools::ipc_unserved_result(absence, &message)
         }
+        // Copperpour's own refusal: the copper check could not complete.
+        Err(copperpour_ipc::IpcFailure::Preflight(refusal)) => {
+            let kind = crate::tools::pcb_board::preflight_refusal_kind(
+                "apply_copper",
+                &refusal,
+                |_, name| name.to_string(),
+            );
+            crate::tools::pcb_board::preflight_refusal_result("copper batch", &refusal, Some(kind))
+        }
         Err(failure) => ipc_failure_result(failure),
     })
 }
 
-/// The plan on the board KiCad holds, for a dry run, which keeps it in
-/// `keep_in`; or, given the revision a dry run returned, the batch in one
-/// commit, read back and guarded.
+/// The plan on the board KiCad holds, with its copper check, for a dry run,
+/// which keeps it in `keep_in`; or, given the revision a dry run returned, the
+/// batch in one commit, read back and guarded, when the check finds no
+/// conflict or `allow_copper_conflicts` lets one through.
 fn apply_live(
     client: &KiCadIpcClient,
     document: DocumentSpecifier,
@@ -1246,6 +1345,7 @@ fn apply_live(
     request: &Request,
     expected: Option<&str>,
     keep_in: Option<&KeptPlans>,
+    allow_copper_conflicts: bool,
 ) -> anyhow::Result<CallToolResult> {
     let nets = client.get_nets_in(document.clone())?;
     let enabled = client.get_enabled_layers_in(document.clone())?;
@@ -1254,12 +1354,18 @@ fn apply_live(
         Err(faults) => return Ok(refusal(&faults)),
     };
     let revision = plan_revision(&document, &nets, &enabled, &plan);
+    if keep_in.is_none() && expected != Some(revision.as_str()) {
+        return Ok(crate::tools::stale_plan_result(board_path, STALE_PLAN));
+    }
+    let check = pcb_copper_check::check_planned(client, document.clone(), &plan.planned_copper())?;
     if let Some(kept) = keep_in {
         kept.keep(revision.clone(), board_path, request);
-        return Ok(CallToolResult::json(&plan_json(&plan, &revision)));
+        let mut answer = plan_json(&plan, &revision);
+        answer["copper_check"] = check.report();
+        return Ok(CallToolResult::json(&answer));
     }
-    if expected != Some(revision.as_str()) {
-        return Ok(crate::tools::stale_plan_result(board_path, STALE_PLAN));
+    if check.has_conflicts() && !allow_copper_conflicts {
+        return Ok(conflicts_refused(&check));
     }
 
     let requested = plan.requested();
@@ -1332,7 +1438,7 @@ fn apply_live(
 
     let (tracks, vias): (Vec<&Stored>, Vec<&Stored>) =
         stored.iter().partition(|stored| stored.kind == Kind::Track);
-    Ok(CallToolResult::json(&json!({
+    let mut answer = json!({
         "dry_run": false,
         "plan_revision": revision,
         "track_count": tracks.len(),
@@ -1344,7 +1450,17 @@ fn apply_live(
             "One KiCad undo step ('{UNDO_DESCRIPTION}') removes the whole batch. The board \
              was not saved."
         ),
-    })))
+        "copper_check": check.report(),
+    });
+    if check.has_conflicts() {
+        let count = check.conflict_count();
+        answer["warning"] = json!(format!(
+            "Applied with {count} copper conflict{} because allow_copper_conflicts was set: \
+             that copper touches copper of another net now. Remove or reroute it next.",
+            if count == 1 { "" } else { "s" }
+        ));
+    }
+    Ok(CallToolResult::json(&answer))
 }
 
 /// KiCad created only part of the batch: the commit was dropped, so check
@@ -2237,6 +2353,42 @@ mod served_tests {
     const DELETED: &[u8] =
         include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_delete_response.ipc.bin");
 
+    // The copper check's reads, from the #96 capture of the same board with
+    // its 3 tracks and 2 vias (`issue_96_ipc.README.md`).
+    const FOOTPRINTS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_footprints.ipc.bin");
+    const TRACKS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_tracks.ipc.bin");
+    const VIAS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_vias.ipc.bin");
+    const ARCS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_arcs.ipc.bin");
+    const PRESENCE: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_presence.ipc.bin");
+    const OUTLINES: [(kiapi::board::types::BoardLayer, &[u8]); 2] = [
+        (
+            kiapi::board::types::BoardLayer::BlFCu,
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_96_polygons_before_F_Cu.ipc.bin"
+            ),
+        ),
+        (
+            kiapi::board::types::BoardLayer::BlBCu,
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_96_polygons_before_B_Cu.ipc.bin"
+            ),
+        ),
+    ];
+    /// F.Cu's outlines with R1 moved to (120.825, 100).
+    const STALE_F_CU_OUTLINES: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/issue_96_polygons_case2_F_Cu.ipc.bin"
+    );
+
+    // The board's NET_C copper, as KiCad names it: the track from R2 pad 1,
+    // where T2 ends, and the via at (120, 100) with no track.
+    const R2_TRACK: &str = "0335fe60-230b-4695-95ac-698836799eeb";
+    const LONE_VIA: &str = "424e71ba-90b9-4287-835a-410e3510db12";
+
     // The KIIDs KiCad gave the recorded batch.
     const T1: &str = "a9120183-d94c-4e22-98e1-75ae01dacf05";
     const V1: &str = "97fb9c73-15ec-4507-bd0d-27f94c7eb709";
@@ -2262,6 +2414,9 @@ mod served_tests {
         lookup_after_delete: Option<(ApiStatusCode, &'static str)>,
         /// `GetItemsById` never lists this KIID.
         omit_from_read_back: Option<&'static str>,
+        /// `GetItemsById` reads every item back on the net it was requested
+        /// on.
+        read_back_as_requested: bool,
     }
 
     #[derive(Default)]
@@ -2276,6 +2431,18 @@ mod served_tests {
         net_b_renamed: bool,
         /// A different board opened on the same socket.
         open_path: Option<String>,
+        /// `GetPadShapeAsPolygon` is refused, so the copper check cannot
+        /// complete.
+        refuse_pad_shapes: bool,
+        /// `GetItems` answers `AS_BUSY`.
+        busy_item_reads: bool,
+        /// `GetPadShapeAsPolygon` answers F.Cu with the outlines KiCad gave
+        /// with R1 moved to (120.825, 100), where the footprints have it at
+        /// (110, 95): a stale answer.
+        stale_outlines: bool,
+        /// `CheckPadstackPresenceOnLayers` answers the NET_C via at
+        /// (120, 100) `PspNotPresent` on B.Cu.
+        lone_via_off_b_cu: bool,
     }
 
     fn reply(code: ApiStatusCode, error: &str, message: Option<prost_types::Any>) -> ApiResponse {
@@ -2364,6 +2531,162 @@ mod served_tests {
                 .unwrap()
                 .header
                 .and_then(|header| header.document),
+            "GetItems" => command::GetItems::decode(bytes)
+                .unwrap()
+                .header
+                .and_then(|header| header.document),
+            "GetBoundingBox" => command::GetBoundingBox::decode(bytes)
+                .unwrap()
+                .header
+                .and_then(|header| header.document),
+            "CheckPadstackPresenceOnLayers" => {
+                kiapi::board::commands::CheckPadstackPresenceOnLayers::decode(bytes)
+                    .unwrap()
+                    .board
+            }
+            "GetPadShapeAsPolygon" => {
+                kiapi::board::commands::GetPadShapeAsPolygon::decode(bytes)
+                    .unwrap()
+                    .board
+            }
+            _ => return None,
+        })
+    }
+
+    /// Every pad of the recorded footprints: its footprint's KIID and
+    /// reference, its number and its KIID.
+    fn recorded_pads() -> Vec<(String, String, String, String)> {
+        let footprints = command::GetItemsResponse::decode(FOOTPRINTS).unwrap();
+        let mut pads = Vec::new();
+        for item in &footprints.items {
+            let footprint =
+                kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).unwrap();
+            let reference = footprint
+                .reference_field
+                .and_then(|field| field.text)
+                .and_then(|text| text.text)
+                .map(|text| text.text)
+                .unwrap();
+            for pad in &footprint.definition.as_ref().unwrap().items {
+                if any_is(pad, "kiapi.board.types.Pad") {
+                    let pad = kiapi::board::types::Pad::decode(pad.value.as_slice()).unwrap();
+                    pads.push((
+                        footprint.id.clone().unwrap().value,
+                        reference.clone(),
+                        pad.number,
+                        pad.id.unwrap().value,
+                    ));
+                }
+            }
+        }
+        pads
+    }
+
+    /// The KIID KiCad recorded for pad `number` of `reference`.
+    fn pad_kiid(reference: &str, number: &str) -> String {
+        recorded_pads()
+            .into_iter()
+            .find(|(_, held, pad, _)| held == reference && pad == number)
+            .map(|(_, _, _, kiid)| kiid)
+            .unwrap()
+    }
+
+    /// A box for the footprint with KIID `id`, `(x, y, width, height)` in mm:
+    /// around its pads' recorded outlines, which KiCad's own box holds.
+    fn footprint_box(id: &str) -> (f64, f64, f64, f64) {
+        use kiapi::common::types::poly_line_node::Geometry;
+        let pads: Vec<String> = recorded_pads()
+            .into_iter()
+            .filter(|(footprint, ..)| footprint == id)
+            .map(|(.., kiid)| kiid)
+            .collect();
+        let (mut low, mut high) = ((i64::MAX, i64::MAX), (i64::MIN, i64::MIN));
+        for (_, bytes) in OUTLINES {
+            let outlines =
+                kiapi::board::commands::PadShapeAsPolygonResponse::decode(bytes).unwrap();
+            for (pad, polygon) in outlines.pads.iter().zip(&outlines.polygons) {
+                if !pads.contains(&pad.value) {
+                    continue;
+                }
+                for node in &polygon.outline.as_ref().unwrap().nodes {
+                    let Some(Geometry::Point(point)) = node.geometry else {
+                        panic!("a recorded outline node that is not a point")
+                    };
+                    low = (low.0.min(point.x_nm), low.1.min(point.y_nm));
+                    high = (high.0.max(point.x_nm), high.1.max(point.y_nm));
+                }
+            }
+        }
+        let mm = copperpour_ipc::builders::nm_to_mm;
+        (mm(low.0), mm(low.1), mm(high.0 - low.0), mm(high.1 - low.1))
+    }
+
+    /// KiCad's recorded answer to one of the copper check's reads, cut down
+    /// to the items and layers asked for, as KiCad answers, and changed as
+    /// `board`'s flags say.
+    fn copper_check_read(
+        name: &str,
+        command: &prost_types::Any,
+        board: &Board,
+    ) -> Option<prost_types::Any> {
+        use kiapi::board::commands as board_commands;
+        use kiapi::common::types::KiCadObjectType as Kot;
+        let bytes = command.value.as_slice();
+        Some(match name {
+            "GetItems" => {
+                let asked = command::GetItems::decode(bytes).unwrap();
+                let recorded_items = match asked.types.as_slice() {
+                    [kind] if *kind == Kot::KotPcbFootprint as i32 => FOOTPRINTS,
+                    [kind] if *kind == Kot::KotPcbTrace as i32 => TRACKS,
+                    [kind] if *kind == Kot::KotPcbVia as i32 => VIAS,
+                    [kind] if *kind == Kot::KotPcbArc as i32 => ARCS,
+                    _ => return None,
+                };
+                recorded("kiapi.common.commands.GetItemsResponse", recorded_items)
+            }
+            "GetBoundingBox" => {
+                crate::tools::pcb_board::board_mock::kicad_bounding_boxes(command, footprint_box)
+            }
+            "CheckPadstackPresenceOnLayers" => {
+                let asked = board_commands::CheckPadstackPresenceOnLayers::decode(bytes).unwrap();
+                let mut answer =
+                    board_commands::PadstackPresenceResponse::decode(PRESENCE).unwrap();
+                answer.entries.retain(|entry| {
+                    asked.items.contains(entry.item.as_ref().unwrap())
+                        && asked.layers.contains(&entry.layer)
+                });
+                if board.lone_via_off_b_cu {
+                    for entry in &mut answer.entries {
+                        if entry.item.as_ref().unwrap().value == LONE_VIA
+                            && entry.layer == kiapi::board::types::BoardLayer::BlBCu as i32
+                        {
+                            entry.presence = board_commands::PadstackPresence::PspNotPresent as i32;
+                        }
+                    }
+                }
+                pack_any(&answer, "kiapi.board.commands.PadstackPresenceResponse")
+            }
+            "GetPadShapeAsPolygon" => {
+                let asked = board_commands::GetPadShapeAsPolygon::decode(bytes).unwrap();
+                let (layer, recorded_outlines) = OUTLINES
+                    .into_iter()
+                    .find(|(layer, _)| *layer as i32 == asked.layer)?;
+                let recorded_outlines =
+                    if board.stale_outlines && layer == kiapi::board::types::BoardLayer::BlFCu {
+                        STALE_F_CU_OUTLINES
+                    } else {
+                        recorded_outlines
+                    };
+                let all =
+                    board_commands::PadShapeAsPolygonResponse::decode(recorded_outlines).unwrap();
+                let mut answer = board_commands::PadShapeAsPolygonResponse::default();
+                for pad in &asked.pads {
+                    let index = all.pads.iter().position(|id| id == pad)?;
+                    answer.pads.push(all.pads[index].clone());
+                    answer.polygons.push(all.polygons[index].clone());
+                }
+                pack_any(&answer, "kiapi.board.commands.PadShapeAsPolygonResponse")
+            }
             _ => return None,
         })
     }
@@ -2533,6 +2856,19 @@ mod served_tests {
                     .filter_map(|id| kicad.items.iter().find(|item| kiid(item) == id.value))
                     .cloned()
                     .collect();
+                let items: Vec<_> = if quirks.read_back_as_requested {
+                    let asked: Vec<_> = board
+                        .created
+                        .iter()
+                        .flat_map(|create| create.items.clone())
+                        .collect();
+                    items
+                        .into_iter()
+                        .map(|item| as_requested(item, &asked))
+                        .collect()
+                } else {
+                    items
+                };
                 if items.is_empty() {
                     return reply(
                         ApiStatusCode::AsBadRequest,
@@ -2567,7 +2903,49 @@ mod served_tests {
                     "kiapi.common.commands.DeleteItemsResponse",
                 ))
             }
+            "GetItems" if board.busy_item_reads => {
+                reply(ApiStatusCode::AsBusy, "KiCad is busy", None)
+            }
+            "GetPadShapeAsPolygon" if board.refuse_pad_shapes => reply(
+                ApiStatusCode::AsBadRequest,
+                "the double refuses pad shapes",
+                None,
+            ),
+            "GetItems"
+            | "GetBoundingBox"
+            | "CheckPadstackPresenceOnLayers"
+            | "GetPadShapeAsPolygon" => match copper_check_read(&name, &command, &board) {
+                Some(answer) => ok(answer),
+                None => reply(
+                    ApiStatusCode::AsBadRequest,
+                    "the double has no recorded answer for this read",
+                    None,
+                ),
+            },
             _ => reply(ApiStatusCode::AsUnhandled, "", None),
+        }
+    }
+
+    /// `item` read back on the net of the item requested at its place.
+    fn as_requested(item: prost_types::Any, asked: &[prost_types::Any]) -> prost_types::Any {
+        let requested = asked
+            .iter()
+            .find(|requested| {
+                requested.type_url == item.type_url && place(requested) == place(&item)
+            })
+            .expect("a requested item at the read-back item's place");
+        if any_is(&item, "kiapi.board.types.Track") {
+            let mut track = kiapi::board::types::Track::decode(item.value.as_slice()).unwrap();
+            track.net = kiapi::board::types::Track::decode(requested.value.as_slice())
+                .unwrap()
+                .net;
+            pack_any(&track, "kiapi.board.types.Track")
+        } else {
+            let mut via = kiapi::board::types::Via::decode(item.value.as_slice()).unwrap();
+            via.net = kiapi::board::types::Via::decode(requested.value.as_slice())
+                .unwrap()
+                .net;
+            pack_any(&via, "kiapi.board.types.Via")
         }
     }
 
@@ -2708,8 +3086,242 @@ mod served_tests {
         json!({ "tracks": [t1(), t2()], "vias": [v1(), v2()] })
     }
 
+    /// `batch`, applied over its copper conflicts.
+    fn allowing(mut batch: Value) -> Value {
+        batch["allow_copper_conflicts"] = json!(true);
+        batch
+    }
+
     fn kind(answer: &Value) -> &str {
         answer["error"]["kind"].as_str().unwrap_or("")
+    }
+
+    /// The full batch's copper check: T2 ends on R2 pad 1 and on the NET_C
+    /// track leaving it, and V2 sits on R1 pad 1.
+    fn full_batch_check() -> Value {
+        let on_f_cu = |planned: &str, kind: &str, touched: Value| {
+            let mut conflict = json!({
+                "planned": planned,
+                "planned_kind": kind,
+                "planned_net": "NET_D",
+                "layer": "F.Cu",
+            });
+            for (key, value) in touched.as_object().unwrap() {
+                conflict[key] = value.clone();
+            }
+            conflict
+        };
+        let pad = |reference: &str, net: &str| {
+            json!({
+                "item_kind": "pad",
+                "item_uuid": pad_kiid(reference, "1"),
+                "item_net": net,
+                "item_reference": reference,
+                "item_pad": "1",
+            })
+        };
+        json!({
+            "status": "conflicts",
+            "conflict_count": 3,
+            "conflicts": [
+                on_f_cu("tracks[1]", "track", pad("R2", "NET_C")),
+                on_f_cu(
+                    "tracks[1]",
+                    "track",
+                    json!({ "item_kind": "track", "item_uuid": R2_TRACK, "item_net": "NET_C" }),
+                ),
+                on_f_cu("vias[1]", "via", pad("R1", "NET_A")),
+            ],
+            "coverage": {
+                "pad_count": 4,
+                "layers": ["F.Cu", "B.Cu"],
+                "via_count": 2,
+                "track_count": 3,
+                "arc_count": 0,
+            },
+        })
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_lists_each_item_that_would_touch_another_nets_copper() {
+        let kicad = kicad().await;
+        let (is_error, answer) = kicad.call(full_batch()).await;
+        assert!(!is_error, "{answer}");
+        assert_eq!(answer["copper_check"], full_batch_check(), "{answer:#}");
+        // No footprint comes near T1 and V1, so no pad outline is read.
+        kicad.board.lock().unwrap().sent.clear();
+        let (is_error, answer) = kicad.call(clear_batch()).await;
+        assert!(!is_error, "{answer}");
+        assert_eq!(answer["copper_check"]["status"], "clear", "{answer:#}");
+        assert_eq!(answer["copper_check"]["conflicts"], json!([]));
+        assert_eq!(answer["copper_check"]["coverage"]["pad_count"], 0);
+        assert_eq!(kicad.count("GetPadShapeAsPolygon"), 0, "{:?}", kicad.sent());
+        kicad.assert_untouched();
+    }
+
+    /// T2's path touches R2 pad 1 and the NET_C track on F.Cu only: on their
+    /// net, or on B.Cu, it is clear.
+    #[tokio::test]
+    async fn copper_of_the_items_own_net_or_on_another_layer_is_clear() {
+        let kicad = kicad().await;
+        let mut on_net_c = t2();
+        on_net_c["net"] = json!("NET_C");
+        let mut on_b_cu = t2();
+        on_b_cu["layer"] = json!("B.Cu");
+        for track in [on_net_c, on_b_cu] {
+            let (is_error, answer) = kicad.call(json!({ "tracks": [track] })).await;
+            assert!(!is_error, "{answer}");
+            assert_eq!(answer["copper_check"]["status"], "clear", "{answer:#}");
+        }
+        kicad.assert_untouched();
+    }
+
+    /// A through via planned beside the board's NET_C via at (120, 100)
+    /// meets it on each layer KiCad says that via has copper on.
+    #[tokio::test]
+    async fn a_board_via_is_tested_on_each_layer_it_has_copper_on() {
+        let kicad = kicad().await;
+        let mut beside = v1();
+        beside["position"] = json!({ "x": 120.5, "y": 100 });
+        let on = |layer: &str| {
+            json!({
+                "planned": "vias[0]",
+                "planned_kind": "via",
+                "planned_net": "NET_D",
+                "layer": layer,
+                "item_kind": "via",
+                "item_uuid": LONE_VIA,
+                "item_net": "NET_C",
+            })
+        };
+        let (is_error, answer) = kicad.call(json!({ "vias": [beside.clone()] })).await;
+        assert!(!is_error, "{answer}");
+        assert_eq!(
+            answer["copper_check"]["conflicts"],
+            json!([on("F.Cu"), on("B.Cu")]),
+            "{answer:#}"
+        );
+
+        kicad.board.lock().unwrap().lone_via_off_b_cu = true;
+        let (is_error, answer) = kicad.call(json!({ "vias": [beside] })).await;
+        assert!(!is_error, "{answer}");
+        assert_eq!(
+            answer["copper_check"]["conflicts"],
+            json!([on("F.Cu")]),
+            "{answer:#}"
+        );
+        kicad.assert_untouched();
+    }
+
+    /// An outline that misses its centred pad is a stale answer from KiCad,
+    /// not evidence of clear copper.
+    #[tokio::test]
+    async fn a_stale_pad_outline_blocks_the_check() {
+        let kicad = kicad().await;
+        kicad.board.lock().unwrap().stale_outlines = true;
+        let (is_error, answer) = kicad.call(json!({ "vias": [v2()] })).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "plan_blocked", "{answer}");
+        assert!(
+            answer["message"]
+                .as_str()
+                .unwrap()
+                .contains("outline of R1 pad 1 on F.Cu misses its live position"),
+            "{answer}"
+        );
+        kicad.assert_untouched();
+    }
+
+    #[tokio::test]
+    async fn an_apply_with_conflicts_is_refused_before_anything_is_sent() {
+        let kicad = kicad().await;
+        let (is_error, answer) = kicad.apply(&full_batch()).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "plan_blocked");
+        assert_eq!(answer["copper_check"], full_batch_check(), "{answer:#}");
+        assert_eq!(
+            answer["error"]["reasons"][0],
+            "tracks[1] (track on NET_D) touches R2 pad 1 (NET_C) on F.Cu"
+        );
+        assert!(
+            answer["message"]
+                .as_str()
+                .unwrap()
+                .contains("allow_copper_conflicts: true"),
+            "{answer}"
+        );
+        assert!(
+            kicad.reports.captured().is_empty(),
+            "a refusal is not reported"
+        );
+        kicad.assert_untouched();
+    }
+
+    /// The double keeps the requested nets in the read-back, so the allowed
+    /// batch stands: this tests the warning, not which conflicts KiCad leaves
+    /// on their nets. KiCad's recorded answer re-nets T2 and V2
+    /// (`a_batch_kicad_stores_on_other_nets_is_removed_and_refused`).
+    #[tokio::test]
+    async fn allowed_conflicts_are_applied_and_named_in_a_warning() {
+        let kicad = kicad_with(Quirks {
+            read_back_as_requested: true,
+            ..Default::default()
+        })
+        .await;
+        let (is_error, answer) = kicad.apply(&allowing(full_batch())).await;
+        assert!(!is_error, "{answer}");
+        assert_eq!(answer["copper_check"], full_batch_check(), "{answer:#}");
+        assert!(
+            answer["warning"]
+                .as_str()
+                .unwrap()
+                .starts_with("Applied with 3 copper conflicts"),
+            "{answer}"
+        );
+        assert_eq!(kicad.on_board().len(), 4);
+        assert_eq!(kicad.count("EndCommit:commit"), 1);
+    }
+
+    /// Allowing conflicts does not let a batch past a check that found none
+    /// because it could not read the pads.
+    #[tokio::test]
+    async fn a_copper_check_that_cannot_complete_blocks_the_dry_run_and_the_apply() {
+        let kicad = kicad().await;
+        let mut apply = allowing(full_batch());
+        apply["dry_run"] = json!(false);
+        apply["expected_plan_revision"] = json!(kicad.plan(&full_batch()).await);
+        kicad.board.lock().unwrap().refuse_pad_shapes = true;
+        kicad.board.lock().unwrap().sent.clear();
+        for arguments in [full_batch(), apply] {
+            let (is_error, answer) = kicad.call(arguments).await;
+            assert!(is_error, "{answer}");
+            assert_eq!(kind(&answer), "plan_blocked", "{answer}");
+            assert!(
+                answer["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("the copper check could not complete"),
+                "{answer}"
+            );
+        }
+        assert!(
+            kicad.reports.captured().is_empty(),
+            "a refusal is not reported"
+        );
+        kicad.assert_untouched();
+    }
+
+    #[tokio::test]
+    async fn a_busy_kicad_keeps_its_retry_guidance_through_the_copper_check() {
+        let kicad = kicad().await;
+        kicad.board.lock().unwrap().busy_item_reads = true;
+        let (is_error, answer) = kicad.call(full_batch()).await;
+        assert!(is_error, "{answer}");
+        let recovery = &answer["recovery"];
+        assert_eq!(recovery["evidence"]["status"], "AS_BUSY", "{answer:#}");
+        assert_eq!(recovery["mutation_outcome"], "none");
+        assert_eq!(recovery["retry_safe"], true);
+        kicad.assert_untouched();
     }
 
     #[tokio::test]
@@ -2944,6 +3556,8 @@ mod served_tests {
         assert_eq!(answer["vias"][0]["start_layer"], "F.Cu");
         assert_eq!(answer["vias"][0]["end_layer"], "B.Cu");
         assert_eq!(answer["source"], "ipc_readback");
+        assert_eq!(answer["copper_check"]["status"], "clear", "{answer:#}");
+        assert!(answer.get("warning").is_none(), "{answer}");
         for (command, times) in [
             ("BeginCommit", 1),
             ("CreateItems", 1),
@@ -2979,7 +3593,7 @@ mod served_tests {
     #[tokio::test]
     async fn a_batch_kicad_stores_on_other_nets_is_removed_and_refused() {
         let kicad = kicad().await;
-        let (is_error, answer) = kicad.apply(&full_batch()).await;
+        let (is_error, answer) = kicad.apply(&allowing(full_batch())).await;
         assert!(is_error, "{answer}");
         assert_eq!(kind(&answer), "plan_blocked");
         let reasons: Vec<&str> = answer["error"]["reasons"]
@@ -3025,7 +3639,7 @@ mod served_tests {
             ..Default::default()
         })
         .await;
-        let (is_error, answer) = kicad.apply(&full_batch()).await;
+        let (is_error, answer) = kicad.apply(&allowing(full_batch())).await;
         assert!(is_error, "{answer}");
         assert_eq!(kind(&answer), "mutation_outcome_uncertain");
         let reason = answer["error"]["reason"].as_str().unwrap();
@@ -3051,7 +3665,7 @@ mod served_tests {
                 ..Default::default()
             })
             .await;
-            let (is_error, answer) = kicad.apply(&full_batch()).await;
+            let (is_error, answer) = kicad.apply(&allowing(full_batch())).await;
             assert!(is_error, "{answer}");
             assert_eq!(
                 kind(&answer),
@@ -3214,6 +3828,7 @@ mod served_tests {
         for (option, value) in [
             ("dry_run", json!("false")),
             ("expected_plan_revision", json!(7)),
+            ("allow_copper_conflicts", json!("yes")),
         ] {
             let mut arguments = clear_batch();
             arguments["board"] = json!("/boards/issue96.kicad_pcb");
