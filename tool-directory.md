@@ -18,7 +18,7 @@ or close the program blocking read sharing on Windows and retry.
 ## Overview
 
 - **28 toolsets** organized into 10 categories
-- **315 registered tools** + **12 always-visible meta-tools** = **327 total**
+- **327 registered tools** + **12 always-visible meta-tools** = **339 total**
 - **Discovery pattern**: the server pre-loads only the **starter kit** (`project`, `config`) so baseline `tools/list` costs ~2K tokens instead of ~23K. The LLM reads `list_toolboxes` → calls `load_toolset(name)` to expose additional tools on demand; `unload_toolset(name)` prunes them. `tools/list_changed` is notified on every mutation. If the LLM calls a tool whose toolset isn't loaded, the error names the owning toolset so recovery is a single `load_toolset` hop. `load_toolset` also accepts an array of names to load several toolsets with a single `tools/list` refresh.
 - **Observability**: every `tools/call` is recorded — ring buffer of the last 100 calls + per-tool counters + JSONL at `<copperpour dir>/logs/calls.jsonl`. The LLM self-diagnoses via `get_recent_calls` and `server_stats`.
 
@@ -332,7 +332,7 @@ repeating any change. See [IPC recovery](docs/TROUBLESHOOTING.md#ipc-operation-r
 | `import_svg_logo` | Import an SVG file as filled silkscreen/copper artwork (curves flattened to polygons). `width_mm` sets the width in mm of the SVG's viewport, whatever its units, and `x`/`y` its top-left corner; paths keep their SVG transforms and viewBox mapping. Each path paints by its `fill-rule`, holes cut into their outline. A path is refused if a contour crosses itself or has touching lobes that do not form an outline and an opposite-winding hole, or if its contours cross, overlap or coincide and it is not `nonzero` with one winding. An SVG file that cannot be read returns `file_not_found`, and one that is not UTF-8 text or does not parse as SVG returns `invalid_argument` on `svg`; both leave the board untouched. When it edits the saved board file, a missing board returns `file_not_found`, a directory `invalid_argument` on `board`, and a non-UTF-8 board `malformed_file`, and nothing is written. With no pending commit, a busy or not-ready live editor before the write gives `plan_blocked`. An unresolved commit can block the live write with `ipc_outcome_unknown`. |
 | `set_footprint_field` | Add or update a custom field (LCSC, MPN, …) on a placed footprint via KiCAD IPC. Refuses the mandatory fields; a new field is hidden by default and sits on the footprint's Fab layer. One undo step; the response is a fresh read-back. Busy or not ready before a live change stands gives `plan_blocked`. Live edits can return `ipc_outcome_unknown` if an unresolved commit could undo the requested state. |
 
-### `pcb_text` · 5 tools
+### `pcb_text` · 6 tools
 **Purpose:** List and edit placed board text and footprint reference/value fields in place, and place KiCad's board stackup table.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_text.rs`](crates/copperpour-tools-pcb/src/tools/pcb_text.rs), [`crates/copperpour-tools-pcb/src/tools/board_stackup_table.rs`](crates/copperpour-tools-pcb/src/tools/board_stackup_table.rs)
 
@@ -416,7 +416,7 @@ that still cover the pad's position.
 | `delete_netclass` | Delete a netclass, or one `netclass_patterns` entry by its exact text, in the `.kicad_pro`, as Board Setup does: a deleted class's patterns move to `Default`, and `Default` cannot be deleted. Schematic netclass labels are reported, not edited. Refuses with `file_not_found` if the project is missing and `stale_target` if the selected class or pattern assignment is missing. |
 | `route_differential_pair` | Route a differential pair (two parallel traces with a specified gap). Reports `zone_refill` guidance after success. Returns `editor_unavailable` if the IPC endpoint cannot serve open PCB documents. An unresolved commit blocks the route with `ipc_outcome_unknown`. |
 
-### `pcb_copper` · 9 tools
+### `pcb_copper` · 11 tools
 **Purpose:** Copper edits on the board open in KiCad: create tracks and vias, batch-move existing vias, list the footprints, vias, tracks, arcs, zones, texts, text boxes and graphics in a region, move or turn board items and groups as one rigid block, read or set native pad and via teardrops, and plan stitching for cut-off pour islands and along the board edge.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_copper.rs`](crates/copperpour-tools-pcb/src/tools/pcb_copper.rs)
 
@@ -451,7 +451,7 @@ that still cover the pad's position.
 
 ---
 
-### `pcb_export` · 15 tools
+### `pcb_export` · 16 tools
 **Purpose:** Drawing-sheet fit, Gerber, PDF, SVG, 3D model, BOM, revision-bound
 Specctra DSN, pick-and-place, DRC, DXF/GenCAD/IPC-2581/ODB++.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_export.rs`](crates/copperpour-tools-pcb/src/tools/pcb_export.rs)
@@ -508,7 +508,7 @@ Specctra DSN, pick-and-place, DRC, DXF/GenCAD/IPC-2581/ODB++.
 
 ---
 
-### `library_maintenance` · 11 tools
+### `library_maintenance` · 13 tools
 **Purpose:** Maintain library files as a whole: upgrade their file format with content checked, rename library symbols and footprints, delete a library footprint, edit a library footprint's rule areas, change several pins of a library symbol in one write, remove one pin of a library symbol, edit a library symbol's graphics, and remove symbol or footprint library table entries.
 **Source:** [`crates/copperpour-tools-library/src/tools/library_upgrade.rs`](crates/copperpour-tools-library/src/tools/library_upgrade.rs), [`crates/copperpour-tools-library/src/tools/library.rs`](crates/copperpour-tools-library/src/tools/library.rs), [`crates/copperpour-tools-library/src/tools/footprint_rename.rs`](crates/copperpour-tools-library/src/tools/footprint_rename.rs), [`crates/copperpour-tools-library/src/tools/footprint_delete.rs`](crates/copperpour-tools-library/src/tools/footprint_delete.rs), [`crates/copperpour-tools-library/src/tools/footprint_rule_areas.rs`](crates/copperpour-tools-library/src/tools/footprint_rule_areas.rs), [`crates/copperpour-tools-library/src/tools/symbol_rename.rs`](crates/copperpour-tools-library/src/tools/symbol_rename.rs), [`crates/copperpour-tools-library/src/tools/symbol_pins.rs`](crates/copperpour-tools-library/src/tools/symbol_pins.rs), [`crates/copperpour-tools-library/src/tools/symbol_graphics.rs`](crates/copperpour-tools-library/src/tools/symbol_graphics.rs)
 
@@ -530,7 +530,7 @@ Specctra DSN, pick-and-place, DRC, DXF/GenCAD/IPC-2581/ODB++.
 
 ---
 
-### `model_3d` · 1 tool
+### `model_3d` · 2 tools
 **Purpose:** Generate approximate package STEP geometry and inspect STEP model extents
 and footprint placement without an external CAD runtime.
 **Source:** [`crates/copperpour-tools-library/src/tools/model_3d.rs`](crates/copperpour-tools-library/src/tools/model_3d.rs)
@@ -569,7 +569,7 @@ the router or relying on the KiCad ActionPlugin workflow.
 
 ## Verification
 
-### `verification` · 18 tools
+### `verification` · 20 tools
 **Purpose:** DRC and its checks' severities, design rules, layer constraints and names, clearance checks, KiCAD UI control. ERC lives in `sch_export` (`run_erc`), not here.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/verification.rs`](crates/copperpour-tools-pcb/src/tools/verification.rs)
 
