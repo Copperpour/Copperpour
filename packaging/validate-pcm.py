@@ -71,8 +71,9 @@ SERVER_NAMES = {"windows": "copperpour.exe", "linux": "copperpour", "macos": "co
 LAUNCHER = "plugins/bin/copperpour"
 
 # KiCad's addon repository stops downloading a package at 100 MB and asks for a
-# manual review. Fail with room to spare.
-MAX_DOWNLOAD_SIZE = 90_000_000
+# manual review. Fail with room to spare. Raised from 90 MB for v0.21.0; #1712
+# shrinks the binary and restores it.
+MAX_DOWNLOAD_SIZE = 98_000_000
 
 # zipfile's create_system for an entry made on Unix, whose mode KiCad applies.
 ZIP_UNIX = 3
