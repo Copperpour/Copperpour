@@ -1,10 +1,10 @@
 //! Served-dispatch checks of `set_routing_lock` against the fake KiCad in
 //! `pcb_routing_items_tests` (two GND tracks, a ROW1 track and arc, a GND via
 //! and a locked ROW1 via).
-use super::super::pcb_routing_items::tests::*;
 use super::super::pcb_routing_items::Item;
+use super::super::pcb_routing_items::tests::*;
 use copperpour_ipc::proto::kiapi::common::types::LockedState;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const TOOL: &str = "set_routing_lock";
 
@@ -172,10 +172,12 @@ async fn a_stale_or_missing_revision_is_refused() {
         .await;
     assert!(error, "{body}");
     assert_eq!(body["error"]["kind"], "stale_target", "{body}");
-    assert!(body["message"]
-        .as_str()
-        .unwrap()
-        .contains("Nothing was written"));
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was written")
+    );
     assert_eq!(scene.writes(), (0, 0));
 }
 

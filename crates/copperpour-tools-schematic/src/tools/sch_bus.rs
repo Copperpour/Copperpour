@@ -22,10 +22,10 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    get_path, invalid_arg, opt_f64, opt_str, require_f64, PlacedPins, ToolContext, ToolDef,
+    PlacedPins, ToolContext, ToolDef, get_path, invalid_arg, opt_f64, opt_str, require_f64,
 };
 use copperpour_sexp::schematic::{
-    format_bus, format_bus_entry, format_net_label, format_wire, BusEntryDirection,
+    BusEntryDirection, format_bus, format_bus_entry, format_net_label, format_wire,
 };
 use serde_json::json;
 
@@ -301,12 +301,16 @@ async fn handle_add_bus_entry(
         (true, true) => (
             far,
             (x, y),
-            Some("both ends of this entry touch a bus; sides are reported from the documented convention (x/y = wire side)"),
+            Some(
+                "both ends of this entry touch a bus; sides are reported from the documented convention (x/y = wire side)",
+            ),
         ),
         (false, false) => (
             far,
             (x, y),
-            Some("no bus touches this entry; sides are reported from the documented convention (x/y = wire side)"),
+            Some(
+                "no bus touches this entry; sides are reported from the documented convention (x/y = wire side)",
+            ),
         ),
     };
     let mut response = json!({
@@ -340,7 +344,7 @@ async fn handle_connect_pins_to_bus(
             return Ok(invalid_arg(
                 "bus_y",
                 "Give exactly one of 'bus_y' (horizontal bus) or 'bus_x' (vertical bus)",
-            ))
+            ));
         }
     };
 

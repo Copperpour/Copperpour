@@ -5,7 +5,7 @@ pub(crate) mod prerequisites;
 use crate::config_resolution::{ConfigResolution, SEARCH_POLICY};
 use crate::guidance::GuidanceProbe;
 use crate::tools::{ContextInternals, IpcEndpoint, IpcEndpointOrigin, ToolContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -149,8 +149,7 @@ impl InstallSource {
     fn unavailable() -> Self {
         Self {
             name: "unknown",
-            evidence:
-                "The serving executable path could not be resolved; no install source was inferred.",
+            evidence: "The serving executable path could not be resolved; no install source was inferred.",
             manifest_path: None,
         }
     }
@@ -165,8 +164,7 @@ fn classify_installation(executable_path: &Path) -> InstallSource {
     if let Some(path) = manifest_path.filter(|path| is_copperpour_pcm_manifest(path)) {
         return InstallSource {
             name: "kicad_pcm",
-            evidence:
-                "A sibling KiCad executable-plugin manifest has Copperpour's exact public identifier.",
+            evidence: "A sibling KiCad executable-plugin manifest has Copperpour's exact public identifier.",
             manifest_path: Some(path),
         };
     }
@@ -511,10 +509,12 @@ mod tests {
         );
         let absent = guidance_block(None);
         assert_eq!(absent["probe_status"], "not_available");
-        assert!(absent["reason"]
-            .as_str()
-            .unwrap()
-            .contains("copperpour status"));
+        assert!(
+            absent["reason"]
+                .as_str()
+                .unwrap()
+                .contains("copperpour status")
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]

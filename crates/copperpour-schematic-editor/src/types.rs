@@ -1,4 +1,4 @@
-use crate::sexp::{atom, qstr, tagged, SexpNode};
+use crate::sexp::{SexpNode, atom, qstr, tagged};
 
 // ---- float formatting -------------------------------------------------------
 

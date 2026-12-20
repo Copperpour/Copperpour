@@ -23,8 +23,8 @@ macro_rules! tool {
 pub(crate) use tool;
 
 /// Build the `library_maintenance` toolset for any [`copperpour_tool_api::tools::ContextFlavor`].
-pub fn library_maintenance_tools<F: copperpour_tool_api::tools::ContextFlavor>(
-) -> Vec<copperpour_tool_api::tools::ToolDef<F>> {
+pub fn library_maintenance_tools<F: copperpour_tool_api::tools::ContextFlavor>()
+-> Vec<copperpour_tool_api::tools::ToolDef<F>> {
     tools::library_upgrade::tools()
         .into_iter()
         .chain(tools::library::unregister_tools())

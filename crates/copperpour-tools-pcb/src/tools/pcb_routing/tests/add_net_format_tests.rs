@@ -60,9 +60,9 @@ async fn a_legacy_board_still_gets_its_net() {
     let (result, after) = add_net_to(board).await;
     assert!(!result.is_error, "{}", text_of(&result));
     assert_eq!(
-            after,
-            "(kicad_pcb\n  (version 20241229)\n  (net 0 \"\")\n  (net 1 \"GND\")\n\t(net 2 \"NEWNET\")\n)\n"
-        );
+        after,
+        "(kicad_pcb\n  (version 20241229)\n  (net 0 \"\")\n  (net 1 \"GND\")\n\t(net 2 \"NEWNET\")\n)\n"
+    );
 }
 
 #[tokio::test]

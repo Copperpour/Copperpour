@@ -23,13 +23,13 @@
 //! net.
 
 use copperpour_sexp::{
-    geometry::{point_on_segment, points_coincident, PinTransform},
-    schematic::{
-        extract_bus_entries, extract_junctions, extract_no_connects, extract_sheet_pins,
-        extract_symbol_instances, find_lib_symbol, pin_endpoint, wire_end_needs_junction, Label,
-        LabelKind, LibPin, SymbolInstance, Wire,
-    },
     SexpNode,
+    geometry::{PinTransform, point_on_segment, points_coincident},
+    schematic::{
+        Label, LabelKind, LibPin, SymbolInstance, Wire, extract_bus_entries, extract_junctions,
+        extract_no_connects, extract_sheet_pins, extract_symbol_instances, find_lib_symbol,
+        pin_endpoint, wire_end_needs_junction,
+    },
 };
 use std::cell::OnceCell;
 use std::cmp::Reverse;
@@ -1219,7 +1219,7 @@ impl PinNetNames {
         include_single_pin_names: bool,
         pins_for_symbol: impl Fn(usize, &SexpNode, &SexpNode, u32) -> Vec<NamingPin>,
     ) -> Self {
-        use super::symbol_pins::{stacked, Stacked, TILDE_IS_TEXT};
+        use super::symbol_pins::{Stacked, TILDE_IS_TEXT, stacked};
         use copperpour_sexp::schematic::{find_lib_symbol, symbol_instance};
         // KiCad reads a pin named `~` in an older file as unnamed.
         let tilde_is_empty = tree
@@ -1835,9 +1835,8 @@ mod agreement_tests {
     fn a_junction_one_saved_unit_off_a_diagonal_is_not_attached() {
         use super::net_graph_for;
         use copperpour_sexp::{
-            parse_sexp,
+            SexpNode, parse_sexp,
             schematic::{extract_labels, extract_wires},
-            SexpNode,
         };
 
         let mut tree = parse_sexp(include_str!(
@@ -1917,9 +1916,11 @@ mod agreement_tests {
             graph.scoped_name_of_root(connector),
             Some(("VCC".into(), 0))
         );
-        assert!(graph
-            .named_net_aliases()
-            .contains(&(("VCC".into(), 0), ("VCC".into(), 1))));
+        assert!(
+            graph
+                .named_net_aliases()
+                .contains(&(("VCC".into(), 0), ("VCC".into(), 1)))
+        );
     }
 
     #[test]
@@ -1991,7 +1992,9 @@ mod agreement_tests {
     }
 
     fn schematic(body: &str) -> String {
-        format!("(kicad_sch\n\t(version 20260306)\n\t(generator \"eeschema\")\n\t(uuid \"root\")\n{LIB}{body}\t(sheet_instances (path \"/\" (page \"1\")))\n)\n")
+        format!(
+            "(kicad_sch\n\t(version 20260306)\n\t(generator \"eeschema\")\n\t(uuid \"root\")\n{LIB}{body}\t(sheet_instances (path \"/\" (page \"1\")))\n)\n"
+        )
     }
 
     /// U1 —— wire —— sheet pin. Both ends of the wire are terminated, and every

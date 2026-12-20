@@ -6,18 +6,18 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    footprint_root_reason, invalid_arg, mm_text, read_file_or_refusal, replace_if_unchanged,
-    ToolContext, ToolDef,
+    ToolContext, ToolDef, footprint_root_reason, invalid_arg, mm_text, read_file_or_refusal,
+    replace_if_unchanged,
 };
 use copperpour_sexp::layers::{is_canonical_name, kicad_id};
 use copperpour_sexp::paths::display_path;
 use copperpour_sexp::writer::{
-    apply_edits, find_balanced_block, find_block_with_leading_whitespace, new_uuid, quote_string,
-    read_consistent, SexpEdit,
+    SexpEdit, apply_edits, find_balanced_block, find_block_with_leading_whitespace, new_uuid,
+    quote_string, read_consistent,
 };
-use copperpour_sexp::{parse_sexp, prettify, SexpNode};
+use copperpour_sexp::{SexpNode, parse_sexp, prettify};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 
@@ -321,14 +321,15 @@ impl ObservedRuleArea {
         obj.insert("layers".into(), json!(self.layers));
         obj.insert(
             "points".into(),
-            json!(self
-                .points_nm
-                .iter()
-                .map(|&(x, y)| json!({
-                    "x": copperpour_ipc::builders::nm_to_mm(x),
-                    "y": copperpour_ipc::builders::nm_to_mm(y),
-                }))
-                .collect::<Vec<_>>()),
+            json!(
+                self.points_nm
+                    .iter()
+                    .map(|&(x, y)| json!({
+                        "x": copperpour_ipc::builders::nm_to_mm(x),
+                        "y": copperpour_ipc::builders::nm_to_mm(y),
+                    }))
+                    .collect::<Vec<_>>()
+            ),
         );
         obj.insert("point_count".into(), json!(self.points_nm.len()));
         obj.insert("keepout_tracks".into(), json!(self.keepout_tracks));
@@ -654,7 +655,7 @@ fn parse_rule_area_spec(value: &Value, index: usize) -> Result<RuleAreaSpec, Cal
             return Err(invalid_arg(
                 &format!("{prefix}.hatch"),
                 "must be 'none', 'edge', or 'full'",
-            ))
+            ));
         }
     };
 
@@ -1333,11 +1334,7 @@ fn serialize_rule_areas(planned: &[PlannedRuleArea], indent: &str, newline: &str
 fn serialize_single_rule_area(area: &PlannedRuleArea, indent: &str, newline: &str) -> String {
     let spec = &area.spec;
     let flag = |disallowed: bool| {
-        if disallowed {
-            "not_allowed"
-        } else {
-            "allowed"
-        }
+        if disallowed { "not_allowed" } else { "allowed" }
     };
     let layer_clause = match spec.layers.as_slice() {
         [single] => format!("(layer {})", quote_string(single)),
@@ -1464,7 +1461,7 @@ fn parse_rule_area_node(zone: &SexpNode) -> Result<ObservedRuleArea, String> {
                     _ => {
                         return Err(format!(
                             "rule area keepout '{what}' must be allowed or not_allowed"
-                        ))
+                        ));
                     }
                 };
                 match what {

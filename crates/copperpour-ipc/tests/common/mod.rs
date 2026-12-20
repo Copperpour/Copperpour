@@ -3,7 +3,7 @@
 //! replays KiCad's captured answer, and the live test, which asks KiCad.
 
 use copperpour_ipc::IpcBoardStackup;
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use std::path::Path;
 
 /// Assert that `stackup` is the one `board`'s file declares: every entry in

@@ -278,10 +278,12 @@ async fn model_conflict_and_post_write_uncertainty_survive_import_response() {
         assert_eq!(body["imported"]["placement"], "not_attempted");
         assert_eq!(body["model_3d"]["retry_safe"], false);
         assert_eq!(body["model_3d"]["asset_state"], "published");
-        assert!(body["model_3d"]["recovery"]
-            .as_str()
-            .unwrap()
-            .contains("Inspect"));
+        assert!(
+            body["model_3d"]["recovery"]
+                .as_str()
+                .unwrap()
+                .contains("Inspect")
+        );
         assert!(PathBuf::from(body["model_3d"]["path"].as_str().unwrap()).is_file());
         std::fs::set_permissions(&fp, mode).unwrap();
         assert_eq!(std::fs::read(&fp).unwrap() == before, !uncertain);

@@ -11,7 +11,7 @@
 use super::footprint_rename::{is_pretty, same_ignoring_case};
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{invalid_arg, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, invalid_arg};
 use copperpour_sexp::SexpError;
 use serde_json::json;
 use std::path::{Path, PathBuf};

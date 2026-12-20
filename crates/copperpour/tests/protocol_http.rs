@@ -8,7 +8,7 @@
 //! Plain std TcpStream HTTP/1.1 — no client dependency needed for requests
 //! this simple.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};

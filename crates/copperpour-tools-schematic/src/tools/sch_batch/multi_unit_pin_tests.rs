@@ -93,7 +93,9 @@ fn each_unit_resolves_its_own_pin_position() {
 
 #[test]
 fn batch_connect_to_net_is_registered() {
-    assert!(tools::<crate::tools::Standalone>()
-        .iter()
-        .any(|t| t.name == "batch_connect_to_net"));
+    assert!(
+        tools::<crate::tools::Standalone>()
+            .iter()
+            .any(|t| t.name == "batch_connect_to_net")
+    );
 }

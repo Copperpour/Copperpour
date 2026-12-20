@@ -3,9 +3,9 @@
 //! expected rotations the README's table; see
 //! `tests/fixtures/power_on_pin_kicad10.README.md`.
 
+use crate::tools::ServerConfig;
 use crate::tools::sch_wiring::power::*;
 use crate::tools::sch_wiring::test_support::{handler, serve as serve_tool};
-use crate::tools::ServerConfig;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::parser::parse_sexp;
 use serde_json::json;

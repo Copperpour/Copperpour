@@ -289,9 +289,11 @@ fn reset_field_effects_and_readback_compare_keep_upright_modulo_180() {
         resets,
     )
     .unwrap();
-    assert!(prepared
-        .changed_domains
-        .contains(&ChangedDomain::TextEffects));
+    assert!(
+        prepared
+            .changed_domains
+            .contains(&ChangedDomain::TextEffects)
+    );
 
     // Non-keep-upright Reference shifted by 180° still plans TextEffects.
     let unlocked_lib = ISSUE_283_DIP8.replace(
@@ -310,9 +312,11 @@ fn reset_field_effects_and_readback_compare_keep_upright_modulo_180() {
         resets,
     )
     .unwrap();
-    assert!(prepared
-        .changed_domains
-        .contains(&ChangedDomain::TextEffects));
+    assert!(
+        prepared
+            .changed_domains
+            .contains(&ChangedDomain::TextEffects)
+    );
 
     // Readback comparison (`effects_match`) follows the same rule.
     let base_effects = TextEffects {

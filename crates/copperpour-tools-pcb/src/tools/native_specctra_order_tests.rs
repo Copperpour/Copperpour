@@ -1,17 +1,17 @@
 //! Served #72 acceptance through authenticated HTTP bridge and IPC doubles.
 use super::*;
 use crate::mcp::handler::McpHandler;
-use crate::tools::pcb_board::board_mock::{
-    spawn_kicad_holding_board_with_reply_override, spawn_kicad_holding_items, ItemStore,
-};
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::{
+    ItemStore, spawn_kicad_holding_board_with_reply_override, spawn_kicad_holding_items,
+};
 use copperpour_ipc::builders::{distance, net, pack_any, vec2};
 use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use serde_json::Value;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
 };
 
 const CIRCLE: &str =
@@ -213,8 +213,8 @@ async fn bridge(
     exports: Arc<AtomicUsize>,
 ) -> tokio::task::JoinHandle<()> {
     use axum::{
-        routing::{get, post},
         Json,
+        routing::{get, post},
     };
     let token = "native-profile-test-token-000000000000";
     let pid = std::process::id();
@@ -1578,8 +1578,12 @@ async fn apply_with_manifest(case: &ApplyCase, cli: Option<&str>) {
     let ses = temp.path().join("board.ses");
     std::fs::write(&manifest, &export.manifest).unwrap();
     std::fs::write(&ses, case.ses).unwrap();
-    let fake=crate::tools::cli::test_support::write_script(temp.path(),"drc-stub",
-        "#!/bin/sh\nprev=\nfor a; do [ \"$prev\" = --output ] && out=\"$a\"; prev=\"$a\"; done\nprintf '%s' '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}' > \"$out\"\n", "@exit /b 1\r\n");
+    let fake = crate::tools::cli::test_support::write_script(
+        temp.path(),
+        "drc-stub",
+        "#!/bin/sh\nprev=\nfor a; do [ \"$prev\" = --output ] && out=\"$a\"; prev=\"$a\"; done\nprintf '%s' '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}' > \"$out\"\n",
+        "@exit /b 1\r\n",
+    );
     let (board_source, applied) = (case.board, case.applied);
     let store = Arc::new(Mutex::new(ItemStore::default()));
     let commits = Arc::new(Mutex::new(Vec::new()));

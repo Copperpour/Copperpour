@@ -1176,7 +1176,7 @@ async fn handle_plan_edge_stitching(
                             "Could not read the saved board {}: {error}",
                             board_path.display()
                         ),
-                    ))
+                    ));
                 }
             }
         }
@@ -1355,7 +1355,7 @@ async fn handle_plan_edge_stitching(
                     round3(min_inset),
                     round3(via_r)
                 ),
-            ))
+            ));
         }
         Some(inset) => inset,
         None => (min_inset * 100.0 - 1e-9).ceil() / 100.0,

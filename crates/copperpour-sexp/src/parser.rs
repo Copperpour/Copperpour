@@ -5,13 +5,13 @@
 
 use crate::SexpError;
 use nom::{
+    IResult, Parser,
     branch::alt,
     bytes::complete::{escaped, take_while1},
     character::complete::{char, multispace0, none_of},
     combinator::{cut, map, recognize},
     multi::many0,
     sequence::{preceded, terminated},
-    IResult, Parser,
 };
 
 // ─── AST ─────────────────────────────────────────────────────────────────────

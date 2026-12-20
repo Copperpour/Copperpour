@@ -24,8 +24,8 @@ use crate::tool;
 use crate::tools::pcb_components::escape_sexp_string;
 use crate::tools::verification::sibling_custom_rules_path;
 use crate::tools::{
-    file_outcome_uncertain, get_path, invalid_arg, mutation_outcome_uncertain, opt_str,
-    require_str, write_if_unchanged, ToolContext, ToolDef,
+    ToolContext, ToolDef, file_outcome_uncertain, get_path, invalid_arg,
+    mutation_outcome_uncertain, opt_str, require_str, write_if_unchanged,
 };
 use anyhow::Context;
 #[cfg(test)]
@@ -412,7 +412,7 @@ async fn handle_set_custom_rule(
                 &rules_path,
                 OPERATION,
                 format!("the file could not be read back: {error}"),
-            ))
+            ));
         }
     };
     let current = check_rules(&written, &user_layers)
@@ -466,7 +466,7 @@ async fn handle_delete_custom_rule(
                         "'{}' does not exist, so it holds no rule '{name}' to delete.",
                         rules_path.display()
                     ),
-                ))
+                ));
             }
             Err(refusal) => return Ok(refusal),
         };
@@ -826,7 +826,7 @@ async fn kicad_verdict(
         Err(error) => {
             return Ok(Some(format!(
                 "kicad-cli could not check the file: {error:#}"
-            )))
+            )));
         }
     };
     if report.violations.iter().any(|violation| {
@@ -849,12 +849,12 @@ async fn kicad_verdict(
 }
 
 pub(crate) use copperpour_tool_api::tools::dru_rules::router_invariant_rules;
+use copperpour_tool_api::tools::dru_rules::{
+    Checked, RuleSpan, check_rules, is_space, lex, line_of,
+};
 #[cfg(test)]
 use copperpour_tool_api::tools::dru_rules::{
-    check_expression, check_rule_independence, Quantity, Resolver, RuleDependency,
-};
-use copperpour_tool_api::tools::dru_rules::{
-    check_rules, is_space, lex, line_of, Checked, RuleSpan,
+    Quantity, Resolver, RuleDependency, check_expression, check_rule_independence,
 };
 
 #[cfg(test)]
@@ -871,7 +871,9 @@ mod tests {
         assert!(check_net_name_independent_conditions(&assertion("A.Type == 'Track'")).is_ok());
         assert!(check_net_name_independent_conditions("(version 1)\n# ${EXTRA_RULE}\n").is_err());
         let rule = |condition: &str| {
-            format!("(version 1)\n# (condition \"A.NetName\")\n(rule \"r\" (condition \"{condition}\"))")
+            format!(
+                "(version 1)\n# (condition \"A.NetName\")\n(rule \"r\" (condition \"{condition}\"))"
+            )
         };
         assert!(check_net_name_independent_conditions("(version 1)").is_ok());
         assert!(
@@ -889,12 +891,12 @@ mod tests {
             assert!(result.is_err(), "{condition}: {result:?}");
         }
         assert!(check_net_name_independent_conditions(&rule("A.fromTo('J1-1', 'J2-1')")).is_ok());
-        assert!(check_net_name_independent_conditions(&rule(
-            "A.intersectsCourtyard('${Class:Power}')"
-        ))
-        .is_ok());
+        assert!(
+            check_net_name_independent_conditions(&rule("A.intersectsCourtyard('${Class:Power}')"))
+                .is_ok()
+        );
     }
-    use crate::tools::{write_hook, ServerConfig};
+    use crate::tools::{ServerConfig, write_hook};
 
     /// Rules of our own in the forms KiCad 10's parser reads: comment lines,
     /// unquoted and escaped names, a renamed constraint, the types that take
@@ -1114,8 +1116,7 @@ mod tests {
         }))
         .await;
         assert_ne!(body["is_error"], true, "{body}");
-        let replaced =
-            "(rule \"keepout\"\n  (layer outer)\n  (constraint clearance (min 0.5mm))\n  \
+        let replaced = "(rule \"keepout\"\n  (layer outer)\n  (constraint clearance (min 0.5mm))\n  \
                         (constraint via_count (max 2))\n  (severity warning))";
         assert_eq!(rules_of(&board).unwrap(), RULES.replace(KEEPOUT, replaced));
         assert_eq!(
@@ -2192,8 +2193,7 @@ mod tests {
     /// are taken as written.
     #[test]
     fn pad_only_conditions_may_be_spaced_freely() {
-        let text =
-            "(version 1)\n(rule \"s\" (condition \"A.Type=='Pad'&&  A.Pad_Type ==  'SMD' \") \
+        let text = "(version 1)\n(rule \"s\" (condition \"A.Type=='Pad'&&  A.Pad_Type ==  'SMD' \") \
                     (constraint annular_width (min 0.1mm)) (constraint hole_size (min 0.3mm)))";
         assert_eq!(router_invariant_rules(text).unwrap(), ["s"]);
     }
@@ -2249,8 +2249,10 @@ mod tests {
         // One breakable rule refuses the whole file, after rules that pass.
         let mixed =
             format!("{PAD_ONLY_RULES}\n(rule \"w\" (constraint track_width (min 0.2mm)))\n");
-        assert!(router_invariant_rules(&mixed)
-            .unwrap_err()
-            .contains("rule 'w' has a 'track_width' constraint"));
+        assert!(
+            router_invariant_rules(&mixed)
+                .unwrap_err()
+                .contains("rule 'w' has a 'track_width' constraint")
+        );
     }
 }

@@ -32,11 +32,12 @@ pub(crate) async fn serve(
 }
 
 pub(crate) fn pins(list: &[&str]) -> serde_json::Value {
-    json!(list
-        .iter()
-        .map(|p| {
-            let (reference, pin) = p.split_once('.').unwrap();
-            json!({"reference": reference, "pin_number": pin})
-        })
-        .collect::<Vec<_>>())
+    json!(
+        list.iter()
+            .map(|p| {
+                let (reference, pin) = p.split_once('.').unwrap();
+                json!({"reference": reference, "pin_number": pin})
+            })
+            .collect::<Vec<_>>()
+    )
 }

@@ -17,8 +17,8 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 use tracing::warn;
@@ -603,12 +603,16 @@ mod tests {
 
         obs.record(sample_record("big_2", CallStatus::Ok)).await;
         assert!(backup.exists(), "second record must rotate oversized first");
-        assert!(std::fs::read_to_string(&backup)
-            .unwrap()
-            .contains("\"tool\":\"big_1\""));
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("\"tool\":\"big_2\""));
+        assert!(
+            std::fs::read_to_string(&backup)
+                .unwrap()
+                .contains("\"tool\":\"big_1\"")
+        );
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"tool\":\"big_2\"")
+        );
     }
 
     #[test]

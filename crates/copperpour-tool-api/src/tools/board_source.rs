@@ -14,12 +14,12 @@
 use std::path::Path;
 
 use copperpour_sexp::paths::display_path;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::live_board::{self, LiveBoard};
-use crate::tools::{invalid_arg, ipc_target_error_result, ContextFlavor, ToolContext};
+use crate::tools::{ContextFlavor, ToolContext, invalid_arg, ipc_target_error_result};
 
 /// Which board state a read-only tool should answer about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -1,7 +1,7 @@
 use crate::mcp::handler::McpHandler;
-use copperpour_sexp::schematic::read_schematic;
 use copperpour_sexp::SexpNode;
-use serde_json::{json, Value};
+use copperpour_sexp::schematic::read_schematic;
+use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 pub const TOOL: &str = "compare_schematic_layout";

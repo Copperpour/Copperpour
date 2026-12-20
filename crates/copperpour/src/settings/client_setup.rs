@@ -1,4 +1,4 @@
-use super::{file_error, read, SettingsError, SettingsResult};
+use super::{SettingsError, SettingsResult, file_error, read};
 use crate::{
     config::{Config as ServerConfig, TransportMode},
     install::{self, InstallClient, SettingsGuidance},
@@ -6,8 +6,8 @@ use crate::{
 };
 use axum::http::StatusCode;
 use copperpour_sexp::{
-    writer::{write_atomic_if_unchanged, write_new_atomic_verified},
     SexpError,
+    writer::{write_atomic_if_unchanged, write_new_atomic_verified},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};

@@ -12,12 +12,12 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source::{self, FROM_DERIVED, FROM_IPC};
 use crate::tools::{
-    get_path, invalid_arg, ipc_target_error_result, with_bound_board_ipc_classified, BoardAccess,
-    BoardBinding, ToolContext, ToolDef,
+    BoardAccess, BoardBinding, ToolContext, ToolDef, get_path, invalid_arg,
+    ipc_target_error_result, with_bound_board_ipc_classified,
 };
 use copperpour_ipc::builders::nm_to_mm;
 use copperpour_ipc::{IpcBoardStackup, IpcStackupLayer};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// KiCad's marker for a parameter the board leaves unset
 /// (`stackup_predefined_prms.h`, `NotSpecifiedPrm`).
@@ -113,7 +113,7 @@ async fn handle_get_board_stackup(
                     reason: format!("{error:#}"),
                 },
                 format!("The stackup read did not complete: {error:#}"),
-            ))
+            ));
         }
         Ok(BoardBinding::Unserved { absence, message }) => {
             return Ok(CallToolResult::error_kind_with_recovery(
@@ -126,16 +126,16 @@ async fn handle_get_board_stackup(
                     absence.observed()
                 ),
                 crate::tools::ipc_recovery::for_board_editor_absence(absence, &message),
-            ))
+            ));
         }
         Err(copperpour_ipc::IpcFailure::Target { error, .. }) => {
-            return Ok(ipc_target_error_result(&error))
+            return Ok(ipc_target_error_result(&error));
         }
         Err(copperpour_ipc::IpcFailure::Uncertain(message)) => {
-            return Ok(crate::tools::ipc_uncertain_result(&message))
+            return Ok(crate::tools::ipc_uncertain_result(&message));
         }
         Err(copperpour_ipc::IpcFailure::Recovered(message)) => {
-            return Ok(crate::tools::ipc_recovered_result(&message))
+            return Ok(crate::tools::ipc_recovered_result(&message));
         }
         Err(error) => {
             let recovery = crate::tools::ipc_recovery::for_ipc_failure(&error);
@@ -240,17 +240,19 @@ fn layer_json(id: &str, layer: &IpcStackupLayer) -> Value {
         "dielectric" => {
             out["dielectric_type"] = json!(layer.dielectric_type);
             out["thickness_mm"] = json!(nm_to_mm(slot_thickness_nm(layer)));
-            out["sublayers"] = json!(layer
-                .dielectric
-                .iter()
-                .map(|sub| json!({
-                    "thickness_mm": nm_to_mm(sub.thickness_nm),
-                    "material": text(&sub.material),
-                    "epsilon_r": sub.epsilon_r,
-                    "loss_tangent": sub.loss_tangent,
-                    "thickness_locked": sub.thickness_locked,
-                }))
-                .collect::<Vec<_>>());
+            out["sublayers"] = json!(
+                layer
+                    .dielectric
+                    .iter()
+                    .map(|sub| json!({
+                        "thickness_mm": nm_to_mm(sub.thickness_nm),
+                        "material": text(&sub.material),
+                        "epsilon_r": sub.epsilon_r,
+                        "loss_tangent": sub.loss_tangent,
+                        "thickness_locked": sub.thickness_locked,
+                    }))
+                    .collect::<Vec<_>>()
+            );
         }
         "copper" => {
             out["thickness_mm"] = json!(nm_to_mm(layer.thickness_nm));
@@ -448,7 +450,7 @@ impl Expected {
                     return Err(invalid_arg(
                         "expected.impedance_controlled",
                         "must be a boolean",
-                    ))
+                    ));
                 }
             },
             layers: Vec::new(),
@@ -660,8 +662,8 @@ mod tests {
     use crate::tools::pcb_board::board_mock::{
         board_document, ctx_talking_to, spawn_kicad_holding_board, spawn_kicad_holding_boards,
     };
-    use copperpour_ipc::proto::kiapi;
     use copperpour_ipc::IpcStackupDielectric;
+    use copperpour_ipc::proto::kiapi;
     use std::sync::{Arc, Mutex};
 
     fn layer(name: &str, kind: &str, thickness_nm: i64) -> IpcStackupLayer {
@@ -903,10 +905,12 @@ mod tests {
         assert_eq!(findings[1]["kind"], "mismatch");
         assert_eq!(findings[1]["field"], "epsilon_r");
         assert_eq!(findings[1]["sublayer"], 2);
-        assert!(findings[1]["detail"]
-            .as_str()
-            .unwrap()
-            .contains("sub-layer 2"));
+        assert!(
+            findings[1]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("sub-layer 2")
+        );
 
         // A ply added in Board Setup starts with no thickness, which the slot's
         // total does not show.
@@ -985,10 +989,12 @@ mod tests {
         let thickness = &body["findings"][0];
         assert_eq!(thickness["expected"], 1.6);
         assert!((thickness["actual"].as_f64().unwrap() - 0.7912).abs() < 1e-9);
-        assert!(body["findings"][10]["detail"]
-            .as_str()
-            .unwrap()
-            .contains("dielectric 3"));
+        assert!(
+            body["findings"][10]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("dielectric 3")
+        );
     }
 
     #[test]
@@ -1215,10 +1221,12 @@ mod tests {
         assert!(result.is_error);
         let body: Value = serde_json::from_str(&text_of(&result)).unwrap();
         assert_eq!(body["error"]["kind"], "editor_unavailable", "{body}");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("no file fallback"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("no file fallback")
+        );
     }
 
     #[tokio::test]
@@ -1236,10 +1244,12 @@ mod tests {
         assert!(result.is_error);
         let body: Value = serde_json::from_str(&text_of(&result)).unwrap();
         assert_eq!(body["error"]["kind"], "handler_error", "{body}");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("returned no stackup"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("returned no stackup")
+        );
     }
 
     /// A KiCad whose every answer is `status`, as the project manager alone
@@ -1278,10 +1288,12 @@ mod tests {
             assert!(result.is_error, "{status:?}");
             let body: Value = serde_json::from_str(&text_of(&result)).unwrap();
             assert_eq!(body["error"]["kind"], "editor_unavailable", "{body}");
-            assert!(body["message"]
-                .as_str()
-                .unwrap()
-                .contains("no file fallback"));
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no file fallback")
+            );
         }
     }
 

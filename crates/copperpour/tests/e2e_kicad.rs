@@ -9,7 +9,7 @@
 //!
 //!     cargo test -p copperpour --test e2e_kicad -- --ignored --nocapture
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 

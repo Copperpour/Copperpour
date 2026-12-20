@@ -104,9 +104,11 @@ async fn add_wire_reports_its_uuid_and_only_the_dot_it_wrote() {
     )
     .await;
     assert!(!deleted.is_error, "{deleted:?}");
-    assert!(!std::fs::read_to_string(&path)
-        .unwrap()
-        .contains(uuid.as_str().unwrap()));
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains(uuid.as_str().unwrap())
+    );
 }
 
 /// `wires` follows the input order; `junctions_added` leaves out the dot the

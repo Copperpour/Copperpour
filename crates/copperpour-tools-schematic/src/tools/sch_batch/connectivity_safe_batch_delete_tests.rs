@@ -167,9 +167,11 @@ async fn reference_in_uuids_names_the_references_argument() {
         ])
     );
     let after = copperpour_sexp::schematic::read_schematic(&path).unwrap().1;
-    assert!(extract_symbol_instances(&after)
-        .iter()
-        .any(|instance| instance.reference == "R1"));
+    assert!(
+        extract_symbol_instances(&after)
+            .iter()
+            .any(|instance| instance.reference == "R1")
+    );
 }
 
 /// #954 through `tools/call`: references alone in `uuids` select nothing,

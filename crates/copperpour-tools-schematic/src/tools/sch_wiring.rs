@@ -26,22 +26,22 @@ pub use common::insert_before_close;
 pub(crate) use common::stale_item;
 pub(super) use connections::check_net_label_pin;
 pub(crate) use connections::{add_stub_label, add_stub_wire, clear_stub_direction};
-pub(crate) use labels::{handle_batch_add_schematic_net_label, LABEL_TYPES};
-pub(super) use labels::{handle_move_schematic_label, same_point, LABEL_TAGS};
+pub(super) use labels::{LABEL_TAGS, handle_move_schematic_label, same_point};
+pub(crate) use labels::{LABEL_TYPES, handle_batch_add_schematic_net_label};
 pub(super) use no_connect_carry::plan_drawn_no_connect_carry;
 pub(crate) use no_connect_carry::{
-    apply_no_connect_carries, carry_no_connects, no_connect_carry_unreadable,
+    NoConnectCarry, apply_no_connect_carries, carry_no_connects, no_connect_carry_unreadable,
     no_connect_carry_unwritable, observed_no_connect_moves, plan_no_connect_carry,
-    plan_no_connect_carry_for_replacement, NoConnectCarry,
+    plan_no_connect_carry_for_replacement,
 };
 pub(super) use pin_contact::contact_instance_paths;
 pub(super) use power::library_power_clearance_reason;
 pub(crate) use power::{handle_batch_add_power_symbol, select_power_symbol_rotation};
+pub(crate) use routing::{PinRoute, route_between_pins, route_blocked};
 pub(super) use routing::{
-    draw_route, draw_route_with_drawn_pins, ordered_route_paths, route_between_where, route_paths,
-    RouteGuard,
+    RouteGuard, draw_route, draw_route_with_drawn_pins, ordered_route_paths, route_between_where,
+    route_paths,
 };
-pub(crate) use routing::{route_between_pins, route_blocked, PinRoute};
 pub(super) use wires::insert_wire_with_uuids;
 pub(crate) use wires::{
     insert_wire_with_junctions, reconcile_junctions_after_wire_deletions, reconcile_junctions_at,

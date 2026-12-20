@@ -1,6 +1,6 @@
 use super::*;
-use crate::tools::pcb_board::board_mock::ctx_talking_to;
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::ctx_talking_to;
 use std::sync::Arc;
 
 /// Saved by KiCad 10.0.5; see `specctra_two_resistors.README.md`.
@@ -214,7 +214,7 @@ async fn the_served_dispatch_reports_the_conflict() {
 /// `MountingHole_2.2mm_M2_DIN965_Pad`).
 #[tokio::test]
 async fn add_mounting_hole_carries_library_pad_zone_settings() {
-    use board_mock::{spawn_kicad_holding_items, ItemStore};
+    use board_mock::{ItemStore, spawn_kicad_holding_items};
     use copperpour_ipc::builders::any_is;
     use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad, ZoneConnectionStyle};
     use prost::Message;
@@ -297,9 +297,9 @@ async fn add_mounting_hole_carries_library_pad_zone_settings() {
 #[tokio::test]
 async fn add_mounting_hole_carries_library_solder_margins() {
     use crate::tools::library_footprint::test_margins::{
-        expected_margins, placed_margins, SOLDER_MARGIN_FOOTPRINTS,
+        SOLDER_MARGIN_FOOTPRINTS, expected_margins, placed_margins,
     };
-    use board_mock::{spawn_kicad_holding_items, ItemStore};
+    use board_mock::{ItemStore, spawn_kicad_holding_items};
     use copperpour_ipc::builders::{any_is, pack_any};
     use copperpour_ipc::proto::kiapi;
     use kiapi::board::types::FootprintInstance;

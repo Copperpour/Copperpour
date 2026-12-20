@@ -7,12 +7,12 @@
 //! only that node, formatted as KiCad 10 writes it, leaving every other byte of
 //! the file alone.
 
+use crate::SexpError;
 use crate::parser::SexpNode;
 use crate::writer::{
     as_written_into, find_balanced_block, find_block_with_leading_whitespace,
     find_direct_child_blocks,
 };
-use crate::SexpError;
 
 /// KiCad's Page Settings dialog offers comments 1 to 9.
 pub const COMMENT_COUNT: usize = 9;
@@ -187,7 +187,7 @@ pub fn read(root: &SexpNode) -> Result<TitleBlock, SexpError> {
             other => {
                 return Err(invalid(format!(
                     "title_block {name} is not a single atom or string: {other:?}"
-                )))
+                )));
             }
         };
         *block.slot_mut(index) = value;
@@ -467,8 +467,11 @@ mod tests {
             ..TitleBlock::default()
         };
         let written = replace(source, &block).unwrap();
-        assert!(written
-            .starts_with("(kicad_pcb\n\t(paper \"A4\")\n\t(title_block\n\t\t(date \"d\")\n\t)\n"));
+        assert!(
+            written.starts_with(
+                "(kicad_pcb\n\t(paper \"A4\")\n\t(title_block\n\t\t(date \"d\")\n\t)\n"
+            )
+        );
         assert!(replace("(kicad_pcb (version 1))", &block).is_err());
     }
 

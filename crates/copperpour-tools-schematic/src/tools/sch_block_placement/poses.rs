@@ -1,7 +1,7 @@
 use super::inventory::{Part, Pin, Point, Role};
-use copperpour_sexp::geometry::{rotate_about, round6, PinTransform};
-use copperpour_sexp::schematic::{parse_at, pin_endpoint, pin_outward_direction};
 use copperpour_sexp::SexpNode;
+use copperpour_sexp::geometry::{PinTransform, rotate_about, round6};
+use copperpour_sexp::schematic::{parse_at, pin_endpoint, pin_outward_direction};
 use serde::Serialize;
 
 pub(super) const GRID: f64 = 1.27;

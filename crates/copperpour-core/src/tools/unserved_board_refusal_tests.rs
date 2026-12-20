@@ -13,7 +13,7 @@ use copperpour_ipc::proto::kiapi;
 use kiapi::board::types as board;
 use kiapi::common::ApiStatusCode;
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

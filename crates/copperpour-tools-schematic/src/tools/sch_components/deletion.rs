@@ -2,12 +2,11 @@
 
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::{get_path, require_str, ToolContext};
+use crate::tools::{ToolContext, get_path, require_str};
 use copperpour_sexp::{
-    commit_command, parse_sexp, prepare_command,
+    ItemAnchor, ItemId, SchematicCommand, SexpError, commit_command, parse_sexp, prepare_command,
     schematic::{extract_symbol_instances, extract_wires, pin_endpoint},
     writer::{find_direct_child_blocks, read_consistent},
-    ItemAnchor, ItemId, SchematicCommand, SexpError,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};

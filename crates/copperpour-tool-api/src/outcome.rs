@@ -7,7 +7,7 @@
 
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Tools that have adopted the shared outcome envelope.
 ///

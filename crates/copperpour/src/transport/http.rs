@@ -22,15 +22,15 @@
 
 use anyhow::Result;
 use axum::{
+    Json, Router,
     extract::State,
-    http::{header::ACCEPT, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header::ACCEPT},
     middleware::{self, Next},
     response::{
-        sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
     },
     routing::get,
-    Json, Router,
 };
 use copperpour_core::mcp::handler::McpHandler;
 use copperpour_core::mcp::protocol::tools_call_progress_token;

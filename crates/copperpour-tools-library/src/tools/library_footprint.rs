@@ -9,10 +9,10 @@
 
 use super::library::PadFabricationProperty;
 use super::solder_margins::Margin;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use copperpour_ipc::proto::kiapi;
-use copperpour_sexp::layers::{flip_layer, CopperStack};
 use copperpour_sexp::SexpNode;
+use copperpour_sexp::layers::{CopperStack, flip_layer};
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -494,9 +494,10 @@ fn property_effects(
             }
             "justify" => {
                 for value in clause.children().unwrap_or_default().iter().skip(1) {
-                    match value.as_str().with_context(|| {
-                        format!("property '{name}' justify contains a non-atom")
-                    })? {
+                    match value
+                        .as_str()
+                        .with_context(|| format!("property '{name}' justify contains a non-atom"))?
+                    {
                         "left" if horizontal == HorizontalAlignment::HaCenter => {
                             horizontal = HorizontalAlignment::HaLeft
                         }
@@ -510,9 +511,9 @@ fn property_effects(
                             vertical = VerticalAlignment::VaBottom
                         }
                         "mirror" if !mirrored => mirrored = true,
-                        "left" | "right" => bail!(
-                            "property '{name}' has conflicting horizontal justification"
-                        ),
+                        "left" | "right" => {
+                            bail!("property '{name}' has conflicting horizontal justification")
+                        }
                         "top" | "bottom" => {
                             bail!("property '{name}' has conflicting vertical justification")
                         }
@@ -2431,7 +2432,9 @@ pub fn pad_metadata(
                             })
                             || args[count..].iter().any(|arg| arg.head().is_none())
                         {
-                            bail!("drill with an offset must use valid dimensions before its nested clauses");
+                            bail!(
+                                "drill with an offset must use valid dimensions before its nested clauses"
+                            );
                         }
                         metadata.offset = pad_metadata_vector(offset, "drill offset")?;
                     }
@@ -2947,25 +2950,33 @@ pub mod test_margins {
     pub const SOLDER_MARGIN_FOOTPRINTS: [(&str, &str, Margins, Margins); 4] = [
         (
             "ep",
-            include_str!("../../../copperpour-core/tests/fixtures/solder_margins_ep_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/solder_margins_ep_kicad10.kicad_mod"
+            ),
             NO_MARGINS,
             (Some(-50_000), Some(-100_000), Some(-0.2)),
         ),
         (
             "ep_zero",
-            include_str!("../../../copperpour-core/tests/fixtures/solder_margins_ep_zero_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/solder_margins_ep_zero_kicad10.kicad_mod"
+            ),
             NO_MARGINS,
             (Some(0), Some(0), Some(0.0)),
         ),
         (
             "footprint",
-            include_str!("../../../copperpour-core/tests/fixtures/solder_margins_footprint_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/solder_margins_footprint_kicad10.kicad_mod"
+            ),
             (Some(50_000), Some(-30_000), Some(-0.1)),
             NO_MARGINS,
         ),
         (
             "footprint_zero",
-            include_str!("../../../copperpour-core/tests/fixtures/solder_margins_footprint_zero_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/solder_margins_footprint_zero_kicad10.kicad_mod"
+            ),
             (Some(0), Some(0), Some(0.0)),
             NO_MARGINS,
         ),
@@ -3108,8 +3119,12 @@ mod tests {
     #[test]
     fn solder_margins_are_carried_by_placement_and_the_refresh() {
         for source in [
-            include_str!("../../../copperpour-core/tests/fixtures/solder_margins_ep_kicad10.kicad_mod"),
-            include_str!("../../../copperpour-core/tests/fixtures/solder_margins_footprint_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/solder_margins_ep_kicad10.kicad_mod"
+            ),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/solder_margins_footprint_kicad10.kicad_mod"
+            ),
         ] {
             let margins = root(source);
             assert_eq!(
@@ -3339,9 +3354,10 @@ mod tests {
         assert!(!attributes.do_not_populate);
 
         let text = description_and_keywords(&root);
-        assert!(text
-            .description
-            .starts_with("Capacitor SMD 0603 (1608 Metric)"));
+        assert!(
+            text.description
+                .starts_with("Capacitor SMD 0603 (1608 Metric)")
+        );
         assert_eq!(text.keywords, "capacitor");
 
         let models = models(&root).unwrap();

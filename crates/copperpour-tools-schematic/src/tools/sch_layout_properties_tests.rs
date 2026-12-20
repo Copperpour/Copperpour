@@ -389,7 +389,10 @@ async fn legacy_and_default_instance_export_inputs_are_guarded() {
     insert(&now, "(default_instance (value \"22k\"))\n\t\t");
     assert_property_change(&was, &now, &handler, "its saved default instance").await;
     let now = was.fork();
-    insert(&now, "(property private \"Sim.Enable\" \"0\" (at 38.1 38.1 0) (effects (font (size 1 1))))\n\t\t");
+    insert(
+        &now,
+        "(property private \"Sim.Enable\" \"0\" (at 38.1 38.1 0) (effects (font (size 1 1))))\n\t\t",
+    );
     assert_property_change(
         &was,
         &now,
@@ -403,10 +406,13 @@ async fn legacy_and_default_instance_export_inputs_are_guarded() {
     replace_once(&now, "(page \"1\")", "(page \"2\")");
     let result = compare(&handler, &was, &now, &[]).await;
     assert_verdict(&result, "blocked");
-    assert_eq!(result["reasons"], json!([format!(
-        "symbol {} (R1) cannot establish unchanged field \"value\": exported text uses a substitution",
-        symbol_uuid(&was, "R1"),
-    )]));
+    assert_eq!(
+        result["reasons"],
+        json!([format!(
+            "symbol {} (R1) cannot establish unchanged field \"value\": exported text uses a substitution",
+            symbol_uuid(&was, "R1"),
+        )])
+    );
 }
 
 #[tokio::test]
@@ -478,10 +484,13 @@ async fn a_repeated_saved_instance_value_can_contain_an_exported_expression() {
     replace_once(&now, "(page \"1\")", "(page \"2\")");
     let result = compare(&handler().await, &was, &now, &[]).await;
     assert_verdict(&result, "blocked");
-    assert_eq!(result["reasons"], json!([format!(
-        "symbol {} (R1) cannot establish unchanged field \"value\": exported text uses a substitution",
-        symbol_uuid(&was, "R1"),
-    )]));
+    assert_eq!(
+        result["reasons"],
+        json!([format!(
+            "symbol {} (R1) cannot establish unchanged field \"value\": exported text uses a substitution",
+            symbol_uuid(&was, "R1"),
+        )])
+    );
 }
 
 #[tokio::test]
@@ -521,9 +530,9 @@ async fn assert_variant_change(fixture: &str, expected: &str) {
     assert_eq!(
         result["reasons"],
         json!([format!(
-        "symbol {} (R1) in project \"sparse\", path {PATH:?}, variant \"Lite\" changed {expected}",
-        symbol_uuid(&was, "R1"),
-    )])
+            "symbol {} (R1) in project \"sparse\", path {PATH:?}, variant \"Lite\" changed {expected}",
+            symbol_uuid(&was, "R1"),
+        )])
     );
 }
 
@@ -575,10 +584,13 @@ async fn changing_a_variant_with_repeated_dnp_is_not_layout() {
     );
     let result = compare(&handler().await, &was, &now, &[]).await;
     assert_verdict(&result, "blocked");
-    assert_eq!(result["reasons"], json!([format!(
-        "symbol {} (R1) in project \"sparse\", path {PATH:?}, variant \"Lite\" changed ambiguous saved variant records",
-        symbol_uuid(&was, "R1"),
-    )]));
+    assert_eq!(
+        result["reasons"],
+        json!([format!(
+            "symbol {} (R1) in project \"sparse\", path {PATH:?}, variant \"Lite\" changed ambiguous saved variant records",
+            symbol_uuid(&was, "R1"),
+        )])
+    );
 }
 
 #[tokio::test]
@@ -645,9 +657,12 @@ async fn parent_variant_dnp_affects_its_children() {
     );
     let result = compare(&handler().await, &was, &now, &[]).await;
     assert_verdict(&result, "blocked");
-    assert_eq!(result["reasons"], json!([format!(
-        "{SOUTH} in project \"nested_pages\", path \"/970f1adb-65bd-4ca9-bbaf-b939cab8549c\", variant \"Lite\" changed attribute dnp"
-    )]));
+    assert_eq!(
+        result["reasons"],
+        json!([format!(
+            "{SOUTH} in project \"nested_pages\", path \"/970f1adb-65bd-4ca9-bbaf-b939cab8549c\", variant \"Lite\" changed attribute dnp"
+        )])
+    );
 }
 
 #[tokio::test]

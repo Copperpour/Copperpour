@@ -1,7 +1,7 @@
 use super::*;
 use crate::mcp::error::extract_error_kind;
 use crate::tools::pcb_board::board_mock::{ctx_talking_to, spawn_kicad_holding_board};
-use copperpour_ipc::proto::kiapi::board::types::{zone::Settings as ZoneSettings, Zone};
+use copperpour_ipc::proto::kiapi::board::types::{Zone, zone::Settings as ZoneSettings};
 use copperpour_ipc::proto::kiapi::common::commands as cmd;
 use copperpour_ipc::proto::kiapi::common::types::{ItemRequestStatus, Kiid};
 use prost::Message;
@@ -151,10 +151,12 @@ async fn a_dry_run_returns_the_plan_and_writes_nothing() {
     assert_eq!(plan["keepouts"][0]["name"], "KEEPOUT_1");
     assert_eq!(plan["keepouts"][1]["name"], "SCREW_B");
     assert!(plan["achieved_max_error_mm"].as_f64().unwrap() <= 0.005);
-    assert!(plan["plan_revision"]
-        .as_str()
-        .unwrap()
-        .starts_with("sha256:"));
+    assert!(
+        plan["plan_revision"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
     assert_eq!(std::fs::read_to_string(&board).unwrap(), RULE_AREAS);
 }
 
@@ -605,12 +607,14 @@ async fn a_keepout_lost_in_the_refill_is_uncertain() {
     ] {
         assert!(reason.contains(kiid), "{kiid} not named: {reason}");
     }
-    assert!(state
-        .lock()
-        .unwrap()
-        .commands
-        .iter()
-        .any(|c| c == "RefillZones"));
+    assert!(
+        state
+            .lock()
+            .unwrap()
+            .commands
+            .iter()
+            .any(|c| c == "RefillZones")
+    );
 }
 
 #[tokio::test]

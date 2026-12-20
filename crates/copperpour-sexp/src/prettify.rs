@@ -111,7 +111,9 @@ mod tests {
     #[test]
     fn lists_go_on_their_own_lines_and_leaf_lists_stay_inline() {
         assert_eq!(
-            prettify(r#"(footprint "R" (version 20260206) (pad "1" smd rect (at 0 0) (size 1 1)))"#),
+            prettify(
+                r#"(footprint "R" (version 20260206) (pad "1" smd rect (at 0 0) (size 1 1)))"#
+            ),
             "(footprint \"R\"\n\t(version 20260206)\n\t(pad \"1\" smd rect\n\t\t(at 0 0)\n\t\t(size 1 1)\n\t)\n)\n"
         );
     }

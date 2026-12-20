@@ -21,8 +21,9 @@ const APPENDED: &str = include_str!(
 const APPENDED_MANY: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/symbol_graphics_kicad10.appended_many.kicad_sym"
 );
-const APPENDED_MANY_RESAVED: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/symbol_graphics_kicad10.appended_many.resaved.kicad_sym");
+const APPENDED_MANY_RESAVED: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/symbol_graphics_kicad10.appended_many.resaved.kicad_sym"
+);
 /// CUI_PD-30's text "1" moved, turned, resized and retexted, and texts appended to
 /// NOTE_1_1 and BOX_0_1: KiCad resaves it unchanged.
 const TEXTS: &str =

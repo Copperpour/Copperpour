@@ -1,10 +1,10 @@
 use crate::mcp::handler::McpHandler;
 use crate::test_support::{
-    core_fixture, native_project, ok_json, result_json, served_call, write_executable_script,
-    RecordingCaptureSink,
+    RecordingCaptureSink, core_fixture, native_project, ok_json, result_json, served_call,
+    write_executable_script,
 };
-use crate::tools::{sch_transfer::test_support::snapshot, ServerConfig};
-use serde_json::{json, Value};
+use crate::tools::{ServerConfig, sch_transfer::test_support::snapshot};
+use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 

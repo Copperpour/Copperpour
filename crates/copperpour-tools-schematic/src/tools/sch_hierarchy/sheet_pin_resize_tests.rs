@@ -6,7 +6,7 @@
 use crate::test_support::{served_call, text_of};
 use crate::tools::ServerConfig;
 use copperpour_sexp::schematic::parse_at;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// eeschema-saved; sheet `child` at (50.8, 50.8), 81.28 × 50.8, with `R`,

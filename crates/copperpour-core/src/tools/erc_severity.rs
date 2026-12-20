@@ -2,10 +2,10 @@
 #[cfg(test)]
 mod tests {
     use crate::tools::ToolContext;
-    use copperpour_tools_schematic::tools::erc_severity::{handle_set_erc_severity, ERC_CHECKS};
+    use copperpour_tools_schematic::tools::erc_severity::{ERC_CHECKS, handle_set_erc_severity};
     use serde_json::json;
 
-    use crate::tools::{write_hook, ServerConfig};
+    use crate::tools::{ServerConfig, write_hook};
     use std::path::{Path, PathBuf};
 
     /// eeschema 10.0.6's own save of a project, its `erc` section whole.

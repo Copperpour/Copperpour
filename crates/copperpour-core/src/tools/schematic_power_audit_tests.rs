@@ -1,6 +1,6 @@
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
-use copperpour_tools_schematic::tools::power_witness::{rows, string_column, Witness};
+use copperpour_tools_schematic::tools::power_witness::{Witness, rows, string_column};
 use serde_json::json;
 use std::path::Path;
 
@@ -37,9 +37,11 @@ async fn audits_use_the_primary_name_and_still_classify_the_ground_alias() {
         if tool == "audit_power_rails" {
             assert_eq!(body["power_nets"], json!(["VCC"]));
             assert_eq!(string_column(&body["findings"], "rail"), ["VCC", "VCC"]);
-            assert!(rows(&body["findings"])
-                .iter()
-                .all(|f| f["global_rail"] == true));
+            assert!(
+                rows(&body["findings"])
+                    .iter()
+                    .all(|f| f["global_rail"] == true)
+            );
         }
     }
     let review = sheet

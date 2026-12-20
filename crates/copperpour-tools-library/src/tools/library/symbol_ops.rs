@@ -4,13 +4,13 @@ use super::search_and_info::top_level_symbol_names;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::symbol_fields::{quoted_as_stored, same_symbol};
-use crate::tools::{get_path, invalid_arg, require_str, ToolContext};
+use crate::tools::{ToolContext, get_path, invalid_arg, require_str};
 use copperpour_schematic_editor::types::fmt_f64;
+pub use copperpour_sexp::geometry::SCHEMATIC_PIN_GRID_MM as SYMBOL_GRID;
 pub use copperpour_sexp::geometry::is_on_schematic_pin_grid as is_on_symbol_grid;
 use copperpour_sexp::geometry::round6;
-pub use copperpour_sexp::geometry::SCHEMATIC_PIN_GRID_MM as SYMBOL_GRID;
 #[cfg(test)]
-use copperpour_sexp::parser::{parse_sexp, SexpNode};
+use copperpour_sexp::parser::{SexpNode, parse_sexp};
 use copperpour_sexp::writer::{
     as_written_into, find_direct_child_blocks, quote_string, write_atomic_if_unchanged,
 };
@@ -1039,7 +1039,7 @@ pub(super) fn build_symbol_unit(
                     warning: None,
                     body: g.name(),
                     pins,
-                })
+                });
             }
             Err(reason) => {
                 let (sexp, rect, pins) = build_rect_unit(pins_val, show_names);
@@ -1207,12 +1207,12 @@ pub fn validate_graphics(graphics: &[serde_json::Value]) -> Result<(), String> {
                     Some(_) => {
                         return Err(format!(
                             "graphics[{at}] (circle): 'radius_mm' must be greater than 0"
-                        ))
+                        ));
                     }
                     None => {
                         return Err(format!(
                             "graphics[{at}] (circle): 'radius_mm' is required and must be a number"
-                        ))
+                        ));
                     }
                 }
             }
@@ -1240,12 +1240,12 @@ pub fn validate_graphics(graphics: &[serde_json::Value]) -> Result<(), String> {
             Some(_) => {
                 return Err(format!(
                     "graphics[{at}] ({kind}): 'stroke_width_mm' cannot be negative"
-                ))
+                ));
             }
             None => {
                 return Err(format!(
                     "graphics[{at}] ({kind}): 'stroke_width_mm' is required and must be a number"
-                ))
+                ));
             }
         }
         // An unrecognised fill would silently become `none`, which is a
@@ -1258,7 +1258,7 @@ pub fn validate_graphics(graphics: &[serde_json::Value]) -> Result<(), String> {
             serde_json::Value::Null if matches!(kind, "rect" | "circle" | "poly") => {
                 return Err(format!(
                     "graphics[{at}] ({kind}): 'fill' is required and must be \"none\", \"outline\" or \"background\""
-                ))
+                ));
             }
             serde_json::Value::Null => {}
             serde_json::Value::String(f)
@@ -1266,7 +1266,7 @@ pub fn validate_graphics(graphics: &[serde_json::Value]) -> Result<(), String> {
             other => {
                 return Err(format!(
                     "graphics[{at}] ({kind}): 'fill' must be \"none\", \"outline\" or \"background\", got {other}"
-                ))
+                ));
             }
         }
     }
@@ -1734,7 +1734,7 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
                     reason: e.clone(),
                 },
                 e,
-            ))
+            ));
         }
     };
     // Top-level `pins` is superseded by `units` and the schema says so, but
@@ -1877,7 +1877,7 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
                             reason: e.clone(),
                         },
                         e,
-                    ))
+                    ));
                 }
             };
             if unit_graphics.is_some()
@@ -1894,9 +1894,10 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
             ) {
                 Ok(v) => v,
                 Err(e) => {
-                    return Ok(
-                        e.into_result(&format!("units[{i}].pins"), &format!("units[{i}].graphics"))
-                    )
+                    return Ok(e.into_result(
+                        &format!("units[{i}].pins"),
+                        &format!("units[{i}].graphics"),
+                    ));
                 }
             };
             let unit_label = format!("unit {}", i + 1);

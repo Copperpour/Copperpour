@@ -4,7 +4,7 @@ use crate::hex::sha256_hex;
 use crate::{mcp::handler::McpHandler, test_support::MockIpcServer, tools::ServerConfig};
 use copperpour_ipc::proto::kiapi;
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::{path::Path, time::Duration};
 
@@ -511,11 +511,13 @@ async fn drc_rule_filter_selects_exact_names_and_preserves_the_complete_report()
         assert_eq!(report["violations"].as_array().unwrap().len(), 6);
         assert_eq!(report["unconnected_items"].as_array().unwrap().len(), 2);
         assert_eq!(report["schematic_parity"].as_array().unwrap().len(), 2);
-        assert!(report["violations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["severity"] == "info"));
+        assert!(
+            report["violations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["severity"] == "info")
+        );
         assert_eq!(std::fs::read_to_string(&board).unwrap(), OLD);
     }
 }
@@ -610,10 +612,12 @@ async fn drc_rules_bad_schema_inputs_refuse_before_cli_or_report_work() {
         .await;
         assert_eq!(body["isError"], true, "{body}");
         assert_eq!(body["error"]["kind"], "invalid_argument");
-        assert!(body["error"]["field"]
-            .as_str()
-            .unwrap()
-            .starts_with("rules"));
+        assert!(
+            body["error"]["field"]
+                .as_str()
+                .unwrap()
+                .starts_with("rules")
+        );
         assert!(!board.with_extension("kicad_pcb.observed").exists());
         assert!(!output.exists());
         assert_eq!(std::fs::read_to_string(&board).unwrap(), OLD);
@@ -922,11 +926,13 @@ async fn served_drc_refuses_wrong_target_save_failure_and_unproven_snapshot_befo
             if mode == "wrong" {
                 assert_eq!(result["outcome"]["status"], "failed", "{result}");
                 assert_eq!(result["outcome"]["retry"]["safe"], true, "{result}");
-                assert!(!commands
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|s| s.ends_with("SaveDocument")));
+                assert!(
+                    !commands
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|s| s.ends_with("SaveDocument"))
+                );
             } else {
                 assert_eq!(result["outcome"]["status"], "uncertain", "{result}");
                 assert_eq!(result["outcome"]["retry"]["safe"], false, "{result}");
@@ -1277,7 +1283,9 @@ async fn served_drc_does_not_accept_changed_source_or_cli_failure_after_save() {
 fn cli_that_replaces_board(dir: &Path) -> std::path::PathBuf {
     let fixture_path = dir.join("fixture-report.json");
     let fixture_path = fixture_path.display();
-    cli::test_support::write_script(dir, "changing-drc",
+    cli::test_support::write_script(
+        dir,
+        "changing-drc",
         &format!(
             "#!/bin/sh\nprev=\nfor a; do [ \"$prev\" = --output ] && out=\"$a\"; prev=\"$a\"; last=\"$a\"; done\n\
              cp '{fixture_path}' \"$out\"\n\
@@ -1285,7 +1293,8 @@ fn cli_that_replaces_board(dir: &Path) -> std::path::PathBuf {
         ),
         &format!(
             "@echo off\r\nset prev=\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif \"%prev%\"==\"--output\" set out=%~1\r\nset prev=%~1\r\nset last=%~1\r\nshift\r\ngoto loop\r\n:done\r\ncopy /y \"{fixture_path}\" \"%out%\" >nul\r\ncopy /y \"%last%.replacement\" \"%last%\" >nul\r\nexit /b 0\r\n"
-        ))
+        ),
+    )
 }
 
 #[tokio::test]
@@ -1466,10 +1475,12 @@ async fn served_drc_refusals_do_not_capture_reports_and_unexpected_failures_do()
         assert_eq!(refused["isError"], true, "{refused}");
         assert_eq!(refused["error"]["kind"], "invalid_argument");
         assert_eq!(refused["error"]["field"], "output");
-        assert!(refused["message"]
-            .as_str()
-            .unwrap()
-            .contains("No refill, save or CLI DRC"));
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("No refill, save or CLI DRC")
+        );
         assert!(!sidecar.exists());
         assert_eq!(std::fs::read_to_string(&board).unwrap(), OLD);
         assert_eq!(reporter.list_pending(), captured);
@@ -1482,10 +1493,12 @@ async fn served_drc_refusals_do_not_capture_reports_and_unexpected_failures_do()
             refused["error"]["absolute_path"],
             copperpour_sexp::paths::display_path(&missing)
         );
-        assert!(refused["message"]
-            .as_str()
-            .unwrap()
-            .contains("DRC board not found"));
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("DRC board not found")
+        );
         assert!(!missing.exists());
         assert_eq!(reporter.list_pending(), captured);
 
@@ -1493,20 +1506,24 @@ async fn served_drc_refusals_do_not_capture_reports_and_unexpected_failures_do()
         assert_eq!(refused["isError"], true, "{refused}");
         assert_eq!(refused["error"]["kind"], "invalid_argument");
         assert_eq!(refused["error"]["field"], "board");
-        assert!(refused["message"]
-            .as_str()
-            .unwrap()
-            .contains("requires a regular board file"));
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("requires a regular board file")
+        );
         assert_eq!(reporter.list_pending(), captured);
 
         std::fs::write(&replacement, LIVE).unwrap();
         let conflict = call_served(&handler, tool, &board, json!({})).await;
         assert_eq!(conflict["isError"], true, "{conflict}");
         assert_eq!(conflict["error"]["kind"], "conflict");
-        assert!(conflict["message"]
-            .as_str()
-            .unwrap()
-            .contains("saved PCB changed during CLI DRC"));
+        assert!(
+            conflict["message"]
+                .as_str()
+                .unwrap()
+                .contains("saved PCB changed during CLI DRC")
+        );
         assert_eq!(reporter.list_pending(), captured);
 
         for (file, sync, kind, diagnostic) in [
@@ -1585,15 +1602,19 @@ async fn served_drc_refusals_do_not_capture_reports_and_unexpected_failures_do()
         let unexpected = call_served(&handler, tool, &board, json!({})).await;
         assert_eq!(unexpected["isError"], true, "{unexpected}");
         assert_eq!(unexpected["error"]["kind"], "handler_error");
-        assert!(unexpected["message"]
-            .as_str()
-            .unwrap()
-            .contains("no valid 'violations' array"));
+        assert!(
+            unexpected["message"]
+                .as_str()
+                .unwrap()
+                .contains("no valid 'violations' array")
+        );
         let pending = reporter.list_pending();
         assert_eq!(pending.len(), 3);
-        assert!(after_publication
-            .iter()
-            .all(|report| pending.contains(report)));
+        assert!(
+            after_publication
+                .iter()
+                .all(|report| pending.contains(report))
+        );
         assert!(pending.iter().any(|entry| entry.count == 1
             && entry.payload.tool.as_deref() == Some(tool)
             && entry.payload.error_kind.as_deref() == Some("handler_error")));
@@ -1645,10 +1666,12 @@ async fn served_report_failure_preserves_completed_sync_receipt_and_preflights_o
                 assert_eq!(std::fs::read_to_string(&board).unwrap(), OLD);
             } else {
                 assert_eq!(result["error"]["kind"], "conflict");
-                assert!(result["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("No report was published"));
+                assert!(
+                    result["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("No report was published")
+                );
                 assert!(output.is_dir());
                 assert_eq!(result["source_evidence"]["live_board_synced"], true);
                 assert_eq!(result["source_evidence"]["source"], "saved_file");
@@ -1759,9 +1782,11 @@ async fn report_output_cannot_replace_a_saved_schematic_sheet() {
         assert!(original.starts_with("(kicad_sch"));
         let unusual_header = original.replacen("(kicad_sch", "(\n# sheet header\n kicad_sch", 1);
         std::fs::write(&renamed, &unusual_header).unwrap();
-        assert!(std::fs::read_to_string(&root)
-            .unwrap()
-            .contains("ampli_ht.kicad_sch"));
+        assert!(
+            std::fs::read_to_string(&root)
+                .unwrap()
+                .contains("ampli_ht.kicad_sch")
+        );
         let executable = cli_fixture(dir.path(), &board);
         for (output, contents) in [
             (&child, original.as_bytes()),
@@ -1978,10 +2003,12 @@ async fn redirected_report_parent_cannot_replace_a_drc_input() {
         assert!(std::fs::symlink_metadata(&parent).unwrap().is_symlink());
         assert_eq!(result["isError"], true, "{result}");
         assert_eq!(result["error"]["kind"], "conflict");
-        assert!(result["message"]
-            .as_str()
-            .unwrap()
-            .contains("No report was published"));
+        assert!(
+            result["message"]
+                .as_str()
+                .unwrap()
+                .contains("No report was published")
+        );
         assert_eq!(result["report_publication"], "refused");
         assert_eq!(result["outcome"]["status"], "partial");
         assert_eq!(
@@ -2142,10 +2169,12 @@ async fn malformed_drc_rows_cannot_claim_checked_coverage() {
             let body = call(tool, &board, "", &executable, json!({})).await;
             assert_eq!(body["isError"], true, "{body}");
             assert_eq!(body["error"]["kind"], "handler_error");
-            assert!(body["message"]
-                .as_str()
-                .unwrap()
-                .contains(&format!("no valid '{category}' array")));
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("no valid '{category}' array"))
+            );
             assert_eq!(body["outcome"]["status"], "failed");
             assert!(body.get("violations").is_none());
         }

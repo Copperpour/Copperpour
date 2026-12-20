@@ -14,12 +14,11 @@
 //!   7. Symbol instances (ALWAYS LAST)
 
 use copperpour_sexp::{
-    parse_sexp,
+    SexpError, parse_sexp,
     writer::{
         find_balanced_block, find_block_starts, find_direct_child_blocks, read_consistent,
         write_atomic_if_unchanged, write_new_atomic,
     },
-    SexpError,
 };
 use std::path::{Path, PathBuf};
 
@@ -605,10 +604,12 @@ mod tests {
         assert!(
             SchematicBuilder::parse("(kicad_sch (version 1)) (kicad_sch (version 2))").is_err()
         );
-        assert!(SchematicBuilder::parse(
-            "(kicad_sch (lib_symbols) (wire (start 0 0) (end 1 1)) (paper \"A4\"))"
-        )
-        .is_err());
+        assert!(
+            SchematicBuilder::parse(
+                "(kicad_sch (lib_symbols) (wire (start 0 0) (end 1 1)) (paper \"A4\"))"
+            )
+            .is_err()
+        );
     }
 
     /// #418: the save's own readback comes after the file was written, so a

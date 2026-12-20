@@ -2,13 +2,13 @@ use super::library_footprint::{LibraryFootprint, ReplacementFootprint};
 use super::normalize::{normalized_field_for_compare, normalized_items, planned_changed_domains};
 use super::plan::{ChangedDomain, PreservedState};
 use crate::tools::library_footprint::{
-    apply_pad_margins, apply_reference_points, apply_rule_areas, fab_property, on_board,
-    PadZoneSettings,
+    PadZoneSettings, apply_pad_margins, apply_reference_points, apply_rule_areas, fab_property,
+    on_board,
 };
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::within_a_turn;
-use copperpour_sexp::layers::{flip_layer, CopperStack};
+use copperpour_sexp::layers::{CopperStack, flip_layer};
 use prost::Message;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};

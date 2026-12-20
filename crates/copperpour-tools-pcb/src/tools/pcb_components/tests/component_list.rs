@@ -3,8 +3,8 @@ use super::*;
 use crate::tools::pcb_board::board_mock::{ctx_talking_to, spawn_kicad_holding_board};
 use copperpour_ipc::proto::kiapi;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 // ─── get_component_list: sheets and references ──────────────────────────
 

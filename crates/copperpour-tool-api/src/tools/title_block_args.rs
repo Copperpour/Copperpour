@@ -5,7 +5,7 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::invalid_arg;
 use copperpour_sexp::title_block::{self, TitleBlock};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::path::Path;
 
 /// The argument for each title-block field, in `title_block::FIELDS` order.

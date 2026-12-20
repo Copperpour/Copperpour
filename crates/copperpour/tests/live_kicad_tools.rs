@@ -6,9 +6,9 @@
 
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi;
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;

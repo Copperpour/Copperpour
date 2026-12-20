@@ -64,9 +64,9 @@ use outline::{board_boundary, project_arc_error_um};
 use writer::{build_manifest, build_pcb, component_side, serialize_and_validate};
 
 use crate::hex::sha256_hex;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use copperpour_ipc::IpcEffectiveRoutingRules;
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use serde::{Deserialize, Serialize};
 use specctra::structure as dsn;
 use std::collections::{BTreeMap, BTreeSet};

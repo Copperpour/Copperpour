@@ -1,11 +1,11 @@
 //! Sheet add, delete and duplicate keep each symbol's instance paths to the
 //! sheets that place it (#478). The fixture and its KiCad netlist oracle are
 //! described in `tests/fixtures/sheet_instance_paths/README.md`.
-use crate::tools::{sheet_instance_context, validate_sheet_instance_state, ServerConfig};
+use crate::tools::{ServerConfig, sheet_instance_context, validate_sheet_instance_state};
 use copperpour_schematic_editor as cse;
-use copperpour_sexp::schematic::{format_hierarchical_sheet, HierarchicalSheetSpec};
-use copperpour_sexp::{commit_command, parse_sexp, ItemAnchor, ItemId, SchematicCommand, SexpNode};
-use serde_json::{json, Value};
+use copperpour_sexp::schematic::{HierarchicalSheetSpec, format_hierarchical_sheet};
+use copperpour_sexp::{ItemAnchor, ItemId, SchematicCommand, SexpNode, commit_command, parse_sexp};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
@@ -79,9 +79,9 @@ async fn edit_sheet_rename_keeps_kicad_fields_autoplaced() {
         .zip(expected.lines())
         .find(|(written, expected)| written != expected);
     assert!(
-            written == expected,
-            "rename must preserve KiCad serialization; first differing lines (written, expected): {first_difference:?}"
-        );
+        written == expected,
+        "rename must preserve KiCad serialization; first differing lines (written, expected): {first_difference:?}"
+    );
 }
 
 /// Every `(project, path)` each placed symbol records, sorted, by
@@ -211,9 +211,11 @@ async fn linking_a_file_drops_the_path_of_its_deleted_sheet() {
 
     let live = format!("/{ROOT}/{}", sheet_uuid(&root, "Leaf"));
     assert_eq!(recorded(&leaf), vec![("R3".to_owned(), demo(&[live]))]);
-    assert!(!std::fs::read_to_string(&leaf)
-        .unwrap()
-        .contains(DELETED_LEAF));
+    assert!(
+        !std::fs::read_to_string(&leaf)
+            .unwrap()
+            .contains(DELETED_LEAF)
+    );
     writable(&leaf).unwrap();
 }
 
@@ -369,11 +371,13 @@ async fn a_child_that_cannot_be_unlinked_does_not_block_the_delete() {
     .await;
     assert!(!failed, "{body}");
 
-    assert!(cse::Schematic::load(&root)
-        .unwrap()
-        .sheets
-        .by_name("Shared A")
-        .is_none());
+    assert!(
+        cse::Schematic::load(&root)
+            .unwrap()
+            .sheets
+            .by_name("Shared A")
+            .is_none()
+    );
     assert_eq!(std::fs::read(&shared).unwrap(), before);
     assert_eq!(body["unlinked_symbol_instances"], json!(0));
 }
@@ -1051,8 +1055,8 @@ async fn edit_sheet_new_file_inside_reused_parent_updates_all_placements() {
 }
 
 #[tokio::test]
-async fn edit_sheet_new_file_refuses_invalid_missing_cyclic_unreadable_or_wrong_project_without_writing(
-) {
+async fn edit_sheet_new_file_refuses_invalid_missing_cyclic_unreadable_or_wrong_project_without_writing()
+ {
     let (tmp, root) = project();
     let mid = tmp.path().join("mid.kicad_sch");
     let shared = tmp.path().join("shared.kicad_sch");

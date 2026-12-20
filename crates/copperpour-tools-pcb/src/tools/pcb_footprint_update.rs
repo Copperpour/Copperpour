@@ -3,12 +3,12 @@ use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::outcome::{self, OutcomeStatus};
 use crate::tool;
 use crate::tools::library_footprint::carries_parent_fields;
-use crate::tools::pcb_board::{attempt_ipc_write_in, BoardWrite};
+use crate::tools::pcb_board::{BoardWrite, attempt_ipc_write_in};
 use crate::tools::{ToolContext, ToolDef};
 use anyhow::Result;
+use copperpour_ipc::IpcKiCadVersion;
 use copperpour_ipc::client::{IpcOutcomeUnknown, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi;
-use copperpour_ipc::IpcKiCadVersion;
 use copperpour_sexp::layers::CopperStack;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -22,7 +22,7 @@ mod plan;
 mod readback;
 mod shared;
 
-pub use shared::{apply_library_fields, zone_net, zone_net_from_settings, ZoneNet};
+pub use shared::{ZoneNet, apply_library_fields, zone_net, zone_net_from_settings};
 
 pub use apply::replace_footprint;
 pub(in crate::tools) use apply::transform_library_property;
@@ -34,9 +34,9 @@ pub(crate) use owned_groups::OwnedGroupReason;
 pub(crate) use owned_groups::{owned_group_reasons_by_kiid_in, refuse_owned_groups};
 
 use plan::{
+    CountPair, PlanStatus, Reply, UpdateCoverage, UpdateDiagnostic, UpdateFilters, UpdatePlan,
     coverage_json, parse_filters, plan_response, plan_updates, refuse_group_replacements,
-    reopen_notes, snapshot_routed_nets, CountPair, PlanStatus, Reply, UpdateCoverage,
-    UpdateDiagnostic, UpdateFilters, UpdatePlan,
+    reopen_notes, snapshot_routed_nets,
 };
 use readback::{uncertain_after_commit, verify_refresh};
 
@@ -183,7 +183,7 @@ pub(crate) async fn handle_update_footprints_from_library(
             return Ok(refused(crate::tools::invalid_arg(
                 &error.field,
                 error.reason,
-            )))
+            )));
         }
     };
 

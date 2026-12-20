@@ -155,9 +155,11 @@ async fn a_private_value_in_another_case_or_with_other_text() {
     let (is_error, body) = rename(&path, "R", "A_Resistor").await;
     assert!(!is_error, "{body}");
     assert_eq!(body.get("value"), None, "{body}");
-    assert!(std::fs::read_to_string(&path)
-        .unwrap()
-        .contains("(property private \"Value\" \"10k\""));
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("(property private \"Value\" \"10k\"")
+    );
 }
 
 #[tokio::test]

@@ -1,15 +1,15 @@
 //! Library symbol, footprint, and 3D model listing, search, and inspection tools.
 
 use super::lib_tables::{
-    expand_lib_uri, global_fp_lib_table, global_sym_lib_table, is_lib_id, resolve_footprint_path,
-    searched_libraries, KiCadSymbolSource,
+    KiCadSymbolSource, expand_lib_uri, global_fp_lib_table, global_sym_lib_table, is_lib_id,
+    resolve_footprint_path, searched_libraries,
 };
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::symbol_fields::{kicad_name, same_symbol};
-use crate::tools::{get_path, require_str, ToolContext};
+use crate::tools::{ToolContext, get_path, require_str};
 use copperpour_schematic_editor::types::fmt_f64;
-use copperpour_sexp::parser::{direct_child_names, parse_sexp, SexpNode};
+use copperpour_sexp::parser::{SexpNode, direct_child_names, parse_sexp};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -230,7 +230,7 @@ type CheckedPin = (u32, u32, usize);
 /// is not prefix-and-digits as KiCad writes it (no digits, a leading zero) can
 /// only equal itself and is compared as text.
 pub(super) fn duplicate_pin_warnings(pins: &[SymbolPin]) -> Vec<String> {
-    use crate::tools::symbol_pins::{alphanumeric, stacked, Stacked};
+    use crate::tools::symbol_pins::{Stacked, alphanumeric, stacked};
 
     let mut runs: std::collections::BTreeMap<String, Vec<(i64, i64, CheckedPin)>> =
         std::collections::BTreeMap::new();
@@ -782,7 +782,7 @@ pub(super) async fn handle_get_footprint_info<F: crate::tools::ContextFlavor>(
                 Err(error) => {
                     return Ok(malformed_pad(format!(
                         "Could not read pad '{pad_number}': {error}"
-                    )))
+                    )));
                 }
             };
             let mut info = serde_json::to_value(info)?;

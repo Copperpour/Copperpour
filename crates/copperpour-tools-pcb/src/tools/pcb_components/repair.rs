@@ -6,8 +6,8 @@ use super::footprint_data::{
 };
 use crate::hex::encode_hex;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::pcb_board::{attempt_ipc_write, BoardWrite};
-use crate::tools::{get_path, require_array, ToolContext};
+use crate::tools::pcb_board::{BoardWrite, attempt_ipc_write};
+use crate::tools::{ToolContext, get_path, require_array};
 use anyhow::Context;
 use copperpour_ipc::client::KiCadIpcClient;
 use prost::Message;

@@ -12,7 +12,7 @@ pub(crate) mod order;
 pub(crate) mod pricing;
 
 use crate::tools::cli;
-use anyhow::{bail, Context};
+use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -1032,23 +1032,29 @@ mod jlcpcb_assembly_tests {
     fn malformed_or_ambiguous_position_rows_fail_instead_of_becoming_cpl() {
         let missing_column = "Ref,Package,PosX,PosY,Rot\nR1,R_0402,1,2,0\n";
         let policies = built_in_policies();
-        assert!(jlcpcb_cpl_from_kicad_csv(missing_column, &policies)
-            .unwrap_err()
-            .to_string()
-            .contains("Side"));
+        assert!(
+            jlcpcb_cpl_from_kicad_csv(missing_column, &policies)
+                .unwrap_err()
+                .to_string()
+                .contains("Side")
+        );
 
         let duplicate =
             "Ref,Package,PosX,PosY,Rot,Side\nR1,R_0402,1,2,0,top\nR1,R_0402,3,4,0,bottom\n";
-        assert!(jlcpcb_cpl_from_kicad_csv(duplicate, &policies)
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate CPL designator"));
+        assert!(
+            jlcpcb_cpl_from_kicad_csv(duplicate, &policies)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate CPL designator")
+        );
 
         let invalid_number = "Ref,Package,PosX,PosY,Rot,Side\nR1,R_0402,left,2,0,top\n";
-        assert!(jlcpcb_cpl_from_kicad_csv(invalid_number, &policies)
-            .unwrap_err()
-            .to_string()
-            .contains("invalid PosX"));
+        assert!(
+            jlcpcb_cpl_from_kicad_csv(invalid_number, &policies)
+                .unwrap_err()
+                .to_string()
+                .contains("invalid PosX")
+        );
     }
 
     #[test]
@@ -1306,10 +1312,12 @@ mod jlcpcb_assembly_tests {
             "evidence": [{"board": "b", "designator": "J1", "side": "bottom",
               "kicad_rotation_degrees": 0, "cpl_rotation_degrees": 0,
               "footprint_pin1": "top-left", "jlc_model_pin1": "top-left"}]}]}"#;
-        assert!(parse_jlcpcb_correction_policy(unverified_bottom, "test")
-            .unwrap_err()
-            .to_string()
-            .contains("bottom-side observation"));
+        assert!(
+            parse_jlcpcb_correction_policy(unverified_bottom, "test")
+                .unwrap_err()
+                .to_string()
+                .contains("bottom-side observation")
+        );
     }
 
     #[test]
@@ -1356,10 +1364,12 @@ mod jlcpcb_assembly_tests {
                 r#"{{"schema_version": 1, "policy_id": "p", "provenance": "test",
                   "footprint_rules": [{{"id": "sot", {both_or_neither}}}]}}"#
             );
-            assert!(parse_jlcpcb_correction_policy(&policy, "test")
-                .unwrap_err()
-                .to_string()
-                .contains("exactly one of footprint_prefix or footprint_exact"));
+            assert!(
+                parse_jlcpcb_correction_policy(&policy, "test")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("exactly one of footprint_prefix or footprint_exact")
+            );
         }
     }
 
@@ -1504,10 +1514,12 @@ mod jlcpcb_assembly_tests {
           "policy_id": "future",
           "provenance": "test"
         }"#;
-        assert!(parse_jlcpcb_correction_policy(unsupported, "test")
-            .unwrap_err()
-            .to_string()
-            .contains("unsupported schema_version"));
+        assert!(
+            parse_jlcpcb_correction_policy(unsupported, "test")
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported schema_version")
+        );
 
         let duplicate = r#"{
           "schema_version": 1,
@@ -1518,10 +1530,12 @@ mod jlcpcb_assembly_tests {
             {"id":"second", "designator":"U1", "rotation_degrees":180}
           ]
         }"#;
-        assert!(parse_jlcpcb_correction_policy(duplicate, "test")
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate override"));
+        assert!(
+            parse_jlcpcb_correction_policy(duplicate, "test")
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate override")
+        );
     }
 
     #[test]
@@ -1552,10 +1566,12 @@ mod jlcpcb_assembly_tests {
     #[test]
     fn compressed_ranges_and_cross_file_mismatches_fail_closed() {
         let ranged = "Designator,Comment\nC1-C3,100nF\n";
-        assert!(jlcpcb_bom_designators(ranged, None)
-            .unwrap_err()
-            .to_string()
-            .contains("compressed designator range"));
+        assert!(
+            jlcpcb_bom_designators(ranged, None)
+                .unwrap_err()
+                .to_string()
+                .contains("compressed designator range")
+        );
 
         let cpl = ["C1", "C2", "U1"].into_iter().map(str::to_string).collect();
         let bom = ["C1", "C2", "R1"].into_iter().map(str::to_string).collect();
@@ -1643,9 +1659,11 @@ mod jlcpcb_assembly_tests {
         // has it, and still refused when the CPL is unknown or lacks it.
         let colliding = "Designator,Comment\nC1-C2,odd\n";
         let cpl: BTreeSet<String> = ["C1-C2".to_string()].into();
-        assert!(jlcpcb_bom_designators(colliding, Some(&cpl))
-            .unwrap()
-            .contains("C1-C2"));
+        assert!(
+            jlcpcb_bom_designators(colliding, Some(&cpl))
+                .unwrap()
+                .contains("C1-C2")
+        );
         assert!(jlcpcb_bom_designators(colliding, None).is_err());
         let other: BTreeSet<String> = ["C1".to_string()].into();
         assert!(jlcpcb_bom_designators(colliding, Some(&other)).is_err());
@@ -1723,9 +1741,11 @@ mod jlcpcb_assembly_tests {
             .unwrap();
         let ranged_source = tokio::fs::read_to_string(&ranged).await.unwrap();
         let ranged_refs = jlcpcb_bom_designators(&ranged_source, None).unwrap_err();
-        assert!(ranged_refs
-            .to_string()
-            .contains("compressed designator range"));
+        assert!(
+            ranged_refs
+                .to_string()
+                .contains("compressed designator range")
+        );
     }
 
     /// The KiCad ECC83 demo contains board footprints excluded from both the

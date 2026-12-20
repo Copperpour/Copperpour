@@ -1,7 +1,7 @@
-use super::{assert_verdict, compare, handler, Sheet};
+use super::{Sheet, assert_verdict, compare, handler};
 use crate::hex::sha256_hex;
 use copperpour_sexp::SexpNode;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs;
 
 fn fixture(name: &str) -> Sheet {
@@ -316,7 +316,9 @@ fn stack_overlap_requires_exact_pins(other_number: &str) {
     }
     assert_eq!(
         changed_metadata(&before, &after),
-        ["symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""]
+        [
+            "symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""
+        ]
     );
 }
 
@@ -340,7 +342,9 @@ fn coincident_kicad_positions_require_exact_pin_comparison() {
 
     assert_eq!(
         changed_metadata(&before, &after),
-        ["symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""]
+        [
+            "symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""
+        ]
     );
 }
 
@@ -356,7 +360,9 @@ fn a_pin_move_with_an_invalid_orientation_requires_exact_pin_comparison() {
     }
     assert_eq!(
         changed_metadata(&before, &after),
-        ["symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""]
+        [
+            "symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""
+        ]
     );
 }
 
@@ -369,7 +375,9 @@ fn a_pin_move_with_a_rotation_requires_exact_pin_comparison() {
     at[3] = SexpNode::Atom("90".to_owned());
     assert_eq!(
         changed_metadata(&before, &after),
-        ["symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""]
+        [
+            "symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""
+        ]
     );
 }
 
@@ -381,7 +389,9 @@ fn a_second_order_preserving_pin_move_requires_exact_pin_comparison() {
     children(child(embedded_pin(unit, "4"), "at"))[1] = SexpNode::Atom("-1.27".to_owned());
     assert_eq!(
         changed_metadata(&before, &after),
-        ["symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""]
+        [
+            "symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""
+        ]
     );
 }
 
@@ -394,7 +404,9 @@ fn an_unchecked_schematic_format_requires_exact_pin_comparison() {
     }
     assert_eq!(
         changed_metadata(&before, &after),
-        ["symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""]
+        [
+            "symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""
+        ]
     );
 }
 
@@ -409,7 +421,9 @@ fn a_stack_number_with_extra_tokens_requires_exact_pin_comparison() {
     }
     assert_eq!(
         changed_metadata(&before, &after),
-        ["symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""]
+        [
+            "symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""
+        ]
     );
 }
 
@@ -443,7 +457,9 @@ fn a_secondary_alias_missing_its_placed_slot_requires_exact_names() {
     }
     assert_eq!(
         changed_metadata(&before, &after),
-        ["symbol eeaaa6d0-0c8a-4106-9515-482a6ea7cab2 (U1) changed embedded unit name in \"LM358_1_3_1\""]
+        [
+            "symbol eeaaa6d0-0c8a-4106-9515-482a6ea7cab2 (U1) changed embedded unit name in \"LM358_1_3_1\""
+        ]
     );
 }
 
@@ -456,7 +472,9 @@ fn a_unit_name_with_an_extra_token_requires_exact_names() {
     children(child(unit, "unit_name")).push(SexpNode::Str("extra".to_owned()));
     assert_eq!(
         changed_metadata(&before, &after),
-        ["symbol eeaaa6d0-0c8a-4106-9515-482a6ea7cab2 (U1) changed embedded unit name in \"LM358_1_3_1\""]
+        [
+            "symbol eeaaa6d0-0c8a-4106-9515-482a6ea7cab2 (U1) changed embedded unit name in \"LM358_1_3_1\""
+        ]
     );
 }
 
@@ -475,7 +493,9 @@ fn a_secondary_alias_with_another_project_instance_requires_exact_names() {
     }
     assert_eq!(
         changed_metadata(&before, &after),
-        ["symbol eeaaa6d0-0c8a-4106-9515-482a6ea7cab2 (U1) changed embedded unit name in \"LM358_1_3_1\""]
+        [
+            "symbol eeaaa6d0-0c8a-4106-9515-482a6ea7cab2 (U1) changed embedded unit name in \"LM358_1_3_1\""
+        ]
     );
 }
 
@@ -499,7 +519,9 @@ fn an_alias_that_supplies_the_primary_definition_keeps_exact_names() {
     }
     assert_eq!(
         changed_metadata(&before, &after),
-        ["symbol 01aaa6d0-0c8a-4106-9515-482a6ea7cab2 (U1) changed embedded unit name in \"LM358_1_3_1\""]
+        [
+            "symbol 01aaa6d0-0c8a-4106-9515-482a6ea7cab2 (U1) changed embedded unit name in \"LM358_1_3_1\""
+        ]
     );
 }
 
@@ -564,7 +586,9 @@ fn duplicate_cache_entries_keep_exact_pin_comparison() {
     }
     assert_eq!(
         changed_metadata(&before, &after),
-        ["symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""]
+        [
+            "symbol cfd52ef9-c5e5-42c8-8e6e-96fd2851ffb8 (U1) changed embedded pin records in \"LM358_3_1\""
+        ]
     );
 }
 
@@ -579,7 +603,9 @@ fn a_cache_name_with_an_empty_nickname_keeps_exact_name_comparison() {
     }
     assert_eq!(
         changed_metadata(&before, &after),
-        ["symbol eeaaa6d0-0c8a-4106-9515-482a6ea7cab2 (U1) changed embedded unit name in \"LM358_1_3_1\""]
+        [
+            "symbol eeaaa6d0-0c8a-4106-9515-482a6ea7cab2 (U1) changed embedded unit name in \"LM358_1_3_1\""
+        ]
     );
 }
 
@@ -822,7 +848,9 @@ async fn different_schematic_formats_cannot_certify_equal_embedded_metadata() {
     let result = compare(&handler().await, &baseline, &candidate, &[]).await;
     assert_eq!(
         result["reasons"],
-        json!(["cannot compare embedded symbol metadata across schematic format versions (baseline 20250114, candidate 20260306)"]),
+        json!([
+            "cannot compare embedded symbol metadata across schematic format versions (baseline 20250114, candidate 20260306)"
+        ]),
         "{result}"
     );
     assert_verdict(&result, "blocked");
@@ -841,7 +869,9 @@ async fn schematic_format_refusal_is_reported_once_for_multiple_symbols() {
     let result = compare(&handler().await, &baseline, &candidate, &[]).await;
     assert_eq!(
         result["reasons"],
-        json!(["cannot compare embedded symbol metadata across schematic format versions (baseline 20260306, candidate 20260305)"]),
+        json!([
+            "cannot compare embedded symbol metadata across schematic format versions (baseline 20260306, candidate 20260305)"
+        ]),
         "{result}"
     );
     assert_verdict(&result, "blocked");

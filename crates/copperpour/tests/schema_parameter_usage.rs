@@ -565,12 +565,16 @@ fn lexer_ignores_comments_and_calls_written_inside_literals() {
     );
 
     assert!(facts.string_literals.contains("direct_field"));
-    assert!(facts
-        .string_literals
-        .contains("fake_string_call(\"string_field\")"));
-    assert!(facts
-        .string_literals
-        .contains("raw_field and fake_raw_call()"));
+    assert!(
+        facts
+            .string_literals
+            .contains("fake_string_call(\"string_field\")")
+    );
+    assert!(
+        facts
+            .string_literals
+            .contains("raw_field and fake_raw_call()")
+    );
     assert!(!facts.string_literals.contains("commented_field"));
     assert!(!facts.string_literals.contains("nested_comment"));
     assert!(facts.function_calls.contains("real_helper"));

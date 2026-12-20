@@ -2,26 +2,25 @@
 
 use super::deletion::ComponentDeleteTargetError;
 use super::readback::{
-    commit_verified_component_mutation, component_target_from_source, copy_component_observation,
-    load_component_mutation_readback, ComponentMutationIntent, ComponentTarget,
+    ComponentMutationIntent, ComponentTarget, commit_verified_component_mutation,
+    component_target_from_source, copy_component_observation, load_component_mutation_readback,
 };
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::footprint_metadata::indent_before;
 use crate::tools::symbol_fields;
 use crate::tools::{
-    find_all_symbol_instance_blocks, get_path, invalid_arg, opt_str, opt_u32, require_str,
-    ToolContext,
+    ToolContext, find_all_symbol_instance_blocks, get_path, invalid_arg, opt_str, opt_u32,
+    require_str,
 };
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
-    parse_sexp,
+    SchematicCommand, parse_sexp,
     schematic::parse_at,
     writer::{
-        apply_edits, block_tag, find_block_with_leading_whitespace, find_direct_child_blocks,
-        quote_string, SexpEdit,
+        SexpEdit, apply_edits, block_tag, find_block_with_leading_whitespace,
+        find_direct_child_blocks, quote_string,
     },
-    SchematicCommand,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -138,7 +137,7 @@ fn set_flag_in_blocks(
             _ => {
                 return Err(format!(
                     "a placed unit of '{reference}' carries more than one ({flag} …) attribute"
-                ))
+                ));
             }
         }
     }
@@ -220,7 +219,7 @@ fn remove_field_names(args: &serde_json::Value) -> Result<Vec<String>, CallToolR
             return Err(crate::tools::invalid_arg(
                 "remove_fields",
                 "expected an array of field names",
-            ))
+            ));
         }
     };
     let mut names: Vec<String> = Vec::new();
@@ -244,7 +243,9 @@ fn remove_field_names(args: &serde_json::Value) -> Result<Vec<String>, CallToolR
             if args[argument].get(name).is_some() {
                 return Err(crate::tools::invalid_arg(
                     "remove_fields",
-                    format!("'{name}' is also named in {argument}; a call cannot both change and remove a field"),
+                    format!(
+                        "'{name}' is also named in {argument}; a call cannot both change and remove a field"
+                    ),
                 ));
             }
         }
@@ -1215,7 +1216,7 @@ pub(super) fn set_property_placement(
                 return Err(PlacementRefusal::MalformedFile(format!(
                     "'{field}' placement on '{reference}' has {count} values in \
                      `(at {raw})`; expected x, y and an optional rotation"
-                )))
+                )));
             }
         };
         if placement.x.is_some() || placement.y.is_some() || placement.rotation.is_some() {
@@ -1560,7 +1561,7 @@ pub(super) async fn handle_edit_schematic_component(
                     &sch_path,
                     format!("no fields were updated on '{reference}': dnp: {why}"),
                 )
-                .into_result())
+                .into_result());
             }
         }
     }
@@ -1588,7 +1589,7 @@ pub(super) async fn handle_edit_schematic_component(
                     &sch_path,
                     format!("no fields were updated on '{reference}': {flag}: {why}"),
                 )
-                .into_result())
+                .into_result());
             }
         }
     }

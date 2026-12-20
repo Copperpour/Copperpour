@@ -1634,10 +1634,12 @@ async fn sync_does_not_run_post_apply_drc_on_a_different_board_snapshot() {
     assert!(applied.get("drc").is_none());
     let note = applied["diagnostics"].as_array().unwrap().last().unwrap();
     assert_eq!(note["code"], "acknowledged_apply_unchecked");
-    assert!(note["message"]
-        .as_str()
-        .unwrap()
-        .contains("different or missing document"));
+    assert!(
+        note["message"]
+            .as_str()
+            .unwrap()
+            .contains("different or missing document")
+    );
     assert_eq!(held_r1_pad_2(&served).as_deref(), Some("NEW_NET"));
     assert_eq!(served.sent("EndCommit"), 1);
 }
@@ -1704,11 +1706,13 @@ async fn a_missing_post_apply_copper_or_drc_result_does_not_count_as_checked() {
             _ => {
                 assert!(applied.get("routed_copper").is_none());
                 // #1224: the copper check could not run either.
-                assert!(applied["diagnostics"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|note| note["code"] == "connected_copper_unchecked"));
+                assert!(
+                    applied["diagnostics"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|note| note["code"] == "connected_copper_unchecked")
+                );
                 assert_eq!(applied["drc"]["violations"], 1);
                 assert_eq!(applied["drc"]["clean"], false);
                 assert_eq!(applied["drc"]["project_rules_applied"], true);
@@ -1776,9 +1780,11 @@ async fn a_zone_with_an_unreadable_net_leaves_the_routing_tally_unchecked() {
         );
         assert_eq!(applied["coverage"]["copper_net_changes"]["applied"], 1);
         let notes = applied["diagnostics"].as_array().unwrap();
-        assert!(!notes
-            .iter()
-            .any(|note| { note["code"] == "board_readback_differs" && note["kiid"] == zone_kiid }));
+        assert!(
+            !notes.iter().any(|note| {
+                note["code"] == "board_readback_differs" && note["kiid"] == zone_kiid
+            })
+        );
         assert_eq!(
             notes.iter().any(|note| {
                 note["code"] == "apply_readback_unchecked" && note["kiid"] == zone_kiid

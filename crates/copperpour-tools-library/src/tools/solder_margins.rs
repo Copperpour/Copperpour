@@ -3,8 +3,8 @@
 //! `FOOTPRINT`, and the matching cases of `PCB_IO_KICAD_SEXPR_PARSER`).
 
 use copperpour_ipc::builders::nm_to_mm;
-use copperpour_sexp::writer::{apply_edits, find_direct_child_blocks, SexpEdit};
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::writer::{SexpEdit, apply_edits, find_direct_child_blocks};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use serde_json::json;
 
 /// The last file version in which KiCad reads a margin of 0 as "no override":
@@ -156,7 +156,7 @@ pub fn requested(args: &serde_json::Value) -> Result<Vec<(Margin, Setting)>, Ref
             _ => {
                 return Err(refusal(
                     "must be a number, or 'inherited' to remove the override".to_string(),
-                ))
+                ));
             }
         };
         requested.push((margin, setting));

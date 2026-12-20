@@ -228,7 +228,9 @@ pub(crate) fn write_step(name: &str, solids: &[BoxSolid]) -> Result<String, Stri
         "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{context})",
         refs(&styles)
     ));
-    let mut text=String::from("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Copperpour rectangular package approximation'),'2;1');\nFILE_NAME('generated.step','1970-01-01T00:00:00',('Copperpour'),(''),'Copperpour','Copperpour','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n");
+    let mut text = String::from(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Copperpour rectangular package approximation'),'2;1');\nFILE_NAME('generated.step','1970-01-01T00:00:00',('Copperpour'),(''),'Copperpour','Copperpour','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n",
+    );
     for (i, entity) in w.entities.iter().enumerate() {
         writeln!(text, "#{}={entity};", i + 1).expect("String write");
     }

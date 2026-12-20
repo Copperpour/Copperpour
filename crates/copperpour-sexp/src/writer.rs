@@ -19,8 +19,8 @@
 //! Every edit's offsets refer to `content` as read, and edits should not
 //! overlap; `apply_edits` orders them itself.
 
-use crate::hex::encode_hex;
 use crate::SexpError;
+use crate::hex::encode_hex;
 use fs4::FileExt;
 use sha2::{Digest, Sha256};
 use std::ffi::{OsStr, OsString};
@@ -1778,9 +1778,11 @@ mod tests {
             "a second holder was let in"
         );
         drop(held);
-        assert!(received
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .is_ok());
+        assert!(
+            received
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok()
+        );
         other.join().unwrap();
     }
 
@@ -2903,10 +2905,12 @@ mod atomic_write_tests {
             .unwrap_err();
 
         assert!(error.to_string().contains("real directory"));
-        assert!(std::fs::read_dir(redirected.path())
-            .unwrap()
-            .next()
-            .is_none());
+        assert!(
+            std::fs::read_dir(redirected.path())
+                .unwrap()
+                .next()
+                .is_none()
+        );
     }
 
     /// A regular file where the lock directory belongs (#1395: Windows
@@ -3238,10 +3242,12 @@ mod atomic_write_tests {
 
         assert_eq!(std::fs::read_to_string(target).unwrap(), "keep me");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new board");
-        assert!(!std::fs::symlink_metadata(&path)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            !std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     #[test]

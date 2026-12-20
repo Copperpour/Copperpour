@@ -1,7 +1,7 @@
 //! The hierarchy tools' refusals carry a typed `error.kind` (#741), with the
 //! message callers already read kept as it was.
 use super::instance_path_lifecycle_tests::{project, served};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// Every file in the fixture project, by name, so a refusal can be shown

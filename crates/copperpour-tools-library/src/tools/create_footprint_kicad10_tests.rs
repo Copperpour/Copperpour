@@ -37,7 +37,9 @@ async fn create_footprint_writes_what_kicad_writes() {
                 "pads": [{"number": "2", "type": "smd", "shape": "roundrect", "x": 1.5, "y": 0, "width": 0.8, "height": 1.2, "roundrect_rratio": 0.25},
                          {"number": "1", "type": "smd", "shape": "rect", "x": -1.5, "y": 0, "width": 0.8, "height": 1.2}],
                 "model": {"path": "${KICAD10_3DMODEL_DIR}/x.step", "rotate": {"z": 90}, "offset": {"x": 0.1, "y": -0.2}}}),
-            include_str!("../../../copperpour-core/tests/fixtures/create_footprint_smd_body_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/create_footprint_smd_body_kicad10.kicad_mod"
+            ),
         ),
         (
             "tht",
@@ -46,7 +48,9 @@ async fn create_footprint_writes_what_kicad_writes() {
                          {"number": "2", "type": "thru_hole", "shape": "oval", "x": 2.54, "y": 0, "width": 1.7, "height": 2.2, "drill": {"shape": "oval", "width": 0.8, "height": 1.2}, "rotation": 90},
                          {"number": "", "type": "np_thru_hole", "shape": "circle", "x": 5, "y": 0, "width": 2, "height": 2, "drill": 2},
                          {"number": "3", "type": "thru_hole", "shape": "circle", "x": 2.54, "y": 2.54, "width": 1.7, "height": 1.7, "drill": 1.0, "rotation": -90}]}),
-            include_str!("../../../copperpour-core/tests/fixtures/create_footprint_tht_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/create_footprint_tht_kicad10.kicad_mod"
+            ),
         ),
         (
             "large_body",
@@ -55,21 +59,27 @@ async fn create_footprint_writes_what_kicad_writes() {
                          {"number": "2", "type": "smd", "shape": "rect", "x": 5.715, "y": 0, "width": 2.5, "height": 3},
                          {"number": "3", "type": "smd", "shape": "custom", "x": 0, "y": 3, "width": 0.5, "height": 0.5,
                           "custom_shape": {"anchor": "circle", "primitives": [{"type": "poly", "points": [{"x": -1, "y": -0.5}, {"x": 1, "y": -0.5}, {"x": 1, "y": 0.5}, {"x": -1, "y": 0.5}], "stroke_width_mm": 0.0, "fill": "solid"}]}}]}),
-            include_str!("../../../copperpour-core/tests/fixtures/create_footprint_large_body_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/create_footprint_large_body_kicad10.kicad_mod"
+            ),
         ),
         (
             "back_without_silk",
             json!({"name": "Back", "silkscreen": "none",
                 "pads": [{"number": "1", "type": "smd", "shape": "rect", "x": -2, "y": 0, "width": 1, "height": 1, "layers": ["B.Cu", "B.Mask"]},
                          {"number": "2", "type": "smd", "shape": "rect", "x": 2, "y": 0, "width": 1, "height": 1, "layers": ["B.Cu", "B.Mask"]}]}),
-            include_str!("../../../copperpour-core/tests/fixtures/create_footprint_back_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/create_footprint_back_kicad10.kicad_mod"
+            ),
         ),
         (
             "no_pin1",
             json!({"name": "C_0805", "pin1_mark": false, "body_width": 2, "body_height": 1.25,
                 "pads": [{"number": "1", "type": "smd", "shape": "roundrect", "x": -0.95, "y": 0, "width": 1, "height": 1.45, "roundrect_rratio": 0.25},
                          {"number": "2", "type": "smd", "shape": "roundrect", "x": 0.95, "y": 0, "width": 1, "height": 1.45, "roundrect_rratio": 0.25}]}),
-            include_str!("../../../copperpour-core/tests/fixtures/create_footprint_no_pin1_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/create_footprint_no_pin1_kicad10.kicad_mod"
+            ),
         ),
     ];
     for (case, mut arguments, kicad) in cases {
@@ -93,12 +103,16 @@ async fn create_footprint_back_silkscreen_matches_kicad() {
         (
             "BackOutline",
             None,
-            include_str!("../../../copperpour-core/tests/fixtures/create_footprint_back_outline_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/create_footprint_back_outline_kicad10.kicad_mod"
+            ),
         ),
         (
             "BackBody",
             Some((6, 3)),
-            include_str!("../../../copperpour-core/tests/fixtures/create_footprint_back_body_kicad10.kicad_mod"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/create_footprint_back_body_kicad10.kicad_mod"
+            ),
         ),
     ] {
         let mut arguments = json!({
@@ -767,10 +781,12 @@ async fn non_boolean_pin1_mark_or_fab_reference_is_refused_before_writing() {
         assert!(error, "{body}");
         assert_eq!(body["error"]["kind"], "invalid_argument");
         assert_eq!(body["error"]["field"], key);
-        assert!(body["error"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("boolean"));
+        assert!(
+            body["error"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("boolean")
+        );
         assert_eq!(captured, 0);
         assert!(!path.exists());
     }

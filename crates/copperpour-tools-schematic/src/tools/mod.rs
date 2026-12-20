@@ -226,8 +226,8 @@ pub(crate) fn junction_exit_points(tree: &copperpour_sexp::SexpNode) -> Vec<(f64
 /// `power:PWR_FLAG` to their stock KiCad 10 definitions. Put the test's
 /// schematic in the returned directory.
 #[cfg(test)]
-pub(crate) fn stock_reference_prefix_libraries(
-) -> (tempfile::TempDir, std::sync::MutexGuard<'static, ()>) {
+pub(crate) fn stock_reference_prefix_libraries()
+-> (tempfile::TempDir, std::sync::MutexGuard<'static, ()>) {
     let guard = KICAD_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../copperpour-core/tests/fixtures/reference_prefix_kicad10");

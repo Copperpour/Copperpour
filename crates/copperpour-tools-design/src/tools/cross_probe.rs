@@ -5,12 +5,12 @@
 //! requires the caller's explicit schematic hierarchy instance to agree.
 
 use super::navigation_target::{
-    resolve_navigation_target, NavigationTargetError, NavigationTargetRequest,
-    ResolvedNavigationTarget,
+    NavigationTargetError, NavigationTargetRequest, ResolvedNavigationTarget,
+    resolve_navigation_target,
 };
 use copperpour_ipc::{IpcEditorKind, IpcProjectIdentity, IpcSheetInstancePath};
-use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::SexpNode;
+use copperpour_sexp::board::footprint_reference;
 use serde::Serialize;
 use std::path::PathBuf;
 

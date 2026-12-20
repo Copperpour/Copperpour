@@ -2,7 +2,7 @@
 //! refresh, against KiCad 10.0.8's own placement of the same footprint
 //! (`padstacks_ipc.README.md`).
 
-use super::apply::{build_updated_instance, Resets};
+use super::apply::{Resets, build_updated_instance};
 use super::library_footprint::parse_library_footprint;
 use super::normalize::normalized_items;
 use super::plan::ChangedDomain;
@@ -465,9 +465,11 @@ fn placement_carries_a_custom_padstack_on_every_layer_it_names() {
     assert_eq!(layers.len(), 32);
     assert_eq!(layers[0], (BlFCu as i32, PssRectangle as i32, 1_700_000));
     assert_eq!(layers[1], (BlIn1Cu as i32, PssCircle as i32, 1_200_000));
-    assert!(layers[2..]
-        .iter()
-        .all(|&(_, shape, width)| (shape, width) == (PssRectangle as i32, 1_700_000)));
+    assert!(
+        layers[2..]
+            .iter()
+            .all(|&(_, shape, width)| (shape, width) == (PssRectangle as i32, 1_700_000))
+    );
     assert_eq!(layers[31].0, BlBCu as i32);
     assert!(placed[1..].iter().all(|pad| {
         pad.pad_stack.as_ref().unwrap().r#type

@@ -19,7 +19,7 @@ use std::time::Duration;
 mod common;
 
 mod mock_kicad;
-use mock_kicad::{doc_for, mock_project_dir, ok_response, reply_with, spawn_mock, MockKicad};
+use mock_kicad::{MockKicad, doc_for, mock_project_dir, ok_response, reply_with, spawn_mock};
 
 #[test]
 fn get_nets_distinguishes_a_typed_empty_list_from_an_unrelated_empty_reply() {
@@ -42,10 +42,12 @@ fn get_nets_distinguishes_a_typed_empty_list_from_an_unrelated_empty_reply() {
         if kind.ends_with("NetsResponse") {
             assert!(result.unwrap().is_empty());
         } else {
-            assert!(result
-                .unwrap_err()
-                .to_string()
-                .contains("unexpected GetNets response type"));
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unexpected GetNets response type")
+            );
         }
     }
 }
@@ -176,10 +178,12 @@ fn editor_state_observation_keeps_live_sheet_identity_and_unsupported_context_ho
             capability.evidence_source,
             "copperpour_bundled_kicad_protocol"
         );
-        assert!(capability
-            .reason
-            .as_deref()
-            .is_some_and(|reason| { reason.contains("no stable typed") }));
+        assert!(
+            capability
+                .reason
+                .as_deref()
+                .is_some_and(|reason| { reason.contains("no stable typed") })
+        );
     }
     assert_eq!(
         schematic.capabilities.cross_probe.availability,
@@ -202,10 +206,11 @@ fn editor_state_observation_keeps_live_sheet_identity_and_unsupported_context_ho
         pcb.capabilities.cross_probe.evidence_source,
         "copperpour_saved_structure_and_typed_live_context"
     );
-    assert!(pcb
-        .unavailable_reason
-        .as_deref()
-        .is_some_and(|reason| reason.contains("AS_UNHANDLED")));
+    assert!(
+        pcb.unavailable_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("AS_UNHANDLED"))
+    );
 }
 
 #[test]
@@ -228,10 +233,12 @@ fn handled_empty_document_sets_are_not_inferred_as_closed_frames() {
     let state = KiCadIpcClient::new(&mock.url)
         .observe_editor_state()
         .expect("observe editor state");
-    assert!(state
-        .editors
-        .iter()
-        .all(|editor| editor.addressable && editor.documents.is_empty()));
+    assert!(
+        state
+            .editors
+            .iter()
+            .all(|editor| editor.addressable && editor.documents.is_empty())
+    );
 }
 
 #[test]
@@ -264,9 +271,11 @@ fn malformed_cross_type_document_identity_is_typed_and_never_retargeted() {
     let error = KiCadIpcClient::new(&mock.url)
         .observe_editor_state()
         .expect_err("cross-type document must refuse");
-    assert!(error
-        .chain()
-        .any(|cause| cause.is::<copperpour_ipc::IpcDocumentObservationError>()));
+    assert!(
+        error
+            .chain()
+            .any(|cause| cause.is::<copperpour_ipc::IpcDocumentObservationError>())
+    );
 }
 
 #[test]
@@ -482,8 +491,8 @@ fn kicad_error_status_maps_to_err() {
 /// an unknown outcome; a status KiCad defines is neither.
 #[test]
 fn malformed_envelopes_are_typed_under_an_unknown_outcome() {
-    use copperpour_ipc::client::IpcOutcomeUnknown;
     use copperpour_ipc::MalformedReply;
+    use copperpour_ipc::client::IpcOutcomeUnknown;
     for (status, malformed) in [
         (None, true),
         (Some(999), true),
@@ -989,8 +998,8 @@ fn update_items_rejects_missing_per_item_results() {
 
 #[test]
 fn create_item_rejection_is_distinct_from_request_and_unknown_statuses() {
-    use copperpour_ipc::client::{ItemRejection, ItemRejectionRollback};
     use copperpour_ipc::IpcFailure;
+    use copperpour_ipc::client::{ItemRejection, ItemRejectionRollback};
     use kiapi::common::{commands::*, types::ItemRequestStatus};
 
     for (request_status, row_code, exact_type, expected) in [
@@ -1089,8 +1098,8 @@ fn create_item_rejection_is_distinct_from_request_and_unknown_statuses() {
 
 #[test]
 fn delete_item_rejection_preserves_the_failed_kiid_after_an_accepted_row() {
-    use copperpour_ipc::client::{ItemRejection, ItemRejectionRollback};
     use copperpour_ipc::IpcFailure;
+    use copperpour_ipc::client::{ItemRejection, ItemRejectionRollback};
     use kiapi::common::{
         commands::*,
         types::{ItemRequestStatus, Kiid},
@@ -1174,9 +1183,11 @@ fn delete_item_rejection_preserves_the_failed_kiid_after_an_accepted_row() {
             .delete_items_in(doc_for("test.kicad_pcb"), requested)
             .unwrap_err();
         if short_reply {
-            assert!(error
-                .to_string()
-                .contains("3 deletion results for 9 requested"));
+            assert!(
+                error
+                    .to_string()
+                    .contains("3 deletion results for 9 requested")
+            );
         }
         let failure = IpcFailure::from_error(error);
         if let Some(expected) = expected {
@@ -2348,10 +2359,12 @@ fn a_footprint_absent_from_the_live_board_reads_as_none() {
         .find_open_board(&mock_board("test.kicad_pcb"))
         .expect("the mock holds test.kicad_pcb");
 
-    assert!(client
-        .get_footprint_pads_in(document, "R99")
-        .expect("pad read")
-        .is_none());
+    assert!(
+        client
+            .get_footprint_pads_in(document, "R99")
+            .expect("pad read")
+            .is_none()
+    );
 }
 
 #[test]
@@ -2365,10 +2378,12 @@ fn an_empty_reference_does_not_match_an_unreferenced_footprint() {
         .find_open_board(&mock_board("test.kicad_pcb"))
         .expect("the mock holds test.kicad_pcb");
 
-    assert!(client
-        .get_footprint_pads_in(document, "")
-        .expect("pad read")
-        .is_none());
+    assert!(
+        client
+            .get_footprint_pads_in(document, "")
+            .expect("pad read")
+            .is_none()
+    );
 }
 
 #[test]
@@ -2379,10 +2394,12 @@ fn a_valid_empty_footprint_inventory_reads_as_none() {
         .find_open_board(&mock_board("test.kicad_pcb"))
         .expect("the mock holds test.kicad_pcb");
 
-    assert!(client
-        .get_footprint_pads_in(document, "R1")
-        .expect("valid empty inventory")
-        .is_none());
+    assert!(
+        client
+            .get_footprint_pads_in(document, "R1")
+            .expect("valid empty inventory")
+            .is_none()
+    );
 }
 
 #[test]
@@ -3110,11 +3127,13 @@ fn generic_helpers_refuse_unbound_ambiguous_or_unidentifiable_documents() {
 fn repeating_lookup_cannot_replace_the_bound_typed_document() {
     let observations = std::sync::atomic::AtomicUsize::new(0);
     let mock = spawn_mock(move |request| {
-        assert!(request
-            .message
-            .unwrap()
-            .type_url
-            .ends_with("GetOpenDocuments"));
+        assert!(
+            request
+                .message
+                .unwrap()
+                .type_url
+                .ends_with("GetOpenDocuments")
+        );
         let mut doc = doc_for("target.kicad_pcb");
         if observations.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
             doc.project.as_mut().unwrap().name = "replacement".into();
@@ -3729,10 +3748,12 @@ mod layer_name_budget {
             .expect("KiCad answered everything");
 
         assert_eq!(*asked.lock().unwrap(), 2);
-        assert!(enabled
-            .layers
-            .iter()
-            .all(|l| l.display_name.as_deref() == Some("renamed in the editor")));
+        assert!(
+            enabled
+                .layers
+                .iter()
+                .all(|l| l.display_name.as_deref() == Some("renamed in the editor"))
+        );
     }
 
     /// The bound the budget advertises is wall clock, so the test measures
@@ -5047,11 +5068,13 @@ fn a_save_waits_longer_for_its_reply_than_other_commands() {
         }
     });
     let late_lookup = spawn_mock(|request| {
-        assert!(request
-            .message
-            .unwrap()
-            .type_url
-            .ends_with("GetOpenDocuments"));
+        assert!(
+            request
+                .message
+                .unwrap()
+                .type_url
+                .ends_with("GetOpenDocuments")
+        );
         std::thread::sleep(LATE_LOOKUP);
         Some(open_board_response())
     });

@@ -1,13 +1,9 @@
 use crate::error::{Error, Result};
-use crate::sexp::{atom, qstr, tagged, SexpNode};
+use crate::sexp::{SexpNode, atom, qstr, tagged};
 use crate::types::{At, Property};
 
 fn bool_kw(v: bool) -> &'static str {
-    if v {
-        "yes"
-    } else {
-        "no"
-    }
+    if v { "yes" } else { "no" }
 }
 
 // ---- Symbol -----------------------------------------------------------------

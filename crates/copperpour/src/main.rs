@@ -11,7 +11,7 @@ mod settings;
 mod transaction_cli;
 mod transport;
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use config::{Config, TransportMode};
 use copperpour_core::mcp::handler::McpHandler;
 use std::io::IsTerminal;
@@ -318,7 +318,9 @@ fn print_help() {
     println!("  copperpour init [--client <client>] [--skills-dir <path>]");
     println!("  copperpour uninstall [--client <client>] [--skills-dir <path>]");
     println!("  copperpour status [--client <client>] [--skills-dir <path>]");
-    println!("Installer --skills-dir <absolute path> (or COPPERPOUR_SKILLS_DIR) selects portable skills only.");
+    println!(
+        "Installer --skills-dir <absolute path> (or COPPERPOUR_SKILLS_DIR) selects portable skills only."
+    );
     println!("  copperpour skill <name>  Print skill content (for hooks)");
     println!("  copperpour hook <name>   Print structured Claude hook JSON");
     println!("  copperpour settings [--config <settings.json>] [--no-browser]");

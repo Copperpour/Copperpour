@@ -9,10 +9,10 @@ use crate::tools::library::{footprint_lib_nickname_for_dir, is_lib_id, resolve_f
 use anyhow::Context;
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::transform::readable_text_angle;
+use copperpour_sexp::SexpEdit;
 use copperpour_sexp::layers::CopperStack;
 use copperpour_sexp::writer::read_consistent_with_stage;
 use copperpour_sexp::writer::{apply_edits, find_balanced_block, find_block_starts, new_uuid};
-use copperpour_sexp::SexpEdit;
 use prost::Message;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -854,11 +854,7 @@ pub(crate) fn normalize_root_angle(degrees: f64) -> f64 {
 fn format_number(v: f64) -> String {
     let s = format!("{v:.6}");
     let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
-    if s == "-0" {
-        "0".to_string()
-    } else {
-        s
-    }
+    if s == "-0" { "0".to_string() } else { s }
 }
 
 /// KiCad 10.99's root placement form, written as its pcbnew writes it.

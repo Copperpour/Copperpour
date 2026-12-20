@@ -4,8 +4,8 @@
 //! integration without writing into another client's directories.
 
 use crate::manifest::{AGENTS, HOOK_SKILLS, SKILLS};
-use anyhow::{bail, Context, Result};
-use copperpour_sexp::{hex::encode_hex, writer::write_atomic_if_unchanged, SexpError};
+use anyhow::{Context, Result, bail};
+use copperpour_sexp::{SexpError, hex::encode_hex, writer::write_atomic_if_unchanged};
 use fs4::FileExt;
 pub(crate) use guidance_publication::PendingPublication;
 use serde::{Deserialize, Serialize};
@@ -1186,11 +1186,17 @@ pub(crate) fn update_settings_guidance(
     }
 
     Ok(match (guidance.state(), refresh.updated) {
-        (GuidanceState::Current, 0) if refresh.reconciled => "Native guidance ownership records updated.",
+        (GuidanceState::Current, 0) if refresh.reconciled => {
+            "Native guidance ownership records updated."
+        }
         (GuidanceState::Current, 0) => "Native guidance is already current.",
-        (GuidanceState::Current, _) => "Native guidance updated. Start a new client session to load it.",
+        (GuidanceState::Current, _) => {
+            "Native guidance updated. Start a new client session to load it."
+        }
         (_, 0) => "Remaining guidance differences need manual review. Local edits were kept.",
-        _ => "Unmodified guidance updated. Remaining differences need manual review. Start a new client session to load the updates.",
+        _ => {
+            "Unmodified guidance updated. Remaining differences need manual review. Start a new client session to load the updates."
+        }
     })
 }
 
@@ -1962,8 +1968,7 @@ fn display_home_path(path: &Path, home: &Path) -> String {
         .unwrap_or_else(|_| path.display().to_string())
 }
 
-const GUIDANCE_UPDATE_UNCERTAIN: &str =
-    "Some native guidance changes or ownership records could not be verified. Inspect the files and status before retrying.";
+const GUIDANCE_UPDATE_UNCERTAIN: &str = "Some native guidance changes or ownership records could not be verified. Inspect the files and status before retrying.";
 
 #[derive(Default)]
 struct GuidanceRefresh {
@@ -2707,13 +2712,15 @@ mod tests {
     fn client_argument_rejects_bad_values() {
         assert!(client_from_args(&["--client".into()]).is_err());
         assert!(client_from_args(&["--client".into(), "other".into()]).is_err());
-        assert!(client_from_args(&[
-            "--client".into(),
-            "codex".into(),
-            "--client".into(),
-            "claude".into(),
-        ])
-        .is_err());
+        assert!(
+            client_from_args(&[
+                "--client".into(),
+                "codex".into(),
+                "--client".into(),
+                "claude".into(),
+            ])
+            .is_err()
+        );
     }
 
     #[test]
@@ -2752,11 +2759,13 @@ mod tests {
         run_install_at(InstallClient::Claude, &paths, false).unwrap();
 
         for skill in SKILLS {
-            assert!(paths
-                .skills_dir(InstallClient::Claude)
-                .join(skill.name)
-                .join("SKILL.md")
-                .exists());
+            assert!(
+                paths
+                    .skills_dir(InstallClient::Claude)
+                    .join(skill.name)
+                    .join("SKILL.md")
+                    .exists()
+            );
         }
         for agent in AGENTS {
             assert!(paths.claude_agents_dir().join(agent.filename).exists());
@@ -3751,10 +3760,12 @@ mod tests {
             );
         }
         let current = inspect_guidance(InstallClient::Claude, &paths, "/opt/old/copperpour");
-        assert!(current
-            .hooks
-            .iter()
-            .all(|hook| hook.status == ItemStatus::Current));
+        assert!(
+            current
+                .hooks
+                .iter()
+                .all(|hook| hook.status == ItemStatus::Current)
+        );
     }
 
     /// Only an exact command, its legacy form, or its `hook <name>` tail is
@@ -3912,9 +3923,11 @@ mod tests {
                 "{notice}"
             );
             assert_eq!(notice.lines().count(), 1);
-            assert!(StatusText(&guidance, &paths)
-                .to_string()
-                .contains("Install marker: present, version unreadable\n"));
+            assert!(
+                StatusText(&guidance, &paths)
+                    .to_string()
+                    .contains("Install marker: present, version unreadable\n")
+            );
         }
         fs::write(paths.marker(InstallClient::Codex), "0.12.1\n").unwrap();
         let guidance = inspect_guidance(InstallClient::Codex, &paths, &this_exe());
@@ -3928,10 +3941,12 @@ mod tests {
         run_install_at(InstallClient::Claude, &paths, false).unwrap();
         fs::write(paths.claude_settings_path(), "{ not json").unwrap();
         let guidance = inspect_guidance(InstallClient::Claude, &paths, &this_exe());
-        assert!(guidance
-            .hooks
-            .iter()
-            .all(|hook| hook.status == ItemStatus::Unreadable));
+        assert!(
+            guidance
+                .hooks
+                .iter()
+                .all(|hook| hook.status == ItemStatus::Unreadable)
+        );
         assert_eq!(guidance.state().as_str(), "out_of_sync");
         assert!(guidance.notice().unwrap().contains(": 4 unreadable."));
     }
@@ -4897,9 +4912,11 @@ mod tests {
 
         fs::write(&managed_file.path, "older bundle").unwrap();
         write_installed_manifest(client, &paths, &manifest).unwrap();
-        assert!(update_settings_guidance(client, temp.path(), &exe)
-            .unwrap()
-            .contains("Native guidance updated"));
+        assert!(
+            update_settings_guidance(client, temp.path(), &exe)
+                .unwrap()
+                .contains("Native guidance updated")
+        );
         assert_eq!(
             fs::read_to_string(&managed_file.path).unwrap(),
             managed_file.content
@@ -4980,10 +4997,12 @@ mod tests {
                     _ => "out_of_sync",
                 }
             );
-            assert!(!read_installed_manifest(client, &paths, Some(&marker))
-                .unwrap()
-                .files
-                .contains_key(&key));
+            assert!(
+                !read_installed_manifest(client, &paths, Some(&marker))
+                    .unwrap()
+                    .files
+                    .contains_key(&key)
+            );
             start(&temp).detail();
             let stored = read_installed_manifest(client, &paths, Some(&marker)).unwrap();
             if matches!(intervention, "none" | "newer bundle") {
@@ -5040,7 +5059,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn retry_keeps_publication_evidence_when_ownership_cannot_be_saved() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::{PermissionsExt, symlink};
 
         if isolated_state::ran_in_child(
             module_path!(),
@@ -5310,10 +5329,12 @@ mod tests {
 
         run_install_at(InstallClient::Claude, &paths, false).unwrap();
 
-        assert!(fs::symlink_metadata(&link)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         let settings: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
         assert_eq!(settings["theme"], "dark");
@@ -5357,10 +5378,12 @@ mod tests {
             "{notice}"
         );
         assert_eq!(fs::read_to_string(&outside).unwrap(), "old skill v0.15");
-        assert!(fs::symlink_metadata(&skill_path)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            fs::symlink_metadata(&skill_path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     #[test]

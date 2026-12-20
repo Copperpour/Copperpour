@@ -2,15 +2,15 @@
 //! readback check.
 
 use super::common::{optional_bool_arg, optional_positive_mm};
-use super::write_gate::{attempt_ipc_write, write_board_edits, BoardWrite};
+use super::write_gate::{BoardWrite, attempt_ipc_write, write_board_edits};
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::{get_path, invalid_arg, require_f64, require_str, ToolContext};
+use crate::tools::{ToolContext, get_path, invalid_arg, require_f64, require_str};
 use copperpour_ipc::builders;
 use copperpour_sexp::{
     geometry::round6,
     parser::parse_sexp,
     schematic::parse_at,
-    writer::{new_uuid, read_consistent, SexpEdit},
+    writer::{SexpEdit, new_uuid, read_consistent},
 };
 use serde_json::json;
 
@@ -150,7 +150,7 @@ pub(super) async fn handle_add_board_text(
                 "text": text, "x": x, "y": y, "layer": layer, "size": size,
                 "thickness": thickness, "mirror": mirror, "bold": bold, "italic": italic,
                 "source": "ipc"
-            })))
+            })));
         }
         BoardWrite::Refused(err) => return Ok(err),
         BoardWrite::File(reason) => reason,

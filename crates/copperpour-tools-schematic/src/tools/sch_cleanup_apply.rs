@@ -1,16 +1,16 @@
 //! Commit the cleanup planner's final candidate, never an intermediate step.
 
 use super::{
-    cleanup_schema, cleanup_selection, plan_with_candidate, sch_layout_score, DocumentRevision,
-    RouteGuard, Sheet, MAX_CLEANUP_STEPS,
+    DocumentRevision, MAX_CLEANUP_STEPS, RouteGuard, Sheet, cleanup_schema, cleanup_selection,
+    plan_with_candidate, sch_layout_score,
 };
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
-use crate::tools::{get_path, require_str, sch_block_move::misplaced_item_in, ToolDef};
+use crate::tools::{ToolDef, get_path, require_str, sch_block_move::misplaced_item_in};
 use copperpour_sexp::{
-    parse_sexp, schematic::parse_at, writer::write_atomic_if_unchanged, SexpError, SexpNode,
+    SexpError, SexpNode, parse_sexp, schematic::parse_at, writer::write_atomic_if_unchanged,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 #[cfg(test)]

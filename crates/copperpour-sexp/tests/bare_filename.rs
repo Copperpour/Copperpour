@@ -5,7 +5,7 @@ use copperpour_sexp::writer::{
     kicad_editor_lock_path, remove_if_unchanged, write_atomic, write_atomic_if_unchanged,
     write_new_atomic, write_new_atomic_verified,
 };
-use copperpour_sexp::{commit_file_transaction, FileTransition, SexpError};
+use copperpour_sexp::{FileTransition, SexpError, commit_file_transaction};
 
 /// Process-wide cwd lock for this integration test binary.
 static CWD_LOCK: Mutex<()> = Mutex::new(());

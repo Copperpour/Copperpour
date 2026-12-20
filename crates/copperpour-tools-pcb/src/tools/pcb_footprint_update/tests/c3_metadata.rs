@@ -1,7 +1,7 @@
 use super::*;
 use crate::tools::library_footprint::{
-    footprint_clearance, footprint_private_layers, unsupported_features,
-    validate_supported_children, CarriedByKiCad,
+    CarriedByKiCad, footprint_clearance, footprint_private_layers, unsupported_features,
+    validate_supported_children,
 };
 use crate::tools::pcb_components::PreparedFootprintPlacement;
 use kiapi::board::types::{BoardLayer, FootprintInstance};

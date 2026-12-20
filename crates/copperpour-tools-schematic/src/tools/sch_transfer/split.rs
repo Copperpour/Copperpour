@@ -1,25 +1,24 @@
 //! Designer-specified cuts and ports for a checked cross-sheet transfer.
 
-use super::{handle_transfer, object_blocks, transfer_schema, Request};
+use super::{Request, handle_transfer, object_blocks, transfer_schema};
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::tool;
 use crate::tools::{
-    invalid_arg, junction_exit_points,
-    sch_connectivity::{kicad_schematic_mm, schematic_point, NetRoot},
+    ToolDef, invalid_arg, junction_exit_points,
+    sch_connectivity::{NetRoot, kicad_schematic_mm, schematic_point},
     sch_hierarchy,
     sch_split_plan::{self, SymbolId},
     sch_wiring::{
-        insert_before_close, insert_wire_with_uuids, reconcile_junctions_after_wire_deletions,
-        RouteGuard,
+        RouteGuard, insert_before_close, insert_wire_with_uuids,
+        reconcile_junctions_after_wire_deletions,
     },
-    ToolDef,
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use copperpour_schematic_editor as cse;
-use copperpour_sexp::schematic::{extract_wires, Wire};
-use copperpour_sexp::{apply_edits, parse_sexp, SexpEdit, SexpNode};
+use copperpour_sexp::schematic::{Wire, extract_wires};
+use copperpour_sexp::{SexpEdit, SexpNode, apply_edits, parse_sexp};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 

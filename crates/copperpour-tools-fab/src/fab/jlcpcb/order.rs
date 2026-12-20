@@ -13,7 +13,7 @@
 //! by tabs. JLCPCB's parser does not read the UTF-8 CSVs of
 //! `export_manufacturing_package` from this endpoint.
 
-use anyhow::{bail, Context};
+use anyhow::{Context, bail};
 use std::collections::BTreeMap;
 
 /// Where EasyEDA Pro posts an order.
@@ -313,8 +313,10 @@ pub(crate) fn multipart_body(
     ];
     for (name, value) in fields {
         body.extend_from_slice(
-            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
-                .as_bytes(),
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
         );
     }
     body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
@@ -449,7 +451,9 @@ impl UploadFailure {
         match self.outcome {
             UploadOutcome::NotSent => "Correct the failure before retrying the upload.",
             UploadOutcome::Sent => SENT_RECOVERY,
-            UploadOutcome::Uncertain => "The files may already have reached EasyEDA. Do not retry automatically; keep order_id and inspect the previous upload outcome first.",
+            UploadOutcome::Uncertain => {
+                "The files may already have reached EasyEDA. Do not retry automatically; keep order_id and inspect the previous upload outcome first."
+            }
         }
     }
 }
@@ -746,10 +750,12 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(no_link.contains("no link"), "{no_link}");
-        assert!(order_link("<html>")
-            .unwrap_err()
-            .to_string()
-            .contains("did not answer JSON"));
+        assert!(
+            order_link("<html>")
+                .unwrap_err()
+                .to_string()
+                .contains("did not answer JSON")
+        );
         for elsewhere in [
             "http://jlcpcb.com/quote/eda?uuid=1",
             "https://jlcpcb.com.example.net/quote",

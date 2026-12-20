@@ -30,7 +30,7 @@ pub(super) use super::{
 };
 
 use crate::tools::library_footprint::test_margins::{
-    expected_margins, placed_margins, NO_MARGINS, SOLDER_MARGIN_FOOTPRINTS,
+    NO_MARGINS, SOLDER_MARGIN_FOOTPRINTS, expected_margins, placed_margins,
 };
 use copperpour_ipc::builders;
 pub(super) use copperpour_ipc::builders::field_text;
@@ -374,26 +374,28 @@ pub(super) const ISSUE_254_CAPTURES: [(&str, &[u8]); 4] = [
 
 /// The captures' stock libraries as `(nickname, entry, source)`.
 pub(super) const ISSUE_254_LIBRARIES: [(&str, &str, &str); 3] = [
-        (
-            "Connector_PinHeader_1.27mm",
-            "PinHeader_2x10_P1.27mm_Vertical",
-            include_str!(
-                "../../../../copperpour-core/tests/fixtures/issue_254_pinheader_2x10_p1.27mm_vertical_kicad10.kicad_mod"
-            ),
+    (
+        "Connector_PinHeader_1.27mm",
+        "PinHeader_2x10_P1.27mm_Vertical",
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/issue_254_pinheader_2x10_p1.27mm_vertical_kicad10.kicad_mod"
         ),
-        (
-            "Connector_Coaxial",
-            "BNC_TEConnectivity_1478035_Horizontal",
-            include_str!(
-                "../../../../copperpour-core/tests/fixtures/issue_254_bnc_teconnectivity_1478035_horizontal_kicad10.kicad_mod"
-            ),
+    ),
+    (
+        "Connector_Coaxial",
+        "BNC_TEConnectivity_1478035_Horizontal",
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/issue_254_bnc_teconnectivity_1478035_horizontal_kicad10.kicad_mod"
         ),
-        (
-            "MountingHole",
-            "MountingHole_3.2mm_M3",
-            include_str!("../../../../copperpour-core/tests/fixtures/issue_254_mountinghole_3.2mm_m3_kicad10.kicad_mod"),
+    ),
+    (
+        "MountingHole",
+        "MountingHole_3.2mm_M3",
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/issue_254_mountinghole_3.2mm_m3_kicad10.kicad_mod"
         ),
-    ];
+    ),
+];
 
 /// `current` and the update built for it from its entry in `libraries`,
 /// given as `(nickname, entry, source)`.
@@ -772,7 +774,7 @@ pub(super) fn spawn_planner_mock_with_readback(
                         && faulty_reply == Some(FaultyReply::WrongInventoryBoard))
                     .then(|| {
                         use kiapi::common::types::{
-                            document_specifier::Identifier, DocumentSpecifier,
+                            DocumentSpecifier, document_specifier::Identifier,
                         };
                         let header = command.header.unwrap();
                         let document = DocumentSpecifier {
@@ -932,10 +934,10 @@ pub(super) fn spawn_planner_mock_with_readback(
                     return api_reply(prost_types::Any {
                         type_url: "type.googleapis.com/kiapi.common.commands.Ping".to_string(),
                         value: vec![],
-                    })
+                    });
                 }
                 (CmaDrop, Some(FaultyReply::RefusedUpdateAndDrop(status))) => {
-                    return api_refusal(status)
+                    return api_refusal(status);
                 }
                 _ => {}
             }
@@ -1061,10 +1063,12 @@ pub(super) async fn served_reset(
     let plan = result_json(&served_call(&handler, arguments.clone()).await);
     assert_eq!(plan["status"], "ready", "{plan}");
     let change = &plan["changes"][0];
-    assert!(change["changed_domains"]
-        .as_array()
-        .unwrap()
-        .contains(&serde_json::json!("text_effects")));
+    assert!(
+        change["changed_domains"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("text_effects"))
+    );
     assert_eq!(change["text_effects"][0]["field"], "Reference");
     assert_eq!(
         change["text_effects"][0]["after"]["thickness_mm"],
@@ -1251,19 +1255,25 @@ pub(super) const ISSUE_300_LIBRARIES: [(&str, &str, &str); 8] = [
     (
         "Package_DFN_QFN",
         "PQFN-8-EP_6x5mm_P1.27mm_Generic",
-        include_str!("../../../../copperpour-core/tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod"
+        ),
     ),
     // `(zone_connect 0)`, and `(zone_connect 1)` on a round pad.
     (
         "Package_DFN_QFN",
         "Texas_B3QFN-14-1EP_5x5.5mm_P0.65mm_ThermalVia",
-        include_str!("../../../../copperpour-core/tests/fixtures/issue_300_b3qfn14_thermalvia_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/issue_300_b3qfn14_thermalvia_kicad10.kicad_mod"
+        ),
     ),
     // `(thermal_bridge_width 0.5)`, the stock library's only one.
     (
         "RF_Antenna",
         "Antenova_SR4G013_GPS",
-        include_str!("../../../../copperpour-core/tests/fixtures/issue_300_antenova_sr4g013_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/issue_300_antenova_sr4g013_kicad10.kicad_mod"
+        ),
     ),
 ];
 

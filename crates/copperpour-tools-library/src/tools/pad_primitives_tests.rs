@@ -285,7 +285,9 @@ fn a_primitive_without_fill_reads_as_kicad_reads_it() {
 #[test]
 fn what_the_model_cannot_carry_is_refused() {
     let pad = |options: &str, primitives: &str| {
-        format!("(pad \"1\" smd custom (at 0 0) (size 0.2 0.2) (layers \"F.Cu\") {options} {primitives})")
+        format!(
+            "(pad \"1\" smd custom (at 0 0) (size 0.2 0.2) (layers \"F.Cu\") {options} {primitives})"
+        )
     };
     let poly = "(gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (width 0) (fill yes))";
     for (options, primitives, reason) in [

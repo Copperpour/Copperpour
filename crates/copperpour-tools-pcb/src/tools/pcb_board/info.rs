@@ -6,8 +6,8 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::board_source::{self, BoardSource};
-use crate::tools::{get_path, ToolContext};
-use copperpour_sexp::parser::{parse_sexp, SexpNode};
+use crate::tools::{ToolContext, get_path};
+use copperpour_sexp::parser::{SexpNode, parse_sexp};
 use serde_json::json;
 
 /// The board file, read and parsed — `None` when either fails. The paper

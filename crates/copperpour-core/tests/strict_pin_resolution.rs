@@ -1,6 +1,6 @@
 //! #415: resolve named pins consistently through the served tool catalogue.
 use copperpour_core::{mcp::handler::McpHandler, tools::ServerConfig};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 const SHEET: &str = include_str!("fixtures/power_on_pin_kicad10.kicad_sch");

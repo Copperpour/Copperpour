@@ -15,7 +15,7 @@
 //! above) and compared field by field with what was sent, and with what was
 //! there before. [`settle`] distinguishes these matches from uncertain readback.
 
-use super::text_edit::{settle, Settled};
+use super::text_edit::{Settled, settle};
 use super::*;
 use crate::proto::kiapi::board::types as board;
 use std::collections::{BTreeMap, BTreeSet};
@@ -101,7 +101,7 @@ impl KiCadIpcClient {
                             0 => format!("footprint {kiid} is no longer on the board"),
                             n => format!("KiCad listed {n} footprints with KIID {kiid}"),
                         },
-                    }))
+                    }));
                 }
             }
         }

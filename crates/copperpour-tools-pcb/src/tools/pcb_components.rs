@@ -5,8 +5,8 @@
 //! kicad-cli to render a PNG.
 
 use crate::tool;
-use crate::tools::pcb_copper_check;
 use crate::tools::ToolDef;
+use crate::tools::pcb_copper_check;
 use serde_json::json;
 
 macro_rules! ipc {
@@ -47,11 +47,11 @@ mod tests;
 
 pub(super) use closed_board::place_closed_board_footprints;
 pub(crate) use closed_board::{
-    board_read_refusal, check_single_board_form, persist_board_replacement, read_closed_board,
-    update_closed_board_footprints, ClosedBoardError,
+    ClosedBoardError, board_read_refusal, check_single_board_form, persist_board_replacement,
+    read_closed_board, update_closed_board_footprints,
 };
 pub(crate) use footprint_data::{
-    escape_sexp_string, normalize_root_angle, PreparedFootprintPlacement,
+    PreparedFootprintPlacement, escape_sexp_string, normalize_root_angle,
 };
 pub use footprint_data::{
     extract_field_placement, extract_graphic_definitions,
@@ -78,9 +78,9 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::ToolContext;
 #[cfg(test)]
 use closed_board::{
-    closed_board_dry_run, direct_children_with_tags, flip_footprint_block, indent_block,
-    prepare_closed_board_footprint_side, prepare_closed_board_footprint_update,
-    update_footprint_placement, FootprintPlacementUpdate,
+    FootprintPlacementUpdate, closed_board_dry_run, direct_children_with_tags,
+    flip_footprint_block, indent_block, prepare_closed_board_footprint_side,
+    prepare_closed_board_footprint_update, update_footprint_placement,
 };
 #[cfg(test)]
 use copperpour_sexp::layers::CopperStack;

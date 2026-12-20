@@ -3,7 +3,7 @@
 use copperpour_core::mcp::handler::McpHandler;
 use copperpour_core::tools::ServerConfig;
 use copperpour_sexp::schematic::extract_symbol_instances;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 

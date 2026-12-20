@@ -13,12 +13,12 @@
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::CallToolResult;
 use crate::test_support::MockIpcServer;
-use crate::tools::pcb_board::board_mock::{board_document, kicad_bounding_boxes, listed_item};
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::{board_document, kicad_bounding_boxes, listed_item};
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::proto::kiapi::common::types::KiCadObjectType as Kind;
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// KiCad 10.0.5's extent of `ecc83-pp.kicad_pcb`, as the union of its live
@@ -130,14 +130,14 @@ fn spawn_kicad(
                     kiapi::common::ApiStatusCode::AsBadRequest,
                     KICAD_REFUSAL,
                     None,
-                )
+                );
             }
             Some(ClassAnswer::Fail) => {
                 return reply(
                     kiapi::common::ApiStatusCode::AsUnhandled,
                     "no handler",
                     None,
-                )
+                );
             }
             Some(ClassAnswer::ListUnknown(count)) => (0..count)
                 .map(|i| prost_types::Any {

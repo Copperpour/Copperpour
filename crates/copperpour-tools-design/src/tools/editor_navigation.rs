@@ -7,7 +7,7 @@
 
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
-use crate::tools::{invalid_arg, opt_str, require_str, require_str_list, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, invalid_arg, opt_str, require_str, require_str_list};
 use copperpour_ipc::{
     IpcEditorDocument, IpcEditorKind, IpcProjectIdentity, IpcSelectionMutation,
     IpcSelectionMutationErrorKind, IpcSelectionObservationErrorKind, IpcSheetInstancePath,
@@ -15,9 +15,9 @@ use copperpour_ipc::{
 use serde_json::json;
 use std::path::PathBuf;
 
-use super::cross_probe::{resolve_cross_probe, CrossProbeError, CrossProbeRequest};
+use super::cross_probe::{CrossProbeError, CrossProbeRequest, resolve_cross_probe};
 use super::navigation_target::{
-    resolve_navigation_target, NavigationTargetErrorKind, NavigationTargetRequest,
+    NavigationTargetErrorKind, NavigationTargetRequest, resolve_navigation_target,
 };
 
 pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
@@ -582,7 +582,7 @@ fn parse_selection_mutation_request(
             return Err(invalid_arg(
                 "operation",
                 "expected 'clear', 'add', or 'remove'",
-            ))
+            ));
         }
     };
     let editor = editor_kind(args, "editor")?;
@@ -969,10 +969,12 @@ mod tests {
 
     fn spawn_open_board_mock(project_path: String) -> MockIpcServer {
         spawn_limited("navigation-resolver", 1, move |request| {
-            assert!(request
-                .message
-                .as_ref()
-                .is_some_and(|message| message.type_url.ends_with("GetOpenDocuments")));
+            assert!(
+                request
+                    .message
+                    .as_ref()
+                    .is_some_and(|message| message.type_url.ends_with("GetOpenDocuments"))
+            );
             ok(open_documents(board(
                 "rev1.2.kicad_pcb",
                 "rev1.2",
@@ -1331,7 +1333,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_blocked_selection_change_is_not_a_stale_target() {
-        use crate::test_support::{result_text, served_call, RecordingCaptureSink};
+        use crate::test_support::{RecordingCaptureSink, result_text, served_call};
 
         let path = selection_project_path();
         let cleared = Arc::new(AtomicBool::new(false));
@@ -1528,9 +1530,11 @@ mod tests {
         assert_eq!(body["destination_navigation"]["attempted"], false);
         let commands = commands.lock().unwrap();
         assert_eq!(commands.len(), 2);
-        assert!(commands
-            .iter()
-            .all(|command| command.ends_with("GetOpenDocuments")));
+        assert!(
+            commands
+                .iter()
+                .all(|command| command.ends_with("GetOpenDocuments"))
+        );
     }
 
     #[test]

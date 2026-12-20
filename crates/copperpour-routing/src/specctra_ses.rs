@@ -5,9 +5,9 @@
 //! via geometry, and every route primitive before returning an apply plan.
 
 use crate::hex::sha256_hex;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use copperpour_sexp::geometry::point_segment_distance;
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -1119,7 +1119,9 @@ fn parse_network(
                 (None, Some(qarc)) => {
                     let data = atom_values(qarc)?;
                     if data.len() != 8 {
-                        bail!("SES qarc for net '{net_name}' must contain layer, width, start, end, and center");
+                        bail!(
+                            "SES qarc for net '{net_name}' must contain layer, width, start, end, and center"
+                        );
                     }
                     let layer = layers
                         .get(data[0])
@@ -1577,8 +1579,8 @@ fn arc_edge_distance(
         sweep * cross(u_start, u) >= -1e-11 && sweep * cross(u, u_end) >= -1e-11
     };
 
-    let c_rel = (edge.0 .0 - center.0, edge.0 .1 - center.1);
-    let d_rel = (edge.1 .0 - center.0, edge.1 .1 - center.1);
+    let c_rel = (edge.0.0 - center.0, edge.0.1 - center.1);
+    let d_rel = (edge.1.0 - center.0, edge.1.1 - center.1);
     let v = (d_rel.0 - c_rel.0, d_rel.1 - c_rel.1);
     let a = v.0 * v.0 + v.1 * v.1;
     if a > 0.0 {

@@ -2,22 +2,22 @@
 //! flipping, deleting, arraying, aligning, and duplicating PCB footprints.
 
 use super::closed_board::{
-    board_contains_reference, closed_board_dry_run, closed_board_flip_dry_run,
-    set_closed_board_footprint_side, update_closed_board_footprint, update_closed_board_footprints,
-    ClosedBoardError, FootprintPlacementUpdate,
+    ClosedBoardError, FootprintPlacementUpdate, board_contains_reference, closed_board_dry_run,
+    closed_board_flip_dry_run, set_closed_board_footprint_side, update_closed_board_footprint,
+    update_closed_board_footprints,
 };
 use super::edit::{ambiguous_footprint_result, optional_kiid};
 use super::footprint_data::{
-    is_legacy_module_footprint, read_footprint_source_or_error, PreparedFootprintPlacement,
+    PreparedFootprintPlacement, is_legacy_module_footprint, read_footprint_source_or_error,
 };
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::pcb_board::{
-    attempt_ipc_write, attempt_ipc_write_in, attempt_ipc_write_naming, BoardWrite, NoLiveBoard,
+    BoardWrite, NoLiveBoard, attempt_ipc_write, attempt_ipc_write_in, attempt_ipc_write_naming,
 };
 use crate::tools::pcb_copper_check::{self, CheckOptions, Checked, PoseRequest};
 use crate::tools::{
-    get_path, invalid_arg, require_array, require_f64, require_str, require_u64,
-    with_bound_board_ipc_classified, BoardBinding, ToolContext,
+    BoardBinding, ToolContext, get_path, invalid_arg, require_array, require_f64, require_str,
+    require_u64, with_bound_board_ipc_classified,
 };
 use anyhow::Context;
 use copperpour_ipc::client::KiCadIpcClient;
@@ -173,7 +173,7 @@ pub(super) async fn handle_place_component(
             return Ok(crate::tools::invalid_arg(
                 "layer",
                 format!("footprints are placed on F.Cu or B.Cu, got '{other}'"),
-            ))
+            ));
         }
     };
     let (library_path, source) =
@@ -433,7 +433,7 @@ pub(super) async fn handle_list_board_footprint_graphics(
             return Ok(crate::tools::invalid_arg(
                 "coordinates",
                 format!("must be footprint or board, got {other}"),
-            ))
+            ));
         }
     };
 
@@ -794,7 +794,7 @@ pub(super) async fn handle_flip_component(
                     reason: format!("must be F.Cu or B.Cu, got '{value}'"),
                 },
                 format!("Footprints can only be flipped between F.Cu and B.Cu, got '{value}'"),
-            ))
+            ));
         }
         Err(error) => return Ok(error),
     };
@@ -825,7 +825,7 @@ pub(super) async fn handle_flip_component(
             match c.find_footprint_in(document.clone(), &reference_ipc, kiid_ipc.as_deref())? {
                 IpcFootprintLookupOutcome::Found(found) => found,
                 IpcFootprintLookupOutcome::StaleTarget { target, reason } => {
-                    return Ok(Err(IpcFlipOutcome::StaleTarget { target, reason }))
+                    return Ok(Err(IpcFlipOutcome::StaleTarget { target, reason }));
                 }
                 IpcFootprintLookupOutcome::AmbiguousTarget {
                     target,
@@ -836,7 +836,7 @@ pub(super) async fn handle_flip_component(
                         target,
                         candidates,
                         reason,
-                    }))
+                    }));
                 }
             };
         let requests = [PoseRequest::Flip {

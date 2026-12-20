@@ -13,9 +13,9 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{invalid_arg, require_str, ToolContext, ToolDef};
-use copperpour_sexp::writer::{write_atomic_if_unchanged, write_new_atomic};
+use crate::tools::{ToolContext, ToolDef, invalid_arg, require_str};
 use copperpour_sexp::SexpError;
+use copperpour_sexp::writer::{write_atomic_if_unchanged, write_new_atomic};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use tracing::info;
@@ -124,7 +124,7 @@ fn read_config(path: &Path) -> ConfigRead {
         Err(error) => {
             return ConfigRead::Unreadable {
                 reason: error.to_string(),
-            }
+            };
         }
     };
     match serde_json::from_str::<serde_json::Value>(&text) {
@@ -288,7 +288,7 @@ fn update_config(
                 path,
                 operation,
                 error.to_string(),
-            ))
+            ));
         }
     }
 

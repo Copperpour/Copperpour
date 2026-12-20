@@ -7,20 +7,20 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::sch_connectivity::COINCIDENT_TOLERANCE as TOLERANCE;
 use crate::tools::{
-    get_path, invalid_arg, opt_f64, opt_str, require_array, require_f64, ToolContext,
+    ToolContext, get_path, invalid_arg, opt_f64, opt_str, require_array, require_f64,
 };
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     geometry::{round6, snap_point},
     parser::parse_sexp,
     schematic::{
-        extract_symbol_instances, extract_wires, format_junction, format_wire, parse_at,
-        read_schematic, wire_end_needs_junction, Wire,
+        Wire, extract_symbol_instances, extract_wires, format_junction, format_wire, parse_at,
+        read_schematic, wire_end_needs_junction,
     },
     writer::{
-        apply_edits, find_balanced_block, find_block_starts, find_block_with_leading_whitespace,
-        find_direct_child_blocks, find_enclosing_block, read_consistent, write_atomic_if_unchanged,
-        SexpEdit,
+        SexpEdit, apply_edits, find_balanced_block, find_block_starts,
+        find_block_with_leading_whitespace, find_direct_child_blocks, find_enclosing_block,
+        read_consistent, write_atomic_if_unchanged,
     },
 };
 use serde_json::json;
@@ -320,10 +320,12 @@ fn wire_json(wire: &cse::Wire) -> serde_json::Value {
 
 /// The dots `sch` gained after its first `from`, as `add_power_symbol` reports them.
 fn junctions_since(sch: &cse::Schematic, from: usize) -> serde_json::Value {
-    json!(sch.junctions[from..]
-        .iter()
-        .map(|j| json!({ "x": round6(j.x), "y": round6(j.y) }))
-        .collect::<Vec<_>>())
+    json!(
+        sch.junctions[from..]
+            .iter()
+            .map(|j| json!({ "x": round6(j.x), "y": round6(j.y) }))
+            .collect::<Vec<_>>()
+    )
 }
 
 pub(super) async fn handle_batch_add_wire(
@@ -430,7 +432,7 @@ pub(super) fn locate_wire_for_delete(
                 return Err(wire_delete_blocked(
                     "delete_schematic_wire",
                     vec![duplicate_wire_uuid(uuid)],
-                ))
+                ));
             }
             Some(&range) => range,
             None => None,
@@ -925,7 +927,7 @@ pub(super) async fn handle_split_wire_at_point(
             return Ok(stale_item(
                 format!("wire through ({px}, {py})"),
                 "No wire found passing through that point",
-            ))
+            ));
         }
     };
 

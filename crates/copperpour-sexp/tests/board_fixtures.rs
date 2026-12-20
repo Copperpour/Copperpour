@@ -29,10 +29,10 @@
 //!   (#27); see its README.
 
 use copperpour_sexp::board::{
-    board_outline_bbox, count_pads, footprint_courtyards, footprint_outline, footprints,
-    lossless_zone_outlines, tracks, vias, zones, ContourRole, CourtyardSource, FootprintCourtyard,
-    FootprintOutline, OutlineContour, OutlineOwner, OutlineShape, PcbConnectivityIndex, Side,
-    ZoneOutlineElement,
+    ContourRole, CourtyardSource, FootprintCourtyard, FootprintOutline, OutlineContour,
+    OutlineOwner, OutlineShape, PcbConnectivityIndex, Side, ZoneOutlineElement, board_outline_bbox,
+    count_pads, footprint_courtyards, footprint_outline, footprints, lossless_zone_outlines,
+    tracks, vias, zones,
 };
 use copperpour_sexp::parse_sexp;
 use std::collections::HashSet;
@@ -731,10 +731,11 @@ fn ecc83_courtyards_match_hand_computed_transforms() {
     let scan = footprint_courtyards(&tree);
     assert_eq!(scan.skipped, 0, "pcbnew-authored footprints must all parse");
     assert_eq!(scan.items.len(), 15); // grep -c '(footprint ' = 15
-    assert!(scan
-        .items
-        .iter()
-        .all(|c| c.bbox_source == CourtyardSource::Courtyard));
+    assert!(
+        scan.items
+            .iter()
+            .all(|c| c.bbox_source == CourtyardSource::Courtyard)
+    );
 
     let c1 = courtyard_of(&scan.items, "C1");
     assert_eq!(c1.rotation_deg, 90.0);

@@ -216,15 +216,17 @@ async fn every_placed_unit_takes_the_attribute() {
     let units = result["units"].as_array().unwrap();
     assert_eq!(units.len(), 3, "{result}");
     assert!(units.iter().all(|unit| unit["dnp"] == true), "{result}");
-    assert!(text(
-        &call(
-            "edit_schematic_component",
-            &path,
-            json!({ "reference": "U1", "dnp": true })
+    assert!(
+        text(
+            &call(
+                "edit_schematic_component",
+                &path,
+                json!({ "reference": "U1", "dnp": true })
+            )
+            .await
         )
-        .await
-    )
-    .contains("3 unit(s)"));
+        .contains("3 unit(s)")
+    );
 }
 
 /// Readback comes from the file: C1 is DNP in the KiCad-saved fixture
@@ -625,9 +627,11 @@ fn tokenless_and_u1_dnp() -> (String, String) {
 #[tokio::test]
 async fn a_symbol_without_the_token_gets_it_where_kicad_writes_it() {
     let (tokenless, expected) = tokenless_and_u1_dnp();
-    assert!(native_dnp(&tokenless, "U1")
-        .iter()
-        .all(|(_, dnp)| dnp.is_none()));
+    assert!(
+        native_dnp(&tokenless, "U1")
+            .iter()
+            .all(|(_, dnp)| dnp.is_none())
+    );
     let (_dir, path) = fixture(&tokenless);
     let result = body(
         &call(
@@ -638,11 +642,13 @@ async fn a_symbol_without_the_token_gets_it_where_kicad_writes_it() {
         .await,
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
-    assert!(result["units"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|unit| unit["dnp"] == true));
+    assert!(
+        result["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|unit| unit["dnp"] == true)
+    );
 }
 
 /// The same in a file with CRLF line endings: the inserted line takes the
@@ -1263,9 +1269,11 @@ async fn a_symbol_without_the_flags_gets_them_where_kicad_writes_them() {
         expected.replace_range(start..end, &block);
     }
     let tokenless = strip(SHEET);
-    assert!(native_flag(&tokenless, "U1", "in_bom")
-        .iter()
-        .all(|(_, value)| value.is_none()));
+    assert!(
+        native_flag(&tokenless, "U1", "in_bom")
+            .iter()
+            .all(|(_, value)| value.is_none())
+    );
     let (_dir, path) = fixture(&tokenless);
     body(
         &call(
@@ -1380,7 +1388,9 @@ fn exclusions_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     std::fs::write(&path, SHEET).unwrap();
     std::fs::write(dir.path().join("exclusions.kicad_sym"), EXCLUSIONS).unwrap();
     let lib = |name: &str| {
-        format!("  (lib (name \"{name}\") (type \"KiCad\") (uri \"${{KIPRJMOD}}/exclusions.kicad_sym\") (options \"\") (descr \"\"))\n")
+        format!(
+            "  (lib (name \"{name}\") (type \"KiCad\") (uri \"${{KIPRJMOD}}/exclusions.kicad_sym\") (options \"\") (descr \"\"))\n"
+        )
     };
     std::fs::write(
         dir.path().join("sym-lib-table"),

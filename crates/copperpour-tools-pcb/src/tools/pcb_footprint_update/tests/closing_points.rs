@@ -6,7 +6,7 @@
 
 use super::*;
 use kiapi::common::types::{
-    poly_line_node::Geometry, PolyLine, PolyLineNode, PolySet, PolygonWithHoles,
+    PolyLine, PolyLineNode, PolySet, PolygonWithHoles, poly_line_node::Geometry,
 };
 
 fn node(x_nm: i64, y_nm: i64) -> PolyLineNode {

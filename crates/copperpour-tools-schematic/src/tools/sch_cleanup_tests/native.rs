@@ -66,9 +66,9 @@ pub(super) fn replay(source: &str, plan: &Value) -> String {
             candidate = insert_before_close(
                 &candidate,
                 &format!(
-                "(wire (pts (xy {} {}) (xy {} {})) (stroke (width 0) (type default)) (uuid {}))",
-                leg[0][0], leg[0][1], leg[1][0], leg[1][1], id,
-            ),
+                    "(wire (pts (xy {} {}) (xy {} {})) (stroke (width 0) (type default)) (uuid {}))",
+                    leg[0][0], leg[0][1], leg[1][0], leg[1][1], id,
+                ),
             );
         }
         let junctions = array(step, "junctions_added");
@@ -90,10 +90,12 @@ pub(super) fn replay(source: &str, plan: &Value) -> String {
 #[tokio::test]
 #[ignore = "needs an installed KiCad 10 kicad-cli"]
 async fn kicad_keeps_netlist_and_erc_for_replayed_cleanup() {
-    const CROWDED_PRO: &str =
-        include_str!("../../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/crowded/crowded.kicad_pro");
-    const FIELDS_PRO: &str =
-        include_str!("../../../../copperpour-core/tests/fixtures/field_placement_kicad10/field_placement.kicad_pro");
+    const CROWDED_PRO: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/crowded/crowded.kicad_pro"
+    );
+    const FIELDS_PRO: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/field_placement_kicad10/field_placement.kicad_pro"
+    );
     let jogged = jogged_power_lead(FIELDS);
     let flag_lead = flag_lead_with_blocked_horizontal_elbow();
     let near_miss = crowded_with_near_miss_wire();

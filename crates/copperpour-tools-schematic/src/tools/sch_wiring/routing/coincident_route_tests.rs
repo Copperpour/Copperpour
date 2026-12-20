@@ -318,8 +318,10 @@ async fn a_missed_net_anchor_does_not_allow_a_join_to_its_wire() {
     assert_eq!(result["added_count"], 0, "{result}");
     assert_eq!(
         result["errors"],
-        json!([MISSED_NET_ANCHOR,
-               "R20.2: the left stub would join R1 pin 2 at (63.5, 50.8) on net OTHER, label OTHER at (63.5, 48.26) on net OTHER"]),
+        json!([
+            MISSED_NET_ANCHOR,
+            "R20.2: the left stub would join R1 pin 2 at (63.5, 50.8) on net OTHER, label OTHER at (63.5, 48.26) on net OTHER"
+        ]),
         "{result}"
     );
     // #1417: mixed blocked-anchor and stub failures carry one typed

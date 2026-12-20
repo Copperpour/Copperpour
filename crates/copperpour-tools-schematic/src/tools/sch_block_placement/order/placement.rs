@@ -1,11 +1,11 @@
-use super::drawing::Drawing;
 use super::Selection;
+use super::drawing::Drawing;
 use crate::tools::sch_block_placement::inventory::Point;
 use crate::tools::sch_block_placement::poses::{CONNECTOR_GAP, MIN_WIRE};
 use crate::tools::sch_page_fit::SheetBounds;
+use copperpour_sexp::SexpNode;
 use copperpour_sexp::geometry::round6;
 use copperpour_sexp::schematic::SymbolBounds;
-use copperpour_sexp::SexpNode;
 use std::collections::BTreeSet;
 
 pub(super) struct Placement {
@@ -131,8 +131,10 @@ pub(super) fn pack(
         for &left in column {
             for &right in next {
                 if after[right].min_x + 1e-6 < after[left].max_x + CONNECTOR_GAP {
-                    return Err(format!("order conflict between {} and {}: locked placement prevents the 7.62 mm gap",
-                        selection.nodes[left].reference, selection.nodes[right].reference));
+                    return Err(format!(
+                        "order conflict between {} and {}: locked placement prevents the 7.62 mm gap",
+                        selection.nodes[left].reference, selection.nodes[right].reference
+                    ));
                 }
             }
         }

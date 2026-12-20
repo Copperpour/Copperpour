@@ -16,18 +16,18 @@ use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::outcome::{self, OutcomeStatus};
 use crate::tools::library::PadFabricationProperty;
 use crate::tools::library_footprint::{
-    carries_kicad_10_0_7_fields, carries_net_ties, CarriedByKiCad,
+    CarriedByKiCad, carries_kicad_10_0_7_fields, carries_net_ties,
 };
-use crate::tools::pcb_board::{attempt_ipc_write_naming, unready, BoardWrite, UNREADY_STATUSES};
+use crate::tools::pcb_board::{BoardWrite, UNREADY_STATUSES, attempt_ipc_write_naming, unready};
 use crate::tools::{BoundedList, ToolContext};
 use anyhow::Result;
 use copperpour_ipc::proto::kiapi::board::types::SymbolPinInfo;
 use copperpour_ipc::proto::kiapi::common::types::ElectricalPinType;
 use footprints::{
-    additions_missing_pads, adds_rule_areas, carries_symbol_units, kicad_10_0_7_not_carried,
-    leave_out_unconnected_pins, library_fields_not_carried, net_ties_not_carried,
-    prepare_additions, prepare_replacements, replacements_that_cannot_be_built,
-    symbol_units_not_carried, unsupported_features_not_carried, UnpreparedFootprint,
+    UnpreparedFootprint, additions_missing_pads, adds_rule_areas, carries_symbol_units,
+    kicad_10_0_7_not_carried, leave_out_unconnected_pins, library_fields_not_carried,
+    net_ties_not_carried, prepare_additions, prepare_replacements,
+    replacements_that_cannot_be_built, symbol_units_not_carried, unsupported_features_not_carried,
 };
 use live_board::{
     acknowledged_apply_drc, acknowledged_apply_evidence, acknowledged_changes,
@@ -44,7 +44,7 @@ use plan::{
     restage_additions, skip_parts,
 };
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -904,7 +904,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                     },
                     "Each acknowledged net change names a reference, pad, from and to, copied \
                      from a routed_pad_net_change diagnostic. Nothing was planned or applied.",
-                )))
+                )));
             }
         },
     };
@@ -926,7 +926,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
             return Ok(refused(preflight_refusal(
                 "saved schematic preflight failed",
                 error,
-            )))
+            )));
         }
     };
     // Refused before the board is read, as `run_drc` refuses its report path.
@@ -962,7 +962,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                     },
                     "Choose a writable file path for the response. Nothing was planned or \
                      applied.",
-                )))
+                )));
             }
             Err(error) => {
                 let reason = format!(
@@ -983,7 +983,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
         Err(error) => {
             return Ok(refused(conflict_result(format!(
                 "could not prepare netlist export: {error:#}"
-            ))))
+            ))));
         }
     };
     if let Err(error) =
@@ -999,7 +999,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
         Err(error) => {
             return Ok(refused(conflict_result(format!(
                 "KiCad netlist export could not be read: {error}"
-            ))))
+            ))));
         }
     };
     let mut design = match parse_exported_netlist(&netlist_source) {
@@ -1008,7 +1008,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
             return Ok(refused(preflight_refusal(
                 "netlist preflight failed",
                 error,
-            )))
+            )));
         }
     };
     if let Err(error) = apply_saved_symbol_flags(&hierarchy, &mut design) {
@@ -2108,8 +2108,8 @@ fn sync_commit_failure(
     limit: usize,
     update_started: bool,
 ) -> (CallToolResult, ToolFailureCapture) {
-    use copperpour_ipc::client::ItemRejectionRollback;
     use copperpour_ipc::IpcFailure;
+    use copperpour_ipc::client::ItemRejectionRollback;
     let blocked = error.is::<copperpour_ipc::client::CommitBlocked>();
     let failure = IpcFailure::from_error(error);
     let (result, status, capture) = match failure {

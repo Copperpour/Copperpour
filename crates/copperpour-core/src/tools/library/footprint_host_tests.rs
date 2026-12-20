@@ -60,8 +60,8 @@ async fn served_edit_footprint_pad_missing_file_is_file_not_found_without_an_iss
 /// `COPPERPOUR_STATE_DIR` is process-wide, so each scenario runs in a
 /// child test process with its own state directory.
 #[tokio::test]
-async fn served_edit_footprint_pad_with_unusable_lock_directory_is_conflict_without_an_issue_report(
-) {
+async fn served_edit_footprint_pad_with_unusable_lock_directory_is_conflict_without_an_issue_report()
+ {
     const CHILD: &str = "COPPERPOUR_TEST_LOCK_DIR_CHILD";
     const FOOTPRINT_ENV: &str = "COPPERPOUR_TEST_LOCK_FOOTPRINT";
     const TEST_PATH: &str = "tools::library::footprint_host_tests::served_edit_footprint_pad_with_unusable_lock_directory_is_conflict_without_an_issue_report";

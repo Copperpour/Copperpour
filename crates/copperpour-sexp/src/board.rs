@@ -505,7 +505,12 @@ fn is_axis_aligned_rectangle(edges: &[(&str, &SexpNode)], bbox: (f64, f64, f64, 
             let sides: Vec<_> = (0..4).map(|i| (verts[i], verts[(i + 1) % 4])).collect();
             is_bbox_perimeter(&sides, &corners)
         }
-        [("gr_line", _), ("gr_line", _), ("gr_line", _), ("gr_line", _)] => {
+        [
+            ("gr_line", _),
+            ("gr_line", _),
+            ("gr_line", _),
+            ("gr_line", _),
+        ] => {
             let mut sides = Vec::with_capacity(4);
             for (_, node) in edges {
                 let (Some(s), Some(e)) = (point(node, "start"), point(node, "end")) else {
@@ -1002,7 +1007,7 @@ pub fn footprint_placement(fp: &SexpNode) -> Result<(f64, f64, f64), FootprintPl
                         return Err(Unsupported(format!(
                             "footprint transform entry '{}' is not supported",
                             other.unwrap_or("?")
-                        )))
+                        )));
                     }
                 }
             }

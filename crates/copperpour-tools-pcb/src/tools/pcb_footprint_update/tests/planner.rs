@@ -125,10 +125,12 @@ fn planner_conflicts_on_missing_or_duplicate_selected_references() {
         &kicad_10_0_8(),
     );
     assert_eq!(missing.status, PlanStatus::Conflict);
-    assert!(missing
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.code == "reference_not_found"));
+    assert!(
+        missing
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "reference_not_found")
+    );
 
     items.push(plan_item("SW1", Some("Test:Socket"), "kiid-duplicate"));
     let duplicate = plan_updates(
@@ -141,10 +143,12 @@ fn planner_conflicts_on_missing_or_duplicate_selected_references() {
         &kicad_10_0_8(),
     );
     assert_eq!(duplicate.status, PlanStatus::Conflict);
-    assert!(duplicate
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.code == "duplicate_reference"));
+    assert!(
+        duplicate
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "duplicate_reference")
+    );
     assert!(duplicate.prepared_items.is_empty());
 }
 
@@ -162,10 +166,11 @@ fn explicitly_selected_unlinked_footprint_is_a_conflict() {
     );
 
     assert_eq!(plan.status, PlanStatus::Conflict);
-    assert!(plan
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.code == "unlinked_footprint"));
+    assert!(
+        plan.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "unlinked_footprint")
+    );
     assert!(plan.prepared_items.is_empty());
 }
 

@@ -21,11 +21,11 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::footprint_graphics::{point_schema, primitive_schema};
-use crate::tools::library::{is_on_symbol_grid, skip_sexp_token, validate_graphics, SYMBOL_FILLS};
+use crate::tools::library::{SYMBOL_FILLS, is_on_symbol_grid, skip_sexp_token, validate_graphics};
 use crate::tools::symbol_derive::{entries, named};
 use crate::tools::symbol_fields::{header, symbol_block, unusable, write_checked};
 use crate::tools::symbol_pins::{derived_from, extends};
-use crate::tools::{invalid_arg, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, invalid_arg};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::schematic::schematic_resolution;
 use copperpour_sexp::text_bounds::flag;
@@ -33,8 +33,8 @@ use copperpour_sexp::title_block::quote;
 use copperpour_sexp::writer::{
     apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks,
 };
-use copperpour_sexp::{parse_sexp, DocumentRevision, SexpEdit, SexpNode};
-use serde_json::{json, Map, Value};
+use copperpour_sexp::{DocumentRevision, SexpEdit, SexpNode, parse_sexp};
+use serde_json::{Map, Value, json};
 use std::path::Path;
 
 const OPERATION: &str = "set_symbol_graphics";
@@ -182,9 +182,11 @@ fn describe(text: &str) -> Result<(Value, Map<String, Value>), String> {
     }
     let rgba = |node: &SexpNode| -> Option<Value> {
         let color = node.find("color")?;
-        Some(json!((1..=4)
-            .map(|i| color.get_f64(i))
-            .collect::<Option<Vec<f64>>>()?))
+        Some(json!(
+            (1..=4)
+                .map(|i| color.get_f64(i))
+                .collect::<Option<Vec<f64>>>()?
+        ))
     };
     if let Some(color) = stroke.and_then(rgba) {
         extras.insert("stroke_color".into(), color);
@@ -278,10 +280,11 @@ fn describe(text: &str) -> Result<(Value, Map<String, Value>), String> {
             put(
                 "text",
                 // KiCad writes a private text as `(text private "…" …)`.
-                json!(node
-                    .get(1 + usize::from(private))
-                    .and_then(SexpNode::as_str)
-                    .ok_or_else(|| missing("its text"))?),
+                json!(
+                    node.get(1 + usize::from(private))
+                        .and_then(SexpNode::as_str)
+                        .ok_or_else(|| missing("its text"))?
+                ),
             );
             let at = node.find("at").ok_or_else(|| missing("a position"))?;
             put("at", point(at).ok_or_else(|| missing("a position"))?);
@@ -573,7 +576,7 @@ fn parse_request(args: &Value) -> Result<Request<'_>, CallToolResult> {
             return Err(invalid_arg(
                 "graphics",
                 "must be an array of drawing primitives",
-            ))
+            ));
         }
     };
     if let Some(items) = &graphics {
@@ -591,7 +594,7 @@ fn parse_request(args: &Value) -> Result<Request<'_>, CallToolResult> {
             return Err(invalid_arg(
                 "index",
                 "append adds items after the unit's last shape or text; it takes no index",
-            ))
+            ));
         }
         ("append", None, Some(items))
             if items.iter().any(is_text) && !items.iter().all(is_text) =>
@@ -605,29 +608,29 @@ fn parse_request(args: &Value) -> Result<Request<'_>, CallToolResult> {
         }
         ("append", None, Some(items)) if !items.is_empty() => Edit::Append(items),
         ("append", None, _) => {
-            return Err(invalid_arg("graphics", "append needs one or more items"))
+            return Err(invalid_arg("graphics", "append needs one or more items"));
         }
         ("replace" | "delete", None, _) => {
             return Err(invalid_arg(
                 "index",
                 "replace and delete name the graphic by its index",
-            ))
+            ));
         }
         ("replace", Some(index), Some(items)) if items.len() == 1 => {
             Edit::Replace(index, items.into_iter().next().unwrap_or_default())
         }
         ("replace", Some(_), _) => {
-            return Err(invalid_arg("graphics", "replace takes exactly one item"))
+            return Err(invalid_arg("graphics", "replace takes exactly one item"));
         }
         ("delete", Some(_), Some(_)) => {
-            return Err(invalid_arg("graphics", "delete takes no items"))
+            return Err(invalid_arg("graphics", "delete takes no items"));
         }
         ("delete", Some(index), None) => Edit::Delete(index),
         (other, ..) => {
             return Err(invalid_arg(
                 "mode",
                 format!("'{other}' is not append, replace or delete"),
-            ))
+            ));
         }
     };
     Ok(Request {
@@ -1255,7 +1258,11 @@ fn out_of_range(request: &Request<'_>, index: usize, count: usize) -> CallToolRe
             request.unit,
             request.body_style,
             request.symbol,
-            if count == 0 { String::new() } else { format!(", indices 0 to {}", count - 1) }
+            if count == 0 {
+                String::new()
+            } else {
+                format!(", indices 0 to {}", count - 1)
+            }
         ),
     )
 }

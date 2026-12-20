@@ -2,10 +2,10 @@
 //!
 //! Provides typed query functions used by the tool implementations.
 
-use crate::geometry::{points_coincident, round6, transform_pin, PinTransform};
-use crate::parser::{parse_sexp, SexpNode};
-use crate::writer::read_consistent;
 use crate::SexpError;
+use crate::geometry::{PinTransform, points_coincident, round6, transform_pin};
+use crate::parser::{SexpNode, parse_sexp};
+use crate::writer::read_consistent;
 use std::path::Path;
 
 // ─── Schematic file I/O ───────────────────────────────────────────────────────
@@ -113,11 +113,7 @@ impl Wire {
 /// written without a sign, as KiCad writes it.
 pub fn schematic_resolution(mm: f64) -> f64 {
     let rounded = (mm * 10_000.0).round() / 10_000.0;
-    if rounded == 0.0 {
-        0.0
-    } else {
-        rounded
-    }
+    if rounded == 0.0 { 0.0 } else { rounded }
 }
 
 /// Extract all wires from a parsed schematic tree.
@@ -292,11 +288,7 @@ pub fn label_justify(rotation: f64) -> &'static str {
     // Normalize: KiCAD stores 0/90/180/270, but tolerate 360, negatives, and
     // the f64 the tool layer hands us.
     let deg = ((rotation % 360.0) + 360.0) % 360.0;
-    if deg < 180.0 {
-        "left"
-    } else {
-        "right"
-    }
+    if deg < 180.0 { "left" } else { "right" }
 }
 
 #[derive(Debug, Clone)]
@@ -2522,10 +2514,12 @@ mod label_tag_tests {
         let sheet = tree.find("sheet").expect("sheet");
         assert_eq!(parse_at(sheet), Some((25.4, 50.8, 0.0)));
         assert_eq!(sheet.find_all("property").len(), 2);
-        assert!(sheet
-            .find_all("property")
-            .iter()
-            .all(|property| property.find("at").is_some()));
+        assert!(
+            sheet
+                .find_all("property")
+                .iter()
+                .all(|property| property.find("at").is_some())
+        );
         assert_eq!(
             sheet.find_all("property")[0]
                 .get(2)

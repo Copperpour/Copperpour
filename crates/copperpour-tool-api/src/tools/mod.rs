@@ -14,7 +14,7 @@ pub mod netclass_pattern;
 pub mod saved_hierarchy;
 pub mod title_block_args;
 
-pub use title_block_args::{paper_dimensions, PAPER_SIZES};
+pub use title_block_args::{PAPER_SIZES, paper_dimensions};
 
 /// Maximum hierarchical sheet nesting depth traversed when resolving
 /// schematic project ownership and sheet instance paths.
@@ -1095,10 +1095,14 @@ pub fn classify_ipc_error(error: anyhow::Error) -> copperpour_ipc::IpcFailure {
 pub fn ipc_recovered_result(message: &str) -> CallToolResult {
     CallToolResult::error_kind_with_recovery(
         crate::mcp::error::ToolErrorKind::IpcBatchRecovered {
-            board_state: "unchanged".into(), drop_confirmed: true,
-            retry_safe: false, reason: message.into(),
+            board_state: "unchanged".into(),
+            drop_confirmed: true,
+            retry_safe: false,
+            reason: message.into(),
         },
-        format!("{message}. The apply was aborted, not published. Run a fresh dry run before deciding whether to apply again; no automatic retry or file fallback was attempted."),
+        format!(
+            "{message}. The apply was aborted, not published. Run a fresh dry run before deciding whether to apply again; no automatic retry or file fallback was attempted."
+        ),
         ipc_recovery::for_ipc_batch_recovered(message),
     )
 }
@@ -1262,7 +1266,9 @@ pub fn ipc_uncertain_result_with_recovery(
             retry_safe: false,
             reason: message.to_string(),
         },
-        format!("{message}. Do not repeat the mutation or edit the saved file. Inspect the requested live board and reconcile any applied work before retrying. Automatic recovery has not been established."),
+        format!(
+            "{message}. Do not repeat the mutation or edit the saved file. Inspect the requested live board and reconcile any applied work before retrying. Automatic recovery has not been established."
+        ),
         recovery,
     )
 }
@@ -3748,7 +3754,7 @@ pub fn positioned_property(
     hide: bool,
     justify: copperpour_schematic_editor::library::FieldJustify,
 ) -> copperpour_schematic_editor::Property {
-    use copperpour_schematic_editor::sexp::{atom, SexpNode};
+    use copperpour_schematic_editor::sexp::{SexpNode, atom};
     use copperpour_schematic_editor::types::fmt_f64;
 
     let mut prop = copperpour_schematic_editor::Property::new(name, value);

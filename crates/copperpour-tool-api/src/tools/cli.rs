@@ -1446,7 +1446,7 @@ fn copy_if_present(from: &Path, to: &Path) -> Result<()> {
 /// then nothing is copied.
 #[cfg(any(not(unix), test))]
 fn copy_schematic_hierarchy(project_board: &Path, view: &Path) -> Result<Option<String>> {
-    use crate::tools::saved_hierarchy::{load_saved_hierarchy, SavedHierarchyError};
+    use crate::tools::saved_hierarchy::{SavedHierarchyError, load_saved_hierarchy};
     use copperpour_sexp::paths::display_path;
     use std::path::Component;
 
@@ -1458,10 +1458,10 @@ fn copy_schematic_hierarchy(project_board: &Path, view: &Path) -> Result<Option<
             return Ok(Some(format!(
                 "sheet file {} does not exist",
                 display_path(&path)
-            )))
+            )));
         }
         Err(SavedHierarchyError::Invalid { path, reason }) => {
-            return Ok(Some(format!("{}: {reason}", display_path(&path))))
+            return Ok(Some(format!("{}: {reason}", display_path(&path))));
         }
     };
     if let Some(file) = hierarchy
@@ -1514,7 +1514,7 @@ fn copy_schematic_hierarchy(project_board: &Path, view: &Path) -> Result<Option<
                         return Ok(Some(format!(
                             "sheet file {sheetfile} placed in {} is outside the project directory",
                             display_path(&path)
-                        )))
+                        )));
                     }
                 }
             }
@@ -3010,14 +3010,16 @@ mod pcb_plot_export_tests {
             args.last().map(String::as_str),
             Some("/tmp/board.kicad_pcb")
         );
-        assert!(single_file_pcb_export_args(
-            "pdf",
-            "/out/board.pdf",
-            &[],
-            false,
-            "/tmp/board.kicad_pcb",
-        )
-        .is_err());
+        assert!(
+            single_file_pcb_export_args(
+                "pdf",
+                "/out/board.pdf",
+                &[],
+                false,
+                "/tmp/board.kicad_pcb",
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -3079,12 +3081,14 @@ mod drc_parse_tests {
 
         // Reading `violations` alone would have said zero.
         assert_eq!(report.error_count(), 2);
-        assert!(report
-            .unconnected_items
-            .as_ref()
-            .unwrap()
-            .iter()
-            .all(|v| v.severity == "error"));
+        assert!(
+            report
+                .unconnected_items
+                .as_ref()
+                .unwrap()
+                .iter()
+                .all(|v| v.severity == "error")
+        );
     }
 
     /// KiCad lists the checks a run had switched off under `ignored_checks`,
@@ -3443,10 +3447,12 @@ mod drc_parse_tests {
             .expect("kicad-cli pcb drc on the lone board");
         assert!(report.schematic_parity.is_none());
         assert!(report.missing_categories().contains(&"schematic_parity"));
-        assert!(report
-            .schematic_parity_diagnostic
-            .as_deref()
-            .is_some_and(|reason| reason.contains("does not exist")));
+        assert!(
+            report
+                .schematic_parity_diagnostic
+                .as_deref()
+                .is_some_and(|reason| reason.contains("does not exist"))
+        );
 
         // A project of another name beside the board is not consulted.
         let renamed = tmp.path().join("renamed");
@@ -3468,10 +3474,12 @@ mod drc_parse_tests {
             .await
             .expect("kicad-cli pcb drc on the renamed board");
         assert!(report.schematic_parity.is_none());
-        assert!(report
-            .schematic_parity_diagnostic
-            .as_deref()
-            .is_some_and(|reason| reason.contains("other.kicad_sch")));
+        assert!(
+            report
+                .schematic_parity_diagnostic
+                .as_deref()
+                .is_some_and(|reason| reason.contains("other.kicad_sch"))
+        );
     }
 }
 
@@ -4779,9 +4787,11 @@ mod drc_ownership_tests {
         );
         // That report came from a different board, so nothing resolves — which
         // is the honest answer, not a board default.
-        assert!(statuses
-            .iter()
-            .all(|status| *status == Some(OwnershipStatus::NotFound)));
+        assert!(
+            statuses
+                .iter()
+                .all(|status| *status == Some(OwnershipStatus::NotFound))
+        );
     }
 
     /// A board Copperpour cannot parse must not cost the caller their DRC results,
@@ -4795,10 +4805,12 @@ mod drc_ownership_tests {
         let item = by_uuid(&report, J1_PEG_CIRCLE);
         assert_eq!(item.ownership_status, Some(OwnershipStatus::Unavailable));
         assert_eq!(item.owner, Some(None));
-        assert!(report
-            .ownership_diagnostic
-            .as_deref()
-            .is_some_and(|reason| reason.contains("board did not parse")));
+        assert!(
+            report
+                .ownership_diagnostic
+                .as_deref()
+                .is_some_and(|reason| reason.contains("board did not parse"))
+        );
         assert_eq!(
             serde_json::to_value(item).unwrap(),
             serde_json::json!({
@@ -4979,10 +4991,10 @@ mod creepage_view_tests {
 
     #[test]
     fn nothing_to_strip_and_malformed_files_are_left_alone() {
-        assert!(strip_creepage_constraints(
-            "(version 1)\n(rule a (constraint clearance (min 1mm)))\n"
-        )
-        .is_none());
+        assert!(
+            strip_creepage_constraints("(version 1)\n(rule a (constraint clearance (min 1mm)))\n")
+                .is_none()
+        );
         assert!(strip_creepage_constraints("(rule a (constraint creepage (min 1mm))").is_none());
         // `creepage` in a condition string is not a constraint.
         assert!(strip_creepage_constraints(

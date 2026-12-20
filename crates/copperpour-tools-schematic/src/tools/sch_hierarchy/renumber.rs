@@ -2,13 +2,13 @@
 
 use super::sheet_files::{ensure_source_root_uuid, locate_sheet_parent, parent_dir};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
-use crate::tools::{get_path, opt_str, ToolContext};
+use crate::tools::{ToolContext, get_path, opt_str};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
-    commit_file_transaction, prepare_command, read_consistent, FileTransition, ItemId,
-    SchematicCommand,
+    FileTransition, ItemId, SchematicCommand, commit_file_transaction, prepare_command,
+    read_consistent,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 

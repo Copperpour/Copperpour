@@ -186,11 +186,15 @@ fn a_nested_hierarchy_is_walked_in_eeschemas_page_order() {
         ),
         (
             "bank.kicad_sch",
-            include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"),
+            include_str!(
+                "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"
+            ),
         ),
         (
             "cell.kicad_sch",
-            include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/cell.kicad_sch"),
+            include_str!(
+                "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/cell.kicad_sch"
+            ),
         ),
     ] {
         std::fs::write(dir.path().join(name), content).unwrap();

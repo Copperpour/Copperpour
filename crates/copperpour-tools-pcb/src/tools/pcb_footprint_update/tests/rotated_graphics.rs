@@ -16,8 +16,9 @@ const CAPACITOR_REOPENED: &[u8] =
 const DIODE_EDITED: &[u8] =
     include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_1001_d1_edited.ipc.bin");
 
-const MOUNTING_HOLE_LIBRARY: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/issue_254_mountinghole_3.2mm_m3_kicad10.kicad_mod");
+const MOUNTING_HOLE_LIBRARY: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/issue_254_mountinghole_3.2mm_m3_kicad10.kicad_mod"
+);
 const ATPAK_LIBRARY: &str = include_str!(
     "../../../../../copperpour-core/tests/fixtures/issue_1001_atpak_2_kicad10.kicad_mod"
 );

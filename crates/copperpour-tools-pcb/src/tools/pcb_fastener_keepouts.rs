@@ -20,23 +20,23 @@ use crate::hex::encode_hex;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::pcb_board::{attempt_ipc_write_in, BoardWrite, NoLiveBoard};
+use crate::tools::pcb_board::{BoardWrite, NoLiveBoard, attempt_ipc_write_in};
 use crate::tools::pcb_board_outline::COORDINATE_LIMIT_NM;
 use crate::tools::pcb_board_rule_area::{
-    extract_zone_kiid, observed_json, parse_layers, read_settled_zones, verify_created_readback,
-    LayerSelection, RuleAreaRequest, FREEROUTING_RULE_AREA_WARNING, REFILL_POLL_TIMEOUT,
-    REFILL_SETTLE_DELAY, ZONE_TYPE_URL,
+    FREEROUTING_RULE_AREA_WARNING, LayerSelection, REFILL_POLL_TIMEOUT, REFILL_SETTLE_DELAY,
+    RuleAreaRequest, ZONE_TYPE_URL, extract_zone_kiid, observed_json, parse_layers,
+    read_settled_zones, verify_created_readback,
 };
-use crate::tools::{get_path, invalid_arg, opt_bool_flag, BoardAccess, ToolContext, ToolDef};
+use crate::tools::{BoardAccess, ToolContext, ToolDef, get_path, invalid_arg, opt_bool_flag};
 use copperpour_ipc::builders::{self, RuleAreaSpec};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
 use copperpour_sexp::geometry::point_segment_distance;
-use copperpour_sexp::parser::{parse_sexp, SexpNode};
+use copperpour_sexp::parser::{SexpNode, parse_sexp};
 use copperpour_sexp::title_block::quote;
 use copperpour_sexp::writer::read_consistent;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -306,7 +306,7 @@ fn parse_request(args: &Value) -> Result<Request, CallToolResult> {
                 return Err(invalid_arg(
                     &format!("centers[{index}].name"),
                     "must be a non-empty string",
-                ))
+                ));
             }
         };
         centers.push(Center { x_nm, y_nm, name });
@@ -328,7 +328,7 @@ fn parse_request(args: &Value) -> Result<Request, CallToolResult> {
                             .collect::<Vec<_>>()
                             .join(", ")
                     ),
-                ))
+                ));
             }
         },
         _ => return Err(invalid_arg("fastener", "must be a fastener name string")),
@@ -338,19 +338,19 @@ fn parse_request(args: &Value) -> Result<Request, CallToolResult> {
             return Err(invalid_arg(
                 "diameter_mm",
                 "give either 'diameter_mm' or 'fastener', not both",
-            ))
+            ));
         }
         (None, None) => {
             return Err(invalid_arg(
                 "diameter_mm",
                 "either 'diameter_mm' or 'fastener' is required",
-            ))
+            ));
         }
         (Some(d), None) if !(d > 0.0 && d <= 100.0) => {
             return Err(invalid_arg(
                 "diameter_mm",
                 "must be more than 0 and at most 100 mm",
-            ))
+            ));
         }
         (Some(d), None) => d,
         (None, Some(fastener)) => fastener.diameter_mm,
@@ -742,8 +742,7 @@ fn plan_body(
     }
 }
 
-const STALE_PLAN: &str =
-    "The plan revision is stale: the board, the request, or where the board is read from \
+const STALE_PLAN: &str = "The plan revision is stale: the board, the request, or where the board is read from \
      changed since the dry run. Nothing was written; run the dry run again and apply its \
      plan_revision.";
 
@@ -998,11 +997,7 @@ fn apply_live(
 // ─── Saved board ──────────────────────────────────────────────────────────────
 
 fn flag(disallowed: bool) -> &'static str {
-    if disallowed {
-        "not_allowed"
-    } else {
-        "allowed"
-    }
+    if disallowed { "not_allowed" } else { "allowed" }
 }
 
 /// One rule area as KiCad 10 writes it (compare the rule areas of
@@ -1246,7 +1241,7 @@ fn apply_file(
         Err(error) => {
             return Ok(uncertain(format!(
                 "the board could not be read back: {error}"
-            )))
+            )));
         }
     };
     let observed = match file_readback(&after, &plan, &uuids, request) {

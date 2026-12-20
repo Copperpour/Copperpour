@@ -9,8 +9,8 @@ use crate::tools::sch_components::place_one_component;
 use crate::tools::sch_components::placed_component_readback;
 use copperpour_sexp::geometry::snap_point;
 use copperpour_sexp::writer::write_atomic_if_unchanged;
-use serde_json::json;
 use serde_json::Value;
+use serde_json::json;
 
 /// Extract the message text out of a `CallToolResult` error, for folding a
 /// single-item handler's structured error into a batch tool's `errors` list.

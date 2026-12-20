@@ -2,7 +2,7 @@
 
 use super::*;
 use copperpour_sexp::schematic_rule_area::{
-    area_library, find_unique_lib_symbol, sheet_box, symbol_box, RuleArea,
+    RuleArea, area_library, find_unique_lib_symbol, sheet_box, symbol_box,
 };
 
 const CLASS: &str = "Component Class";

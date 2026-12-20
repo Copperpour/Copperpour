@@ -7,10 +7,10 @@
 //! changes to the same item fail explicitly.
 
 use crate::writer::{
-    apply_edits, escape_string, find_direct_child_blocks, line_ending, transact_atomic,
-    with_line_ending, SexpEdit,
+    SexpEdit, apply_edits, escape_string, find_direct_child_blocks, line_ending, transact_atomic,
+    with_line_ending,
 };
-use crate::{parse_sexp, SexpError, SexpNode};
+use crate::{SexpError, SexpNode, parse_sexp};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -738,13 +738,13 @@ impl SchematicCommand {
                     return Err(SexpError::InvalidValue(format!(
                         "schematic item {} already exists",
                         change.id
-                    )))
+                    )));
                 }
                 (Some(_), Some(_)) => {
                     return Err(SexpError::InvalidValue(format!(
                         "schematic item {} does not match its prepared revision",
                         change.id
-                    )))
+                    )));
                 }
             }
         }
@@ -884,7 +884,7 @@ pub fn prepare_command(
                         return Err(SexpError::InvalidValue(format!(
                             "schematic item {} has a line break that is neither LF nor CRLF",
                             change.id
-                        )))
+                        )));
                     }
                     None => as_written(&suffix),
                 };
@@ -894,13 +894,13 @@ pub fn prepare_command(
                 ));
             }
             (Some(_), None) => {
-                return Err(item_conflict(path, &change.id, "target item was deleted"))
+                return Err(item_conflict(path, &change.id, "target item was deleted"));
             }
             (None, Some(_)) => {
-                return Err(item_conflict(path, &change.id, "target UUID was inserted"))
+                return Err(item_conflict(path, &change.id, "target UUID was inserted"));
             }
             (Some(_), Some(_)) => {
-                return Err(item_conflict(path, &change.id, "target item was modified"))
+                return Err(item_conflict(path, &change.id, "target item was modified"));
             }
         }
         written.push(after);
@@ -1547,9 +1547,11 @@ mod tests {
         let error = commit_command(&path, &second).expect_err("same item must conflict");
 
         assert!(matches!(error, SexpError::ItemConflict { .. }));
-        assert!(std::fs::read_to_string(path)
-            .expect("read result")
-            .contains("(xy 20 0)"));
+        assert!(
+            std::fs::read_to_string(path)
+                .expect("read result")
+                .contains("(xy 20 0)")
+        );
     }
 
     #[test]
@@ -1583,9 +1585,11 @@ mod tests {
         .expect("delete prepares");
 
         let outcome = commit_command(&path, &command).expect("delete commits");
-        assert!(!std::fs::read_to_string(&path)
-            .expect("read deleted result")
-            .contains("wire-a"));
+        assert!(
+            !std::fs::read_to_string(&path)
+                .expect("read deleted result")
+                .contains("wire-a")
+        );
         commit_command(&path, &outcome.inverse).expect("undo delete commits");
 
         let result = std::fs::read_to_string(path).expect("read restored result");
@@ -1649,9 +1653,11 @@ mod tests {
         );
 
         commit_command(&path, &outcome.inverse).expect("undo insert commits");
-        assert!(!std::fs::read_to_string(path)
-            .expect("read undo result")
-            .contains("label-c"));
+        assert!(
+            !std::fs::read_to_string(path)
+                .expect("read undo result")
+                .contains("label-c")
+        );
     }
 
     #[test]
@@ -1767,14 +1773,16 @@ mod tests {
         assert!(patched.contains("(reference \"C1\")"));
         assert!(patched.contains("(unit 2)"));
         assert!(patched.contains("(project \"other\""));
-        assert!(SchematicCommand::ensure_symbol_instance_path(
-            &patched,
-            "demo",
-            "/root/sheet",
-            "Link child symbols",
-        )
-        .expect("idempotence check succeeds")
-        .is_none());
+        assert!(
+            SchematicCommand::ensure_symbol_instance_path(
+                &patched,
+                "demo",
+                "/root/sheet",
+                "Link child symbols",
+            )
+            .expect("idempotence check succeeds")
+            .is_none()
+        );
     }
 
     /// The plural form's edits are covered by the sheet tools' tests on the
@@ -1840,14 +1848,11 @@ mod tests {
             !patched.contains("\n\n"),
             "removed paths leave no blank lines"
         );
-        assert!(SchematicCommand::set_symbol_instance_paths(
-            &patched,
-            "demo",
-            &wanted,
-            "Reconcile"
-        )
-        .expect("idempotence check succeeds")
-        .is_none());
+        assert!(
+            SchematicCommand::set_symbol_instance_paths(&patched, "demo", &wanted, "Reconcile")
+                .expect("idempotence check succeeds")
+                .is_none()
+        );
         assert!(
             SchematicCommand::set_symbol_instance_paths(source, "demo", &[], "Reconcile").is_err()
         );
@@ -1884,19 +1889,23 @@ mod tests {
         }
         assert_ne!(expected, source, "the fixture records both projects");
         assert_eq!(patched, expected);
-        assert!(SchematicCommand::repair_symbol_instances(
-            &patched, "owner", &owner, &dropped, "Repair"
-        )
-        .expect("idempotence check succeeds")
-        .is_none());
-        assert!(SchematicCommand::repair_symbol_instances(
-            source,
-            "owner",
-            &owner,
-            &["owner".to_owned()],
-            "Repair"
-        )
-        .is_err());
+        assert!(
+            SchematicCommand::repair_symbol_instances(
+                &patched, "owner", &owner, &dropped, "Repair"
+            )
+            .expect("idempotence check succeeds")
+            .is_none()
+        );
+        assert!(
+            SchematicCommand::repair_symbol_instances(
+                source,
+                "owner",
+                &owner,
+                &["owner".to_owned()],
+                "Repair"
+            )
+            .is_err()
+        );
     }
 
     /// Eeschema's save of a leaf placed twice in project `old`, annotated R1

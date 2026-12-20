@@ -11,9 +11,9 @@
 //! schematics; `tests/fixtures/labels_kicad.README.md` records where each came
 //! from.
 
-use copperpour_schematic_editor::sexp::parser::parse;
-use copperpour_schematic_editor::sexp::SexpNode;
 use copperpour_schematic_editor::Schematic;
+use copperpour_schematic_editor::sexp::SexpNode;
+use copperpour_schematic_editor::sexp::parser::parse;
 use std::path::{Path, PathBuf};
 
 mod common;

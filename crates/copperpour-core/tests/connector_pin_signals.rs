@@ -1,5 +1,5 @@
 use copperpour_core::{mcp::handler::McpHandler, tools::ServerConfig};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const TOOL: &str = "check_connector_pin_signals";
 const CONNECTORS: &str = include_str!("fixtures/connector_pin_signals_kicad10.kicad_sch");
@@ -205,10 +205,12 @@ async fn refuses_unavailable_pin_geometry_instead_of_reporting_an_incomplete_che
     assert_ne!(sheet, CONNECTORS);
     let body: Value = serde_json::from_str(&call(&sheet, json!({}), true).await).unwrap();
     assert_eq!(body["error"]["kind"], "malformed_file");
-    assert!(body["error"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("unresolved library pin geometry"));
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("unresolved library pin geometry")
+    );
 }
 
 #[tokio::test]
@@ -217,10 +219,12 @@ async fn refuses_a_pin_without_a_position_even_when_its_library_definition_exist
     assert_ne!(sheet, CONNECTORS);
     let body: Value = serde_json::from_str(&call(&sheet, json!({}), true).await).unwrap();
     assert_eq!(body["error"]["kind"], "malformed_file");
-    assert!(body["error"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("invalid geometry"));
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("invalid geometry")
+    );
 }
 
 #[tokio::test]
@@ -233,10 +237,12 @@ async fn refuses_an_unplaceable_symbol_even_when_the_library_is_available() {
     assert_ne!(sheet, CONNECTORS);
     let body: Value = serde_json::from_str(&call(&sheet, json!({}), true).await).unwrap();
     assert_eq!(body["error"]["kind"], "malformed_file");
-    assert!(body["error"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("lacks a library ID or position"));
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("lacks a library ID or position")
+    );
 }
 
 #[tokio::test]

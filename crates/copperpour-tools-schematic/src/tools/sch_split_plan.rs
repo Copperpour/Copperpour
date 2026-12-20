@@ -1,22 +1,22 @@
 //! Read-only advice on the interface of one explicitly selected block.
 
 use super::sch_connectivity::{
-    add_symbol_power_drivers, exact_drawn_net_graph, NetGraph, NetRoot, SymbolPower,
+    NetGraph, NetRoot, SymbolPower, add_symbol_power_drivers, exact_drawn_net_graph,
 };
 use super::sch_label_rename::{is_bus_name, stored_name, unescaped};
 use super::sch_layout_score::read_saved_sheet;
-use super::{get_path, invalid_arg, is_power_symbol_reference, ToolDef};
+use super::{ToolDef, get_path, invalid_arg, is_power_symbol_reference};
 use crate::{
     mcp::{error::ToolErrorKind, protocol::CallToolResult},
     tool,
 };
-use copperpour_sexp::schematic::{
-    extract_labels, extract_wires, find_lib_symbol, lib_pin_nodes_for_body_style,
-    parse_subsymbol_unit, LabelKind,
-};
 use copperpour_sexp::SexpNode;
+use copperpour_sexp::schematic::{
+    LabelKind, extract_labels, extract_wires, find_lib_symbol, lib_pin_nodes_for_body_style,
+    parse_subsymbol_unit,
+};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 

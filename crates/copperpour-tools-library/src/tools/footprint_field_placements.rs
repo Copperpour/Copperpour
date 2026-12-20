@@ -14,11 +14,11 @@
 use super::footprint_kicad10::{g10, mm};
 use super::footprint_metadata::indent_before;
 use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
-use copperpour_sexp::writer::{
-    apply_edits, edits_as_written_into, find_block_with_leading_whitespace,
-    find_direct_child_blocks, quote_string, SexpEdit,
-};
 use copperpour_sexp::SexpNode;
+use copperpour_sexp::writer::{
+    SexpEdit, apply_edits, edits_as_written_into, find_block_with_leading_whitespace,
+    find_direct_child_blocks, quote_string,
+};
 use serde_json::json;
 
 /// The parts of a field a placement may set; `None` leaves that part as the
@@ -174,11 +174,7 @@ impl FieldState {
 /// An angle as KiCad's parser leaves a footprint text's: in [0, 360).
 fn normalized(degrees: f64) -> f64 {
     let turned = degrees.rem_euclid(360.0);
-    if turned == 360.0 {
-        0.0
-    } else {
-        turned
-    }
+    if turned == 360.0 { 0.0 } else { turned }
 }
 
 /// The schema of `field_placements`.
@@ -730,7 +726,7 @@ pub(super) fn apply(
             _ => {
                 return Err(refuse(format!(
                     "the footprint has two fields named '{name}'"
-                )))
+                )));
             }
         };
         let before = read_state(&source[span.0..span.1])

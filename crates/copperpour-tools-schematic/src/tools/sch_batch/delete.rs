@@ -5,10 +5,10 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::get_path;
 use crate::tools::require_array;
+use crate::tools::sch_components::ComponentDeleteTargetError;
 use crate::tools::sch_components::commit_component_deletion;
 use crate::tools::sch_components::indexed_uuid_items;
 use crate::tools::sch_components::plan_component_and_item_deletions;
-use crate::tools::sch_components::ComponentDeleteTargetError;
 use copperpour_sexp::schematic::extract_symbol_instances;
 use copperpour_sexp::writer::read_consistent;
 use serde_json::json;

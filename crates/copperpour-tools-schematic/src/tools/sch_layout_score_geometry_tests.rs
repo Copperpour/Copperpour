@@ -1,5 +1,5 @@
-use super::super::{cleanup_rank, measure, terms, verdict, Terms};
-use super::{compare, delete_junction_at, handler, ok, wire, Sheet, SPARSE, TOOL};
+use super::super::{Terms, cleanup_rank, measure, terms, verdict};
+use super::{SPARSE, Sheet, TOOL, compare, delete_junction_at, handler, ok, wire};
 use copperpour_sexp::parse_sexp;
 use serde_json::json;
 
@@ -117,8 +117,7 @@ async fn total_length_uses_the_diagonal_distance_and_rounds_once() {
     assert_eq!(result["delta"]["wire_length_mm"], 21.553);
 }
 
-const MIDWIRE_JUNCTION: &str =
-    "power_driver_priority_kicad10/midwire_junction/ERC_same_name_local_global_power_port.kicad_sch";
+const MIDWIRE_JUNCTION: &str = "power_driver_priority_kicad10/midwire_junction/ERC_same_name_local_global_power_port.kicad_sch";
 
 #[tokio::test]
 async fn colocated_supplies_need_both_an_interior_wire_and_a_junction() {

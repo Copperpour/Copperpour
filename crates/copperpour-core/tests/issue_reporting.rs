@@ -1,13 +1,13 @@
 #![cfg(feature = "issue-reporting")]
 
 use copperpour_core::issue_reporting::{
-    IssueReporter, IssueReportingConfig, DEFAULT_SENTRY_DSN, VALID_CATEGORIES,
+    DEFAULT_SENTRY_DSN, IssueReporter, IssueReportingConfig, VALID_CATEGORIES,
 };
 use copperpour_core::mcp::handler::McpHandler;
 use copperpour_core::tools::ServerConfig;
 use sentry::protocol::Event;
 use sentry::{Envelope, Transport, TransportFactory};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -112,7 +112,7 @@ async fn call_initialize(handler: &McpHandler) -> Value {
 async fn placed_footprint_model_refusals_do_not_change_the_report_store() {
     use copperpour_ipc::builders::{any_type_name, pack_any};
     use copperpour_ipc::proto::kiapi::common::{
-        commands::GetItemsResponse, ApiResponse, ApiResponseStatus, ApiStatusCode,
+        ApiResponse, ApiResponseStatus, ApiStatusCode, commands::GetItemsResponse,
     };
     use copperpour_tool_api::test_support::board_mock::spawn_kicad_holding_board_with_reply_override;
     use prost::Message;
@@ -373,7 +373,11 @@ async fn import_svg_logo_unreadable_or_malformed_svg_adds_no_report() {
         if kind == "invalid_argument" {
             assert_eq!(body["error"]["field"], "svg", "{body}");
         } else {
-            assert_eq!(body["error"]["path"], missing.display().to_string(), "{body}");
+            assert_eq!(
+                body["error"]["path"],
+                missing.display().to_string(),
+                "{body}"
+            );
         }
         assert!(handler.issue_reporter().list_pending().is_empty());
     }
@@ -952,7 +956,9 @@ async fn assert_collapsed_wire_refused(tool: &str, mut arguments: Value, field: 
     assert_eq!(body["error"]["field"], field, "{body}");
     assert_eq!(
         body["message"],
-        format!("Argument '{field}' is invalid: wire endpoints coincide after snapping to the 1.27 mm grid")
+        format!(
+            "Argument '{field}' is invalid: wire endpoints coincide after snapping to the 1.27 mm grid"
+        )
     );
     assert_eq!(after, before);
     assert!(handler.issue_reporter().list_pending().is_empty());
@@ -1357,7 +1363,7 @@ async fn create_footprint_unsupported_pad_layer_is_refused_without_a_report() {
 #[tokio::test]
 async fn footprint_graphics_access_refusals_leave_the_file_and_add_no_report() {
     use std::fs::{self, Permissions};
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     let dir = tempfile::tempdir().unwrap();
     let library = dir.path().join("Parts.pretty");
@@ -1953,10 +1959,12 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
         project["error"]["paths"],
         json!([locks.display().to_string()])
     );
-    assert!(project["message"]
-        .as_str()
-        .unwrap()
-        .contains("COPPERPOUR_STATE_DIR"));
+    assert!(
+        project["message"]
+            .as_str()
+            .unwrap()
+            .contains("COPPERPOUR_STATE_DIR")
+    );
     assert!(is_error, "{body}");
     assert_eq!(body["error"]["kind"], "conflict", "lock: {body}");
     assert_eq!(
@@ -2959,10 +2967,12 @@ async fn duplicate_pending_ids_send_once_and_capture_false_silences_notice() {
 
     // Initialize never embeds pending_reports.
     let init1 = call_initialize(&handler).await;
-    assert!(!init1["instructions"]
-        .as_str()
-        .unwrap()
-        .contains("pending_reports:"));
+    assert!(
+        !init1["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("pending_reports:")
+    );
 
     // First tool call shows pending_reports; second tool call in same session does not.
     let (is_err, call1) = call_tool(&handler, "get_active_toolsets", json!({})).await;
@@ -3073,10 +3083,12 @@ async fn automatic_mode_drains_pending_reports_on_initialize_and_tool_call() {
     )
     .await;
     let init = call_initialize(&handler_auto).await;
-    assert!(!init["instructions"]
-        .as_str()
-        .unwrap()
-        .contains("pending_reports:"));
+    assert!(
+        !init["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("pending_reports:")
+    );
     assert_eq!(events_auto.lock().unwrap().len(), 1);
     assert!(handler_auto.issue_reporter().list_pending().is_empty());
 
@@ -3097,9 +3109,11 @@ async fn automatic_mode_drains_pending_reports_on_initialize_and_tool_call() {
     let already_sent = stale_body["already_sent"].as_array().unwrap();
     assert_eq!(already_sent.len(), 1);
     assert_eq!(already_sent[0]["pending_id"], first.id);
-    assert!(already_sent[0]["event_id"]
-        .as_str()
-        .is_some_and(|s| !s.is_empty()));
+    assert!(
+        already_sent[0]["event_id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
     assert_eq!(events_auto.lock().unwrap().len(), 1);
 
     // If a new report arrives on disk later while automatic=true, a tool call drains it too.
@@ -3301,9 +3315,11 @@ async fn capture_tool_error_includes_prior_pending_reports_in_first_notice() {
     let reports = notice["reports"].as_array().unwrap();
     assert_eq!(reports.len(), 2, "must include both prior and new report");
     assert!(reports.iter().any(|r| r["id"] == prior.id));
-    assert!(reports
-        .iter()
-        .any(|r| r["payload"]["tool"].as_str() == Some("add_wire")));
+    assert!(
+        reports
+            .iter()
+            .any(|r| r["payload"]["tool"].as_str() == Some("add_wire"))
+    );
 }
 
 #[tokio::test]
@@ -3462,9 +3478,11 @@ fn spawn_writer(test: &str, role: &str, dir: &std::path::Path) -> std::process::
 }
 
 fn capture(reporter: &IssueReporter) {
-    assert!(reporter
-        .capture_panic("boom", Some("src/x.rs:1:1"))
-        .is_some());
+    assert!(
+        reporter
+            .capture_panic("boom", Some("src/x.rs:1:1"))
+            .is_some()
+    );
 }
 
 #[test]

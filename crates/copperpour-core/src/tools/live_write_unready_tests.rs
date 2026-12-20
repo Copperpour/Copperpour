@@ -6,14 +6,14 @@
 //! commit, through the board write gate.
 
 use super::pcb_board::board_mock::{
-    spawn_kicad_holding_board_with_reply_override, spawn_kicad_holding_items, ItemStore,
+    ItemStore, spawn_kicad_holding_board_with_reply_override, spawn_kicad_holding_items,
 };
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
 use copperpour_ipc::proto::kiapi;
 use kiapi::common::ApiStatusCode;
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 

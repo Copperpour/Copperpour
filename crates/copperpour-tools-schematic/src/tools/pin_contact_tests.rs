@@ -1,8 +1,8 @@
 use crate::mcp::handler::McpHandler;
 use crate::test_support::{served_call, text_of};
-use crate::tools::sch_analysis::legacy_overlaps;
 use crate::tools::ServerConfig;
-use serde_json::{json, Value};
+use crate::tools::sch_analysis::legacy_overlaps;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 
 const SCH: &str = include_str!(
@@ -151,10 +151,10 @@ async fn pin_contacts_are_separate_from_overlaps_and_connectivity() {
         assert_eq!(finding["kind"], "pin_contact");
         assert_eq!(finding["point"], at);
         let pins = finding["pins"].as_array().unwrap();
-        assert!(pins
-            .iter()
-            .all(|p| p["unit"] == 1
-                && uuid::Uuid::parse_str(p["symbol_uuid"].as_str().unwrap()).is_ok()));
+        assert!(
+            pins.iter().all(|p| p["unit"] == 1
+                && uuid::Uuid::parse_str(p["symbol_uuid"].as_str().unwrap()).is_ok())
+        );
         assert_eq!(
             pins.iter().filter(|p| p["is_power_symbol"] == true).count(),
             power_count
@@ -321,11 +321,13 @@ async fn hidden_pins_do_not_supply_a_second_symbol_at_a_contact() {
     assert_ne!(source, SCH);
     let report = Sheet::new(&source).await.report().await;
     assert_eq!(report["contact_count"], 2, "{report}");
-    assert!(report["contacts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|c| !pins(&c["pins"]).contains(&"J1.1".to_owned())));
+    assert!(
+        report["contacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| !pins(&c["pins"]).contains(&"J1.1".to_owned()))
+    );
 }
 
 #[tokio::test]

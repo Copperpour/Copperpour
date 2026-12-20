@@ -1,6 +1,6 @@
 use copperpour_schematic_editor::{
-    sexp::{parser, writer},
     Error, Schematic,
+    sexp::{parser, writer},
 };
 
 // ---- S-expression parser round-trip ----------------------------------------

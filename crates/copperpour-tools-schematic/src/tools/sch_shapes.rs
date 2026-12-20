@@ -19,14 +19,14 @@ use crate::tools::footprint_graphics::{
 use crate::tools::sch_batch::schematic_text_color;
 use crate::tools::sch_texts::{commit_checked, read_parsed};
 use crate::tools::sch_wiring::find_first_symbol_instance;
-use crate::tools::{get_path, invalid_arg, ToolContext, ToolDef};
-use copperpour_sexp::geometry::{transform_pin, PinTransform};
-use copperpour_sexp::schematic::{schematic_resolution, SymbolBounds};
+use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg};
+use copperpour_sexp::geometry::{PinTransform, transform_pin};
+use copperpour_sexp::schematic::{SymbolBounds, schematic_resolution};
 use copperpour_sexp::writer::{as_written_into, find_direct_child_blocks, new_uuid};
 use copperpour_sexp::{
-    parse_sexp, DocumentRevision, ItemAnchor, ItemChange, ItemId, SchematicCommand, SexpNode,
+    DocumentRevision, ItemAnchor, ItemChange, ItemId, SchematicCommand, SexpNode, parse_sexp,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::path::Path;
 
 const ADD: &str = "add_schematic_shapes";
@@ -825,7 +825,7 @@ impl SavedBodyShape {
                         (vertices, filled.then_some(center))
                     }
                     SavedGeometry::Bezier([a, b, c, d]) => {
-                        use super::geometry::{cubic_bezier_points, Point2};
+                        use super::geometry::{Point2, cubic_bezier_points};
                         let point = |(x, y)| Point2::new(x, y);
                         let vertices = std::iter::once(a)
                             .chain(
@@ -950,11 +950,13 @@ fn shape_json(node: &SexpNode, uuid: Option<&str>) -> Result<Value, &'static str
     let stroke = node.find("stroke");
     shape["uuid"] = json!(uuid);
     shape["stroke_width_mm"] = json!(stroke.and_then(|s| s.find_f64("width")).unwrap_or(0.0));
-    shape["stroke_type"] = json!(stroke
-        .and_then(|s| s.find("type"))
-        .and_then(|t| t.get(1))
-        .and_then(SexpNode::as_str)
-        .unwrap_or("default"));
+    shape["stroke_type"] = json!(
+        stroke
+            .and_then(|s| s.find("type"))
+            .and_then(|t| t.get(1))
+            .and_then(SexpNode::as_str)
+            .unwrap_or("default")
+    );
     shape["stroke_color"] = json!(color_json(stroke.and_then(|s| s.find("color"))));
     if shape["type"] != "line" {
         let fill = node.find("fill");
@@ -1124,8 +1126,8 @@ mod tests {
     use super::*;
     use crate::mcp::error::extract_error_kind;
 
-    use crate::tools::sch_texts::fault;
     use crate::tools::ServerConfig;
+    use crate::tools::sch_texts::fault;
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -1185,12 +1187,16 @@ mod tests {
         let outline = body_shape(open).unwrap();
         assert!(!outline.intersects(corner));
         assert!(outline.intersects(stroke));
-        assert!(body_shape(&open.replace("none", "background"))
-            .unwrap()
-            .intersects(corner));
-        assert!(!body_shape(&open.replace("0.254", "-1"))
-            .unwrap()
-            .intersects(stroke));
+        assert!(
+            body_shape(&open.replace("none", "background"))
+                .unwrap()
+                .intersects(corner)
+        );
+        assert!(
+            !body_shape(&open.replace("0.254", "-1"))
+                .unwrap()
+                .intersects(stroke)
+        );
         assert!(body_shape(&open.replace("(width 0.254)", "(width 0.254) (type dash)")).is_none());
         assert!(body_shape(&open.replace("none", "hatch")).is_none());
 
@@ -1387,7 +1393,9 @@ mod tests {
         // circle `Device:Ammeter_AC` draws in `lib_symbols` are not shapes.
         assert_eq!(
             uuids(&reply),
-            [POLY, FRAME, SHADED, TINTED, RING, DOT, ARC, PENNANT, CURVE, LINE]
+            [
+                POLY, FRAME, SHADED, TINTED, RING, DOT, ARC, PENNANT, CURVE, LINE
+            ]
         );
         assert!(fixture(SHAPES).contains(&format!("(uuid \"{WIRE}\")")));
         assert!(fixture(SHAPES).contains("\t\t\t\t(arc\n"));
@@ -1850,12 +1858,14 @@ mod tests {
         let parse = |text: String| Sheet::parse(text).unwrap();
         assert_eq!(added_only(&before, &parse(both.clone()), &added), Ok(()));
         // Out of order, apart, one missing, or another item changed.
-        assert!(added_only(
-            &before,
-            &parse(inserted(&source, at, &[block(b), block(a)])),
-            &added
-        )
-        .is_err());
+        assert!(
+            added_only(
+                &before,
+                &parse(inserted(&source, at, &[block(b), block(a)])),
+                &added
+            )
+            .is_err()
+        );
         let apart = inserted(
             &inserted(&source, at, &[block(b)]),
             "\t(label \"NET_A\"",

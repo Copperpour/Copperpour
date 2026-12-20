@@ -120,7 +120,7 @@ mod tests {
     use super::*;
     use crate::write_executable_script::write_executable_script;
     use crate::{mcp::handler::McpHandler, tools::ServerConfig};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::os::unix::fs::symlink;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -287,10 +287,12 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>saved
         let (_dir, root, cli) = fixture();
         let (_other, other_root, _) = fixture();
         let registry = ViewerRegistry::default();
-        assert!(registry
-            .open(&root, "/nonexistent/kicad-cli", "kicad")
-            .await
-            .is_err());
+        assert!(
+            registry
+                .open(&root, "/nonexistent/kicad-cli", "kicad")
+                .await
+                .is_err()
+        );
         let (url, reused) = registry.open(&root, &cli, "").await.unwrap();
         assert!(!reused);
         let (other_url, reused) = registry.open(&other_root, &cli, "").await.unwrap();

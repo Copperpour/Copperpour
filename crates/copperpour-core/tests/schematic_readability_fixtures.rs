@@ -4,7 +4,7 @@
 //! repository's reader parses, saved by the writer the README names, with the README
 //! beside it. Behaviour tests come with each change that uses a fixture.
 use copperpour_sexp::schematic::{extract_labels, extract_symbol_instances, extract_wires};
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use std::path::{Path, PathBuf};
 
 /// `(schematic, README that describes it, generator in the file header)`, relative to

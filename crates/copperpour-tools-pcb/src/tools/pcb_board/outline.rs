@@ -2,13 +2,13 @@
 //! tools.
 
 use super::graphics::{format_gr_arc, format_gr_line};
-use super::write_gate::{attempt_ipc_write, write_board_edits, BoardWrite};
+use super::write_gate::{BoardWrite, attempt_ipc_write, write_board_edits};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::{get_path, invalid_arg, require_f64, ToolContext};
+use crate::tools::{ToolContext, get_path, invalid_arg, require_f64};
 use copperpour_ipc::builders;
 use copperpour_sexp::writer::{
-    find_block_with_leading_whitespace, find_direct_child_blocks, read_consistent, SexpEdit,
+    SexpEdit, find_block_with_leading_whitespace, find_direct_child_blocks, read_consistent,
 };
 use serde_json::json;
 
@@ -304,12 +304,12 @@ pub(super) async fn handle_set_board_size(
                 "x1": ox, "y1": oy, "x2": x2, "y2": y2,
                 "replaced_segments": removed,
                 "source": "ipc"
-            })))
+            })));
         }
         // The refusal is Copperpour's, not KiCAD's — do not route it through the
         // Refused arm, whose wording attributes the rejection to KiCAD (#230).
         BoardWrite::Ipc(OutlineIpcOutcome::NotPlainSegments(kinds)) => {
-            return Ok(outline_not_replaceable(&kinds))
+            return Ok(outline_not_replaceable(&kinds));
         }
         BoardWrite::Refused(err) => return Ok(err),
         BoardWrite::File(reason) => reason,
@@ -431,7 +431,7 @@ pub(super) async fn handle_add_board_outline(
                 "corner_radius": corner_radius,
                 "line_count": line_count, "arc_count": arc_count,
                 "source": "ipc"
-            })))
+            })));
         }
         BoardWrite::Refused(err) => return Ok(err),
         BoardWrite::File(reason) => reason,

@@ -4,7 +4,7 @@
 use super::ServerConfig;
 use crate::mcp::handler::McpHandler;
 use copperpour_sexp::schematic::{extract_wires, read_schematic};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -364,19 +364,23 @@ async fn split_plan_refuses_missing_or_stale_selector_and_power() {
     let (error, body) = call(&handler, json!({"schematic":path, "symbols":selected})).await;
     assert!(error, "{body:#}");
     assert_eq!(body["error"]["kind"], "stale_target");
-    assert!(body["error"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("symbols[0].uuid"));
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("symbols[0].uuid")
+    );
     selected[0]["uuid"] = uuid;
     selected[0]["unit"] = json!(2);
     let (error, body) = call(&handler, json!({"schematic":path, "symbols":selected})).await;
     assert!(error, "{body:#}");
     assert_eq!(body["error"]["kind"], "stale_target");
-    assert!(body["error"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("symbols[0].unit"));
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("symbols[0].unit")
+    );
     let (error, body) = call(&handler, json!({"schematic":path, "symbols":power})).await;
     assert!(error, "{body:#}");
     assert_eq!(body["error"]["kind"], "invalid_argument");
@@ -702,10 +706,12 @@ async fn split_plan_preserves_repeated_top_level_placements_with_the_same_path()
         body["error"]["candidates"],
         json!(["/3739b6a5-020c-434f-b147-58f1f845430d"])
     );
-    assert!(body["message"]
-        .as_str()
-        .unwrap()
-        .contains("multiple placements"));
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("multiple placements")
+    );
 }
 
 /// Reconstruct one resaved variant without duplicating the complete fixture.
@@ -750,10 +756,12 @@ async fn split_plan_refuses_different_top_level_files_with_the_same_path() {
     )
     .await;
     assert_eq!(body["error"]["candidates"], json!([&instance]));
-    assert!(body["message"]
-        .as_str()
-        .unwrap()
-        .contains("duplicate placement UUIDs"));
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate placement UUIDs")
+    );
 }
 
 #[tokio::test]
@@ -1184,10 +1192,12 @@ async fn split_plan_accepts_saved_pin_records_for_other_units() {
         })
         .collect();
     assert_eq!(peers, BTreeSet::from([("P1", "1", 1), ("U1", "2", 1)]));
-    assert!(boundary
-        .iter()
-        .flat_map(|n| n["pins_outside"].as_array().unwrap())
-        .any(|pin| pin["symbol_uuid"] == unit_one && pin["number"] == "2"));
+    assert!(
+        boundary
+            .iter()
+            .flat_map(|n| n["pins_outside"].as_array().unwrap())
+            .any(|pin| pin["symbol_uuid"] == unit_one && pin["number"] == "2")
+    );
 
     let (error, block) = call(
         &handler,
@@ -1270,9 +1280,11 @@ async fn split_plan_ignores_unselected_unannotated_reference_collisions() {
         .collect();
     assert_eq!(peers.len(), 2);
     for selector in &placeholders {
-        assert!(peers
-            .iter()
-            .any(|pin| pin["symbol_uuid"] == selector["uuid"]));
+        assert!(
+            peers
+                .iter()
+                .any(|pin| pin["symbol_uuid"] == selector["uuid"])
+        );
     }
     assert_eq!(snapshot(dir.path()), before);
     let body = refuses(

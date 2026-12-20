@@ -1,6 +1,6 @@
 use crate::error::{Error, Result};
-use crate::sexp::{atom, qstr, tagged, SexpNode};
-use crate::types::{fmt_f64, At, Effects};
+use crate::sexp::{SexpNode, atom, qstr, tagged};
+use crate::types::{At, Effects, fmt_f64};
 
 // ---- Junction ---------------------------------------------------------------
 

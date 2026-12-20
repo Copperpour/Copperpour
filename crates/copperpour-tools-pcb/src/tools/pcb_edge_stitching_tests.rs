@@ -1347,10 +1347,12 @@ fn a_long_slanted_segment_takes_cells_by_its_length() {
     // Two sides of about 141 mm, about 87 cells each by length, 3800 by area.
     assert!(entries < 400, "{entries}");
     // The tip is thinner than the inset: no loop.
-    assert!(inset_path(&tip, 0.81, &mut InsetBudget::default())
-        .unwrap()
-        .0
-        .is_empty());
+    assert!(
+        inset_path(&tip, 0.81, &mut InsetBudget::default())
+            .unwrap()
+            .0
+            .is_empty()
+    );
 }
 
 /// A segment on a cell's edge is in the cells on both sides of it, so one

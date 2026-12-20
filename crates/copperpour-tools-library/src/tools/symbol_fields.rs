@@ -7,14 +7,14 @@ use crate::tool;
 use crate::tools::footprint_metadata::indent_before;
 use crate::tools::library::skip_sexp_token;
 use crate::tools::opt_string;
-use crate::tools::{invalid_arg, opt_str_list, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, invalid_arg, opt_str_list};
 use copperpour_schematic_editor::types::fmt_f64;
+use copperpour_sexp::SexpNode;
 use copperpour_sexp::schematic::schematic_resolution;
 use copperpour_sexp::writer::{
-    apply_edits, edits_as_written_into, find_block_with_leading_whitespace,
-    find_direct_child_blocks, quote_string, read_consistent, SexpEdit,
+    SexpEdit, apply_edits, edits_as_written_into, find_block_with_leading_whitespace,
+    find_direct_child_blocks, quote_string, read_consistent,
 };
-use copperpour_sexp::SexpNode;
 use serde_json::json;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -392,7 +392,7 @@ fn parse_field_placements(
             return Err(invalid_arg(
                 "field_placements",
                 "expected a non-empty object of field name: {x?, y?, rotation?, hide?}",
-            ))
+            ));
         }
     };
     let mut placements = Vec::new();
@@ -446,7 +446,7 @@ fn parse_field_placements(
                     return Err(invalid_arg(
                         &part,
                         "unknown key; a placement takes x, y, rotation and hide",
-                    ))
+                    ));
                 }
             }
         }
@@ -477,7 +477,7 @@ fn parse_field_order(
             return Err(invalid_arg(
                 "field_order",
                 "expected a non-empty array of custom field names",
-            ))
+            ));
         }
     };
     let mut names: Vec<String> = Vec::new();
@@ -583,7 +583,9 @@ fn parse_rename_fields(
         if let Some((other, _)) = renames[..index].iter().find(|(_, earlier)| earlier == new) {
             return Err(invalid_arg(
                 &field,
-                format!("'{new}' is also the new name of '{other}'; a symbol carries one field per name"),
+                format!(
+                    "'{new}' is also the new name of '{other}'; a symbol carries one field per name"
+                ),
             ));
         }
         if new != old && renames.iter().any(|(current, _)| current == new) {
@@ -614,7 +616,7 @@ fn parse_remove_fields(
             return Err(invalid_arg(
                 "remove_fields",
                 "expected an array of field names",
-            ))
+            ));
         }
     };
     let mut names: Vec<String> = Vec::new();
@@ -3312,8 +3314,9 @@ pub(super) mod tests {
     const MANUFACTURER_FIRST: &str = include_str!(
         "../../../copperpour-core/tests/fixtures/symbol_field_order_manufacturer_first_kicad10.kicad_sym"
     );
-    const TECHNOLOGY_FIRST: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/symbol_field_order_technology_first_kicad10.kicad_sym");
+    const TECHNOLOGY_FIRST: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/symbol_field_order_technology_first_kicad10.kicad_sym"
+    );
 
     async fn order_call(arguments: serde_json::Value) -> (CallToolResult, String) {
         let tmp = tempfile::tempdir().unwrap();
@@ -3890,10 +3893,22 @@ pub(super) mod tests {
     #[test]
     fn the_last_hide_flag_decides() {
         for (property, hidden) in [
-            ("(property \"X\" \"\" (at 0 0 0) (hide yes) (effects (font (size 1.27 1.27)) (hide no)))", false),
-            ("(property \"X\" \"\" (at 0 0 0) (hide no) (effects (font (size 1.27 1.27)) hide))", true),
-            ("(property \"X\" \"\" (at 0 0 0) (hide no) (effects (font (size 1.27 1.27))))", false),
-            ("(property \"X\" \"\" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide)))", true),
+            (
+                "(property \"X\" \"\" (at 0 0 0) (hide yes) (effects (font (size 1.27 1.27)) (hide no)))",
+                false,
+            ),
+            (
+                "(property \"X\" \"\" (at 0 0 0) (hide no) (effects (font (size 1.27 1.27)) hide))",
+                true,
+            ),
+            (
+                "(property \"X\" \"\" (at 0 0 0) (hide no) (effects (font (size 1.27 1.27))))",
+                false,
+            ),
+            (
+                "(property \"X\" \"\" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide)))",
+                true,
+            ),
         ] {
             let layout = field_layout(property, (0, property.len())).unwrap();
             assert_eq!(layout.state.hidden, hidden, "{property}");

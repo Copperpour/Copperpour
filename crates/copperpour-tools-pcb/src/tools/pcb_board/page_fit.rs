@@ -3,19 +3,19 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    board_source, canonical_or_raw, get_path, invalid_arg, malformed_file_refusal,
-    paper_dimensions, read_file_or_refusal, BoardAccess, ContextFlavor, ToolContext, ToolDef,
+    BoardAccess, ContextFlavor, ToolContext, ToolDef, board_source, canonical_or_raw, get_path,
+    invalid_arg, malformed_file_refusal, paper_dimensions, read_file_or_refusal,
 };
 use copperpour_sexp::{
+    SexpNode,
     board::board_edges_bbox,
-    bounds::{board_page_bounds, Bbox, BoardItemBounds},
-    drawing_sheet::{plotted_size, DrawingArea},
+    bounds::{Bbox, BoardItemBounds, board_page_bounds},
+    drawing_sheet::{DrawingArea, plotted_size},
     geometry::round6,
     parse_sexp,
     writer::{parent_directory, read_consistent},
-    SexpNode,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::path::Path;
 
 #[cfg(test)]
@@ -64,7 +64,7 @@ fn handle_check_board_page_fit(
                 &board_path,
                 READ_FAILED,
                 e.to_string(),
-            ))
+            ));
         }
     };
     if tree.head() != Some("kicad_pcb") {

@@ -4,18 +4,18 @@
 use super::{invalid_arg, is_power_symbol_reference, malformed_schematic_error};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tools::saved_hierarchy::{
-    load_saved_hierarchy_with_stage, SavedHierarchy, SavedHierarchyError, StagedHierarchyError,
+    SavedHierarchy, SavedHierarchyError, StagedHierarchyError, load_saved_hierarchy_with_stage,
 };
 use crate::tools::sch_transfer::{netlist_partitions, verify_netlist_sheet_coverage};
-use crate::tools::symbol_pins::{stacked, Stacked};
+use crate::tools::symbol_pins::{Stacked, stacked};
 use crate::tools::{
-    cli, resolve_schematic_ownership, revision_conflict_result, same_schematic_document,
-    schematic_read_error, ContextFlavor, ToolContext,
+    ContextFlavor, ToolContext, cli, resolve_schematic_ownership, revision_conflict_result,
+    same_schematic_document, schematic_read_error,
 };
-use anyhow::{ensure, Context};
+use anyhow::{Context, ensure};
 use copperpour_sexp::schematic::{extract_placed_pins, find_lib_symbol, symbol_instance};
 use copperpour_sexp::{DocumentReadError, SexpNode};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -53,7 +53,7 @@ pub(super) async fn query(
     let hierarchy = match load_saved_hierarchy_with_stage(root) {
         Ok(hierarchy) => hierarchy,
         Err(StagedHierarchyError::Resolve { path, error }) => {
-            return read_failure(&path, DocumentReadError::Document(error.into()))
+            return read_failure(&path, DocumentReadError::Document(error.into()));
         }
         Err(StagedHierarchyError::Read { path, error }) => return read_failure(&path, *error),
         Err(StagedHierarchyError::Structure(error)) => {
@@ -62,7 +62,7 @@ pub(super) async fn query(
                     malformed_schematic_error(&path, format!("{}: {reason}", path.display()))
                 }
                 missing @ SavedHierarchyError::Missing { .. } => missing.into_tool_result(),
-            }))
+            }));
         }
     };
     let result = project_answer(&ctx.config.kicad_cli, root, &hierarchy, query).await;
@@ -207,7 +207,7 @@ fn pin_paths(hierarchy: &SavedHierarchy, root_uuid: &str) -> Result<PinPaths, Ca
                     return Err(unavailable(format!(
                         "Missing saved instance of {} at {path}; repair instance metadata",
                         placed.reference
-                    )))
+                    )));
                 }
                 _ => {
                     let target = format!(
@@ -247,8 +247,13 @@ fn pin_paths(hierarchy: &SavedHierarchy, root_uuid: &str) -> Result<PinPaths, Ca
             let identity = format!("{path}/{}", placed.uuid.as_deref().unwrap_or(reference));
             if let Some(other) = units.insert((reference.to_owned(), unit), identity.clone()) {
                 return Err(CallToolResult::error_kind(
-                    ToolErrorKind::AmbiguousTarget { target: reference.into(), candidates: vec![other, identity] },
-                    format!("Reference {reference} unit {unit} is repeated; annotate the project before querying it"),
+                    ToolErrorKind::AmbiguousTarget {
+                        target: reference.into(),
+                        candidates: vec![other, identity],
+                    },
+                    format!(
+                        "Reference {reference} unit {unit} is repeated; annotate the project before querying it"
+                    ),
                 ));
             }
             for pin in extract_placed_pins(node, lib, unit) {

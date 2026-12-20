@@ -2,22 +2,22 @@
 
 use super::placement::mirror_arg;
 use super::readback::{
-    component_target_from_source, copy_component_observation, load_committed_component_snapshot,
-    load_component_mutation_readback, tool_error_summary, verified_component_readback,
-    ComponentTarget,
+    ComponentTarget, component_target_from_source, copy_component_observation,
+    load_committed_component_snapshot, load_component_mutation_readback, tool_error_summary,
+    verified_component_readback,
 };
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::sch_block_move::{misplaced_item, move_net_changes, translate_block, Region};
+use crate::tools::sch_block_move::{Region, misplaced_item, move_net_changes, translate_block};
 use crate::tools::sch_field_autoplace::{
-    field_preview_conflict, read_preview_source, rotation_fields, RotationFields,
+    RotationFields, field_preview_conflict, read_preview_source, rotation_fields,
 };
 use crate::tools::sch_wiring::{
     carry_no_connects, observed_no_connect_moves, reconcile_junctions_for_placement,
 };
 use crate::tools::{
-    get_path, invalid_arg, is_symbol_quarter_turn, opt_bool_flag, opt_str, opt_u32, require_f64,
-    require_str, symbol_rotation_arg, ToolContext,
+    ToolContext, get_path, invalid_arg, is_symbol_quarter_turn, opt_bool_flag, opt_str, opt_u32,
+    require_f64, require_str, symbol_rotation_arg,
 };
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
@@ -271,7 +271,7 @@ pub(super) async fn handle_rotate_schematic_component(
             Err(error) => {
                 return Ok(uncertain_turn(format!(
                     "Could not read the saved turn: {error}"
-                )))
+                )));
             }
         };
         let observed = match verified_component_readback(&sch_path, &committed, &target) {

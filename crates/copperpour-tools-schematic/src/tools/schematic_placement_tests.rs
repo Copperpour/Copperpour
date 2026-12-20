@@ -1,7 +1,7 @@
 //! Placement acceptance for #383, using the KiCad-authored complex-hierarchy demo.
 
 use super::*;
-use copperpour_schematic_editor::{sexp::SexpNode, Schematic};
+use copperpour_schematic_editor::{Schematic, sexp::SexpNode};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -1179,15 +1179,19 @@ fn native_placement_readback_refuses_wrong_document_and_missing_evidence() {
             Err(result) => result,
         };
         assert_eq!(body(&result)["error"]["kind"], "stale_target", "{missing}");
-        assert!(!body(&result)["message"]
-            .as_str()
-            .unwrap()
-            .contains("did not modify"));
-        if missing == "renumbered" {
-            assert!(body(&result)["message"]
+        assert!(
+            !body(&result)["message"]
                 .as_str()
                 .unwrap()
-                .contains("observed instance_references differs"));
+                .contains("did not modify")
+        );
+        if missing == "renumbered" {
+            assert!(
+                body(&result)["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("observed instance_references differs")
+            );
         }
     }
 }

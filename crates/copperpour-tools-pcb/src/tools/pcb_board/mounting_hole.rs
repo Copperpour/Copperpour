@@ -1,9 +1,9 @@
 //! Mounting-hole (NPTH footprint) creation on the file and live paths.
 
-use super::write_gate::{attempt_ipc_write, BoardWrite};
+use super::write_gate::{BoardWrite, attempt_ipc_write};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::{get_path, require_f64, ToolContext};
+use crate::tools::{ToolContext, get_path, require_f64};
 use copperpour_sexp::writer::new_uuid;
 use serde_json::json;
 use std::path::Path;

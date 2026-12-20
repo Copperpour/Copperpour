@@ -3,7 +3,7 @@
 use super::readback::wants_verbose;
 use super::{component_not_found_error, malformed_schematic_error};
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::{get_path, require_array, require_str, ToolContext};
+use crate::tools::{ToolContext, get_path, require_array, require_str};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::schematic::{
     extract_lib_pins_for_unit, extract_symbol_instances, find_lib_symbol, pin_endpoint,
@@ -150,7 +150,7 @@ pub(super) async fn handle_annotate_schematic(
     _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     use crate::tools::sch_annotate::{
-        annotate_file, annotate_hierarchy, opt_bool, opt_string, AnnotateOptions,
+        AnnotateOptions, annotate_file, annotate_hierarchy, opt_bool, opt_string,
     };
     let sch_path = get_path(args, "schematic")?;
     let hierarchy = match super::requested_schematic_scope(args) {

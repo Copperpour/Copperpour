@@ -1,4 +1,4 @@
-use super::apply::{text_effects, TextEffects};
+use super::apply::{TextEffects, text_effects};
 use super::normalize::{changed_domains, degrees_modulo, normalized_items};
 use super::plan::{ChangedDomain, PlannedUpdate, PreservedState, UpdatePlan};
 use crate::mcp::protocol::CallToolResult;

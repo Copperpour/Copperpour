@@ -28,16 +28,16 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::symbol_derive::{
-    depth, entries, flag, indent_at, insert_in_save_order, the_entry, Entry,
+    Entry, depth, entries, flag, indent_at, insert_in_save_order, the_entry,
 };
 use crate::tools::symbol_fields::{
     create_checked_readback, header, kicad_name, parse_mandatory_fields, parse_symbol_fields,
     prepare_symbol_fields, same_symbol, symbol_fields_mismatch, symbol_properties, uncertain,
     write_checked_readback,
 };
-use crate::tools::{invalid_arg, ToolContext, ToolDef};
-use copperpour_sexp::writer::{find_direct_child_blocks, quote_string};
+use crate::tools::{ToolContext, ToolDef, invalid_arg};
 use copperpour_sexp::SexpError;
+use copperpour_sexp::writer::{find_direct_child_blocks, quote_string};
 use serde_json::json;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -468,7 +468,7 @@ fn chain_fields<'a>(block: &'a str, name: &str) -> Result<ChainFields<'a>, Strin
                 return Err(format!(
                     "'{name}' keeps its description as a KiCad 6/7 library does; upgrade the \
                      library to KiCad 10's format (upgrade_library) and retry"
-                ))
+                ));
             }
             _ => {
                 let node = copperpour_sexp::parse_sexp(text)
@@ -545,14 +545,14 @@ fn flattened(
                         return Err(format!(
                             "'{}' has embedded files of its own; copy it without flatten",
                             entry.name
-                        ))
+                        ));
                     }
                     Some(head) => {
                         return Err(format!(
                             "'{}' holds ({head} …), which KiCad does not write in a derived \
                              symbol",
                             entry.name
-                        ))
+                        ));
                     }
                     None => {}
                 }
@@ -1021,7 +1021,7 @@ async fn handle_copy_symbol<F: crate::tools::ContextFlavor>(
                     return Ok(malformed(
                         &source_at.path,
                         &format!("'{}': {reason}", item.source_name),
-                    ))
+                    ));
                 }
             };
         let block = laid_out(&block, &indent, newline);

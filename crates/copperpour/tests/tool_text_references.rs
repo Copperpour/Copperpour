@@ -4,7 +4,7 @@
 //! (#92). `asset_references.rs` checks the bundled skills for the same class;
 //! this checks the server's own text.
 
-use copperpour_core::router::{meta_tools, registry, ToolRouter};
+use copperpour_core::router::{ToolRouter, meta_tools, registry};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

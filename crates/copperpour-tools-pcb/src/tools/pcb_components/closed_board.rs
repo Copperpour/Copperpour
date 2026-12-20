@@ -8,16 +8,16 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::pcb_board::NoLiveBoard;
 use crate::tools::pcb_copper_check;
 use anyhow::Context;
+use copperpour_sexp::SexpEdit;
 use copperpour_sexp::board::footprint_reference;
-use copperpour_sexp::layers::{flip_layer, CopperStack, FlipLayerError};
+use copperpour_sexp::layers::{CopperStack, FlipLayerError, flip_layer};
 use copperpour_sexp::writer::{
     apply_edits, as_written_into, direct_children_with_tag, edits_as_written_into,
     find_balanced_block, find_direct_child_blocks, read_consistent_with_stage,
     write_atomic_if_unchanged,
 };
-use copperpour_sexp::SexpEdit;
 use serde_json::json;
-use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
 use std::path::Path;
 
 pub(super) fn footprint_references(content: &str) -> anyhow::Result<HashSet<String>> {

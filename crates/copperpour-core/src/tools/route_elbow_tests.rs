@@ -1,8 +1,8 @@
-use super::project_file_writer_tests::{body_of, served_call};
 use super::ServerConfig;
+use super::project_file_writer_tests::{body_of, served_call};
 use crate::mcp::handler::McpHandler;
 use copperpour_sexp::schematic::{extract_wires, read_schematic};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 
 const FIXTURE: &str = "route_elbows_kicad10.kicad_sch";

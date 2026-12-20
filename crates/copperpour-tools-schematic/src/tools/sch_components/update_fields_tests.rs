@@ -105,8 +105,7 @@ async fn listed_fields_take_the_new_symbols_text_as_kicad_writes_it() {
 /// see the README), less what its GUI save adds to any sheet: the project name
 /// from the `.kicad_pro`, the root `sheet_instances` and `(embedded_fonts no)`.
 fn change_symbols_save() -> String {
-    const GUI_SAVE_TAIL: &str =
-        "\t(sheet_instances\n\t\t(path \"/\"\n\t\t\t(page \"1\")\n\t\t)\n\t)\n\t(embedded_fonts no)\n)\n";
+    const GUI_SAVE_TAIL: &str = "\t(sheet_instances\n\t\t(path \"/\"\n\t\t\t(page \"1\")\n\t\t)\n\t)\n\t(embedded_fonts no)\n)\n";
     let saved = std::fs::read_to_string(
         std::path::Path::new(FIXTURE).join("fields.change_symbols.kicad_sch"),
     )

@@ -35,9 +35,11 @@ fn ignored_inputs_are_no_longer_advertised() {
 
 #[test]
 fn narrowed_tools_describe_their_real_scope() {
-    assert!(tool("audit_decoupling")
-        .description
-        .contains("does not inspect PCB placement distance"));
+    assert!(
+        tool("audit_decoupling")
+            .description
+            .contains("does not inspect PCB placement distance")
+    );
     assert!(tool("run_drc").description.contains("no per-test selector"));
     assert!(tool("refill_zones").description.contains("complete board"));
 }

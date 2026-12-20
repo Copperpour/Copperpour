@@ -6,8 +6,8 @@ use super::*;
 /// readback of what the apply actually left behind.
 #[tokio::test]
 async fn issue_474_apply_preserves_every_board_only_object() {
-    use crate::tools::cli::test_support::write_script;
     use crate::tools::ServerConfig;
+    use crate::tools::cli::test_support::write_script;
     use copperpour_ipc::proto::kiapi;
     use prost::Message;
     use std::sync::{Arc, Mutex};
@@ -588,9 +588,11 @@ async fn sync_does_not_count_an_unreadable_inventory_as_a_verified_deletion() {
                 "{applied:#}"
             );
         }
-        assert!(held_references(&served)
-            .iter()
-            .any(|reference| reference == "R3"));
+        assert!(
+            held_references(&served)
+                .iter()
+                .any(|reference| reference == "R3")
+        );
         assert_eq!(served.sent("DeleteItems"), 1);
     }
 }
@@ -753,16 +755,8 @@ async fn excluded_symbols_with_foreign_instances_label_linked_footprints_as_excl
     let held = HeldBoard {
         footprints: vec![
             copperpour_ipc::builders::pack_any(&r1, "kiapi.board.types.FootprintInstance"),
-            linked_footprint(
-                "r2-kiid",
-                "R2",
-                "/564f8de9-7101-4413-aa04-9c4146998ec0",
-            ),
-            linked_footprint(
-                "r3-kiid",
-                "R3",
-                "/d1a57d40-4f0f-47c4-b115-df592005a20b",
-            ),
+            linked_footprint("r2-kiid", "R2", "/564f8de9-7101-4413-aa04-9c4146998ec0"),
+            linked_footprint("r3-kiid", "R3", "/d1a57d40-4f0f-47c4-b115-df592005a20b"),
             linked_footprint(
                 "r4-kiid",
                 "R4",

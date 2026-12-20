@@ -10,11 +10,11 @@
 
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::pcb_board::board_mock::spawn_kicad_holding_boards;
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::spawn_kicad_holding_boards;
 use copperpour_sexp::writer::find_direct_child_blocks;
-use copperpour_sexp::{parse_sexp, SexpNode};
-use serde_json::{json, Value};
+use copperpour_sexp::{SexpNode, parse_sexp};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -418,7 +418,7 @@ async fn refuses_while_kicad_lock_is_present() {
 /// a conflict and the newer file is kept as it is.
 #[test]
 fn a_board_changed_after_the_read_is_not_replaced() {
-    use super::verification::{commit_routing_copy, plan_routing_copy, RoutingCopy};
+    use super::verification::{RoutingCopy, commit_routing_copy, plan_routing_copy};
 
     let board = board(LOCKED);
     let copy = RoutingCopy {

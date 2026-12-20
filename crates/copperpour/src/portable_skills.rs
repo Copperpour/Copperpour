@@ -1,10 +1,10 @@
 //! Explicit, profile-independent installation of portable Markdown skills.
 use crate::{
-    install::{self, sha256_hex, sync_parent_directory, PendingPublication},
+    install::{self, PendingPublication, sha256_hex, sync_parent_directory},
     manifest::SKILLS,
 };
-use anyhow::{bail, Context, Result};
-use copperpour_sexp::{writer::write_atomic_if_unchanged, SexpError};
+use anyhow::{Context, Result, bail};
+use copperpour_sexp::{SexpError, writer::write_atomic_if_unchanged};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -632,7 +632,7 @@ fn remove_empty_skill_dirs<'a>(
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
                 ) => {}
             Err(error) => {
-                return Err(error).with_context(|| format!("remove empty {}", path.display()))
+                return Err(error).with_context(|| format!("remove empty {}", path.display()));
             }
         }
     }
@@ -928,10 +928,12 @@ mod tests {
         let target = root.join(name);
         let stored: Ownership = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
         assert_eq!(stored.files[name], *content);
-        assert!(PendingPublication::find(&target)
-            .unwrap()
-            .unwrap()
-            .proves_publication(&target));
+        assert!(
+            PendingPublication::find(&target)
+                .unwrap()
+                .unwrap()
+                .proves_publication(&target)
+        );
         let status = serde_json::to_value(settings_guidance(&root)).unwrap();
         assert_eq!(status["state"], "ownership_out_of_sync");
         assert_eq!(status["can_update"], true);
@@ -1029,10 +1031,12 @@ mod tests {
             "{error:#}"
         );
         assert_eq!(fs::read_to_string(&target).unwrap(), older);
-        assert!(PendingPublication::find(&target)
-            .unwrap()
-            .unwrap()
-            .proves_publication(&target));
+        assert!(
+            PendingPublication::find(&target)
+                .unwrap()
+                .unwrap()
+                .proves_publication(&target)
+        );
 
         update_settings_guidance(home, &root).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), *current);
@@ -1071,10 +1075,12 @@ mod tests {
         let error = run_at("init", &root, Some(home)).unwrap_err();
         assert!(error.to_string().contains("edited or unowned"), "{error:#}");
         assert_eq!(fs::read_to_string(&marker).unwrap(), original);
-        assert!(PendingPublication::find(&target)
-            .unwrap()
-            .unwrap()
-            .proves_publication(&target));
+        assert!(
+            PendingPublication::find(&target)
+                .unwrap()
+                .unwrap()
+                .proves_publication(&target)
+        );
         assert_eq!(fs::read_to_string(&edited_path).unwrap(), "user edit");
 
         fs::remove_file(edited_path).unwrap();
@@ -1116,10 +1122,12 @@ mod tests {
             "{error:#}"
         );
         assert_eq!(fs::read_to_string(&marker).unwrap(), competing);
-        assert!(PendingPublication::find(&target)
-            .unwrap()
-            .unwrap()
-            .proves_publication(&target));
+        assert!(
+            PendingPublication::find(&target)
+                .unwrap()
+                .unwrap()
+                .proves_publication(&target)
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::cli;
 use crate::tools::{
-    extension_is, get_path, with_bound_board_ipc_classified, BoardBinding, ToolContext,
+    BoardBinding, ToolContext, extension_is, get_path, with_bound_board_ipc_classified,
 };
 use anyhow::Context;
 use prost::Message;
@@ -255,7 +255,7 @@ pub(super) async fn handle_apply_specctra_ses(
                 return Ok(invalid_specctra_argument(
                     "skip_creepage",
                     "must be a boolean",
-                ))
+                ));
             }
         },
     };

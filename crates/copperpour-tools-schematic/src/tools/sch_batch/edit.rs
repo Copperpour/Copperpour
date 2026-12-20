@@ -7,6 +7,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::get_path;
 use crate::tools::invalid_arg;
 use crate::tools::require_array;
+use crate::tools::sch_components::ComponentMutationIntent;
 use crate::tools::sch_components::dnp_property_refusal;
 use crate::tools::sch_components::field_placement_unit;
 use crate::tools::sch_components::is_dnp_property;
@@ -16,12 +17,11 @@ use crate::tools::sch_components::set_property_value;
 use crate::tools::sch_components::style_source;
 use crate::tools::sch_components::validate_field_placement_unit_scope;
 use crate::tools::sch_components::verify_component_mutation_intents;
-use crate::tools::sch_components::ComponentMutationIntent;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::writer::read_consistent;
 use copperpour_sexp::writer::write_atomic_if_unchanged;
-use serde_json::json;
 use serde_json::Value;
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
@@ -329,7 +329,7 @@ pub(super) async fn handle_batch_edit(
             Err(error) => {
                 return Ok(uncertain(format!(
                     "The written schematic could not be loaded: {error}"
-                )))
+                )));
             }
         };
         let placements = match verify_component_mutation_intents(
@@ -351,7 +351,7 @@ pub(super) async fn handle_batch_edit(
                 Ok(observed) => {
                     return Ok(uncertain(format!(
                         "'{reference}' reads back with dnp {observed}, not {requested}"
-                    )))
+                    )));
                 }
                 Err(why) => return Ok(uncertain(why)),
             }

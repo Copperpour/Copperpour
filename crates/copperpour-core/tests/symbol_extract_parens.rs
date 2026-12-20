@@ -2,7 +2,7 @@
 //! must resolve, embed cleanly into `lib_symbols`, and suggest only top-level
 //! symbols (never `_0_1`/`_1_1` unit sub-symbols).
 use copperpour_core::{mcp::handler::McpHandler, tools::ServerConfig};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const TEST_SYM_LIB: &str = "\
 (kicad_symbol_lib

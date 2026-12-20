@@ -4,7 +4,7 @@ use super::{decoupling_limit_mm, is_ground_like_net, ref_prefix, round6};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tools::{invalid_arg, require_array, require_str};
 use copperpour_sexp::board::{
-    footprint_reference_str, footprints, FootprintCourtyard, PadSite, PcbConnectivityIndex,
+    FootprintCourtyard, PadSite, PcbConnectivityIndex, footprint_reference_str, footprints,
 };
 use copperpour_sexp::parser::SexpNode;
 use serde_json::Value;
@@ -91,8 +91,13 @@ pub(super) fn resolve<'a>(
                     .map(str::to_owned)
                     .collect();
                 return Err(CallToolResult::error_kind(
-                    ToolErrorKind::AmbiguousTarget { target: reference.to_owned(), candidates },
-                    format!("{field} {cap} -> {ic}.{pin}: give each {reference} footprint a unique reference"),
+                    ToolErrorKind::AmbiguousTarget {
+                        target: reference.to_owned(),
+                        candidates,
+                    },
+                    format!(
+                        "{field} {cap} -> {ic}.{pin}: give each {reference} footprint a unique reference"
+                    ),
                 ));
             }
             if ref_prefix(reference) != prefix {

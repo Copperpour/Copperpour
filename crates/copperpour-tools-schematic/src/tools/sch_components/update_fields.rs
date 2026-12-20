@@ -28,9 +28,9 @@ use crate::tools::footprint_metadata::indent_before;
 use crate::tools::symbol_fields::{header, symbol_properties};
 use crate::tools::{find_all_symbol_instance_blocks, invalid_arg};
 use copperpour_schematic_editor::types::fmt_f64;
-use copperpour_sexp::geometry::{transform_pin, PinTransform};
-use copperpour_sexp::writer::{apply_edits, find_direct_child_blocks, quote_string, SexpEdit};
-use copperpour_sexp::{parse_sexp, schematic::parse_at, SexpNode};
+use copperpour_sexp::geometry::{PinTransform, transform_pin};
+use copperpour_sexp::writer::{SexpEdit, apply_edits, find_direct_child_blocks, quote_string};
+use copperpour_sexp::{SexpNode, parse_sexp, schematic::parse_at};
 use std::collections::BTreeMap;
 
 const MANDATORY: [&str; 5] = [
@@ -50,7 +50,7 @@ pub(super) fn parse_update_fields(args: &serde_json::Value) -> Result<Vec<String
             return Err(invalid_arg(
                 "update_fields",
                 "must be a list of field names, e.g. [\"Footprint\", \"Datasheet\"]",
-            ))
+            ));
         }
     };
     let mut parsed: Vec<String> = Vec::new();

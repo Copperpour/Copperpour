@@ -10,7 +10,7 @@
 
 use crate::tools::project_file_writer_tests::{body_of, handler_talking_to, served_call};
 use copperpour_sexp::SexpNode;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const SHEET: &str = concat!(

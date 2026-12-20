@@ -1,6 +1,6 @@
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 async fn call(handler: &McpHandler, name: &str, arguments: Value) -> Value {
     let response = handler

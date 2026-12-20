@@ -1,6 +1,6 @@
 //! Served contract for #543; independent KiCad/OCCT checks are opt-in below.
 use copperpour_core::{mcp::handler::McpHandler, tools::ServerConfig};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -319,7 +319,7 @@ async fn assert_model_info_refusals(h: &McpHandler, dir: &Path, resistor: &Path,
 #[tokio::test]
 async fn get_3d_model_info_refusals_do_not_capture_or_send_issue_reports() {
     use copperpour_core::issue_reporting::{
-        IssueReporter, IssueReportingConfig, DEFAULT_SENTRY_DSN,
+        DEFAULT_SENTRY_DSN, IssueReporter, IssueReportingConfig,
     };
     use sentry::protocol::Event;
     use sentry::{Envelope, Transport, TransportFactory};

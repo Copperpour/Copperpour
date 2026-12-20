@@ -4,7 +4,7 @@
 
 pub use super::parts::{CatalogPrice, CatalogPrices, JlcpchPartInfo};
 use crate::sourcing::retry::get_with_backoff;
-use crate::tools::{lcsc_packages, ToolContext};
+use crate::tools::{ToolContext, lcsc_packages};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufWriter};

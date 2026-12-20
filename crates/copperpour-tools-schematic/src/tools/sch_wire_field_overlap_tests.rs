@@ -1,5 +1,5 @@
 use super::{cse, legacy_overlaps, served_overlaps};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const DIRECT_LANES: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/direct_lanes_kicad10/direct_lanes.kicad_sch"

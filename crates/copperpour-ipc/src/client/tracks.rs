@@ -394,7 +394,7 @@ impl KiCadIpcClient {
                 return unproven(format!(
                     "reads back as sent, but the nets of the board's copper could not be read \
                      back: {error:#}"
-                ))
+                ));
             }
         };
         for (id, held) in now {
@@ -975,7 +975,7 @@ impl KiCadIpcClient {
             Ok(footprint_pads::FootprintPadUpdate::Unchanged) => {
                 return Ok(IpcPadNetOutcome::Stale {
                     reason: format!("'{reference}' no longer has a pad numbered '{pad_number}'"),
-                })
+                });
             }
             Ok(footprint_pads::FootprintPadUpdate::PreviousValues(error)) => {
                 return Err(super::text_edit::readback_error(
@@ -984,7 +984,7 @@ impl KiCadIpcClient {
                         "KiCad rejected the pad-net update of '{reference}'; a fresh read confirmed \
                          the footprint is unchanged"
                     ),
-                ))
+                ));
             }
             Ok(footprint_pads::FootprintPadUpdate::Uncertain { mismatches, reason }) => {
                 return Ok(IpcPadNetOutcome::Uncertain {
@@ -993,7 +993,7 @@ impl KiCadIpcClient {
                     } else {
                         format!("{reason}: {}", mismatches.join("; "))
                     },
-                })
+                });
             }
             // Nothing was sent: a refusal, never "uncertain".
             Err(error) => {
@@ -1002,7 +1002,7 @@ impl KiCadIpcClient {
                         reason: stale.reason.clone(),
                     }),
                     None => Err(error),
-                }
+                };
             }
         }
         // The shared readback verified the requested net on every required UUID.

@@ -1,7 +1,7 @@
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::{body_of, served_call};
-use crate::tools::{sch_analysis::legacy_overlaps, ServerConfig};
+use crate::tools::{ServerConfig, sch_analysis::legacy_overlaps};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 const TOOL: &str = "check_schematic_page_fit";
@@ -721,9 +721,11 @@ async fn unsupported_notes_prevent_an_unqualified_clear_verdict() {
     assert_eq!(body["fits"], Value::Null);
     let missed = body["unmeasured"].as_array().unwrap();
     assert_eq!(missed.len(), 4, "{body}");
-    assert!(missed
-        .iter()
-        .any(|item| item["reason"] == "unresolved_text_variable"));
+    assert!(
+        missed
+            .iter()
+            .any(|item| item["reason"] == "unresolved_text_variable")
+    );
 }
 
 #[tokio::test]

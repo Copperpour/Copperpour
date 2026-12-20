@@ -379,10 +379,10 @@ fn windows_well_known_install_roots(
 
 #[cfg(target_os = "windows")]
 fn windows_registry_install_roots() -> Vec<PathBuf> {
+    use winreg::RegKey;
     use winreg::enums::{
         HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
     };
-    use winreg::RegKey;
 
     const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
     let mut found: Vec<((u32, u32), PathBuf)> = Vec::new();

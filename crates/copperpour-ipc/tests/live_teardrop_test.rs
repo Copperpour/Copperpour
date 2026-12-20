@@ -20,12 +20,12 @@
 //! `COPPERPOUR_TEARDROP_EVIDENCE=<path>` writes what was observed as JSON.
 
 use copperpour_ipc::client::{
-    legacy_teardrops_in_board_text, supports_teardrop_settings, IpcTeardropApplyOutcome,
-    IpcTeardropEdit, IpcTeardropSettings, IpcTeardropTarget, IpcTeardropTargetKind,
-    IpcTeardropZone, KiCadIpcClient, TeardropReadError,
+    IpcTeardropApplyOutcome, IpcTeardropEdit, IpcTeardropSettings, IpcTeardropTarget,
+    IpcTeardropTargetKind, IpcTeardropZone, KiCadIpcClient, TeardropReadError,
+    legacy_teardrops_in_board_text, supports_teardrop_settings,
 };
 use copperpour_ipc::proto::kiapi;
-use copperpour_sexp::{parse_sexp, SexpNode};
+use copperpour_sexp::{SexpNode, parse_sexp};
 use serde_json::json;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -217,9 +217,11 @@ fn native_teardrop_settings_reach_the_board_and_its_copper() {
         !legacy_teardrops_in_board_text(&before_text).unwrap(),
         "the fixture is in legacy teardrop mode"
     );
-    assert!(!client
-        .board_uses_legacy_teardrops_in(document.clone())
-        .unwrap());
+    assert!(
+        !client
+            .board_uses_legacy_teardrops_in(document.clone())
+            .unwrap()
+    );
 
     let targets = client
         .get_teardrop_targets_in(document.clone())

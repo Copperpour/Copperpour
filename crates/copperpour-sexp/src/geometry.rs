@@ -287,11 +287,7 @@ pub fn arc_bbox(start: (f64, f64), mid: (f64, f64), end: (f64, f64)) -> (f64, f6
     let ccw = d_m <= d_e;
     let on_arc = |t: f64| {
         let dt = (t - a_s).rem_euclid(tau);
-        if ccw {
-            dt <= d_e
-        } else {
-            dt >= d_e
-        }
+        if ccw { dt <= d_e } else { dt >= d_e }
     };
 
     let (mut min_x, mut min_y, mut max_x, mut max_y) =

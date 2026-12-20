@@ -24,9 +24,9 @@ use crate::tools::symbol_fields::{
     quoted_as_stored, same_symbol, symbol_block, symbol_fields_mismatch, symbol_properties,
     uncertain, unusable, write_checked_readback,
 };
-use crate::tools::{invalid_arg, ToolContext, ToolDef};
-use copperpour_sexp::writer::{find_direct_child_blocks, quote_string};
+use crate::tools::{ToolContext, ToolDef, invalid_arg};
 use copperpour_sexp::SexpError;
+use copperpour_sexp::writer::{find_direct_child_blocks, quote_string};
 use serde_json::json;
 
 const OPERATION: &str = "derive_symbol";
@@ -339,7 +339,12 @@ async fn handle_derive_symbol<F: crate::tools::ContextFlavor>(
             Err(error) => return Ok(error),
         }
     }
-    let [keep_footprint, keep_datasheet, transfer_user_fields, keep_user_field_content] = options;
+    let [
+        keep_footprint,
+        keep_datasheet,
+        transfer_user_fields,
+        keep_user_field_content,
+    ] = options;
     let mut fields = match parse_symbol_fields(args) {
         Ok(fields) => fields,
         Err(error) => return Ok(error),
@@ -381,7 +386,7 @@ async fn handle_derive_symbol<F: crate::tools::ContextFlavor>(
             return Ok(invalid_arg(
                 "parent",
                 format!("no symbol named '{parent}' in the library"),
-            ))
+            ));
         }
         Err(refusal) => return Ok(refusal),
     };

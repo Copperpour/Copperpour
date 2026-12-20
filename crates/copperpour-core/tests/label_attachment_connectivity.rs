@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use copperpour_core::{mcp::handler::McpHandler, tools::ServerConfig};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const EXACT: &str = include_str!("fixtures/label_attachment_kicad10/exact/opamp_stage.kicad_sch");
 const OFFSET: &str = include_str!("fixtures/label_attachment_kicad10/offset/opamp_stage.kicad_sch");
@@ -493,9 +493,13 @@ async fn a_route_checks_the_serialized_source_point() {
 #[tokio::test]
 async fn a_route_endpoint_near_a_wire_does_not_authorize_that_net() {
     let body = route_refusal(EXACT, [134.619, 88.9], [190.501, 88.9]).await;
-    assert_eq!(body["error"]["reasons"], json!([
-        "the straight route would join J2 pin 1 at (190.5, 88.9) on net TOLERANT_OUT, label TOLERANT_OUT at (165.1, 88.9) on net TOLERANT_OUT"
-    ]), "{body}");
+    assert_eq!(
+        body["error"]["reasons"],
+        json!([
+            "the straight route would join J2 pin 1 at (190.5, 88.9) on net TOLERANT_OUT, label TOLERANT_OUT at (165.1, 88.9) on net TOLERANT_OUT"
+        ]),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -525,7 +529,9 @@ async fn nearly_aligned_routes_that_would_save_as_diagonal_are_refused() {
         let body = route_refusal(EXACT, [20.0, 20.0], end).await;
         assert_eq!(
             body["error"]["reasons"],
-            json!(["cannot check what a diagonal straight route would join; align its endpoints in saved coordinates"]),
+            json!([
+                "cannot check what a diagonal straight route would join; align its endpoints in saved coordinates"
+            ]),
             "{body}"
         );
     }

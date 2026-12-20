@@ -110,7 +110,9 @@ pub(crate) async fn price_jlcpcb_components(
             crate::sourcing::Lookup::Read(prices) => {
                 pricing.catalog["price_breaks"] = json!(prices.has_price_breaks);
                 if !prices.has_price_breaks {
-                    pricing.catalog["reason"] = json!("the catalog was built before price breaks were kept, so parts are at their first break's price; re-run download_jlcpcb_database with force to rebuild it");
+                    pricing.catalog["reason"] = json!(
+                        "the catalog was built before price breaks were kept, so parts are at their first break's price; re-run download_jlcpcb_database with force to rebuild it"
+                    );
                 }
                 Some(prices.parts)
             }

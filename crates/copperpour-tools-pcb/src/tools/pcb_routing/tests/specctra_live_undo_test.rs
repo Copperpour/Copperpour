@@ -45,10 +45,12 @@ fn created_route_items_must_return_unique_kicad_ids() {
     );
 
     let duplicate = vec![items[0].clone(), items[0].clone()];
-    assert!(created_route_item_ids(&duplicate)
-        .unwrap_err()
-        .to_string()
-        .contains("duplicate"));
+    assert!(
+        created_route_item_ids(&duplicate)
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate")
+    );
 }
 
 #[tokio::test]

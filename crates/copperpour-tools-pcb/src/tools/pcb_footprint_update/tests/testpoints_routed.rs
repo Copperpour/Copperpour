@@ -78,7 +78,9 @@ const TESTPOINT_CIRCLE_CAPTURES: [(&str, &[u8]); 2] = [
 const TESTPOINT_LIBRARY: [(&str, &str, &str); 1] = [(
     "TestPoint",
     "TestPoint_THTPad_D2.0mm_Drill1.0mm",
-    include_str!("../../../../../copperpour-core/tests/fixtures/testpoint_thtpad_d2.0mm_drill1.0mm_kicad10.kicad_mod"),
+    include_str!(
+        "../../../../../copperpour-core/tests/fixtures/testpoint_thtpad_d2.0mm_drill1.0mm_kicad10.kicad_mod"
+    ),
 )];
 
 fn testpoint_refresh(

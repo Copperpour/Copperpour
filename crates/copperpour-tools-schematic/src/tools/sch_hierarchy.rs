@@ -32,7 +32,7 @@ mod sheet_pin_resize_tests;
 mod tests;
 
 pub(crate) use copperpour_tool_api::tools::saved_hierarchy::{
-    load_saved_hierarchy, natural_compare, SavedHierarchy, SavedHierarchyError,
+    SavedHierarchy, SavedHierarchyError, load_saved_hierarchy, natural_compare,
 };
 pub(crate) use create::{handle_create_schematic, paper_dimensions};
 pub use hierarchy_query::build_hierarchy_node;
@@ -40,8 +40,8 @@ pub(super) use page::commit_sheets;
 #[cfg(test)]
 pub(super) use page::stale_sheet_refusal;
 pub(crate) use sheet_files::MAX_HIERARCHY_DEPTH;
-pub(super) use sheet_pins::checked_pin_rotation;
 pub(crate) use sheet_pins::ALLOWED_PIN_TYPES;
+pub(super) use sheet_pins::checked_pin_rotation;
 
 use hierarchy_query::handle_get_sheet_hierarchy;
 use page::{handle_set_page, handle_set_schematic_title_block};
@@ -51,8 +51,8 @@ use sheet_crud::{
     handle_move_sheet,
 };
 use sheet_pins::{
-    handle_add_sheet_pin, handle_delete_sheet_pin, handle_edit_sheet_pin, handle_import_sheet_pins,
-    handle_validate_sheet_pins, EDIT_SHEET_PIN_SIDE_DESC, SHEET_PIN_SIDE_DESC,
+    EDIT_SHEET_PIN_SIDE_DESC, SHEET_PIN_SIDE_DESC, handle_add_sheet_pin, handle_delete_sheet_pin,
+    handle_edit_sheet_pin, handle_import_sheet_pins, handle_validate_sheet_pins,
 };
 
 #[cfg(test)]
@@ -63,15 +63,15 @@ use copperpour_tool_api::tools::saved_hierarchy::{
 };
 #[cfg(test)]
 use sheet_files::{
-    create_blank_schematic, ensure_hierarchy_root_footer, regenerate_item_uuids,
-    verify_committed_sheet, ChildLink, HierarchyProspectiveFault, HIERARCHY_PROSPECTIVE_FAULT,
+    ChildLink, HIERARCHY_PROSPECTIVE_FAULT, HierarchyProspectiveFault, create_blank_schematic,
+    ensure_hierarchy_root_footer, regenerate_item_uuids, verify_committed_sheet,
 };
 #[cfg(test)]
-use sheet_pins::{sheet_pin_edge_capacity, validate_pin_type, SheetBox};
+use sheet_pins::{SheetBox, sheet_pin_edge_capacity, validate_pin_type};
 
 use crate::tool;
-use crate::tools::title_block_args;
 use crate::tools::ToolDef;
+use crate::tools::title_block_args;
 use serde_json::json;
 
 pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {

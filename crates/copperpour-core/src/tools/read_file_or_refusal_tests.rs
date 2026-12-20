@@ -2,13 +2,13 @@
 //! [`super::read_optional_file_or_refusal`] and their migrated callers (#1127).
 
 use super::{
-    bound_parse_reason, classify_staged_optional_file_read, classify_staged_required_file_read,
-    lock_directory_refusal, lock_directory_unavailable_in, read_file_or_refusal,
-    read_optional_file_or_refusal, sexp_read_refusal_in_chain, ServerConfig,
+    ServerConfig, bound_parse_reason, classify_staged_optional_file_read,
+    classify_staged_required_file_read, lock_directory_refusal, lock_directory_unavailable_in,
+    read_file_or_refusal, read_optional_file_or_refusal, sexp_read_refusal_in_chain,
 };
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::CallToolResult;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const NON_UTF8_BYTES: &[u8] = &[0xff, 0xfe, 0x00, 0x28];
@@ -251,10 +251,12 @@ fn sexp_read_refusal_in_chain_classifies_document_io_but_not_conflicts() {
     let body = parse_body(&refusal);
     assert_eq!(body["error"]["kind"], "file_not_found");
     assert_eq!(body["error"]["path"], path.display().to_string());
-    assert!(body["message"]
-        .as_str()
-        .unwrap()
-        .contains("read permissions"));
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("read permissions")
+    );
 }
 
 #[test]
@@ -272,10 +274,12 @@ fn access_denied_is_not_an_absent_optional_file_or_a_lock_refusal() {
     let body = parse_body(&refusal);
     assert_eq!(body["error"]["kind"], "file_not_found");
     assert_eq!(body["error"]["path"], json!(path));
-    assert!(body["message"]
-        .as_str()
-        .unwrap()
-        .contains("do not assume it is missing"));
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("do not assume it is missing")
+    );
     assert!(classify(DocumentReadError::Lock(denied()), &path).is_err());
     assert!(classify(DocumentReadError::Document(denied()), dir.path()).is_err());
 }

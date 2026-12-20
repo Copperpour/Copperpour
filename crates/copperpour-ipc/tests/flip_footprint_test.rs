@@ -9,12 +9,12 @@
 
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::types::{IpcFlipOutcome, IpcFootprint3DModel, IpcVector3};
-use copperpour_ipc::{builders, KiCadIpcClient};
+use copperpour_ipc::{KiCadIpcClient, builders};
 use prost::Message;
 use std::sync::{Arc, Mutex};
 
 mod mock_kicad;
-use mock_kicad::{doc_for, mk_field, ok_response, reply_with, spawn_mock, MockKicad};
+use mock_kicad::{MockKicad, doc_for, mk_field, ok_response, reply_with, spawn_mock};
 
 fn error_response(code: kiapi::common::ApiStatusCode, message: &str) -> kiapi::common::ApiResponse {
     kiapi::common::ApiResponse {

@@ -543,10 +543,12 @@ mod designator_in_use_tests {
 
     const ECC83: &str =
         include_str!("../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
-    const NESTED_PRO: &str =
-        include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_pro");
-    const NESTED_ROOT: &str =
-        include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch");
+    const NESTED_PRO: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_pro"
+    );
+    const NESTED_ROOT: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch"
+    );
     const NESTED_BANK: &str = include_str!(
         "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"
     );
@@ -1097,7 +1099,7 @@ mod private_field_tests {
 /// refusal that names the lock, never `mutation_outcome_uncertain` (#427).
 mod editor_lock_refusal_tests {
     use crate::tools::ServerConfig;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     const PLACED: &str =
         include_str!("../../../../copperpour-core/tests/fixtures/derived_lib_name.kicad_sch");
@@ -1186,7 +1188,7 @@ mod structured_error_kind_tests {
     use crate::mcp::handler::McpHandler;
     use crate::tools::ServerConfig;
     use copperpour_sexp::paths::display_path;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
 
     async fn call_raw(handler: &McpHandler, name: &str, arguments: Value) -> (bool, Value) {

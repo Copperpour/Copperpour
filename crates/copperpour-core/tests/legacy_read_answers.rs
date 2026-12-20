@@ -4,7 +4,7 @@
 //! and after that change, on the same fixtures.
 
 use copperpour_core::{mcp::handler::McpHandler, tools::ServerConfig};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 const POWER_ORIENTATION: &str = "power_orientation_kicad10/power_orientation.kicad_sch";

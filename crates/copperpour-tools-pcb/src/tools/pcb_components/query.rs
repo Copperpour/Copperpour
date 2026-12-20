@@ -4,8 +4,8 @@ use super::edit::{ambiguous_footprint_result, optional_kiid};
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::opt_string;
 use crate::tools::{
-    get_path, invalid_arg, opt_str_list, require_str, with_bound_board_ipc_classified,
-    BoardBinding, ToolContext,
+    BoardBinding, ToolContext, get_path, invalid_arg, opt_str_list, require_str,
+    with_bound_board_ipc_classified,
 };
 use serde_json::json;
 
@@ -478,7 +478,7 @@ pub(super) async fn handle_get_component_list(
             return Ok(invalid_arg(
                 "references",
                 "every entry must be a non-empty string",
-            ))
+            ));
         }
         Ok(references) => references,
         Err(refusal) => return Ok(refusal),
@@ -487,7 +487,7 @@ pub(super) async fn handle_get_component_list(
     // and below, but not `/CH10/`.
     let sheet_name = match opt_string(args, "sheet_name") {
         Ok(Some(sheet_name)) if sheet_name.is_empty() => {
-            return Ok(invalid_arg("sheet_name", "must not be empty"))
+            return Ok(invalid_arg("sheet_name", "must not be empty"));
         }
         Ok(Some(sheet_name)) if !sheet_name.ends_with('/') => Some(format!("{sheet_name}/")),
         Ok(sheet_name) => sheet_name,

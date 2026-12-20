@@ -329,11 +329,7 @@ fn relative_path_part(target: &str) -> Option<&str> {
         return None;
     }
     let path = unwrapped.split(['#', '?']).next().unwrap_or("");
-    if path.is_empty() {
-        None
-    } else {
-        Some(path)
-    }
+    if path.is_empty() { None } else { Some(path) }
 }
 
 /// Lexically resolves `rel_target` relative to `base_file`'s parent directory

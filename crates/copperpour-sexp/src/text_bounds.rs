@@ -39,9 +39,9 @@
 //! sheet pins, labels' own fields and private fields are not measured.
 //! [`free_note_bounds`] covers plain sheet notes separately.
 
-use crate::geometry::{round6, transform_pin, PinTransform};
+use crate::geometry::{PinTransform, round6, transform_pin};
 use crate::parser::SexpNode;
-use crate::schematic::{find_lib_symbol, parse_at, symbol_instance, LabelKind, SymbolBounds};
+use crate::schematic::{LabelKind, SymbolBounds, find_lib_symbol, parse_at, symbol_instance};
 
 /// The printable ASCII glyphs of `common/newstroke_font.cpp`, from space to
 /// `~`, in 21sts of the text size: each one's advance, read off the first two
@@ -341,11 +341,7 @@ enum Script {
 impl Script {
     /// The size it draws at: 0.8 in a sub- or superscript.
     fn scale(self) -> f64 {
-        if self == Script::Line {
-            1.0
-        } else {
-            0.8
-        }
+        if self == Script::Line { 1.0 } else { 0.8 }
     }
 }
 
@@ -1576,9 +1572,11 @@ mod tests {
         for text in ["", " ", "{space}\n{space}"] {
             let text = text.replace('\n', "\\n");
             let source = format!(r#"(text "{text}" (at 0 0 0) (effects (font (size 1.27 1.27))))"#);
-            assert!(free_note_bounds(&parse_sexp(&source).unwrap())
-                .unwrap()
-                .is_none());
+            assert!(
+                free_note_bounds(&parse_sexp(&source).unwrap())
+                    .unwrap()
+                    .is_none()
+            );
         }
         for text in ["V_{OUT}", "~{RST}", "x^{2}"] {
             let source = format!(r#"(text "{text}" (at 0 0 0) (effects (font (size 1.27 1.27))))"#);

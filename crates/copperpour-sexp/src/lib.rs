@@ -18,21 +18,21 @@ pub mod transaction;
 pub mod writer;
 
 pub use command::{
-    commit_command, prepare_command, DocumentRevision, ItemAnchor, ItemChange, ItemId,
-    SchematicCommand, TransactionOutcome,
+    DocumentRevision, ItemAnchor, ItemChange, ItemId, SchematicCommand, TransactionOutcome,
+    commit_command, prepare_command,
 };
 pub use error::{DocumentReadError, SexpError, TransactionConflictKind};
-pub use geometry::{transform_direction, transform_pin, PinTransform};
-pub use parser::{parse_sexp, SexpNode};
+pub use geometry::{PinTransform, transform_direction, transform_pin};
+pub use parser::{SexpNode, parse_sexp};
 pub use prettify::prettify;
 pub use transaction::{
-    abandon_file_transaction, commit_file_transaction, inspect_file_transactions,
-    recover_file_transaction, recover_file_transactions, try_commit_file_transaction,
     AbandonedTransaction, FileTransition, RecoveryOutcome, TransactionCommit, TransactionFailure,
-    TransactionStatus, TransactionTargetState, TransactionTargetStatus,
+    TransactionStatus, TransactionTargetState, TransactionTargetStatus, abandon_file_transaction,
+    commit_file_transaction, inspect_file_transactions, recover_file_transaction,
+    recover_file_transactions, try_commit_file_transaction,
 };
 pub use writer::{
-    apply_edits, lock_folder_exclusive, read_consistent, read_consistent_with_stage,
-    remove_if_unchanged, transact_atomic, write_atomic, write_atomic_if_unchanged,
-    write_new_atomic, write_new_atomic_verified, FolderLock, SexpEdit,
+    FolderLock, SexpEdit, apply_edits, lock_folder_exclusive, read_consistent,
+    read_consistent_with_stage, remove_if_unchanged, transact_atomic, write_atomic,
+    write_atomic_if_unchanged, write_new_atomic, write_new_atomic_verified,
 };

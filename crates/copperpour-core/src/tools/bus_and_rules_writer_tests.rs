@@ -8,7 +8,7 @@
 //! (see its README), whose R1 the fan-out case connects.
 
 use crate::tools::project_file_writer_tests::{body_of, handler_talking_to, served_call, text_of};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const SHEET: &str = concat!(
@@ -481,8 +481,8 @@ async fn set_layer_constraints_migrates_legacy_konnect_rules_through_served_disp
 }
 
 #[tokio::test]
-async fn set_layer_constraints_refuses_comment_only_rules_file_through_served_dispatch_without_report(
-) {
+async fn set_layer_constraints_refuses_comment_only_rules_file_through_served_dispatch_without_report()
+ {
     let dir = tempfile::tempdir().unwrap();
     let board = dir.path().join("board.kicad_pcb");
     std::fs::copy(

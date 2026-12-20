@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::error::{Result, SchematicLoadError};
-use crate::sexp::{atom, parser, qstr, tagged, writer, SexpNode};
+use crate::sexp::{SexpNode, atom, parser, qstr, tagged, writer};
 use crate::types::{At, ChangeSet};
 
 use label::{

@@ -30,8 +30,8 @@ use crate::tool;
 use crate::tools::footprint_graphics::point_schema;
 use crate::tools::pcb_board_outline::{beyond_board_limit, board_coordinate_nm, mm_text};
 use crate::tools::{
-    get_path, invalid_arg, ipc_failure_result, with_bound_board_ipc_classified, BoardAccess,
-    BoardBinding, ContextInternals, ToolContext, ToolDef,
+    BoardAccess, BoardBinding, ContextInternals, ToolContext, ToolDef, get_path, invalid_arg,
+    ipc_failure_result, with_bound_board_ipc_classified,
 };
 use copperpour_ipc::builders::{self, any_is, nm_to_mm, pack_any};
 use copperpour_ipc::client::{IpcItemCreation, IpcOutcomeUnknown, KiCadIpcClient};
@@ -40,7 +40,7 @@ use copperpour_ipc::{IpcEnabledLayers, IpcNet};
 use kiapi::board::types::{BoardLayer, ViaType};
 use kiapi::common::types::{DocumentSpecifier, Vector2};
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -1105,8 +1105,7 @@ fn net_text(net: &str) -> String {
 
 // ─── The refusals ─────────────────────────────────────────────────────────────
 
-const STALE_PLAN: &str =
-    "The plan revision is stale: the plan, the board's nets or layers, or the board KiCad \
+const STALE_PLAN: &str = "The plan revision is stale: the plan, the board's nets or layers, or the board KiCad \
      holds changed since the dry run. Nothing was written; run the dry run again and apply \
      its plan_revision.";
 
@@ -1285,7 +1284,7 @@ fn apply_live(
     let kiids = match (committed, unapplied) {
         (Ok(kiids), _) => kiids,
         (Err(error), Some(answer)) => {
-            return Ok(dropped(client, document, board_path, error, answer))
+            return Ok(dropped(client, document, board_path, error, answer));
         }
         (Err(error), None) => return Err(error),
     };
@@ -1297,7 +1296,7 @@ fn apply_live(
                 board_path,
                 format!("the batch was committed but could not be read back ({error:#})"),
                 &kiids,
-            ))
+            ));
         }
     };
     let stored = match read_back(&requested, &kiids, &items) {
@@ -2223,7 +2222,7 @@ mod served_tests {
     use kiapi::common::commands as command;
     use kiapi::common::{ApiRequest, ApiResponse, ApiResponseStatus, ApiStatusCode};
     use prost::Message;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::collections::BTreeSet;
     use std::sync::{Arc, Mutex};
 
@@ -2734,10 +2733,12 @@ mod served_tests {
         );
         assert_eq!(answer["vias"][1]["net"], "NET_D");
         assert_eq!(answer["vias"][1]["net_code"], 4);
-        assert!(answer["plan_revision"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256:"));
+        assert!(
+            answer["plan_revision"]
+                .as_str()
+                .unwrap()
+                .starts_with("sha256:")
+        );
         kicad.assert_untouched();
     }
 
@@ -3131,10 +3132,12 @@ mod served_tests {
         let (is_error, answer) = kicad.apply(&clear_batch()).await;
         assert!(is_error, "{answer}");
         assert_eq!(kind(&answer), "plan_blocked");
-        assert!(answer["error"]["reasons"][0]
-            .as_str()
-            .unwrap()
-            .starts_with("tracks[0]: "));
+        assert!(
+            answer["error"]["reasons"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("tracks[0]: ")
+        );
         assert_eq!(kicad.count("EndCommit:drop"), 1);
         assert_eq!(kicad.count("EndCommit:commit"), 0);
         assert!(kicad.on_board().is_empty());

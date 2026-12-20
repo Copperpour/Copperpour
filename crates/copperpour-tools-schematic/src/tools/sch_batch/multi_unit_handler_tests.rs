@@ -1,6 +1,6 @@
 use super::*;
 use crate::tools::{ServerConfig, ToolContext};
-use copperpour_sexp::schematic::{extract_symbol_instances, read_schematic, SymbolInstance};
+use copperpour_sexp::schematic::{SymbolInstance, extract_symbol_instances, read_schematic};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -105,9 +105,11 @@ async fn batch_edit_updates_every_ecc83_unit() {
         .collect();
     assert_eq!(units.len(), 3);
     assert!(units.iter().all(|instance| instance.value == "ECC83-TEST"));
-    assert!(units
-        .iter()
-        .all(|instance| instance.footprint == "Package_DIP:DIP-9_W7.62mm"));
+    assert!(
+        units
+            .iter()
+            .all(|instance| instance.footprint == "Package_DIP:DIP-9_W7.62mm")
+    );
     assert_eq!(
         after
             .iter()
@@ -297,15 +299,21 @@ async fn batch_edit_rejects_non_string_reference_and_duplicate_assignments() {
     assert_eq!(result["created_unit_copies"], 0);
     assert_eq!(result["updated_unit_copies"], 3);
     let errors = result["errors"].as_array().unwrap();
-    assert!(errors
-        .iter()
-        .any(|error| error.as_str().unwrap().contains("must have a string value")));
-    assert!(errors
-        .iter()
-        .any(|error| error.as_str().unwrap().contains("cannot be edited")));
-    assert!(errors
-        .iter()
-        .any(|error| error.as_str().unwrap().contains("Duplicate assignment")));
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.as_str().unwrap().contains("must have a string value"))
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.as_str().unwrap().contains("cannot be edited"))
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.as_str().unwrap().contains("Duplicate assignment"))
+    );
 
     let committed = std::fs::read_to_string(schematic.path()).unwrap();
     assert_eq!(

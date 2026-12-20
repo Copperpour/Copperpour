@@ -3,13 +3,13 @@
 //! verified read-back commit every sheet mutation goes through.
 
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
-use crate::tools::{invalid_arg, project_name_for, TopLevelSheet};
+use crate::tools::{TopLevelSheet, invalid_arg, project_name_for};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
-    commit_command, commit_file_transaction, parse_sexp, prepare_command, read_consistent,
-    FileTransition, ItemId, SchematicCommand,
+    FileTransition, ItemId, SchematicCommand, commit_command, commit_file_transaction, parse_sexp,
+    prepare_command, read_consistent,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -632,7 +632,7 @@ pub(super) fn commit_verified_sheet_mutation_from_base(
             return Ok(Some(sheet_precommit_refusal(
                 path,
                 format!("prospective schematic is not readable: {error}"),
-            )))
+            )));
         }
     };
     if let Err(reason) = verify_sheet_mutation(&prospective, intent, "prospective") {
@@ -653,7 +653,7 @@ pub(super) fn commit_verified_sheet_mutation_from_base(
                 path,
                 operation,
                 format!("The committed schematic could not be loaded: {error}"),
-            )))
+            )));
         }
     };
     if let Err(reason) = verify_sheet_mutation(&committed, intent, "post-commit") {

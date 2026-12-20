@@ -1,14 +1,14 @@
-use super::graph::Edge;
 use super::Selection;
+use super::graph::Edge;
 use crate::tools::sch_block_placement::{
     inventory::{Inventory, Point},
     topology::{Island, Terminal, Topology},
 };
-use crate::tools::sch_connectivity::{redraw_net_graph, same_schematic_point, NetRoot};
+use crate::tools::sch_connectivity::{NetRoot, redraw_net_graph, same_schematic_point};
 use crate::tools::sch_wire_runs::measure_wire_runs;
-use copperpour_sexp::schematic::{extract_labels, parse_at, Label, Wire};
 use copperpour_sexp::SexpNode;
-use serde_json::{json, Value};
+use copperpour_sexp::schematic::{Label, Wire, extract_labels, parse_at};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Boundary<'a> {

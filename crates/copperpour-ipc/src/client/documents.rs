@@ -486,7 +486,7 @@ fn select_requested_board(
                     .iter()
                     .map(|index| board_document_label(&documents[*index]))
                     .collect(),
-            })
+            });
         }
     }
 
@@ -541,10 +541,10 @@ fn board_document_identity(
     let filename = match document.identifier.as_ref() {
         Some(Identifier::BoardFilename(filename)) => filename,
         Some(Identifier::LibId(_)) => {
-            return Err("a PCB document identified by a library id".to_string())
+            return Err("a PCB document identified by a library id".to_string());
         }
         Some(Identifier::SheetPath(_)) => {
-            return Err("a PCB document identified by a sheet path".to_string())
+            return Err("a PCB document identified by a sheet path".to_string());
         }
         None => return Err("a PCB document that reports no identifier".to_string()),
     };
@@ -563,7 +563,7 @@ fn board_document_identity(
             _ => {
                 return Err(format!(
                     "the bare filename '{filename}' with no project directory"
-                ))
+                ));
             }
         }
     };
@@ -1301,8 +1301,17 @@ impl KiCadIpcClient {
         document: kiapi::common::types::DocumentSpecifier,
         block: &TitleBlock,
     ) -> Result<()> {
-        let [comment1, comment2, comment3, comment4, comment5, comment6, comment7, comment8, comment9] =
-            block.comments.clone();
+        let [
+            comment1,
+            comment2,
+            comment3,
+            comment4,
+            comment5,
+            comment6,
+            comment7,
+            comment8,
+            comment9,
+        ] = block.comments.clone();
         let cmd = kiapi::common::commands::SetTitleBlockInfo {
             document: Some(document),
             title_block: Some(kiapi::common::types::TitleBlockInfo {
@@ -1604,11 +1613,10 @@ mod document_path_tests {
 
     #[test]
     fn a_relative_project_path_is_not_an_identity() {
-        assert!(board_document_identity(&board_document(
-            "controller.kicad_pcb",
-            Some("controller")
-        ))
-        .is_err());
+        assert!(
+            board_document_identity(&board_document("controller.kicad_pcb", Some("controller")))
+                .is_err()
+        );
     }
 
     #[test]
@@ -1628,9 +1636,11 @@ mod document_path_tests {
             }),
         };
 
-        assert!(board_document_identity(&document)
-            .expect_err("no identifier")
-            .contains("no identifier"));
+        assert!(
+            board_document_identity(&document)
+                .expect_err("no identifier")
+                .contains("no identifier")
+        );
     }
 
     /// A PCB document identified as something other than a board filename is

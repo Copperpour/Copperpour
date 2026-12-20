@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::live_board::{editor_lock, EditorLock};
+use super::live_board::{EditorLock, editor_lock};
 
 #[derive(Clone, Default)]
 pub struct BoardSessionMemory {

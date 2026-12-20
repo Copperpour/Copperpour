@@ -6,23 +6,23 @@
 //! with the full 27-toolset registry and core hooks (guidance, runtime info,
 //! issue reporting, stdio reload).
 
-use super::error::{extract_error_kind, ToolErrorKind};
+use super::error::{ToolErrorKind, extract_error_kind};
 use super::protocol::*;
 use super::server::McpServerState;
 use crate::hooks::{GuidanceProbe, NoopServerHooks, ResourceRequestError, ServerHooks};
-use crate::observability::{new_call_id, unix_ms, CallObserver, CallRecord, CallStatus};
+use crate::observability::{CallObserver, CallRecord, CallStatus, new_call_id, unix_ms};
 use crate::outcome::OutcomeStatus;
-use crate::router::{call_tool_policy, DynamicCatalogue, ReloadControl, ReloadPlan, ToolRouter};
+use crate::router::{DynamicCatalogue, ReloadControl, ReloadPlan, ToolRouter, call_tool_policy};
 #[cfg(any(test, all(feature = "test-support", unix)))]
 use crate::tools::ContextInternals;
 use crate::tools::{ContextFlavor, ServerConfig, Standalone, ToolContext, ToolDef};
 use axum::response::sse::Event;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{RwLock, mpsc};
 use tracing::{debug, info, warn};
 
 // Keep existing target-specific RUST_LOG and log_level directives working.

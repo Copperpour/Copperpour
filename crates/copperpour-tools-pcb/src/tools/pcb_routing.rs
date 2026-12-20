@@ -6,7 +6,7 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source;
-use crate::tools::{invalid_arg, opt_positive_f64, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, invalid_arg, opt_positive_f64};
 use serde_json::json;
 
 macro_rules! ipc {
@@ -20,7 +20,7 @@ macro_rules! ipc {
         {
             Ok(BoardBinding::Bound(v)) => v,
             Ok(BoardBinding::Unserved { absence, message }) => {
-                return Ok(crate::tools::ipc_unserved_result(absence, &message))
+                return Ok(crate::tools::ipc_unserved_result(absence, &message));
             }
             Err(failure) => return Ok(crate::tools::ipc_failure_result(failure)),
         }
@@ -662,6 +662,5 @@ async fn handle_add_copper_pour(
 }
 
 #[cfg(test)]
-pub const EXPECTED_ROUTING_REFILL_REMEDY: &str =
-    "This tool does not refill zones. If the board has copper zones, refill them \
+pub const EXPECTED_ROUTING_REFILL_REMEDY: &str = "This tool does not refill zones. If the board has copper zones, refill them \
      (refill_zones, or run_drc with refill_zones and sync_live_board) before judging DRC.";

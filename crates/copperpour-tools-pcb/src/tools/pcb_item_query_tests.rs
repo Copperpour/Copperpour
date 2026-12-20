@@ -51,8 +51,9 @@ macro_rules! query_capture {
 
 /// The query board: a board's drawings, two points, a track and a group
 /// (`pcb_item_query_kicad10/README.md`).
-const QUERY_BOARD: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/pcb_item_query_kicad10/pcb_item_query_kicad10.kicad_pcb");
+const QUERY_BOARD: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/pcb_item_query_kicad10/pcb_item_query_kicad10.kicad_pcb"
+);
 const QUERY_ITEMS: [&[u8]; 4] = [
     query_capture!("shapes.ipc.bin"),
     query_capture!("points.ipc.bin"),

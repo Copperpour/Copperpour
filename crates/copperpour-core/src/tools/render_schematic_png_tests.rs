@@ -1,10 +1,10 @@
 use crate::issue_reporting::PendingReport;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::{isolated_issue_reporter, served_call};
-use crate::tools::cli::test_support::write_script;
 use crate::tools::ServerConfig;
+use crate::tools::cli::test_support::write_script;
 use copperpour_tool_api::test_support::result_json;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -178,10 +178,12 @@ async fn cli_refusals_write_no_png_and_capture_no_report() {
     let absent = case.dir.path().join("no-such-kicad-cli");
     let body = refusal(&absent, args.clone(), "plan_blocked", "Install KiCad 10").await;
     assert_eq!(body["error"]["operation"], TOOL);
-    assert!(body["error"]["reasons"][0]
-        .as_str()
-        .unwrap()
-        .contains(absent.to_str().unwrap()));
+    assert!(
+        body["error"]["reasons"][0]
+            .as_str()
+            .unwrap()
+            .contains(absent.to_str().unwrap())
+    );
 
     let cli = case.failing_cli(3, "Failed to load schematic");
     let body = refusal(
@@ -200,10 +202,12 @@ async fn cli_refusals_write_no_png_and_capture_no_report() {
     let cli = case.failing_cli(2, "Unexpected failure");
     let (body, captured) = served(&cli, args, true).await;
     assert_eq!(body["error"]["kind"], "handler_error", "{body}");
-    assert!(body["message"]
-        .as_str()
-        .unwrap()
-        .contains("Unexpected failure"));
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Unexpected failure")
+    );
     assert_eq!(captured.len(), 1, "{captured:?}");
     assert_eq!(captured[0].payload.tool.as_deref(), Some(TOOL));
     case.assert_preserved();

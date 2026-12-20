@@ -3,15 +3,15 @@
 //! commit they share.
 
 use super::create::paper_dimensions;
-use super::sheet_files::{parent_dir, MAX_HIERARCHY_DEPTH};
+use super::sheet_files::{MAX_HIERARCHY_DEPTH, parent_dir};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tools::title_block_args::{self, TitleBlockUpdate};
-use crate::tools::{get_path, invalid_arg, opt_str, require_str, ToolContext};
+use crate::tools::{ToolContext, get_path, invalid_arg, opt_str, require_str};
 use copperpour_sexp::schematic::sheet_files;
 use copperpour_sexp::title_block::TitleBlock;
 use copperpour_sexp::writer::{read_consistent, write_atomic_if_unchanged};
-use copperpour_sexp::{commit_file_transaction, parse_sexp, FileTransition};
-use serde_json::{json, Value};
+use copperpour_sexp::{FileTransition, commit_file_transaction, parse_sexp};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 

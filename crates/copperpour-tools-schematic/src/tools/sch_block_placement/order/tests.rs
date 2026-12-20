@@ -1,6 +1,6 @@
 use super::super::tests::Sheet;
 use super::*;
-use crate::tools::sch_analysis::{overlap_findings, OVERLAP_TOLERANCE};
+use crate::tools::sch_analysis::{OVERLAP_TOLERANCE, overlap_findings};
 use crate::tools::sch_block_placement::poses::MIN_WIRE;
 use crate::tools::sch_pin_contacts::pin_contact_findings;
 use copperpour_sexp::geometry::round6;
@@ -714,9 +714,11 @@ async fn block_order_improves_reversed_chain_without_writing() {
     assert_eq!(report["comparison"]["verdict"], "improved");
     let ignored = report["ignored_edges"].as_array().unwrap();
     assert_eq!(ignored.len(), 2);
-    assert!(ignored
-        .iter()
-        .all(|edge| edge["reason"] == "power_or_ground"));
+    assert!(
+        ignored
+            .iter()
+            .all(|edge| edge["reason"] == "power_or_ground")
+    );
     let input = report["nodes"]
         .as_array()
         .unwrap()
@@ -963,7 +965,9 @@ async fn block_order_refuses_a_route_through_a_foreign_label() {
     let attachments = json!([{"at_mm": [180.34, 88.9], "kind": "junction"}]);
     assert_blocked(
         &report,
-        &format!("U1 to U2: foreign_joins: label F at (107.95, 88.9) on net F; retained attachments: {attachments}"),
+        &format!(
+            "U1 to U2: foreign_joins: label F at (107.95, 88.9) on net F; retained attachments: {attachments}"
+        ),
     );
 }
 

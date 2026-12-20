@@ -6,9 +6,9 @@
 
 use crate::mcp::error::ToolErrorKind;
 use crate::tools::extension_is;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Serialize;
-use serde_json::{json, Map, Number, Value};
+use serde_json::{Map, Number, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -16,7 +16,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
-use tokio::time::{timeout, Instant};
+use tokio::time::{Instant, timeout};
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -699,8 +699,7 @@ async fn check_route_java(jar: &Path, java: &Path) -> Result<()> {
 }
 
 /// Why a negative `router_settings` number is refused.
-pub(crate) const NEGATIVE_SETTING: &str =
-    "must not be negative: Freerouting takes a negative cost, count or distance without a \
+pub(crate) const NEGATIVE_SETTING: &str = "must not be negative: Freerouting takes a negative cost, count or distance without a \
      warning and routes with it, and none of its settings has a meaning below zero";
 
 /// Every number below zero that `router_settings` would send, as its path
@@ -856,8 +855,7 @@ pub(crate) fn threshold_read_as_fraction(percent: f64) -> bool {
 }
 
 /// Why a threshold for which [`threshold_read_as_fraction`] holds is refused.
-pub(crate) const THRESHOLD_READ_AS_FRACTION: &str =
-    "above 0 and below 0.1 is refused: Freerouting reads such a value as a fraction and \
+pub(crate) const THRESHOLD_READ_AS_FRACTION: &str = "above 0 and below 0.1 is refused: Freerouting reads such a value as a fraction and \
      multiplies it by 100, so 0.05 would run as 5%. Pass 0, or a percentage of at least 0.1";
 
 /// The overall timeout for routing alone, when `optimize_seconds` is not given.
@@ -2697,7 +2695,9 @@ done
         assert_eq!(std::fs::read_to_string(&temporary).unwrap(), "(board 4)");
         assert_eq!(
             calls,
-            ["poll", "download", "poll", "download", "poll", "download", "poll", "download"],
+            [
+                "poll", "download", "poll", "download", "poll", "download", "poll", "download"
+            ],
             "no cancel_job"
         );
     }
@@ -2969,7 +2969,7 @@ done
     #[cfg(unix)]
     #[test]
     fn served_route_blocks_at_the_overall_timeout_without_a_board() {
-        use copperpour_tool_api::test_support::{result_json, served_call, RecordingCaptureSink};
+        use copperpour_tool_api::test_support::{RecordingCaptureSink, result_json, served_call};
 
         let temp = tempfile::tempdir().unwrap();
         let jar = super::super::test_java_25_jar(temp.path());
@@ -3020,9 +3020,11 @@ done
         assert!(message.contains("last stderr line"), "{message}");
         let log = temp.path().join("board.freerouting.log");
         assert!(message.contains(&log.display().to_string()), "{message}");
-        assert!(std::fs::read_to_string(log)
-            .unwrap()
-            .contains("banner line 1"));
+        assert!(
+            std::fs::read_to_string(log)
+                .unwrap()
+                .contains("banner line 1")
+        );
         assert!(!ses.exists());
         assert!(temporary_ses_left(temp.path()).is_empty());
         assert!(captured.is_empty(), "{captured:?}");
@@ -3762,9 +3764,11 @@ done
                 "scoring": { "via_costs": 80 }
             })
         );
-        assert!(std::fs::read_to_string(&calls)
-            .unwrap()
-            .contains("start_job"));
+        assert!(
+            std::fs::read_to_string(&calls)
+                .unwrap()
+                .contains("start_job")
+        );
         assert_eq!(evidence.final_state, "COMPLETED");
         assert!(evidence.settings_checked);
         assert_eq!(
@@ -3808,9 +3812,11 @@ done
 
         assert_eq!(evidence.final_state, "COMPLETED");
         assert!(evidence.settings_checked);
-        assert!(std::fs::read_to_string(&calls)
-            .unwrap()
-            .contains("start_job"));
+        assert!(
+            std::fs::read_to_string(&calls)
+                .unwrap()
+                .contains("start_job")
+        );
     }
 
     /// A server without get_effective_settings cannot say what took: the job
@@ -4092,9 +4098,11 @@ done"#,
             evidence.project_rules_not_applied,
             ["hole_to_hole_um: not a Freerouting setting"]
         );
-        assert!(std::fs::read_to_string(&calls)
-            .unwrap()
-            .contains("start_job"));
+        assert!(
+            std::fs::read_to_string(&calls)
+                .unwrap()
+                .contains("start_job")
+        );
     }
 
     /// The project has the same rule: what the caller asked for is still
@@ -4133,9 +4141,11 @@ done"#,
             message.contains("copper_to_edge_clearance_um: sent 300.0, effective 250.0"),
             "{message}"
         );
-        assert!(!std::fs::read_to_string(&calls)
-            .unwrap()
-            .contains("start_job"));
+        assert!(
+            !std::fs::read_to_string(&calls)
+                .unwrap()
+                .contains("start_job")
+        );
     }
 
     /// A JAR without `update_job_settings` routes as it did before project
@@ -5120,9 +5130,11 @@ done
         let started = Instant::now();
         let at = |seconds| started + Duration::from_secs(seconds);
 
-        assert!(progress
-            .next_message("RUNNING", &details, started, at(5))
-            .is_some());
+        assert!(
+            progress
+                .next_message("RUNNING", &details, started, at(5))
+                .is_some()
+        );
         assert_eq!(
             progress.missed_poll_message(1, started, at(35)),
             "Freerouting not answering, 1/10 polls missed in a row (0m35s)"
@@ -5374,13 +5386,19 @@ done
         let mut progress = JobProgress::new("933480eb");
         progress.log = Some(path.clone());
 
-        append_to_log(&path, "2026-10-30 00:41:02.000 INFO   [933480] Auto-routing pass #8 on board 'a' was completed in 16.00 seconds with score 964.79 (4 unrouted and 218 violations), using 1.00 CPU seconds.\n");
+        append_to_log(
+            &path,
+            "2026-10-30 00:41:02.000 INFO   [933480] Auto-routing pass #8 on board 'a' was completed in 16.00 seconds with score 964.79 (4 unrouted and 218 violations), using 1.00 CPU seconds.\n",
+        );
         progress.read_log();
         assert_eq!(progress.unrouted, Some(4));
 
         // The optimizer completes the board, then one of its passes writes
         // 1.3 MB of DEBUG lines before the next poll: more than any fixed tail.
-        append_to_log(&path, "2026-10-30 00:56:24.082 INFO   [933480] Optimizer pass #3: optimizer score 119.14 -> 116.76 (REGRESSED, -1.9974%), router score: 979.51, incomplete connections: 0, clearance violations: 220.\n");
+        append_to_log(
+            &path,
+            "2026-10-30 00:56:24.082 INFO   [933480] Optimizer pass #3: optimizer score 119.14 -> 116.76 (REGRESSED, -1.9974%), router score: 979.51, incomplete connections: 0, clearance violations: 220.\n",
+        );
         let debug = "2026-10-30 00:58:00.000 DEBUG  [933480]   Net 'SCK2' has 4 incomplete(s)\n";
         append_to_log(
             &path,
@@ -5410,8 +5428,14 @@ done
         let mut progress = JobProgress::new("933480eb");
         progress.log = Some(path.clone());
 
-        append_to_log(&path, "2026-10-30 00:56:24.082 INFO   [933480] Optimizer pass #3: optimizer score 119.14 -> 116.76 (REGRESSED, -1.9974%), router score: 979.51, incomplete connections: 0, clearance violations: 220.\n");
-        append_to_log(&path, "2026-10-30 01:01:05.787 INFO   [933480] Optimizer pass #4: optimizer score 119.14 -> 119.14 (UNCHANGED, 0.0000%), router score: 979.51, incomplete ");
+        append_to_log(
+            &path,
+            "2026-10-30 00:56:24.082 INFO   [933480] Optimizer pass #3: optimizer score 119.14 -> 116.76 (REGRESSED, -1.9974%), router score: 979.51, incomplete connections: 0, clearance violations: 220.\n",
+        );
+        append_to_log(
+            &path,
+            "2026-10-30 01:01:05.787 INFO   [933480] Optimizer pass #4: optimizer score 119.14 -> 119.14 (UNCHANGED, 0.0000%), router score: 979.51, incomplete ",
+        );
         progress.read_log();
         assert_eq!(
             progress.activity.as_deref(),
@@ -5434,7 +5458,10 @@ done
 
         let debug = "2026-10-30 00:40:00.000 DEBUG  [933480]   Net 'SCK2' has 4 incomplete(s)\n";
         append_to_log(&path, &debug.repeat(100));
-        append_to_log(&path, "2026-10-30 00:41:02.000 INFO   [933480] Auto-routing pass #8 on board 'a' was completed in 16.00 seconds with score 964.79 (4 unrouted and 218 violations), using 1.00 CPU seconds.\n");
+        append_to_log(
+            &path,
+            "2026-10-30 00:41:02.000 INFO   [933480] Auto-routing pass #8 on board 'a' was completed in 16.00 seconds with score 964.79 (4 unrouted and 218 violations), using 1.00 CPU seconds.\n",
+        );
         // Ends inside a line: what is kept of it belongs to this file only.
         append_to_log(
             &path,
@@ -5898,9 +5925,11 @@ done
         assert!(arguments.contains(&"--api_server-endpoints=http://127.0.0.1:37864"));
         assert!(arguments.contains(&"--mcp_server.authentication.enabled=false"));
         assert!(arguments.contains(&"--mcp_server-endpoints=http://127.0.0.1:37964"));
-        assert!(!arguments
-            .iter()
-            .any(|argument| argument.contains("0.0.0.0")));
+        assert!(
+            !arguments
+                .iter()
+                .any(|argument| argument.contains("0.0.0.0"))
+        );
     }
 
     #[test]

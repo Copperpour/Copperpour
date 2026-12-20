@@ -4,16 +4,17 @@ use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::model_3d::{self, BoxSolid};
 use crate::step_reader::{self, StepError};
 use crate::tool;
-use crate::tools::{get_path, invalid_arg, require_f64, require_str, ToolContext, ToolDef};
-use copperpour_sexp::{parse_sexp, SexpNode};
-use serde_json::{json, Value};
+use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, require_f64, require_str};
+use copperpour_sexp::{SexpNode, parse_sexp};
+use serde_json::{Value, json};
 use std::path::Path;
 
 pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     let dimension = json!({"type":"number","minimum":0.001,"maximum":10000});
     let coordinate = json!({"type":"number","minimum":-10000,"maximum":10000});
     let color = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1},"description":"RGB components from 0 to 1"});
-    let mut tools = vec![tool!("create_3d_model",
+    let mut tools = vec![tool!(
+        "create_3d_model",
         "Create a new AP214 STEP approximation from axis-aligned body and pin-row boxes, in millimetres with X right, Y up, Z above the PCB surface. No CAD kernel, network or KiCad runtime is required. Body dimensions are explicit or read from an unambiguous axis-aligned rectangular F.Fab outline in a saved .kicad_mod (F.CrtYd only if F.Fab has no outline). Does not modify or attach to the footprint. Refuses existing output paths; parent directory must exist. Separate solids are not fused and are not a manufacturing-accurate model.",
         json!({"type":"object","properties":{
             "output":{"type":"string","description":"New .step or .stp file; existing paths are refused"},
@@ -32,7 +33,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                 "color":color
             },"required":["axis","count","pitch_mm","width_mm","length_mm","height_mm","center_x_mm","center_y_mm"]}}
         },"required":["output","body"]}),
-        |args,ctx| async move { handle_create_3d_model(args,ctx).await })];
+        |args, ctx| async move { handle_create_3d_model(args, ctx).await }
+    )];
     tools.push(get_3d_model_info_tool());
     tools
 }
@@ -253,7 +255,7 @@ fn rectangle_on_layer(root: &SexpNode, layer: &str) -> Result<Option<Rectangle>,
             Some("fp_arc" | "fp_circle" | "fp_poly" | "fp_curve") => {
                 return Err(format!(
                     "{layer} has unsupported non-rectangular outline graphics"
-                ))
+                ));
             }
             _ => {}
         }
@@ -566,7 +568,7 @@ where
                 &path,
                 "Create 3D model",
                 error.to_string(),
-            ))
+            ));
         }
         Err(error) => return Err(error),
     }
@@ -851,10 +853,12 @@ mod tests {
             body["transform"]["scale"],
             json!({ "x": 1.2, "y": 1.0, "z": 1.0 })
         );
-        assert!(body["coordinate_frames"]["footprint_2d"]
-            .as_str()
-            .unwrap()
-            .contains("y_2d = -y_3d"));
+        assert!(
+            body["coordinate_frames"]["footprint_2d"]
+                .as_str()
+                .unwrap()
+                .contains("y_2d = -y_3d")
+        );
         // Negative zero echoed in transform is normalized to +0.0.
         let body = err_body(
             call(json!({ "path": step_path, "offset": { "x": -0.0 } }))

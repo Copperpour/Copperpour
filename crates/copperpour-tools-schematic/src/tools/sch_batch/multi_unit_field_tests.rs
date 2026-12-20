@@ -1,6 +1,6 @@
 use super::set_property_value;
 use crate::tools::find_all_symbol_instance_blocks;
-use copperpour_sexp::writer::{apply_edits, SexpEdit};
+use copperpour_sexp::writer::{SexpEdit, apply_edits};
 
 /// A 3-unit part plus an unrelated single-unit part. Every unit repeats the
 /// reference and carries its own copy of the shared fields, which is how

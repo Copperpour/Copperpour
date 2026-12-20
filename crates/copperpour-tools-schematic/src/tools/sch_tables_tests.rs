@@ -1,6 +1,6 @@
 use super::*;
-use crate::tools::sch_texts::fault;
 use crate::tools::ServerConfig;
+use crate::tools::sch_texts::fault;
 use copperpour_sexp::writer::{find_balanced_block, find_block_starts};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -592,9 +592,11 @@ fn symbols_are_found_under_the_projects_root_uuid() {
         .map(|(_, reference)| reference.as_str())
         .collect();
     assert_eq!(named, ["R1", "R2"]);
-    assert!(references
-        .iter()
-        .all(|(path, _)| path.starts_with(&format!("/{root}/"))));
+    assert!(
+        references
+            .iter()
+            .all(|(path, _)| path.starts_with(&format!("/{root}/")))
+    );
 }
 
 /// A sheet of the hierarchy that cannot be read, or is missing, is the

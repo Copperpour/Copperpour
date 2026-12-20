@@ -4,9 +4,9 @@
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{invalid_arg, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, invalid_arg};
 use copperpour_sexp::writer::{find_direct_child_blocks, quote_string};
-use copperpour_sexp::{parse_sexp, SexpError, SexpNode};
+use copperpour_sexp::{SexpError, SexpNode, parse_sexp};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -164,7 +164,9 @@ async fn handle_rename_footprint<F: crate::tools::ContextFlavor>(
             && copperpour_sexp::read_consistent(&new_path).is_ok_and(|text| text == renamed.text);
         if !interrupted {
             let reason = if taken == new_name {
-                format!("a footprint '{new_name}' is already in the library; rename_footprint does not overwrite one")
+                format!(
+                    "a footprint '{new_name}' is already in the library; rename_footprint does not overwrite one"
+                )
             } else {
                 format!(
                     "the library has a footprint '{taken}', which differs only in case; both \
@@ -202,7 +204,7 @@ async fn handle_rename_footprint<F: crate::tools::ContextFlavor>(
             return Ok(super::revision_conflict_result(&new_path, OPERATION));
         }
         Err(SexpError::ReadbackMismatch { path }) => {
-            return Ok(super::readback_mismatch_result(&path, OPERATION))
+            return Ok(super::readback_mismatch_result(&path, OPERATION));
         }
         Err(error) => return Err(error.into()),
     }
@@ -327,7 +329,7 @@ fn rewrite_case_only(
             });
         }
         Err(SexpError::ReadbackMismatch { path }) => {
-            return Ok(super::readback_mismatch_result(&path, OPERATION))
+            return Ok(super::readback_mismatch_result(&path, OPERATION));
         }
         Err(error) => {
             return Ok(super::mutation_outcome_uncertain(
@@ -337,7 +339,7 @@ fn rewrite_case_only(
                     "the file is renamed to '{new_name}.kicad_mod', but it still holds the name \
                      '{old_name}' ({error}); call rename_footprint again to finish"
                 ),
-            ))
+            ));
         }
     }
     let mut body = answer_body(library, old_name, new_name, renamed);

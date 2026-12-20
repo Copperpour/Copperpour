@@ -213,10 +213,12 @@ async fn batch_field_placements_report_local_refusals_and_keep_successful_siblin
     }
     assert_eq!(placement(&after, "R1", 1, "Value")["rotation"], 90.0);
     let components = extract_symbol_instances(&parse_sexp(&after).unwrap());
-    assert!(components
-        .iter()
-        .filter(|s| s.reference == "U1")
-        .all(|s| s.value != "Must not change"));
+    assert!(
+        components
+            .iter()
+            .filter(|s| s.reference == "U1")
+            .all(|s| s.value != "Must not change")
+    );
 }
 
 #[tokio::test]
@@ -444,14 +446,18 @@ async fn style_from_rename_writes_and_counts_only_the_bound_unit() {
     let note = &body["units"][0]["field_placements"]["Note"];
     assert_eq!(note["x"], 160.42);
     assert_eq!(note["bold"], true);
-    assert!(body["changes"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("Reference placement (1 unit(s))")));
+    assert!(
+        body["changes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Reference placement (1 unit(s))"))
+    );
     let (start, end) = find_all_symbol_instance_blocks(ECC83, "R3")[0];
-    assert!(std::fs::read_to_string(path)
-        .unwrap()
-        .contains(&ECC83[start..end]));
+    assert!(
+        std::fs::read_to_string(path)
+            .unwrap()
+            .contains(&ECC83[start..end])
+    );
 }
 
 #[tokio::test]
@@ -759,11 +765,13 @@ async fn batch_field_placements_native_kicad_keeps_component_and_net_semantics()
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(std::fs::read_dir(svg_dir).unwrap().any(|entry| entry
-        .unwrap()
-        .path()
-        .extension()
-        .is_some_and(|ext| ext == "svg")));
+    assert!(std::fs::read_dir(svg_dir).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .path()
+            .extension()
+            .is_some_and(|ext| ext == "svg")
+    }));
 }
 
 #[tokio::test]

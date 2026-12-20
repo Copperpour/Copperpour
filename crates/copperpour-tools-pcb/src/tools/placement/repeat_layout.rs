@@ -35,7 +35,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::pcb_board::{
-    attempt_ipc_write_naming, block_tag, preflight_refusal_kind, BoardWrite,
+    BoardWrite, attempt_ipc_write_naming, block_tag, preflight_refusal_kind,
 };
 use crate::tools::pcb_board_outline::mm_text;
 use crate::tools::pcb_components::{
@@ -43,26 +43,26 @@ use crate::tools::pcb_components::{
     place_closed_board_footprints, read_closed_board,
 };
 use crate::tools::pcb_copper_check::{
-    self, flatten_arc, segment_distance, via_diameter_nm, CheckOptions, Checked, Point,
-    PoseRequest, ARC_CHORD_ERROR_NM,
+    self, ARC_CHORD_ERROR_NM, CheckOptions, Checked, Point, PoseRequest, flatten_arc,
+    segment_distance, via_diameter_nm,
 };
-use crate::tools::{get_path, invalid_arg, require_str, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, require_str};
 use anyhow::Context;
+use copperpour_ipc::PreflightCause;
 use copperpour_ipc::builders::{any_is, mm_to_nm, nm_to_mm, pack_any};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::rotate_point;
 use copperpour_ipc::types::IpcFootprintPlacement;
-use copperpour_ipc::PreflightCause;
 use copperpour_sexp::board::exact_coordinate_pair;
 use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::bounds::board_item_bounds;
 use copperpour_sexp::net::net_name;
 use copperpour_sexp::writer::{
-    apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, new_uuid, SexpEdit,
+    SexpEdit, apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, new_uuid,
 };
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -148,11 +148,7 @@ impl Footprint {
     }
 
     fn side(&self) -> &'static str {
-        if self.back {
-            "B.Cu"
-        } else {
-            "F.Cu"
-        }
+        if self.back { "B.Cu" } else { "F.Cu" }
     }
 }
 
@@ -264,11 +260,7 @@ fn local_nets<'a>(
 
 /// A net as a reason names it.
 fn shown(net: &str) -> &str {
-    if net.is_empty() {
-        "no net"
-    } else {
-        net
-    }
+    if net.is_empty() { "no net" } else { net }
 }
 
 /// A target's nets for the reference's, and its copies, as
@@ -1489,7 +1481,7 @@ fn parse_targets(args: &Value) -> Result<Option<Vec<String>>, CallToolResult> {
             return Err(invalid_arg(
                 "target_references",
                 "must be a non-empty array of references; omit it for every other placement",
-            ))
+            ));
         }
     };
     let mut targets: Vec<String> = Vec::with_capacity(items.len());

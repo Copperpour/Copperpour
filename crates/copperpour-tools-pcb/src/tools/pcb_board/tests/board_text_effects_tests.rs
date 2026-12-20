@@ -1,8 +1,8 @@
 //! `add_board_text` file/IPC thickness parity and `thickness`/`mirror`/`bold`/`italic` (#41).
 use super::*;
 use crate::mcp::handler::McpHandler;
-use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
 use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use std::sync::{Arc, Mutex};

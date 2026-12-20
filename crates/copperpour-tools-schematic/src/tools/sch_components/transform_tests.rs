@@ -1265,9 +1265,11 @@ mod mirror_component_tests {
             .collect::<Vec<_>>();
         numbers.sort_unstable();
         assert_eq!(numbers, [1, 2, 3], "{response}");
-        assert!(mirrors(&path, "U1")
-            .iter()
-            .all(|(_, mirror)| mirror.as_deref() == Some("x")));
+        assert!(
+            mirrors(&path, "U1")
+                .iter()
+                .all(|(_, mirror)| mirror.as_deref() == Some("x"))
+        );
     }
 
     /// Each refusal names its reason and writes nothing. An omitted axis is
@@ -1525,16 +1527,20 @@ mod mirror_component_tests {
         assert_eq!(response["changed_unit_count"], 1, "{response}");
         assert_eq!(response["mirrored_units"][0]["changed"], true, "{response}");
         assert_eq!(mirrors(&path, "U1")[0], (1, None));
-        assert!(!std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("(mirror none)"));
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("(mirror none)")
+        );
     }
 
     #[test]
     fn the_tool_is_registered_in_sch_components() {
-        assert!(tools::<crate::tools::Standalone>()
-            .iter()
-            .any(|tool| tool.name == "mirror_schematic_component"));
+        assert!(
+            tools::<crate::tools::Standalone>()
+                .iter()
+                .any(|tool| tool.name == "mirror_schematic_component")
+        );
     }
 }
 

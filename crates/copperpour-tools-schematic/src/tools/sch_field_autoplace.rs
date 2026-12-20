@@ -4,32 +4,32 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use copperpour_sexp::{
+    DocumentRevision, SexpError, SexpNode,
     geometry::{point_on_segment, transform_pin},
     parse_sexp,
     schematic::{
-        extract_bus_entries, extract_buses, extract_labels, extract_sheet_pins, extract_wires,
-        find_lib_symbol, parse_at, pin_endpoint, resolve_lib_pins_for_unit_and_body_style,
-        symbol_geometry_for_instance, symbol_instance, PinSegment, SymbolBounds, SymbolGeometry,
-        SymbolInstance, Wire,
+        PinSegment, SymbolBounds, SymbolGeometry, SymbolInstance, Wire, extract_bus_entries,
+        extract_buses, extract_labels, extract_sheet_pins, extract_wires, find_lib_symbol,
+        parse_at, pin_endpoint, resolve_lib_pins_for_unit_and_body_style,
+        symbol_geometry_for_instance, symbol_instance,
     },
     text_bounds::{field_drawn_orientation, symbol_field_extent},
     writer::{
-        apply_edits, direct_children_with_tag, read_consistent, write_atomic_if_unchanged, SexpEdit,
+        SexpEdit, apply_edits, direct_children_with_tag, read_consistent, write_atomic_if_unchanged,
     },
-    DocumentRevision, SexpError, SexpNode,
 };
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::{
-    get_path, invalid_arg, is_symbol_quarter_turn, mutation_outcome_uncertain, opt_str_list,
+    ToolContext, ToolDef, get_path, invalid_arg, is_symbol_quarter_turn,
+    mutation_outcome_uncertain, opt_str_list,
     sch_analysis::{
-        component_overlap_pairs, overlap_findings_with_field_clearance, OVERLAP_TOLERANCE,
+        OVERLAP_TOLERANCE, component_overlap_pairs, overlap_findings_with_field_clearance,
     },
     sch_layout_score::{
-        decode_saved_source, layout_verdict, parse_saved_sheet, read_saved_bytes, LayoutBaseline,
+        LayoutBaseline, decode_saved_source, layout_verdict, parse_saved_sheet, read_saved_bytes,
     },
-    ToolContext, ToolDef,
 };
 use crate::{
     mcp::{error::ToolErrorKind, protocol::CallToolResult},
@@ -803,11 +803,7 @@ fn options(
                         .filter(|pin| {
                             let (dx, dy) = (pin.tip.0 - pin.root.0, pin.tip.1 - pin.root.1);
                             let pin_side = if dx.abs() >= dy.abs() {
-                                if dx > 0.0 {
-                                    1
-                                } else {
-                                    3
-                                }
+                                if dx > 0.0 { 1 } else { 3 }
                             } else if dy > 0.0 {
                                 2
                             } else {
@@ -1367,7 +1363,9 @@ pub(super) fn field_preview_conflict(path: &Path) -> CallToolResult {
         ToolErrorKind::Conflict {
             paths: vec![shown.clone()],
         },
-        format!("The schematic '{shown}' changed. Nothing was written. Reload it and preview again before approving."),
+        format!(
+            "The schematic '{shown}' changed. Nothing was written. Reload it and preview again before approving."
+        ),
     )
 }
 

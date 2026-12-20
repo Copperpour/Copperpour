@@ -291,7 +291,7 @@ pub fn flip_layer(layer: &str, stack: CopperStack) -> Result<String, FlipLayerEr
         "F.Fab" => "B.Fab",
         "B.Fab" => "F.Fab",
         other if other.starts_with("F.") || other.starts_with("B.") => {
-            return Err(FlipLayerError::UnsupportedSideLayer(other.to_string()))
+            return Err(FlipLayerError::UnsupportedSideLayer(other.to_string()));
         }
         other => {
             if let Some(k) = stack.checked_inner_copper_index(other)? {
@@ -388,7 +388,7 @@ pub fn graphic_layer(node: &SexpNode) -> Result<GraphicLayer, String> {
                     .map(|name| format!("\"{name}\""))
                     .collect::<Vec<_>>()
                     .join(" ")
-            ))
+            ));
         }
     };
     Ok(GraphicLayer {

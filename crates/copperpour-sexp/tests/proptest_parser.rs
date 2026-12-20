@@ -9,7 +9,7 @@
 //! 2. Parsing is total and deterministic over well-formed input.
 
 use copperpour_sexp::{
-    board::ZoneOutlineElement, parse_sexp, writer::apply_edits, SexpEdit, SexpNode,
+    SexpEdit, SexpNode, board::ZoneOutlineElement, parse_sexp, writer::apply_edits,
 };
 use proptest::prelude::*;
 

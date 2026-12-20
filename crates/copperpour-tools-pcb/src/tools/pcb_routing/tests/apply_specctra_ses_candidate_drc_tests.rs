@@ -4,11 +4,11 @@
 use super::*;
 
 use crate::router::ToolRouter;
-use crate::tools::pcb_board::board_mock::{
-    item_responder, spawn_kicad_holding_board_with_reply_override, spawn_kicad_holding_items,
-    ItemStore,
-};
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::{
+    ItemStore, item_responder, spawn_kicad_holding_board_with_reply_override,
+    spawn_kicad_holding_items,
+};
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::{IpcEffectiveRoutingRules, IpcRoutingRules};
 use std::sync::{Arc, Mutex};
@@ -202,18 +202,18 @@ async fn serve_with_manifest_edit(
     // Records the board path it was given and the rules beside it, then
     // copies the canned DRC report.
     let cli = cli::test_support::write_script(
-            seen.path(),
-            "drc-candidate-probe",
-            &format!(
-                "#!/bin/sh\nprev=\nfor a; do [ \"$prev\" = --output ] && out=\"$a\"; prev=\"$a\"; last=\"$a\"; done\n\
+        seen.path(),
+        "drc-candidate-probe",
+        &format!(
+            "#!/bin/sh\nprev=\nfor a; do [ \"$prev\" = --output ] && out=\"$a\"; prev=\"$a\"; last=\"$a\"; done\n\
                  printf '%s' \"$last\" > '{seen}/board'\n\
                  cp \"${{last%.kicad_pcb}}.kicad_dru\" '{seen}/rules' 2>/dev/null\n\
                  cp '{report}' \"$out\"\nexit 0\n",
-                seen = seen.path().display(),
-                report = report_file.display(),
-            ),
-            "@exit /b 1\r\n",
-        );
+            seen = seen.path().display(),
+            report = report_file.display(),
+        ),
+        "@exit /b 1\r\n",
+    );
 
     let store = Arc::new(Mutex::new(ItemStore::default()));
     let writes = Arc::new(Mutex::new(Vec::new()));
@@ -486,10 +486,12 @@ async fn a_busy_kicad_blocks_the_ses_plan_and_apply() {
     assert!(applied.result.is_error);
     assert_eq!(applied.writes, ["BeginCommit"]);
     assert_eq!(applied.body["error"]["kind"], "plan_blocked");
-    assert!(applied.body["message"]
-        .as_str()
-        .unwrap()
-        .contains("AS_BUSY"));
+    assert!(
+        applied.body["message"]
+            .as_str()
+            .unwrap()
+            .contains("AS_BUSY")
+    );
     assert_eq!(applied.reports, 0);
 }
 

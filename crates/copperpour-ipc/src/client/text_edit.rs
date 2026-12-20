@@ -908,7 +908,7 @@ impl KiCadIpcClient {
                 return Err(error.context(
                     "KiCad rejected the field edit; a fresh read confirmed the footprint is \
                      unchanged",
-                ))
+                ));
             }
             Settled::Uncertain { mismatches, reason } => IpcTextEditOutcome::Uncertain {
                 before,
@@ -968,14 +968,14 @@ impl KiCadIpcClient {
                             return Err(FootprintTargetError::Missing {
                                 reference: reference.clone(),
                             }
-                            .into())
+                            .into());
                         }
                         (Some(_), more) => {
                             return Err(FootprintTargetError::Ambiguous {
                                 reference: reference.clone(),
                                 matches: more + 1,
                             }
-                            .into())
+                            .into());
                         }
                     }
                 }
@@ -1125,7 +1125,7 @@ impl KiCadIpcClient {
                 return Err(error.context(
                     "KiCad rejected the field style edit; a fresh read confirmed the footprints \
                      are unchanged",
-                ))
+                ));
             }
             Settled::Uncertain { mismatches, reason } => {
                 IpcFootprintFieldBatchOutcome::Uncertain { mismatches, reason }
@@ -1196,7 +1196,7 @@ impl KiCadIpcClient {
             Settled::Refused(error) => {
                 return Err(error.context(
                     "KiCad rejected the board text edit; a fresh read confirmed it is unchanged",
-                ))
+                ));
             }
             Settled::Uncertain { mismatches, reason } => IpcTextEditOutcome::Uncertain {
                 before,

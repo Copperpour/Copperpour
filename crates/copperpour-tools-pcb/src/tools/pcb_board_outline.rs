@@ -10,21 +10,21 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::footprint_graphics::{point_schema, primitive_schema};
 use crate::tools::pcb_board::{
-    attempt_ipc_write_in, block_origin, block_tag, format_gr_arc, format_gr_line, graphic_json,
-    graphic_kind, BoardWrite, NoLiveBoard,
+    BoardWrite, NoLiveBoard, attempt_ipc_write_in, block_origin, block_tag, format_gr_arc,
+    format_gr_line, graphic_json, graphic_kind,
 };
-use crate::tools::{get_path, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, get_path};
 use copperpour_ipc::builders::{self, mm_to_nm, nm_to_mm};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::rotate_point;
 use copperpour_sexp::board::footprint_reference;
-use copperpour_sexp::parser::{parse_sexp, SexpNode};
+use copperpour_sexp::parser::{SexpNode, parse_sexp};
 use copperpour_sexp::writer::{
-    apply_edits, as_written_into, find_block_with_leading_whitespace, find_direct_child_blocks,
-    read_consistent, SexpEdit,
+    SexpEdit, apply_edits, as_written_into, find_block_with_leading_whitespace,
+    find_direct_child_blocks, read_consistent,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::path::Path;
@@ -615,7 +615,7 @@ fn close_contours(
                                  footprint ends",
                                 point_text(at)
                             ),
-                        ))
+                        ));
                     }
                     _ => {
                         let ways: Vec<String> = edge_ways
@@ -816,13 +816,13 @@ fn meeting_point(p: (Point, Point), q: (Point, Point)) -> Point {
             return end;
         }
     }
-    let r = ((p.1 .0 - p.0 .0) as f64, (p.1 .1 - p.0 .1) as f64);
-    let s = ((q.1 .0 - q.0 .0) as f64, (q.1 .1 - q.0 .1) as f64);
-    let t = (((q.0 .0 - p.0 .0) as f64) * s.1 - ((q.0 .1 - p.0 .1) as f64) * s.0)
-        / (r.0 * s.1 - r.1 * s.0);
+    let r = ((p.1.0 - p.0.0) as f64, (p.1.1 - p.0.1) as f64);
+    let s = ((q.1.0 - q.0.0) as f64, (q.1.1 - q.0.1) as f64);
+    let t =
+        (((q.0.0 - p.0.0) as f64) * s.1 - ((q.0.1 - p.0.1) as f64) * s.0) / (r.0 * s.1 - r.1 * s.0);
     (
-        (p.0 .0 as f64 + t * r.0).round() as i64,
-        (p.0 .1 as f64 + t * r.1).round() as i64,
+        (p.0.0 as f64 + t * r.0).round() as i64,
+        (p.0.1 as f64 + t * r.1).round() as i64,
     )
 }
 
@@ -1335,15 +1335,14 @@ fn readback_mismatch(contours: &[Vec<Primitive>], after: &EdgeCuts) -> Option<St
             None => {
                 return Some(format!(
                     "no Edge.Cuts shape read back matches primitive {k} ({primitive:?})"
-                ))
+                ));
             }
         }
     }
     None
 }
 
-const STALE_PLAN: &str =
-    "The plan revision is stale: the board's Edge.Cuts shapes, the contours, or where \
+const STALE_PLAN: &str = "The plan revision is stale: the board's Edge.Cuts shapes, the contours, or where \
      the board is read from changed since the dry run. Nothing was written; run the dry \
      run again and apply its plan_revision.";
 
@@ -1356,7 +1355,7 @@ fn readback_uncertain(board_path: &Path, reason: impl Into<String>) -> CallToolR
 /// One primitive as a KiCad board shape, in exact nanometres.
 fn ipc_item(primitive: &Primitive) -> prost_types::Any {
     use kiapi::common::types::{
-        graphic_shape::Geometry, GraphicArcAttributes, GraphicSegmentAttributes, Vector2,
+        GraphicArcAttributes, GraphicSegmentAttributes, Vector2, graphic_shape::Geometry,
     };
     let vector = |(x_nm, y_nm): Point| Some(Vector2 { x_nm, y_nm });
     let geometry = match *primitive {
@@ -1555,7 +1554,7 @@ fn replace_live(
             return Ok(readback_uncertain(
                 board_path,
                 format!("the board could not be read back: {error:#}"),
-            ))
+            ));
         }
     };
     if let Some(reason) = readback_mismatch(contours, &read_edge_cuts(&after)) {
@@ -1623,7 +1622,7 @@ fn replace_in_file(
             return Ok(readback_uncertain(
                 board_path,
                 format!("the board could not be read back: {error}"),
-            ))
+            ));
         }
     };
     let after = read_edge_cuts(&after);
@@ -1632,11 +1631,13 @@ fn replace_in_file(
     }
     body.insert(
         "drawn".to_string(),
-        json!(after
-            .shapes
-            .iter()
-            .map(|shape| shape.uuid.clone())
-            .collect::<Vec<_>>()),
+        json!(
+            after
+                .shapes
+                .iter()
+                .map(|shape| shape.uuid.clone())
+                .collect::<Vec<_>>()
+        ),
     );
     body.insert("readback_verified".to_string(), json!(true));
     body.insert("warning".to_string(), json!(reason.warning()));
@@ -2165,13 +2166,15 @@ mod tests {
             "{}",
             fault.reason
         );
-        assert!(checked(json!([[
-            line((0.0, 0.0), (5.0, 0.0)),
-            line((5.0, 0.0), (10.0, 0.0)),
-            line((10.0, 0.0), (10.0, 10.0)),
-            line((10.0, 10.0), (0.0, 0.0))
-        ]]))
-        .is_ok());
+        assert!(
+            checked(json!([[
+                line((0.0, 0.0), (5.0, 0.0)),
+                line((5.0, 0.0), (10.0, 0.0)),
+                line((10.0, 0.0), (10.0, 10.0)),
+                line((10.0, 10.0), (0.0, 0.0))
+            ]]))
+            .is_ok()
+        );
     }
 
     #[test]
@@ -2195,11 +2198,13 @@ mod tests {
             rectangle(-0.5, 49.99, 0.5, 60.0)
         ]));
         assert!(fault.reason.contains("contours[1]"), "{fault:?}");
-        assert!(checked(json!([
-            half_disc(-50.0, 50.0, 0.0),
-            rectangle(-0.5, 50.01, 0.5, 60.0)
-        ]))
-        .is_ok());
+        assert!(
+            checked(json!([
+                half_disc(-50.0, 50.0, 0.0),
+                rectangle(-0.5, 50.01, 0.5, 60.0)
+            ]))
+            .is_ok()
+        );
     }
 
     #[test]
@@ -2371,10 +2376,12 @@ mod tests {
             (answer["x_min"].clone(), answer["y_max"].clone()),
             (json!(0.0), json!(50.0))
         );
-        assert!(answer["plan_revision"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256:"));
+        assert!(
+            answer["plan_revision"]
+                .as_str()
+                .unwrap()
+                .starts_with("sha256:")
+        );
         assert!(answer.get("drawn").is_none());
         assert_eq!(std::fs::read_to_string(&board).unwrap(), BOARD);
     }
@@ -2931,16 +2938,25 @@ mod tests {
                             let v = v.as_ref().unwrap();
                             format!("{} {}", mm_text(v.x_nm), mm_text(v.y_nm))
                         };
-                        let block = match shape.shape.as_ref().and_then(|s| s.geometry.as_ref()).unwrap() {
+                        let block = match shape
+                            .shape
+                            .as_ref()
+                            .and_then(|s| s.geometry.as_ref())
+                            .unwrap()
+                        {
                             Geometry::Segment(s) => format!(
                                 "\n\t(gr_line\n\t\t(start {})\n\t\t(end {})\n\t\t(layer \"Edge.Cuts\")\n\t\t(uuid \"{uuid}\")\n\t)",
-                                xy(&s.start), xy(&s.end)
+                                xy(&s.start),
+                                xy(&s.end)
                             ),
                             Geometry::Arc(a) => {
                                 let mid = a.mid.as_ref().unwrap();
                                 format!(
                                     "\n\t(gr_arc\n\t\t(start {})\n\t\t(mid {} {})\n\t\t(end {})\n\t\t(layer \"Edge.Cuts\")\n\t\t(uuid \"{uuid}\")\n\t)",
-                                    xy(&a.end), mm_text(mid.x_nm), mm_text(mid.y_nm + mid_shift), xy(&a.start)
+                                    xy(&a.end),
+                                    mm_text(mid.x_nm),
+                                    mm_text(mid.y_nm + mid_shift),
+                                    xy(&a.start)
                                 )
                             }
                             other => panic!("unexpected shape {other:?}"),
@@ -3289,8 +3305,11 @@ mod tests {
             ),
             (
                 "no reference",
-                edit("(property \"Reference\" \"MECH1\"", "(property \"Ref\" \"MECH1\"")
-                    .replace("(scale 1 1)", "(scale 2 1)"),
+                edit(
+                    "(property \"Reference\" \"MECH1\"",
+                    "(property \"Ref\" \"MECH1\"",
+                )
+                .replace("(scale 1 1)", "(scale 2 1)"),
                 "footprint without a reference owns Edge.Cuts shapes but its placement does not read",
             ),
         ]

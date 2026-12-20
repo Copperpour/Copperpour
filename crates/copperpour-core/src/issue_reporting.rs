@@ -20,8 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 /// Compiled-in public write-only DSN for the `copperpour` Sentry project.
 #[cfg(feature = "issue-reporting")]
-pub const DEFAULT_SENTRY_DSN: &str =
-    "https://aa4df6e19578aab601121d1c96e57bec@o4512480290734080.ingest.de.sentry.io/4512480357974096";
+pub const DEFAULT_SENTRY_DSN: &str = "https://aa4df6e19578aab601121d1c96e57bec@o4512480290734080.ingest.de.sentry.io/4512480357974096";
 
 /// Valid `report_issue` categories (also enforced by the JSON schema gate).
 #[cfg(feature = "issue-reporting")]
@@ -124,9 +123,9 @@ pub fn env_do_not_track() -> bool {
 #[cfg(feature = "issue-reporting")]
 mod imp {
     use super::*;
-    use crate::observability::{unix_ms, CallRecord};
+    use crate::observability::{CallRecord, unix_ms};
     use regex::Regex;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::io::Write;
     use std::str::FromStr;
 
@@ -357,11 +356,7 @@ mod imp {
                     .next_back()
                     .is_some_and(|before| !before.is_whitespace())
                     && starts_a_path(&input[found.end()..]);
-                if joined {
-                    " "
-                } else {
-                    ""
-                }
+                if joined { " " } else { "" }
             })
             .into_owned();
 
@@ -2114,12 +2109,16 @@ mod imp {
                 None,
             );
 
-            assert!(reporter
-                .capture_panic("boom", Some("crates/copperpour-core/src/a.rs:10:1"))
-                .is_none());
-            assert!(reporter
-                .capture_panic("boom", Some("crates/copperpour-core/src/a.rs:10:1"))
-                .is_none());
+            assert!(
+                reporter
+                    .capture_panic("boom", Some("crates/copperpour-core/src/a.rs:10:1"))
+                    .is_none()
+            );
+            assert!(
+                reporter
+                    .capture_panic("boom", Some("crates/copperpour-core/src/a.rs:10:1"))
+                    .is_none()
+            );
             assert!(reporter.list_pending().is_empty());
             assert_eq!(
                 events.lock().unwrap().len(),

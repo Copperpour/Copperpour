@@ -8,7 +8,7 @@
 //! (decoupling placement and deprecated force-directed refinement) so callers
 //! learn one contract, not one per tool.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Accumulated blocking reasons for one planned mutation. Empty means the
 /// plan is safe to apply as evaluated.

@@ -23,14 +23,14 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::sch_hierarchy::commit_sheets;
-use crate::tools::{get_path, invalid_arg, opt_str, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, opt_str};
 use copperpour_schematic_editor::Schematic;
 use copperpour_sexp::writer::{apply_edits, find_direct_child_blocks};
 use copperpour_sexp::{
-    parse_sexp, prepare_command, read_consistent, DocumentRevision, FileTransition,
-    SchematicCommand, SexpEdit,
+    DocumentRevision, FileTransition, SchematicCommand, SexpEdit, parse_sexp, prepare_command,
+    read_consistent,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -226,7 +226,7 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
             return Ok(Err(invalid_arg(
                 "schematic",
                 format!("'{}' is not a readable sheet: {error}", path.display()),
-            )))
+            )));
         }
     };
     let Some(own_uuid) = schematic.uuid.clone() else {
@@ -312,7 +312,7 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
             return Ok(Err(invalid_arg(
                 "schematic",
                 format!("its instance records cannot be repaired: {error}"),
-            )))
+            )));
         }
     };
     let prepared = match command {
@@ -348,7 +348,7 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
                     reason: format!("the repaired sheet would not parse: {error}"),
                 },
                 format!("{OPERATION} checked the sheet it would write and nothing was written"),
-            )))
+            )));
         }
     };
     let stale_after = match crate::tools::sheet_instance_context(path, &mut after) {

@@ -136,11 +136,11 @@ pub(super) fn first_self_intersection(loops: &[&[Point]]) -> Option<Point> {
         .flat_map(|polygon| loop_segments(polygon))
         .map(|(a, b)| if a <= b { (a, b) } else { (b, a) })
         .collect();
-    segments.sort_by_key(|segment| segment.0 .0);
+    segments.sort_by_key(|segment| segment.0.0);
     for (index, &first) in segments.iter().enumerate() {
-        let reach = first.0 .0.max(first.1 .0);
+        let reach = first.0.0.max(first.1.0);
         for &second in &segments[index + 1..] {
-            if second.0 .0 > reach {
+            if second.0.0 > reach {
                 break;
             }
             if first == second || segments_overlap(first, second) {

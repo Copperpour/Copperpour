@@ -2,13 +2,13 @@
 
 use super::super::sch_connectivity::{schematic_mm, schematic_point, schematic_point_on_wire};
 use super::collinear_overlap;
+use copperpour_sexp::SexpNode;
 use copperpour_sexp::geometry::segment_distance;
 use copperpour_sexp::schematic::{
-    extract_junctions, find_lib_symbol, symbol_body_style, symbol_geometry_for_body_style,
-    symbol_instance, symbol_parts_for_body_style, SymbolBounds, SymbolGeometry, SymbolInstance,
-    Wire,
+    SymbolBounds, SymbolGeometry, SymbolInstance, Wire, extract_junctions, find_lib_symbol,
+    symbol_body_style, symbol_geometry_for_body_style, symbol_instance,
+    symbol_parts_for_body_style,
 };
-use copperpour_sexp::SexpNode;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const CROSSINGS: &str = "undotted_wire_crossings";

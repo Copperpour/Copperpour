@@ -1,11 +1,12 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{invalid_arg, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, invalid_arg};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::writer::{
-    apply_edits, edits_as_written_into, find_balanced_block, find_block_with_leading_whitespace,
-    find_direct_child_blocks, quote_string, write_atomic_if_unchanged, SexpEdit,
+    SexpEdit, apply_edits, edits_as_written_into, find_balanced_block,
+    find_block_with_leading_whitespace, find_direct_child_blocks, quote_string,
+    write_atomic_if_unchanged,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -302,7 +303,7 @@ fn parse_request(args: &serde_json::Value) -> Result<ModelRequest, ModelError> {
             return Err(invalid(
                 "models",
                 "is required for append and replace modes",
-            ))
+            ));
         }
         Some(value) => serde_json::from_value::<Vec<FootprintModel>>(value.clone())
             .map_err(|error| invalid("models", error.to_string()))?,
@@ -312,10 +313,10 @@ fn parse_request(args: &serde_json::Value) -> Result<ModelRequest, ModelError> {
             return Err(invalid(
                 "models",
                 "must contain at least one model in append and replace modes",
-            ))
+            ));
         }
         ModelMode::Delete if !models.is_empty() => {
-            return Err(invalid("models", "must be omitted or empty in delete mode"))
+            return Err(invalid("models", "must be omitted or empty in delete mode"));
         }
         _ => {}
     }
@@ -735,22 +736,32 @@ mod tests {
         assert_eq!(prepared.added_count, 2);
         assert_eq!(prepared.model_count, 2);
         assert!(!prepared.replacement.contains("../models/old.step"));
-        assert!(prepared
-            .replacement
-            .contains("(offset\n      (xyz 5.025 -7.925 -1.838)\n    )"));
-        assert!(prepared
-            .replacement
-            .contains("(scale\n      (xyz -1 1 1)\n    )"));
-        assert!(prepared
-            .replacement
-            .contains("(rotate\n      (xyz -90 0 0)\n    )"));
-        assert!(prepared
-            .replacement
-            .contains("(rotate\n      (xyz 90 0 0)\n    )"));
+        assert!(
+            prepared
+                .replacement
+                .contains("(offset\n      (xyz 5.025 -7.925 -1.838)\n    )")
+        );
+        assert!(
+            prepared
+                .replacement
+                .contains("(scale\n      (xyz -1 1 1)\n    )")
+        );
+        assert!(
+            prepared
+                .replacement
+                .contains("(rotate\n      (xyz -90 0 0)\n    )")
+        );
+        assert!(
+            prepared
+                .replacement
+                .contains("(rotate\n      (xyz 90 0 0)\n    )")
+        );
         assert!(prepared.replacement.contains("(descr \"preserve me\")"));
-        assert!(prepared
-            .replacement
-            .contains("(fp_line (start 0 0) (end 1 1)"));
+        assert!(
+            prepared
+                .replacement
+                .contains("(fp_line (start 0 0) (end 1 1)")
+        );
         assert!(prepared.replacement.contains("(pad \"1\" thru_hole circle"));
     }
 
@@ -879,8 +890,7 @@ mod tests {
     const TWO_MODELS: &str = include_str!(
         "../../../copperpour-core/tests/fixtures/footprint_models_two_models_kicad10.kicad_mod"
     );
-    const STOCK_MODEL: &str =
-        "${KICAD10_3DMODEL_DIR}/Package_SON.3dshapes/Winbond_USON-8-1EP_3x2mm_P0.5mm_EP0.2x1.6mm.step";
+    const STOCK_MODEL: &str = "${KICAD10_3DMODEL_DIR}/Package_SON.3dshapes/Winbond_USON-8-1EP_3x2mm_P0.5mm_EP0.2x1.6mm.step";
 
     async fn set_models(source: &str, arguments: serde_json::Value) -> (serde_json::Value, String) {
         let tmp = tempfile::tempdir().unwrap();
@@ -1013,8 +1023,8 @@ mod tests {
             let error = parse_request(&json!({ "mode": "append", "models": [model] })).unwrap_err();
             assert_eq!(error.field, "models", "{model}");
         }
-        let schema = &tool::<crate::tools::Standalone>().input_schema["properties"]["models"]
-            ["items"]["properties"];
+        let schema = &tool::<crate::tools::Standalone>().input_schema["properties"]["models"]["items"]
+            ["properties"];
         assert_eq!(schema["visible"]["type"], "boolean");
         assert_eq!(schema["opacity"]["maximum"], 1.0);
     }

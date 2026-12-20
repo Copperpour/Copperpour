@@ -6,7 +6,7 @@ use crate::mcp::protocol::{CallToolResult, McpToolDescription};
 use crate::observability::CallRecord;
 use crate::router::ReloadControl;
 use crate::tools::{ContextFlavor, Standalone, ToolContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;

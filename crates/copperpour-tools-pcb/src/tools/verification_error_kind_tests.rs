@@ -4,9 +4,9 @@
 
 use super::{handle_check_clearance, handle_set_predefined_sizes};
 use crate::mcp::handler::McpHandler;
-use crate::tools::project_file_writer_tests::{body_of, served_call};
 use crate::tools::ServerConfig;
-use serde_json::{json, Value};
+use crate::tools::project_file_writer_tests::{body_of, served_call};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 
 const LOCKED_BOARD: &str = "specctra_two_resistors_locked.kicad_pcb";
@@ -237,7 +237,7 @@ async fn launch_kicad_ui_spawn_failure_returns_editor_unavailable() {
 #[cfg(unix)]
 #[tokio::test]
 async fn open_board_spawn_failure_returns_editor_unavailable() {
-    use super::{open_board, Looking};
+    use super::{Looking, open_board};
     use crate::tools::{ToolContext, ToolRouter};
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;

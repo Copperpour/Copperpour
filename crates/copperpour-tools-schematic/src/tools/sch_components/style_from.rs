@@ -1,9 +1,9 @@
 //! Resolve a style donor on the saved sheet, then carry its fields to one target.
 
 use super::deletion::ComponentDeleteTargetError;
-use super::field_style::{observe, FieldStyle};
-use super::properties::{normalize_placement_rotation, FieldPlacement, TEXT_SIZE_MM};
-use super::readback::{component_target_from_source, ComponentTarget};
+use super::field_style::{FieldStyle, observe};
+use super::properties::{FieldPlacement, TEXT_SIZE_MM, normalize_placement_rotation};
+use super::readback::{ComponentTarget, component_target_from_source};
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::{invalid_arg, malformed_file_refusal};
 use copperpour_schematic_editor as cse;
@@ -139,7 +139,7 @@ pub(super) fn copied_placements(
                 return Err(invalid_arg(
                     &source.unit_field,
                     format!("style_from needs a target unit for '{}'", target.reference),
-                ))
+                ));
             }
         },
     };

@@ -230,9 +230,11 @@ mod tests {
             "{err}"
         );
         // A display set in `cmd` is not a missing one.
-        assert!(!spawn(sh("exit 1"), "Test app", |_| {})
-            .unwrap()
-            .lacks_display());
+        assert!(
+            !spawn(sh("exit 1"), "Test app", |_| {})
+                .unwrap()
+                .lacks_display()
+        );
     }
 
     #[test]
@@ -319,7 +321,9 @@ mod tests {
             std::env::var_os("WAYLAND_DISPLAY"),
         );
         for empty in [false, true] {
-            let mut cmd = sh("printf '%s|%s|%s|%s' \"$DISPLAY\" \"$WAYLAND_DISPLAY\" \"$XAUTHORITY\" \"$XDG_RUNTIME_DIR\"");
+            let mut cmd = sh(
+                "printf '%s|%s|%s|%s' \"$DISPLAY\" \"$WAYLAND_DISPLAY\" \"$XAUTHORITY\" \"$XDG_RUNTIME_DIR\"",
+            );
             cmd.env_remove("DISPLAY")
                 .env_remove("WAYLAND_DISPLAY")
                 .env("XAUTHORITY", "/tmp/test-xauth")

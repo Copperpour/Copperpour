@@ -468,7 +468,7 @@ impl KiCadIpcClient {
                         && status.message == GET_ITEMS_BY_ID_NONE_FOUND
                 }) =>
             {
-                return Ok(Vec::new())
+                return Ok(Vec::new());
             }
             Err(error) => return Err(error),
         };

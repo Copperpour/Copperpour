@@ -693,7 +693,7 @@ impl RuleParser<'_> {
                             condition,
                             has_layer,
                         },
-                    ))
+                    ));
                 }
                 Some(Tok::Open) => match self.next() {
                     Some(tok) if tok.is_keyword("constraint") => self.constraint(&mut types),
@@ -798,7 +798,7 @@ impl RuleParser<'_> {
                     Some(Tok::Bare(item) | Tok::Quoted(item))
                         if DISALLOW_ITEMS.contains(&item.as_str()) => {}
                     Some(other) => {
-                        return Err(format!("disallow does not take '{}'", other.text()))
+                        return Err(format!("disallow does not take '{}'", other.text()));
                     }
                     None => return Err("disallow is missing its ')'".to_string()),
                 }
@@ -872,7 +872,7 @@ impl RuleParser<'_> {
                     return Err(format!(
                         "{kind} does not take '{}'; KiCad takes min, opt and max",
                         other.as_ref().map_or("", Tok::text)
-                    ))
+                    ));
                 }
             }
         }
@@ -1037,7 +1037,7 @@ fn lex_expression(text: &str, resolver: Resolver) -> Result<Vec<Lexeme>, String>
             '.' => Lexeme::Dot,
             ',' => Lexeme::Comma,
             _ if match_ahead(&chars, at, "${", |next| next != '{') => {
-                return Err("unresolved text variable".to_string())
+                return Err("unresolved text variable".to_string());
             }
             _ => return Err(format!("unrecognized character '{c}'")),
         });
@@ -1264,10 +1264,10 @@ impl Codegen<'_> {
                 Node::Ident(name) => {
                     return Err(format!(
                         "'{name}' is not an item; KiCad's are A, B, AB, L and null"
-                    ))
+                    ));
                 }
                 Node::Call(name, _) => {
-                    return Err(format!("{name}() is called on no item, as in A.{name}()"))
+                    return Err(format!("{name}() is called on no item, as in A.{name}()"));
                 }
                 Node::Binary(_, left, right) => {
                     pending.push(right);

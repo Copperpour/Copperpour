@@ -23,10 +23,10 @@
 //! baseline context stays small. The LLM reads `list_toolboxes` and calls
 //! `load_toolset(name)` to expose the tools it actually needs for the task.
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use copperpour_tool_api::router::reload::executable_handle_path;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 use copperpour_tool_api::router::reload::ExecutableIdentity;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use copperpour_tool_api::router::reload::executable_handle_path;
 #[cfg(any(unix, test))]
 use copperpour_tool_api::router::reload::{queue_reload, reload_plan};
 pub use copperpour_tool_api::router::{ReloadControl, ReloadPlan};
@@ -34,7 +34,7 @@ pub use copperpour_tool_api::router::{ReloadControl, ReloadPlan};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::{CallToolResult, McpToolDescription};
 use crate::tools::ToolContext;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 #[cfg(any(unix, test))]
 use std::ffi::OsString;
 #[cfg(unix)]
@@ -425,7 +425,7 @@ async fn handle_reload_server(args: &Value, reload: &ReloadControl) -> CallToolR
                     reason: format!("cannot determine current executable: {error}"),
                 },
                 format!("reload_server could not find its own binary: {error}"),
-            )
+            );
         }
     };
 
@@ -440,28 +440,29 @@ async fn handle_reload_server(args: &Value, reload: &ReloadControl) -> CallToolR
                     "reload_server could not open the Copperpour binary at {}: {error}",
                     executable.display()
                 ),
-            )
+            );
         }
     };
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let candidate_probe_path = executable_handle_path(&candidate);
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let candidate_probe_path = executable.clone();
-    let disk_version =
-        match crate::runtime_info::probe_copperpour_version(&candidate_probe_path).await {
-            Ok(version) => version,
-            Err(status) => {
-                return CallToolResult::error_kind(
-                    ToolErrorKind::HandlerError {
-                        reason: format!("candidate probe failed: {status}"),
-                    },
-                    format!(
-                "reload_server refused the binary at {} because its version probe was {status}.",
-                executable.display()
-            ),
-                )
-            }
-        };
+    let disk_version = match crate::runtime_info::probe_copperpour_version(&candidate_probe_path)
+        .await
+    {
+        Ok(version) => version,
+        Err(status) => {
+            return CallToolResult::error_kind(
+                ToolErrorKind::HandlerError {
+                    reason: format!("candidate probe failed: {status}"),
+                },
+                format!(
+                    "reload_server refused the binary at {} because its version probe was {status}.",
+                    executable.display()
+                ),
+            );
+        }
+    };
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let identity = match ExecutableIdentity::capture(&candidate, &executable) {
         Ok(identity) => identity,
@@ -471,7 +472,7 @@ async fn handle_reload_server(args: &Value, reload: &ReloadControl) -> CallToolR
                     reason: reason.clone(),
                 },
                 format!("reload_server refused the candidate: {reason}"),
-            )
+            );
         }
     };
     let running_version = env!("CARGO_PKG_VERSION");
@@ -485,7 +486,7 @@ async fn handle_reload_server(args: &Value, reload: &ReloadControl) -> CallToolR
                     ),
                 },
                 "reload_server refuses to downgrade the serving process.",
-            )
+            );
         }
         Err(ReloadVersionRefusal::SameVersionNeedsOptIn) => {
             return CallToolResult::error_kind(
@@ -496,7 +497,7 @@ async fn handle_reload_server(args: &Value, reload: &ReloadControl) -> CallToolR
                     ),
                 },
                 "Set allow_same_version=true only when intentionally loading a development rebuild.",
-            )
+            );
         }
         Err(ReloadVersionRefusal::Uncomparable) => {
             return CallToolResult::error_kind(
@@ -506,7 +507,7 @@ async fn handle_reload_server(args: &Value, reload: &ReloadControl) -> CallToolR
                     ),
                 },
                 "reload_server could not prove that the candidate is not a downgrade.",
-            )
+            );
         }
         Ok(()) => {}
     }
@@ -820,7 +821,7 @@ fn partition_resolved_ids(
 #[cfg(feature = "issue-reporting")]
 async fn handle_report_issue(args: &Value, ctx: &std::sync::Arc<ToolContext>) -> CallToolResult {
     use crate::issue_reporting::{
-        compiled_features, report_type_for_category, IssueReportPayload, SanitizedCallRecord,
+        IssueReportPayload, SanitizedCallRecord, compiled_features, report_type_for_category,
     };
 
     let reporter = ctx.issue_reporter();
@@ -1183,9 +1184,11 @@ mod reload_tests {
 
     #[test]
     fn reload_registration_is_capability_gated() {
-        assert!(!meta_tool_descriptions_for(false)
-            .iter()
-            .any(|tool| tool.name == "reload_server"));
+        assert!(
+            !meta_tool_descriptions_for(false)
+                .iter()
+                .any(|tool| tool.name == "reload_server")
+        );
 
         let enabled = meta_tool_descriptions_for(true);
         assert_eq!(

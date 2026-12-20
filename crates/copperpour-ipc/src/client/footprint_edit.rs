@@ -7,7 +7,7 @@
 //! sent, send it in one KiCad undo step, then prove the result with a fresh
 //! read matched to the footprint's KIID rather than echoing the request.
 
-use super::text_edit::{footprint_kiid, footprint_mismatches, settle, Settled};
+use super::text_edit::{Settled, footprint_kiid, footprint_mismatches, settle};
 use super::*;
 use crate::proto::kiapi::board::types as board;
 use crate::proto::kiapi::common::types as common;
@@ -445,7 +445,7 @@ impl KiCadIpcClient {
                 return Err(error.context(
                     "KiCad rejected the footprint edit; a fresh read confirmed the footprint \
                      is unchanged",
-                ))
+                ));
             }
             Settled::Uncertain { mismatches, reason } => IpcFootprintEditOutcome::Uncertain {
                 before,
@@ -599,7 +599,7 @@ impl KiCadIpcClient {
                     reason: format!(
                         "post-update read-back could not resolve '{reference}': {error:#}"
                     ),
-                })
+                });
             }
         };
         if after.id.as_ref().map(|id| id.value.as_str()) != Some(kiid.as_str()) {

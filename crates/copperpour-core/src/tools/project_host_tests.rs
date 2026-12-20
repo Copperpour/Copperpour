@@ -398,14 +398,14 @@ async fn served_file_not_found_reports_absolute_path_across_tool_families() {
 #[cfg(all(test, feature = "issue-reporting"))]
 mod save_reply_lost_tests {
     use crate::mcp::handler::McpHandler;
-    use crate::tools::pcb_board::board_mock::{
-        empty_saved_board, spawn_kicad_holding_board_with_reply_override, EMPTY_SAVED_BOARD,
-    };
     use crate::tools::ServerConfig;
+    use crate::tools::pcb_board::board_mock::{
+        EMPTY_SAVED_BOARD, empty_saved_board, spawn_kicad_holding_board_with_reply_override,
+    };
     use copperpour_ipc::proto::kiapi;
     use serde_json::json;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[tokio::test]
     async fn a_lost_save_reply_is_verified_against_the_saved_file() {

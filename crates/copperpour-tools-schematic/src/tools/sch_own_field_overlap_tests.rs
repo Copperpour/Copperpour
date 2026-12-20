@@ -1,5 +1,5 @@
 use super::{call_saved_sheet_tool, cse, served_overlaps};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const BODY: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/field_placement_kicad10/field_placement.kicad_sch"
@@ -64,11 +64,13 @@ async fn own_body_uses_the_rotated_drawing_and_tracks_the_fields_own_move() {
         }),
         "{clear}"
     );
-    assert!(clear["field_own_overlap_unresolved"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|entry| entry["symbol_uuid"] != hits[0]["a"]["symbol_uuid"]));
+    assert!(
+        clear["field_own_overlap_unresolved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["symbol_uuid"] != hits[0]["a"]["symbol_uuid"])
+    );
 }
 
 #[tokio::test]
@@ -95,11 +97,13 @@ async fn own_body_requires_the_drawn_triangle_not_its_bounding_box() {
             })
             .collect();
         assert_eq!(hits, expected, "{body}");
-        assert!(body["field_own_overlap_unresolved"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|entry| entry["symbol_uuid"] != uuid));
+        assert!(
+            body["field_own_overlap_unresolved"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|entry| entry["symbol_uuid"] != uuid)
+        );
     }
 }
 
@@ -391,8 +395,9 @@ async fn own_pin_uses_the_stem_of_the_selected_stock_gate_body_style() {
 
 #[tokio::test]
 async fn own_pin_and_body_use_the_saved_unit_not_other_units_of_the_same_part() {
-    let source =
-        include_str!("../../../copperpour-core/tests/fixtures/pcb_sync_multi_unit_keyed_kicad10/kk_sync.kicad_sch");
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/pcb_sync_multi_unit_keyed_kicad10/kk_sync.kicad_sch"
+    );
     let uuid = "1951944c-c6bb-40ae-8bca-507fb207334e";
     for (anchor, expected) in [
         ("(at 34.95 57.785 0)", Some("3")),
@@ -423,8 +428,9 @@ async fn own_pin_and_body_use_the_saved_unit_not_other_units_of_the_same_part() 
 
 #[tokio::test]
 async fn a_custom_unit_suffix_is_not_measured_as_an_alphabetic_letter() {
-    let source =
-        include_str!("../../../copperpour-core/tests/fixtures/pcb_sync_multi_unit_keyed_kicad10/kk_sync.kicad_sch");
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/pcb_sync_multi_unit_keyed_kicad10/kk_sync.kicad_sch"
+    );
     let uuid = "1951944c-c6bb-40ae-8bca-507fb207334e";
     let edited = source
         .replace("(at 38.1 58.42 0)", "(at 34.95 57.785 0)")

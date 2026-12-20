@@ -2,11 +2,11 @@ use super::super::tests::{CARRIED_NO_CONNECT, REDUNDANT_POWER};
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::{served_call, text_of};
-use crate::tools::sch_wiring::draw_route_with_drawn_pins;
 use crate::tools::ServerConfig;
+use crate::tools::sch_wiring::draw_route_with_drawn_pins;
 use copperpour_sexp::schematic::{extract_wires, parse_at, symbol_instance};
 use copperpour_sexp::writer::{find_direct_child_blocks, test_hooks};
-use copperpour_sexp::{apply_edits, SexpEdit, SexpNode};
+use copperpour_sexp::{SexpEdit, SexpNode, apply_edits};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
@@ -619,10 +619,12 @@ async fn directory_sync_failure_after_rename_is_uncertain() {
     let refusal = sheet.refuses(args, "mutation_outcome_uncertain").await;
     assert_eq!(refusal["operation"], TOOL);
     assert_eq!(refusal["path"], json!(sheet.path));
-    assert!(refusal["reason"]
-        .as_str()
-        .unwrap()
-        .contains("directory sync or readback"));
+    assert!(
+        refusal["reason"]
+            .as_str()
+            .unwrap()
+            .contains("directory sync or readback")
+    );
     assert_ne!(sheet.written(), sheet.original);
     assert!(!test_hooks::armed(&sheet.path));
 }

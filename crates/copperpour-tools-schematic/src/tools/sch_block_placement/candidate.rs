@@ -1,13 +1,13 @@
 use super::inventory::{Inventory, Part, Point};
-use super::poses::{set_at, span, Pose, MIN_WIRE};
-use super::topology::{on_wire, Terminal, Topology};
-use crate::tools::sch_analysis::{overlap_findings, OVERLAP_TOLERANCE};
+use super::poses::{MIN_WIRE, Pose, set_at, span};
+use super::topology::{Terminal, Topology, on_wire};
+use crate::tools::sch_analysis::{OVERLAP_TOLERANCE, overlap_findings};
 use crate::tools::sch_connectivity::same_schematic_point;
-use crate::tools::sch_wiring::{insert_wire_with_junctions, route_between_where, RouteGuard};
-use copperpour_schematic_editor::sexp::{writer, SexpNode as Editable};
-use copperpour_sexp::schematic::{extract_junctions, extract_wires, format_wire, parse_at, Wire};
-use copperpour_sexp::{parse_sexp, SexpNode};
-use serde_json::{json, Value};
+use crate::tools::sch_wiring::{RouteGuard, insert_wire_with_junctions, route_between_where};
+use copperpour_schematic_editor::sexp::{SexpNode as Editable, writer};
+use copperpour_sexp::schematic::{Wire, extract_junctions, extract_wires, format_wire, parse_at};
+use copperpour_sexp::{SexpNode, parse_sexp};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Default)]

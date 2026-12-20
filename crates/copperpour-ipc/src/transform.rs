@@ -102,11 +102,7 @@ impl Xform {
 /// (`libs/kimath/include/geometry/eda_angle.h:229-238` at 10.0.6).
 pub fn within_a_turn(degrees: f64) -> f64 {
     let turn = degrees.rem_euclid(360.0);
-    if turn >= 360.0 {
-        turn - 360.0
-    } else {
-        turn
-    }
+    if turn >= 360.0 { turn - 360.0 } else { turn }
 }
 
 /// Normalize a text angle the way KiCad keeps labels readable: fold it into

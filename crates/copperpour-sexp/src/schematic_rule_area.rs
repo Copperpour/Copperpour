@@ -1,13 +1,13 @@
 //! Saved schematic rule areas and their box collision test.
 
+use crate::SexpNode;
 use crate::geometry::point_segment_distance;
 use crate::schematic::{
-    parse_at, parse_lib_pin, parse_subsymbol_unit, rule_area_outline, symbol_instance,
-    symbol_local_bounds_for_unit, SymbolBounds,
+    SymbolBounds, parse_at, parse_lib_pin, parse_subsymbol_unit, rule_area_outline,
+    symbol_instance, symbol_local_bounds_for_unit,
 };
 use crate::text_bounds::{repeated_style_setting, rule_area_field_bounds};
 use crate::transform_pin;
-use crate::SexpNode;
 use std::collections::BTreeSet;
 
 type Point = (f64, f64);

@@ -23,23 +23,23 @@
 //! Fab layer.
 
 use super::{
-    live_error_result, on_live_board, opt_bool, opt_string, positive_length_nm, MAX_TEXT_SIZE_MM,
+    MAX_TEXT_SIZE_MM, live_error_result, on_live_board, opt_bool, opt_string, positive_length_nm,
 };
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::pcb_board::{attempt_ipc_write_in, write_board_edits, BoardWrite};
+use crate::tools::pcb_board::{BoardWrite, attempt_ipc_write_in, write_board_edits};
 use crate::tools::pcb_board_outline::mm_text;
-use crate::tools::{get_path, invalid_arg, ToolContext};
+use crate::tools::{ToolContext, get_path, invalid_arg};
 use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
 use copperpour_ipc::client::{FootprintTargetError, KiCadIpcClient, TextTargetError};
 use copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier;
 use copperpour_ipc::{
     IpcFootprintField, IpcFootprintFieldBatchOutcome, IpcFootprintFieldSlot, IpcTextEdit,
 };
-use copperpour_sexp::layers::{flip_layer, CopperStack, FlipLayerError};
+use copperpour_sexp::layers::{CopperStack, FlipLayerError, flip_layer};
 use copperpour_sexp::parser::parse_sexp;
-use copperpour_sexp::writer::{find_direct_child_blocks, read_consistent, SexpEdit};
-use serde_json::{json, Value};
+use copperpour_sexp::writer::{SexpEdit, find_direct_child_blocks, read_consistent};
+use serde_json::{Value, json};
 use std::path::Path;
 
 pub(super) const OPERATION: &str = "set_footprint_field_style";
@@ -486,7 +486,7 @@ fn plan_property(
                 "the field's font lists its thickness before its size, which KiCad \
                         does not write"
                     .to_string(),
-            )
+            );
         }
         // KiCad writes the thickness right after the size, on its own line
         // at the same indentation. A font written on one line gets a space.
@@ -587,14 +587,14 @@ fn plan_file(content: &str, request: &Request) -> anyhow::Result<FilePlan> {
                         return Err(FootprintTargetError::Missing {
                             reference: reference.clone(),
                         }
-                        .into())
+                        .into());
                     }
                     more => {
                         return Err(FootprintTargetError::Ambiguous {
                             reference: reference.clone(),
                             matches: more.len(),
                         }
-                        .into())
+                        .into());
                     }
                 }
             }
@@ -701,7 +701,7 @@ fn edit_file(board: &Path, request: &Request) -> anyhow::Result<Result<Value, Ca
                     board,
                     format!("the board was written, but reading it back failed: {error:#}"),
                     "",
-                )))
+                )));
             }
         }
     } else {

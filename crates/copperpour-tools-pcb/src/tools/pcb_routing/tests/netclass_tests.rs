@@ -5,8 +5,8 @@
 use super::super::tools;
 use super::*;
 use crate::mcp::handler::McpHandler;
-use crate::tools::pcb_board::board_mock::spawn_kicad_holding_boards;
 use crate::tools::ServerConfig;
+use crate::tools::pcb_board::board_mock::spawn_kicad_holding_boards;
 
 use copperpour_tool_api::test_support::{ctx_talking_to, test_ctx};
 
@@ -1315,43 +1315,59 @@ async fn netclass_tools_report_stale_targets_through_dispatch() {
     let before = std::fs::read(&project).unwrap();
     let handler = served_handler().await;
     for (tool, args, target, message) in [
-            (
-                "assign_net_to_class",
-                json!({"net_name":"GND","netclass":"NOPE"}),
-                "netclass NOPE",
-                format!("Netclass 'NOPE' not found in {} — available: Default, Power, USB. Create it with create_netclass.", project.display()),
+        (
+            "assign_net_to_class",
+            json!({"net_name":"GND","netclass":"NOPE"}),
+            "netclass NOPE",
+            format!(
+                "Netclass 'NOPE' not found in {} — available: Default, Power, USB. Create it with create_netclass.",
+                project.display()
             ),
-            (
-                "delete_netclass",
-                json!({"name":"NOPE"}),
-                "netclass NOPE",
-                format!("Netclass 'NOPE' not found in {} — available: Default, Power, USB.", project.display()),
+        ),
+        (
+            "delete_netclass",
+            json!({"name":"NOPE"}),
+            "netclass NOPE",
+            format!(
+                "Netclass 'NOPE' not found in {} — available: Default, Power, USB.",
+                project.display()
             ),
-            (
-                "delete_netclass",
-                json!({"pattern":"VCC"}),
-                "pattern VCC",
-                format!("Pattern 'VCC' not found in {} — patterns: USB_DP.", project.display()),
+        ),
+        (
+            "delete_netclass",
+            json!({"pattern":"VCC"}),
+            "pattern VCC",
+            format!(
+                "Pattern 'VCC' not found in {} — patterns: USB_DP.",
+                project.display()
             ),
-            (
-                "delete_netclass",
-                json!({"pattern":"USB_DP","netclass":"Power"}),
-                "pattern USB_DP on netclass Power",
-                format!("Pattern 'USB_DP' is not assigned to 'Power' in {} — it is assigned to: USB.", project.display()),
+        ),
+        (
+            "delete_netclass",
+            json!({"pattern":"USB_DP","netclass":"Power"}),
+            "pattern USB_DP on netclass Power",
+            format!(
+                "Pattern 'USB_DP' is not assigned to 'Power' in {} — it is assigned to: USB.",
+                project.display()
             ),
-        ] {
-            let result = served(&handler, tool, &board, args).await;
-            assert!(result.is_error, "{target}");
-            let text = text_of(&result);
-            let body: serde_json::Value =
-                serde_json::from_str(&text).unwrap_or_else(|_| panic!("{tool}: {text}"));
-            assert_eq!(body, json!({
+        ),
+    ] {
+        let result = served(&handler, tool, &board, args).await;
+        assert!(result.is_error, "{target}");
+        let text = text_of(&result);
+        let body: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|_| panic!("{tool}: {text}"));
+        assert_eq!(
+            body,
+            json!({
                 "message": message,
                 "error":{"kind":"stale_target","target":target,"reason":message}
-            }), "{tool}");
-            assert_eq!(std::fs::read(&project).unwrap(), before, "{target}");
-            assert_eq!(std::fs::read(&board).unwrap(), original, "{target}");
-        }
+            }),
+            "{tool}"
+        );
+        assert_eq!(std::fs::read(&project).unwrap(), before, "{target}");
+        assert_eq!(std::fs::read(&board).unwrap(), original, "{target}");
+    }
 }
 
 #[tokio::test]

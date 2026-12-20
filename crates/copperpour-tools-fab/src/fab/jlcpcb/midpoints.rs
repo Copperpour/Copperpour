@@ -2,7 +2,7 @@
 //! No pad-shape approximation or local-box rotation lives here.
 use anyhow::{Context, Result};
 use copperpour_ipc::builders::nm_to_mm;
-use copperpour_ipc::{proto::kiapi, KiCadIpcClient};
+use copperpour_ipc::{KiCadIpcClient, proto::kiapi};
 use prost::Message;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -441,7 +441,9 @@ mod tests {
             assert!(snapshot.hand_fitted.is_empty(), "{mode}");
             assert_eq!(
                 snapshot.contents,
-                include_str!("../../../../copperpour-core/tests/fixtures/jlcpcb_midpoints/midpoints.kicad_pcb")
+                include_str!(
+                    "../../../../copperpour-core/tests/fixtures/jlcpcb_midpoints/midpoints.kicad_pcb"
+                )
             );
         }
         for mode in ["duplicate", "bom-only"] {
@@ -912,9 +914,11 @@ mod tests {
         assert!(!text.contains("bom_hand_fitted"), "{text}");
         assert!(blocked.is_dir());
         // The BOM is KiCad's, hand-fitted parts included: nothing was moved.
-        assert!(std::fs::read_to_string(output.join("BOM-midpoints.csv"))
-            .unwrap()
-            .contains("JF3,JF4"));
+        assert!(
+            std::fs::read_to_string(output.join("BOM-midpoints.csv"))
+                .unwrap()
+                .contains("JF3,JF4")
+        );
     }
 
     /// #69: evidence that cannot be written leaves a warning, no path and

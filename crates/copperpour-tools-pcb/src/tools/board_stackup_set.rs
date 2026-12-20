@@ -16,22 +16,22 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::board_stackup::{unspecified, THICKNESS_TOLERANCE_MM};
-use crate::tools::pcb_board::{refuse_if_board_open_in_kicad, FILE_ONLY_EDIT_WARNING};
+use crate::tools::board_stackup::{THICKNESS_TOLERANCE_MM, unspecified};
+use crate::tools::pcb_board::{FILE_ONLY_EDIT_WARNING, refuse_if_board_open_in_kicad};
 use crate::tools::pcb_board_outline::mm_text;
 use crate::tools::{
-    file_outcome_uncertain, get_path, invalid_arg, mutation_outcome_uncertain,
-    replace_if_unchanged, require_array, BoardAccess, ToolContext, ToolDef,
+    BoardAccess, ToolContext, ToolDef, file_outcome_uncertain, get_path, invalid_arg,
+    mutation_outcome_uncertain, replace_if_unchanged, require_array,
 };
 use anyhow::Context;
 use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
 use copperpour_sexp::layers::{self, CopperStack};
-use copperpour_sexp::parser::{parse_sexp, SexpNode};
+use copperpour_sexp::parser::{SexpNode, parse_sexp};
 use copperpour_sexp::title_block::quote;
 use copperpour_sexp::writer::{
-    apply_edits, direct_children_with_tag, find_block_starts, read_consistent, SexpEdit,
+    SexpEdit, apply_edits, direct_children_with_tag, find_block_starts, read_consistent,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 const OPERATION: &str = "set_board_stackup";
@@ -236,7 +236,7 @@ async fn handle_set_board_stackup(
             return Ok(plan_blocked(format!(
                 "{OPERATION} wrote nothing to '{}': {reason}",
                 board.display()
-            )))
+            )));
         }
     };
 
@@ -268,7 +268,7 @@ async fn handle_set_board_stackup(
                 &board,
                 OPERATION,
                 format!("the board could not be read back: {error}"),
-            ))
+            ));
         }
     };
     match saved_stack(&written) {
@@ -278,14 +278,14 @@ async fn handle_set_board_stackup(
                 &board,
                 OPERATION,
                 "the stackup read back is not the stackup written",
-            ))
+            ));
         }
         Err(error) => {
             return Ok(mutation_outcome_uncertain(
                 &board,
                 OPERATION,
                 format!("the board read back does not parse: {error:#}"),
-            ))
+            ));
         }
     }
 
@@ -367,10 +367,10 @@ impl Request {
                         return Err(invalid_arg(
                             &field,
                             "give thickness_mm or weight_oz, not both",
-                        ))
+                        ));
                     }
                     (None, None) => {
-                        return Err(invalid_arg(&field, "give thickness_mm or weight_oz"))
+                        return Err(invalid_arg(&field, "give thickness_mm or weight_oz"));
                     }
                 },
             );
@@ -624,17 +624,18 @@ impl Entry {
                 out["thickness_mm"] = json!(nm_to_mm(
                     self.sublayers.iter().filter_map(|s| s.thickness_nm).sum()
                 ));
-                out["sublayers"] = json!(self
-                    .sublayers
-                    .iter()
-                    .map(|sub| json!({
-                        "thickness_mm": thickness(sub),
-                        "material": text(&sub.material),
-                        "epsilon_r": sub.epsilon_r,
-                        "loss_tangent": sub.loss_tangent,
-                        "thickness_locked": sub.locked,
-                    }))
-                    .collect::<Vec<_>>());
+                out["sublayers"] = json!(
+                    self.sublayers
+                        .iter()
+                        .map(|sub| json!({
+                            "thickness_mm": thickness(sub),
+                            "material": text(&sub.material),
+                            "epsilon_r": sub.epsilon_r,
+                            "loss_tangent": sub.loss_tangent,
+                            "thickness_locked": sub.locked,
+                        }))
+                        .collect::<Vec<_>>()
+                );
                 out["color"] = text(&sub.color);
             }
             Kind::Copper => {
@@ -897,7 +898,9 @@ fn build(
                 if mask_properties && material.is_none() {
                     return Err(invalid_arg(
                         "solder_mask.material",
-                        format!("give solder_mask.material: {name} has no material, so KiCad would drop epsilon_r and loss_tangent"),
+                        format!(
+                            "give solder_mask.material: {name} has no material, so KiCad would drop epsilon_r and loss_tangent"
+                        ),
                     ));
                 }
                 Sublayer {
@@ -1132,7 +1135,7 @@ async fn kicad_round_trip(
         Err(error) => {
             return Ok(Some(format!(
                 "kicad-cli saved a copy whose stackup cannot be read: {error:#}"
-            )))
+            )));
         }
     };
     let differences = differences(stack, thickness, &kicad, kicad_thickness);
@@ -1263,8 +1266,8 @@ fn entry_differences(ours: &Entry, theirs: &Entry, out: &mut Vec<String>) {
 mod tests {
     use super::*;
 
-    use crate::tools::write_hook;
     use crate::tools::ServerConfig;
+    use crate::tools::write_hook;
     use copperpour_sexp::writer::find_block_with_leading_whitespace;
     use std::path::PathBuf;
 

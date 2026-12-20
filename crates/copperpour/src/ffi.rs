@@ -10,7 +10,7 @@
 
 use crate::config::{Config, ConfigLoadError, ConfigLoadOrigin, TransportMode};
 use serde::Serialize;
-use std::ffi::{c_char, c_int, CStr, CString};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};

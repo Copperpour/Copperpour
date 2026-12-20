@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::{served_call, text_of};
-use crate::tools::sch_block_move::{snapshot_net_changes, NetComparison};
+use crate::tools::sch_block_move::{NetComparison, snapshot_net_changes};
 use crate::{mcp::handler::McpHandler, tools::ServerConfig};
 use std::{fs, path::PathBuf};
 
@@ -115,9 +115,11 @@ async fn field_placements_are_unchanged_by_kicad_resave() {
         .await;
     assert_eq!(applied["written"], true);
     let written = lanes.source();
-    assert!(["Reference", "Value"]
-        .iter()
-        .any(|name| placed_field(&written, "C1", name).y_mm == 70.8198));
+    assert!(
+        ["Reference", "Value"]
+            .iter()
+            .any(|name| placed_field(&written, "C1", name).y_mm == 70.8198)
+    );
     let resave = |sheet: &Sheet| {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join(sheet.path.file_name().unwrap());
@@ -896,11 +898,13 @@ async fn moving_power_text_onto_a_passive_pin_blocks_advice() {
         .instance
         .uuid
         .unwrap();
-    assert!(field_collisions(&after)
-        .difference(&field_collisions(&before))
-        .any(|contact| contact.symbol == power
-            && contact.field == "Value"
-            && matches!(&contact.obstacle, FieldObstacle::Pin(uuid, _) if *uuid == passive)));
+    assert!(
+        field_collisions(&after)
+            .difference(&field_collisions(&before))
+            .any(|contact| contact.symbol == power
+                && contact.field == "Value"
+                && matches!(&contact.obstacle, FieldObstacle::Pin(uuid, _) if *uuid == passive))
+    );
     assert!(u2_power_suggestion(&sheet).await.is_null());
     assert_eq!(sheet.source(), source);
 }
@@ -1284,12 +1288,14 @@ async fn single_placement_opt_in_turns_vertical_fields_horizontal() {
         if opt_in.is_some() {
             let report = &result["autoplaced_fields"][0];
             assert_eq!(report["reference"], reference);
-            assert!(report["fields"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|field| field["reason"] == "placed"
-                    && field["position"]["rotation_degrees"] == 90.0));
+            assert!(
+                report["fields"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|field| field["reason"] == "placed"
+                        && field["position"]["rotation_degrees"] == 90.0)
+            );
         } else {
             assert!(result["autoplaced_fields"].is_null());
         }
@@ -2157,11 +2163,13 @@ async fn a_turn_cannot_trade_one_visible_power_reference_crossing_for_another() 
     );
     fs::write(&sheet.path, &source).unwrap();
     let legacy = sheet.call("check_schematic_overlaps", json!({})).await;
-    assert!(!legacy["overlaps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|o| { o["type"] == "wire_field_overlap" && o["b"]["symbol_uuid"] == id }));
+    assert!(
+        !legacy["overlaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| { o["type"] == "wire_field_overlap" && o["b"]["symbol_uuid"] == id })
+    );
     let (old, new) = turn_only_collision(
         &sheet,
         reference,

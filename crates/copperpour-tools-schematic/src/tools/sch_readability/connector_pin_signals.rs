@@ -1,24 +1,24 @@
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
 use crate::tools::{
-    get_path,
+    ToolContext, ToolDef, UNRESOLVED_PIN_GEOMETRY, get_path,
     netclass_pattern::ref_prefix,
     opt_str_list,
     sch_connectivity::{
-        add_symbol_power_drivers, drawn_net_graph_for, label_roots, schematic_pin_endpoint,
-        ConnectivityIndex, NamingPin, NetRoot, PinNetNames, SymbolPower, UnitNotation,
-        COINCIDENT_TOLERANCE,
+        COINCIDENT_TOLERANCE, ConnectivityIndex, NamingPin, NetRoot, PinNetNames, SymbolPower,
+        UnitNotation, add_symbol_power_drivers, drawn_net_graph_for, label_roots,
+        schematic_pin_endpoint,
     },
     sch_hierarchy::natural_compare,
-    symbol_body_style, ToolContext, ToolDef, UNRESOLVED_PIN_GEOMETRY,
-};
-use copperpour_sexp::schematic::{
-    extract_buses, extract_labels, extract_sheet_pins, extract_wires, find_lib_symbol,
-    lib_pin_nodes_for_body_style, parse_lib_pin, pin_endpoint, read_schematic, symbol_instance,
-    Label, LabelKind, LibPin, SymbolInstance,
+    symbol_body_style,
 };
 use copperpour_sexp::SexpNode;
-use serde_json::{json, Value};
+use copperpour_sexp::schematic::{
+    Label, LabelKind, LibPin, SymbolInstance, extract_buses, extract_labels, extract_sheet_pins,
+    extract_wires, find_lib_symbol, lib_pin_nodes_for_body_style, parse_lib_pin, pin_endpoint,
+    read_schematic, symbol_instance,
+};
+use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
@@ -368,7 +368,8 @@ async fn handle_check_connector_pin_signals(
                 }
                 if evidence.is_empty() {
                     details["net"] = json!(pin_nets.net_of_pin(&mut nets, pin, px, py));
-                    details["other_pin_names"] = json!(drawn_names_by_net
+                    details["other_pin_names"] =
+                        json!(drawn_names_by_net
                         .get(&root)
                         .into_iter()
                         .flatten()

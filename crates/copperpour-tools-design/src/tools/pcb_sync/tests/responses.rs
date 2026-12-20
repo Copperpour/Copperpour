@@ -547,10 +547,12 @@ async fn a_staged_addition_cannot_confirm_a_noop_sync() {
     let count = reporter.captured().len();
     let (failed, blocked) = served.sync(&netlist, apply(&after)).await;
     assert!(failed, "{blocked}");
-    assert!(blocked["message"]
-        .as_str()
-        .unwrap()
-        .contains("staged changes"));
+    assert!(
+        blocked["message"]
+            .as_str()
+            .unwrap()
+            .contains("staged changes")
+    );
     assert_eq!(blocked["error"]["kind"], "ipc_outcome_unknown", "{blocked}");
     assert_eq!(blocked["plan_revision"], after["plan_revision"]);
     assert_eq!(blocked["update_started"], false);
@@ -605,10 +607,12 @@ async fn sync_distinguishes_an_invalid_recovery_snapshot_from_an_unknown_commit(
             assert_eq!(applied["plan_revision"], plan["plan_revision"]);
             assert_eq!(applied["update_started"], started);
             if fault == SyncReplyFault::BeginMissingId {
-                assert!(applied["error"]["reason"]
-                    .as_str()
-                    .unwrap()
-                    .contains("without a commit identifier"));
+                assert!(
+                    applied["error"]["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("without a commit identifier")
+                );
             }
             let after = served.dry_run(&netlist).await;
             assert_eq!(after["status"], if started { "noop" } else { "ready" });
@@ -627,10 +631,12 @@ async fn sync_distinguishes_an_invalid_recovery_snapshot_from_an_unknown_commit(
                     .await;
                 assert!(failed, "{result}");
                 assert_eq!(result["error"]["kind"], "ipc_outcome_unknown", "{result}");
-                assert!(result["error"]["reason"]
-                    .as_str()
-                    .unwrap()
-                    .contains("staged changes"));
+                assert!(
+                    result["error"]["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("staged changes")
+                );
                 assert_eq!(result["outcome"]["status"], "uncertain");
                 assert_eq!(result["outcome"]["retry"]["safe"], false);
                 assert!(!result["message"].as_str().unwrap().contains("then retry"));
@@ -924,12 +930,14 @@ async fn sync_serves_a_design_refusal_with_its_kind_and_no_report() {
                 assert_eq!(refused["error"][field], path, "{refused:#}");
                 match kind {
                     "file_not_found" => assert_eq!(refused["error"]["absolute_path"], path),
-                    "malformed_file" => assert!(message.ends_with(
-                        refused["error"]["reason"]
-                            .as_str()
-                            .filter(|r| !r.is_empty())
-                            .unwrap()
-                    )),
+                    "malformed_file" => assert!(
+                        message.ends_with(
+                            refused["error"]["reason"]
+                                .as_str()
+                                .filter(|r| !r.is_empty())
+                                .unwrap()
+                        )
+                    ),
                     _ => {}
                 }
             }
@@ -1024,9 +1032,11 @@ async fn sync_inspects_a_started_batch_after_a_rejected_update() {
     {
         assert_captured_uncertainty(&reporter, &applied);
         // Dispatch supplies the diagnostic. Core fingerprints it before storage.
-        assert!(reporter.captured()[0]
-            .message
-            .contains(UPDATE_REJECTION_DIAGNOSTIC));
+        assert!(
+            reporter.captured()[0]
+                .message
+                .contains(UPDATE_REJECTION_DIAGNOSTIC)
+        );
     }
     let reason = applied["error"]["reason"].as_str().unwrap();
     assert!(reason.contains(UPDATE_REJECTION_DIAGNOSTIC), "{applied:#}");
@@ -1427,10 +1437,12 @@ async fn sync_captures_a_create_reply_without_a_payload() {
         .await;
     assert!(is_error, "{reply:#}");
     assert_eq!(reply["error"]["kind"], "ipc_outcome_unknown");
-    assert!(reply["error"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("no CreateItems response payload"));
+    assert!(
+        reply["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no CreateItems response payload")
+    );
     assert_eq!(reply["outcome"]["status"], "uncertain");
     assert_eq!(reply["update_started"], true);
     assert_eq!(reply["outcome"]["retry"]["safe"], false);
@@ -1490,9 +1502,11 @@ async fn sync_capture_policy_does_not_leak_into_the_next_tool_call() {
     assert_eq!(body["error"]["kind"], "handler_error");
     let reports = reporter.captured();
     assert_eq!(reports.len(), 2);
-    assert!(reports
-        .iter()
-        .any(|report| report.tool == "get_board_info" && report.error_kind == "handler_error"));
+    assert!(
+        reports
+            .iter()
+            .any(|report| report.tool == "get_board_info" && report.error_kind == "handler_error")
+    );
 }
 
 #[tokio::test]
@@ -1515,10 +1529,12 @@ async fn sync_requires_a_fresh_plan_after_recovering_a_late_create() {
     assert_eq!(body["outcome"]["status"], "failed");
     assert_eq!(body["outcome"]["completed"], 0);
     assert_eq!(body["outcome"]["retry"]["safe"], false);
-    assert!(body["recovery"]["retry_prerequisites"][0]
-        .as_str()
-        .unwrap()
-        .contains("fresh dry run"));
+    assert!(
+        body["recovery"]["retry_prerequisites"][0]
+            .as_str()
+            .unwrap()
+            .contains("fresh dry run")
+    );
     assert!(served.sent_footprints().is_empty());
     assert_eq!(std::fs::read(&served.board).unwrap(), before);
     let after = served.dry_run(&netlist).await;

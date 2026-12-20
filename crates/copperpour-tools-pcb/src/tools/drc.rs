@@ -1,18 +1,18 @@
 //! One ordering and source-evidence contract for both CLI DRC surfaces.
 
 use super::{
-    board_source, cli, get_path, invalid_arg, ipc_target_error_result, response_limit,
-    with_bound_board_ipc_classified, BoardBinding, BoundedList, ToolContext,
+    BoardBinding, BoundedList, ToolContext, board_source, cli, get_path, invalid_arg,
+    ipc_target_error_result, response_limit, with_bound_board_ipc_classified,
 };
 use crate::hex::sha256_hex;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::outcome::{self, OutcomeStatus};
 use anyhow::Context;
 use copperpour_ipc::{
-    client::KiCadIpcClient, proto::kiapi::common::types::DocumentSpecifier, IpcFailure,
+    IpcFailure, client::KiCadIpcClient, proto::kiapi::common::types::DocumentSpecifier,
 };
 use copperpour_sexp::SexpError;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader},
@@ -416,12 +416,16 @@ fn report_write_failure(
         )
     }) {
         CallToolResult::error_kind(
-            ToolErrorKind::Conflict { paths: vec![output.into()] },
+            ToolErrorKind::Conflict {
+                paths: vec![output.into()],
+            },
             "The DRC report destination changed or overlaps a DRC input. No report was published. Choose a safe output path; do not repeat live refill or save to recover the report.",
         )
     } else if body["live_board_synced"] == true {
         CallToolResult::error_kind(
-            ToolErrorKind::HandlerError { reason: format!("could not write DRC report to {output}: {error:#}") },
+            ToolErrorKind::HandlerError {
+                reason: format!("could not write DRC report to {output}: {error:#}"),
+            },
             "Board synchronization and CLI DRC completed, but optional report publication failed. Do not repeat refill/save blindly; correct the output destination and recover the report from the already-saved board.",
         )
     } else {
@@ -451,7 +455,9 @@ fn uncertain(board: &Path, operation: &str, reason: impl std::fmt::Display) -> C
             path: board.display().to_string(),
             reason: reason.to_string(),
         },
-        format!("{operation}: {reason}. The operation was not accepted as verified. Inspect the requested board in KiCad and its saved file before retrying; do not repeat possibly applied work blindly."),
+        format!(
+            "{operation}: {reason}. The operation was not accepted as verified. Inspect the requested board in KiCad and its saved file before retrying; do not repeat possibly applied work blindly."
+        ),
     )
 }
 
@@ -696,12 +702,14 @@ pub(crate) async fn serve(
     body["severity_filter"] = json!(severity_filter);
     body["shown"] = json!(bounded.shown);
     body["truncated"] = json!(bounded.truncated);
-    body["violations"] = json!(bounded
-        .items
-        .iter()
-        .copied()
-        .map(drc_finding_json)
-        .collect::<Vec<_>>());
+    body["violations"] = json!(
+        bounded
+            .items
+            .iter()
+            .copied()
+            .map(drc_finding_json)
+            .collect::<Vec<_>>()
+    );
     match presentation {
         DrcPresentation::RuleSummary => {
             body["total_violations"] = json!(report.all().count());
@@ -878,7 +886,7 @@ pub(crate) async fn run_check(
                 error,
                 &saved_snapshot,
                 refill,
-            )))
+            )));
         }
         Err(error) => return Err(error),
     };
@@ -908,8 +916,12 @@ pub(crate) async fn run_check(
             uncertain_after_save(board, "verify_drc_source", reason, &saved_snapshot, refill)
         } else {
             CallToolResult::error_kind(
-                ToolErrorKind::Conflict { paths: vec![board.display().to_string()] },
-                format!("{reason}. No DRC result was accepted. Check the saved PCB and retry when it is stable."),
+                ToolErrorKind::Conflict {
+                    paths: vec![board.display().to_string()],
+                },
+                format!(
+                    "{reason}. No DRC result was accepted. Check the saved PCB and retry when it is stable."
+                ),
             )
         }));
     }

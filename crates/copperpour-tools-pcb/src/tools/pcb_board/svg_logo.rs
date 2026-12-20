@@ -1,10 +1,10 @@
 //! Import an SVG logo onto the board.
 
-use super::write_gate::{attempt_ipc_write, write_board_edits, BoardWrite, FILE_ONLY_EDIT_WARNING};
+use super::write_gate::{BoardWrite, FILE_ONLY_EDIT_WARNING, attempt_ipc_write, write_board_edits};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::svg_import::SvgLogo;
-use crate::tools::{get_path, invalid_arg, require_f64, ToolContext};
+use crate::tools::{ToolContext, get_path, invalid_arg, require_f64};
 use copperpour_ipc::builders;
 use copperpour_sexp::writer::SexpEdit;
 use serde_json::json;

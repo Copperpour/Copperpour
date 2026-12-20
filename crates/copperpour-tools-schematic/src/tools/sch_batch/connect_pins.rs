@@ -2,17 +2,17 @@
 
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
+use crate::tools::PlacedPins;
 use crate::tools::get_path;
 use crate::tools::opt_str;
 use crate::tools::require_array;
 use crate::tools::require_f64;
 use crate::tools::require_str;
+use crate::tools::sch_wiring::PinRoute;
 use crate::tools::sch_wiring::clear_stub_direction;
 use crate::tools::sch_wiring::contact_instance_paths;
 use crate::tools::sch_wiring::route_between_pins;
 use crate::tools::sch_wiring::route_blocked;
-use crate::tools::sch_wiring::PinRoute;
-use crate::tools::PlacedPins;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::parser::parse_sexp;
 use copperpour_sexp::schematic::format_net_label;

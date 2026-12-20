@@ -12,11 +12,11 @@
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
 use crate::tools::{
-    get_path, invalid_arg, opt_str, require_str, ContextInternals, ToolContext, ToolDef,
+    ContextInternals, ToolContext, ToolDef, get_path, invalid_arg, opt_str, require_str,
 };
 use copperpour_sexp::{
-    commit_file_transaction, try_commit_file_transaction, FileTransition, SexpError,
-    TransactionConflictKind, TransactionFailure,
+    FileTransition, SexpError, TransactionConflictKind, TransactionFailure,
+    commit_file_transaction, try_commit_file_transaction,
 };
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -1947,7 +1947,7 @@ mod tests {
     #[tokio::test]
     async fn save_project_refuses_a_save_kicad_did_not_write() {
         use copperpour_ipc::proto::kiapi::common::{
-            commands::GetOpenDocumentsResponse, ApiResponse, ApiResponseStatus, ApiStatusCode,
+            ApiResponse, ApiResponseStatus, ApiStatusCode, commands::GetOpenDocumentsResponse,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2100,11 +2100,13 @@ mod tests {
             unanswered_message(&unreachable(UnreachableReason::HandshakeFailed))
                 .contains("probably not KiCad")
         );
-        assert!(unanswered_message(&PingOutcome::RequestFailed {
-            message: String::new(),
-            status: None,
-        })
-        .contains("did not complete"));
+        assert!(
+            unanswered_message(&PingOutcome::RequestFailed {
+                message: String::new(),
+                status: None,
+            })
+            .contains("did not complete")
+        );
         for reason in [
             UnreachableReason::NotConfigured,
             UnreachableReason::NoListener,
@@ -2569,10 +2571,12 @@ async fn handle_rename_project(
             }
         }
     }
-    let backups = json!(backups_to
-        .as_ref()
-        .and_then(|to| to.file_name())
-        .and_then(|s| s.to_str()));
+    let backups = json!(
+        backups_to
+            .as_ref()
+            .and_then(|to| to.file_name())
+            .and_then(|s| s.to_str())
+    );
     let directory = json!(new_dir.as_ref().map(|d| d.display().to_string()));
 
     Ok(CallToolResult::json(&json!({
@@ -3041,10 +3045,12 @@ mod rename_revision_tests {
         assert_conflict_on(&result, &link);
 
         assert_eq!(read(&pro), PRO);
-        assert!(std::fs::symlink_metadata(&link)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     /// The project in `root/folder`, with its backups folder.

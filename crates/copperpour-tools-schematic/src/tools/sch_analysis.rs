@@ -9,24 +9,24 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::sch_components::{component_not_found_error, malformed_schematic_error};
 use crate::tools::sch_connectivity::{
-    label_roots, net_graph_for, saved_net_labels, ConnectivityIndex, PinNetNames, UnitNotation,
+    ConnectivityIndex, PinNetNames, UnitNotation, label_roots, net_graph_for, saved_net_labels,
 };
 use crate::tools::{
-    get_path, invalid_arg, is_power_symbol_reference, opt_f64, opt_positive_f64,
-    placed_pins_or_unresolved, require_f64, require_str, resolved_placed_pins_by_reference,
-    unresolved_symbols_reason, PlacedPins, ToolContext, ToolDef, UNRESOLVED_PIN_GEOMETRY,
+    PlacedPins, ToolContext, ToolDef, UNRESOLVED_PIN_GEOMETRY, get_path, invalid_arg,
+    is_power_symbol_reference, opt_f64, opt_positive_f64, placed_pins_or_unresolved, require_f64,
+    require_str, resolved_placed_pins_by_reference, unresolved_symbols_reason,
 };
 #[cfg(test)]
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
+    SexpNode,
     geometry::{point_on_segment, points_coincident},
     schematic::{
-        extract_all_net_labels, extract_buses, extract_labels, extract_sheet_pins,
-        extract_symbol_instances, extract_wires, find_lib_symbol, parse_at,
-        symbol_geometry_for_instance, Label, LabelKind, LibPin, SymbolBounds, SymbolInstance, Wire,
+        Label, LabelKind, LibPin, SymbolBounds, SymbolInstance, Wire, extract_all_net_labels,
+        extract_buses, extract_labels, extract_sheet_pins, extract_symbol_instances, extract_wires,
+        find_lib_symbol, parse_at, symbol_geometry_for_instance,
     },
-    text_bounds::{text_extents, TextExtent, TextOwner},
-    SexpNode,
+    text_bounds::{TextExtent, TextOwner, text_extents},
 };
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -609,7 +609,7 @@ async fn handle_get_component_nets(
             return Ok(malformed_schematic_error(
                 &sch_path,
                 unresolved_symbols_reason(&format!("list the nets of '{reference}'"), &unresolved),
-            ))
+            ));
         }
     };
     let mut g = net_graph_for(&tree, &wires, &labels);
@@ -658,7 +658,7 @@ async fn handle_get_net_components(
                     &format!("list the components on net '{net}'"),
                     &unresolved,
                 ),
-            ))
+            ));
         }
     };
     let wires = extract_wires(&tree);
@@ -1132,7 +1132,7 @@ async fn handle_find_single_pin_nets(
             return Ok(malformed_schematic_error(
                 &sch_path,
                 unresolved_symbols_reason("find the single-pin nets", &unresolved),
-            ))
+            ));
         }
     };
     let mut pins_by_root: HashMap<(i64, i64), Vec<Connection>> = HashMap::new();
@@ -1287,7 +1287,7 @@ async fn handle_get_connected_items(
                     &format!("list the items connected to '{reference}'"),
                     &unresolved,
                 ),
-            ))
+            ));
         }
     };
     let mut g = net_graph_for(&tree, &wires, &labels);
@@ -1708,7 +1708,7 @@ pub(super) fn pin_text_findings(
     wires: &[Wire],
 ) -> PinTextFindings {
     use copperpour_sexp::schematic::{lib_pin_nodes_for_body_style, parse_lib_pin};
-    use copperpour_sexp::text_bounds::{pin_text_bounds, PinNameChoice, PinText};
+    use copperpour_sexp::text_bounds::{PinNameChoice, PinText, pin_text_bounds};
     let lib_symbols = tree
         .find("lib_symbols")
         .map(|node| node.find_all("symbol"))
@@ -2306,10 +2306,11 @@ pub fn added_clearance_findings(
 #[cfg(test)]
 mod clearance_tests {
     use super::*;
-    use copperpour_sexp::{parse_sexp, SexpNode};
+    use copperpour_sexp::{SexpNode, parse_sexp};
 
-    const SOURCE: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/power_orientation_kicad10/power_orientation.kicad_sch");
+    const SOURCE: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/power_orientation_kicad10/power_orientation.kicad_sch"
+    );
     const BODY_CROSSINGS: &str = include_str!(
         "../../../copperpour-core/tests/fixtures/wire_through_symbol_kicad10.kicad_sch"
     );
@@ -2497,9 +2498,11 @@ mod clearance_tests {
         for changed in [wire, symbol] {
             let findings = crossings(changed);
             assert_eq!(findings.len(), 2, "{findings:?}");
-            assert!(findings
-                .iter()
-                .all(|f| f["a"]["uuid"] == wire && f["b"]["symbol_uuid"] == symbol));
+            assert!(
+                findings
+                    .iter()
+                    .all(|f| f["a"]["uuid"] == wire && f["b"]["symbol_uuid"] == symbol)
+            );
         }
         assert!(crossings("676cb32a-f015-4eb4-8a3f-5b9364d0e345").is_empty());
     }
@@ -2642,9 +2645,11 @@ mod clearance_tests {
                 .findings
                 .is_empty()
         );
-        assert!(added_clearance_findings(&before, &with_wire, &[&wire])
-            .findings
-            .is_empty());
+        assert!(
+            added_clearance_findings(&before, &with_wire, &[&wire])
+                .findings
+                .is_empty()
+        );
     }
 
     #[test]
@@ -2720,9 +2725,11 @@ mod clearance_tests {
         let reversed = sch.wires.iter_mut().find(|w| w.uuid == wire.uuid).unwrap();
         std::mem::swap(&mut reversed.start, &mut reversed.end);
         let after = parse_sexp(&sch.to_source()).unwrap();
-        assert!(added_clearance_findings(&before, &after, &[&wire.uuid])
-            .findings
-            .is_empty());
+        assert!(
+            added_clearance_findings(&before, &after, &[&wire.uuid])
+                .findings
+                .is_empty()
+        );
     }
 
     #[test]
@@ -3877,8 +3884,7 @@ mod multi_unit_tool_tests {
     async fn net_components_ignore_pins_from_unplaced_units() {
         // Applying the heater unit's pin 5 geometry to unit 2's placement
         // invents a pin at (160.02, 119.38); no placed ECC83 unit owns it.
-        let phantom_label =
-            "\t(label \"PHANTOM_TEST\" (at 160.02 119.38 0) (uuid \"00000000-0000-4000-8000-000000000183\"))\n";
+        let phantom_label = "\t(label \"PHANTOM_TEST\" (at 160.02 119.38 0) (uuid \"00000000-0000-4000-8000-000000000183\"))\n";
         let content = ECC83.replacen(
             "\t(sheet_instances",
             &format!("{phantom_label}\t(sheet_instances"),
@@ -3904,8 +3910,7 @@ mod multi_unit_tool_tests {
 
     #[tokio::test]
     async fn connected_items_include_nets_from_every_placed_unit() {
-        let heater_label =
-            "\t(label \"HEATER_TEST\" (at 66.04 86.36 0) (uuid \"00000000-0000-4000-8000-000000000184\"))\n";
+        let heater_label = "\t(label \"HEATER_TEST\" (at 66.04 86.36 0) (uuid \"00000000-0000-4000-8000-000000000184\"))\n";
         let content = ECC83.replacen(
             "\t(sheet_instances",
             &format!("{heater_label}\t(sheet_instances"),

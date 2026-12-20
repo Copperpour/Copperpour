@@ -3,8 +3,8 @@
 mod tests {
     use crate::mcp::handler::McpHandler;
     use crate::tools::ToolContext;
-    use crate::tools::{write_hook, ServerConfig};
-    use copperpour_tools_pcb::tools::drc_severity::{handle_set_drc_severity, DRC_CHECKS};
+    use crate::tools::{ServerConfig, write_hook};
+    use copperpour_tools_pcb::tools::drc_severity::{DRC_CHECKS, handle_set_drc_severity};
     use serde_json::json;
     use std::path::{Path, PathBuf};
 

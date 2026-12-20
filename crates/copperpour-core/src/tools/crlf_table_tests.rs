@@ -9,8 +9,8 @@
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
 use copperpour_sexp::writer::find_balanced_block;
-use copperpour_sexp::{parse_sexp, SexpNode};
-use serde_json::{json, Value};
+use copperpour_sexp::{SexpNode, parse_sexp};
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// A root sheet with KiCad's footer, as KiCad wrote it (`crlf_table/README.md`).

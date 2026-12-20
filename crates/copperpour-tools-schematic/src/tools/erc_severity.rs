@@ -12,7 +12,7 @@
 
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
-use crate::tools::{get_path, invalid_arg, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg};
 use serde_json::json;
 
 /// The checks whose severity KiCad 10.0.6 reads and writes: the non-empty
@@ -144,7 +144,7 @@ pub async fn handle_set_erc_severity(
                      root schematic.",
                     project.display()
                 ),
-            ))
+            ));
         }
         Err(error) => return Err(error.into()),
     };

@@ -2,7 +2,7 @@
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::{
-    get_path, require_str, with_bound_board_ipc_classified, BoardBinding, ToolContext,
+    BoardBinding, ToolContext, get_path, require_str, with_bound_board_ipc_classified,
 };
 use serde_json::json;
 use std::path::Path;
@@ -40,7 +40,7 @@ pub(super) async fn handle_edit_component(
             return Ok(crate::tools::invalid_arg(
                 "new_reference",
                 "must be a string",
-            ))
+            ));
         }
     };
     let edit = copperpour_ipc::IpcFootprintEdit {

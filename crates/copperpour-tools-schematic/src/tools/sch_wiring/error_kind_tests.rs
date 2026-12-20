@@ -6,7 +6,7 @@
 use crate::mcp::handler::McpHandler;
 use crate::test_support::{body_of, served_call};
 use crate::tools::ServerConfig;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const WIRE_UUID: &str = "1f044f87-1a20-43d1-a365-bf361a33fb02";

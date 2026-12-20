@@ -5,7 +5,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::sch_connectivity::kicad_schematic_mm;
 use copperpour_sexp::{
     geometry::round6,
-    writer::{apply_edits, find_direct_child_blocks, SexpEdit},
+    writer::{SexpEdit, apply_edits, find_direct_child_blocks},
 };
 
 // ─── Shared: insert wires/labels BEFORE symbol instances ─────────────────────

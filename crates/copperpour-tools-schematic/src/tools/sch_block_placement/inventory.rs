@@ -1,13 +1,13 @@
 use super::super::sch_connectivity::{
-    redraw_net_graph, saved_power_labels, schematic_pin_endpoint, schematic_point,
-    snapshot_net_graph, NetRoot,
+    NetRoot, redraw_net_graph, saved_power_labels, schematic_pin_endpoint, schematic_point,
+    snapshot_net_graph,
 };
-use super::super::{resolved_placed_pins_by_reference, UNRESOLVED_PIN_GEOMETRY};
-use copperpour_sexp::schematic::{
-    extract_labels, extract_wires, find_lib_symbol, pin_endpoint, pin_outward_direction, LibPin,
-    SymbolInstance, Wire,
-};
+use super::super::{UNRESOLVED_PIN_GEOMETRY, resolved_placed_pins_by_reference};
 use copperpour_sexp::SexpNode;
+use copperpour_sexp::schematic::{
+    LibPin, SymbolInstance, Wire, extract_labels, extract_wires, find_lib_symbol, pin_endpoint,
+    pin_outward_direction,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 

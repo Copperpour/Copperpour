@@ -5,27 +5,26 @@ mod label_edit;
 pub(super) use label_edit::tool_def as label_edit_tool_def;
 
 use super::{
-    drawn_pins_for_power_drivers, drawn_symbol_pin_inventory, get_path, invalid_arg,
+    ToolDef, drawn_pins_for_power_drivers, drawn_symbol_pin_inventory, get_path, invalid_arg,
     opt_positive_f64,
     sch_connectivity::{
-        bus_entry_wire_ends, net_graph_for, schematic_pin_endpoint, PinNetNames, UnitNotation,
-        WireIndex, COINCIDENT_TOLERANCE,
+        COINCIDENT_TOLERANCE, PinNetNames, UnitNotation, WireIndex, bus_entry_wire_ends,
+        net_graph_for, schematic_pin_endpoint,
     },
-    ToolDef,
 };
 use crate::{
     mcp::{error::ToolErrorKind, protocol::CallToolResult},
     tool,
 };
 use copperpour_sexp::{
-    schematic::{
-        extract_buses, extract_junctions, extract_labels, extract_no_connects, extract_sheet_pins,
-        extract_wires, find_lib_symbol, parse_at, pin_endpoint, read_schematic, Label, LabelKind,
-        Wire,
-    },
     SexpError, SexpNode,
+    schematic::{
+        Label, LabelKind, Wire, extract_buses, extract_junctions, extract_labels,
+        extract_no_connects, extract_sheet_pins, extract_wires, find_lib_symbol, parse_at,
+        pin_endpoint, read_schematic,
+    },
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
@@ -157,11 +156,7 @@ pub(crate) struct WireRuns {
 
 impl Edge {
     fn other(&self, p: Point) -> Point {
-        if p == self.a {
-            self.b
-        } else {
-            self.a
-        }
+        if p == self.a { self.b } else { self.a }
     }
 }
 
@@ -552,8 +547,9 @@ mod tests {
     const MIXED_POWER: &[u8] = include_bytes!(
         "../../../copperpour-core/tests/fixtures/schematic_wire_runs_mixed-power.kicad_sch"
     );
-    const ADVICE_FIXTURE: &[u8] =
-        include_bytes!("../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/crossing/crossing.kicad_sch");
+    const ADVICE_FIXTURE: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/crossing/crossing.kicad_sch"
+    );
     const CROSSING_WIRE: &str = "0bb4199c-0170-4fa5-beb8-87ea04205c3a";
 
     pub(super) async fn served(
@@ -618,11 +614,13 @@ mod tests {
             .await
             .unwrap();
         let result = response.result.unwrap();
-        assert!(result["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|tool| tool["name"] != "check_schematic_wire_runs"));
+        assert!(
+            result["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|tool| tool["name"] != "check_schematic_wire_runs")
+        );
     }
 
     #[tokio::test]
@@ -663,10 +661,12 @@ mod tests {
         .await;
         assert_eq!(result["isError"], true, "{result}");
         assert_eq!(body["error"]["kind"], "invalid_argument");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("one measured run"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("one measured run")
+        );
     }
 
     #[tokio::test]
@@ -1255,7 +1255,9 @@ mod tests {
 
     #[test]
     fn wire_runs_stop_at_branches_without_requiring_junction_dots() {
-        let report = measure("(wire (pts (xy 10 20) (xy 15 20))) (wire (pts (xy 15 20) (xy 20 20))) (wire (pts (xy 15 20) (xy 15 25)))");
+        let report = measure(
+            "(wire (pts (xy 10 20) (xy 15 20))) (wire (pts (xy 15 20) (xy 20 20))) (wire (pts (xy 15 20) (xy 15 25)))",
+        );
         assert_eq!(report.runs.len(), 3);
         assert_eq!(report.runs[0].end, "branch");
         assert!(report.runs[1..].iter().all(|r| r.start == "branch"));
@@ -1339,7 +1341,9 @@ mod tests {
 
     #[test]
     fn wire_runs_stop_at_no_connect_markers() {
-        let report = measure("(wire (pts (xy 10 20) (xy 15 20))) (wire (pts (xy 15 20) (xy 25 20))) (no_connect (at 15 20))");
+        let report = measure(
+            "(wire (pts (xy 10 20) (xy 15 20))) (wire (pts (xy 15 20) (xy 25 20))) (no_connect (at 15 20))",
+        );
         assert_eq!(report.runs.len(), 2);
         assert_eq!(report.runs[0].end, "marked_no_connect");
         assert_eq!(report.runs[1].start, "marked_no_connect");
@@ -1357,7 +1361,9 @@ mod tests {
 
     #[test]
     fn wire_runs_stop_at_verified_bus_entry_wire_ends() {
-        let report = measure("(wire (pts (xy 10 20) (xy 15 20))) (wire (pts (xy 15 20) (xy 25 20))) (bus_entry (at 15 20) (size 5 5)) (bus (pts (xy 20 25) (xy 30 25)))");
+        let report = measure(
+            "(wire (pts (xy 10 20) (xy 15 20))) (wire (pts (xy 15 20) (xy 25 20))) (bus_entry (at 15 20) (size 5 5)) (bus (pts (xy 20 25) (xy 30 25)))",
+        );
         assert_eq!(report.runs.len(), 2);
         assert_eq!(report.runs[0].end, "attached");
         assert_eq!(report.runs[1].start, "attached");
@@ -1365,7 +1371,9 @@ mod tests {
 
     #[test]
     fn wire_runs_do_not_stop_at_a_detached_bus_entry() {
-        let report = measure("(wire (pts (xy 10 20) (xy 15 20))) (wire (pts (xy 15 20) (xy 25 20))) (bus_entry (at 15 20) (size 5 5))");
+        let report = measure(
+            "(wire (pts (xy 10 20) (xy 15 20))) (wire (pts (xy 15 20) (xy 25 20))) (bus_entry (at 15 20) (size 5 5))",
+        );
         assert_eq!(report.runs.len(), 1);
         assert_eq!(report.runs[0].length_mm, 15.0);
     }

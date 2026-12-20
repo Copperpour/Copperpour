@@ -25,13 +25,13 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::ToolDef;
 #[cfg(feature = "jlcpcb")]
-use crate::tools::{get_path, lcsc_packages, require_str, ToolContext};
+use crate::tools::{ToolContext, get_path, lcsc_packages, require_str};
 #[cfg(feature = "jlcpcb")]
 use copperpour_sexp::{
-    command::{commit_command, prepare_command, ItemId, SchematicCommand},
+    SexpError, SexpNode,
+    command::{ItemId, SchematicCommand, commit_command, prepare_command},
     parse_sexp,
     writer::{find_direct_child_blocks, read_consistent},
-    SexpError, SexpNode,
 };
 #[cfg(feature = "jlcpcb")]
 use serde_json::json;
@@ -987,15 +987,21 @@ async fn handle_enrich_datasheets(
     });
     if let Some(reason) = local_catalog_skipped {
         body["local_catalog_skipped"] = json!(reason);
-        body["note"] = json!("No local JLCPCB catalog was read; run download_jlcpcb_database to resolve datasheets without the network");
+        body["note"] = json!(
+            "No local JLCPCB catalog was read; run download_jlcpcb_database to resolve datasheets without the network"
+        );
     }
     if let Some(reason) = local_catalog_error {
         body["local_catalog_error"] = json!(reason);
-        body["note"] = json!("The local JLCPCB catalog could not be read, so every part was looked up through the LCSC API; re-run download_jlcpcb_database with force to rebuild it");
+        body["note"] = json!(
+            "The local JLCPCB catalog could not be read, so every part was looked up through the LCSC API; re-run download_jlcpcb_database with force to rebuild it"
+        );
     }
     if !local_catalog_unreadable_ids.is_empty() {
         body["local_catalog_unreadable_ids"] = json!(local_catalog_unreadable_ids);
-        body["note"] = json!("The local JLCPCB catalog has a Datasheet that can't be read as text for the parts in local_catalog_unreadable_ids, so they were looked up through the LCSC API; re-run download_jlcpcb_database with force to rebuild it");
+        body["note"] = json!(
+            "The local JLCPCB catalog has a Datasheet that can't be read as text for the parts in local_catalog_unreadable_ids, so they were looked up through the LCSC API; re-run download_jlcpcb_database with force to rebuild it"
+        );
     }
     Ok(CallToolResult::text(serde_json::to_string(&body).unwrap()))
 }
@@ -1165,7 +1171,7 @@ fn validated_datasheet_symbols(
                         .filter_map(|unit| unit.get(1).and_then(SexpNode::as_str))
                         .map(ToOwned::to_owned)
                         .collect(),
-                })
+                });
             }
         };
         let datasheets = direct_property_values(&node, "Datasheet");
@@ -1176,7 +1182,7 @@ fn validated_datasheet_symbols(
                 return Err(DatasheetTargetError::Ambiguous {
                     target: format!("Datasheet on {reference} unit {unit}"),
                     candidates: datasheets,
-                })
+                });
             }
         };
         symbols.push(DatasheetSymbolTarget {
@@ -1496,9 +1502,11 @@ mod datasheet_enrichment_tests {
         assert_eq!(observed[0]["reference"], "U1");
         assert_eq!(observed[0]["unit"], 1);
         assert_eq!(observed[1]["unit"], 2);
-        assert!(observed
-            .iter()
-            .all(|update| update["datasheet_url"] == "https://example.com/u1.pdf"));
+        assert!(
+            observed
+                .iter()
+                .all(|update| update["datasheet_url"] == "https://example.com/u1.pdf")
+        );
         assert!(committed.contains("\r\n\t\t(property \"Notes\" \"decoy\"\r\n"));
         assert!(committed.contains("(property \"LCSC\" \"C-LIBRARY\")"));
         assert!(committed.contains("(property \"LCSC\" \"C-DECOY\")"));
@@ -1541,13 +1549,15 @@ mod datasheet_enrichment_tests {
             "\t(lib_symbols\n\t\t(symbol \"X\" (property \"LCSC\" \"C1\"))\n\t)\n\t(text \"(property LCSC C1)\" (at 0 0) (uuid \"text-1\"))\n",
         );
         assert!(validated_datasheet_symbols(&content).unwrap().is_empty());
-        assert!(plan_datasheet_enrichment(
-            &content,
-            &urls(&[("C1", "https://example.com/decoy.pdf")]),
-            false
-        )
-        .unwrap()
-        .is_none());
+        assert!(
+            plan_datasheet_enrichment(
+                &content,
+                &urls(&[("C1", "https://example.com/decoy.pdf")]),
+                false
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 
     #[test]
@@ -1618,17 +1628,23 @@ mod datasheet_enrichment_tests {
             "(property \"Datasheet\" \"https://existing.example/r1.pdf\")",
         );
         let replacements = urls(&[("C1", "https://new.example/r1.pdf")]);
-        assert!(plan_datasheet_enrichment(&original, &replacements, false)
-            .unwrap()
-            .is_none());
-        assert!(plan_datasheet_enrichment(&original, &replacements, true)
-            .unwrap()
-            .is_some());
+        assert!(
+            plan_datasheet_enrichment(&original, &replacements, false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            plan_datasheet_enrichment(&original, &replacements, true)
+                .unwrap()
+                .is_some()
+        );
 
         let same = urls(&[("C1", "https://existing.example/r1.pdf")]);
-        assert!(plan_datasheet_enrichment(&original, &same, true)
-            .unwrap()
-            .is_none());
+        assert!(
+            plan_datasheet_enrichment(&original, &same, true)
+                .unwrap()
+                .is_none()
+        );
     }
 
     use crate::router::ToolRouter;
@@ -1685,10 +1701,16 @@ mod datasheet_enrichment_tests {
                     .unwrap_or("");
                 let response = if let Some(Some(ds_url)) = routes.get(code) {
                     let body = format!(r#"{{"result":{{"dataManualUrl":"{ds_url}"}}}}"#);
-                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
                 } else {
                     let body = r#"{"result":null}"#;
-                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
                 };
                 let _ = socket.write_all(response.as_bytes()).await;
             }
@@ -2084,9 +2106,11 @@ mod datasheet_enrichment_tests {
         let body = response_json(&result);
         assert_eq!(body["local_hits"], 1, "{body}");
         assert_eq!(body["attempted_sources"], json!(["local_catalog"]));
-        assert!(std::fs::read_to_string(file.path())
-            .unwrap()
-            .contains(r#"(property "Datasheet" "https://example.com/c14663-local.pdf")"#));
+        assert!(
+            std::fs::read_to_string(file.path())
+                .unwrap()
+                .contains(r#"(property "Datasheet" "https://example.com/c14663-local.pdf")"#)
+        );
     }
 
     #[tokio::test]
@@ -2559,9 +2583,11 @@ mod jlcpcb_cache_tests {
     #[tokio::test]
     async fn search_jlcpcb_parts_absent_token_returns_no_row() {
         let (_dir, db_path) = seed_multi_word_db();
-        assert!(search_lcsc_ids(&db_path, "pin header 1x7 nonexistentword")
-            .await
-            .is_empty());
+        assert!(
+            search_lcsc_ids(&db_path, "pin header 1x7 nonexistentword")
+                .await
+                .is_empty()
+        );
     }
 
     /// The filters and LIMIT keep working alongside the tokenised match.
@@ -2953,7 +2979,9 @@ mod jlcpcb_cache_tests {
         // stocked part, Extended included.
         assert_eq!(
             ranked_ids(&search(false).await),
-            ["C4005", "C4002", "C4007", "C4004", "C4003", "C4001", "C4006"]
+            [
+                "C4005", "C4002", "C4007", "C4004", "C4003", "C4001", "C4006"
+            ]
         );
     }
 

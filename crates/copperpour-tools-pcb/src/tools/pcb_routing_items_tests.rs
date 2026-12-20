@@ -839,7 +839,9 @@ async fn the_selection_names_what_it_cannot_select() {
     assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
     assert_eq!(
         body["error"]["reasons"],
-        json!(["UUIDs [10000000-0000-4000-8000-999999999999] are not tracks, arcs or vias on the board"])
+        json!([
+            "UUIDs [10000000-0000-4000-8000-999999999999] are not tracks, arcs or vias on the board"
+        ])
     );
 
     let (error, body) = scene

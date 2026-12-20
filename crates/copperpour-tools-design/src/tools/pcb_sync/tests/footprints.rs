@@ -986,9 +986,11 @@ fn a_live_footprint_needs_no_pad_for_a_pin_kicad_left_unconnected() {
     assert_eq!(plan.diagnostics, Vec::new());
     assert_eq!(plan.refused_updates, Vec::new());
     assert_eq!(plan.counts.pads_reassigned.planned, 0);
-    let [PlannedChange::Update {
-        value, pad_nets, ..
-    }] = plan.changes.as_slice()
+    let [
+        PlannedChange::Update {
+            value, pad_nets, ..
+        },
+    ] = plan.changes.as_slice()
     else {
         panic!("one update: {:#?}", plan.changes);
     };
@@ -1019,12 +1021,14 @@ fn a_footprint_linked_to_a_later_unit_of_its_symbol_is_matched() {
     assert_eq!(plan.status, PlanStatus::Ready, "{plan:#?}");
     assert_eq!(plan.diagnostics, Vec::new());
     assert_eq!(plan.without_symbols, Vec::new());
-    let [PlannedChange::Update {
-        kiid,
-        value,
-        symbol_path,
-        ..
-    }] = plan.changes.as_slice()
+    let [
+        PlannedChange::Update {
+            kiid,
+            value,
+            symbol_path,
+            ..
+        },
+    ] = plan.changes.as_slice()
     else {
         panic!("one update: {:#?}", plan.changes);
     };
@@ -2702,9 +2706,11 @@ async fn pad_fabrication_properties_an_older_kicad_cannot_take_are_reported() {
     }
     assert_eq!(applied["status"], "applied", "{applied:#}");
     // Sent as before: KiCad 10.0.6 has no field to read.
-    assert!(pad_properties_of(&served.sent_footprints()[0])
-        .iter()
-        .all(|(_, property)| *property == 0));
+    assert!(
+        pad_properties_of(&served.sent_footprints()[0])
+            .iter()
+            .all(|(_, property)| *property == 0)
+    );
 }
 
 /// KiCad 10.0.7+ reports `PFP_NONE` for a pad sent without a property,
@@ -3894,10 +3900,12 @@ async fn added_footprint_carries_zone_settings_and_reference_point_and_reports_n
     let older_diags = older_applied["diagnostics"].as_array().unwrap();
     assert_eq!(older_diags.len(), 2, "{older_applied:#}");
     assert_eq!(older_diags[0]["code"], "not_carried");
-    assert!(older_diags[0]["message"]
-        .as_str()
-        .unwrap()
-        .contains("reference point"));
+    assert!(
+        older_diags[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("reference point")
+    );
     // Nor can it take the symbol units (#682).
     assert_eq!(older_diags[1]["code"], "symbol_units_not_carried");
 }
@@ -4058,12 +4066,14 @@ async fn an_added_net_tie_carries_its_group_or_reports_it_not_carried() {
     );
     // Nor can it take the symbol units (#682).
     assert_eq!(diagnostics[1]["code"], "symbol_units_not_carried");
-    assert!(older.sent_footprints()[0]
-        .definition
-        .as_ref()
-        .unwrap()
-        .net_ties
-        .is_empty());
+    assert!(
+        older.sent_footprints()[0]
+            .definition
+            .as_ref()
+            .unwrap()
+            .net_ties
+            .is_empty()
+    );
 }
 
 /// An added footprint gets the library's own solder mask and paste
@@ -4073,7 +4083,7 @@ async fn an_added_net_tie_carries_its_group_or_reports_it_not_carried() {
 #[tokio::test]
 async fn added_footprint_carries_pad_and_footprint_solder_margins() {
     use crate::tools::library_footprint::test_margins::{
-        expected_margins, placed_margins, SOLDER_MARGIN_FOOTPRINTS,
+        SOLDER_MARGIN_FOOTPRINTS, expected_margins, placed_margins,
     };
 
     let references = ["U1", "U2", "U3", "U4"];
@@ -4181,7 +4191,7 @@ async fn a_footprint_with_a_malformed_solder_margin_is_skipped_and_named() {
 #[tokio::test]
 async fn a_replacement_takes_the_new_footprints_solder_margins() {
     use crate::tools::library_footprint::test_margins::{
-        expected_margins, placed_margins, SOLDER_MARGIN_FOOTPRINTS,
+        SOLDER_MARGIN_FOOTPRINTS, expected_margins, placed_margins,
     };
     use copperpour_ipc::proto::kiapi::board::types::{
         FootprintInstance, SolderMaskOverrides, ZoneConnectionStyle,
@@ -4252,8 +4262,9 @@ async fn an_added_or_replacing_footprint_carries_its_own_zone_connection() {
     const JUMPER: &str = include_str!(
         "../../../../../copperpour-core/tests/fixtures/solder_jumper_open_kicad10.kicad_mod"
     );
-    const FULL: &str =
-        include_str!("../../../../../copperpour-core/tests/fixtures/solder_margins_zone_connect_kicad10.kicad_mod");
+    const FULL: &str = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/solder_margins_zone_connect_kicad10.kicad_mod"
+    );
     assert_eq!(FULL.matches("\n\t(zone_connect 2)").count(), 1);
     let none_with_full_pad = FULL.replace("\n\t(zone_connect 2)", "\n\t(zone_connect 0)");
     let assert_zones = |footprint: &FootprintInstance,
@@ -4353,7 +4364,9 @@ async fn the_readback_names_a_footprint_zone_connection_the_board_did_not_keep()
         &served,
         &[(
             "Jumper",
-            include_str!("../../../../../copperpour-core/tests/fixtures/solder_jumper_open_kicad10.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/solder_jumper_open_kicad10.kicad_mod"
+            ),
         )],
     );
     let applied = served
@@ -4422,7 +4435,9 @@ async fn the_readback_names_footprint_private_layers_the_board_did_not_keep() {
         &served,
         &[(
             "Relay",
-            include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_c3_private_layers.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/issue_85_c3_private_layers.kicad_mod"
+            ),
         )],
     );
     let applied = served

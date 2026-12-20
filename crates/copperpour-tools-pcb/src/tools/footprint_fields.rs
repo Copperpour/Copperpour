@@ -7,8 +7,8 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    get_path, invalid_arg, ipc_failure_result, ipc_uncertain_result, require_str,
-    with_bound_board_ipc_classified, BoardAccess, BoardBinding, ToolContext, ToolDef,
+    BoardAccess, BoardBinding, ToolContext, ToolDef, get_path, invalid_arg, ipc_failure_result,
+    ipc_uncertain_result, require_str, with_bound_board_ipc_classified,
 };
 use serde_json::json;
 
@@ -101,7 +101,7 @@ async fn handle_set_footprint_field(
         Ok(BoardBinding::Bound(Ok(outcome))) => outcome,
         Ok(BoardBinding::Bound(Err(refused))) => return Ok(refused),
         Ok(BoardBinding::Unserved { absence, message }) => {
-            return Ok(crate::tools::ipc_unserved_result(absence, &message))
+            return Ok(crate::tools::ipc_unserved_result(absence, &message));
         }
         Err(failure) => return Ok(ipc_failure_result(failure)),
     };
@@ -130,7 +130,7 @@ async fn handle_set_footprint_field(
 mod tests {
     use super::*;
     use crate::tools::pcb_board::board_mock::{
-        ctx_talking_to, spawn_kicad_holding_items, ItemStore,
+        ItemStore, ctx_talking_to, spawn_kicad_holding_items,
     };
     use copperpour_ipc::builders::pack_any;
     use copperpour_ipc::proto::kiapi;

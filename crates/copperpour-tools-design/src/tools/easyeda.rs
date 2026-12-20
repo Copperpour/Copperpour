@@ -12,9 +12,9 @@ use crate::mcp::error::ToolErrorKind;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::footprint_graphics::{validate_stroke, Fill, FootprintGraphic, GraphicsMode, Point};
+use super::footprint_graphics::{Fill, FootprintGraphic, GraphicsMode, Point, validate_stroke};
 use crate::mcp::protocol::{CallToolResult, ToolContent};
-use crate::tools::{invalid_arg, opt_bool_flag, opt_f64, opt_str, require_str, ToolContext};
+use crate::tools::{ToolContext, invalid_arg, opt_bool_flag, opt_f64, opt_str, require_str};
 
 // The EasyEDA download moved to `sourcing::easyeda` (#209).
 use crate::sourcing::easyeda::{fetch_easyeda_3d_assets, fetch_easyeda_bundle};
@@ -561,7 +561,7 @@ where
                 return Ok(invalid_arg(
                     "project_dir",
                     "Missing 'project_dir' parameter and no server default is configured",
-                ))
+                ));
             }
         },
     };
@@ -593,7 +593,7 @@ where
         Err(e) => {
             return Ok(import_plan_blocked(format!(
                 "Failed to fetch part '{lcsc_id}': {e}"
-            )))
+            )));
         }
     };
 
@@ -927,7 +927,7 @@ where
                     &sym_lib_path,
                     Some(&fp_path),
                     body_report.as_ref(),
-                ))
+                ));
             }
         }
     } else {
@@ -1015,11 +1015,7 @@ pub(crate) struct Easyeda3dSpec {
 
 fn round4(v: f64) -> f64 {
     let r = (v * 10_000.0).round() / 10_000.0;
-    if r == 0.0 {
-        0.0
-    } else {
-        r
-    }
+    if r == 0.0 { 0.0 } else { r }
 }
 
 fn parse_triple(s: Option<&str>) -> [f64; 3] {
@@ -1373,7 +1369,9 @@ pub(crate) fn obj_to_vrml(obj: &str) -> Option<String> {
         return None;
     }
 
-    let mut out = String::from("#VRML V2.0 utf8\nTransform {\n  scale 0.3937007874 0.3937007874 0.3937007874\n  children [\n");
+    let mut out = String::from(
+        "#VRML V2.0 utf8\nTransform {\n  scale 0.3937007874 0.3937007874 0.3937007874\n  children [\n",
+    );
     for (mat_name, faces) in faces_by_mat {
         let mat = materials.get(&mat_name).cloned().unwrap_or(ObjMaterial {
             diffuse: [0.7, 0.7, 0.7],
@@ -1710,8 +1708,12 @@ mod tests {
     #[test]
     fn parse_easyeda_symbol_pins_converts_coordinates_and_snaps_to_grid() {
         let shapes = vec![
-            json!("P~show~0~1~380~95~180~gge41~0^^380~95^^M380,95h10~#880000^^1~393.7~99~0~PIN1~start^^1~389.5~94~0~1~end"),
-            json!("P~show~1~2~380~105~0~gge42~0^^380~105^^M380,105h10~#880000^^1~393.7~109~0~IN~start^^1~389.5~104~0~2~end"),
+            json!(
+                "P~show~0~1~380~95~180~gge41~0^^380~95^^M380,95h10~#880000^^1~393.7~99~0~PIN1~start^^1~389.5~94~0~1~end"
+            ),
+            json!(
+                "P~show~1~2~380~105~0~gge42~0^^380~105^^M380,105h10~#880000^^1~393.7~109~0~IN~start^^1~389.5~104~0~2~end"
+            ),
         ];
 
         let head_x = 400.0;
@@ -1761,7 +1763,9 @@ mod tests {
     fn parse_easyeda_footprint_pads_converts_smd_and_tht() {
         let shapes = vec![
             // SMD pad
-            json!("PAD~RECT~3926.228~2997.5~1.1811~4.7244~1~~1~0~3925.6377 2995.1378 3926.8189 2995.1378 3926.8189 2999.8622 3925.6377 2999.8622~0"),
+            json!(
+                "PAD~RECT~3926.228~2997.5~1.1811~4.7244~1~~1~0~3925.6377 2995.1378 3926.8189 2995.1378 3926.8189 2999.8622 3925.6377 2999.8622~0"
+            ),
             // THT pad
             json!("PAD~OVAL~3900.0~2900.0~5.0~5.0~11~~2~1.5~~0"),
         ];
@@ -1941,9 +1945,11 @@ mod tests {
                 .count(),
             2
         );
-        assert!(kicad_geometry
-            .iter()
-            .any(|item| item.starts_with("(fp_rect ") && item.ends_with("(layer F.CrtYd))")));
+        assert!(
+            kicad_geometry
+                .iter()
+                .any(|item| item.starts_with("(fp_rect ") && item.ends_with("(layer F.CrtYd))"))
+        );
     }
 
     /// The footprint's graphics and pads, without UUIDs, in a fixed order,
@@ -2021,10 +2027,12 @@ mod tests {
         let body = body_of(&result);
         assert_eq!(body["error"]["kind"], "mutation_outcome_uncertain");
         assert_eq!(body["error"]["path"], json!(library));
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("reload and inspect"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("reload and inspect")
+        );
         let saved = std::fs::read_to_string(&library).unwrap();
         assert!(saved.contains("OTHER"));
         assert!(!saved.contains("MOCK-PART-40P"));
@@ -2070,9 +2078,11 @@ mod tests {
         assert!(message.contains("Inspect the library before retrying"));
         assert!(message.contains("exists but could not be read"));
         std::fs::set_permissions(&library, mode).unwrap();
-        assert!(!std::fs::read_to_string(library)
-            .unwrap()
-            .contains("MOCK-PART-40P"));
+        assert!(
+            !std::fs::read_to_string(library)
+                .unwrap()
+                .contains("MOCK-PART-40P")
+        );
 
         // The same refusal with no previous symbol must not claim a deletion.
         IMPORT_FAULT.set(Some(("before_create", deny)));
@@ -2094,10 +2104,12 @@ mod tests {
         assert!(result.is_error);
         let body = body_of(&result);
         assert_eq!(body["error"]["kind"], "malformed_file");
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("nothing was deleted"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("nothing was deleted")
+        );
         assert_eq!(std::fs::read(library).unwrap(), sheet);
     }
 
@@ -2122,16 +2134,20 @@ mod tests {
         let body = body_of(&result);
         assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
         assert_eq!(body["error"]["path"], json!(footprint));
-        assert!(body["message"]
-            .as_str()
-            .unwrap()
-            .contains("Inspect the symbol before retrying"));
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("Inspect the symbol before retrying")
+        );
         assert_eq!(body["imported"]["symbol_path"], json!(symbol));
         assert_eq!(body["imported"]["footprint_path"], json!(null));
         assert_eq!(body["imported"]["placement"], "not_attempted");
-        assert!(std::fs::read_to_string(symbol)
-            .unwrap()
-            .contains("MOCK-PART-40P"));
+        assert!(
+            std::fs::read_to_string(symbol)
+                .unwrap()
+                .contains("MOCK-PART-40P")
+        );
         assert_eq!(footprint.metadata().unwrap().len(), 0);
     }
 
@@ -2182,16 +2198,20 @@ mod tests {
         let lines = saved.find_all("fp_line");
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].find_str("layer"), Some("B.SilkS"));
-        assert!(saved
-            .find_all("fp_circle")
-            .iter()
-            .all(|circle| circle.find_str("layer") != Some("F.Fab")));
+        assert!(
+            saved
+                .find_all("fp_circle")
+                .iter()
+                .all(|circle| circle.find_str("layer") != Some("F.Fab"))
+        );
         assert_eq!(saved.find_all("pad").len(), 2);
         for tag in ["fp_rect", "fp_circle"] {
-            assert!(saved
-                .find_all(tag)
-                .iter()
-                .any(|graphic| graphic.find_str("layer") == Some("F.SilkS")));
+            assert!(
+                saved
+                    .find_all(tag)
+                    .iter()
+                    .any(|graphic| graphic.find_str("layer") == Some("F.SilkS"))
+            );
         }
         assert_eq!(std::fs::read(table_path).unwrap(), table_before);
     }
@@ -2249,10 +2269,12 @@ mod tests {
         assert_eq!(graphics["layer"], "F.Fab");
         assert_eq!(graphics["applied_layers"], json!(["B.SilkS"]));
         assert_eq!(graphics["unattempted_layers"], json!(["F.SilkS"]));
-        assert!(graphics["recovery"]
-            .as_str()
-            .unwrap()
-            .contains("before retrying"));
+        assert!(
+            graphics["recovery"]
+                .as_str()
+                .unwrap()
+                .contains("before retrying")
+        );
 
         let imported = &body["imported"];
         assert_eq!(imported["placement"], "not_attempted");
@@ -2264,10 +2286,12 @@ mod tests {
         let lines = saved.find_all("fp_line");
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].find_str("layer"), Some("B.SilkS"));
-        assert!(saved
-            .find_all("fp_circle")
-            .iter()
-            .any(|circle| circle.find_str("layer") == Some("F.Fab")));
+        assert!(
+            saved
+                .find_all("fp_circle")
+                .iter()
+                .any(|circle| circle.find_str("layer") == Some("F.Fab"))
+        );
         assert!(!project.path().join("fp-lib-table").exists());
     }
 
@@ -2367,10 +2391,12 @@ mod tests {
         let path = body["footprint_path"].as_str().unwrap();
         let saved = copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(saved.find_all("pad").len(), 2);
-        assert!(saved
-            .find_all("fp_rect")
-            .iter()
-            .any(|rect| rect.find_str("layer") == Some("F.SilkS")));
+        assert!(
+            saved
+                .find_all("fp_rect")
+                .iter()
+                .any(|rect| rect.find_str("layer") == Some("F.SilkS"))
+        );
         assert_eq!(
             saved.find_all("fp_poly")[0].find_str("layer"),
             Some("F.Fab")
@@ -2433,13 +2459,17 @@ mod tests {
                 "C9999989",
                 include_str!("../../../copperpour-core/tests/fixtures/easyeda-c2834716-holes.json"),
                 [(-11.0, 2.5), (-11.0, -2.5), (11.0, -2.5), (11.0, 2.5)],
-                include_str!("../../../copperpour-core/tests/fixtures/easyeda_body_c2834716_kicad10.kicad_mod"),
+                include_str!(
+                    "../../../copperpour-core/tests/fixtures/easyeda_body_c2834716_kicad10.kicad_mod"
+                ),
             ),
             (
                 "C9999985",
                 include_str!("../../../copperpour-core/tests/fixtures/easyeda-c6186-body.json"),
                 [(-1.85, 3.25), (-1.85, -3.25), (1.65, -3.25), (1.65, 3.25)],
-                include_str!("../../../copperpour-core/tests/fixtures/easyeda_body_c6186_kicad10.kicad_mod"),
+                include_str!(
+                    "../../../copperpour-core/tests/fixtures/easyeda_body_c6186_kicad10.kicad_mod"
+                ),
             ),
         ] {
             let source: serde_json::Value = serde_json::from_str(fixture).unwrap();
@@ -2579,10 +2609,12 @@ mod tests {
         assert!(!result.is_error, "{:?}", result.content);
         let body = body_of(&result);
         assert_eq!(body["footprint_body_outline"]["status"], "unsupported");
-        assert!(body["footprint_body_outline"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("back"));
+        assert!(
+            body["footprint_body_outline"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("back")
+        );
         // The unwritten body is an omission, and the generated outline and
         // silk on the back are the fallbacks.
         assert_eq!(
@@ -2601,15 +2633,19 @@ mod tests {
 
         let path = body["footprint_path"].as_str().unwrap();
         let saved = copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
-        assert!(saved
-            .find_all("pad")
-            .iter()
-            .all(|pad| pad.find_str("layers") == Some("B.Cu")));
+        assert!(
+            saved
+                .find_all("pad")
+                .iter()
+                .all(|pad| pad.find_str("layers") == Some("B.Cu"))
+        );
         // The generated silk rectangle is still saved on the back.
-        assert!(saved
-            .find_all("fp_rect")
-            .iter()
-            .any(|rect| rect.find_str("layer") == Some("B.SilkS")));
+        assert!(
+            saved
+                .find_all("fp_rect")
+                .iter()
+                .any(|rect| rect.find_str("layer") == Some("B.SilkS"))
+        );
         // The generated pad-based outline stays; no front body is added.
         let polygons = saved.find_all("fp_poly");
         assert_eq!(polygons.len(), 1);
@@ -2724,7 +2760,9 @@ mod tests {
                 ],
                 (11.0, 4.0),
                 0,
-                include_str!("../../../copperpour-core/tests/fixtures/easyeda_artwork_c2834716_kicad10.kicad_mod"),
+                include_str!(
+                    "../../../copperpour-core/tests/fixtures/easyeda_artwork_c2834716_kicad10.kicad_mod"
+                ),
             ),
             (
                 "C6186",
@@ -2734,7 +2772,9 @@ mod tests {
                 [(2.65, -1.925), (2.65, -2.675), (3.4, -2.675), (3.4, -1.925)],
                 (3.4, 3.25),
                 4,
-                include_str!("../../../copperpour-core/tests/fixtures/easyeda_artwork_c6186_kicad10.kicad_mod"),
+                include_str!(
+                    "../../../copperpour-core/tests/fixtures/easyeda_artwork_c6186_kicad10.kicad_mod"
+                ),
             ),
         ] {
             let source: serde_json::Value = serde_json::from_str(fixture).unwrap();
@@ -2801,9 +2841,11 @@ mod tests {
                 .filter(|poly| poly.find_str("layer") == Some("User.4"))
                 .collect();
             assert_eq!(leads.len(), lead_count, "{lcsc_id}");
-            assert!(leads
-                .iter()
-                .all(|lead| lead.find_str("fill") == Some("solid")));
+            assert!(
+                leads
+                    .iter()
+                    .all(|lead| lead.find_str("fill") == Some("solid"))
+            );
             let vertices: Vec<_> = leads[0]
                 .find("pts")
                 .unwrap()
@@ -2832,9 +2874,11 @@ mod tests {
             assert_eq!(marker.find("stroke").unwrap().find_f64("width"), Some(0.06));
             assert_eq!(marker.find_str("fill"), Some("none"));
             if lcsc_id == "C2834716" {
-                assert!(circles
-                    .iter()
-                    .any(|circle| circle.find_str("layer") == Some("F.SilkS")));
+                assert!(
+                    circles
+                        .iter()
+                        .any(|circle| circle.find_str("layer") == Some("F.SilkS"))
+                );
             }
             assert_eq!(
                 existing_geometry(&saved),
@@ -2895,10 +2939,12 @@ mod tests {
             &std::fs::read_to_string(body["footprint_path"].as_str().unwrap()).unwrap(),
         )
         .unwrap();
-        assert!(saved
-            .find_all("fp_rect")
-            .iter()
-            .any(|rect| rect.find_str("layer") == Some("F.SilkS")));
+        assert!(
+            saved
+                .find_all("fp_rect")
+                .iter()
+                .any(|rect| rect.find_str("layer") == Some("F.SilkS"))
+        );
         assert_eq!(
             saved
                 .find_all("fp_circle")
@@ -2908,10 +2954,12 @@ mod tests {
             1
         );
         // No lead region was written.
-        assert!(!saved
-            .find_all("fp_poly")
-            .iter()
-            .any(|poly| poly.find_str("layer") == Some("User.4")));
+        assert!(
+            !saved
+                .find_all("fp_poly")
+                .iter()
+                .any(|poly| poly.find_str("layer") == Some("User.4"))
+        );
     }
 
     #[tokio::test]
@@ -3137,10 +3185,12 @@ mod tests {
         // The locating holes are mechanical: the SMD connector keeps a front
         // courtyard only, as KiCad's own SMD connectors with NPTHs do.
         assert_eq!(courtyard_layers(&footprint), ["F.CrtYd"]);
-        assert!(footprint
-            .find_all("fp_rect")
-            .iter()
-            .any(|rect| rect.find_str("layer") == Some("F.SilkS")));
+        assert!(
+            footprint
+                .find_all("fp_rect")
+                .iter()
+                .any(|rect| rect.find_str("layer") == Some("F.SilkS"))
+        );
         let pads = footprint.find_all("pad");
         assert_eq!(pads.len(), 22);
         let (holes, contacts): (Vec<_>, Vec<_>) = pads

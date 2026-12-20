@@ -8,9 +8,9 @@ use crate::tools::symbol_fields::{
     header, kicad_name, name_and_value_spans, quoted_as_stored, same_symbol, symbol_block,
     unusable, write_checked,
 };
-use crate::tools::{invalid_arg, ToolContext, ToolDef};
+use crate::tools::{ToolContext, ToolDef, invalid_arg};
 use copperpour_sexp::writer::{find_direct_child_blocks, quote_string};
-use copperpour_sexp::{apply_edits, parse_sexp, SexpEdit, SexpNode};
+use copperpour_sexp::{SexpEdit, SexpNode, apply_edits, parse_sexp};
 use serde_json::json;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
