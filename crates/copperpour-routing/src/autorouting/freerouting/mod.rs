@@ -464,7 +464,7 @@ pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>()
         copperpour_tool_api::tool!(
             @context F;
             "route_specctra_dsn",
-            "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Requires a compatible Java runtime. A missing executable or a confirmed older Java release returns plan_blocked before routing. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output. Nets that export_specctra_dsn left out of routing (its copperpour_unrouted_* classes) are added to autorouter.ignore_net_classes, after any the caller lists, and named in ignored_net_classes.",
+            "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Requires a compatible Java runtime. A missing executable or a confirmed older Java release returns plan_blocked before routing. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output. Nets that export_specctra_dsn left out of routing (its copperpour_unrouted_* classes) are added to autorouter.ignore_net_classes, after any the caller lists, and named in ignored_net_classes. A Freerouting older than 2.6.0 still routes ignored classes in its fanout and optimizer, so such a DSN is refused there (plan_blocked) before a job is created.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3403,10 +3403,43 @@ mod freerouting_tests {
     /// pad still open, leaving GND out routes VCC alone and imports, while
     /// routing every net also closes the GND connection. Freerouting still
     /// counts the open GND connection, so the run is not reported complete.
+    /// A Freerouting older than 2.6.0 would route GND in its fanout (#952),
+    /// so it is refused, naming its release, and nothing is routed.
     #[tokio::test]
     #[ignore = "requires Java and FREEROUTING_JAR"]
     async fn a_net_left_out_of_routing_gets_no_copper_from_freerouting() {
         let (_temp, body, ses, manifest, board) = route_locked_board(&["GND"]).await;
+        if body["error"]["kind"] == "plan_blocked" {
+            let reason = body["error"]["reasons"][0].as_str().unwrap();
+            let version = reason
+                .strip_prefix("Freerouting ")
+                .and_then(|rest| rest.split_once(" still routes ignored net classes"))
+                .map(|(version, _)| version)
+                .unwrap_or_else(|| panic!("{body}"));
+            assert!(
+                mcp::release_number(version).is_some_and(|number| number < [2, 6, 0]),
+                "{body}"
+            );
+            assert!(reason.contains("(copperpour_unrouted_0001)"), "{body}");
+            assert!(ses.is_empty(), "{ses}");
+        } else {
+            left_out_gnd_got_no_copper(&body, &ses, &manifest, &board);
+        }
+
+        let (_temp, body, ses, _, _) = route_locked_board(&[]).await;
+        assert_eq!(body["ignored_net_classes"], json!([]), "{body}");
+        assert!(ses.contains("(net GND"), "{ses}");
+        assert_eq!(body["unrouted_connections"], 0, "{body}");
+        assert_eq!(body["success"], true, "{body}");
+    }
+
+    /// The checks of a run with GND left out that Freerouting routed.
+    fn left_out_gnd_got_no_copper(
+        body: &serde_json::Value,
+        ses: &str,
+        manifest: &str,
+        board: &Path,
+    ) {
         assert_eq!(
             body["ignored_net_classes"],
             json!(["copperpour_unrouted_0001"]),
@@ -3425,7 +3458,7 @@ mod freerouting_tests {
             "{body}"
         );
         let plan =
-            crate::specctra_ses::parse_import_plan(&board, LOCKED_BOARD, &manifest, &ses).unwrap();
+            crate::specctra_ses::parse_import_plan(board, LOCKED_BOARD, manifest, ses).unwrap();
         assert!(!plan.tracks.is_empty());
         assert!(
             plan.tracks.iter().all(|track| track.net_name == "VCC"),
@@ -3435,11 +3468,5 @@ mod freerouting_tests {
             plan.vias.iter().all(|via| via.net_name == "VCC"),
             "{plan:?}"
         );
-
-        let (_temp, body, ses, _, _) = route_locked_board(&[]).await;
-        assert_eq!(body["ignored_net_classes"], json!([]), "{body}");
-        assert!(ses.contains("(net GND"), "{ses}");
-        assert_eq!(body["unrouted_connections"], 0, "{body}");
-        assert_eq!(body["success"], true, "{body}");
     }
 }

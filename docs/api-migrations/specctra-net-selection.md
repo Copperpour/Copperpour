@@ -24,6 +24,14 @@ Freerouting that does not apply the setting refuses the run. A caller's
 `invalid_argument` when the DSN has such classes. Every response now names
 the ignored classes in `ignored_net_classes`, empty when there are none.
 
+A Freerouting older than 2.6.0 skips ignored classes only in its routing
+passes: its fanout and optimizer still put copper on those nets
+([freerouting#952](https://github.com/freerouting/freerouting/issues/952)),
+and it accepts the setting without complaint. `route_specctra_dsn` refuses a
+DSN with left-out nets with `plan_blocked` on a release it knows is older,
+before a job is created. A release that does not name its version is
+routed, and the import still refuses any copper on a left-out net.
+
 Freerouting still counts the open connections of the nets it ignores, so
 `unrouted_connections` is the board's count and `success` still means the
 board is complete. When nets were left out and the count is not zero, the

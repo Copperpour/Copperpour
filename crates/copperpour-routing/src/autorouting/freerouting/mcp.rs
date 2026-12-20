@@ -948,6 +948,7 @@ async fn run_state_machine(
         },
         None => None,
     };
+    refuse_routing_left_out_nets_on_old_releases(client.server_version.as_deref(), settings)?;
 
     let session = client.call_tool("create_session", json!({})).await?;
     let session_id = required_string(&session, &["sessionId", "session_id", "id"], "session id")?;
@@ -1674,6 +1675,8 @@ struct LocalMcpClient {
     stderr_task: Option<JoinHandle<String>>,
     next_id: u64,
     server_protocol_version: String,
+    /// Freerouting's release, as its `initialize` answer gives it.
+    server_version: Option<String>,
     /// How long `call_tool` waits for each answer: `REQUEST_TIMEOUT`, shorter
     /// in tests.
     request_timeout: Duration,
@@ -1739,6 +1742,7 @@ impl LocalMcpClient {
             stderr_task: Some(stderr_task),
             next_id: 1,
             server_protocol_version: String::new(),
+            server_version: None,
             request_timeout: REQUEST_TIMEOUT,
         })
     }
@@ -1760,6 +1764,7 @@ impl LocalMcpClient {
         .map_err(|_| anyhow::anyhow!("Freerouting MCP initialization timed out"))??;
         self.server_protocol_version = find_string(&initialize, &["protocolVersion"])
             .unwrap_or_else(|| MCP_PROTOCOL_VERSION.to_string());
+        self.server_version = server_version(&initialize);
         self.notify("notifications/initialized", json!({})).await?;
         Ok(())
     }
@@ -1960,6 +1965,78 @@ fn required_string(value: &Value, keys: &[&str], label: &str) -> Result<String> 
             compact(value)
         )
     })
+}
+
+/// Freerouting's release from its `initialize` answer: `serverInfo.version`,
+/// else the `serverVersion` it also sends.
+fn server_version(initialize: &Value) -> Option<String> {
+    initialize
+        .get("serverInfo")
+        .and_then(|info| info.get("version"))
+        .or_else(|| initialize.get("serverVersion"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// The release `version` names (`2.5.0`, `v2.6.0`, `2.6.0-SNAPSHOT`) as
+/// major, minor and patch, or `None` for a version that names none.
+pub(super) fn release_number(version: &str) -> Option<[u64; 3]> {
+    let digits = version.trim().trim_start_matches(['v', 'V']);
+    let end = digits
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(digits.len());
+    let mut parts = digits[..end].split('.').map(str::parse::<u64>);
+    let major = parts.next()?.ok()?;
+    let minor = parts.next()?.ok()?;
+    let patch = parts.next().map_or(Some(0), Result::ok)?;
+    Some([major, minor, patch])
+}
+
+/// Freerouting before 2.6.0 skips an ignored net class only in its routing
+/// passes: its fanout and optimizer stages still put copper on those nets
+/// (freerouting/freerouting#952, fixed in 2.6.0), and it accepts the setting
+/// all the same. So a run that ignores the classes `export_specctra_dsn` left
+/// out of routing is refused on a release known to be older, before a job is
+/// created. A release that names no version is routed: the SES import still
+/// refuses copper on a left-out net (#1654).
+fn refuse_routing_left_out_nets_on_old_releases(
+    version: Option<&str>,
+    settings: &RouteSettings,
+) -> Result<()> {
+    let left_out = settings
+        .router_settings
+        .as_ref()
+        .and_then(|settings| settings.get("autorouter"))
+        .and_then(|autorouter| autorouter.get("ignore_net_classes"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|class| class.starts_with(crate::specctra::UNROUTED_CLASS_PREFIX))
+        .collect::<Vec<_>>();
+    let Some(version) =
+        version.filter(|version| release_number(version).is_some_and(|number| number < [2, 6, 0]))
+    else {
+        return Ok(());
+    };
+    if left_out.is_empty() {
+        return Ok(());
+    }
+    let reason = format!(
+        "Freerouting {version} still routes ignored net classes in its fanout and optimizer \
+         stages (fixed in 2.6.0), so the nets export_specctra_dsn left out of routing ({}) \
+         would get copper. Route with Freerouting 2.6.0 or later, or export without \
+         nets_to_route and nets_not_to_route",
+        left_out.join(", ")
+    );
+    Err(InputRefused::new(
+        ToolErrorKind::PlanBlocked {
+            operation: "route_specctra_dsn".to_string(),
+            reasons: vec![reason.clone()],
+        },
+        reason,
+    )
+    .into())
 }
 
 fn find_string(value: &Value, keys: &[&str]) -> Option<String> {
@@ -4413,6 +4490,119 @@ done
                 .ends_with("Nothing was routed."),
             "{body}"
         );
+    }
+
+    /// Freerouting names its release in `initialize`, as `serverInfo.version`
+    /// and `serverVersion`; the gate on left-out nets reads it as a number.
+    #[test]
+    fn freerouting_names_its_release_in_initialize() {
+        let answer = json!({
+            "protocolVersion": "2024-11-05",
+            "serverName": "Freerouting MCP",
+            "serverVersion": "2.5.0",
+            "serverInfo": { "name": "Freerouting MCP", "version": "2.6.0" },
+        });
+        assert_eq!(server_version(&answer).as_deref(), Some("2.6.0"));
+        assert_eq!(
+            server_version(&json!({ "serverVersion": "2.5.0" })).as_deref(),
+            Some("2.5.0")
+        );
+        assert_eq!(
+            server_version(&json!({ "protocolVersion": "2024-11-05" })),
+            None
+        );
+        for (version, number) in [
+            ("2.5.0", Some([2, 5, 0])),
+            ("v2.6.0", Some([2, 6, 0])),
+            ("2.6", Some([2, 6, 0])),
+            ("2.6.1-SNAPSHOT", Some([2, 6, 1])),
+            ("2", None),
+            ("dev", None),
+            ("", None),
+        ] {
+            assert_eq!(release_number(version), number, "{version}");
+        }
+    }
+
+    /// A run that ignores the classes `export_specctra_dsn` left out of
+    /// routing is refused on a Freerouting known to be older than 2.6.0,
+    /// before a session is created: its fanout and optimizer would route
+    /// those nets (#952). 2.6.0, a release that names no version, and a
+    /// caller's own ignored class are not refused.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn left_out_nets_are_not_routed_on_a_freerouting_older_than_2_6() {
+        let ignoring = |classes: &[&str]| {
+            asking_for(Some(
+                json!({ "autorouter": { "ignore_net_classes": classes } }),
+            ))
+        };
+        let run = |version: Option<&'static str>, settings: RouteSettings| async move {
+            let temp = tempfile::tempdir().unwrap();
+            let (mut client, calls) = rules_server(temp.path(), false, false);
+            client.server_version = version.map(str::to_string);
+            let dsn = temp.path().join("board.dsn");
+            std::fs::write(&dsn, "(pcb board)").unwrap();
+            let result = timeout(
+                Duration::from_secs(20),
+                super::run_state_machine(
+                    &mut client,
+                    &dsn,
+                    &temp.path().join("board.ses.tmp"),
+                    &settings,
+                    &Map::new(),
+                    None,
+                    Instant::now(),
+                    &mut HeldBoard::default(),
+                ),
+            )
+            .await
+            .expect("the scripted run ends");
+            client.close().await;
+            (result, calls_made(&calls))
+        };
+
+        let (result, calls) = run(
+            Some("2.5.0"),
+            ignoring(&["mine", "copperpour_unrouted_0001"]),
+        )
+        .await;
+        assert_eq!(calls, ["tools/list "]);
+        let refusal = super::super::routing_failed(result.expect_err("refused"))
+            .expect("a refusal, not a handler error");
+        assert_eq!(
+            crate::mcp::error::extract_error_kind(&refusal).as_deref(),
+            Some("plan_blocked")
+        );
+        let crate::mcp::protocol::ToolContent::Text { text } = &refusal.content[0] else {
+            panic!("structured error must be text JSON");
+        };
+        let body: Value = serde_json::from_str(text).unwrap();
+        let reason = body["error"]["reasons"][0].as_str().unwrap();
+        assert!(
+            reason.starts_with("Freerouting 2.5.0 still routes ignored net classes"),
+            "{body}"
+        );
+        assert!(reason.contains("(copperpour_unrouted_0001)"), "{body}");
+
+        for (version, classes) in [
+            (Some("2.6.0"), &["copperpour_unrouted_0001"][..]),
+            (None, &["copperpour_unrouted_0001"][..]),
+            (Some("dev"), &["copperpour_unrouted_0001"][..]),
+            (Some("2.5.0"), &["mine"][..]),
+        ] {
+            let (result, calls) = run(version, ignoring(classes)).await;
+            if let Err(error) = &result {
+                assert!(
+                    InputRefused::in_error(error).is_none(),
+                    "{version:?} {classes:?}: {error:#}"
+                );
+            }
+            assert!(
+                calls.iter().any(|call| call == "create_session "),
+                "{version:?} {classes:?}: {calls:?}"
+            );
+        }
     }
 
     /// Without `upload_job_kicad_file`, a rules file whose every rule binds
