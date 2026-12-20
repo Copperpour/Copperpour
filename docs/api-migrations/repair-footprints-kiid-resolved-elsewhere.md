@@ -7,8 +7,8 @@ that footprint, which catches an empty group or a teardrop zone that a
 hand-edited board can load with the footprint's KIID, though the saved board
 leaves their KIIDs out. It also refuses a KIID that an item inside another
 footprint the same repair sends carries, as KiCad takes that item for the
-footprint once it is sent. Text that names a KIID, such as a cross-reference to
-another footprint's field, does not count.
+footprint once it is sent. A text's cross-reference to another footprint's
+field, which KiCad stores with that footprint's KIID, does not count.
 
 The message now names the item the KIID resolves to and what to do. Run Tools >
 Repair Board in KiCad, which keeps each footprint's KIID and gives the other

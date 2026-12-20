@@ -2412,9 +2412,10 @@ async fn repair_corrupted_footprints_refuses_a_kiid_another_item_carries() {
                  carries this footprint's KIID {R1_KIID} too, and KiCad takes it for the footprint \
                  once that one is sent, so the repair would update that item; run Tools > Repair \
                  Board in KiCad, which keeps each footprint's KIID and gives the other items new \
-                 ones, or, for a footprint field other than Reference and Value, a point inside a \
-                 footprint or a table cell, which it does not renew, delete the item and add it \
-                 again; then retry"
+                 ones, then retry; it does not renew a footprint field other than Reference and \
+                 Value, a point inside a footprint or a table cell, so delete such an item and add \
+                 it again, or, for a Datasheet or Description field, which KiCad does not let you \
+                 delete, duplicate the footprint that holds it and delete the original"
             ),
         }]),
         "{dry}"

@@ -602,7 +602,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
             for (kiid, owner) in kiids_carried_by_other_sent_footprints(&sent) {
                 resolved_elsewhere.entry(kiid.clone()).or_insert_with(|| {
                     format!(
-                        "an item inside the footprint with KIID {owner}, which this repair also sends, carries this footprint's KIID {kiid} too, and KiCad takes it for the footprint once that one is sent, so the repair would update that item; run Tools > Repair Board in KiCad, which keeps each footprint's KIID and gives the other items new ones, or, for a footprint field other than Reference and Value, a point inside a footprint or a table cell, which it does not renew, delete the item and add it again; then retry"
+                        "an item inside the footprint with KIID {owner}, which this repair also sends, carries this footprint's KIID {kiid} too, and KiCad takes it for the footprint once that one is sent, so the repair would update that item; run Tools > Repair Board in KiCad, which keeps each footprint's KIID and gives the other items new ones, then retry; it does not renew a footprint field other than Reference and Value, a point inside a footprint or a table cell, so delete such an item and add it again, or, for a Datasheet or Description field, which KiCad does not let you delete, duplicate the footprint that holds it and delete the original"
                     )
                 });
             }
@@ -928,10 +928,11 @@ pub(super) fn kiids_carried_by_other_sent_footprints(
 
 /// The UUID-shaped strings (`8-4-4-4-12` hex digits) in `bytes` that are
 /// encoded as a `kiapi.common.types.KIID`: its `value` is field 1, so the
-/// string follows the tag `0x0A` and its length `0x24`. Text that names a
-/// KIID, such as a cross-reference KiCad stores as `${<KIID>:VALUE}`
-/// (`BOARD::ConvertCrossReferencesToKIIDs`), is not an item's KIID and is not
-/// matched: `Text.text` is field 5.
+/// string follows the tag `0x0A` and its length `0x24`. A cross-reference
+/// KiCad stores as `${<KIID>:VALUE}` (`BOARD::ConvertCrossReferencesToKIIDs`)
+/// is not matched, nor is text that holds only a KIID (`Text.text` is field
+/// 5). Text whose own characters spell the frame, a newline then `$`, before
+/// a KIID is taken for one: that refuses the repair and writes nothing.
 fn uuid_strings(bytes: &[u8]) -> impl Iterator<Item = &str> {
     const LEN: usize = 36;
     const FRAME: [u8; 2] = [0x0A, LEN as u8];

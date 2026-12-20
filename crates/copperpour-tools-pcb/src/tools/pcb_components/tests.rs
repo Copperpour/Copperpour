@@ -850,8 +850,8 @@ fn a_kiid_another_sent_footprint_carries_is_found_in_any_item() {
     .encode_to_vec();
     assert!(kiids_carried_by_other_sent_footprints(&[(A, &own), (B, &clean_b)]).is_empty());
 
-    // Text that names B's KIID, such as the cross-reference KiCad stores as
-    // `${<KIID>:VALUE}`, or the bare KIID as text, is not an item with it.
+    // A cross-reference to B, which KiCad stores as
+    // `${<KIID>:VALUE}`, or B's bare KIID as text, is not an item with it.
     for content in [format!("${{{B}:VALUE}}"), B.to_string()] {
         let naming = FootprintInstance {
             id: Some(Kiid {
