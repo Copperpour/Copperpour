@@ -96,7 +96,8 @@ use placement::{flip_outcome_result, parse_points};
 use prost::Message;
 #[cfg(test)]
 use repair::{
-    footprint_instance_reference, issue_244_counts, merge_clean_footprint_children,
+    footprint_instance_reference, issue_244_counts, kiid_resolution_refusal,
+    kiids_carried_by_other_sent_footprints, merge_clean_footprint_children,
     merge_corrupted_footprint_candidate,
 };
 #[cfg(test)]

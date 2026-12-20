@@ -2267,28 +2267,47 @@ async fn repair_corrupted_footprints_refuses_a_kiid_it_cannot_tell_apart() {
     }
 }
 
+/// The board pcbnew 10.0.6 wrote with R1, U1, U1's own group and a
+/// board-level group of both (`footprint_children_kicad10.README.md`).
+const CHILDREN_BOARD: &str =
+    include_str!("../../../../copperpour-core/tests/fixtures/footprint_children_kicad10.kicad_pcb");
+/// R1's and U1's KIIDs in [`CHILDREN_BOARD`].
+const R1_KIID: &str = "20a44d6b-d6bb-4ec1-ac0c-f1d3d7e20db2";
+const U1_KIID: &str = "c7901245-d0c4-476f-8215-85f1183d04de";
+
 /// #1663: KiCad looks an update's KIID up across every board item
-/// (`BOARD::ResolveItem`), so a corrupted footprint whose KIID a board-level
-/// group or a track also carries in a hand-edited file is refused before
-/// anything is written, by name, at the dry run and at an apply of its plan.
+/// (`BOARD::ResolveItem`), so a corrupted footprint whose KIID resolves to
+/// another item in a hand-edited file is refused before anything is
+/// written, by name, at the dry run and at an apply of its plan. The repair
+/// asks KiCad with `GetItemsById`, which resolves it the same way, so it
+/// also sees an empty group KiCad does not save. Here KiCad resolves R1's
+/// KIID to such a group, or to a zone, besides the footprint.
 #[tokio::test]
 async fn repair_corrupted_footprints_refuses_a_kiid_another_item_carries() {
-    fn board(other: &str) -> String {
-        format!(
-            "(kicad_pcb\n\t(version 20260206)\n\t(generator \"pcbnew\")\n\t(footprint \
-             \"Package_SON:WSON-6\" (layer \"F.Cu\") (uuid \"fp-u2\") (property \
-             \"Reference\" \"U2\") (pad \"1\" smd rect (uuid \"pad-1\")))\n\t{other}\n)\n"
-        )
+    use copperpour_ipc::proto::kiapi::board::types::{Group, Zone};
+
+    fn saved(_: &str) -> String {
+        CHILDREN_BOARD.to_string()
     }
-    fn group(_: &str) -> String {
-        board("(group \"\" (uuid \"fp-u2\") (members \"pad-1\"))")
-    }
-    fn track(_: &str) -> String {
-        board("(segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (uuid \"fp-u2\"))")
-    }
-    fn alone(_: &str) -> String {
-        board("")
-    }
+    let kiid = || {
+        Some(kiapi::common::types::Kiid {
+            value: R1_KIID.to_string(),
+        })
+    };
+    let empty_group = pack_any(
+        &Group {
+            id: kiid(),
+            ..Default::default()
+        },
+        "kiapi.board.types.Group",
+    );
+    let zone = pack_any(
+        &Zone {
+            id: kiid(),
+            ..Default::default()
+        },
+        "kiapi.board.types.Zone",
+    );
     let capture = FootprintInstance::decode(
         include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u2.ipc.bin")
             .as_slice(),
@@ -2297,37 +2316,43 @@ async fn repair_corrupted_footprints_refuses_a_kiid_another_item_carries() {
     let source = include_str!(
         "../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"
     );
-    for (name, saved, refused) in [
-        ("group", group as fn(&str) -> String, true),
-        ("track", track, true),
-        ("alone", alone, false),
+    let renew = "run Tools > Repair Board in KiCad, which keeps each footprint's KIID and gives \
+                 the other items new ones, then retry";
+    for (name, other) in [
+        ("empty group", Some(empty_group)),
+        ("zone", Some(zone)),
+        ("alone", None),
     ] {
         let (_dir, board, store, _server, handler) = corrupted_footprints_kicad_on(
             Some((10, 0, 8)),
             Some(saved),
             source,
-            vec![with_issue_244_corruption(capture.clone(), "fp-u2")],
+            vec![with_issue_244_corruption(capture.clone(), R1_KIID)],
         )
         .await;
+        let refused = other.is_some();
+        store.lock().unwrap().items.extend(other);
         let before = store.lock().unwrap().items.clone();
         let dry = repair_step(&handler, &board, None).await;
         if !refused {
             assert_eq!(dry["status"], "ready", "{name}: {dry}");
+            assert_eq!(dry["diagnostics"], json!([]), "{name}: {dry}");
             continue;
         }
         assert_eq!(dry["status"], "conflict", "{name}: {dry}");
         assert_eq!(dry["candidate_count"], 0, "{name}: {dry}");
-        let diagnostic = &dry["diagnostics"][0];
+        let what = if name == "zone" { "a Zone" } else { "a Group" };
         assert_eq!(
-            diagnostic["code"], "ambiguous_footprint_kiid",
-            "{name}: {dry}"
-        );
-        assert_eq!(diagnostic["kiid"], "fp-u2", "{name}: {dry}");
-        assert!(
-            diagnostic["message"]
-                .as_str()
-                .unwrap()
-                .starts_with("2 items on the board carry this footprint's KIID fp-u2"),
+            dry["diagnostics"],
+            json!([{
+                "reference": super::footprint_instance_reference(&capture),
+                "kiid": R1_KIID,
+                "code": "ambiguous_footprint_kiid",
+                "message": format!(
+                    "KiCad's API resolves this footprint's KIID {R1_KIID} to {what} instead of \
+                     the footprint, so the repair would update that item; {renew}"
+                ),
+            }]),
             "{name}: {dry}"
         );
         let applied = repair_step(&handler, &board, Some(&dry["plan_revision"])).await;
@@ -2344,6 +2369,104 @@ async fn repair_corrupted_footprints_refuses_a_kiid_another_item_carries() {
             "{name}"
         );
     }
+
+    // A pad of one corrupted footprint carries the other's KIID. KiCad
+    // resolves that KIID to the other footprint now, but caches the pad
+    // when the repair sends the first one, in the same `UpdateItems`.
+    let mut with_stray_pad = with_issue_244_corruption(capture.clone(), "fp-stray");
+    let items = &mut with_stray_pad.definition.as_mut().unwrap().items;
+    let index = items
+        .iter()
+        .position(|item| {
+            any_is(item, "kiapi.board.types.Pad")
+                && !Pad::decode(item.value.as_slice())
+                    .unwrap()
+                    .number
+                    .is_empty()
+        })
+        .unwrap();
+    let mut pad = Pad::decode(items[index].value.as_slice()).unwrap();
+    pad.id = kiid();
+    items[index] = pack_any(&pad, "kiapi.board.types.Pad");
+    let (_dir, board, store, _server, handler) = corrupted_footprints_kicad_on(
+        Some((10, 0, 8)),
+        Some(saved),
+        source,
+        vec![
+            with_stray_pad,
+            with_issue_244_corruption(capture.clone(), R1_KIID),
+        ],
+    )
+    .await;
+    let before = store.lock().unwrap().items.clone();
+    let dry = repair_step(&handler, &board, None).await;
+    assert_eq!(dry["status"], "conflict", "{dry}");
+    assert_eq!(
+        dry["diagnostics"],
+        json!([{
+            "reference": super::footprint_instance_reference(&capture),
+            "kiid": R1_KIID,
+            "code": "ambiguous_footprint_kiid",
+            "message": format!(
+                "an item inside the footprint with KIID fp-stray, which this repair also sends, \
+                 carries this footprint's KIID {R1_KIID} too, and KiCad takes it for the footprint \
+                 once that one is sent, so the repair would update that item; run Tools > Repair \
+                 Board in KiCad, which keeps each footprint's KIID and gives the other items new \
+                 ones, then retry; it does not renew a footprint field other than Reference and \
+                 Value, a point inside a footprint or a table cell, so delete such an item and add \
+                 it again, or, for a Datasheet or Description field, which KiCad does not let you \
+                 delete, duplicate the footprint that holds it and delete the original"
+            ),
+        }]),
+        "{dry}"
+    );
+    let applied = repair_step(&handler, &board, Some(&dry["plan_revision"])).await;
+    assert_eq!(applied["status"], "conflict", "{applied}");
+    {
+        let store = store.lock().unwrap();
+        assert_eq!(store.items, before);
+        assert_eq!((store.updates, store.creates, store.deletes), (0, 0, 0));
+    }
+
+    // R1's own Datasheet field carries R1's KIID. Once KiCad's id cache has
+    // dropped that KIID, `GetItemsById` resolves it to the footprint, as the
+    // test store does here, but the repair's `UpdateItems` caches the sent
+    // field and lands on it. The saved board shows both.
+    fn own_child(_: &str) -> String {
+        CHILDREN_BOARD.replace("c1db31c7-ec20-47f2-b436-0f3c48e22cc2", R1_KIID)
+    }
+    let (_dir, board, store, _server, handler) = corrupted_footprints_kicad_on(
+        Some((10, 0, 8)),
+        Some(own_child),
+        source,
+        vec![with_issue_244_corruption(capture.clone(), R1_KIID)],
+    )
+    .await;
+    let before = store.lock().unwrap().items.clone();
+    let dry = repair_step(&handler, &board, None).await;
+    assert_eq!(dry["status"], "conflict", "{dry}");
+    assert_eq!(
+        dry["diagnostics"],
+        json!([{
+            "reference": super::footprint_instance_reference(&capture),
+            "kiid": R1_KIID,
+            "code": "ambiguous_footprint_kiid",
+            "message": format!(
+                "2 items on the board carry this footprint's KIID {R1_KIID}, so KiCad's API could \
+                 update another item in its place; {renew}; it does not renew a footprint field \
+                 other than Reference and Value, a point inside a footprint or a table cell, so \
+                 delete such an item and add it again, or, for a Datasheet or Description field, \
+                 which KiCad does not let you delete, duplicate the footprint and delete the \
+                 original"
+            ),
+        }]),
+        "{dry}"
+    );
+    let applied = repair_step(&handler, &board, Some(&dry["plan_revision"])).await;
+    assert_eq!(applied["status"], "conflict", "{applied}");
+    let store = store.lock().unwrap();
+    assert_eq!(store.items, before);
+    assert_eq!((store.updates, store.creates, store.deletes), (0, 0, 0));
 }
 
 /// A dry run of `repair_corrupted_footprints`, or an apply of the plan
@@ -2366,65 +2489,38 @@ async fn repair_step(
     body
 }
 
-/// #1663: two corrupted footprints and a clean one share a reference. The
-/// check for groups a repair would drop goes by KIID: a corrupted footprint
-/// that owns a group is refused by its KIID, and one that only shares its
-/// reference with a footprint that owns one is repaired.
+/// #1663: footprints that share a reference, on the board KiCad wrote with
+/// R1 and U1, where U1 owns a group. The check for groups a repair would drop
+/// goes by KIID: a corrupted footprint that owns a group is refused by its
+/// KIID, and one that only shares its reference with a footprint that owns
+/// one is repaired.
 #[tokio::test]
 async fn repair_corrupted_footprints_refuses_only_the_footprint_that_owns_a_group() {
-    fn saved(reference: &str, owner: &str) -> String {
-        let footprint = |kiid: &str| {
-            let group = if kiid == owner {
-                "(group \"\" (uuid \"g-1663\") (members))"
-            } else {
-                ""
-            };
-            format!(
-                "\t(footprint \"Package_SON:WSON-6\" (layer \"F.Cu\") (uuid \"{kiid}\") \
-                 (property \"Reference\" \"{reference}\") {group})\n"
-            )
-        };
-        format!(
-            "(kicad_pcb\n\t(version 20260206)\n\t(generator \"pcbnew\")\n{}{}{})\n",
-            footprint("fp-u2"),
-            footprint("fp-copy"),
-            footprint("fp-twin")
-        )
+    fn saved(_: &str) -> String {
+        CHILDREN_BOARD.to_string()
     }
-    fn copy_owns(reference: &str) -> String {
-        saved(reference, "fp-copy")
-    }
-    fn twin_owns(reference: &str) -> String {
-        saved(reference, "fp-twin")
-    }
-
     let capture = FootprintInstance::decode(
         include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u2.ipc.bin")
             .as_slice(),
     )
     .unwrap();
     let reference = super::footprint_instance_reference(&capture);
-    let mut copy = capture.clone();
-    copy.position.as_mut().unwrap().x_nm += 10_000_000;
-    let mut twin = capture.clone();
-    twin.id = Some(kiapi::common::types::Kiid {
-        value: "fp-twin".to_string(),
-    });
-    let footprints = vec![
-        with_issue_244_corruption(capture, "fp-u2"),
-        with_issue_244_corruption(copy, "fp-copy"),
-        twin,
-    ];
     let source = include_str!(
         "../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"
     );
+    let mut copy = capture.clone();
+    copy.position.as_mut().unwrap().x_nm += 10_000_000;
 
-    // The corrupted copy owns a group: it alone is refused, by its KIID.
+    // Both are corrupted; the one with U1's KIID owns the group: it alone is
+    // refused, by its KIID.
     let (_dir, board, store, _server, handler) = corrupted_footprints_kicad_on(
         Some((10, 0, 8)),
-        Some(copy_owns),
+        Some(saved),
         source,
-        footprints.clone(),
+        vec![
+            with_issue_244_corruption(capture.clone(), R1_KIID),
+            with_issue_244_corruption(copy, U1_KIID),
+        ],
     )
     .await;
     let before = store.lock().unwrap().items.clone();
@@ -2434,7 +2530,7 @@ async fn repair_corrupted_footprints_refuses_only_the_footprint_that_owns_a_grou
         dry["diagnostics"],
         json!([{
             "reference": reference,
-            "kiid": "fp-copy",
+            "kiid": U1_KIID,
             "code": "footprint_children_not_carried",
             "message": format!(
                 "{reference} owns 1 group, which KiCad drops when its API updates a \
@@ -2448,27 +2544,35 @@ async fn repair_corrupted_footprints_refuses_only_the_footprint_that_owns_a_grou
     assert_eq!(applied["diagnostics"], dry["diagnostics"], "{applied}");
     assert_eq!(store.lock().unwrap().items, before);
 
-    // Only the clean footprint owns a group: nothing it owns is sent, and
-    // both corrupted footprints are repaired.
-    let clean_twin = footprints[2].clone();
-    let (_dir, board, store, _server, handler) =
-        corrupted_footprints_kicad_on(Some((10, 0, 8)), Some(twin_owns), source, footprints).await;
+    // Only a clean footprint with the reference owns the group: nothing it
+    // owns is sent, and the corrupted one is repaired.
+    let mut twin = capture.clone();
+    twin.id = Some(kiapi::common::types::Kiid {
+        value: U1_KIID.to_string(),
+    });
+    let (_dir, board, store, _server, handler) = corrupted_footprints_kicad_on(
+        Some((10, 0, 8)),
+        Some(saved),
+        source,
+        vec![with_issue_244_corruption(capture, R1_KIID), twin.clone()],
+    )
+    .await;
     let dry = repair_step(&handler, &board, None).await;
     assert_eq!(dry["status"], "ready", "{dry}");
     assert_eq!(dry["diagnostics"], json!([]), "{dry}");
-    assert_eq!(dry["candidate_count"], 2, "{dry}");
+    assert_eq!(dry["candidate_count"], 1, "{dry}");
     let applied = repair_step(&handler, &board, Some(&dry["plan_revision"])).await;
     assert_eq!(applied["status"], "applied", "{applied}");
-    assert_eq!(applied["repaired_count"], 2, "{applied}");
+    assert_eq!(applied["repaired_count"], 1, "{applied}");
     let twin_after = store
         .lock()
         .unwrap()
         .items
         .iter()
         .map(|item| FootprintInstance::decode(item.value.as_slice()).unwrap())
-        .find(|footprint| footprint.id.as_ref().unwrap().value == "fp-twin")
+        .find(|footprint| footprint.id.as_ref().unwrap().value == U1_KIID)
         .unwrap();
-    assert_eq!(twin_after, clean_twin);
+    assert_eq!(twin_after, twin);
 }
 
 /// #1663: a corrupted footprint the repair cannot rebuild, beside one it
@@ -3502,6 +3606,25 @@ async fn spawn_repair_mock(
                         && any_is(item, "kiapi.board.types.FootprintInstance"))
                         || (wants(Kot::KotPcbGroup) && any_is(item, "kiapi.board.types.Group"))
                 })
+                .cloned()
+                .collect();
+            return ok_response(Some(pack_any(
+                &commands::GetItemsResponse {
+                    header: None,
+                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                    items,
+                },
+                "kiapi.common.commands.GetItemsResponse",
+            )));
+        }
+        if url.ends_with("GetItemsById") {
+            // KiCad resolves each KIID (`getItemById`): here, the held items.
+            let req = commands::GetItemsById::decode(cmd.value.as_slice()).unwrap();
+            let ids: Vec<String> = req.items.into_iter().map(|id| id.value).collect();
+            let items = st
+                .items
+                .iter()
+                .filter(|item| item_kiid(item).is_some_and(|id| ids.contains(&id)))
                 .cloned()
                 .collect();
             return ok_response(Some(pack_any(
