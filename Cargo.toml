@@ -99,7 +99,7 @@ svgtypes = "0.16"
 # Rasterization for the visual-feedback tools (copperpour-render). resvg and
 # tiny-skia are pinned EXACTLY: visual baselines compare pixel output across
 # machines, so a silent renderer bump must be a deliberate decision.
-resvg = "=0.48.1"
+resvg = "=0.51.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 # Internal crates
