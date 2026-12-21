@@ -123,7 +123,8 @@ pub struct SvgLogo {
 /// under `nonzero`, SVG's default rule.
 pub fn extract_polygons(svg_content: &str) -> anyhow::Result<SvgLogo> {
     let opt = usvg::Options::default();
-    let tree = usvg::Tree::from_str(svg_content, &opt)
+    let resolvers = usvg::Resolvers::default();
+    let tree = usvg::Tree::from_str(svg_content, &opt, &resolvers)
         .map_err(|e| anyhow::anyhow!("Failed to parse SVG: {e}"))?;
 
     let size = tree.size();
