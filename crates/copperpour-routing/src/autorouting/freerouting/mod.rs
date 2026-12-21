@@ -464,7 +464,7 @@ pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>()
         copperpour_tool_api::tool!(
             @context F;
             "route_specctra_dsn",
-            "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Requires a compatible Java runtime. A missing executable or a confirmed older Java release returns plan_blocked before routing. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output. Nets that export_specctra_dsn left out of routing (its copperpour_unrouted_* classes) are added to autorouter.ignore_net_classes, after any the caller lists, and named in ignored_net_classes; a DSN that names such classes but does not parse is refused. A Freerouting older than 2.6.0 still routes ignored classes in its fanout and optimizer, so such a DSN is refused there (plan_blocked) before a job is created.",
+            "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Requires a compatible Java runtime. A missing executable or a confirmed older Java release returns plan_blocked before routing. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output. Nets that export_specctra_dsn left out of routing (its copperpour_unrouted_* classes) are added to autorouter.ignore_net_classes, after any the caller lists, and named in ignored_net_classes; a DSN that names such classes but is not UTF-8 or does not parse is refused. A Freerouting older than 2.6.0 still routes ignored classes in its fanout and optimizer, so such a DSN is refused there (plan_blocked) before a job is created.",
             json!({
                 "type": "object",
                 "properties": {
@@ -922,6 +922,13 @@ fn unrouted_classes(dsn: &str) -> Result<Vec<String>, String> {
     })
 }
 
+/// Whether `needle` occurs in `haystack`.
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
 /// `router_settings` with `classes` added to `autorouter.ignore_net_classes`,
 /// after any the caller listed there. Sent as if the caller had set them, so
 /// a Freerouting that does not apply the setting refuses the run rather than
@@ -1066,27 +1073,37 @@ pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
     let job_timeout_seconds = args["job_timeout_seconds"].as_u64();
     // Nets the export left out of routing sit in classes Freerouting is told
     // to ignore; their pins stay, so their locked copper stays joined (#1654).
-    // A DSN that cannot be read fails in route_local, as before.
-    let ignored_net_classes =
-        match std::fs::read_to_string(&dsn).map(|text| unrouted_classes(&text)) {
-            Ok(Ok(classes)) => classes,
-            Ok(Err(error)) => {
-                let reason = format!(
-                    "the DSN names {}* classes, which hold nets left out of routing, but does not \
-                 parse: {error}",
-                    crate::specctra::UNROUTED_CLASS_PREFIX
-                );
-                return Ok(CallToolResult::error_kind(
-                    ToolErrorKind::InvalidArgument {
-                        field: "dsn_path".to_string(),
-                        reason: reason.clone(),
-                    },
-                    format!("{reason}. Nothing was routed."),
-                ));
-            }
-            // Not readable: refused below, as before.
-            Err(_) => Vec::new(),
-        };
+    // A DSN that cannot be read fails in route_local, as before. One that is
+    // not UTF-8 is routed as before unless it names such a class: its
+    // left-out nets could not be told to Freerouting.
+    let prefix = crate::specctra::UNROUTED_CLASS_PREFIX;
+    let unreadable = match std::fs::read(&dsn).map(String::from_utf8) {
+        Ok(Ok(text)) => match unrouted_classes(&text) {
+            Ok(classes) => Ok(classes),
+            Err(error) => Err(format!("does not parse: {error}")),
+        },
+        Ok(Err(error)) if contains_bytes(error.as_bytes(), prefix.as_bytes()) => {
+            Err(format!("is not UTF-8: {}", error.utf8_error()))
+        }
+        // Not UTF-8 and naming no such class, or not readable: as before.
+        Ok(Err(_)) | Err(_) => Ok(Vec::new()),
+    };
+    let ignored_net_classes = match unreadable {
+        Ok(classes) => classes,
+        Err(problem) => {
+            let reason = format!(
+                "the DSN names {prefix}* classes, which hold nets left out of routing, but \
+                 {problem}"
+            );
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::InvalidArgument {
+                    field: "dsn_path".to_string(),
+                    reason: reason.clone(),
+                },
+                format!("{reason}. Nothing was routed."),
+            ));
+        }
+    };
     let router_settings = match router_settings_ignoring(
         router_settings_with_neck(
             args["router_settings"].as_object().cloned(),
@@ -2592,8 +2609,9 @@ mod freerouting_tests {
     /// With a DSN that leaves nets out of routing, a caller's
     /// `router_settings` the export's classes cannot be added to is refused
     /// as `invalid_argument` on `router_settings`, before the JAR is looked
-    /// up, and nothing is written. So is such a DSN that does not parse, on
-    /// `dsn_path`.
+    /// up, and nothing is written. So is such a DSN that does not parse, or
+    /// is not UTF-8, on `dsn_path`. A DSN that is not UTF-8 and names no such
+    /// class still goes on to the JAR lookup, as before.
     #[tokio::test]
     async fn served_route_refuses_settings_the_left_out_classes_cannot_join() {
         const LEFT_OUT: &str = "(pcb b\n  (network\n    \
@@ -2601,32 +2619,42 @@ mod freerouting_tests {
         for (label, dsn, extra, field, reason) in [
             (
                 "autorouter",
-                LEFT_OUT,
+                LEFT_OUT.as_bytes(),
                 json!({ "router_settings": { "autorouter": 3 } }),
                 "router_settings",
                 "router_settings.autorouter must be an object",
             ),
             (
                 "list",
-                LEFT_OUT,
+                LEFT_OUT.as_bytes(),
                 json!({ "router_settings": { "autorouter": { "ignore_net_classes": "mine" } } }),
                 "router_settings",
                 "router_settings.autorouter.ignore_net_classes must be an array of class names",
             ),
             (
                 "member",
-                LEFT_OUT,
+                LEFT_OUT.as_bytes(),
                 json!({ "router_settings": { "autorouter": { "ignore_net_classes": ["mine", 7] } } }),
                 "router_settings",
                 "must hold class names",
             ),
             (
                 "unparsed",
-                "(pcb b (network (class copperpour_unrouted_0001 GND)",
+                "(pcb b (network (class copperpour_unrouted_0001 GND)".as_bytes(),
                 json!({}),
                 "dsn_path",
                 "names copperpour_unrouted_* classes, which hold nets left out of routing, but \
                  does not parse",
+            ),
+            (
+                // A Latin-1 "é" (0xE9) in a net name: not UTF-8.
+                "latin-1",
+                b"(pcb b\n  (network\n    (net caf\xe9 (pins A-1))\n    \
+                  (class copperpour_unrouted_0001 caf\xe9)\n  )\n)\n",
+                json!({}),
+                "dsn_path",
+                "names copperpour_unrouted_* classes, which hold nets left out of routing, but \
+                 is not UTF-8",
             ),
         ] {
             let temp = tempfile::tempdir().unwrap();
@@ -2652,6 +2680,17 @@ mod freerouting_tests {
             assert!(!route.join("board.ses").exists(), "{label}");
             assert_eq!(std::fs::read_dir(&route).unwrap().count(), 1, "{label}");
         }
+
+        let temp = tempfile::tempdir().unwrap();
+        let route = temp.path().join("route");
+        std::fs::create_dir_all(&route).unwrap();
+        std::fs::write(
+            route.join("board.dsn"),
+            b"(pcb b\n  (network\n    (net caf\xe9 (pins A-1))\n  )\n)\n",
+        )
+        .unwrap();
+        let body = served_route_in(temp.path(), json!({})).await;
+        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
     }
 
     #[tokio::test]

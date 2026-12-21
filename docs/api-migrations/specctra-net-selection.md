@@ -19,14 +19,13 @@ or `require` it is refused.
 adds them to Freerouting's `autorouter.ignore_net_classes`, after any classes
 the caller lists there. It sends them as if the caller had set them, so a
 Freerouting that does not apply the setting refuses the run. A caller's
-`router_settings.autorouter` that is not an object, or an
-`ignore_net_classes` that is not an array of names, is refused with
-`invalid_argument` when the DSN has such classes, as is such a DSN that does
-not parse. Classes are read only from the DSN's `(network (class …))`
-declarations. A finished run's response names them in
-`ignored_net_classes`, empty when the DSN has none. It doesn't list classes
-the caller ignores through `router_settings`, and an error response doesn't
-carry the field.
+`router_settings.autorouter` that is not an object, or an `ignore_net_classes`
+that is not an array of names, is refused with `invalid_argument` when the DSN
+has such classes, as is such a DSN that is not UTF-8 or does not parse. Classes
+are read only from the DSN's `(network (class …))` declarations. A finished
+run's response names them in `ignored_net_classes`, empty when the DSN has none.
+It doesn't list classes the caller ignores through `router_settings`, and an
+error response doesn't carry the field.
 
 A Freerouting older than 2.6.0 skips ignored classes only in its routing
 passes: its fanout and optimizer still put copper on those nets
