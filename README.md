@@ -330,6 +330,22 @@ xattr -d com.apple.quarantine ./copperpour
 </details>
 
 <details>
+<summary><b>Install with <code>cargo-binstall</code></b>: prebuilt binary on <code>PATH</code></summary>
+
+With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), you can install a
+prebuilt release binary for Linux (`x86_64`, `aarch64`), macOS (`x86_64`, `aarch64`), or
+Windows (`x86_64`) without `protoc`, `cmake`, or compiling from source:
+
+```bash
+cargo binstall --git https://github.com/Copperpour/Copperpour copperpour
+```
+
+Register the installed binary as in Step 2. On macOS, release archives are not
+code-signed yet; see the quarantine note under Standalone binary if macOS blocks launch.
+
+</details>
+
+<details>
 <summary><b>Build from source</b>: Rust, <code>protoc</code> and <code>cmake</code></summary>
 
 You need [Rust](https://rustup.rs), `protoc` and `cmake`:

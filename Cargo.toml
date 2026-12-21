@@ -23,6 +23,7 @@ version = "0.21.0"
 edition = "2024"
 authors = ["Copperpour contributors"]
 license = "AGPL-3.0-only"
+repository = "https://github.com/Copperpour/Copperpour"
 # Minimum supported Rust version. Set to the pinned toolchain
 # (rust-toolchain.toml) — the only version the gate actually verifies.
 # Lower it only after genuinely building and testing on the older compiler.

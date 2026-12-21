@@ -489,3 +489,195 @@ fn real_kicad_workflow_remains_reusable_and_opt_in_for_pull_requests() {
         "weekly and manual real-KiCad entry points must remain available"
     );
 }
+
+#[test]
+fn binstall_metadata_matches_release_archive_layout() {
+    let root = repository_root();
+    let workspace_toml: toml::Value = toml::from_str(
+        &std::fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml"),
+    )
+    .expect("parse root Cargo.toml");
+    let pkg_toml: toml::Value = toml::from_str(
+        &std::fs::read_to_string(root.join("crates/copperpour/Cargo.toml"))
+            .expect("read crates/copperpour/Cargo.toml"),
+    )
+    .expect("parse crates/copperpour/Cargo.toml");
+
+    let repo = workspace_toml["workspace"]["package"]["repository"]
+        .as_str()
+        .expect("[workspace.package].repository must be set");
+    assert_eq!(
+        repo, "https://github.com/Copperpour/Copperpour",
+        "[workspace.package].repository must point to the canonical repository URL without a trailing slash"
+    );
+    assert_eq!(
+        pkg_toml["package"]["repository"]["workspace"].as_bool(),
+        Some(true),
+        "crates/copperpour must inherit repository from the workspace"
+    );
+
+    let pkg_name = pkg_toml["package"]["name"]
+        .as_str()
+        .expect("package.name must be set");
+    let version = workspace_toml["workspace"]["package"]["version"]
+        .as_str()
+        .expect("workspace.package.version must be set");
+    let bin_name = pkg_toml["bin"]
+        .as_array()
+        .and_then(|bins| bins.first())
+        .and_then(|bin| bin["name"].as_str())
+        .expect("crates/copperpour must declare [[bin]] name");
+
+    let binstall = pkg_toml["package"]["metadata"]["binstall"]
+        .as_table()
+        .expect("[package.metadata.binstall] must be configured");
+    let base_pkg_url = binstall
+        .get("pkg-url")
+        .and_then(toml::Value::as_str)
+        .expect("binstall.pkg-url must be a string");
+    let base_pkg_fmt = binstall
+        .get("pkg-fmt")
+        .and_then(toml::Value::as_str)
+        .expect("binstall.pkg-fmt must be a string");
+    let base_bin_dir = binstall
+        .get("bin-dir")
+        .and_then(toml::Value::as_str)
+        .expect("binstall.bin-dir must be a string");
+    let overrides = binstall.get("overrides").and_then(toml::Value::as_table);
+
+    let release = workflow("release.yml");
+    let workflow_binary = release["env"]["BINARY_NAME"]
+        .as_str()
+        .expect("release.yml must define env.BINARY_NAME");
+    assert_eq!(
+        workflow_binary, bin_name,
+        "release.yml env.BINARY_NAME must match [[bin]].name"
+    );
+    let label_expr = release["env"]["RELEASE_ARTIFACT_LABEL"]
+        .as_str()
+        .expect("release.yml must define env.RELEASE_ARTIFACT_LABEL");
+    assert!(
+        label_expr.ends_with("|| github.ref_name }}"),
+        "tag releases must label archives with github.ref_name (v{{version}}), got {label_expr}"
+    );
+
+    let build_steps = release["jobs"]["build"]["steps"]
+        .as_array()
+        .expect("build steps must be an array");
+    let unix_step = build_steps
+        .iter()
+        .find(|step| step["name"] == "Package (Unix)")
+        .expect("release.yml must have Package (Unix)");
+    let win_step = build_steps
+        .iter()
+        .find(|step| step["name"] == "Package (Windows)")
+        .expect("release.yml must have Package (Windows)");
+    assert_eq!(
+        unix_step["if"], "runner.os != 'Windows'",
+        "Package (Unix) condition changed"
+    );
+    assert_eq!(
+        win_step["if"], "runner.os == 'Windows'",
+        "Package (Windows) condition changed"
+    );
+    let unix_pack = unix_step["run"]
+        .as_str()
+        .expect("Package (Unix) must have a shell script");
+    let win_pack = win_step["run"]
+        .as_str()
+        .expect("Package (Windows) must have a shell script");
+    assert!(
+        unix_pack.contains(
+            "tar czf ../../../${{ env.BINARY_NAME }}-${{ env.RELEASE_ARTIFACT_LABEL }}-${{ matrix.target }}.tar.gz ${{ env.BINARY_NAME }}"
+        ),
+        "Package (Unix) archive layout changed: {unix_pack}"
+    );
+    assert!(
+        win_pack.contains(
+            "Compress-Archive -Path \"${{ env.BINARY_NAME }}.exe\" -DestinationPath \"../../../${{ env.BINARY_NAME }}-${{ env.RELEASE_ARTIFACT_LABEL }}-${{ matrix.target }}.zip\""
+        ),
+        "Package (Windows) archive layout changed: {win_pack}"
+    );
+
+    let matrix = release["jobs"]["build"]["strategy"]["matrix"]["include"]
+        .as_array()
+        .expect("release.yml build matrix must be an array");
+    assert!(!matrix.is_empty(), "release.yml build matrix is empty");
+
+    let mut matrix_targets = std::collections::BTreeSet::new();
+    for entry in matrix {
+        let target = entry["target"]
+            .as_str()
+            .expect("matrix entry must have target");
+        let os = entry["os"].as_str().expect("matrix entry must have os");
+        let archive = entry["archive"]
+            .as_str()
+            .expect("matrix entry must have archive");
+        assert_eq!(
+            os.starts_with("windows-"),
+            archive == "zip",
+            "matrix os {os} and archive {archive} disagree for {target}"
+        );
+        matrix_targets.insert(target);
+
+        let target_override = overrides
+            .and_then(|map| map.get(target))
+            .and_then(toml::Value::as_table);
+        let pkg_url_tmpl = target_override
+            .and_then(|tbl| tbl.get("pkg-url"))
+            .and_then(toml::Value::as_str)
+            .unwrap_or(base_pkg_url);
+        let pkg_fmt = target_override
+            .and_then(|tbl| tbl.get("pkg-fmt"))
+            .and_then(toml::Value::as_str)
+            .unwrap_or(base_pkg_fmt);
+        let bin_dir_tmpl = target_override
+            .and_then(|tbl| tbl.get("bin-dir"))
+            .and_then(toml::Value::as_str)
+            .unwrap_or(base_bin_dir);
+
+        let (expected_fmt, binary_ext) = match archive {
+            "tar.gz" => ("tgz", ""),
+            "zip" => ("zip", ".exe"),
+            other => panic!("unsupported release archive format {other:?} for {target}"),
+        };
+        let render = |tmpl: &str| {
+            let rendered = tmpl
+                .replace("{ repo }", repo)
+                .replace("{ version }", version)
+                .replace("{ name }", pkg_name)
+                .replace("{ target }", target)
+                .replace("{ bin }", bin_name)
+                .replace("{ binary-ext }", binary_ext);
+            assert!(
+                !rendered.contains('{') && !rendered.contains('}'),
+                "unresolved template placeholder in {rendered:?} for {target}"
+            );
+            rendered
+        };
+
+        let expected_url = format!(
+            "{repo}/releases/download/v{version}/{workflow_binary}-v{version}-{target}.{archive}"
+        );
+        assert_eq!(pkg_fmt, expected_fmt, "pkg-fmt mismatch for {target}");
+        assert_eq!(
+            render(pkg_url_tmpl),
+            expected_url,
+            "pkg-url mismatch for {target}"
+        );
+        assert_eq!(
+            render(bin_dir_tmpl),
+            format!("{workflow_binary}{binary_ext}"),
+            "bin-dir mismatch for {target}"
+        );
+    }
+
+    if let Some(overrides) = overrides {
+        for override_target in overrides.keys() {
+            assert!(
+                matrix_targets.contains(override_target.as_str()),
+                "binstall override {override_target} does not match any release.yml build target"
+            );
+        }
+    }
+}
