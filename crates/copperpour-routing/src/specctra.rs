@@ -1067,75 +1067,114 @@ const DSN_NAMING_KEYWORDS: &[&str] = &[
     "wire_keepout",
 ];
 
+/// How Freerouting reads the next token of a DSN.
+#[derive(Clone, Copy, PartialEq)]
+enum DsnReading {
+    /// By its lexer, which skips comments and reads `"` and `'` strings.
+    Lexer,
+    /// Also by its lexer, as the one name after a keyword in
+    /// [`DSN_NAMING_KEYWORDS`]: a `#` there is a character.
+    Name,
+    /// As `Name`, after `string_quote`: a quote is a character too.
+    IgnoreQuote,
+    /// Past its lexer, by `nextString`: no comments, and only `"` strings,
+    /// which end at a line break. With `list`, up to the next parenthesis.
+    Raw { list: bool },
+}
+
+/// How Freerouting reads on after the token `word` (lowercase). `lists` holds
+/// the first token of each enclosing list, `None` until it is read. In
+/// `network`, a class's name and nets and a net's name are read past the
+/// lexer, and so are the pins of a net (`Network` and `NetClass` in its DSN
+/// parser).
+fn dsn_reading_after(reading: DsnReading, lists: &mut [Option<String>], word: &str) -> DsnReading {
+    if let Some((first @ None, enclosing)) = lists.split_last_mut() {
+        *first = Some(word.to_string());
+        match (enclosing.last().and_then(Option::as_deref), word) {
+            (Some("network"), "class") => return DsnReading::Raw { list: true },
+            (Some("network"), "net") => return DsnReading::Raw { list: false },
+            (Some("net"), "pins" | "order" | "fromto") => return DsnReading::Raw { list: true },
+            _ => {}
+        }
+    }
+    match reading {
+        DsnReading::Raw { list: true } => reading,
+        DsnReading::Lexer if word == "string_quote" => DsnReading::IgnoreQuote,
+        DsnReading::Lexer if DSN_NAMING_KEYWORDS.contains(&word) => DsnReading::Name,
+        _ => DsnReading::Lexer,
+    }
+}
+
+/// Where the comment starting at `at` ends, if Freerouting's lexer reads one
+/// there: `#` to the end of the line; `/*`, a character other than `*`, and
+/// on to `*/`; or `/*`, only `*`s, and `/`. Without that end it is a name.
+fn dsn_comment_end(chars: &[char], at: usize) -> Option<usize> {
+    match chars.get(at..)? {
+        ['#', ..] => (at..chars.len()).find(|&i| matches!(chars[i], '\n' | '\r')),
+        ['/', '*', '*', ..] => {
+            let end = (at + 2..chars.len()).find(|&i| chars[i] != '*')?;
+            (chars[end] == '/').then_some(end + 1)
+        }
+        ['/', '*', _, ..] => (at + 3..chars.len())
+            .find(|&i| chars[i] == '*' && chars.get(i + 1) == Some(&'/'))
+            .map(|i| i + 2),
+        _ => None,
+    }
+}
+
 /// `dsn` with the comments Freerouting skips blanked out, each character a
-/// space and line breaks kept. As in its lexer, a comment is `#` to the end
-/// of the line or `/* … */`, and starts only where a token would: a `#`
-/// within a token, in the token after a keyword that names something
-/// ([`DSN_NAMING_KEYWORDS`]), or in a `"` or `'` string is kept. Without this,
-/// parentheses in comments could move a class out of `network` in this
+/// space and line breaks kept. A comment starts only where a token would, and
+/// only where Freerouting's lexer reads that token ([`DsnReading`]). Without
+/// this, parentheses in comments could move a class out of `network` in this
 /// reader while Freerouting still reads it there.
 pub(crate) fn strip_dsn_comments(dsn: &str) -> String {
     let chars = dsn.chars().collect::<Vec<_>>();
     let blank = |c: char| if c == '\n' || c == '\r' { c } else { ' ' };
     let mut out = String::with_capacity(dsn.len());
     let mut token = String::new();
-    // Freerouting's lexer state: a naming keyword starts `NAME` (or, after
-    // `string_quote`, `IGNORE_QUOTE`), and the one name after it, quoted or
-    // not, or a parenthesis, returns to the initial state.
-    #[derive(PartialEq)]
-    enum State {
-        Initial,
-        Name,
-        IgnoreQuote,
-    }
-    let mut state = State::Initial;
+    let mut reading = DsnReading::Lexer;
+    let mut lists = Vec::<Option<String>>::new();
     let mut at = 0;
     while at < chars.len() {
         let c = chars[at];
         if token.is_empty() {
-            let end = if state != State::Initial {
-                None
-            } else if c == '#' {
-                Some(
-                    (at..chars.len())
-                        .find(|&i| chars[i] == '\n' || chars[i] == '\r')
-                        .unwrap_or(chars.len()),
-                )
-            } else if c == '/' && chars.get(at + 1) == Some(&'*') {
-                Some(
-                    (at + 2..chars.len())
-                        .find(|&i| chars[i] == '*' && chars.get(i + 1) == Some(&'/'))
-                        .map_or(chars.len(), |i| i + 2),
-                )
-            } else {
-                None
-            };
-            if let Some(end) = end {
+            let comment = (reading == DsnReading::Lexer)
+                .then(|| dsn_comment_end(&chars, at))
+                .flatten();
+            if let Some(end) = comment {
                 out.extend(chars[at..end].iter().map(|&c| blank(c)));
                 at = end;
                 continue;
             }
-            if (c == '"' || c == '\'') && state != State::IgnoreQuote {
-                let end = (at + 1..chars.len())
+            let string = match reading {
+                DsnReading::Raw { .. } if c == '"' => (at + 1..chars.len())
+                    .find(|&i| matches!(chars[i], '"' | '\n' | '\r'))
+                    .map(|i| i + usize::from(chars[i] == '"')),
+                DsnReading::Lexer | DsnReading::Name if c == '"' || c == '\'' => (at + 1
+                    ..chars.len())
                     .find(|&i| chars[i] == c)
-                    .map_or(chars.len(), |i| i + 1);
-                out.extend(&chars[at..end]);
-                at = end;
-                state = State::Initial;
+                    .map(|i| i + 1),
+                _ => Some(at),
+            }
+            .unwrap_or(chars.len());
+            if string > at {
+                out.extend(&chars[at..string]);
+                at = string;
+                reading = dsn_reading_after(reading, &mut lists, "");
                 continue;
             }
         }
         if c.is_whitespace() || c == '(' || c == ')' {
             if !token.is_empty() {
                 let word = std::mem::take(&mut token).to_ascii_lowercase();
-                state = match state {
-                    State::Initial if word == "string_quote" => State::IgnoreQuote,
-                    State::Initial if DSN_NAMING_KEYWORDS.contains(&word.as_str()) => State::Name,
-                    _ => State::Initial,
-                };
+                reading = dsn_reading_after(reading, &mut lists, &word);
             }
-            if c == '(' || c == ')' {
-                state = State::Initial;
+            if c == '(' {
+                lists.push(None);
+                reading = DsnReading::Lexer;
+            } else if c == ')' {
+                lists.pop();
+                reading = DsnReading::Lexer;
             }
         } else {
             token.push(c);

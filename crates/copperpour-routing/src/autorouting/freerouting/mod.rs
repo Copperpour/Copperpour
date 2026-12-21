@@ -3423,6 +3423,30 @@ mod freerouting_tests {
     /// `net` stays. A DSN that does not parse
     /// is refused only when it names an unrouted class; one that is not UTF-8
     /// only when it declares one.
+    /// KiCad names the net of a root-sheet label `*GND` `/*GND`, and the
+    /// export writes it unquoted.
+    #[test]
+    fn a_left_out_net_named_like_a_comment_is_found_in_the_export() {
+        let text = LOCKED_BOARD.replace("\"GND\"", "\"/*GND\"");
+        let mut rules = locked_board_rules();
+        let gnd = rules.remove("GND").unwrap();
+        rules.insert("/*GND".to_string(), gnd);
+        let board = std::path::Path::new("board.kicad_pcb");
+        let mut snapshot = crate::specctra::prepare_export(board, &text, &rules).unwrap();
+        let except = ["/*GND".to_string()].into_iter().collect();
+        snapshot.select_routed_nets(None, Some(&except)).unwrap();
+        let dsn = snapshot.export_rust().unwrap().dsn;
+        assert!(
+            dsn.contains("(class copperpour_unrouted_0001 /*GND"),
+            "{dsn}"
+        );
+        assert_eq!(
+            unrouted_classes(dsn.as_bytes()).unwrap(),
+            ["copperpour_unrouted_0001"],
+            "{dsn}"
+        );
+    }
+
     #[test]
     fn the_exports_unrouted_classes_are_found_in_its_dsn() {
         let board = std::path::Path::new("board.kicad_pcb");
@@ -3538,6 +3562,19 @@ mod freerouting_tests {
         let named = "(pcb b\n(network\n  (net net # )\n    (pins R1-1 R2-2))\n  (class copperpour_unrouted_0001 net)\n  (net via # (\n    (pins R1-2 R2-1))\n)\n)\n";
         assert_eq!(
             unrouted_classes(named.as_bytes()).unwrap(),
+            ["copperpour_unrouted_0001"]
+        );
+        // A `#` in a class's net list is part of a name, not a comment that
+        // hides the parentheses after it.
+        let listed = "(pcb b\n(network\n(class foo A #x (rule (width 1)))\n(class copperpour_unrouted_0001 GND)\n(class bar B #y (rule\n(width 1)))\n)\n)\n";
+        assert_eq!(
+            unrouted_classes(listed.as_bytes()).unwrap(),
+            ["copperpour_unrouted_0001"]
+        );
+        // `/**` starts no comment in Freerouting.
+        let starred = "(pcb b\n(network\n/**\n(class copperpour_unrouted_0001 GND)\n*/\n)\n)\n";
+        assert_eq!(
+            unrouted_classes(starred.as_bytes()).unwrap(),
             ["copperpour_unrouted_0001"]
         );
         // Not UTF-8 in such a comment: the class is still found, so refused.

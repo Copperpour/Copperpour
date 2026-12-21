@@ -7623,20 +7623,32 @@ fn dsn_comments_are_blanked_where_freerouting_skips_them() {
         ("(a # x )\n(b)", "# x )"),
         ("(a # x\r\n(b))", "# x"),
         ("(a /* ) */ b)", "/* ) */"),
-        ("(a # x", "# x"),
-        ("(a /* x", "/* x"),
-        ("(a \"x # y\") # z", "# z"),
-        ("(a 'x # y') # z", "# z"),
-        ("(string_quote \")\n # z", "# z"),
-        ("(a b#c) (d)", ""),
-        ("(net #A (pins A-1))", ""),
-        ("(NET #A (pins A-1))", ""),
-        ("(class\n  #A x)", ""),
+        // Without its end, each is a name to Freerouting, not a comment.
+        ("(a # x", ""),
+        ("(a /* x)\n(b)", ""),
+        // `/*` and a `*` start a comment only when `*`s run up to the `/`.
+        ("(a /**/ b)", "/**/"),
+        ("(a /***/ b)", "/***/"),
+        ("(a /** x ) */ b)", ""),
+        ("(a \"x # y\") # z\n", "# z"),
+        ("(a 'x # y') # z\n", "# z"),
+        ("(string_quote \")\n # z\n", "# z"),
+        ("(a b#c) (d)\n", ""),
+        ("(net #A (pins A-1))\n", ""),
+        ("(NET #A (pins A-1))\n", ""),
+        ("(class\n  #A x)\n", ""),
         // One name ends the name state, even a name spelled as a keyword.
+        // In `network`, a class's nets and a net's pins are all names.
+        ("(network (class A B #C /*D 'E #F) # x\n)", "# x"),
+        ("(network (class A \"B # )\" #C\n#D (rule # x\n)))", "# x"),
+        ("(network (net A (pins #B-1 /*C-2) # x\n))", "# x"),
+        ("(network (net A (order #B-1) (fromto #C-2)))\n", ""),
+        ("(network (net #A # x\n))", "# x"),
+        ("(structure (class A # x\n))", "# x"),
         ("(net net # )\n(b)", "# )"),
         ("(net via # (\n(b)", "# ("),
-        ("(net \"x\" # z", "# z"),
-        ("(string_quote string_quote # z", "# z"),
+        ("(net \"x\" # z\n", "# z"),
+        ("(string_quote string_quote # z\n", "# z"),
     ] {
         let expected = if comment.is_empty() {
             dsn.to_string()

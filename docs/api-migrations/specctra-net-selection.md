@@ -27,10 +27,12 @@ caller's `router_settings.autorouter` that is not an object, or an
 
 Classes are read only from the DSN's `(network (class …))` declarations, with
 keywords and the prefix in any case, as Freerouting reads them. Comments are
-skipped as Freerouting skips them: `#` to the end of the line and `/* … */`,
-where a token starts, so parentheses in a comment can't move a class out of
-`network`. A `#` inside a quoted string, inside a token, or in the name after a
-keyword such as `net` or `class` is part of the name, as in Freerouting. A DSN
+skipped as Freerouting skips them: `#` to the end of the line and `/* … */`
+(not `/**` unless only `*`s follow up to the `/`), where a token starts, so
+parentheses in a comment can't move a class out of `network`. A `#` or `/*`
+inside a quoted string, inside a token, in the name after a keyword such as
+`net`, or in the nets of a class or the pins of a net is part of a name, as in
+Freerouting. So a net KiCad names `/*RST` can be left out of routing. A DSN
 that names the prefix but does not parse is refused with `invalid_argument` on
 `dsn_path`, as is one that is not UTF-8 and declares such a class. A DSN path
 that is not a regular file is not read and is refused as before. A finished
