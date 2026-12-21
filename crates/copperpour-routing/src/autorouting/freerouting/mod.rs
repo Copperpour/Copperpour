@@ -464,7 +464,7 @@ pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>()
         copperpour_tool_api::tool!(
             @context F;
             "route_specctra_dsn",
-            "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Requires a compatible Java runtime. A missing executable or a confirmed older Java release returns plan_blocked before routing. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output. Nets that export_specctra_dsn left out of routing (its copperpour_unrouted_* classes) are added to autorouter.ignore_net_classes, before any the caller lists, and named in ignored_net_classes; a DSN that names such classes but does not parse, or is not UTF-8 and declares one, is refused. A Freerouting older than 2.6.0 still routes ignored classes in its fanout and optimizer, so such a DSN is refused there (plan_blocked) before a job is created.",
+            "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Requires a compatible Java runtime. A missing executable or a confirmed older Java release returns plan_blocked before routing. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output. Nets that export_specctra_dsn left out of routing (its copperpour_unrouted_* classes) are added to autorouter.ignore_net_classes, before any the caller lists, and named in ignored_net_classes; a DSN that names such classes but does not parse, is not UTF-8 and declares one, or writes one outside its network classes, is refused. A Freerouting older than 2.6.0 still routes ignored classes in its fanout and optimizer, so such a DSN is refused there (plan_blocked) before a job is created.",
             json!({
                 "type": "object",
                 "properties": {
@@ -909,19 +909,31 @@ fn router_settings_with_neck(
 
 /// The DSN's classes that hold nets the export left out of routing, or why
 /// they cannot be told: a DSN that names the prefix (in any case) but does
-/// not parse, or one that is not UTF-8 and declares such a class. A DSN that
-/// is not UTF-8 is read with its bad bytes replaced; one that declares no such
-/// class goes on as before.
+/// not parse, one that is not UTF-8 and declares such a class, or one that
+/// writes such a class where the scan finds none: commented out, outside
+/// `network`, or where Freerouting may read it and the scan does not. A DSN
+/// that is not UTF-8 is read with its bad bytes replaced; one that declares no
+/// such class goes on as before.
 fn unrouted_classes(dsn: &[u8]) -> Result<Vec<String>, String> {
     let (text, utf8_error) = match std::str::from_utf8(dsn) {
         Ok(text) => (std::borrow::Cow::Borrowed(text), None),
         Err(error) => (String::from_utf8_lossy(dsn), Some(error)),
     };
     match crate::specctra::unrouted_classes_in_dsn(&text) {
-        Ok(classes) => match utf8_error {
-            Some(error) if !classes.is_empty() => Err(format!("is not UTF-8: {error}")),
-            _ => Ok(classes),
-        },
+        Ok(classes) => {
+            let mut missed = crate::specctra::unrouted_classes_written_in(&text);
+            missed.retain(|name| !classes.contains(name));
+            match utf8_error {
+                Some(error) if !classes.is_empty() => Err(format!("is not UTF-8: {error}")),
+                _ if !missed.is_empty() => Err(format!(
+                    "also writes {} where Copperpour cannot tell whether Freerouting reads a \
+                     class: outside the network list, or in a comment, a string or a list it does \
+                     not know. Remove that text or export the DSN again",
+                    missed.into_iter().collect::<Vec<_>>().join(", ")
+                )),
+                _ => Ok(classes),
+            }
+        }
         Err(error) if crate::specctra::mentions_unrouted_class(&text) => {
             Err(format!("does not parse: {error:#}"))
         }
@@ -2606,8 +2618,8 @@ mod freerouting_tests {
     /// With a DSN that leaves nets out of routing, a caller's
     /// `router_settings` the export's classes cannot be added to is refused
     /// as `invalid_argument` on `router_settings`, before the JAR is looked
-    /// up, and nothing is written. So is such a DSN that does not parse, or
-    /// is not UTF-8, on `dsn_path`. A DSN that is not UTF-8 and names no such
+    /// up, and nothing is written. So is such a DSN that does not parse, is
+    /// not UTF-8, or hides such a class from the scan, on `dsn_path`. A DSN that is not UTF-8 and names no such
     /// class still goes on to the JAR lookup, as before.
     #[tokio::test]
     async fn served_route_refuses_settings_the_left_out_classes_cannot_join() {
@@ -2652,6 +2664,17 @@ mod freerouting_tests {
                 "dsn_path",
                 "names copperpour_unrouted_* classes, which hold nets left out of routing, but \
                  is not UTF-8",
+            ),
+            (
+                // CodeRabbit's case on #1732: Freerouting reads no comment in
+                // a list it does not know, so it reads this class in
+                // `network`. The scan sees it inside `foo`.
+                "unknown list",
+                b"(pcb b\n  (network\n    (foo #x )\n    (class copperpour_unrouted_0001 GND)\n    \
+                  (bar #y (\n    ))\n  )\n)\n",
+                json!({}),
+                "dsn_path",
+                "also writes copperpour_unrouted_0001 where Copperpour cannot tell",
             ),
         ] {
             let temp = tempfile::tempdir().unwrap();
@@ -3423,6 +3446,57 @@ mod freerouting_tests {
     /// `net` stays. A DSN that does not parse
     /// is refused only when it names an unrouted class; one that is not UTF-8
     /// only when it declares one.
+    /// A left-out class written where the scan finds none is refused, naming
+    /// it: Freerouting may still read it.
+    #[test]
+    fn a_written_class_the_scan_does_not_find_is_refused() {
+        for (label, dsn, missed) in [
+            (
+                "outside network",
+                "(pcb b (structure (class copperpour_unrouted_0007 x)) (network))\n",
+                "copperpour_unrouted_0007",
+            ),
+            (
+                "in a string",
+                "(pcb b (network (net \"(class copperpour_unrouted_9998\" (pins A-1))))\n",
+                "copperpour_unrouted_9998",
+            ),
+            (
+                "commented out",
+                "(pcb b (network\n# (CLASS \"Copperpour_Unrouted_0002\" A)\n))\n",
+                "Copperpour_Unrouted_0002",
+            ),
+            (
+                "unknown list, beside one found",
+                "(pcb b (network (class copperpour_unrouted_0001 A)\n(foo # )\n\
+                 (class\tcopperpour_unrouted_0003 B)\n(foo # (\n)\n)))\n",
+                "copperpour_unrouted_0003",
+            ),
+        ] {
+            let error = unrouted_classes(dsn.as_bytes()).expect_err(label);
+            assert!(
+                error.starts_with(&format!("also writes {missed} where")),
+                "{label}: {error}"
+            );
+        }
+        // A comment repeating a class the scan finds hides nothing.
+        assert_eq!(
+            unrouted_classes(
+                b"(pcb b (network\n# (class copperpour_unrouted_0001 A)\n(class copperpour_unrouted_0001 A)))\n"
+            )
+            .unwrap(),
+            ["copperpour_unrouted_0001"]
+        );
+        // The prefix without a `class` keyword before it declares nothing.
+        assert_eq!(
+            unrouted_classes(
+                b"(pcb b (network (net copperpour_unrouted_0001) (class A (clearance_class copperpour_unrouted_0002))))\n"
+            )
+            .unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
     /// KiCad names the net of a root-sheet label `*GND` `/*GND`, and the
     /// export writes it unquoted.
     #[test]
@@ -3503,10 +3577,10 @@ mod freerouting_tests {
         }
 
         let written = "(pcb b\n  (parser (string_quote \")\n    (space_in_quoted_tokens on))\n  \
-                       (structure (class copperpour_unrouted_0007 x))\n  \
-                       (placement (component \"(class copperpour_unrouted_9999 demo)\"))\n  \
+                       (structure (rule (width 1)))\n  \
+                       (placement (component \"copperpour_unrouted_9999 demo\"))\n  \
                        (network\n    \
-                       (net \"(class copperpour_unrouted_9998\" (pins A-1))\n    \
+                       (net \"(classes copperpour_unrouted_9998\" (pins A-1))\n    \
                        (net copperpour_unrouted_0099 (pins A-1))\n    \
                        (Class COPPERPOUR_UNROUTED_0003 Y)\n    \
                        (class \"copperpour_unrouted_0002\" +3V3)\n    \

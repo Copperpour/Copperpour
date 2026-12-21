@@ -34,7 +34,10 @@ inside a quoted string, inside a token, in the name after a keyword such as
 `net`, or in the nets of a class or the pins of a net is part of a name, as in
 Freerouting. So a net KiCad names `/*RST` can be left out of routing. A DSN
 that names the prefix but does not parse is refused with `invalid_argument` on
-`dsn_path`, as is one that is not UTF-8 and declares such a class. A DSN path
+`dsn_path`, as is one that is not UTF-8 and declares such a class, and one that
+writes such a class anywhere else: commented out, in a string, outside
+`network`, or in a list Copperpour does not know, where Freerouting may still
+read it. A DSN path
 that is not a regular file is not read and is refused as before. A finished
 run's response names the classes in `ignored_net_classes`, empty when the DSN
 has none. It doesn't list classes the caller ignores through `router_settings`,

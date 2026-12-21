@@ -1028,6 +1028,36 @@ pub fn unrouted_classes_in_dsn(dsn: &str) -> Result<Vec<String>> {
     Ok(classes.into_iter().collect())
 }
 
+/// The names starting with [`UNROUTED_CLASS_PREFIX`], in any case, written
+/// after a `class` keyword anywhere in `dsn`: in or out of `network`, a comment
+/// or a string. It reads no structure, so nothing around a declaration can hide
+/// it: a name here that [`unrouted_classes_in_dsn`] does not find may be a
+/// class Freerouting reads.
+pub fn unrouted_classes_written_in(dsn: &str) -> BTreeSet<String> {
+    // ASCII lowercase keeps every byte offset.
+    let lower = dsn.to_ascii_lowercase();
+    let space = |c: char| c.is_whitespace() || c.is_control();
+    lower
+        .match_indices(UNROUTED_CLASS_PREFIX)
+        .filter(|&(at, _)| {
+            let before = &lower[..at];
+            let before = before.strip_suffix(['"', '\'']).unwrap_or(before);
+            let keyword = before.trim_end_matches(space);
+            keyword.len() < before.len()
+                && keyword.strip_suffix("class").is_some_and(|rest| {
+                    !rest.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+        })
+        .map(|(at, _)| {
+            let name = &dsn[at..];
+            let end = name
+                .find(|c| space(c) || matches!(c, '(' | ')' | '"' | '\''))
+                .unwrap_or(name.len());
+            name[..end].to_string()
+        })
+        .collect()
+}
+
 /// The keywords after which Freerouting reads the next token as a name, in
 /// which a `#` is a character, not a comment (its lexer's `NAME`,
 /// `LAYER_NAME` and `IGNORE_QUOTE` states).
