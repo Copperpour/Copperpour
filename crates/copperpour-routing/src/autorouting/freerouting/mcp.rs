@@ -3993,7 +3993,8 @@ done
 
     /// Through `route_local`, behind a `java` that writes its banner to
     /// stderr as Freerouting does: the refusal keeps its type, so the tool
-    /// answers `invalid_argument` and not a handler error.
+    /// answers `invalid_argument` and not a handler error. That stderr is not
+    /// saved: a log would be in the way of the corrected call.
     #[cfg(unix)]
     #[test]
     fn a_settings_refusal_after_freerouting_wrote_to_stderr_is_still_invalid_argument() {
@@ -4047,6 +4048,9 @@ done"#,
         .expect_err("settings that did not take are refused");
 
         assert!(!temp.path().join("started").exists());
+        assert!(!temp.path().join("board.freerouting.log").exists());
+        assert!(!ses.exists());
+        assert!(temporary_ses_left(temp.path()).is_empty());
         let refusal = super::super::routing_failed(error)
             .expect("a refusal the caller can fix, not a handler error");
         assert_eq!(

@@ -2619,8 +2619,9 @@ mod freerouting_tests {
     /// `router_settings` the export's classes cannot be added to is refused
     /// as `invalid_argument` on `router_settings`, before the JAR is looked
     /// up, and nothing is written. So is such a DSN that does not parse, is
-    /// not UTF-8, or hides such a class from the scan, on `dsn_path`. A DSN that is not UTF-8 and names no such
-    /// class still goes on to the JAR lookup, as before.
+    /// not UTF-8, or hides such a class from the scan, on `dsn_path`. A DSN
+    /// that is not UTF-8 and names no such class still goes on to the JAR
+    /// lookup, as before.
     #[tokio::test]
     async fn served_route_refuses_settings_the_left_out_classes_cannot_join() {
         const LEFT_OUT: &str = "(pcb b\n  (network\n    \
@@ -2751,6 +2752,32 @@ mod freerouting_tests {
             let body = body.expect("the pipe was read: the call blocked on it");
             assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
         }
+    }
+
+    /// A DSN file that cannot be read is a handler error naming the path, and
+    /// nothing is written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn served_route_reports_a_dsn_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let route = temp.path().join("route");
+        std::fs::create_dir_all(&route).unwrap();
+        let dsn = route.join("board.dsn");
+        std::fs::write(&dsn, "(pcb b)\n").unwrap();
+        std::fs::set_permissions(&dsn, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&dsn).is_ok() {
+            // Root reads any file.
+            return;
+        }
+        let body = served_route_in(temp.path(), json!({})).await;
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        let reason = body["error"]["reason"].as_str().unwrap();
+        assert!(
+            reason.starts_with(&format!("read DSN {}", dsn.display())),
+            "{body}"
+        );
+        assert_eq!(std::fs::read_dir(&route).unwrap().count(), 1);
     }
 
     #[tokio::test]
