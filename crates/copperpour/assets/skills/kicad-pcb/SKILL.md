@@ -306,6 +306,14 @@ route_pad_to_pad(board, net_name, ref1, pad1, ref2, pad2, layer?, width?)
 ```
 
 - Emits one segment when the pads already share an X or Y, two otherwise
+- Both pads must be on `net_name`; a pad on another net or with no net is
+  refused with `plan_blocked` before anything is written
+- Tests the track against the board's copper first: if the L drawn horizontal
+  first would touch a pad, via, track or arc of another net, or a pad with no
+  net, it draws the L vertical first; if both would, it writes nothing and
+  refuses with `plan_blocked`, naming each conflict of the L drawn horizontal
+  first. `path` says which was drawn. Only contact is checked: `run_drc`
+  checks clearance after a save
 - Specify the width in mm from the accepted project netclass or sizing record.
 - Routes entirely on `layer` (default `F.Cu`) — it does not add a via. To
   change layer mid-route, place the via yourself with `add_via` and route each

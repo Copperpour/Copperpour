@@ -166,6 +166,14 @@ impl Scene {
                 store.clone(),
                 |_| {},
                 move |command, store| {
+                    if let Some(answer) =
+                        super::traces::route_pad_to_pad_tests::hand_built_copper_reads(
+                            command,
+                            &store.items,
+                        )
+                    {
+                        return Some(answer);
+                    }
                     let reply = metadata_reply(command, &document, net_reply, empty_layers);
                     if ignore_create && command.type_url.ends_with("CreateItems") {
                         store.creates += 1;
@@ -331,6 +339,15 @@ async fn routing_preflight_valid_routes_still_create_requested_copper() {
                 "routed": true, "net": "VCC", "layer": "In4.Cu", "width": 0.25,
                 "from": { "ref": "R1", "pad": "1", "x": 99.5, "y": 60.0 },
                 "to": { "ref": "R2", "pad": "2", "x": 110.5, "y": 50.0 },
+                "path": "horizontal_first",
+                // SMD pads have no copper on In4.Cu, so none is tested.
+                "copper_check": {
+                    "status": "clear", "conflict_count": 0, "conflicts": [],
+                    "coverage": {
+                        "pad_count": 0, "layers": ["In4.Cu"],
+                        "via_count": 0, "track_count": 0, "arc_count": 0
+                    }
+                },
                 "source": "ipc"
             }),
         ),

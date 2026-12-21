@@ -118,7 +118,15 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "route_pad_to_pad",
             zone_refill_remedy!(routing
-                "Route a direct trace between two pads of named components (L-bend routing) via KiCad IPC."
+                "Route a direct trace between two pads of named components via KiCad IPC: one straight \
+                 track when the pads line up, else an L drawn horizontal first. Both pads must be on \
+                 net_name: a pad on another net or with no net is refused as plan_blocked. Before \
+                 writing, the track is tested against the live board's copper: if it would touch a \
+                 pad, via, track or arc of another net, or a pad with no net, the L drawn vertical \
+                 first is tried, and if every path would, nothing is written and the call is \
+                 refused as plan_blocked, naming each conflict of the first path. Only contact is \
+                 tested, not clearance, holes, zones or rule areas; route_trace draws a path you \
+                 choose. The answer names the path drawn and carries copper_check."
             ),
             json!({
                 "type": "object",

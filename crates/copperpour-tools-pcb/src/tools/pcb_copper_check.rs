@@ -1080,6 +1080,24 @@ impl PlannedCheck {
         })
     }
 
+    /// The conflicts of the planned items whose names `keep` accepts, with the
+    /// same coverage: what one of several candidates tested in one check found.
+    pub(crate) fn of_items(&self, keep: impl Fn(&str) -> bool) -> PlannedCheck {
+        PlannedCheck {
+            conflicts: self
+                .conflicts
+                .iter()
+                .filter(|conflict| keep(&conflict.planned))
+                .cloned()
+                .collect(),
+            pad_count: self.pad_count,
+            layers: self.layers.clone(),
+            via_count: self.via_count,
+            track_count: self.track_count,
+            arc_count: self.arc_count,
+        }
+    }
+
     /// Each conflict in words, as a refusal's reasons name it.
     pub(crate) fn conflict_reasons(&self) -> Vec<String> {
         self.conflicts
