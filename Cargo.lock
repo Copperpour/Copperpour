@@ -191,6 +191,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "bidimap"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b26455fbcd1a3082993ab22fed1b956d8f1422fb414f2bf2178dfe37e2b47735"
+
+[[package]]
 name = "bit-set"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3585,10 +3591,11 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "topola_specctra"
-version = "0.1.2"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "723dd5914110bc7dcd3fc5aefc029a7bb0fd9c0c1dc3e69e0ba54da5ac2ee53c"
+checksum = "2a3e93abff5ba5ac4fe4efaf5e0a10af4406bc3d753c5b45d43ebd872525ec11"
 dependencies = [
+ "bidimap",
  "geo-types",
  "multi_bimap",
  "serde",

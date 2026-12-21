@@ -52,7 +52,7 @@ nom = "8"
 
 # Specctra DSN/SES syntax. Copperpour owns the KiCad lowering and manifest;
 # Topola supplies the format AST and serializer/parser used for parity checks.
-topola_specctra = "0.1.0"
+topola_specctra = "=0.1.1"
 
 # NNG for KiCAD 10 IPC (nanomsg-next-gen, replaces ZeroMQ)
 nng = "1"
