@@ -115,9 +115,8 @@ the `doc-counts` check, which fails on a stale count, builds the Linux x86_64
 and aarch64, Windows and both macOS release binaries, the four PCM packages and
 Claude Desktop extensions (`.mcpb`), validates them (the Linux aarch64 binary
 must need no glibc newer than GLIBC_2.36, the x86_64 release's floor), merges
-the Windows, macOS and Linux x86_64 PCM zips — the Linux aarch64 zip is
-published on its own, because with a fourth server the merged zip would pass
-`validate-pcm.py`'s download cap — writes the addon repository metadata, and
+the Linux x86_64 and aarch64 PCM zips into `copperpour-pcm-v<version>-linux.zip`,
+writes the per-OS addon repository metadata for Linux, macOS, and Windows, and
 runs the real-KiCad job. It publishes nothing.
 
 Pushing the tag runs the same graph on the tagged commit. When every job
@@ -162,21 +161,22 @@ KiCad's official addon repository lists a package from a metadata file whose
 versions carry `download_sha256` and `download_url`, values that exist only
 once the zips are built. `packaging/metadata.json` therefore stays a template
 with one bare version entry; do not stamp release hashes into it. The release
-workflow merges the three PCM zips with `packaging/merge-pcm.py` (the Linux
-aarch64 zip also declares `linux`, so name the three zips: a
-`copperpour-pcm-v<version>-*.zip` glob would hand the merge a second Linux
-package, which it refuses), runs
-`packaging/pcm-submission-metadata.py` on the merged zip, and attaches it and
+workflow builds per-OS zips (`build-pcm.ps1` / `build-pcm.sh`, each stamping
+its encoded PCM version `patch * 10 + os`: `1` = Linux, `2` = macOS, `3` =
+Windows), merges the Linux `x86_64` and `aarch64` zips with
+`packaging/merge-pcm.py` into `copperpour-pcm-v<version>-linux.zip`, runs
+`packaging/pcm-submission-metadata.py` across the three per-OS zips (`linux`,
+`macos`, `windows`), and attaches those three zips and
 `copperpour-pcm-v<version>-metadata.json` to the GitHub release. The metadata
-has one version entry for all three platforms, because the repository rejects
-a version number listed twice, and says `"license": "open-source"`, because the
-repository also checks against the v1 schema, which has no AGPL entry. To list a
-release, copy its `versions` entry and top-level `keep_on_update` rule into
-`packages/<identifier>/metadata.json` in a merge request to
-<https://gitlab.com/kicad/addons/metadata>. The keep rule preserves the existing
-plugin `settings.json` across the upgrade. The macOS and Windows PR checks run
-`packaging/smoke-pcm-settings.py` to verify the installed launcher and a settings
-save against a simulated upgrade.
+has three single-OS version entries with unique encoded versions (`0.22.1`,
+`0.22.2`, `0.22.3` for `0.22.0`) and says `"license": "open-source"`, because
+the repository also checks against the v1 schema, which has no AGPL entry. To
+list a release, copy all three `versions` entries and top-level
+`keep_on_update` rule into `packages/<identifier>/metadata.json` in a merge
+request to <https://gitlab.com/kicad/addons/metadata>. The keep rule preserves
+the existing plugin `settings.json` across the upgrade. The macOS and Windows
+PR checks run `packaging/smoke-pcm-settings.py` to verify the installed
+launcher and a settings save against a simulated upgrade.
 
 For the first release with the browser settings action, smoke-test the candidate
 PCM archive with Debian's packaged KiCad 10. Use a fresh KiCad profile, select
