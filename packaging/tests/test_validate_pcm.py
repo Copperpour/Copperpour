@@ -1,4 +1,4 @@
-"""Tests for packaging/validate-pcm.py's metadata checks.
+"""Tests for packaging/validate-pcm.py's metadata, version, and ELF checks.
 
 Run: python -m unittest discover -s packaging/tests -v  (needs jsonschema)
 """
@@ -6,6 +6,7 @@ Run: python -m unittest discover -s packaging/tests -v  (needs jsonschema)
 import copy
 import importlib.util
 import json
+import struct
 import tempfile
 import unittest
 import zipfile
@@ -22,6 +23,20 @@ _spec.loader.exec_module(validate_pcm)
 # KiCad's addon guidelines (https://dev-docs.kicad.org/en/addons/) cap the
 # short description at 150 characters. A literal, not the validator's constant.
 GUIDELINE_DESCRIPTION_CAP = 150
+
+# Issue #1712 restores the download cap from the 98 MB v0.21.0 stopgap to 90 MB.
+EXPECTED_DOWNLOAD_CAP = 90_000_000
+
+
+def elf64_header(machine: int, *, little_endian: bool = True, elf_class: int = 2) -> bytes:
+    endian = "<" if little_endian else ">"
+    ei_data = 1 if little_endian else 2
+    return (
+        b"\x7fELF"
+        + bytes([elf_class, ei_data, 1])
+        + b"\x00" * 9
+        + struct.pack(f"{endian}HH", 3, machine)
+    )
 
 
 def template() -> dict:
@@ -42,6 +57,9 @@ class MetadataTemplate(unittest.TestCase):
     def test_repository_template_passes(self):
         self.assertEqual(errors(template()), [])
 
+    def test_download_cap_restored_to_90_mb(self):
+        self.assertEqual(validate_pcm.MAX_DOWNLOAD_SIZE, EXPECTED_DOWNLOAD_CAP)
+
     def test_template_targets_the_vendored_v2_schema(self):
         meta = template()
         self.assertEqual(meta["$schema"], "https://go.kicad.org/pcm/schemas/v2")
@@ -61,6 +79,50 @@ class MetadataTemplate(unittest.TestCase):
         ):
             # "245 tools", "245+ tools", "245 MCP tools", "22 toolsets"
             self.assertNotRegex(text, r"\d+\+?(\s+[\w-]+)?\s+tool", label)
+
+
+class PcmVersionEncoding(unittest.TestCase):
+    def test_encodes_release_versions_with_per_os_offsets(self):
+        expected = {
+            ("0.0.0", "linux"): "0.0.1",
+            ("0.0.0", "macos"): "0.0.2",
+            ("0.0.0", "windows"): "0.0.3",
+            ("0.22.0", "linux"): "0.22.1",
+            ("0.22.0", "macos"): "0.22.2",
+            ("0.22.0", "windows"): "0.22.3",
+            ("0.22.1", "linux"): "0.22.11",
+            ("0.22.1", "macos"): "0.22.12",
+            ("0.22.1", "windows"): "0.22.13",
+            ("1.2.99999", "windows"): "1.2.999993",
+        }
+        for (release, platform), pcm_ver in expected.items():
+            with self.subTest(release=release, platform=platform):
+                self.assertEqual(validate_pcm.pcm_version(release, platform), pcm_ver)
+
+    def test_rejects_invalid_release_versions_and_platforms(self):
+        for bad in ("0.22.0-rc1", "0.22", "v0.22.0", "01.2.3", "0.22.100000"):
+            with self.subTest(version=bad):
+                with self.assertRaises(ValueError):
+                    validate_pcm.pcm_version(bad, "linux")
+        with self.assertRaises(ValueError):
+            validate_pcm.pcm_version("0.22.0", "freebsd")
+
+
+class ElfArchDetection(unittest.TestCase):
+    def test_identifies_x86_64_and_aarch64_elf64(self):
+        self.assertEqual(validate_pcm.identify_elf_arch(elf64_header(62)), "x86_64")
+        self.assertEqual(validate_pcm.identify_elf_arch(elf64_header(183)), "aarch64")
+        self.assertEqual(
+            validate_pcm.identify_elf_arch(elf64_header(183, little_endian=False)),
+            "aarch64",
+        )
+
+    def test_rejects_non_elf64_or_unsupported_machines(self):
+        self.assertIsNone(validate_pcm.identify_elf_arch(elf64_header(243)))  # RISC-V
+        self.assertIsNone(validate_pcm.identify_elf_arch(elf64_header(62, elf_class=1)))
+        self.assertIsNone(validate_pcm.identify_elf_arch(b"\x7fELF\x02\x01\x01\x00"))
+        self.assertIsNone(validate_pcm.identify_elf_arch(b"\xcf\xfa\xed\xfe" + b"\x00" * 16))
+        self.assertIsNone(validate_pcm.identify_elf_arch(b"MZ" + b"\x00" * 18))
 
 
 class SchemaViolation(unittest.TestCase):
@@ -111,6 +173,51 @@ class Runtime(unittest.TestCase):
         self.assertIn("'swig'", found[0])
 
 
+class MultiEntryMetadata(unittest.TestCase):
+    def submission_meta(self) -> dict:
+        meta = template()
+        base = meta["versions"][0]
+        entries = []
+        for ver, platform in (("0.22.1", "linux"), ("0.22.2", "macos"), ("0.22.3", "windows")):
+            entry = copy.deepcopy(base)
+            entry["version"] = ver
+            entry["platforms"] = [platform]
+            entry["download_url"] = f"https://example.invalid/v0.22.0/copperpour-pcm-v0.22.0-{platform}.zip"
+            entry["download_sha256"] = "a" * 64
+            entry["download_size"] = 1024
+            entry["install_size"] = 2048
+            entries.append(entry)
+        meta["versions"] = entries
+        return meta
+
+    def test_valid_three_os_submission_metadata_passes(self):
+        self.assertEqual(errors(self.submission_meta()), [])
+
+    def test_duplicate_version_fails(self):
+        meta = self.submission_meta()
+        meta["versions"][2]["version"] = meta["versions"][0]["version"]
+        found = errors(meta)
+        self.assertTrue(any("duplicate version '0.22.1'" in e for e in found), found)
+
+    def test_multi_platform_entry_fails(self):
+        meta = self.submission_meta()
+        meta["versions"][0]["platforms"] = ["linux", "macos"]
+        found = errors(meta)
+        self.assertTrue(any("must target exactly one OS" in e for e in found), found)
+
+    def test_overlapping_platforms_across_entries_fail(self):
+        meta = self.submission_meta()
+        meta["versions"][2]["platforms"] = ["linux"]
+        found = errors(meta)
+        self.assertTrue(any("platform 'linux' is declared by both" in e for e in found), found)
+
+    def test_missing_platforms_in_submission_entry_fails(self):
+        meta = self.submission_meta()
+        meta["versions"][2].pop("platforms")
+        found = errors(meta)
+        self.assertTrue(any("declares no 'platforms'" in e for e in found), found)
+
+
 class IpcAction(unittest.TestCase):
     def test_settings_action_shows_button_with_python_launcher(self):
         plugin = plugin_manifest()
@@ -128,7 +235,7 @@ def package_metadata(install_size) -> dict:
     meta = template()
     v = meta["versions"][0]
     meta["versions"] = [v]
-    v["version"] = "0.0.0"
+    v["version"] = "0.0.1"
     v["platforms"] = ["linux"]
     for field in ("download_sha256", "download_url", "download_size"):
         v.pop(field, None)
@@ -150,7 +257,7 @@ class InstallSize(unittest.TestCase):
         "plugins/native_bridge.py": b"# bridge\n",
         "plugins/resources/icon.png": b"\x89PNG" + b"\0" * 64,
         "resources/icon.png": b"\x89PNG" + b"\0" * 64,
-        "plugins/bin/copperpour": b"\x7fELF\x02\x01\x01\x00",
+        "plugins/bin/copperpour": elf64_header(62),
     }
 
     def errors_for(self, size_of, *, omit=None) -> list[str]:

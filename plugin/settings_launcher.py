@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """KiCad IPC plugin entrypoint that launches Copperpour Settings.
 
-Dispatches to the native Copperpour binary inside the PCM plugin directory so
-one merged multi-platform PCM archive works on Linux, macOS, and Windows.
+Dispatches to the native Copperpour binary inside the PCM plugin directory across
+per-OS zips (including dual-arch Linux) and existing 3-OS installs.
 """
 
 from __future__ import annotations
@@ -28,6 +28,8 @@ def resolve_binary(plugin_dir: Path) -> Path:
         candidates = []
         if machine in ("x86_64", "amd64"):
             candidates.append(plugin_dir / "bin-linux-x86_64" / "copperpour")
+        elif machine in ("aarch64", "arm64"):
+            candidates.append(plugin_dir / "bin-linux-aarch64" / "copperpour")
         candidates.append(plugin_dir / "bin" / "copperpour")
     else:
         raise RuntimeError(f"Unsupported platform for Copperpour Settings: {sys.platform}")

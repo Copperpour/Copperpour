@@ -207,13 +207,18 @@ jobs:
 
       # build-pcm.sh is what the macOS and Linux release packages are built
       # with, so it gets the same structural check.
-      - name: Assemble Linux PCM zip with a stub binary and validate structure
+      - name: Assemble Linux PCM zips with stub binaries and validate structure
         run: |
           set -euo pipefail
-          printf '\177ELF\002\001\001\000' > stub-copperpour
+          # 20-byte ELF64 little-endian headers with e_machine = 62 (x86_64) and 183 (aarch64).
+          printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\003\000\076\000' > stub-copperpour
+          printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\003\000\267\000' > stub-copperpour-arm64
           ./packaging/build-pcm.sh --version 0.0.0 --binary stub-copperpour \
             --platform linux --out dist
+          ./packaging/build-pcm.sh --version 0.0.0 --binary stub-copperpour-arm64 \
+            --platform linux-aarch64 --out dist
           python packaging/validate-pcm.py --zip dist/copperpour-pcm-v0.0.0-linux.zip
+          python packaging/validate-pcm.py --zip dist/copperpour-pcm-v0.0.0-linux-aarch64.zip
 
       - name: Reject a package whose binary contradicts its platform
         run: |
@@ -229,42 +234,68 @@ jobs:
           fi
           echo "OK: mismatched binary/platform correctly rejected"
 
-      # KiCad's addon repository lists one zip for every platform (#398):
-      # merge-pcm.py combines the three, and release.yml writes the submission
-      # metadata from the result. The hashes are checked against sha256sum,
-      # not against the script's own reading.
-      - name: Merge the three stub zips and write addon repository metadata
+      # KiCad's addon repository lists one zip per OS with encoded per-OS
+      # versions (patch * 10 + {1,2,3}; #1712): merge-pcm.py combines the two
+      # Linux arch zips into one dual-arch Linux zip, and release.yml writes
+      # the per-OS submission metadata from all three OS zips. The hashes are
+      # checked against sha256sum, not against the script's own reading.
+      - name: Merge Linux stub zips and write per-OS addon repository metadata
         run: |
           set -euo pipefail
           printf '\317\372\355\376' > stub-copperpour-mac
           ./packaging/build-pcm.sh --version 0.0.0 --binary stub-copperpour-mac \
             --platform macos --out dist
           if python packaging/merge-pcm.py --version 0.0.0 --out partial \
-              dist/copperpour-pcm-v0.0.0-{linux,windows}.zip; then
-            echo "::error::merge accepted a release without a macOS package"
+              dist/copperpour-pcm-v0.0.0-linux.zip; then
+            echo "::error::merge accepted a single-arch Linux package without aarch64"
             exit 1
           fi
-          python packaging/merge-pcm.py --version 0.0.0 --out merged dist/copperpour-pcm-v0.0.0-*.zip
-          zip=merged/copperpour-pcm-v0.0.0.zip
+          python packaging/merge-pcm.py --version 0.0.0 --out merged \
+            dist/copperpour-pcm-v0.0.0-linux.zip \
+            dist/copperpour-pcm-v0.0.0-linux-aarch64.zip
+          linux_zip=merged/copperpour-pcm-v0.0.0-linux.zip
+          macos_zip=dist/copperpour-pcm-v0.0.0-macos.zip
+          windows_zip=dist/copperpour-pcm-v0.0.0-windows.zip
           url=https://github.com/Copperpour/Copperpour/releases/download/v0.0.0/
           if python packaging/pcm-submission-metadata.py --version 0.0.0 --base-url "$url" \
-              --out per-platform.json dist/copperpour-pcm-v0.0.0-*.zip; then
-            echo "::error::submission metadata accepted one zip per platform"
+              --out single-arch.json dist/copperpour-pcm-v0.0.0-linux.zip "$macos_zip" "$windows_zip"; then
+            echo "::error::submission metadata accepted a single-arch Linux zip"
             exit 1
           fi
           if python packaging/pcm-submission-metadata.py --version 0.0.1 --base-url "$url" \
-              --out mislabeled.json "$zip"; then
-            echo "::error::submission metadata accepted a zip built for another version"
+              --out mislabeled.json "$linux_zip" "$macos_zip" "$windows_zip"; then
+            echo "::error::submission metadata accepted zips built for another version"
             exit 1
           fi
           python packaging/pcm-submission-metadata.py --version 0.0.0 --base-url "$url" \
-            --out submission.json "$zip"
-          jq -e --arg sha "$(sha256sum "$zip" | cut -d' ' -f1)" \
-            --argjson size "$(stat -c %s "$zip")" --arg url "${url}copperpour-pcm-v0.0.0.zip" \
-            '(.versions | length == 1) and
-             (.versions[0].platforms | sort == ["linux", "macos", "windows"]) and
-             .versions[0].download_sha256 == $sha and .versions[0].download_size == $size and
-             .versions[0].download_url == $url' submission.json
+            --out submission.json "$linux_zip" "$macos_zip" "$windows_zip"
+          python packaging/validate-pcm.py --metadata submission.json
+          jq -e \
+            --arg linux_sha "$(sha256sum "$linux_zip" | cut -d' ' -f1)" \
+            --argjson linux_size "$(stat -c %s "$linux_zip")" \
+            --arg linux_url "${url}copperpour-pcm-v0.0.0-linux.zip" \
+            --arg macos_sha "$(sha256sum "$macos_zip" | cut -d' ' -f1)" \
+            --argjson macos_size "$(stat -c %s "$macos_zip")" \
+            --arg macos_url "${url}copperpour-pcm-v0.0.0-macos.zip" \
+            --arg windows_sha "$(sha256sum "$windows_zip" | cut -d' ' -f1)" \
+            --argjson windows_size "$(stat -c %s "$windows_zip")" \
+            --arg windows_url "${url}copperpour-pcm-v0.0.0-windows.zip" \
+            '(.versions | length == 3) and
+             (.versions[0].version == "0.0.1") and
+             (.versions[0].platforms == ["linux"]) and
+             (.versions[0].download_sha256 == $linux_sha) and
+             (.versions[0].download_size == $linux_size) and
+             (.versions[0].download_url == $linux_url) and
+             (.versions[1].version == "0.0.2") and
+             (.versions[1].platforms == ["macos"]) and
+             (.versions[1].download_sha256 == $macos_sha) and
+             (.versions[1].download_size == $macos_size) and
+             (.versions[1].download_url == $macos_url) and
+             (.versions[2].version == "0.0.3") and
+             (.versions[2].platforms == ["windows"]) and
+             (.versions[2].download_sha256 == $windows_sha) and
+             (.versions[2].download_size == $windows_size) and
+             (.versions[2].download_url == $windows_url)' submission.json
 
       - name: Assemble and validate stub Claude Desktop (.mcpb) bundles
         run: |

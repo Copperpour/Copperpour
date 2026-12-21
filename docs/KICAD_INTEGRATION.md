@@ -437,21 +437,21 @@ The PCM assembly scripts in `packaging/build-pcm.ps1` and `build-pcm.sh` stage
 only metadata, plugin files, icons, and binaries. Repository developer
 documentation under `docs/` is intentionally not part of the install zip.
 
-`packaging/merge-pcm.py` combines the three per-OS zips into the single
-multi-platform `copperpour-pcm-v<version>.zip` for KiCad's addon repository.
-Windows uses `plugins/bin/copperpour.exe`, Linux uses
-`plugins/bin-linux-x86_64/copperpour`, and macOS uses
-`plugins/bin-macos/copperpour`, with `plugins/bin/copperpour` as the POSIX
-launcher for MCP clients and `plugins/settings_launcher.py` as the cross-platform
-KiCad IPC entrypoint for **Copperpour Settings**.
+Releases publish one PCM zip per OS for KiCad's addon repository:
+`copperpour-pcm-v<version>-linux.zip`, `copperpour-pcm-v<version>-macos.zip`,
+and `copperpour-pcm-v<version>-windows.zip`. Because KiCad's PCM schema accepts
+only numeric `major.minor.patch` versions and requires unique version strings
+per package, each OS zip stamps `patch * 10 + os` (`1` = Linux, `2` = macOS,
+`3` = Windows) in its embedded `metadata.json` and submission entry (for
+example, release `0.22.0` uses `0.22.1`, `0.22.2`, and `0.22.3`, while
+`copperpour --version`, tags, zip filenames, and `.mcpb` bundles keep `X.Y.Z`).
 
-Linux aarch64 has a zip of its own, `copperpour-pcm-v<version>-linux-aarch64.zip`
-(`build-pcm.sh --platform linux-aarch64`), laid out like the other one-platform
-zips, with its server at `plugins/bin/copperpour`. It is not merged: with a
-fourth server the merged zip would pass `validate-pcm.py`'s download cap, which
-keeps it under the 100 MB at which KiCad's addon repository stops downloading.
-PCM has no CPU dimension, so it declares `linux` like the x86_64 zip, and on an
-aarch64 machine the merged package's launcher refuses with a message naming
-this zip. Once the addon repository lists Copperpour, the Plugin and Content
-Manager would offer such a machine the merged package as an update, which does
-not run there.
+Windows places its binary at `plugins/bin/copperpour.exe` and macOS places its
+universal binary at `plugins/bin/copperpour`. Because PCM has no CPU
+architecture dimension, `packaging/merge-pcm.py` merges the Linux `x86_64` and
+`aarch64` builds into one dual-arch `copperpour-pcm-v<version>-linux.zip` with
+`plugins/bin-linux-x86_64/copperpour` and `plugins/bin-linux-aarch64/copperpour`
+behind `plugins/bin/copperpour` (`packaging/pcm-launcher.sh`, dispatching by
+`uname -m`). `plugins/settings_launcher.py` resolves the same layout for
+**Copperpour Settings** and retains `plugins/bin-macos/copperpour` lookup
+compatibility for existing installations from earlier 3-OS archives.
