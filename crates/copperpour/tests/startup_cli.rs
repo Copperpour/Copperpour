@@ -141,10 +141,16 @@ fn mcp_start_does_not_reverse_an_explicit_uninstall() {
     }
 }
 
-/// #400: `install` run through the multi-platform PCM package's launcher
-/// registers `bin/copperpour`, not the server it execs, and replaces the hooks
-/// an earlier install wrote for that server.
-#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+/// #400 / #1712: `install` run through the PCM launcher registers
+/// `bin/copperpour`, not the server it execs, and replaces the hooks an
+/// earlier install wrote for that server.
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
+))]
 #[test]
 fn install_through_the_pcm_launcher_registers_the_launcher() {
     use std::os::unix::fs::PermissionsExt;
@@ -157,6 +163,8 @@ fn install_through_the_pcm_launcher_registers_the_launcher() {
     // `PCM_SERVER_DIR` in install.rs, which this crate's tests cannot import.
     let server_dir = if cfg!(target_os = "macos") {
         "bin-macos"
+    } else if cfg!(target_arch = "aarch64") {
+        "bin-linux-aarch64"
     } else {
         "bin-linux-x86_64"
     };

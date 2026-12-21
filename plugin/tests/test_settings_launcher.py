@@ -14,7 +14,7 @@ _SPEC.loader.exec_module(settings_launcher)
 
 
 class ResolveBinaryTests(unittest.TestCase):
-    def test_prefers_multi_platform_binary_on_linux_and_falls_back_to_single(self):
+    def test_prefers_dual_arch_binary_on_linux_x86_64_and_falls_back_to_single(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             single = root / "bin" / "copperpour"
@@ -30,7 +30,24 @@ class ResolveBinaryTests(unittest.TestCase):
                 merged.write_bytes(b"merged")
                 self.assertEqual(settings_launcher.resolve_binary(root), merged)
 
-    def test_prefers_multi_platform_binary_on_macos_and_falls_back_to_single(self):
+    def test_prefers_dual_arch_binary_on_linux_aarch64_and_falls_back_to_single(self):
+        for machine in ("aarch64", "arm64"):
+            with self.subTest(machine=machine), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                single = root / "bin" / "copperpour"
+                single.parent.mkdir(parents=True)
+                single.write_bytes(b"single")
+
+                with mock.patch.object(settings_launcher.sys, "platform", "linux"), \
+                     mock.patch.object(settings_launcher.platform, "machine", return_value=machine):
+                    self.assertEqual(settings_launcher.resolve_binary(root), single)
+
+                    merged = root / "bin-linux-aarch64" / "copperpour"
+                    merged.parent.mkdir(parents=True)
+                    merged.write_bytes(b"merged")
+                    self.assertEqual(settings_launcher.resolve_binary(root), merged)
+
+    def test_prefers_legacy_multi_platform_binary_on_macos_and_falls_back_to_single(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             single = root / "bin" / "copperpour"

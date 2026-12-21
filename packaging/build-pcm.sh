@@ -4,7 +4,7 @@
 # Produces a zip laid out the way KiCAD's Plugin and Content Manager expects for
 # "Install from File" and for kicad-addons repository submission:
 #
-#   metadata.json                 PCM package manifest (version stamped in)
+#   metadata.json                 PCM package manifest (per-OS PCM version stamped in)
 #   plugins/                      installed into KiCAD's scripting/plugins dir
 #     __init__.py                 KiCad 10 native bridge bootstrap
 #     plugin.json                 KiCAD 10 IPC plugin manifest
@@ -16,15 +16,11 @@
 #   resources/
 #     icon.png                    icon shown in the PCM dialog
 #
-# The package declares the platform it carries binaries for, so KiCAD's PCM
-# only offers it to machines that can run it. This package bundles one
-# platform's binaries; merge-pcm.py combines the three into the package that
-# declares them all.
-#
-# linux-aarch64 is a Linux package for aarch64 machines. PCM has a platform
-# dimension but no CPU one, so it declares linux like the x86_64 package, and
-# only its zip name tells them apart. merge-pcm.py leaves it out: with a fourth
-# server the merged package would pass validate-pcm.py's download cap.
+# Each OS publishes its own PCM zip with a unique encoded PCM version
+# (patch * 10 + os: 1=linux, 2=macos, 3=windows; #1712) while keeping the
+# release tag vX.Y.Z in zip filenames and download URLs. On Linux, merge-pcm.py
+# combines the linux (x86_64) and linux-aarch64 zips into one dual-arch
+# copperpour-pcm-v<version>-linux.zip.
 #
 # Usage:
 #   packaging/build-pcm.sh [--version X.Y.Z] [--binary PATH]
@@ -32,7 +28,7 @@
 #
 # Defaults: version from Cargo.toml, binary target/release/copperpour, platform
 # from the host, output dist/.
-# Prints the zip path, size, and SHA256 (needed for the kicad-addons metadata).
+# Prints the zip path, encoded PCM version, size, and SHA256.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -114,8 +110,8 @@ chmod +x "$staging/plugins/bin/$bin_name"
 cp "$repo_root/packaging/resources/icon.png" "$staging/resources/icon.png"
 cp "$repo_root/packaging/resources/icon.png" "$staging/plugins/resources/icon.png"
 
-# metadata.json: stamp version + install_size + platforms. download_* are
-# OMITTED inside the zip, matching build-pcm.ps1: the schema only requires
+# metadata.json: stamp per-OS PCM version + install_size + platforms. download_*
+# are OMITTED inside the zip, matching build-pcm.ps1: the schema only requires
 # version/status/kicad_version, and placeholder values are lies that PCM shows
 # to users ("Download Size: 1 B"). The real values (printed below) go into the
 # kicad-addons repository submission.
@@ -127,18 +123,25 @@ cp "$repo_root/packaging/resources/icon.png" "$staging/plugins/resources/icon.pn
 #
 # The heredoc stays out of $( ... ): macOS's bash 3.2 scans a command
 # substitution for quotes, heredoc text included, and an apostrophe there
-# breaks the parse (#408). The size goes through a file beside $staging.
-size_file="$(dirname "$staging")/install_size"
-python3 - "$repo_root/packaging/metadata.json" "$staging/metadata.json" "$version" "$staging" "$pcm_platform" > "$size_file" <<'PY'
-import json, os, sys
+# breaks the parse (#408). The computed values go through a file beside $staging.
+info_file="$(dirname "$staging")/metadata_info"
+python3 - "$repo_root/packaging/metadata.json" "$staging/metadata.json" "$version" "$staging" "$pcm_platform" > "$info_file" <<'PY'
+import json, os, re, sys
 src, dst, version, staging, platform = sys.argv[1:6]
+offsets = {"linux": 1, "macos": 2, "windows": 3}
+match = re.fullmatch(r"(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,4})", version)
+if not match:
+    sys.exit(f"release version {version!r} must be numeric major.minor.patch (up to 4.4.5 digits)")
+major, minor, patch = (int(part) for part in match.groups())
+pcm_version = f"{major}.{minor}.{patch * 10 + offsets[platform]}"
+
 m = json.load(open(src))
 # The repo metadata.json may carry one stamped entry per released platform
 # package; the metadata INSIDE a zip must describe only the package being
 # built, so keep just the first entry as the template.
 v = m["versions"][0]
 m["versions"] = [v]
-v["version"] = version
+v["version"] = pcm_version
 # This package carries one platform's native binary — say so, or PCM offers a
 # macOS build to a Windows user and vice versa.
 v["platforms"] = [platform]
@@ -158,9 +161,11 @@ for _ in range(8):
     total = others + os.path.getsize(dst)
 else:
     sys.exit("install_size did not settle")
+print(pcm_version)
 print(total)
 PY
-install_size="$(cat "$size_file")"
+pcm_version="$(sed -n '1p' "$info_file")"
+install_size="$(sed -n '2p' "$info_file")"
 
 # Zip it (staged contents at the archive root, matching Compress-Archive)
 mkdir -p "$out_dir"
@@ -180,8 +185,13 @@ size="$(python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]))' "$zip_pa
 
 echo ""
 echo "PCM package: $zip_path"
+echo "  pcm_version:     $pcm_version"
 echo "  download_size:   $size"
 echo "  install_size:    $install_size"
 echo "  download_sha256: $sha"
 echo "  platforms:       [$pcm_platform]"
-echo "  download_url:    https://github.com/Copperpour/Copperpour/releases/download/v$version/copperpour-pcm-v$version-$platform.zip"
+if [ "$platform" = "linux-aarch64" ]; then
+    echo "  note:            merge with the linux (x86_64) zip via packaging/merge-pcm.py"
+else
+    echo "  download_url:    https://github.com/Copperpour/Copperpour/releases/download/v$version/copperpour-pcm-v$version-$platform.zip"
+fi

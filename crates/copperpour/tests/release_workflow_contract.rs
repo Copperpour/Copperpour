@@ -203,11 +203,12 @@ fn linux_aarch64_workflow_is_check_only_without_write_access() {
 }
 
 /// The Linux aarch64 release artifacts are built on the glibc baseline, the
-/// builders hold no write access, and the merged PCM zip is written from the
-/// three named zips: the aarch64 zip declares linux too, so a glob would
-/// hand the merge a second Linux package (#848).
+/// builders hold no write access, the Linux x86_64 and aarch64 zips merge into
+/// one dual-arch Linux zip, submission metadata lists all three per-OS zips,
+/// and the release job filters out intermediate single-arch Linux artifacts
+/// (#848, #1712).
 #[test]
-fn release_builds_linux_aarch64_without_write_access_and_merges_three_zips() {
+fn release_builds_linux_aarch64_without_write_access_and_publishes_per_os_zips() {
     let release = workflow("release.yml");
 
     for job in ["build", "pcm-package"] {
@@ -266,6 +267,14 @@ fn release_builds_linux_aarch64_without_write_access_and_merges_three_zips() {
             .contains("linux-aarch64"),
         "the Linux assemble step must also build the aarch64 PCM package"
     );
+    let linux_upload = pcm_steps
+        .iter()
+        .find(|step| step["name"] == "Upload PCM artifact (Linux arch input for dual-arch merge)")
+        .expect("Linux single-arch zips must be uploaded as staging artifacts");
+    assert_eq!(
+        linux_upload["with"]["name"], "staging-pcm-${{ matrix.platform }}",
+        "single-arch Linux zips must use a staging artifact name outside copperpour-*"
+    );
     let mcpb = pcm_steps
         .iter()
         .find(|step| step["name"] == "Assemble and validate Claude Desktop (.mcpb) package")
@@ -278,22 +287,52 @@ fn release_builds_linux_aarch64_without_write_access_and_merges_three_zips() {
         "the .mcpb step must select the aarch64 binary and name its bundle for linux-aarch64"
     );
 
-    let merge = release["jobs"]["pcm-submission-metadata"]["steps"]
+    let sub_steps = release["jobs"]["pcm-submission-metadata"]["steps"]
         .as_array()
-        .expect("submission metadata steps must be an array")
+        .expect("submission metadata steps must be an array");
+    let merge = sub_steps
         .iter()
         .find(|step| step["name"] == "Write submission metadata")
         .and_then(|step| step["run"].as_str())
         .expect("release workflow must write the submission metadata");
-    for platform in ["windows", "macos", "linux"] {
+    for expected in [
+        "dist-linux/copperpour-pcm-v\"$version\"-linux.zip",
+        "dist-linux/copperpour-pcm-v\"$version\"-linux-aarch64.zip",
+        "\"merged/copperpour-pcm-v$version-linux.zip\"",
+        "\"dist/copperpour-pcm-v$version-macos.zip\"",
+        "\"dist/copperpour-pcm-v$version-windows.zip\"",
+    ] {
         assert!(
-            merge.contains(&format!("\"$version\"-{platform}.zip")),
-            "the merge must name the {platform} zip"
+            merge.contains(expected),
+            "submission metadata step must reference {expected}"
         );
     }
     assert!(
         !merge.contains("-*.zip"),
-        "a glob would hand the merge the aarch64 zip as a second linux package"
+        "a glob could mix single-arch and dual-arch zips"
+    );
+    let dual_arch_upload = sub_steps
+        .iter()
+        .find(|step| step["name"] == "Upload the dual-arch Linux PCM zip")
+        .expect("submission metadata job must upload the dual-arch Linux PCM zip");
+    assert_eq!(
+        dual_arch_upload["with"]["name"], "copperpour-pcm-linux",
+        "dual-arch Linux zip must be uploaded under copperpour-pcm-linux"
+    );
+
+    let release_download = release["jobs"]["release"]["steps"]
+        .as_array()
+        .expect("release steps must be an array")
+        .iter()
+        .find(|step| {
+            step["uses"]
+                .as_str()
+                .is_some_and(|uses| uses.starts_with("actions/download-artifact@"))
+        })
+        .expect("release job must download artifacts");
+    assert_eq!(
+        release_download["with"]["pattern"], "copperpour-*",
+        "release job must exclude staging-pcm-linux* so single-arch zips cannot overwrite the dual-arch Linux zip"
     );
 }
 

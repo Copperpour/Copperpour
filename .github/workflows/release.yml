@@ -303,10 +303,18 @@ jobs:
               --smoke-test
           fi
 
-      - name: Upload PCM artifact
+      - name: Upload PCM artifact (published per-OS)
+        if: matrix.platform == 'windows' || matrix.platform == 'macos'
         uses: actions/upload-artifact@v7
         with:
           name: copperpour-pcm-${{ matrix.platform }}
+          path: dist/copperpour-pcm-*.zip
+
+      - name: Upload PCM artifact (Linux arch input for dual-arch merge)
+        if: matrix.platform == 'linux' || matrix.platform == 'linux-aarch64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: staging-pcm-${{ matrix.platform }}
           path: dist/copperpour-pcm-*.zip
 
       - name: Upload Claude Desktop (.mcpb) artifact
@@ -315,9 +323,10 @@ jobs:
           name: copperpour-mcpb-${{ matrix.platform }}
           path: dist-mcpb/copperpour-*.mcpb
 
-  # The zip and metadata for a KiCad addon repository submission: the three
-  # platform zips merged into one, and its version entry with the
-  # download_sha256/size/url only the built zip can supply. Runs on the dry
+  # The dual-arch Linux zip and per-OS metadata for a KiCad addon repository
+  # submission: merges Linux x86_64 and aarch64 into copperpour-pcm-v<version>-linux.zip,
+  # then emits three per-OS version entries (patch * 10 + {1,2,3}) with the
+  # download_sha256/size/url only the built zips can supply. Runs on the dry
   # run too, so a tag cannot be the first test.
   pcm-submission-metadata:
     name: KiCAD addon repository metadata
@@ -336,26 +345,28 @@ jobs:
           pattern: copperpour-pcm-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: staging-pcm-linux*
+          path: dist-linux
+          merge-multiple: true
 
-      # Merges the platform zips first: KiCad's addon repository lists one zip
-      # for every platform (#398).
+      # Merges Linux x86_64 and aarch64 into one dual-arch Linux zip, then
+      # writes per-OS submission metadata for linux, macos, and windows (#1712).
       - name: Write submission metadata
         run: |
           set -euo pipefail
           python -m pip install jsonschema
           version="${RELEASE_VERSION#v}"
-          # Name the three zips: the Linux aarch64 zip also declares linux,
-          # so a glob would hand the merge a second Linux package, which it
-          # refuses. The aarch64 zip is published on its own (its download
-          # cap is the merged zip's; see build-pcm.sh --platform linux-aarch64).
           python packaging/merge-pcm.py --version "$version" --out merged \
-            dist/copperpour-pcm-v"$version"-windows.zip \
-            dist/copperpour-pcm-v"$version"-macos.zip \
-            dist/copperpour-pcm-v"$version"-linux.zip
+            dist-linux/copperpour-pcm-v"$version"-linux.zip \
+            dist-linux/copperpour-pcm-v"$version"-linux-aarch64.zip
           python packaging/pcm-submission-metadata.py --version "$version" \
             --base-url "https://github.com/${{ github.repository }}/releases/download/v$version/" \
             --out "metadata/copperpour-pcm-v$version-metadata.json" \
-            "merged/copperpour-pcm-v$version.zip"
+            "merged/copperpour-pcm-v$version-linux.zip" \
+            "dist/copperpour-pcm-v$version-macos.zip" \
+            "dist/copperpour-pcm-v$version-windows.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -363,10 +374,10 @@ jobs:
           name: copperpour-pcm-submission-metadata
           path: metadata/*.json
 
-      - name: Upload the merged zip
+      - name: Upload the dual-arch Linux PCM zip
         uses: actions/upload-artifact@v7
         with:
-          name: copperpour-pcm-merged
+          name: copperpour-pcm-linux
           path: merged/*.zip
 
   release:
@@ -381,8 +392,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Download only published `copperpour-*` artifacts so intermediate
+      # `staging-pcm-linux*` single-arch inputs cannot collide with or leak
+      # beside the merged dual-arch `copperpour-pcm-linux` asset.
       - uses: actions/download-artifact@v8
         with:
+          pattern: copperpour-*
           path: artifacts
           merge-multiple: true
 
