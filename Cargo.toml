@@ -19,7 +19,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.21.0"
+version = "0.21.1"
 edition = "2024"
 authors = ["Copperpour contributors"]
 license = "AGPL-3.0-only"
