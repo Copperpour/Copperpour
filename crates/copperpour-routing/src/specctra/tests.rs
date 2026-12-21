@@ -7514,6 +7514,9 @@ fn a_net_left_out_of_routing_keeps_its_pins_and_locked_copper_in_an_unrouted_cla
         classes.keys().collect::<Vec<_>>(),
         ["copperpour_class_0001", "copperpour_unrouted_0001"]
     );
+    // The class count is of the classes written.
+    assert_eq!(plain.class_count, plain_classes.len());
+    assert_eq!(export.class_count, classes.len());
     assert_eq!(plain_classes["copperpour_class_0001"][0], "GND VCC");
     assert_eq!(classes["copperpour_class_0001"][0], "VCC");
     assert_eq!(classes["copperpour_unrouted_0001"][0], "GND");

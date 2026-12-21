@@ -272,12 +272,20 @@ pub async fn route_local(
     };
     // The routing decides the call, not the log: a log that appeared during
     // the run is reported, and the board is still delivered (or, on a failed
-    // run, the temporary SES still removed).
-    let (diagnostics_path, diagnostics_error) =
+    // run, the temporary SES still removed). A refusal of the caller's
+    // settings or input writes none: the answer does not name one, and the
+    // corrected call would be refused for the file it left.
+    let refused = route_result.as_ref().err().is_some_and(|error| {
+        SettingsNotApplied::in_error(error).is_some() || InputRefused::in_error(error).is_some()
+    });
+    let (diagnostics_path, diagnostics_error) = if refused {
+        (None, None)
+    } else {
         match write_diagnostics(ses_output, &diagnostics).await {
             Ok(path) => (path, None),
             Err(error) => (None, Some(format!("{error:#}"))),
-        };
+        }
+    };
 
     // with_stderr_tail rebuilds the error as text. A refusal of the caller's
     // settings or of its custom rules file keeps its type for the handler,
@@ -1970,12 +1978,20 @@ fn required_string(value: &Value, keys: &[&str], label: &str) -> Result<String> 
 /// Freerouting's release from its `initialize` answer: `serverInfo.version`,
 /// else the `serverVersion` it also sends.
 fn server_version(initialize: &Value) -> Option<String> {
-    initialize
-        .get("serverInfo")
-        .and_then(|info| info.get("version"))
-        .or_else(|| initialize.get("serverVersion"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    let named = [
+        initialize.pointer("/serverInfo/version"),
+        initialize.get("serverVersion"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .collect::<Vec<_>>();
+    // A field that names no release does not hide one that does.
+    named
+        .iter()
+        .find(|version| release_number(version).is_some())
+        .or(named.first())
+        .map(|version| version.to_string())
 }
 
 /// The release `version` names (`2.5.0`, `v2.6.0`, `2.6.0-SNAPSHOT`) as
@@ -2012,7 +2028,7 @@ fn refuse_routing_left_out_nets_on_old_releases(
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .filter(|class| class.starts_with(crate::specctra::UNROUTED_CLASS_PREFIX))
+        .filter(|class| crate::specctra::names_unrouted_class(class))
         .collect::<Vec<_>>();
     let Some(version) =
         version.filter(|version| release_number(version).is_some_and(|number| number < [2, 6, 0]))
@@ -3931,6 +3947,50 @@ done
         assert!(evidence.settings_warnings.is_empty());
     }
 
+    /// Through `route_local`, a Freerouting that names 2.5.0 in its
+    /// `initialize` answer is refused for the export's classes, and its
+    /// stderr is not saved: the answer names no log, and the call repeated
+    /// on a later Freerouting must not find one in the way.
+    #[cfg(unix)]
+    #[test]
+    fn a_release_refusal_reads_initialize_and_leaves_no_log() {
+        let temp = tempfile::tempdir().unwrap();
+        let jar = temp.path().join("freerouting.jar");
+        let dsn = temp.path().join("board.dsn");
+        let ses = temp.path().join("board.ses");
+        std::fs::write(&jar, "not a jar").unwrap();
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+        let server = running_job_server(1, 0, "0").replace(
+            r#"result='{"protocolVersion":"2025-06-18"}'"#,
+            r#"result='{"protocolVersion":"2025-06-18","serverInfo":{"name":"Freerouting MCP","version":"2.5.0"}}'"#,
+        );
+        assert!(server.contains(r#""version":"2.5.0""#), "{server}");
+        let settings = RouteSettings {
+            router_settings: json!({
+                "autorouter": { "ignore_net_classes": ["copperpour_unrouted_0001"] }
+            })
+            .as_object()
+            .cloned(),
+            ..one_poll_settings()
+        };
+        let error = with_fake_java(
+            temp.path(),
+            &server,
+            route_local(&jar, &dsn, &ses, &settings),
+        )
+        .expect_err("refused");
+        let refused = InputRefused::in_error(&error).expect("a typed refusal");
+        assert!(
+            refused
+                .to_string()
+                .starts_with("Freerouting 2.5.0 still routes"),
+            "{error:#}"
+        );
+        assert!(!temp.path().join("board.freerouting.log").exists());
+        assert!(!ses.exists());
+        assert!(temporary_ses_left(temp.path()).is_empty());
+    }
+
     /// Through `route_local`, behind a `java` that writes its banner to
     /// stderr as Freerouting does: the refusal keeps its type, so the tool
     /// answers `invalid_argument` and not a handler error.
@@ -4510,6 +4570,19 @@ done
         assert_eq!(
             server_version(&json!({ "protocolVersion": "2024-11-05" })),
             None
+        );
+        // A serverInfo.version that names no release does not hide one.
+        for info in [json!(null), json!(""), json!("dev"), json!(7)] {
+            let answer = json!({ "serverInfo": { "version": info }, "serverVersion": "2.5.0" });
+            assert_eq!(
+                server_version(&answer).as_deref(),
+                Some("2.5.0"),
+                "{answer}"
+            );
+        }
+        assert_eq!(
+            server_version(&json!({ "serverInfo": { "version": "dev" } })).as_deref(),
+            Some("dev")
         );
         for (version, number) in [
             ("2.5.0", Some([2, 5, 0])),

@@ -16,24 +16,36 @@ selection works with the Rust writer only: with `native_bridge_mode` `prefer`
 or `require` it is refused.
 
 `route_specctra_dsn` finds the `copperpour_unrouted_*` classes in the DSN and
-adds them to Freerouting's `autorouter.ignore_net_classes`, after any classes
-the caller lists there. It sends them as if the caller had set them, so a
-Freerouting that does not apply the setting refuses the run. A caller's
-`router_settings.autorouter` that is not an object, or an `ignore_net_classes`
-that is not an array of names, is refused with `invalid_argument` when the DSN
-has such classes, as is such a DSN that is not UTF-8 or does not parse. Classes
-are read only from the DSN's `(network (class …))` declarations. A finished
-run's response names them in `ignored_net_classes`, empty when the DSN has none.
-It doesn't list classes the caller ignores through `router_settings`, and an
-error response doesn't carry the field.
+puts them first in Freerouting's `autorouter.ignore_net_classes`, before any
+classes the caller lists there: Freerouting joins a name that matches no class
+with the names after it (KiCad's composite `A,B` classes), so a caller's name
+listed before them could take one of them. It sends them as if the caller had
+set them, so a Freerouting that does not apply the setting refuses the run. A
+caller's `router_settings.autorouter` that is not an object, or an
+`ignore_net_classes` that is not an array of names, is refused with
+`invalid_argument` when the DSN has such classes.
 
-A Freerouting older than 2.6.0 skips ignored classes only in its routing
-passes: its fanout and optimizer still put copper on those nets
-([freerouting#952](https://github.com/freerouting/freerouting/issues/952)),
-and it accepts the setting without complaint. `route_specctra_dsn` refuses a
-DSN with left-out nets with `plan_blocked` on a release it knows is older,
-before a job is created. A release that does not name its version is
-routed, and the import still refuses any copper on a left-out net.
+Classes are read only from the DSN's `(network (class …))` declarations, with
+keywords and the prefix in any case, as Freerouting reads them. Comments can
+only add a class, never hide one. A DSN that names the prefix but does not parse
+is refused with `invalid_argument` on `dsn_path`, as is one that is not UTF-8
+and declares such a class. A DSN path that is not a regular file is not read and
+is refused as before. A finished run's response names the classes in
+`ignored_net_classes`, empty when the DSN has none. It doesn't list classes the
+caller ignores through `router_settings`, and an error response doesn't carry
+the field.
+
+A Freerouting older than 2.6.0 skips ignored classes only in its routing passes:
+its fanout and optimizer still put copper on those nets
+([freerouting#952](https://github.com/freerouting/freerouting/issues/952)), and
+it accepts the setting without complaint. `route_specctra_dsn` refuses a DSN
+with left-out nets with `plan_blocked` on a release it knows is older, before a
+job is created. The prefix is reserved, so a caller's ignored class with it is
+refused there too. The release comes from `serverInfo.version` in Freerouting's
+`initialize` answer, else `serverVersion`. A release that does not name its
+version is routed, and the import still refuses any copper on a left-out net. A
+refusal before routing writes no Freerouting log, so the same call can be
+repeated on a newer Freerouting.
 
 Freerouting still counts the open connections of the nets it ignores, so
 `unrouted_connections` is the board's count, and `success` is `false` while
@@ -46,9 +58,17 @@ message says so. Don't take `success` alone as proof the board is complete.
 The reverse manifest moves to schema 11, which lists the nets as
 `unrouted_nets` and names their class in each net's `class_name`.
 `plan_specctra_ses_import` and `apply_specctra_ses` refuse a session that adds
-a wire or via on one of those nets. A Copperpour release from before this
-change refuses a schema 11 manifest: export and import with the same release.
-A manifest of an earlier schema still imports.
+a wire or via on one of those nets. The list must be exactly the nets whose
+`class_name` is an unrouted class, so a manifest edited to drop, empty or swap
+it is refused. A Copperpour release from before this change refuses a schema
+11 manifest: export and import with the same release. A manifest of an earlier
+schema still imports, but not with an `unrouted_nets` field, even an empty one.
+
+The manifest is bound to the board revision, not to one export. Two exports of
+the same unchanged board, one with nets left out and one without, have the same
+source hash, so the unrestricted export's manifest with the selected export's
+SES imports with no net left out. Import a session with the manifest written
+beside its DSN.
 
 Typical uses:
 

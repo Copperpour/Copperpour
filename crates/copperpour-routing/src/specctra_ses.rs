@@ -156,9 +156,9 @@ struct Manifest {
     #[serde(default)]
     dsn_pin_names: crate::specctra::DsnPinNames,
     /// Nets the export left out of routing; a session may not route one.
-    /// From schema 11 (#1654).
+    /// From schema 11 (#1654); absent, not empty, before it.
     #[serde(default)]
-    unrouted_nets: Vec<String>,
+    unrouted_nets: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -731,18 +731,24 @@ fn validate_manifest_relations(manifest: &Manifest) -> Result<()> {
     if net_names.len() != manifest.nets.len() || net_names.contains("") {
         bail!("manifest contains an empty or duplicate net name");
     }
-    // Before schema 11 every net was routed. From 11, each unrouted net is one
-    // of the manifest's, named once, and at least one net is left to route,
-    // as the export requires (#1654).
-    let unrouted = manifest
-        .unrouted_nets
+    // Before schema 11 every net was routed, and the list is absent. From
+    // 11, each unrouted net is one of the manifest's, named once, and at least
+    // one net is left to route, as the export requires (#1654). The list is
+    // exactly the nets in an unrouted class: one that leaves a net of such a
+    // class out would let the session route it.
+    let listed = manifest.unrouted_nets.as_deref().unwrap_or_default();
+    let unrouted = listed.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    let in_unrouted_classes = manifest
+        .nets
         .iter()
-        .map(String::as_str)
+        .filter(|net| crate::specctra::names_unrouted_class(&net.class_name))
+        .map(|net| net.name.as_str())
         .collect::<BTreeSet<_>>();
-    if (manifest.schema_version < 11 && !unrouted.is_empty())
-        || unrouted.len() != manifest.unrouted_nets.len()
+    if (manifest.schema_version < 11 && manifest.unrouted_nets.is_some())
+        || unrouted.len() != listed.len()
         || !unrouted.is_subset(&net_names)
         || (!unrouted.is_empty() && unrouted.len() == net_names.len())
+        || unrouted != in_unrouted_classes
     {
         bail!("manifest unrouted-net list is invalid");
     }
@@ -1072,7 +1078,11 @@ fn parse_network(
         }
         // A net the export left out of routing gets no copper from the router
         // (#1654); an entry for it without wires or vias adds nothing.
-        if manifest.unrouted_nets.iter().any(|net| net == net_name)
+        if manifest
+            .unrouted_nets
+            .iter()
+            .flatten()
+            .any(|net| net == net_name)
             && !(net_node.find_all("wire").is_empty() && net_node.find_all("via").is_empty())
         {
             bail!("SES routes net '{net_name}', which the export left out of routing");
@@ -1806,9 +1816,11 @@ mod tests {
     }
 
     /// Before schema 11 every net was routed, so a schema 10 manifest with no
-    /// unrouted list still imports. A list that is older than schema 11,
-    /// names a net the manifest lacks, repeats one, or leaves no net to
-    /// route is refused (#1654).
+    /// unrouted list still imports. A list in a manifest older than schema 11
+    /// (even an empty one) is refused, as is one that names a net the
+    /// manifest lacks, repeats one, leaves no net to route, or is not exactly
+    /// the nets the manifest puts in unrouted classes: a list taken away,
+    /// emptied or swapped would let the session route a left-out net (#1654).
     #[test]
     fn the_manifest_unrouted_net_list_is_checked() {
         let (_dir, board, source, manifest) = fixture();
@@ -1825,6 +1837,19 @@ mod tests {
                 .len(),
             2
         );
+        let mut schema_10_listing: serde_json::Value = serde_json::from_str(&schema_10).unwrap();
+        schema_10_listing["unrouted_nets"] = serde_json::json!([]);
+        let error = parse_import_plan(
+            &board,
+            &source,
+            &schema_10_listing.to_string(),
+            sample_ses(),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("manifest unrouted-net list is invalid"),
+            "{error:#}"
+        );
 
         let (_dir, board, source, manifest) = unrouted_fixture(&["VCC"]);
         let parsed: serde_json::Value = serde_json::from_str(&manifest).unwrap();
@@ -1840,10 +1865,17 @@ mod tests {
                 "every net",
                 serde_json::json!({ "unrouted_nets": ["GND", "VCC"] }),
             ),
+            ("taken away", serde_json::json!({ "unrouted_nets": null })),
+            ("emptied", serde_json::json!({ "unrouted_nets": [] })),
+            ("swapped", serde_json::json!({ "unrouted_nets": ["GND"] })),
         ] {
             let mut edited = parsed.clone();
             for (key, value) in edit.as_object().unwrap() {
-                edited[key] = value.clone();
+                if value.is_null() {
+                    edited.as_object_mut().unwrap().remove(key);
+                } else {
+                    edited[key] = value.clone();
+                }
             }
             let error =
                 parse_import_plan(&board, &source, &edited.to_string(), sample_ses()).unwrap_err();

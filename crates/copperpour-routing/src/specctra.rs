@@ -907,7 +907,13 @@ impl RoutingSnapshot {
             component_count: self.footprints.len(),
             pad_count: self.footprints.iter().map(|f| f.pads.len()).sum(),
             net_count: self.net_pins.len(),
-            class_count: self.class_nets.len(),
+            // The classes written: a rule group with nets on both sides of
+            // a net selection is two (#1654).
+            class_count: self
+                .routed_net_classes()
+                .values()
+                .collect::<BTreeSet<_>>()
+                .len(),
             copper_layer_count: self.copper_layers.len(),
             copper_zone_count: self.zones.len(),
             rule_area_count: self.rule_areas.len(),
@@ -990,18 +996,49 @@ pub const UNROUTED_CLASS_PREFIX: &str = "copperpour_unrouted_";
 /// names of its `(network (class NAME …))` declarations that start with
 /// [`UNROUTED_CLASS_PREFIX`], sorted, each once. Text in quoted names
 /// elsewhere in the DSN is not read as a declaration.
+///
+/// Freerouting reads keywords in any case and skips `#` comments, which this
+/// reader does not know. So every `network` list at any depth counts, its
+/// keywords and the prefix in any case: a list in a comment, or a trailing
+/// comment that wraps the whole file in one more list, can only add a class,
+/// never hide one.
 pub fn unrouted_classes_in_dsn(dsn: &str) -> Result<Vec<String>> {
+    fn is(node: &SexpNode, keyword: &str) -> bool {
+        node.head()
+            .is_some_and(|head| head.eq_ignore_ascii_case(keyword))
+    }
+    fn networks<'a>(node: &'a SexpNode, found: &mut Vec<&'a SexpNode>) {
+        if is(node, "network") {
+            found.push(node);
+        }
+        for child in node.children().unwrap_or_default() {
+            networks(child, found);
+        }
+    }
     let root = native::parse_dsn_sexp(dsn)?;
-    let classes = root
-        .find("network")
-        .map(|network| network.find_all("class"))
-        .unwrap_or_default()
+    let mut found = Vec::new();
+    networks(&root, &mut found);
+    let classes = found
         .into_iter()
+        .flat_map(|network| network.children().unwrap_or_default())
+        .filter(|child| is(child, "class"))
         .filter_map(|class| class.get(1).and_then(SexpNode::as_str))
-        .filter(|name| name.starts_with(UNROUTED_CLASS_PREFIX))
+        .filter(|name| names_unrouted_class(name))
         .map(str::to_string)
         .collect::<BTreeSet<_>>();
     Ok(classes.into_iter().collect())
+}
+
+/// Whether `text` starts with [`UNROUTED_CLASS_PREFIX`], in any case, as
+/// Freerouting matches class names.
+pub fn names_unrouted_class(text: &str) -> bool {
+    text.get(..UNROUTED_CLASS_PREFIX.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(UNROUTED_CLASS_PREFIX))
+}
+
+/// Whether `text` holds [`UNROUTED_CLASS_PREFIX`] anywhere, in any case.
+pub fn mentions_unrouted_class(text: &str) -> bool {
+    text.to_ascii_lowercase().contains(UNROUTED_CLASS_PREFIX)
 }
 
 /// The DSN name of the class holding the `index`th rule group's nets that are
