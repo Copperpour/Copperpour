@@ -3533,6 +3533,13 @@ mod freerouting_tests {
             .unwrap(),
             ["copperpour_unrouted_0003"]
         );
+        // CodeRabbit's second case: nets named `net` and `via`. Freerouting
+        // reads one name after `net`, so both comments are skipped.
+        let named = "(pcb b\n(network\n  (net net # )\n    (pins R1-1 R2-2))\n  (class copperpour_unrouted_0001 net)\n  (net via # (\n    (pins R1-2 R2-1))\n)\n)\n";
+        assert_eq!(
+            unrouted_classes(named.as_bytes()).unwrap(),
+            ["copperpour_unrouted_0001"]
+        );
         // Not UTF-8 in such a comment: the class is still found, so refused.
         let error = unrouted_classes(
             b"(pcb b\n(network\n# caf\xe9 )\n(class copperpour_unrouted_0001 GND)\n# (\n)\n)\n",

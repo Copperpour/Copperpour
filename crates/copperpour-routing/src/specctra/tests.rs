@@ -7632,6 +7632,11 @@ fn dsn_comments_are_blanked_where_freerouting_skips_them() {
         ("(net #A (pins A-1))", ""),
         ("(NET #A (pins A-1))", ""),
         ("(class\n  #A x)", ""),
+        // One name ends the name state, even a name spelled as a keyword.
+        ("(net net # )\n(b)", "# )"),
+        ("(net via # (\n(b)", "# ("),
+        ("(net \"x\" # z", "# z"),
+        ("(string_quote string_quote # z", "# z"),
     ] {
         let expected = if comment.is_empty() {
             dsn.to_string()

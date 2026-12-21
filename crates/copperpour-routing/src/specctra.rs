@@ -1079,13 +1079,21 @@ pub(crate) fn strip_dsn_comments(dsn: &str) -> String {
     let blank = |c: char| if c == '\n' || c == '\r' { c } else { ' ' };
     let mut out = String::with_capacity(dsn.len());
     let mut token = String::new();
-    let mut previous = String::new();
+    // Freerouting's lexer state: a naming keyword starts `NAME` (or, after
+    // `string_quote`, `IGNORE_QUOTE`), and the one name after it, quoted or
+    // not, or a parenthesis, returns to the initial state.
+    #[derive(PartialEq)]
+    enum State {
+        Initial,
+        Name,
+        IgnoreQuote,
+    }
+    let mut state = State::Initial;
     let mut at = 0;
     while at < chars.len() {
         let c = chars[at];
         if token.is_empty() {
-            let naming = DSN_NAMING_KEYWORDS.contains(&previous.as_str());
-            let end = if naming {
+            let end = if state != State::Initial {
                 None
             } else if c == '#' {
                 Some(
@@ -1107,22 +1115,27 @@ pub(crate) fn strip_dsn_comments(dsn: &str) -> String {
                 at = end;
                 continue;
             }
-            if (c == '"' || c == '\'') && previous != "string_quote" {
+            if (c == '"' || c == '\'') && state != State::IgnoreQuote {
                 let end = (at + 1..chars.len())
                     .find(|&i| chars[i] == c)
                     .map_or(chars.len(), |i| i + 1);
                 out.extend(&chars[at..end]);
                 at = end;
-                previous = c.to_string();
+                state = State::Initial;
                 continue;
             }
         }
         if c.is_whitespace() || c == '(' || c == ')' {
             if !token.is_empty() {
-                previous = std::mem::take(&mut token).to_ascii_lowercase();
+                let word = std::mem::take(&mut token).to_ascii_lowercase();
+                state = match state {
+                    State::Initial if word == "string_quote" => State::IgnoreQuote,
+                    State::Initial if DSN_NAMING_KEYWORDS.contains(&word.as_str()) => State::Name,
+                    _ => State::Initial,
+                };
             }
             if c == '(' || c == ')' {
-                previous = c.to_string();
+                state = State::Initial;
             }
         } else {
             token.push(c);
