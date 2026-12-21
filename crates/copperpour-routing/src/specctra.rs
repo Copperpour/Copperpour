@@ -417,7 +417,8 @@ type NetClassNames = BTreeMap<String, String>;
 /// 10 adds the custom rules of a file that routing could break, which
 /// `route_specctra_dsn` hands to Freerouting, and the file's hash,
 /// `custom_rules_for_router`.
-pub const MANIFEST_SCHEMA_VERSION: u32 = 10;
+/// 11 adds the nets the export left out of routing, `unrouted_nets` (#1654).
+pub const MANIFEST_SCHEMA_VERSION: u32 = 11;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Manifest {
@@ -441,6 +442,11 @@ struct Manifest {
     /// Copperpour's, unless an adopted native DSN renamed one (#386).
     #[serde(default, skip_serializing_if = "DsnPinNames::is_copperpour")]
     dsn_pin_names: DsnPinNames,
+    /// Nets the export left out of routing: still in the DSN with their pins,
+    /// planes and locked copper, in classes the router is told to ignore.
+    /// Absent before schema 11, and when every net is routed (#1654).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unrouted_nets: Vec<String>,
 }
 
 /// Who named the DSN pins of a pad number that several pads share. Both give
@@ -664,6 +670,8 @@ pub struct RoutingSnapshot {
     locked_routing: LockedRouting,
     zones: Vec<CopperZoneModel>,
     rule_areas: Vec<RuleAreaModel>,
+    /// Nets left out of routing (#1654); empty unless a selection was made.
+    unrouted_nets: BTreeSet<String>,
 }
 
 pub fn prepare_export(
@@ -752,6 +760,7 @@ pub fn prepare_export(
         locked_routing,
         zones,
         rule_areas,
+        unrouted_nets: BTreeSet::new(),
     })
 }
 
@@ -777,6 +786,62 @@ pub fn export_dsn(
 }
 
 impl RoutingSnapshot {
+    /// Route only the nets in `only`, or every net but those in `except`
+    /// (#1654). Every named net must have a pad on the board, and at least
+    /// one net must be left to route. The other nets keep their pins, planes
+    /// and locked copper in the DSN: dropping a net's pins would leave its
+    /// locked tracks as fragments joined only through its pads, which the
+    /// router would reconnect.
+    pub fn select_routed_nets(
+        &mut self,
+        only: Option<&BTreeSet<String>>,
+        except: Option<&BTreeSet<String>>,
+    ) -> Result<()> {
+        let unknown = only
+            .into_iter()
+            .chain(except)
+            .flatten()
+            .filter(|net| !self.net_pins.contains_key(*net))
+            .map(|net| format!("'{net}'"))
+            .collect::<Vec<_>>();
+        if !unknown.is_empty() {
+            bail!("no pad on the board is on net(s) {}", unknown.join(", "));
+        }
+        let unrouted = match (only, except) {
+            (Some(_), Some(_)) => bail!("give nets_to_route or nets_not_to_route, not both"),
+            (Some(only), None) => self
+                .net_pins
+                .keys()
+                .filter(|net| !only.contains(*net))
+                .cloned()
+                .collect(),
+            (None, Some(except)) => except.clone(),
+            (None, None) => BTreeSet::new(),
+        };
+        if unrouted.len() == self.net_pins.len() {
+            bail!("the selection leaves no net to route");
+        }
+        self.unrouted_nets = unrouted;
+        Ok(())
+    }
+
+    /// Nets the export leaves out of routing.
+    pub fn unrouted_nets(&self) -> &BTreeSet<String> {
+        &self.unrouted_nets
+    }
+
+    /// Each net's DSN class: its rule group's class, or that group's unrouted
+    /// class for a net left out of routing.
+    fn routed_net_classes(&self) -> NetClassNames {
+        let mut classes = self.net_classes.clone();
+        for (index, nets) in self.class_nets.values().enumerate() {
+            for net in nets.iter().filter(|net| self.unrouted_nets.contains(*net)) {
+                classes.insert(net.clone(), unrouted_class_name(index));
+            }
+        }
+        classes
+    }
+
     pub fn export_rust(&self) -> Result<ExportBundle> {
         if let Some((reference, pad)) = self.footprints.iter().find_map(|footprint| {
             footprint
@@ -808,7 +873,7 @@ impl RoutingSnapshot {
             &self.footprints,
             &self.net_pins,
             &self.class_nets,
-            &self.net_classes,
+            &self.unrouted_nets,
             &self.padstack_names,
             &self.via_names,
             &self.locked_routing,
@@ -826,7 +891,8 @@ impl RoutingSnapshot {
             &self.copper_layers,
             &self.footprints,
             &self.net_pins,
-            &self.net_classes,
+            &self.routed_net_classes(),
+            &self.unrouted_nets,
             &self.padstack_names,
             &self.via_names,
             &self.locked_routing,
@@ -914,6 +980,34 @@ fn hole_clearance_um(board_path: &Path) -> Result<i64> {
 /// The DSN name of the `index`th net class, shared with the manifest.
 fn class_name(index: usize) -> String {
     format!("copperpour_class_{:04}", index + 1)
+}
+
+/// Prefix of the DSN classes that hold nets left out of routing (#1654).
+/// `route_specctra_dsn` tells Freerouting to ignore every class named so.
+pub const UNROUTED_CLASS_PREFIX: &str = "copperpour_unrouted_";
+
+/// The classes of `dsn` that hold nets an export left out of routing: the
+/// names of its `(network (class NAME …))` declarations that start with
+/// [`UNROUTED_CLASS_PREFIX`], sorted, each once. Text in quoted names
+/// elsewhere in the DSN is not read as a declaration.
+pub fn unrouted_classes_in_dsn(dsn: &str) -> Result<Vec<String>> {
+    let root = native::parse_dsn_sexp(dsn)?;
+    let classes = root
+        .find("network")
+        .map(|network| network.find_all("class"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|class| class.get(1).and_then(SexpNode::as_str))
+        .filter(|name| name.starts_with(UNROUTED_CLASS_PREFIX))
+        .map(str::to_string)
+        .collect::<BTreeSet<_>>();
+    Ok(classes.into_iter().collect())
+}
+
+/// The DSN name of the class holding the `index`th rule group's nets that are
+/// left out of routing: the same rules, under a name the router ignores.
+fn unrouted_class_name(index: usize) -> String {
+    format!("{UNROUTED_CLASS_PREFIX}{:04}", index + 1)
 }
 
 fn rule_key(rules: &copperpour_ipc::IpcRoutingRules) -> Result<RuleKey> {

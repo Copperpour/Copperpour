@@ -155,6 +155,10 @@ struct Manifest {
     /// from schema 8 (#386).
     #[serde(default)]
     dsn_pin_names: crate::specctra::DsnPinNames,
+    /// Nets the export left out of routing; a session may not route one.
+    /// From schema 11 (#1654).
+    #[serde(default)]
+    unrouted_nets: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -727,6 +731,21 @@ fn validate_manifest_relations(manifest: &Manifest) -> Result<()> {
     if net_names.len() != manifest.nets.len() || net_names.contains("") {
         bail!("manifest contains an empty or duplicate net name");
     }
+    // Before schema 11 every net was routed. From 11, each unrouted net is one
+    // of the manifest's, named once, and at least one net is left to route,
+    // as the export requires (#1654).
+    let unrouted = manifest
+        .unrouted_nets
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    if (manifest.schema_version < 11 && !unrouted.is_empty())
+        || unrouted.len() != manifest.unrouted_nets.len()
+        || !unrouted.is_subset(&net_names)
+        || (!unrouted.is_empty() && unrouted.len() == net_names.len())
+    {
+        bail!("manifest unrouted-net list is invalid");
+    }
     let padstack_names = manifest
         .padstacks
         .iter()
@@ -1050,6 +1069,13 @@ fn parse_network(
         let net_name = atom(net_node, 1, "network_out net name")?;
         if !nets.contains(net_name) {
             bail!("SES route refers to unknown net '{net_name}'");
+        }
+        // A net the export left out of routing gets no copper from the router
+        // (#1654); an entry for it without wires or vias adds nothing.
+        if manifest.unrouted_nets.iter().any(|net| net == net_name)
+            && !(net_node.find_all("wire").is_empty() && net_node.find_all("via").is_empty())
+        {
+            bail!("SES routes net '{net_name}', which the export left out of routing");
         }
         for wire in net_node.find_all("wire") {
             require_direct_shape(wire, 0, &["path", "qarc", "type"])?;
@@ -1704,6 +1730,128 @@ mod tests {
         std::fs::write(&board, &source).unwrap();
         let export = export_dsn(&board, &source, &rules()).unwrap();
         (dir, board, source, export.manifest)
+    }
+
+    /// `fixture`, exported with the nets in `except` left out of routing
+    /// (#1654).
+    fn unrouted_fixture(
+        except: &[&str],
+    ) -> (tempfile::TempDir, std::path::PathBuf, String, String) {
+        let (dir, board, source, _) = fixture();
+        let mut snapshot = crate::specctra::prepare_export(&board, &source, &rules()).unwrap();
+        let except = except.iter().map(|net| net.to_string()).collect();
+        snapshot.select_routed_nets(None, Some(&except)).unwrap();
+        let manifest = snapshot.export_rust().unwrap().manifest;
+        (dir, board, source, manifest)
+    }
+
+    /// A session that routes only nets the export routed plans; one that
+    /// gives copper to a net the export left out is refused, plan and apply
+    /// alike, as both read it here (#1654). An entry for that net with no
+    /// wire or via adds nothing and plans.
+    #[test]
+    fn a_session_routing_a_net_left_out_of_routing_is_refused() {
+        let (_dir, board, source, manifest) = unrouted_fixture(&["VCC"]);
+        let plan = parse_import_plan(&board, &source, &manifest, sample_ses()).unwrap();
+        assert_eq!(plan.tracks.len(), 2);
+        assert_eq!(plan.vias.len(), 1);
+
+        let (_dir, board, source, manifest) = unrouted_fixture(&["GND"]);
+        let error = parse_import_plan(&board, &source, &manifest, sample_ses()).unwrap_err();
+        assert!(
+            format!("{error:#}")
+                .contains("SES routes net 'GND', which the export left out of routing"),
+            "{error:#}"
+        );
+        assert_eq!(
+            error
+                .downcast_ref::<SesImportRefusal>()
+                .map(|refusal| refusal.input),
+            Some(SesImportInput::Session),
+            "{error:#}"
+        );
+
+        // A GND entry with a via alone, or a wire alone, is refused too.
+        let (_dir, board, source, manifest) = unrouted_fixture(&["GND"]);
+        for (label, gnd) in [
+            (
+                "via",
+                "      (net GND\n        \
+                 (via copperpour_via_0001 1050000 -510000 (net GND) (type protect))\n      )\n",
+            ),
+            (
+                "wire",
+                "      (net GND\n        \
+                 (wire (path F.Cu 2500 1095000 -500000 1050000 -500000))\n      )\n",
+            ),
+        ] {
+            let ses = sample_ses()
+                .replace("GND", "VCC")
+                .replace("    (network_out\n", &format!("    (network_out\n{gnd}"));
+            let error = parse_import_plan(&board, &source, &manifest, &ses).unwrap_err();
+            assert!(
+                format!("{error:#}")
+                    .contains("SES routes net 'GND', which the export left out of routing"),
+                "{label}: {error:#}"
+            );
+        }
+
+        let vcc_and_empty_gnd = sample_ses()
+            .replace("GND", "VCC")
+            .replace("    (network_out\n", "    (network_out\n      (net GND)\n");
+        assert_ne!(vcc_and_empty_gnd, sample_ses().replace("GND", "VCC"));
+        let plan = parse_import_plan(&board, &source, &manifest, &vcc_and_empty_gnd).unwrap();
+        assert!(plan.tracks.iter().all(|track| track.net_name == "VCC"));
+        assert_eq!(plan.tracks.len(), 2);
+    }
+
+    /// Before schema 11 every net was routed, so a schema 10 manifest with no
+    /// unrouted list still imports. A list that is older than schema 11,
+    /// names a net the manifest lacks, repeats one, or leaves no net to
+    /// route is refused (#1654).
+    #[test]
+    fn the_manifest_unrouted_net_list_is_checked() {
+        let (_dir, board, source, manifest) = fixture();
+        let schema_10 = {
+            let mut value: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+            assert!(value.get("unrouted_nets").is_none());
+            value["schema_version"] = 10.into();
+            value.to_string()
+        };
+        assert_eq!(
+            parse_import_plan(&board, &source, &schema_10, sample_ses())
+                .unwrap()
+                .tracks
+                .len(),
+            2
+        );
+
+        let (_dir, board, source, manifest) = unrouted_fixture(&["VCC"]);
+        let parsed: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        assert_eq!(parsed["unrouted_nets"], serde_json::json!(["VCC"]));
+        for (label, edit) in [
+            ("older", serde_json::json!({ "schema_version": 10 })),
+            ("unknown", serde_json::json!({ "unrouted_nets": ["NOPE"] })),
+            (
+                "repeated",
+                serde_json::json!({ "unrouted_nets": ["VCC", "VCC"] }),
+            ),
+            (
+                "every net",
+                serde_json::json!({ "unrouted_nets": ["GND", "VCC"] }),
+            ),
+        ] {
+            let mut edited = parsed.clone();
+            for (key, value) in edit.as_object().unwrap() {
+                edited[key] = value.clone();
+            }
+            let error =
+                parse_import_plan(&board, &source, &edited.to_string(), sample_ses()).unwrap_err();
+            assert!(
+                format!("{error:#}").contains("manifest unrouted-net list is invalid"),
+                "{label}: {error:#}"
+            );
+        }
     }
 
     /// A pad-only rules file, as `export_specctra_dsn` accepts it.

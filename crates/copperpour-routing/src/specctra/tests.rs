@@ -7448,3 +7448,164 @@ fn a_scaled_transform_placement_is_refused() {
         .to_string();
     assert!(error.contains("scale -1 1"), "{error}");
 }
+
+/// The two-resistor board KiCad saved with a locked GND track and via.
+const LOCKED_TWO_RESISTORS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.kicad_pcb");
+
+/// A net left out of routing (#1654) keeps its pins, so its locked copper
+/// stays joined through its pads, and its fixed wiring stays; only its class
+/// changes, to its rule group's unrouted class with the same rules, which
+/// route_specctra_dsn tells Freerouting to ignore. The manifest names the
+/// net and that class. Routing only the other nets is the same selection.
+#[test]
+fn a_net_left_out_of_routing_keeps_its_pins_and_locked_copper_in_an_unrouted_class() {
+    let board = Path::new("board.kicad_pcb");
+    let plain = export_dsn(board, LOCKED_TWO_RESISTORS, &rules()).unwrap();
+    let mut snapshot = prepare_export(board, LOCKED_TWO_RESISTORS, &rules()).unwrap();
+    let except = ["GND".to_string()].into_iter().collect();
+    snapshot.select_routed_nets(None, Some(&except)).unwrap();
+    assert_eq!(snapshot.unrouted_nets(), &except);
+    let export = snapshot.export_rust().unwrap();
+
+    // Each class is a block from `    (class <name> <nets>` to `    )`.
+    let class_blocks = |dsn: &str| {
+        let mut blocks = BTreeMap::new();
+        let mut current: Option<(String, Vec<String>)> = None;
+        for line in dsn.lines() {
+            if let Some(head) = line.strip_prefix("    (class ") {
+                let mut words = head.split_whitespace();
+                let name = words.next().unwrap().to_string();
+                current = Some((name, vec![words.collect::<Vec<_>>().join(" ")]));
+            } else if let Some((_, block)) = current.as_mut() {
+                if line == "    )" {
+                    let (name, block) = current.take().unwrap();
+                    blocks.insert(name, block);
+                } else {
+                    block.push(line.to_string());
+                }
+            }
+        }
+        blocks
+    };
+    let without_classes = |dsn: &str| {
+        let mut inside = false;
+        dsn.lines()
+            .filter(|line| {
+                if line.starts_with("    (class ") {
+                    inside = true;
+                }
+                let keep = !inside;
+                if inside && *line == "    )" {
+                    inside = false;
+                }
+                keep
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let plain_classes = class_blocks(&plain.dsn);
+    let classes = class_blocks(&export.dsn);
+    assert_eq!(
+        plain_classes.keys().collect::<Vec<_>>(),
+        ["copperpour_class_0001"]
+    );
+    assert_eq!(
+        classes.keys().collect::<Vec<_>>(),
+        ["copperpour_class_0001", "copperpour_unrouted_0001"]
+    );
+    assert_eq!(plain_classes["copperpour_class_0001"][0], "GND VCC");
+    assert_eq!(classes["copperpour_class_0001"][0], "VCC");
+    assert_eq!(classes["copperpour_unrouted_0001"][0], "GND");
+    // Both classes carry the group's via and rules.
+    for name in ["copperpour_class_0001", "copperpour_unrouted_0001"] {
+        assert_eq!(
+            classes[name][1..],
+            plain_classes["copperpour_class_0001"][1..],
+            "{name}"
+        );
+    }
+    // Everything else is as the plain export writes it, GND's pins and its
+    // locked track and via included.
+    assert_eq!(without_classes(&export.dsn), without_classes(&plain.dsn));
+    assert!(export.dsn.contains("(pins R1-2 R2-1)"), "{}", export.dsn);
+    assert_eq!(
+        export.dsn.matches("(type fix)").count(),
+        2,
+        "{}",
+        export.dsn
+    );
+
+    let manifest: serde_json::Value = serde_json::from_str(&export.manifest).unwrap();
+    assert_eq!(manifest["schema_version"], MANIFEST_SCHEMA_VERSION);
+    assert_eq!(manifest["unrouted_nets"], serde_json::json!(["GND"]));
+    let net = |name: &str| {
+        manifest["nets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|net| net["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(net("GND")["class_name"], "copperpour_unrouted_0001");
+    assert_eq!(net("GND")["pins"].as_array().unwrap().len(), 2);
+    assert_eq!(net("VCC")["class_name"], "copperpour_class_0001");
+    let plain_manifest: serde_json::Value = serde_json::from_str(&plain.manifest).unwrap();
+    assert!(plain_manifest.get("unrouted_nets").is_none());
+
+    let mut only_vcc = prepare_export(board, LOCKED_TWO_RESISTORS, &rules()).unwrap();
+    let only = ["VCC".to_string()].into_iter().collect();
+    only_vcc.select_routed_nets(Some(&only), None).unwrap();
+    let only_vcc = only_vcc.export_rust().unwrap();
+    assert_eq!(only_vcc.dsn, export.dsn);
+    assert_eq!(only_vcc.manifest, export.manifest);
+}
+
+/// A selection naming a net no pad is on, leaving no net to route, or
+/// giving both lists is refused, and leaves the snapshot as it was.
+#[test]
+fn a_net_selection_naming_no_pad_or_leaving_nothing_to_route_is_refused() {
+    let board = Path::new("board.kicad_pcb");
+    let mut snapshot = prepare_export(board, LOCKED_TWO_RESISTORS, &rules()).unwrap();
+    let set = |nets: &[&str]| {
+        nets.iter()
+            .map(|net| net.to_string())
+            .collect::<BTreeSet<_>>()
+    };
+    for (only, except, refusal) in [
+        (
+            None,
+            Some(set(&["GDN", "VCC"])),
+            "no pad on the board is on net(s) 'GDN'",
+        ),
+        (
+            Some(set(&["GND", "VCX"])),
+            None,
+            "no pad on the board is on net(s) 'VCX'",
+        ),
+        (
+            None,
+            Some(set(&["GND", "VCC"])),
+            "the selection leaves no net to route",
+        ),
+        (
+            Some(set(&["GND"])),
+            Some(set(&["VCC"])),
+            "give nets_to_route or nets_not_to_route, not both",
+        ),
+    ] {
+        let error = snapshot
+            .select_routed_nets(only.as_ref(), except.as_ref())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(refusal), "{error}");
+        assert!(snapshot.unrouted_nets().is_empty());
+    }
+    assert_eq!(
+        snapshot.export_rust().unwrap().dsn,
+        export_dsn(board, LOCKED_TWO_RESISTORS, &rules())
+            .unwrap()
+            .dsn
+    );
+}

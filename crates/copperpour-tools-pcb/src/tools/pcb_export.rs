@@ -13,6 +13,7 @@ use crate::tools::{
 };
 use anyhow::Context;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tokio::task;
 
@@ -402,7 +403,12 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              snapshot model, without running Rust outline checks. Native boundaries may carry \
              what Rust refuses. 'prefer' falls back to Rust only if native is unavailable or fails \
              semantic validation; Rust writer limits then apply. 'require' never falls back. \
-             Source revision and manifest validation remain mandatory for either writer.",
+             Source revision and manifest validation remain mandatory for either writer. \
+             `nets_to_route` or `nets_not_to_route` (Rust writer only) leaves the other nets in \
+             the DSN with their pins, planes and locked copper, in `copperpour_unrouted_*` \
+             classes with their rule group's rules, which route_specctra_dsn tells Freerouting \
+             to ignore; the response and manifest list them as `unrouted_nets`, and the SES \
+             import refuses a session that routes one.",
             json!({
                 "type": "object",
                 "properties": {
@@ -423,6 +429,18 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                         "enum": ["prefer", "require", "disable"],
                         "default": "disable",
                         "description": "KiCad 10 native-export policy after shared import-safety checks: default 'disable' uses Rust only; 'prefer' tries the authenticated native bridge first, then Rust if native is unavailable/invalid; 'require' tries native and never falls back. Rust-only limits (outline geometry and custom-shape pads) apply only when Rust is used."
+                    },
+                    "nets_to_route": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Route only these nets. Every other net stays in the DSN with its pins, planes and locked copper, in a copperpour_unrouted_* class that route_specctra_dsn tells Freerouting to ignore. Each must be a net a pad is on, and not with nets_not_to_route. Rust writer only: refused unless native_bridge_mode is 'disable'."
+                    },
+                    "nets_not_to_route": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Route every net except these, for example GND when copper pours already connect it. At least one net must be left to route. Rust writer only: refused unless native_bridge_mode is 'disable'."
                     }
                 },
                 "required": ["board", "output"]
@@ -1069,6 +1087,65 @@ fn write_specctra_export_pair(
     Ok(())
 }
 
+/// The nets an export routes (#1654): `None` without a selection, else the
+/// argument given and its nets, as `nets_to_route` or `nets_not_to_route`.
+type NetSelection = (
+    &'static str,
+    Option<BTreeSet<String>>,
+    Option<BTreeSet<String>>,
+);
+
+/// Reads `nets_to_route` and `nets_not_to_route`. Each is a nonempty array of
+/// distinct net names, at most one is given, and only the Rust writer can put
+/// a net in a class of its own, so native modes are refused. Whether each net
+/// is on a pad is checked against the board.
+fn net_selection(
+    args: &serde_json::Value,
+    native_bridge_mode: &str,
+) -> Result<Option<NetSelection>, CallToolResult> {
+    let list = |field: &str| -> Result<Option<BTreeSet<String>>, CallToolResult> {
+        let Some(value) = args.get(field).filter(|value| !value.is_null()) else {
+            return Ok(None);
+        };
+        let items = value
+            .as_array()
+            .filter(|items| !items.is_empty())
+            .ok_or_else(|| invalid_arg(field, "must be a nonempty array of net names"))?;
+        let mut nets = BTreeSet::new();
+        for item in items {
+            let net = item
+                .as_str()
+                .filter(|net| !net.is_empty())
+                .ok_or_else(|| invalid_arg(field, "must hold nonempty net names"))?;
+            if !nets.insert(net.to_string()) {
+                return Err(invalid_arg(field, format!("repeats net '{net}'")));
+            }
+        }
+        Ok(Some(nets))
+    };
+    let selection = match (list("nets_to_route")?, list("nets_not_to_route")?) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => {
+            return Err(invalid_arg(
+                "nets_not_to_route",
+                "give nets_to_route or nets_not_to_route, not both",
+            ));
+        }
+        (Some(only), None) => ("nets_to_route", Some(only), None),
+        (None, Some(except)) => ("nets_not_to_route", None, Some(except)),
+    };
+    if native_bridge_mode != "disable" {
+        return Err(invalid_arg(
+            "native_bridge_mode",
+            format!(
+                "must be 'disable' with {}: only the Rust writer puts a net in a class of its own",
+                selection.0
+            ),
+        ));
+    }
+    Ok(Some(selection))
+}
+
 fn resolve_native_bridge_mode(args: &serde_json::Value) -> Result<&str, CallToolResult> {
     match args.get("native_bridge_mode") {
         None => Ok("disable"),
@@ -1200,6 +1277,10 @@ async fn handle_export_specctra_dsn(
             "must be 'prefer', 'require', or 'disable'",
         ));
     }
+    let net_selection = match net_selection(args, native_bridge_mode) {
+        Ok(selection) => selection,
+        Err(refusal) => return Ok(refusal),
+    };
     let conflicts = existing_export_targets(&[&output_path, &manifest_output_path]);
     if !conflicts.is_empty() {
         return Ok(CallToolResult::error_kind(
@@ -1298,10 +1379,16 @@ async fn handle_export_specctra_dsn(
             .map_err(|error| specctra_input_error(&board_for_ipc, error, &[])))
     })
     .await?;
-    let (snapshot, source_snapshot) = match specctra_board_result(export).flatten() {
+    let (mut snapshot, source_snapshot) = match specctra_board_result(export).flatten() {
         Ok(export) => export,
         Err(refusal) => return Ok(refusal),
     };
+    if let Some((field, only, except)) = &net_selection
+        && let Err(error) = snapshot.select_routed_nets(only.as_ref(), except.as_ref())
+    {
+        return Ok(invalid_arg(field, format!("{error:#}")));
+    }
+    let unrouted_nets = snapshot.unrouted_nets().iter().cloned().collect::<Vec<_>>();
     // Preserve the method string shipped with the Rust exporter so existing
     // callers do not break when the optional native path is introduced.
     let mut method = "kicad_ipc_snapshot";
@@ -1427,6 +1514,7 @@ async fn handle_export_specctra_dsn(
             "routing_class_count": export.class_count,
             "rule_areas_not_exported": export.rule_areas_not_exported,
             "native_keepouts_dropped": export.native_keepouts_dropped,
+            "unrouted_nets": unrouted_nets,
             "custom_rules_not_carried": custom_rules_listed("router_invariant_rules"),
             "custom_rules_for_router": custom_rules_listed("custom_rules_for_router"),
             "capabilities": {
@@ -1636,6 +1724,90 @@ mod new_export_format_tests {
             default_specctra_manifest_path(Path::new("build/clock.dsn")),
             PathBuf::from("build/clock.dsn.copperpour.json")
         );
+    }
+
+    /// `nets_to_route` and `nets_not_to_route` are read as sets of names, at
+    /// most one of them, and only for the Rust writer (#1654). The served
+    /// schema refuses an empty list or name first; a direct call meets these.
+    #[test]
+    fn net_selection_arguments_are_checked_before_the_board_is_read() {
+        let refused = |args: serde_json::Value, mode: &str| {
+            let result = net_selection(&args, mode).unwrap_err();
+            let text = match result.content.first() {
+                Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
+                other => panic!("expected text error, got {other:?}"),
+            };
+            let error: serde_json::Value = serde_json::from_str(&text).unwrap();
+            (
+                error["error"]["field"].as_str().unwrap().to_string(),
+                error["error"]["reason"].as_str().unwrap().to_string(),
+            )
+        };
+        assert_eq!(net_selection(&json!({}), "prefer").unwrap(), None);
+        assert_eq!(
+            net_selection(&json!({ "nets_to_route": null }), "disable").unwrap(),
+            None
+        );
+        assert_eq!(
+            net_selection(&json!({ "nets_to_route": ["VCC", "SDA"] }), "disable").unwrap(),
+            Some((
+                "nets_to_route",
+                Some(["SDA".to_string(), "VCC".to_string()].into()),
+                None
+            ))
+        );
+        assert_eq!(
+            net_selection(&json!({ "nets_not_to_route": ["GND"] }), "disable").unwrap(),
+            Some(("nets_not_to_route", None, Some(["GND".to_string()].into())))
+        );
+        for (args, mode, field, reason) in [
+            (
+                json!({ "nets_to_route": [] }),
+                "disable",
+                "nets_to_route",
+                "nonempty array",
+            ),
+            (
+                json!({ "nets_to_route": "GND" }),
+                "disable",
+                "nets_to_route",
+                "nonempty array",
+            ),
+            (
+                json!({ "nets_not_to_route": [""] }),
+                "disable",
+                "nets_not_to_route",
+                "nonempty net names",
+            ),
+            (
+                json!({ "nets_not_to_route": [7] }),
+                "disable",
+                "nets_not_to_route",
+                "nonempty net names",
+            ),
+            (
+                json!({ "nets_to_route": ["A", "A"] }),
+                "disable",
+                "nets_to_route",
+                "repeats net 'A'",
+            ),
+            (
+                json!({ "nets_to_route": ["A"], "nets_not_to_route": ["B"] }),
+                "disable",
+                "nets_not_to_route",
+                "not both",
+            ),
+            (
+                json!({ "nets_to_route": ["A"] }),
+                "prefer",
+                "native_bridge_mode",
+                "only the Rust writer",
+            ),
+        ] {
+            let (got_field, got_reason) = refused(args.clone(), mode);
+            assert_eq!(got_field, field, "{args}");
+            assert!(got_reason.contains(reason), "{args}: {got_reason}");
+        }
     }
 
     #[test]

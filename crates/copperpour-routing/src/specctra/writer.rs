@@ -6,7 +6,7 @@ use super::{
     CopperZoneModel, DSN_RESOLUTION, DsnPinNames, ExportRefusal, FootprintModel, LockedRouting,
     MANIFEST_SCHEMA_VERSION, Manifest, ManifestComponent, ManifestHole, ManifestLayer, ManifestNet,
     ManifestNonCopperPad, ManifestPadstack, ManifestPin, NM_PER_UM, PadShape, PadstackKey,
-    RuleAreaModel, RuleKey, Side, SupportedProfile, class_name,
+    RuleAreaModel, RuleKey, Side, SupportedProfile, class_name, unrouted_class_name,
 };
 use anyhow::{Context, Result, bail};
 use specctra::read::{ListTokenizer, ReadDsn};
@@ -40,7 +40,7 @@ pub(super) fn build_pcb(
     footprints: &[FootprintModel],
     net_pins: &BTreeMap<String, Vec<String>>,
     class_nets: &BTreeMap<RuleKey, Vec<String>>,
-    net_classes: &BTreeMap<String, String>,
+    unrouted_nets: &BTreeSet<String>,
     padstack_names: &BTreeMap<PadstackKey, String>,
     via_names: &BTreeMap<RuleKey, String>,
     locked_routing: &LockedRouting,
@@ -164,25 +164,40 @@ pub(super) fn build_pcb(
             }),
         })
         .collect();
+    // A net left out of routing keeps its pins, so its locked copper stays
+    // joined through its pads, but moves to its rule group's unrouted class:
+    // the same rules, under a name route_specctra_dsn tells Freerouting to
+    // ignore (#1654). A class left with no net is not written.
     let classes = class_nets
         .iter()
         .enumerate()
-        .map(|(index, (rule, nets))| dsn::Class {
-            name: class_name(index),
-            nets: nets.clone(),
-            circuit: dsn::Circuit {
-                use_via: via_names[rule].clone(),
-            },
-            rule: dsn::Rule {
-                width: dsn_um(rule.track_width_nm),
-                clearances: vec![dsn::Clearance {
-                    value: dsn_um(rule.clearance_nm),
-                    r#type: None,
-                }],
-            },
+        .flat_map(|(index, (rule, nets))| {
+            let (unrouted, routed): (Vec<String>, Vec<String>) = nets
+                .iter()
+                .cloned()
+                .partition(|net| unrouted_nets.contains(net));
+            [
+                (class_name(index), routed),
+                (unrouted_class_name(index), unrouted),
+            ]
+            .into_iter()
+            .filter(|(_, nets)| !nets.is_empty())
+            .map(move |(name, nets)| dsn::Class {
+                name,
+                nets,
+                circuit: dsn::Circuit {
+                    use_via: via_names[rule].clone(),
+                },
+                rule: dsn::Rule {
+                    width: dsn_um(rule.track_width_nm),
+                    clearances: vec![dsn::Clearance {
+                        value: dsn_um(rule.clearance_nm),
+                        r#type: None,
+                    }],
+                },
+            })
         })
         .collect();
-    debug_assert_eq!(net_classes.len(), net_pins.len());
 
     let net_rules = class_nets
         .iter()
@@ -555,6 +570,7 @@ pub(super) fn build_manifest(
     footprints: &[FootprintModel],
     net_pins: &BTreeMap<String, Vec<String>>,
     net_classes: &BTreeMap<String, String>,
+    unrouted_nets: &BTreeSet<String>,
     padstack_names: &BTreeMap<PadstackKey, String>,
     via_names: &BTreeMap<RuleKey, String>,
     locked_routing: &LockedRouting,
@@ -695,6 +711,7 @@ pub(super) fn build_manifest(
         zones: zone_inventory(zones),
         rule_areas: rule_area_inventory(rule_areas),
         dsn_pin_names: DsnPinNames::Copperpour,
+        unrouted_nets: unrouted_nets.iter().cloned().collect(),
     })
     .context("serialize routing manifest")
 }
