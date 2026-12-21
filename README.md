@@ -92,14 +92,14 @@ Requires **KiCad 10** on Windows, macOS or Linux.
 
 ### Step 1: Install the plugin into KiCad
 
-1. Download the PCM package from
+1. Download the PCM package for your OS from
    [Releases](https://github.com/Copperpour/Copperpour/releases):
-   `copperpour-pcm-v<version>.zip` carries Windows, macOS and Linux x86_64. The
-   smaller `copperpour-pcm-v<version>-{windows,macos,linux}.zip` carry one OS each.
-   On 64-bit Arm Linux, use `copperpour-pcm-v<version>-linux-aarch64.zip`: the
-   all-platforms package leaves it out to stay under KiCad's download limit.
-   The macOS build is universal (Apple Silicon and Intel). The other release
-   archives are standalone server binaries; see
+   `copperpour-pcm-v<version>-windows.zip`, `copperpour-pcm-v<version>-macos.zip`,
+   or `copperpour-pcm-v<version>-linux.zip`. The Linux zip bundles both x86_64
+   and 64-bit Arm (aarch64), and the macOS build is universal (Apple Silicon and
+   Intel). KiCad PCM shows per-OS encoded versions (`patch * 10 + os`: `1` =
+   Linux, `2` = macOS, `3` = Windows, e.g. `0.22.1`/`0.22.2`/`0.22.3` for
+   `0.22.0`). The other release archives are standalone server binaries; see
    [Advanced installation](#advanced-installation).
 2. In KiCad: **Plugin and Content Manager → Install from File**, select the zip,
    restart KiCad.
@@ -148,8 +148,10 @@ The PCM install puts the server binary at:
 | macOS | `~/Documents/KiCad/10.0/3rdparty/plugins/com_github_copperpour_copperpour/bin/copperpour` |
 | Linux | `~/.local/share/kicad/10.0/3rdparty/plugins/com_github_copperpour_copperpour/bin/copperpour` |
 
-In the all-platforms package, `bin/copperpour` is a small `sh` launcher that runs
-the macOS or Linux server beside it, so the path is the same in both packages.
+In the dual-arch Linux package, `bin/copperpour` is a small `sh` launcher that
+runs the `x86_64` or `aarch64` server beside it, so the path is identical on
+both architectures. macOS places its universal binary directly at
+`bin/copperpour`.
 
 <a id="setup-with-claude-desktop"></a>
 **Claude Desktop (recommended — `.mcpb` extension)**: download the `.mcpb`

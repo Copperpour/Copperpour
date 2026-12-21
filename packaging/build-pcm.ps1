@@ -3,29 +3,27 @@
 # Produces a zip laid out the way KiCAD's Plugin and Content Manager expects
 # for "Install from File" and for kicad-addons repository submission:
 #
-#   metadata.json            PCM package manifest (version stamped in)
+#   metadata.json            PCM package manifest (per-OS PCM version stamped in)
 #   plugins/                 installed into KiCAD's scripting/plugins dir
 #     __init__.py            KiCad 10 native bridge bootstrap
 #     plugin.json            KiCAD 10 IPC plugin manifest
 #     settings_launcher.py   IPC launcher for Copperpour Settings
-#     requirements.txt      dependency manifest for KiCad's Python loader
+#     requirements.txt       dependency manifest for KiCad's Python loader
 #     native_bridge.py       authenticated KiCad 10 native Specctra bridge
 #     resources/icon.png     toolbar icon (referenced by plugin.json)
 #     bin/copperpour.exe     the MCP server binary
 #   resources/
 #     icon.png               icon shown in the PCM dialog
 #
-# The package declares the platform it carries binaries for, so KiCAD's PCM only
-# offers it to machines that can run it. This package bundles one platform's
-# binaries; merge-pcm.py combines the three into the package that declares them
-# all.
+# Each OS publishes its own PCM zip with a unique encoded PCM version
+# (patch * 10 + os: 1=linux, 2=macos, 3=windows; #1712) while keeping the
+# release tag vX.Y.Z in zip filenames and download URLs.
 #
 # Usage:
-#   ./packaging/build-pcm.ps1 -Version 0.1.0 -BinaryPath target/release/copperpour.exe `
+#   ./packaging/build-pcm.ps1 -Version 0.22.0 -BinaryPath target/release/copperpour.exe `
 #       [-Platform windows] [-OutDir dist]
 #
-# Prints the zip path, size, and SHA256 (needed for the kicad-addons
-# repository metadata).
+# Prints the zip path, encoded PCM version, size, and SHA256.
 
 param(
     [Parameter(Mandatory = $true)][string]$Version,
@@ -42,6 +40,13 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 if ($PSBoundParameters.ContainsKey("ViewerPath")) {
     throw "-ViewerPath was retired: the browser viewer is embedded in copperpour; remove this argument"
 }
+
+if ($Version -notmatch '^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,4})$') {
+    throw "Release version '$Version' must be numeric major.minor.patch (up to 4.4.5 digits)"
+}
+$versionParts = $Version.Split('.')
+$pcmPatch = ([int]$versionParts[2]) * 10 + 3
+$pcmVersion = "$($versionParts[0]).$($versionParts[1]).$pcmPatch"
 
 if (-not (Test-Path $BinaryPath)) { throw "Binary not found: $BinaryPath" }
 
@@ -61,16 +66,16 @@ Copy-Item $BinaryPath "$staging/plugins/bin/copperpour.exe"
 Copy-Item "$repoRoot/packaging/resources/icon.png" "$staging/resources/icon.png"
 Copy-Item "$repoRoot/packaging/resources/icon.png" "$staging/plugins/resources/icon.png"
 
-# Metadata with the version stamped in. The schema only *requires* version/
-# status/kicad_version; download_* fields are OMITTED inside the zip — an
-# empty string violates the sha256 pattern and placeholder values are lies.
+# Metadata with the per-OS PCM version stamped in. The schema only *requires*
+# version/status/kicad_version; download_* fields are OMITTED inside the zip —
+# an empty string violates the sha256 pattern and placeholder values are lies.
 # The real values (printed below) go into the kicad-addons repo submission.
 $metadata = Get-Content "$repoRoot/packaging/metadata.json" -Raw | ConvertFrom-Json
 # The repo metadata.json may carry one stamped entry per released platform
 # package; the metadata INSIDE a zip must describe only the package being
 # built, so keep just the first entry as the template.
 $metadata.versions = @($metadata.versions[0])
-$metadata.versions[0].version = $Version
+$metadata.versions[0].version = $pcmVersion
 # This package carries one platform's native binary — say so, or PCM offers a
 # Windows build to a macOS user and vice versa. [string[]] keeps ConvertTo-Json
 # from collapsing the single-element array into a bare string.
@@ -104,6 +109,7 @@ $size = (Get-Item $zipPath).Length
 
 Write-Host ""
 Write-Host "PCM package: $zipPath"
+Write-Host "  pcm_version:     $pcmVersion"
 Write-Host "  download_size:   $size"
 Write-Host "  install_size:    $installSize"
 Write-Host "  download_sha256: $sha"

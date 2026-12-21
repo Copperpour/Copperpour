@@ -3,15 +3,19 @@
 
   python packaging/pcm-submission-metadata.py --version X.Y.Z \
       --base-url https://github.com/Copperpour/Copperpour/releases/download/vX.Y.Z/ \
-      --out dist/copperpour-pcm-vX.Y.Z-metadata.json dist/copperpour-pcm-vX.Y.Z.zip
+      --out dist/copperpour-pcm-vX.Y.Z-metadata.json \
+      merged/copperpour-pcm-vX.Y.Z-linux.zip \
+      dist/copperpour-pcm-vX.Y.Z-macos.zip \
+      dist/copperpour-pcm-vX.Y.Z-windows.zip
 
-KiCAD's official repository (gitlab.com/kicad/addons/metadata) lists a package
-from a metadata.json whose versions carry download_sha256 and download_url. Those
-values exist only once the release zips are built, and they must not appear in
-the metadata inside a zip, so packaging/metadata.json stays a template and this
-script writes the version entry from the built zip. The repository rejects two
-entries with one version number, so a release submits the one zip merge-pcm.py
-writes, whose entry covers every platform (#398).
+KiCad's official repository (gitlab.com/kicad/addons/metadata) lists a package
+from a metadata.json whose versions carry download_sha256 and download_url.
+Those values exist only once the release zips are built, and they must not
+appear in the metadata inside a zip, so packaging/metadata.json stays a
+template and this script writes the three per-OS version entries from the
+built zips (#1712). Each OS zip carries its own encoded PCM version
+(`patch * 10 + os`: 1=linux, 2=macos, 3=windows), and the Linux zip must be
+the dual-arch (x86_64 + aarch64) package produced by merge-pcm.py.
 
 The release workflow attaches the result to the GitHub release. A submission
 copies its `versions` entries into packages/<identifier>/metadata.json there.
@@ -34,47 +38,83 @@ _spec = importlib.util.spec_from_file_location(
 validate_pcm = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(validate_pcm)
 
-PLATFORMS = sorted(validate_pcm.MULTI_PLATFORM_DIRS)
+PLATFORMS = validate_pcm.PCM_PLATFORMS
 
 
-def version_entry(zip_path: Path, template: dict, version: str, base_url: str) -> dict:
-    """One version entry for a built zip, from the metadata the zip carries."""
+def version_entry(
+    zip_path: Path, template: dict, release_version: str, base_url: str
+) -> tuple[str, dict]:
+    """One per-OS version entry for a built zip, from the metadata the zip carries."""
     with zipfile.ZipFile(zip_path) as z:
         inner = json.loads(z.read("metadata.json"))
+        names = set(z.namelist())
     if inner.get("identifier") != template["identifier"]:
         raise ValueError(
             f"{zip_path.name}: identifier {inner.get('identifier')!r} is not "
             f"{template['identifier']!r}"
         )
-    entry = dict(inner["versions"][0])
-    if entry.get("version") != version:
-        raise ValueError(f"{zip_path.name}: version {entry.get('version')!r} is not {version!r}")
+    versions = inner.get("versions", [])
+    if len(versions) != 1:
+        raise ValueError(
+            f"{zip_path.name}: metadata.json must contain one version entry "
+            f"(found {len(versions)})"
+        )
+    entry = dict(versions[0])
+    platforms = entry.get("platforms", [])
+    if len(platforms) != 1 or platforms[0] not in PLATFORMS:
+        raise ValueError(
+            f"{zip_path.name}: declares platforms {platforms}; each submission "
+            f"zip must declare one OS in {list(PLATFORMS)}"
+        )
+    platform = platforms[0]
+    expected_version = validate_pcm.pcm_version(release_version, platform)
+    if entry.get("version") != expected_version:
+        raise ValueError(
+            f"{zip_path.name}: version {entry.get('version')!r} is not "
+            f"{expected_version!r} (expected for {platform} release {release_version!r})"
+        )
+    if platform == "linux":
+        required_linux = [
+            validate_pcm.LAUNCHER,
+            *(
+                prefix + validate_pcm.SERVER_NAMES["linux"]
+                for prefix in validate_pcm.LINUX_ARCH_DIRS.values()
+            ),
+        ]
+        missing = [name for name in required_linux if name not in names]
+        if missing:
+            raise ValueError(
+                f"{zip_path.name}: Linux submission zip must be the dual-arch "
+                f"package from merge-pcm.py (missing {missing})"
+            )
 
     data = zip_path.read_bytes()
     entry["download_sha256"] = hashlib.sha256(data).hexdigest()
     entry["download_size"] = len(data)
     entry["download_url"] = base_url + zip_path.name
-    return entry
+    return platform, entry
 
 
 def build(template: dict, zips: list[Path], version: str, base_url: str) -> dict:
-    if len(zips) != 1:
+    entries: dict[str, dict] = {}
+    for zip_path in zips:
+        platform, entry = version_entry(zip_path, template, version, base_url)
+        if platform in entries:
+            raise ValueError(f"{zip_path.name}: a second {platform} package")
+        entries[platform] = entry
+
+    if sorted(entries) != list(PLATFORMS):
         raise ValueError(
-            f"got {len(zips)} zips; KiCad's addon repository requires unique "
-            f"version numbers, so submit the one zip merge-pcm.py writes"
+            f"got packages for {sorted(entries)}; a submission needs one zip "
+            f"each for {list(PLATFORMS)}"
         )
-    entry = version_entry(zips[0], template, version, base_url)
-    if sorted(entry.get("platforms", [])) != PLATFORMS:
-        raise ValueError(
-            f"{zips[0].name} declares platforms {entry.get('platforms')}; a "
-            f"submission needs {PLATFORMS}, the zip merge-pcm.py writes"
-        )
+
     meta = dict(template)
     # The repository also checks against the v1 schema, whose license list has
     # no AGPL. "open-source" is its documented fallback for an OSI-approved
     # license; the zip's own metadata keeps the real one.
     meta["license"] = "open-source"
-    meta["versions"] = [entry]
+    meta["versions"] = [entries[platform] for platform in PLATFORMS]
     return meta
 
 
@@ -82,7 +122,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--template", type=Path,
                     default=Path(__file__).parent / "metadata.json")
-    ap.add_argument("--version", required=True, help="package version, without a v")
+    ap.add_argument("--version", required=True, help="release version X.Y.Z, without a v")
     ap.add_argument("--base-url", required=True,
                     help="release download URL the zip names are appended to")
     ap.add_argument("--out", type=Path, required=True)
@@ -111,7 +151,8 @@ def main() -> int:
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-    print(f"OK: wrote {args.out} for {args.zips[0].name}")
+    names = ", ".join(z.name for z in args.zips)
+    print(f"OK: wrote {args.out} for {names}")
     return 0
 
 

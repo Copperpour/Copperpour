@@ -271,11 +271,14 @@ fn own_hook_commands(exe: &str, hook_name: &str) -> Vec<String> {
         .collect()
 }
 
-/// This platform's server directory in the multi-platform PCM package, which
-/// runs it through the `bin/copperpour` launcher (#398; `MULTI_PLATFORM_DIRS`
-/// in `packaging/validate-pcm.py`). Windows' server sits in `bin/` itself.
+/// This platform's server directory behind the `bin/copperpour` PCM launcher
+/// (`LINUX_ARCH_DIRS` in `packaging/validate-pcm.py` for the dual-arch Linux
+/// package; `bin-macos` is retained for existing 3-OS installs). New macOS and
+/// Windows per-OS packages place the binary in `bin/` itself.
 const PCM_SERVER_DIR: Option<&str> = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
     Some("bin-linux-x86_64")
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    Some("bin-linux-aarch64")
 } else if cfg!(target_os = "macos") {
     Some("bin-macos")
 } else {
@@ -3449,27 +3452,42 @@ mod tests {
         assert_eq!(fs::read_to_string(&settings_path).unwrap(), before);
     }
 
-    /// #400: the multi-platform PCM package runs `<plugins>/bin-<platform>/copperpour`
-    /// through the launcher at `<plugins>/bin/copperpour`; only that file
-    /// stands in for the server, and only when it is the script.
+    /// #400 / #1712: the dual-arch Linux PCM package (and existing 3-OS macOS
+    /// installs) run `<plugins>/bin-<platform>/copperpour` through the launcher
+    /// at `<plugins>/bin/copperpour`; only that file stands in for the server,
+    /// and only when it is the script.
     #[test]
     fn the_pcm_launcher_is_registered_for_the_server_it_runs() {
         let temp = TempDir::new().unwrap();
         let plugins = temp.path();
-        let server = plugins.join("bin-linux-x86_64").join("copperpour");
+        let server_x86_64 = plugins.join("bin-linux-x86_64").join("copperpour");
+        let server_aarch64 = plugins.join("bin-linux-aarch64").join("copperpour");
         let launcher = plugins.join("bin").join("copperpour");
         fs::create_dir_all(launcher.parent().unwrap()).unwrap();
-        fs::create_dir_all(server.parent().unwrap()).unwrap();
+        fs::create_dir_all(server_x86_64.parent().unwrap()).unwrap();
+        fs::create_dir_all(server_aarch64.parent().unwrap()).unwrap();
         let dir = "bin-linux-x86_64";
-        assert_eq!(pcm_launcher_for(&server, dir), None, "no launcher");
+        assert_eq!(pcm_launcher_for(&server_x86_64, dir), None, "no launcher");
         fs::write(&launcher, b"\x7fELF").unwrap();
-        assert_eq!(pcm_launcher_for(&server, dir), None, "a binary");
+        assert_eq!(pcm_launcher_for(&server_x86_64, dir), None, "a binary");
 
         fs::write(&launcher, b"#!/bin/sh\n").unwrap();
-        assert_eq!(pcm_launcher_for(&server, dir), Some(launcher.clone()));
+        assert_eq!(
+            pcm_launcher_for(&server_x86_64, dir),
+            Some(launcher.clone())
+        );
+        assert_eq!(
+            pcm_launcher_for(&server_aarch64, "bin-linux-aarch64"),
+            Some(launcher.clone())
+        );
         for (exe, dir, case) in [
-            (server.clone(), "bin-macos", "other platform"),
-            (server.with_file_name("konnect"), dir, "alias"),
+            (server_x86_64.clone(), "bin-macos", "other platform"),
+            (
+                server_x86_64.clone(),
+                "bin-linux-aarch64",
+                "other linux arch",
+            ),
+            (server_x86_64.with_file_name("konnect"), dir, "alias"),
             (launcher.clone(), dir, "launcher"),
         ] {
             assert_eq!(pcm_launcher_for(&exe, dir), None, "{case}");
@@ -3484,12 +3502,14 @@ mod tests {
             return;
         };
         let packaging = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging");
-        let validator = fs::read_to_string(packaging.join("validate-pcm.py")).unwrap();
         let launcher = fs::read_to_string(packaging.join("pcm-launcher.sh")).unwrap();
-        assert!(
-            validator.contains(&format!(": \"plugins/{dir}/\",")),
-            "{dir}"
-        );
+        if cfg!(target_os = "linux") {
+            let validator = fs::read_to_string(packaging.join("validate-pcm.py")).unwrap();
+            assert!(
+                validator.contains(&format!(": \"plugins/{dir}/\",")),
+                "{dir}"
+            );
+        }
         assert!(
             launcher.contains(&format!("platform={}", &dir["bin-".len()..])),
             "{dir}"
@@ -3500,7 +3520,13 @@ mod tests {
     /// #400: an install run by the server inside the PCM package wrote hooks
     /// naming it. `init` through the launcher replaces them, `status` reads
     /// them as `alias_handler`, and `uninstall` removes them.
-    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
+    ))]
     #[test]
     fn hooks_naming_the_server_behind_the_pcm_launcher_are_ours() {
         let temp = TempDir::new().unwrap();
