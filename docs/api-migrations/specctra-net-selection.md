@@ -26,14 +26,17 @@ caller's `router_settings.autorouter` that is not an object, or an
 `invalid_argument` when the DSN has such classes.
 
 Classes are read only from the DSN's `(network (class …))` declarations, with
-keywords and the prefix in any case, as Freerouting reads them. Comments can
-only add a class, never hide one. A DSN that names the prefix but does not parse
-is refused with `invalid_argument` on `dsn_path`, as is one that is not UTF-8
-and declares such a class. A DSN path that is not a regular file is not read and
-is refused as before. A finished run's response names the classes in
-`ignored_net_classes`, empty when the DSN has none. It doesn't list classes the
-caller ignores through `router_settings`, and an error response doesn't carry
-the field.
+keywords and the prefix in any case, as Freerouting reads them. Comments are
+skipped as Freerouting skips them: `#` to the end of the line and `/* … */`,
+where a token starts, so parentheses in a comment can't move a class out of
+`network`. A `#` inside a quoted string, inside a token, or in the name after a
+keyword such as `net` or `class` is part of the name, as in Freerouting. A DSN
+that names the prefix but does not parse is refused with `invalid_argument` on
+`dsn_path`, as is one that is not UTF-8 and declares such a class. A DSN path
+that is not a regular file is not read and is refused as before. A finished
+run's response names the classes in `ignored_net_classes`, empty when the DSN
+has none. It doesn't list classes the caller ignores through `router_settings`,
+and an error response doesn't carry the field.
 
 A Freerouting older than 2.6.0 skips ignored classes only in its routing passes:
 its fanout and optimizer still put copper on those nets

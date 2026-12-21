@@ -7612,3 +7612,32 @@ fn a_net_selection_naming_no_pad_or_leaving_nothing_to_route_is_refused() {
             .dsn
     );
 }
+
+/// Comments are blanked where Freerouting's lexer skips them: `#` to the end
+/// of the line and `/* … */`, starting a token. A `#` inside a token, in the
+/// name after a naming keyword (any case), or in a `"` or `'` string stays,
+/// and so does the quote `string_quote` names, which opens no string.
+#[test]
+fn dsn_comments_are_blanked_where_freerouting_skips_them() {
+    for (dsn, comment) in [
+        ("(a # x )\n(b)", "# x )"),
+        ("(a # x\r\n(b))", "# x"),
+        ("(a /* ) */ b)", "/* ) */"),
+        ("(a # x", "# x"),
+        ("(a /* x", "/* x"),
+        ("(a \"x # y\") # z", "# z"),
+        ("(a 'x # y') # z", "# z"),
+        ("(string_quote \")\n # z", "# z"),
+        ("(a b#c) (d)", ""),
+        ("(net #A (pins A-1))", ""),
+        ("(NET #A (pins A-1))", ""),
+        ("(class\n  #A x)", ""),
+    ] {
+        let expected = if comment.is_empty() {
+            dsn.to_string()
+        } else {
+            dsn.replace(comment, &" ".repeat(comment.chars().count()))
+        };
+        assert_eq!(strip_dsn_comments(dsn), expected, "{dsn:?}");
+    }
+}

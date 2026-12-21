@@ -997,11 +997,10 @@ pub const UNROUTED_CLASS_PREFIX: &str = "copperpour_unrouted_";
 /// [`UNROUTED_CLASS_PREFIX`], sorted, each once. Text in quoted names
 /// elsewhere in the DSN is not read as a declaration.
 ///
-/// Freerouting reads keywords in any case and skips `#` comments, which this
-/// reader does not know. So every `network` list at any depth counts, its
-/// keywords and the prefix in any case: a list in a comment, or a trailing
-/// comment that wraps the whole file in one more list, can only add a class,
-/// never hide one.
+/// Freerouting reads keywords in any case and skips comments, which this
+/// reader does not know. So comments are blanked out first, as Freerouting
+/// skips them ([`strip_dsn_comments`]), and every `network` list at any depth
+/// counts, its keywords and the prefix in any case.
 pub fn unrouted_classes_in_dsn(dsn: &str) -> Result<Vec<String>> {
     fn is(node: &SexpNode, keyword: &str) -> bool {
         node.head()
@@ -1015,7 +1014,7 @@ pub fn unrouted_classes_in_dsn(dsn: &str) -> Result<Vec<String>> {
             networks(child, found);
         }
     }
-    let root = native::parse_dsn_sexp(dsn)?;
+    let root = native::parse_dsn_sexp(&strip_dsn_comments(dsn))?;
     let mut found = Vec::new();
     networks(&root, &mut found);
     let classes = found
@@ -1027,6 +1026,111 @@ pub fn unrouted_classes_in_dsn(dsn: &str) -> Result<Vec<String>> {
         .map(str::to_string)
         .collect::<BTreeSet<_>>();
     Ok(classes.into_iter().collect())
+}
+
+/// The keywords after which Freerouting reads the next token as a name, in
+/// which a `#` is a character, not a comment (its lexer's `NAME`,
+/// `LAYER_NAME` and `IGNORE_QUOTE` states).
+const DSN_NAMING_KEYWORDS: &[&str] = &[
+    "circ",
+    "circle",
+    "class",
+    "clearance_class",
+    "comp",
+    "component",
+    "host_cad",
+    "host_version",
+    "image",
+    "keepout",
+    "layer",
+    "layer_rule",
+    "logical_part",
+    "logical_part_mapping",
+    "net",
+    "padstack",
+    "path",
+    "place",
+    "place_keepout",
+    "plane",
+    "poly",
+    "polygon",
+    "polyline_path",
+    "rect",
+    "rectangle",
+    "string_quote",
+    "use_layer",
+    "use_net",
+    "use_via",
+    "via",
+    "via_keepout",
+    "wire",
+    "wire_keepout",
+];
+
+/// `dsn` with the comments Freerouting skips blanked out, each character a
+/// space and line breaks kept. As in its lexer, a comment is `#` to the end
+/// of the line or `/* … */`, and starts only where a token would: a `#`
+/// within a token, in the token after a keyword that names something
+/// ([`DSN_NAMING_KEYWORDS`]), or in a `"` or `'` string is kept. Without this,
+/// parentheses in comments could move a class out of `network` in this
+/// reader while Freerouting still reads it there.
+pub(crate) fn strip_dsn_comments(dsn: &str) -> String {
+    let chars = dsn.chars().collect::<Vec<_>>();
+    let blank = |c: char| if c == '\n' || c == '\r' { c } else { ' ' };
+    let mut out = String::with_capacity(dsn.len());
+    let mut token = String::new();
+    let mut previous = String::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        if token.is_empty() {
+            let naming = DSN_NAMING_KEYWORDS.contains(&previous.as_str());
+            let end = if naming {
+                None
+            } else if c == '#' {
+                Some(
+                    (at..chars.len())
+                        .find(|&i| chars[i] == '\n' || chars[i] == '\r')
+                        .unwrap_or(chars.len()),
+                )
+            } else if c == '/' && chars.get(at + 1) == Some(&'*') {
+                Some(
+                    (at + 2..chars.len())
+                        .find(|&i| chars[i] == '*' && chars.get(i + 1) == Some(&'/'))
+                        .map_or(chars.len(), |i| i + 2),
+                )
+            } else {
+                None
+            };
+            if let Some(end) = end {
+                out.extend(chars[at..end].iter().map(|&c| blank(c)));
+                at = end;
+                continue;
+            }
+            if (c == '"' || c == '\'') && previous != "string_quote" {
+                let end = (at + 1..chars.len())
+                    .find(|&i| chars[i] == c)
+                    .map_or(chars.len(), |i| i + 1);
+                out.extend(&chars[at..end]);
+                at = end;
+                previous = c.to_string();
+                continue;
+            }
+        }
+        if c.is_whitespace() || c == '(' || c == ')' {
+            if !token.is_empty() {
+                previous = std::mem::take(&mut token).to_ascii_lowercase();
+            }
+            if c == '(' || c == ')' {
+                previous = c.to_string();
+            }
+        } else {
+            token.push(c);
+        }
+        out.push(c);
+        at += 1;
+    }
+    out
 }
 
 /// Whether `text` starts with [`UNROUTED_CLASS_PREFIX`], in any case, as

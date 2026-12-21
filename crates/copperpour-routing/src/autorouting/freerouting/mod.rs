@@ -3417,8 +3417,10 @@ mod freerouting_tests {
     /// those: not `copperpour_class_*`, not lists with other heads (a net
     /// named with the prefix), not a class outside `network`, and not text in
     /// a quoted name. A KiCad-native DSN's quote parser line does not hide
-    /// them, nor keywords and prefix in another case, nor `#` comments, which
-    /// Freerouting reads and this reader does not. A DSN that does not parse
+    /// them, nor keywords and prefix in another case, nor `#` and `/* */`
+    /// comments, parentheses in them included: they are skipped as
+    /// Freerouting skips them, while a `#` in a quoted name or in a name after
+    /// `net` stays. A DSN that does not parse
     /// is refused only when it names an unrouted class; one that is not UTF-8
     /// only when it declares one.
     #[test]
@@ -3450,6 +3452,24 @@ mod freerouting_tests {
                 dsn.replacen("(network", "# (network)\n  (network", 1),
             ),
             ("trailing comment", format!("{dsn}# end\n")),
+            // Balanced parentheses in comments around the class: without
+            // the comments skipped, the class would sit outside `network`.
+            (
+                "comment parentheses",
+                dsn.replacen("(network", "(network\n# x )", 1).replacen(
+                    "    (class copperpour_unrouted_0001",
+                    "# (\n    (class copperpour_unrouted_0001",
+                    1,
+                ),
+            ),
+            (
+                "block comment parentheses",
+                dsn.replacen("(network", "(network\n/* x ) */", 1).replacen(
+                    "    (class copperpour_unrouted_0001",
+                    "/* ( */\n    (class copperpour_unrouted_0001",
+                    1,
+                ),
+            ),
         ] {
             assert_eq!(
                 unrouted_classes(edited.as_bytes()).unwrap(),
@@ -3483,6 +3503,42 @@ mod freerouting_tests {
             unrouted_classes(b"(pcb b (network").unwrap(),
             Vec::<String>::new()
         );
+        // A class in a later `network` list counts too.
+        assert_eq!(
+            unrouted_classes(
+                b"(pcb b (network (class copperpour_unrouted_0001 A)) (network (class copperpour_unrouted_0002 B)))\n"
+            )
+            .unwrap(),
+            ["copperpour_unrouted_0001", "copperpour_unrouted_0002"]
+        );
+        // CodeRabbit's case on #1732: Freerouting skips both comment lines.
+        let commented =
+            "(pcb b\n(network\n# x )\n(class copperpour_unrouted_0001 GND)\n# (\n)\n)\n";
+        assert_eq!(
+            unrouted_classes(commented.as_bytes()).unwrap(),
+            ["copperpour_unrouted_0001"]
+        );
+        // A `#` in a quoted name, or in a name after `net`, is no comment.
+        assert_eq!(
+            unrouted_classes(
+                b"(pcb b (network (net \"A # x\" (pins A-1)) (class copperpour_unrouted_0002 \"A # x\")))\n"
+            )
+            .unwrap(),
+            ["copperpour_unrouted_0002"]
+        );
+        assert_eq!(
+            unrouted_classes(
+                b"(pcb b (network (net #A (pins A-1)) (class copperpour_unrouted_0003 X)))\n"
+            )
+            .unwrap(),
+            ["copperpour_unrouted_0003"]
+        );
+        // Not UTF-8 in such a comment: the class is still found, so refused.
+        let error = unrouted_classes(
+            b"(pcb b\n(network\n# caf\xe9 )\n(class copperpour_unrouted_0001 GND)\n# (\n)\n)\n",
+        )
+        .unwrap_err();
+        assert!(error.starts_with("is not UTF-8"), "{error}");
         assert!(unrouted_classes(b"(pcb b (network (class copperpour_unrouted_0001 GND)").is_err());
         assert!(unrouted_classes(b"(pcb b (network (class Copperpour_Unrouted_0001 GND)").is_err());
         // Not UTF-8 (a Latin-1 "\xe9"): refused only beside a declared class.
