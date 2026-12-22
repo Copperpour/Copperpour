@@ -11,7 +11,7 @@ pub(crate) use copperpour_tool_api::hex;
 pub mod issue_reporting;
 pub mod kicad_install {
     pub use copperpour_tool_api::kicad_install::{
-        find_cli, find_gui, gui_or_default, pcb_editor_or_default, share_roots,
+        find_cli, find_gui, gui_or_default, pcb_editor_or_default, set_running_cli, share_roots,
     };
 }
 pub mod mcp;

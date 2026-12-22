@@ -245,11 +245,13 @@ impl IpcAddressSource {
 }
 
 impl Config {
-    /// Apply the process-wide settings (the kicad-cli timeout) and build the server's
+    /// Apply the process-wide settings (the kicad-cli timeout, and which kicad-cli's
+    /// version picks KiCad's settings folder) and build the server's
     /// configuration. Both entry points, the binary and the plugin FFI, start the server
     /// through this, so neither can leave a setting unapplied.
     pub fn apply_to_process(&self) -> copperpour_core::tools::ServerConfig {
         copperpour_core::tools::cli::set_long_timeout(self.kicad_cli_timeout_seconds);
+        copperpour_core::kicad_install::set_running_cli(&self.kicad_cli);
         copperpour_core::tools::ServerConfig {
             kicad_cli: self.kicad_cli.clone(),
             kicad_binary: self.kicad_binary.clone(),

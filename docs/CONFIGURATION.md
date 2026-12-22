@@ -35,6 +35,12 @@ Replace them with the actual paths for a custom installation. Set only the
 fields you need to override. `kicad_cli` is used for exports and checks;
 `kicad_binary` selects the KiCad project manager used to launch the UI.
 
+The version `kicad_cli` reports also picks KiCad's settings folder, such as
+`%APPDATA%\kicad\10.0` for 10.0.8. Copperpour reads and writes the global library
+tables there, and reads KiCad's path variables. It uses the newest version folder
+only when `kicad_cli` reports no version — also when `kicad_cli` is blank,
+which disables the CLI entirely.
+
 The per-user TOML configuration locations are:
 
 | OS | Path |
