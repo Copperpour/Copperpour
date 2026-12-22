@@ -597,6 +597,14 @@ set_footprint_metadata(
   `match_all=true` changes every pad with that number.
 - Use `edit_footprint_pad` with `zone_connect` (`solid`, `thermal`, `none`) to
   override how zones connect to one pad, or `inherited` to remove the override.
+- Use `edit_footprint_pad` with `clearance` (mm) for a pad's own copper
+  clearance, and with `thermal_bridge_width`, `thermal_gap` (mm) and
+  `thermal_bridge_angle` (degrees) for its thermal relief. `inherited` removes
+  any of them but the angle, which is never inherited: pass KiCad's default
+  instead, 45 for a circle pad or a custom pad with a circle anchor, 90 for any
+  other. In a file of format 20211014 (KiCad 6) or older, it is 90 for every
+  custom pad. The thermal settings show only where a zone joins the pad through
+  thermal reliefs.
 - Use `edit_footprint_pad` with `solder_mask_margin` and `solder_paste_margin`
   (mm) or `solder_paste_margin_ratio` (a fraction, `-0.1` for -10 %) for a
   pad's own mask and stencil openings, such as a mask-defined pad or a reduced

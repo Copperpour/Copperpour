@@ -2395,6 +2395,63 @@ mod schema_validation_dispatch_tests {
     }
 
     #[tokio::test]
+    async fn served_pad_clearance_and_thermal_settings_are_written_or_refused() {
+        let handler = handler().await;
+        let directory = tempfile::tempdir().unwrap();
+        let footprint = directory.path().join("MountingHole.kicad_mod");
+        let source = include_str!("../../tests/fixtures/pad_zone_connect_kicad10.kicad_mod");
+        std::fs::write(&footprint, source).unwrap();
+        let path = footprint.display().to_string();
+
+        for (field, value) in [
+            ("clearance", json!(-0.1)),
+            ("thermal_bridge_width", json!("wide")),
+            ("thermal_gap", json!(null)),
+            ("thermal_bridge_angle", json!(361)),
+        ] {
+            assert_invalid_field(
+                &handler,
+                "edit_footprint_pad",
+                json!({ "footprint_path": path, "pad_number": "1", field: value }),
+                field,
+            )
+            .await;
+            assert_eq!(std::fs::read_to_string(&footprint).unwrap(), source);
+        }
+
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "edit_footprint_pad", "arguments": {
+                "footprint_path": path, "pad_number": "1", "match_all": true,
+                "clearance": 0.3, "thermal_bridge_width": 0.5,
+                "thermal_gap": 0.25, "thermal_bridge_angle": 90
+            } }
+        });
+        let response = handler
+            .handle_message(request)
+            .await
+            .expect("tools/call response");
+        let result = response.result.expect("successful JSON-RPC response");
+        assert_ne!(result["isError"], true, "{result}");
+        let body: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        for (field, previous, current) in [
+            ("clearance", json!("inherited"), 0.3),
+            ("thermal_bridge_width", json!("inherited"), 0.5),
+            ("thermal_gap", json!("inherited"), 0.25),
+            ("thermal_bridge_angle", json!(45.0), 90.0),
+        ] {
+            assert_eq!(
+                body[field],
+                json!({ "previous": previous, "current": current })
+            );
+            let child = format!("({field} {current})");
+            let written = std::fs::read_to_string(&footprint).unwrap();
+            assert_eq!(written.matches(&child).count(), 3, "{child}");
+        }
+    }
+
+    #[tokio::test]
     async fn an_omitted_pad_zone_connect_is_left_alone_and_null_is_refused() {
         let handler = handler().await;
         let directory = tempfile::tempdir().unwrap();

@@ -97,15 +97,30 @@ pub enum Setting {
 }
 
 impl Setting {
-    /// The child KiCad would write, or `None` for no override.
-    pub fn child(&self, margin: Margin) -> Option<String> {
-        match self {
-            Self::Inherited => None,
-            Self::Set { text, .. } => Some(format!("({} {text})", margin.name())),
+    /// An argument that is a number `set` takes, or 'inherited'.
+    pub(super) fn parse(
+        value: &serde_json::Value,
+        set: impl FnOnce(f64) -> Result<Self, String>,
+    ) -> Result<Self, String> {
+        match value {
+            serde_json::Value::String(text) if text == "inherited" => Ok(Self::Inherited),
+            serde_json::Value::Number(number) => match number.as_f64() {
+                Some(value) => set(value),
+                None => Err("must be a finite number".to_string()),
+            },
+            _ => Err("must be a number, or 'inherited' to remove the override".to_string()),
         }
     }
 
-    fn is_zero(&self) -> bool {
+    /// The child KiCad would write, or `None` for no override.
+    pub fn child(&self, token: &str) -> Option<String> {
+        match self {
+            Self::Inherited => None,
+            Self::Set { text, .. } => Some(format!("({token} {text})")),
+        }
+    }
+
+    pub(super) fn is_zero(&self) -> bool {
         matches!(self, Self::Set { value, .. } if *value == 0.0)
     }
 }
@@ -116,6 +131,21 @@ pub struct Refusal {
     pub reason: String,
 }
 
+/// A length in mm, rounded to KiCad's nanometre; an error past its range.
+pub(super) fn length(mm: f64) -> Result<Setting, String> {
+    let nm = (mm * 1e6).round();
+    if nm.abs() > BOARD_UNIT_LIMIT as f64 {
+        return Err(format!(
+            "{mm} mm is beyond the largest length KiCad keeps, about 2147 mm"
+        ));
+    }
+    let nm = nm as i64;
+    Ok(Setting::Set {
+        text: crate::tools::mm_text(nm),
+        value: nm_to_mm(nm),
+    })
+}
+
 /// The margins a call sets, in KiCad's order. Omitted ones are left alone.
 pub fn requested(args: &serde_json::Value) -> Result<Vec<(Margin, Setting)>, Refusal> {
     let mut requested = Vec::new();
@@ -123,42 +153,21 @@ pub fn requested(args: &serde_json::Value) -> Result<Vec<(Margin, Setting)>, Ref
         let Some(value) = args.get(margin.name()) else {
             continue;
         };
-        let refusal = |reason: String| Refusal {
+        let setting = Setting::parse(value, |value| {
+            if margin.is_ratio() {
+                let value = if value == 0.0 { 0.0 } else { value };
+                Ok(Setting::Set {
+                    text: value.to_string(),
+                    value,
+                })
+            } else {
+                length(value)
+            }
+        })
+        .map_err(|reason| Refusal {
             field: margin.name(),
             reason,
-        };
-        let setting = match value {
-            serde_json::Value::String(text) if text == "inherited" => Setting::Inherited,
-            serde_json::Value::Number(number) => {
-                let Some(value) = number.as_f64() else {
-                    return Err(refusal("must be a finite number".to_string()));
-                };
-                if margin.is_ratio() {
-                    let value = if value == 0.0 { 0.0 } else { value };
-                    Setting::Set {
-                        text: value.to_string(),
-                        value,
-                    }
-                } else {
-                    let nm = (value * 1e6).round();
-                    if nm.abs() > BOARD_UNIT_LIMIT as f64 {
-                        return Err(refusal(format!(
-                            "{value} mm is beyond the largest length KiCad keeps, about 2147 mm"
-                        )));
-                    }
-                    let nm = nm as i64;
-                    Setting::Set {
-                        text: crate::tools::mm_text(nm),
-                        value: nm_to_mm(nm),
-                    }
-                }
-            }
-            _ => {
-                return Err(refusal(
-                    "must be a number, or 'inherited' to remove the override".to_string(),
-                ));
-            }
-        };
+        })?;
         requested.push((margin, setting));
     }
     Ok(requested)
@@ -173,17 +182,22 @@ pub fn refuse_zero_in_older_file(
         return Ok(());
     }
     match requested.iter().find(|(_, setting)| setting.is_zero()) {
-        Some((margin, _)) => Err(Refusal {
-            field: margin.name(),
-            reason: format!(
-                "the file is in KiCad's format {file_version}, older than \
-                 {next}, and KiCad reads a margin of 0 there as inherited, so 0 cannot be an \
-                 override in it; give a value other than 0, or bring the library to the current \
-                 format first with upgrade_library",
-                next = ZERO_IS_INHERITED + 1
-            ),
-        }),
+        Some((margin, _)) => Err(older_file_zero(margin.name(), file_version)),
         None => Ok(()),
+    }
+}
+
+/// The refusal of a 0 for `field` in a file that cannot hold it.
+pub(super) fn older_file_zero(field: &'static str, file_version: u32) -> Refusal {
+    Refusal {
+        field,
+        reason: format!(
+            "the file is in KiCad's format {file_version}, older than \
+             {next}, and KiCad reads a {field} of 0 there as inherited, so 0 cannot be an \
+             override in it; give a value other than 0, or bring the library to the current \
+             format first with upgrade_library",
+            next = ZERO_IS_INHERITED + 1
+        ),
     }
 }
 
@@ -205,26 +219,42 @@ pub fn read(
     tokens: &[&str],
     file_version: u32,
 ) -> serde_json::Value {
-    let value = node
-        .children()
+    let zero_is_inherited = file_version <= ZERO_IS_INHERITED;
+    if margin.is_ratio() {
+        reported(last_number(node, tokens), zero_is_inherited)
+    } else {
+        read_length(node, tokens, zero_is_inherited)
+    }
+}
+
+/// A length in mm as KiCad reads it from `node`: the last of its `tokens`,
+/// or "inherited" without one.
+pub(super) fn read_length(
+    node: &SexpNode,
+    tokens: &[&str],
+    zero_is_inherited: bool,
+) -> serde_json::Value {
+    let mm = last_number(node, tokens).map(|value| (value * 1e6).round() / 1e6);
+    reported(mm, zero_is_inherited)
+}
+
+pub(super) fn last_number(node: &SexpNode, tokens: &[&str]) -> Option<f64> {
+    node.children()
         .unwrap_or(&[])
         .iter()
         .rfind(|child| child.head().is_some_and(|head| tokens.contains(&head)))
         .and_then(|child| child.get(1))
         .and_then(SexpNode::as_str)
-        .and_then(|text| text.parse::<f64>().ok());
-    let Some(value) = value else {
-        return json!("inherited");
-    };
-    let value = if margin.is_ratio() {
-        value
-    } else {
-        (value * 1e6).round() / 1e6
-    };
-    if value == 0.0 && file_version <= ZERO_IS_INHERITED {
-        json!("inherited")
-    } else {
-        json!(if value == 0.0 { 0.0 } else { value })
+        .and_then(|text| text.parse::<f64>().ok())
+}
+
+fn reported(value: Option<f64>, zero_is_inherited: bool) -> serde_json::Value {
+    match value {
+        None => json!("inherited"),
+        Some(0.0) if zero_is_inherited => json!("inherited"),
+        // Not -0.
+        Some(0.0) => json!(0.0),
+        Some(value) => json!(value),
     }
 }
 
@@ -267,7 +297,7 @@ pub fn set_footprint_margin(source: String, margin: Margin, setting: &Setting) -
         source,
         margin.footprint_tokens(),
         comes_before,
-        setting.child(margin),
+        setting.child(margin.name()),
     )
 }
 
@@ -329,8 +359,8 @@ pub(super) fn set_footprint_child(
     apply_edits(source, edits)
 }
 
-/// One value per margin when every edited object agrees, or each distinct one.
-pub fn report(response: &mut serde_json::Value, margin: Margin, observed: Vec<serde_json::Value>) {
+/// One value per setting when every edited object agrees, or each distinct one.
+pub fn report(response: &mut serde_json::Value, name: &str, observed: Vec<serde_json::Value>) {
     let mut distinct: Vec<serde_json::Value> = Vec::new();
     for value in observed {
         if !distinct.contains(&value) {
@@ -339,8 +369,8 @@ pub fn report(response: &mut serde_json::Value, margin: Margin, observed: Vec<se
     }
     match distinct.as_slice() {
         [] => {}
-        [one] => response[margin.name()] = one.clone(),
-        many => response[margin.name()] = json!(many),
+        [one] => response[name] = one.clone(),
+        many => response[name] = json!(many),
     }
 }
 

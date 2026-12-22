@@ -1,5 +1,6 @@
 //! Footprint creation and pad editing tools (`create_footprint`, `edit_footprint_pad`).
 
+use super::pad_copper::{PadCopperObserved, PadCopperRequest};
 use super::{DrillOffsetRequest, footprint_drill_sexp, parse_drill_offset_request};
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::footprint_kicad10;
@@ -1295,6 +1296,10 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
         Ok(margins) => margins,
         Err(refusal) => return Ok(invalid_arg(refusal.field, refusal.reason)),
     };
+    let copper = match PadCopperRequest::from_args(args) {
+        Ok(copper) => copper,
+        Err(refusal) => return Ok(invalid_arg(refusal.field, refusal.reason)),
+    };
     let drill_offset = match args.get("drill_offset").filter(|value| !value.is_null()) {
         Some(value) => match parse_drill_offset_request(value) {
             Ok(request) => Some(request),
@@ -1396,12 +1401,15 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
             ));
         }
     };
-    if let Err(refusal) = solder_margins::refuse_zero_in_older_file(file_version, &margins) {
+    if let Err(refusal) = solder_margins::refuse_zero_in_older_file(file_version, &margins)
+        .and_then(|()| copper.refuse_zero_in_older_file(file_version))
+    {
         return Ok(invalid_arg(refusal.field, refusal.reason));
     }
 
     let mut edits = Vec::new();
     let mut matched_count = 0usize;
+    let mut observed_copper = PadCopperObserved::new();
     let mut observed_margins = vec![Vec::new(); margins.len()];
     let mut observed_zone_connects = Vec::new();
     let mut observed_fabrication_properties = Vec::new();
@@ -1564,12 +1572,18 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
             observed_fabrication_properties.push(observed.as_str());
         }
         for ((margin, setting), observed) in margins.iter().zip(&mut observed_margins) {
-            edited = set_pad_child(edited, margin.name(), setting.child(*margin));
+            edited = set_pad_child(edited, margin.name(), setting.child(margin.name()));
             // Both sides read as KiCad reads them, `current` off the pad as written.
             let written = parse_sexp(&edited).unwrap_or_else(|_| node.clone());
             let read =
                 |pad: &SexpNode| solder_margins::read(pad, *margin, &[margin.name()], file_version);
             observed.push(json!({ "previous": read(&node), "current": read(&written) }));
+        }
+        if !copper.is_empty() {
+            // After the shape edits: the angle KiCad leaves out depends on the shape.
+            edited = copper.apply(edited, file_version)?;
+            let written = parse_sexp(&edited)?;
+            copper.observe(&node, &written, file_version, &mut observed_copper);
         }
         edits.push(SexpEdit::replace(start, end, edited));
         if !match_all {
@@ -1604,7 +1618,10 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
         observed_fabrication_properties,
     );
     for ((margin, _), observed) in margins.iter().zip(observed_margins) {
-        solder_margins::report(&mut response, *margin, observed);
+        solder_margins::report(&mut response, margin.name(), observed);
+    }
+    for (name, observed) in observed_copper {
+        solder_margins::report(&mut response, name, observed);
     }
     for (key, observed) in [
         ("roundrect_rratio", observed_ratios),
@@ -1996,6 +2013,8 @@ const PAD_CHILD_ORDER: &[&str] = &[
     "clearance",
     "zone_connect",
     "thermal_bridge_width",
+    // Read as thermal_bridge_width, never written by KiCad 10.
+    "thermal_width",
     "thermal_bridge_angle",
     "thermal_gap",
     "options",
@@ -2025,7 +2044,7 @@ pub fn set_pad_fabrication_property(pad_block: String, property: PadFabricationP
 
 /// Make `child` the pad's only `head` child, or remove every `head` child
 /// when it is `None`. `head` must be in `PAD_CHILD_ORDER`.
-fn set_pad_child(pad_block: String, head: &str, child: Option<String>) -> String {
+pub(super) fn set_pad_child(pad_block: String, head: &str, child: Option<String>) -> String {
     let position = PAD_CHILD_ORDER
         .iter()
         .position(|&known| known == head)

@@ -5,6 +5,7 @@
 
 mod footprint_ops;
 mod lib_tables;
+mod pad_copper;
 mod search_and_info;
 mod symbol_ops;
 
@@ -44,6 +45,7 @@ pub use lib_tables::{
 use lib_tables::{handle_list_footprint_libraries, handle_list_symbol_libraries};
 #[cfg(any(test, feature = "test-support"))]
 pub use lib_tables::{project_root_for, quote_lib_table_string};
+use pad_copper::PadLength;
 pub(crate) use search_and_info::resolve_symbol_lib_path;
 pub(crate) use search_and_info::symbol_info;
 use search_and_info::{
@@ -470,7 +472,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "edit_footprint_pad",
-            "Edit the size, shape, corner ratio, chamfered corners, custom shape, position, drill, drill offset, layers, zone connection, fabrication property, or solder mask and paste margins of a pad in an existing .kicad_mod footprint file. Each margin, the corner ratio, the chamfer, the drill offset and the layers are reported with their previous and current value; a custom shape is reported as read back from the pad as written.",
+            "Edit the size, shape, corner ratio, chamfered corners, custom shape, position, drill, drill offset, layers, zone connection, fabrication property, solder mask and paste margins, copper clearance, or thermal relief width, gap and angle of a pad in an existing .kicad_mod footprint file. Each margin, the clearance, each thermal setting, the corner ratio, the chamfer, the drill offset and the layers are reported with their previous and current value; a custom shape is reported as read back from the pad as written.",
             json!({
                 "type": "object",
                 "properties": {
@@ -516,7 +518,11 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     },
                     "solder_mask_margin": solder_margins::Margin::Mask.schema("pad"),
                     "solder_paste_margin": solder_margins::Margin::Paste.schema("pad"),
-                    "solder_paste_margin_ratio": solder_margins::Margin::PasteRatio.schema("pad")
+                    "solder_paste_margin_ratio": solder_margins::Margin::PasteRatio.schema("pad"),
+                    "clearance": PadLength::Clearance.schema(),
+                    "thermal_bridge_width": PadLength::ThermalBridgeWidth.schema(),
+                    "thermal_gap": PadLength::ThermalGap.schema(),
+                    "thermal_bridge_angle": pad_copper::angle_schema()
                 },
                 "required": ["footprint_path", "pad_number"]
             }),

@@ -866,6 +866,240 @@ async fn a_pad_margin_that_is_not_a_number_is_refused_on_its_argument() {
     }
 }
 
+// KiCad 10.0.9 wrote these; provenance in
+// tests/fixtures/pad_clearance_thermal_kicad10.README.md.
+const COPPER_EP: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/pad_clearance_thermal_kicad10.kicad_mod"
+);
+const COPPER_EP_ZERO: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/pad_clearance_thermal_zero_kicad10.kicad_mod"
+);
+const COPPER_CIRCLE_90: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/pad_thermal_angle_circle_kicad10.kicad_mod"
+);
+
+/// The text without UUIDs, in LF: KiCad wrote the older fixtures on Windows.
+fn lf_without_uuids(text: &str) -> String {
+    solder_margins::without_uuids(&text.replace("\r\n", "\n"))
+}
+
+#[tokio::test]
+async fn edit_footprint_pad_writes_clearance_and_thermal_settings_as_kicad_does() {
+    let set = json!({
+        "zone_connect": "thermal", "clearance": 0.3, "thermal_bridge_width": 0.4,
+        "thermal_gap": 0.25, "thermal_bridge_angle": 45
+    });
+    let zero = json!({
+        "zone_connect": "thermal", "clearance": 0, "thermal_bridge_width": 0,
+        "thermal_gap": 0, "thermal_bridge_angle": 0
+    });
+    // 90 is KiCad's own angle for a rect pad, so it writes none.
+    let removed = json!({
+        "zone_connect": "solid", "clearance": "inherited", "thermal_bridge_width": "inherited",
+        "thermal_gap": "inherited", "thermal_bridge_angle": 90
+    });
+    for (case, source, settings, kicad) in [
+        ("set", MARGINS_NONE, &set, COPPER_EP),
+        ("set to 0", MARGINS_NONE, &zero, COPPER_EP_ZERO),
+        ("replaced by 0", COPPER_EP, &zero, COPPER_EP_ZERO),
+        ("0 replaced", COPPER_EP_ZERO, &set, COPPER_EP),
+        ("removed", COPPER_EP, &removed, MARGINS_NONE),
+        ("nothing to remove", MARGINS_NONE, &removed, MARGINS_NONE),
+    ] {
+        let mut arguments = settings.clone();
+        arguments["pad_number"] = json!("9");
+        let (body, written) = edit_margins(source, arguments).await;
+        assert_eq!(body["updated_count"], 1, "{case}: {body}");
+        assert_eq!(
+            lf_without_uuids(&written),
+            lf_without_uuids(kicad),
+            "{case}: the pad must match KiCad's and nothing else may change"
+        );
+    }
+}
+
+/// KiCad leaves out 45 on a circle pad and 90 on a rect one, so the shape the
+/// call leaves the pad with decides, a custom pad's anchor included.
+#[tokio::test]
+async fn a_thermal_angle_is_left_out_when_it_is_kicads_default_for_the_shape() {
+    let (body, written) = edit_margins(
+        ZONE_CONNECT_SOLID,
+        json!({ "pad_number": "1", "match_all": true, "thermal_bridge_angle": 90 }),
+    )
+    .await;
+    assert_eq!(
+        body["thermal_bridge_angle"],
+        json!({ "previous": 45.0, "current": 90.0 })
+    );
+    assert_eq!(
+        lf_without_uuids(&written),
+        lf_without_uuids(COPPER_CIRCLE_90)
+    );
+    let (_, back) = edit_margins(
+        &written,
+        json!({ "pad_number": "1", "match_all": true, "thermal_bridge_angle": 45 }),
+    )
+    .await;
+    assert_eq!(back, ZONE_CONNECT_SOLID);
+
+    let custom = |anchor: &str| {
+        json!({ "anchor": anchor, "primitives": [
+            { "type": "circle", "center": { "x": 0, "y": 0 }, "radius_mm": 1, "stroke_width_mm": 0, "fill": "solid" }
+        ] })
+    };
+    for (shape, custom_shape, angle, written_angle) in [
+        ("circle", None, 45, None),
+        ("circle", None, 90, Some("(thermal_bridge_angle 90)")),
+        ("oval", None, 90, None),
+        ("custom", Some(custom("circle")), 45, None),
+        (
+            "custom",
+            Some(custom("rect")),
+            45,
+            Some("(thermal_bridge_angle 45)"),
+        ),
+        ("custom", Some(custom("rect")), 90, None),
+    ] {
+        let mut arguments =
+            json!({ "pad_number": "9", "shape": shape, "thermal_bridge_angle": angle });
+        if let Some(custom_shape) = custom_shape {
+            arguments["custom_shape"] = custom_shape;
+        }
+        let (body, written) = edit_margins(MARGINS_NONE, arguments).await;
+        assert_eq!(body["updated_count"], 1, "{shape} {angle}: {body}");
+        assert_eq!(
+            body["thermal_bridge_angle"],
+            json!({ "previous": 90.0, "current": f64::from(angle) }),
+            "{shape}"
+        );
+        let found = written
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("(thermal_bridge_angle"));
+        assert_eq!(found, written_angle, "{shape} {angle}");
+    }
+}
+
+/// Up to format 20211014 KiCad gives a custom pad 90 when the file names no
+/// angle, and from 20211015 the angle of its circle anchor, 45.
+#[tokio::test]
+async fn a_custom_pads_default_thermal_angle_depends_on_the_file_format() {
+    // KiCad wrote it; its pads have a circle anchor and no angle.
+    const VQFN20: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn20_kicad10.kicad_mod"
+    );
+    for (version, default, other) in [("20211014", 90, 45), ("20211015", 45, 90)] {
+        let source = VQFN20.replace("(version 20260206)", &format!("(version {version})"));
+        assert_ne!(source, VQFN20);
+        let edit = |text: String, angle: i32| async move {
+            edit_margins(
+                &text,
+                json!({ "pad_number": "1", "thermal_bridge_angle": angle }),
+            )
+            .await
+        };
+        let pair = |previous: i32, current: i32| json!({ "previous": f64::from(previous), "current": f64::from(current) });
+
+        let (body, written) = edit(source.clone(), default).await;
+        assert_eq!(body["thermal_bridge_angle"], pair(default, default));
+        assert_eq!(written, source, "{version}: the default is left out");
+
+        let (body, written) = edit(source.clone(), other).await;
+        assert_eq!(body["thermal_bridge_angle"], pair(default, other));
+        let child = format!("(thermal_bridge_angle {other})");
+        assert_eq!(written.matches(&child).count(), 1, "{version}: {written}");
+
+        let (body, written) = edit(written, default).await;
+        assert_eq!(body["thermal_bridge_angle"], pair(other, default));
+        assert_eq!(written, source, "{version}: back to the default");
+    }
+}
+
+/// Up to format 20240201 KiCad reads a pad clearance of 0 as "inherited", but
+/// keeps a thermal width or gap of 0.
+#[tokio::test]
+async fn only_a_clearance_of_zero_is_refused_in_an_older_file() {
+    let older = COPPER_EP_ZERO.replace("(version 20260206)", "(version 20240201)");
+    let (body, written) = edit_margins(&older, json!({ "pad_number": "9", "clearance": 0 })).await;
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "clearance", "{body}");
+    assert_eq!(written, older);
+
+    let (body, written) = edit_margins(
+        &older,
+        json!({
+            "pad_number": "9", "clearance": "inherited",
+            "thermal_bridge_width": 0, "thermal_gap": 0
+        }),
+    )
+    .await;
+    assert_eq!(
+        body["clearance"],
+        json!({ "previous": "inherited", "current": "inherited" })
+    );
+    for field in ["thermal_bridge_width", "thermal_gap"] {
+        assert_eq!(body[field], json!({ "previous": 0.0, "current": 0.0 }));
+    }
+    assert_eq!(written, older.replace("\n\t\t(clearance 0)", ""));
+}
+
+#[tokio::test]
+async fn setting_the_thermal_width_replaces_the_legacy_token() {
+    let legacy = COPPER_EP.replace("(thermal_bridge_width 0.4)", "(thermal_width 0.4)");
+    let (body, written) = edit_margins(
+        &legacy,
+        json!({ "pad_number": "9", "thermal_bridge_width": 0.4 }),
+    )
+    .await;
+    assert_eq!(
+        body["thermal_bridge_width"],
+        json!({ "previous": 0.4, "current": 0.4 })
+    );
+    assert_eq!(written, COPPER_EP);
+    let (_, written) = edit_margins(
+        &legacy,
+        json!({ "pad_number": "9", "thermal_bridge_width": "inherited" }),
+    )
+    .await;
+    assert_eq!(
+        written,
+        COPPER_EP.replace("\n\t\t(thermal_bridge_width 0.4)", "")
+    );
+}
+
+#[tokio::test]
+async fn a_bad_clearance_or_thermal_setting_is_refused_on_its_argument() {
+    for (field, value) in [
+        ("clearance", json!(-0.1)),
+        ("clearance", json!(null)),
+        ("thermal_bridge_width", json!(-0.0000001)),
+        ("thermal_bridge_width", json!("0.4")),
+        ("thermal_gap", json!(2200)),
+        ("thermal_gap", json!("none")),
+        ("thermal_bridge_angle", json!(-45)),
+        ("thermal_bridge_angle", json!(360.1)),
+        ("thermal_bridge_angle", json!("inherited")),
+        ("thermal_bridge_angle", json!(null)),
+    ] {
+        let (body, written) =
+            edit_margins(MARGINS_NONE, json!({ "pad_number": "9", field: value })).await;
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{value}: {body}");
+        assert_eq!(body["error"]["field"], field, "{value}: {body}");
+        assert_eq!(written, MARGINS_NONE);
+    }
+}
+
+#[tokio::test]
+async fn a_thermal_angle_is_rounded_as_reported() {
+    let (body, written) = edit_margins(
+        MARGINS_NONE,
+        json!({ "pad_number": "9", "thermal_bridge_angle": 22.500049 }),
+    )
+    .await;
+    assert_eq!(body["thermal_bridge_angle"]["current"], 22.5);
+    assert!(written.contains("(thermal_bridge_angle 22.5)"));
+}
+
 // KiCad 10.0.6 wrote every one of these; provenance in
 // tests/fixtures/pad_fabrication_property_kicad10.README.md.
 const PAD_PROP_MECHANICAL: &str = include_str!(
