@@ -3340,40 +3340,6 @@ async fn stage5_export_manufacturing_package_discloses_mixed_provenance() {
         pkg_fab_only["source_evidence"].get("schematic").is_none(),
         "fabrication-only export must not attach schematic evidence: {pkg_fab_only}"
     );
-
-    // Assembly enabled without a schematic reports schematic and bom as unavailable.
-    let pkg_no_sch = body_of(
-        &scene
-            .call_with(
-                "export_manufacturing_package",
-                json!({
-                    "board": board_str,
-                    "output_dir": out.join("asm-no-sch").to_string_lossy(),
-                    "fab_house": "generic",
-                    "include_assembly": true,
-                }),
-            )
-            .await,
-    );
-    assert_eq!(
-        pkg_no_sch["sources"]["schematic"],
-        json!("unavailable"),
-        "{pkg_no_sch}"
-    );
-    assert_eq!(
-        pkg_no_sch["sources"]["bom"],
-        json!("unavailable"),
-        "{pkg_no_sch}"
-    );
-    assert_eq!(
-        pkg_no_sch["sources"]["positions"],
-        json!("kicad_cli"),
-        "{pkg_no_sch}"
-    );
-    assert!(
-        pkg_no_sch["source_evidence"].get("schematic").is_none(),
-        "assembly without schematic must not attach schematic evidence: {pkg_no_sch}"
-    );
 }
 
 /// `run_design_review` discloses per-domain `source_evidence.schematic`

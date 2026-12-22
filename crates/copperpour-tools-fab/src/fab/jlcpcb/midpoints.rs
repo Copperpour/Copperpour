@@ -565,6 +565,8 @@ mod tests {
                 "../../../../copperpour-core/tests/fixtures/jlcpcb_midpoints/midpoints.kicad_pcb"
             );
             std::fs::write(&board, before).unwrap();
+            let schematic = board.with_extension("kicad_sch");
+            std::fs::write(&schematic, SCHEMATIC).unwrap();
             let output = dir.path().join("package");
             let mock = fixture_server(&board, mode);
             let handler = crate::test_handler(ServerConfig {
@@ -582,17 +584,28 @@ mod tests {
                 .handle_message(serde_json::json!({
                     "jsonrpc": "2.0", "id": 667, "method": "tools/call",
                     "params": {"name": "export_manufacturing_package", "arguments": {
-                        "board": board, "output_dir": output, "fab_house": "jlcpcb"
+                        "board": board, "output_dir": output, "fab_house": "jlcpcb",
+                        "schematic": schematic
                     }}
                 }))
                 .await
                 .unwrap();
             let result = response.result.unwrap();
             assert_eq!(result["isError"], true, "{mode}: {result}");
+            // The live board's refusal, not one for a missing input (#1571).
+            let text = result["content"][0]["text"].as_str().unwrap();
+            assert!(!text.contains("invalid_argument"), "{mode}: {text}");
+            assert!(!text.contains("file_not_found"), "{mode}: {text}");
             assert!(!output.exists(), "{mode}: refusal must not create output");
             assert_eq!(std::fs::read_to_string(&board).unwrap(), before);
         }
     }
+
+    /// A schematic KiCad saved, for a package that needs one: the stand-in
+    /// kicad-cli never reads it.
+    const SCHEMATIC: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/pin_net_names_sub_kicad10.kicad_sch"
+    );
 
     /// The JLCPCB package of this fixture's board, saved as
     /// `<stem>.kicad_pcb`, through `handle_message` at `limit` 1: the
@@ -600,7 +613,7 @@ mod tests {
     /// writes one Gerber per requested layer and a drill file, named from
     /// the board, copies KiCad's own position export of the fixture, and
     /// writes a BOM naming its eleven parts, as the fixture has no
-    /// schematic. Unix only: the stand-in is a shell script.
+    /// schematic of its own. Unix only: the stand-in is a shell script.
     #[cfg(unix)]
     async fn served_package(dir: &std::path::Path, stem: &str) -> (String, std::path::PathBuf) {
         served_package_in(dir, stem, "good").await
@@ -624,6 +637,7 @@ mod tests {
             ),
         )
         .unwrap();
+        std::fs::write(board.with_extension("kicad_sch"), SCHEMATIC).unwrap();
         let positions = dir.join("positions.csv");
         let all_positions = include_str!(
             "../../../../copperpour-core/tests/fixtures/jlcpcb_midpoints/positions.csv"
@@ -903,6 +917,11 @@ mod tests {
         let (text, output) = served_package_in(dir.path(), "midpoints", "hand-fitted").await;
         let body: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(body["complete"], false, "{body:#}");
+        assert_eq!(
+            body["error"]["reason"],
+            "the package is incomplete (failed: hand_fitted_bom, bom_cpl_mismatch): \
+             resolve its warnings and export again"
+        );
         let warnings = body["warnings"].as_array().unwrap();
         assert!(
             warnings.iter().any(|warning| warning
@@ -933,6 +952,11 @@ mod tests {
         let (text, output) = served_package(dir.path(), &stem).await;
         let body: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(body["complete"], false, "{body:#}");
+        assert_eq!(
+            body["error"]["reason"],
+            "the package is incomplete (failed: orientation_evidence): \
+             resolve its warnings and export again"
+        );
         // The one warning, so it alone makes the package incomplete.
         let warnings = body["warnings"].as_array().unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:#?}");
