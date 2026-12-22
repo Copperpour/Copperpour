@@ -175,24 +175,75 @@ pub(super) fn locked_routing(
 /// representable rule area as one keep-out (`keepout`, `wire_keepout`, or
 /// `via_keepout`) per copper layer it covers. A pour/pad/footprint-only rule
 /// area is recorded as `FillOnly` and written to no DSN keep-out. Anything
-/// those cannot express without approximation is refused: a zone inside a
-/// footprint, a copper zone without a net, placement zones, an outline with a
-/// cutout, an arc edge, or a layer off the copper stack.
+/// those cannot express without approximation is refused: a copper zone inside
+/// a footprint, a copper zone without a net, placement zones, an outline with
+/// a cutout, an arc edge, or a layer off the copper stack. Footprint rule areas
+/// (such as an RF module's antenna keep-out) are exported alongside board rule
+/// areas, intersecting canonical copper layers with the board's copper stack.
 pub(super) fn board_zones_and_rule_areas(
     tree: &SexpNode,
     net_table: &BTreeMap<String, String>,
     copper_layers: &[String],
 ) -> Result<(Vec<CopperZoneModel>, Vec<RuleAreaModel>)> {
-    for footprint in tree.find_all("footprint") {
-        if !footprint.find_all("zone").is_empty() {
-            let reference = footprint.property_value("Reference").unwrap_or("?");
-            return Err(profile_refusal(format!(
-                "unsupported routing profile: footprint {reference} contains a zone"
-            )));
-        }
-    }
+    let zones_in_footprint_frame = copperpour_sexp::board::footprint_zones_in_footprint_frame(tree);
     let mut zones = Vec::new();
     let mut rule_areas = Vec::new();
+    for footprint in tree.find_all("footprint") {
+        let fp_zones = footprint.find_all("zone");
+        if fp_zones.is_empty() {
+            continue;
+        }
+        let reference = footprint.property_value("Reference").unwrap_or("?");
+        let placement = if zones_in_footprint_frame {
+            Some(
+                copperpour_sexp::board::footprint_placement(footprint).map_err(|error| {
+                    profile_refusal(format!(
+                        "unsupported routing profile: footprint {reference} placement: {error}"
+                    ))
+                })?,
+            )
+        } else {
+            None
+        };
+        for zone in fp_zones {
+            let is_rule_area = zone.find("keepout").is_some() || zone.find("placement").is_some();
+            if !is_rule_area {
+                return Err(profile_refusal(format!(
+                    "unsupported routing profile: footprint {reference} contains a zone"
+                )));
+            }
+            let name = zone.find_str("name").unwrap_or("");
+            let label = if name.is_empty() {
+                format!("footprint {reference} rule area")
+            } else {
+                format!("footprint {reference} rule area '{name}'")
+            };
+            let covered = footprint_rule_area_copper_layers(zone, &label, copper_layers)?;
+            if let Some(net) = zone
+                .find("net")
+                .and_then(|node| resolve_net(node, net_table))
+            {
+                return Err(profile_refusal(format!(
+                    "unsupported routing profile: {label} cannot belong to net '{net}'"
+                )));
+            }
+            let kind = rule_area_kind(zone, &label)?;
+            let outline = if let Some(placement) = placement {
+                footprint_zone_straight_outline(zone, &label, placement)?
+            } else {
+                zone_straight_outline(zone, &label, None, exact_rule_area_um)?
+            };
+            if covered.is_empty() {
+                continue;
+            }
+            rule_areas.push(RuleAreaModel {
+                label,
+                kind,
+                layers: covered,
+                outline,
+            });
+        }
+    }
     for zone in tree.find_all("zone") {
         let name = zone.find_str("name").unwrap_or("");
         let is_rule_area = zone.find("keepout").is_some() || zone.find("placement").is_some();
@@ -249,6 +300,58 @@ fn zone_copper_layers(
     label: &str,
     copper_layers: &[String],
 ) -> Result<Vec<String>> {
+    let named = raw_zone_layer_names(zone, label)?;
+    if named == ["*.Cu"] {
+        return Ok(copper_layers.to_vec());
+    }
+    if let Some(layer) = named.iter().find(|name| !copper_layers.contains(name)) {
+        return Err(profile_refusal(format!(
+            "unsupported routing profile: {label} is on '{layer}', which is not a copper layer of the board"
+        )));
+    }
+    if named.iter().collect::<BTreeSet<_>>().len() != named.len() {
+        bail!("{label} repeats a layer");
+    }
+    Ok(copper_layers
+        .iter()
+        .filter(|layer| named.contains(layer))
+        .cloned()
+        .collect())
+}
+
+/// Footprint rule areas (such as KiCad's stock `RF_Module:ESP32-S3-WROOM-1`
+/// antenna keep-out) often enumerate all 32 canonical copper layers (`F.Cu`,
+/// `B.Cu`, `In1.Cu`..`In30.Cu`) because the library footprint does not know the
+/// board's layer count. Refuse non-copper/non-canonical names and intersect
+/// canonical copper layers with the board's enabled copper stack.
+fn footprint_rule_area_copper_layers(
+    zone: &SexpNode,
+    label: &str,
+    copper_layers: &[String],
+) -> Result<Vec<String>> {
+    let named = raw_zone_layer_names(zone, label)?;
+    if named == ["*.Cu"] {
+        return Ok(copper_layers.to_vec());
+    }
+    if let Some(layer) = named.iter().find(|name| {
+        !copperpour_sexp::layers::is_copper_name(name)
+            || !copperpour_sexp::layers::is_canonical_name(name)
+    }) {
+        return Err(profile_refusal(format!(
+            "unsupported routing profile: {label} is on '{layer}', which is not a copper layer of the board"
+        )));
+    }
+    if named.iter().collect::<BTreeSet<_>>().len() != named.len() {
+        bail!("{label} repeats a layer");
+    }
+    Ok(copper_layers
+        .iter()
+        .filter(|layer| named.contains(layer))
+        .cloned()
+        .collect())
+}
+
+fn raw_zone_layer_names(zone: &SexpNode, label: &str) -> Result<Vec<String>> {
     let named = match (zone.find("layer"), zone.find("layers")) {
         (Some(layer), None) => layer
             .get(1)
@@ -268,22 +371,81 @@ fn zone_copper_layers(
     if named.is_empty() {
         bail!("{label} has no layer");
     }
-    if named == ["*.Cu"] {
-        return Ok(copper_layers.to_vec());
+    Ok(named)
+}
+
+/// Place a KiCad 10.99+ footprint-frame rule-area outline into board-space
+/// Specctra micrometres (`-y` Y-up), using exact integer arithmetic on quarter
+/// turns so whole-micrometre vertices never suffer trig rounding drift.
+fn footprint_zone_straight_outline(
+    zone: &SexpNode,
+    label: &str,
+    (fx, fy, rot): (f64, f64, f64),
+) -> Result<Vec<(i64, i64)>> {
+    let polygons = zone.find_all("polygon");
+    if polygons.is_empty() {
+        bail!("{label} has no polygon outline");
     }
-    if let Some(layer) = named.iter().find(|name| !copper_layers.contains(name)) {
+    if polygons.len() != 1 {
         return Err(profile_refusal(format!(
-            "unsupported routing profile: {label} is on '{layer}', which is not a copper layer of the board"
+            "unsupported routing profile: {label} has {} outlines; an outline with a cutout is not exported",
+            polygons.len()
         )));
     }
-    if named.iter().collect::<BTreeSet<_>>().len() != named.len() {
-        bail!("{label} repeats a layer");
+    let points = polygons[0]
+        .find("pts")
+        .and_then(SexpNode::children)
+        .with_context(|| format!("{label} outline has no points"))?;
+    let quarter_turn = (rot / 90.0).fract().abs() < 1e-12;
+    let origin_um = if quarter_turn {
+        Some((
+            exact_rule_area_um(Some(fx), &format!("{label} footprint x"))?,
+            exact_rule_area_um(Some(fy), &format!("{label} footprint y"))?,
+        ))
+    } else {
+        None
+    };
+    let mut outline = Vec::with_capacity(points.len());
+    for point in points.iter().skip(1) {
+        if point.head() != Some("xy") {
+            return Err(profile_refusal(format!(
+                "unsupported routing profile: {label} outline has a '{}' point; only straight edges are exported",
+                point.head().unwrap_or("?")
+            )));
+        }
+        let (bx, by) = if let Some((fx_um, fy_um)) = origin_um {
+            let lx_um = exact_rule_area_um(point.get_f64(1), &format!("{label} x"))?;
+            let ly_um = exact_rule_area_um(point.get_f64(2), &format!("{label} y"))?;
+            let (dx, dy) = match (rot.rem_euclid(360.0) / 90.0).round() as i32 % 4 {
+                0 => (lx_um, ly_um),
+                1 => (ly_um, -lx_um),
+                2 => (-lx_um, -ly_um),
+                _ => (-ly_um, lx_um),
+            };
+            let bx = fx_um
+                .checked_add(dx)
+                .context("zone x is outside the supported coordinate range")?;
+            let by = fy_um
+                .checked_add(dy)
+                .context("zone y is outside the supported coordinate range")?;
+            (bx, by)
+        } else {
+            let lx = finite_number(point.get_f64(1), &format!("{label} x"))?;
+            let ly = finite_number(point.get_f64(2), &format!("{label} y"))?;
+            let (bx_mm, by_mm) = copperpour_sexp::geometry::transform_pad(lx, ly, fx, fy, rot);
+            let bx = exact_rule_area_um(Some(bx_mm), &format!("{label} x"))?;
+            let by = exact_rule_area_um(Some(by_mm), &format!("{label} y"))?;
+            (bx, by)
+        };
+        let y = by
+            .checked_neg()
+            .context("zone y is outside the supported coordinate range")?;
+        outline.push((bx, y));
     }
-    Ok(copper_layers
-        .iter()
-        .filter(|layer| named.contains(layer))
-        .cloned()
-        .collect())
+    if outline.iter().collect::<BTreeSet<_>>().len() < 3 {
+        bail!("{label} outline has fewer than three distinct points");
+    }
+    Ok(outline)
 }
 
 fn zone_straight_outline(

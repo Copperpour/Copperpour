@@ -7212,13 +7212,13 @@ fn rule_areas_that_keepouts_cannot_describe_are_refused() {
             "is on 'F.SilkS', which is not a copper layer of the board",
         ),
         (
-            "footprint rule area",
+            "footprint rule area on non-copper layer",
             RULE_AREAS.replacen(
                 "(property \"Reference\" \"J1\"",
-                "(zone (layer \"F.Cu\") (keepout (tracks not_allowed) (vias allowed)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))\n\t\t(property \"Reference\" \"J1\"",
+                "(zone (layer \"F.SilkS\") (keepout (tracks not_allowed) (vias allowed)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))\n\t\t(property \"Reference\" \"J1\"",
                 1,
             ),
-            "footprint J1 contains a zone",
+            "footprint J1 rule area is on 'F.SilkS', which is not a copper layer of the board",
         ),
     ];
     for (name, board, expected) in cases {
@@ -7657,4 +7657,241 @@ fn dsn_comments_are_blanked_where_freerouting_skips_them() {
         };
         assert_eq!(strip_dsn_comments(dsn), expected, "{dsn:?}");
     }
+}
+
+#[test]
+fn footprint_rule_area_exports_keepouts_and_intersects_32_layer_copper_list() {
+    // Stock RF_Module:ESP32-S3-WROOM-1 style keepout listing all 32 copper layers
+    // on a 2-layer board (#1747).
+    let all_32 = (1..=30)
+        .map(|n| format!("\"In{n}.Cu\""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let fp_keepout = format!(
+        "(zone (layers \"F.Cu\" \"B.Cu\" {all_32}) \
+         (keepout (tracks not_allowed) (vias not_allowed) (pads not_allowed) \
+          (copperpour not_allowed) (footprints not_allowed)) \
+         (placement (enabled no) (sheetname \"\")) \
+         (polygon (pts (xy 90 40) (xy 98 40) (xy 98 45) (xy 90 45))))"
+    );
+    let fp_fill_only = "(zone (layer \"F.Cu\") \
+        (keepout (tracks allowed) (vias allowed) (pads allowed) \
+         (copperpour not_allowed) (footprints allowed)) \
+        (polygon (pts (xy 82 40) (xy 86 40) (xy 86 45) (xy 82 45))))";
+    let board = RULE_AREAS.replacen(
+        "(property \"Reference\" \"J1\"",
+        &format!("{fp_keepout}\n\t\t{fp_fill_only}\n\t\t(property \"Reference\" \"J1\""),
+        1,
+    );
+    assert_ne!(board, RULE_AREAS);
+
+    let base = export_dsn(
+        Path::new("board.kicad_pcb"),
+        RULE_AREAS,
+        &native_fixture_rules(),
+    )
+    .unwrap();
+    let exported = export_dsn(
+        Path::new("board.kicad_pcb"),
+        &board,
+        &native_fixture_rules(),
+    )
+    .unwrap();
+    let base_manifest: serde_json::Value = serde_json::from_str(&base.manifest).unwrap();
+    let exp_manifest: serde_json::Value = serde_json::from_str(&exported.manifest).unwrap();
+    let base_rule_areas: Vec<ManifestRuleArea> =
+        serde_json::from_value(base_manifest["rule_areas"].clone()).unwrap();
+    let exp_rule_areas: Vec<ManifestRuleArea> =
+        serde_json::from_value(exp_manifest["rule_areas"].clone()).unwrap();
+    // Two new rule areas in manifest (one Keepout on F.Cu+B.Cu, one FillOnly on F.Cu).
+    assert_eq!(exp_rule_areas.len(), base_rule_areas.len() + 2);
+    assert!(
+        exp_rule_areas.iter().any(|area| {
+            area.kind == RuleAreaKind::Keepout
+                && area.layers == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
+                && area.outline_um
+                    == [
+                        ManifestPointUm {
+                            x_um: 90_000,
+                            y_um: -40_000,
+                        },
+                        ManifestPointUm {
+                            x_um: 98_000,
+                            y_um: -40_000,
+                        },
+                        ManifestPointUm {
+                            x_um: 98_000,
+                            y_um: -45_000,
+                        },
+                        ManifestPointUm {
+                            x_um: 90_000,
+                            y_um: -45_000,
+                        },
+                    ]
+        }),
+        "{:?}",
+        exp_rule_areas
+    );
+    assert!(
+        exported
+            .rule_areas_not_exported
+            .iter()
+            .any(|skipped| skipped.label.contains("footprint J1")),
+        "{:?}",
+        exported.rule_areas_not_exported
+    );
+    // DSN structure gets four additional keepout polygons (F.Cu, In1.Cu, In2.Cu, B.Cu),
+    // not the FillOnly one.
+    assert_eq!(
+        exported.dsn.matches("(keepout \"\"").count(),
+        base.dsn.matches("(keepout \"\"").count() + 4
+    );
+}
+
+#[test]
+fn kicad_10_and_10_99_footprint_rule_area_inventories_match() {
+    let kicad10 = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/footprint_rule_areas_kicad10.kicad_pcb"
+    );
+    let kicad1099 = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/footprint_rule_areas.kicad_pcb"
+    );
+    // R4 sits at -135 deg, so its rotated rule-area vertices fall off the whole-um grid
+    // in both KiCad 10 and KiCad 10.99 and must be refused without rounding.
+    for (name, src) in [("kicad10", kicad10), ("kicad1099", kicad1099)] {
+        let err = board_rule_area_inventory(src).unwrap_err().to_string();
+        assert!(
+            err.contains("footprint R4 rule area") && err.contains("whole-micrometre grid"),
+            "{name}: {err}"
+        );
+    }
+    // Drop non-quarter-turn R3 (150 deg) and R4 (-135 deg) so R1 (0 deg) and R2 (90 deg)
+    // compare directly between KiCad 10 board-space and KiCad 10.99 footprint-frame exports.
+    let quarter_turns_only = |src: &str| {
+        let mut out = src.to_string();
+        let mut ranges: Vec<(usize, usize)> =
+            copperpour_sexp::writer::direct_children_with_tag(src, "kicad_pcb", "footprint")
+                .into_iter()
+                .filter(|&(start, end)| {
+                    src[start..end].contains("(property \"Reference\" \"R3\"")
+                        || src[start..end].contains("(property \"Reference\" \"R4\"")
+                })
+                .collect();
+        ranges.reverse();
+        for (start, end) in ranges {
+            out.replace_range(start..end, "");
+        }
+        out
+    };
+    let inv10 = board_rule_area_inventory(&quarter_turns_only(kicad10)).unwrap();
+    let inv1099 = board_rule_area_inventory(&quarter_turns_only(kicad1099)).unwrap();
+    assert_eq!(inv10.len(), 2);
+    assert_eq!(inv10, inv1099);
+}
+
+#[test]
+fn footprint_rule_area_refusals_and_180_270_footprint_frame_rotations() {
+    // 1. Footprint rule area carrying a net must be refused.
+    let with_net = RULE_AREAS.replacen(
+        "(property \"Reference\" \"J1\"",
+        "(zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (keepout (tracks not_allowed) (vias allowed)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))\n\t\t(property \"Reference\" \"J1\"",
+        1,
+    );
+    let err = export_dsn(
+        Path::new("board.kicad_pcb"),
+        &with_net,
+        &native_fixture_rules(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("footprint J1 rule area") && err.contains("cannot belong to net"),
+        "{err}"
+    );
+
+    // 2. Footprint-frame (version 20260616) arc and cutout refusals + 180/270 rotations.
+    let fp_frame_board = |rot: i32, polygon: &str| {
+        format!(
+            r#"(kicad_pcb (version 20260616) (generator "pcbnew")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (gr_rect (start 0 0) (end 100 100) (layer "Edge.Cuts"))
+  (footprint "Test:FP"
+    (layer "F.Cu")
+    (at 50 40 {rot})
+    (property "Reference" "U1" (at 0 0) (layer "F.SilkS"))
+    (zone
+      (layer "F.Cu")
+      (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour allowed) (footprints allowed))
+      {polygon}
+    )
+  )
+)"#
+        )
+    };
+    let arc_err = board_rule_area_inventory(&fp_frame_board(
+        0,
+        "(polygon (pts (xy 0 0) (arc (start 0 0) (mid 1 1) (end 2 0)) (xy 1 2)))",
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(arc_err.contains("outline has a 'arc' point"), "{arc_err}");
+
+    let cutout_err = board_rule_area_inventory(&fp_frame_board(
+        0,
+        "(polygon (pts (xy 0 0) (xy 4 0) (xy 4 4) (xy 0 4))) (polygon (pts (xy 1 1) (xy 2 1) (xy 2 2)))",
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        cutout_err.contains("has 2 outlines; an outline with a cutout is not exported"),
+        "{cutout_err}"
+    );
+
+    // Local (1, 2) around (50, 40):
+    // - 180° -> board (49, 38) -> Specctra (49_000, -38_000)
+    // - 270° -> board (48, 41) -> Specctra (48_000, -41_000)
+    let inv180 = board_rule_area_inventory(&fp_frame_board(
+        180,
+        "(polygon (pts (xy 1 2) (xy 3 2) (xy 3 5)))",
+    ))
+    .unwrap();
+    assert_eq!(
+        inv180[0].outline_um,
+        [
+            ManifestPointUm {
+                x_um: 49_000,
+                y_um: -38_000
+            },
+            ManifestPointUm {
+                x_um: 47_000,
+                y_um: -38_000
+            },
+            ManifestPointUm {
+                x_um: 47_000,
+                y_um: -35_000
+            },
+        ]
+    );
+    let inv270 = board_rule_area_inventory(&fp_frame_board(
+        270,
+        "(polygon (pts (xy 1 2) (xy 3 2) (xy 3 5)))",
+    ))
+    .unwrap();
+    assert_eq!(
+        inv270[0].outline_um,
+        [
+            ManifestPointUm {
+                x_um: 48_000,
+                y_um: -41_000
+            },
+            ManifestPointUm {
+                x_um: 48_000,
+                y_um: -43_000
+            },
+            ManifestPointUm {
+                x_um: 45_000,
+                y_um: -43_000
+            },
+        ]
+    );
 }
