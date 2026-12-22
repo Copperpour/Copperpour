@@ -20,10 +20,6 @@ A move, turn or placement that would have to change a zone's or point's
 coordinate it cannot read as a number is now refused, and the board is not
 changed. Arguments and response fields do not change.
 
-A reference point is still not mirrored to the other side when `flip_component`
-flips the footprint in a closed board, or `place_component` places it on `B.Cu`
-(#1763).
-
 A board changed this way by an earlier release still has the misplaced items.
 Open it in KiCad and run `update_footprints_from_library` on its footprints to
 put the library's rule areas and points back.

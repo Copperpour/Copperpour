@@ -1,0 +1,954 @@
+(kicad_pcb
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(general
+		(thickness 1.6)
+		(legacy_teardrops no)
+	)
+	(paper "A4")
+	(layers
+		(0 "F.Cu" signal)
+		(2 "B.Cu" signal)
+		(9 "F.Adhes" user "F.Adhesive")
+		(11 "B.Adhes" user "B.Adhesive")
+		(13 "F.Paste" user)
+		(15 "B.Paste" user)
+		(5 "F.SilkS" user "F.Silkscreen")
+		(7 "B.SilkS" user "B.Silkscreen")
+		(1 "F.Mask" user)
+		(3 "B.Mask" user)
+		(17 "Dwgs.User" user "User.Drawings")
+		(19 "Cmts.User" user "User.Comments")
+		(21 "Eco1.User" user "User.Eco1")
+		(23 "Eco2.User" user "User.Eco2")
+		(25 "Edge.Cuts" user)
+		(27 "Margin" user)
+		(31 "F.CrtYd" user "F.Courtyard")
+		(29 "B.CrtYd" user "B.Courtyard")
+		(35 "F.Fab" user)
+		(33 "B.Fab" user)
+		(39 "User.1" user)
+		(41 "User.2" user)
+		(43 "User.3" user)
+		(45 "User.4" user)
+	)
+	(setup
+		(pad_to_mask_clearance 0)
+		(allow_soldermask_bridges_in_footprints no)
+		(tenting
+			(front yes)
+			(back yes)
+		)
+		(covering
+			(front no)
+			(back no)
+		)
+		(plugging
+			(front no)
+			(back no)
+		)
+		(capping no)
+		(filling no)
+		(pcbplotparams
+			(layerselection 0x00000000_00000000_55555555_5755f5ff)
+			(plot_on_all_layers_selection 0x00000000_00000000_00000000_00000000)
+			(disableapertmacros no)
+			(usegerberextensions no)
+			(usegerberattributes yes)
+			(usegerberadvancedattributes yes)
+			(creategerberjobfile yes)
+			(dashed_line_dash_ratio 12)
+			(dashed_line_gap_ratio 3)
+			(svgprecision 4)
+			(plotframeref no)
+			(mode 1)
+			(useauxorigin no)
+			(pdf_front_fp_property_popups yes)
+			(pdf_back_fp_property_popups yes)
+			(pdf_metadata yes)
+			(pdf_single_document no)
+			(dxfpolygonmode yes)
+			(dxfimperialunits yes)
+			(dxfusepcbnewfont yes)
+			(psnegative no)
+			(psa4output no)
+			(plot_black_and_white yes)
+			(sketchpadsonfab no)
+			(plotpadnumbers no)
+			(hidednponfab no)
+			(sketchdnponfab yes)
+			(crossoutdnponfab yes)
+			(subtractmaskfromsilk no)
+			(outputformat 1)
+			(mirror no)
+			(drillshape 1)
+			(scaleselection 1)
+			(outputdirectory "")
+		)
+	)
+	(footprint "Button_Switch_SMD:SW_DIP_SPSTx01_Slide_Copal_CHS-01A_W5.08mm_P1.27mm_JPin"
+		(layer "F.Cu")
+		(uuid "0a7b25ca-2566-4565-aee5-2e1bed127697")
+		(at 50 60 -30)
+		(descr "SMD 1x-dip-switch SPST Copal_CHS-01A, Slide, row spacing 5.08 mm (200 mils), body size  (see http://www.nidec-copal-electronics.com/e/catalog/switch/chs.pdf), SMD, JPin")
+		(tags "SMD DIP Switch SPST Slide 5.08mm 200mil SMD JPin")
+		(property "Reference" "S2"
+			(at 0 -2.33 -30)
+			(layer "F.SilkS")
+			(uuid "04ec63c2-09dc-4691-88a4-148f685de15e")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "SW_DIP_SPSTx01_Slide_Copal_CHS-01A_W5.08mm_P1.27mm_JPin"
+			(at 0 2.33 -30)
+			(layer "F.Fab")
+			(uuid "db03887e-127d-4aa2-ad31-0209569b8cbc")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 -30)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "75c4cfa2-3303-402a-80d3-44f81b249700")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 -30)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "3b9aa7c1-778a-4184-b630-596fbd7cd38e")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "KiLib_Generator" "button_switch/DIP"
+			(at 0 0 -30)
+			(layer "F.SilkS")
+			(hide yes)
+			(uuid "d8810239-a2b3-4da7-926f-13adc0166018")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(attr smd)
+		(duplicate_pad_numbers_are_jumpers no)
+		(fp_line
+			(start -2.76 1.33)
+			(end -2.76 0.62)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "F.SilkS")
+			(uuid "f94944c9-ea94-4b90-88e0-7b34754b7dd8")
+		)
+		(fp_line
+			(start -2.76 1.33)
+			(end 2.76 1.33)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "F.SilkS")
+			(uuid "e41c42e4-8a7a-4510-83d9-6c3c2d6ce855")
+		)
+		(fp_line
+			(start -3.34 -0.68)
+			(end -2.76 -0.68)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "F.SilkS")
+			(uuid "a3148327-f015-4184-a141-cc0cb3274eb9")
+		)
+		(fp_line
+			(start -2.76 -1.33)
+			(end -2.76 -0.68)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "F.SilkS")
+			(uuid "136a522a-bcd7-4264-af82-76433d9a659c")
+		)
+		(fp_line
+			(start -2.76 -1.33)
+			(end 2.76 -1.33)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "F.SilkS")
+			(uuid "a9d765c7-5c08-4071-800e-b2fbd0697b2f")
+		)
+		(fp_line
+			(start 2.76 1.33)
+			(end 2.76 0.62)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "F.SilkS")
+			(uuid "a3554bdd-cdd2-47e8-b7f3-cfb715e80ef2")
+		)
+		(fp_line
+			(start 2.76 -1.33)
+			(end 2.76 -0.62)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "F.SilkS")
+			(uuid "a7cb9e00-d4a9-447e-b3af-2f8364a53cbc")
+		)
+		(fp_poly
+			(pts
+				(xy -3.59 1.58) (xy 3.59 1.58) (xy 3.59 -1.58) (xy -3.59 -1.58)
+			)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "e1fca9ed-0d5c-4d94-8b3b-d9141188847b")
+		)
+		(fp_line
+			(start -2.7 1.27)
+			(end -2.7 -0.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "F.Fab")
+			(uuid "94f26537-2be0-423c-a675-75bd84ce2237")
+		)
+		(fp_line
+			(start -2.7 -0.27)
+			(end -1.7 -1.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "F.Fab")
+			(uuid "c72ca194-98f9-42b4-bf34-694045696c4a")
+		)
+		(fp_line
+			(start -1.7 -1.27)
+			(end 2.7 -1.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "F.Fab")
+			(uuid "2fdf5896-8393-4835-8234-0b55597addec")
+		)
+		(fp_line
+			(start -0.5 -0.25)
+			(end -0.5 0.25)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "F.Fab")
+			(uuid "fb03cca8-d77b-4848-bb97-50cc4892f93b")
+		)
+		(fp_line
+			(start 2.7 1.27)
+			(end -2.7 1.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "F.Fab")
+			(uuid "68a275e7-7551-4d20-844b-3b08e53cc22b")
+		)
+		(fp_line
+			(start 2.7 -1.27)
+			(end 2.7 1.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "F.Fab")
+			(uuid "8d400e9b-ff15-4f07-adae-e2324bcce6e8")
+		)
+		(fp_poly
+			(pts
+				(xy -1.5 0.25) (xy -0.5 0.25) (xy -0.5 -0.25) (xy -1.5 -0.25)
+			)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(fill yes)
+			(layer "F.Fab")
+			(uuid "b8dfa267-d449-4eb3-9768-867a0e980239")
+		)
+		(fp_poly
+			(pts
+				(xy -1.5 0.25) (xy 1.5 0.25) (xy 1.5 -0.25) (xy -1.5 -0.25)
+			)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.Fab")
+			(uuid "2eaae5d4-cfd4-470f-9b98-85a85bd9d5e4")
+		)
+		(fp_text user "on"
+			(at 0.83 -0.76 -30)
+			(layer "F.Fab")
+			(uuid "1606f97e-9005-43bf-b867-43033c2c3c48")
+			(effects
+				(font
+					(size 0.6 0.6)
+					(thickness 0.09)
+				)
+			)
+		)
+		(fp_text user "${REFERENCE}"
+			(at 2.1 0 60)
+			(layer "F.Fab")
+			(uuid "bc993736-b460-461a-afcb-8772c252a2cd")
+			(effects
+				(font
+					(size 0.6 0.6)
+					(thickness 0.09)
+				)
+			)
+		)
+		(point
+			(at 52.199705 61.27)
+			(size 0.635)
+			(layer "F.Fab")
+			(uuid "5cebf9a1-fdc5-4539-b581-73c016be89b0")
+		)
+		(pad "1" smd roundrect
+			(at -2.54 0 330)
+			(size 1.6 0.76)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "0a1d2b06-da8d-4c8a-aa0e-256a35325fd5")
+		)
+		(pad "2" smd roundrect
+			(at 2.54 0 330)
+			(size 1.6 0.76)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "1dc80658-0c52-4334-bf3a-2481fb17c925")
+		)
+		(embedded_fonts no)
+		(model "${KICAD10_3DMODEL_DIR}/Button_Switch_SMD.3dshapes/SW_DIP_SPSTx01_Slide_Copal_CHS-01A_W5.08mm_P1.27mm_JPin.step"
+			(offset
+				(xyz 0 0 0)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+	)
+	(footprint "Button_Switch_SMD:SW_DIP_SPSTx01_Slide_Copal_CHS-01A_W5.08mm_P1.27mm_JPin"
+		(layer "B.Cu")
+		(uuid "31751469-4b31-4664-9a8d-e74385465509")
+		(at 70 60)
+		(descr "SMD 1x-dip-switch SPST Copal_CHS-01A, Slide, row spacing 5.08 mm (200 mils), body size  (see http://www.nidec-copal-electronics.com/e/catalog/switch/chs.pdf), SMD, JPin")
+		(tags "SMD DIP Switch SPST Slide 5.08mm 200mil SMD JPin")
+		(property "Reference" "S3"
+			(at 0 2.33 180)
+			(layer "B.SilkS")
+			(uuid "24f8516f-1514-44f8-8563-bc539dd65bfd")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify mirror)
+			)
+		)
+		(property "Value" "SW_DIP_SPSTx01_Slide_Copal_CHS-01A_W5.08mm_P1.27mm_JPin"
+			(at 0 -2.33 180)
+			(layer "B.Fab")
+			(uuid "15255490-0ac4-4410-9dd8-4be98fa34182")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify mirror)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 180)
+			(layer "B.Fab")
+			(hide yes)
+			(uuid "14bd3912-7592-4cbe-8133-7b9eece1c7d2")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify mirror)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 180)
+			(layer "B.Fab")
+			(hide yes)
+			(uuid "c86987c2-c544-4753-96db-4f5253fae196")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify mirror)
+			)
+		)
+		(property "KiLib_Generator" "button_switch/DIP"
+			(at 0 0 180)
+			(layer "B.SilkS")
+			(hide yes)
+			(uuid "8fa592ce-7160-47b1-bb2b-24ad85cfd33e")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify mirror)
+			)
+		)
+		(attr smd)
+		(duplicate_pad_numbers_are_jumpers no)
+		(fp_line
+			(start -3.34 0.68)
+			(end -2.76 0.68)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "1d31e514-6e41-493c-9346-51c5e2431994")
+		)
+		(fp_line
+			(start -2.76 -1.33)
+			(end -2.76 -0.62)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "ae2ce9b3-7057-4aff-8a42-c046c7215938")
+		)
+		(fp_line
+			(start -2.76 -1.33)
+			(end 2.76 -1.33)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "8b403330-d914-42cd-96d3-676bd8da82ff")
+		)
+		(fp_line
+			(start -2.76 1.33)
+			(end -2.76 0.68)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "3731ba61-814b-4176-ad76-5495910de456")
+		)
+		(fp_line
+			(start -2.76 1.33)
+			(end 2.76 1.33)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "889e1286-40dc-4b98-ab92-f717b1613cc3")
+		)
+		(fp_line
+			(start 2.76 -1.33)
+			(end 2.76 -0.62)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "982df8c2-308f-441b-800e-a4204eedaa84")
+		)
+		(fp_line
+			(start 2.76 1.33)
+			(end 2.76 0.62)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "6a8f2054-5510-4668-9ca0-6a5991dc6072")
+		)
+		(fp_rect
+			(start -3.59 1.58)
+			(end 3.59 -1.58)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "B.CrtYd")
+			(uuid "a702965a-4488-4faa-bcb3-a76f78a8503c")
+		)
+		(fp_line
+			(start -2.7 -1.27)
+			(end -2.7 0.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "B.Fab")
+			(uuid "d52599bb-1482-4c8c-97b9-931423ac8597")
+		)
+		(fp_line
+			(start -2.7 0.27)
+			(end -1.7 1.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "B.Fab")
+			(uuid "c83a813c-8a63-446c-a9c6-cb93f29ad8de")
+		)
+		(fp_line
+			(start -1.7 1.27)
+			(end 2.7 1.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "B.Fab")
+			(uuid "c1db9dfb-d9b2-400b-8fca-adfb868ec5c4")
+		)
+		(fp_line
+			(start -0.5 0.25)
+			(end -0.5 -0.25)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "B.Fab")
+			(uuid "f78c346c-cc1e-4468-8a36-5324cad3ff24")
+		)
+		(fp_line
+			(start 2.7 -1.27)
+			(end -2.7 -1.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "B.Fab")
+			(uuid "b33699ca-60e8-4694-b93d-4923c07d2f6c")
+		)
+		(fp_line
+			(start 2.7 1.27)
+			(end 2.7 -1.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "B.Fab")
+			(uuid "603edc6e-3171-4c05-94e6-56dc3f4120d3")
+		)
+		(fp_rect
+			(start -1.5 0.25)
+			(end -0.5 -0.25)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(fill yes)
+			(layer "B.Fab")
+			(uuid "f8a200c6-e815-4958-b2fb-5d5cdf1201e7")
+		)
+		(fp_rect
+			(start -1.5 0.25)
+			(end 1.5 -0.25)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(fill no)
+			(layer "B.Fab")
+			(uuid "ed6428d3-dee7-49a5-b93f-aed47c8e267f")
+		)
+		(fp_text user "on"
+			(at 0.83 0.76 180)
+			(layer "B.Fab")
+			(uuid "e1598f32-b029-43cd-8480-fe09e56d2381")
+			(effects
+				(font
+					(size 0.6 0.6)
+					(thickness 0.09)
+				)
+				(justify mirror)
+			)
+		)
+		(fp_text user "${REFERENCE}"
+			(at 2.1 0 90)
+			(layer "B.Fab")
+			(uuid "5e612816-c935-4024-8e6c-2abc45f57572")
+			(effects
+				(font
+					(size 0.6 0.6)
+					(thickness 0.09)
+				)
+				(justify mirror)
+			)
+		)
+		(point
+			(at 72.54 60)
+			(size 0.635)
+			(layer "B.Fab")
+			(uuid "d963ef52-c73f-4f69-8456-8953bdd3b95f")
+		)
+		(pad "1" smd roundrect
+			(at -2.54 0)
+			(size 1.6 0.76)
+			(layers "B.Cu" "B.Mask" "B.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "dc35589b-2c6f-4b2e-97be-cd79e5e44a94")
+		)
+		(pad "2" smd roundrect
+			(at 2.54 0)
+			(size 1.6 0.76)
+			(layers "B.Cu" "B.Mask" "B.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "527515aa-9a78-4f50-bbd0-c1e96683b742")
+		)
+		(embedded_fonts no)
+		(model "${KICAD10_3DMODEL_DIR}/Button_Switch_SMD.3dshapes/SW_DIP_SPSTx01_Slide_Copal_CHS-01A_W5.08mm_P1.27mm_JPin.step"
+			(offset
+				(xyz 0 0 0)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+	)
+	(footprint "Button_Switch_SMD:SW_DIP_SPSTx01_Slide_Copal_CHS-01A_W5.08mm_P1.27mm_JPin"
+		(layer "B.Cu")
+		(uuid "5d88cedb-f7d4-482f-ab27-c771c76920e3")
+		(at 30 60 -90)
+		(descr "SMD 1x-dip-switch SPST Copal_CHS-01A, Slide, row spacing 5.08 mm (200 mils), body size  (see http://www.nidec-copal-electronics.com/e/catalog/switch/chs.pdf), SMD, JPin")
+		(tags "SMD DIP Switch SPST Slide 5.08mm 200mil SMD JPin")
+		(property "Reference" "S1"
+			(at 0 2.33 90)
+			(layer "B.SilkS")
+			(uuid "23e669fc-4acf-437a-836a-6eed187e78d2")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify mirror)
+			)
+		)
+		(property "Value" "SW_DIP_SPSTx01_Slide_Copal_CHS-01A_W5.08mm_P1.27mm_JPin"
+			(at 0 -2.33 90)
+			(layer "B.Fab")
+			(uuid "14ff28c3-e1e5-4deb-b9e0-690f325eb1bd")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify mirror)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 90)
+			(layer "B.Fab")
+			(hide yes)
+			(uuid "ef2a7ea1-9f98-4f1f-8f8e-763255f18c28")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify mirror)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 90)
+			(layer "B.Fab")
+			(hide yes)
+			(uuid "4b98f086-ed2a-4705-9e30-3ebb3a4ac40f")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify mirror)
+			)
+		)
+		(property "KiLib_Generator" "button_switch/DIP"
+			(at 0 0 90)
+			(layer "B.SilkS")
+			(hide yes)
+			(uuid "0c5cf626-8501-4271-81a6-89d4d168df1d")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify mirror)
+			)
+		)
+		(attr smd)
+		(duplicate_pad_numbers_are_jumpers no)
+		(fp_line
+			(start -2.76 1.33)
+			(end 2.76 1.33)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "5cfa3138-857c-4c27-9941-747432c13421")
+		)
+		(fp_line
+			(start -2.76 1.33)
+			(end -2.76 0.68)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "56f9e457-4410-4cf6-9892-f36daf6509f2")
+		)
+		(fp_line
+			(start 2.76 1.33)
+			(end 2.76 0.62)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "a292c580-1fec-4c66-b16a-6c76f85c99ef")
+		)
+		(fp_line
+			(start -3.34 0.68)
+			(end -2.76 0.68)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "d654220a-5ca8-4c93-a067-2aeed0d05c96")
+		)
+		(fp_line
+			(start -2.76 -1.33)
+			(end -2.76 -0.62)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "af730c3e-6188-4080-b11a-a75f3fc8ecf2")
+		)
+		(fp_line
+			(start -2.76 -1.33)
+			(end 2.76 -1.33)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "8e610fd8-0723-4f47-aa56-d2a158ed2c25")
+		)
+		(fp_line
+			(start 2.76 -1.33)
+			(end 2.76 -0.62)
+			(stroke
+				(width 0.12)
+				(type solid)
+			)
+			(layer "B.SilkS")
+			(uuid "fafdf579-1c6a-4515-8fe4-3bae797fa20e")
+		)
+		(fp_rect
+			(start -3.59 1.58)
+			(end 3.59 -1.58)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "B.CrtYd")
+			(uuid "778731aa-9be1-4173-8ab2-245699b66f0c")
+		)
+		(fp_line
+			(start -1.7 1.27)
+			(end 2.7 1.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "B.Fab")
+			(uuid "9e52456f-8a8f-4047-9ff3-16e5ea7be1a2")
+		)
+		(fp_line
+			(start 2.7 1.27)
+			(end 2.7 -1.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "B.Fab")
+			(uuid "ca6c158e-44a3-444a-bbc8-967977a5965a")
+		)
+		(fp_line
+			(start -2.7 0.27)
+			(end -1.7 1.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "B.Fab")
+			(uuid "818461c8-4602-438c-9556-3a1cea09f3c8")
+		)
+		(fp_line
+			(start -0.5 0.25)
+			(end -0.5 -0.25)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "B.Fab")
+			(uuid "d5d02799-1b56-4dd3-a208-d0c16d36bf80")
+		)
+		(fp_line
+			(start -2.7 -1.27)
+			(end -2.7 0.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "B.Fab")
+			(uuid "9e2cbf26-b106-479a-a7ed-3595186ffe20")
+		)
+		(fp_line
+			(start 2.7 -1.27)
+			(end -2.7 -1.27)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "B.Fab")
+			(uuid "a032195a-deb9-40b0-9a83-65fc46b2dfe6")
+		)
+		(fp_rect
+			(start -1.5 0.25)
+			(end -0.5 -0.25)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(fill yes)
+			(layer "B.Fab")
+			(uuid "c21f7db7-03ee-4952-b58f-7759302481ef")
+		)
+		(fp_rect
+			(start -1.5 0.25)
+			(end 1.5 -0.25)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(fill no)
+			(layer "B.Fab")
+			(uuid "97895df8-f763-4143-9768-bb24e38ef189")
+		)
+		(fp_text user "on"
+			(at 0.83 0.76 90)
+			(layer "B.Fab")
+			(uuid "0c7bbe23-424f-4187-b2f5-69c9b3ef19d0")
+			(effects
+				(font
+					(size 0.6 0.6)
+					(thickness 0.09)
+				)
+				(justify mirror)
+			)
+		)
+		(fp_text user "${REFERENCE}"
+			(at 2.1 0 0)
+			(layer "B.Fab")
+			(uuid "b800c519-0114-4974-82b5-75ddb61eea79")
+			(effects
+				(font
+					(size 0.6 0.6)
+					(thickness 0.09)
+				)
+				(justify mirror)
+			)
+		)
+		(point
+			(at 30 62.54)
+			(size 0.635)
+			(layer "B.Fab")
+			(uuid "fdaa96e6-d62e-4ecc-a468-10c5d7eb287b")
+		)
+		(pad "1" smd roundrect
+			(at -2.54 0 270)
+			(size 1.6 0.76)
+			(layers "B.Cu" "B.Mask" "B.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "17c3c13a-3ab4-4bfa-8749-5a68d2791653")
+		)
+		(pad "2" smd roundrect
+			(at 2.54 0 270)
+			(size 1.6 0.76)
+			(layers "B.Cu" "B.Mask" "B.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "602a841b-23dd-4d17-bed0-e1563669ed66")
+		)
+		(embedded_fonts no)
+		(model "${KICAD10_3DMODEL_DIR}/Button_Switch_SMD.3dshapes/SW_DIP_SPSTx01_Slide_Copal_CHS-01A_W5.08mm_P1.27mm_JPin.step"
+			(offset
+				(xyz 0 0 0)
+			)
+			(scale
+				(xyz 1 1 1)
+			)
+			(rotate
+				(xyz 0 0 0)
+			)
+		)
+	)
+	(embedded_fonts no)
+)

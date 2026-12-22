@@ -5,6 +5,7 @@ usage: python3 -I generate.py <KiCad footprint library folder> <new out folder>
 before.kicad_pcb  footprints that own rule areas, a filled copper zone or a (point ...)
 after.kicad_pcb   before.kicad_pcb, loaded again, each footprint moved, turned or both
 placed.kicad_pcb  the three library footprints added to an empty board on F.Cu
+flipped.kicad_pcb the footprints of before.kicad_pcb with a (point ...), each flipped
 """
 import os
 import shutil
@@ -87,3 +88,12 @@ board = pcbnew.BOARD()
 for ref, (part, place) in PLACED.items():
     add(board, ref, part, *place)
 pcbnew.SaveBoard(os.path.join(OUT, "placed.kicad_pcb"), board)
+
+# Last: after board.Remove, this pcbnew loads no more footprints.
+board = pcbnew.LoadBoard(os.path.join(OUT, "before.kicad_pcb"))
+for footprint in list(board.GetFootprints()):
+    if BEFORE_AFTER[footprint.GetReference()][0] is DIP:
+        footprint.Flip(footprint.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
+    else:
+        board.Remove(footprint)
+pcbnew.SaveBoard(os.path.join(OUT, "flipped.kicad_pcb"), board)
