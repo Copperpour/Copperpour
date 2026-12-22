@@ -728,6 +728,45 @@ pub fn net_graph_for(tree: &SexpNode, wires: &[Wire], labels: &[Label]) -> NetGr
     drawn_net_graph_for(tree, wires, labels).into_named_nets()
 }
 
+/// Every connected net group carrying more than one distinct net name, sorted
+/// and deduplicated within each group and across groups.
+pub(crate) fn shorted_net_groups(tree: &SexpNode) -> Vec<Vec<String>> {
+    let wires = copperpour_sexp::schematic::extract_wires(tree);
+    let labels = saved_net_labels(tree);
+    let mut g = net_graph_for(tree, &wires, &labels);
+    let mut root_nets: HashMap<(i64, i64), Vec<String>> = HashMap::new();
+    for (root, label) in label_roots(&mut g, &labels) {
+        root_nets.entry(root).or_default().push(label.net.clone());
+    }
+    let mut groups: Vec<Vec<String>> = root_nets
+        .into_values()
+        .filter_map(|mut nets| {
+            nets.sort();
+            nets.dedup();
+            (nets.len() > 1).then_some(nets)
+        })
+        .collect();
+    groups.sort();
+    groups
+}
+
+/// Shorted net groups introduced or expanded by a write (`before` -> `after`).
+///
+/// A shorted group in `after` is reported when `before` did not already hold
+/// all of its net names in one shorted group, so unrelated pre-existing shorts
+/// stay silent while newly joined or expanded shorts are surfaced.
+pub(crate) fn newly_merged_nets(before: &SexpNode, after: &SexpNode) -> Vec<Vec<String>> {
+    let before_groups = shorted_net_groups(before);
+    shorted_net_groups(after)
+        .into_iter()
+        .filter(|after_group| {
+            !before_groups
+                .iter()
+                .any(|before_group| after_group.iter().all(|name| before_group.contains(name)))
+        })
+        .collect()
+}
+
 pub(super) fn kicad_schematic_mm(mm: f64) -> f64 {
     schematic_coordinate(mm) as f64 / DRAWN_UNITS_PER_MM
 }

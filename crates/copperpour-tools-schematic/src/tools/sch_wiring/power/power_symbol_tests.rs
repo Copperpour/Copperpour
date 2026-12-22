@@ -936,3 +936,154 @@ async fn a_batch_of_pwr_flags_is_numbered_in_the_flg_series() {
         assert_eq!(property, format!("#FLG0{first}"));
     }
 }
+
+#[tokio::test]
+async fn power_and_label_writers_report_newly_merged_nets_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("short.kicad_sch");
+    // Two separate vertical wires and an embedded power:GND symbol so the test
+    // needs no external KiCad library install.
+    std::fs::write(
+        &path,
+        "(kicad_sch\n\
+           (version 20250610)\n\
+           (generator \"copperpour\")\n\
+           (uuid \"11111111-2222-3333-4444-555555555555\")\n\
+           (paper \"A4\")\n\
+           (lib_symbols\n\
+             (symbol \"power:GND\"\n\
+               (power)\n\
+               (property \"Reference\" \"#PWR\" (at 0 -6.35 0) (hide yes))\n\
+               (property \"Value\" \"GND\" (at 0 -3.81 0))\n\
+               (symbol \"GND_0_1\"\n\
+                 (pin power_in line (at 0 0 90) (length 0)\n\
+                   (name \"~\" (effects (font (size 1.27 1.27))))\n\
+                   (number \"1\" (effects (font (size 1.27 1.27))))\n\
+                 )\n\
+               )\n\
+             )\n\
+            (symbol \"Device:R\"\n\
+              (in_bom yes) (on_board yes)\n\
+              (property \"Reference\" \"R\" (at 2.032 0 90))\n\
+              (property \"Value\" \"R\" (at 0 0 90))\n\
+              (symbol \"R_0_1\"\n\
+                (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none)))\n\
+           )\n\
+              (symbol \"R_1_1\"\n\
+                (pin passive line (at 0 3.81 270) (length 1.27) (name \"~\" (effects (font (size 1.27 1.27)))) (number \"1\" (effects (font (size 1.27 1.27)))))\n\
+                (pin passive line (at 0 -3.81 90) (length 1.27) (name \"~\" (effects (font (size 1.27 1.27)))) (number \"2\" (effects (font (size 1.27 1.27)))))\n\
+              )\n\
+            )\n\
+           )\n\
+           (symbol (lib_id \"Device:R\") (at 97.79 50.8 90) (unit 1) (in_bom yes) (on_board yes)\n\
+            (uuid \"bbbbbbbb-0000-0000-0000-000000000001\")\n\
+            (property \"Reference\" \"R1\" (at 97.79 48.26 0) (effects (font (size 1.27 1.27))))\n\
+            (property \"Value\" \"10k\" (at 97.79 53.34 0) (effects (font (size 1.27 1.27))))\n\
+            (pin \"1\" (uuid \"bbbbbbbb-0000-0000-0000-000000000002\"))\n\
+            (pin \"2\" (uuid \"bbbbbbbb-0000-0000-0000-000000000003\"))\n\
+            (instances (project \"short\" (path \"/11111111-2222-3333-4444-555555555555\" (reference \"R1\") (unit 1))))\n\
+           )\n\
+           (wire (pts (xy 50.8 50.8) (xy 50.8 76.2)) (stroke (width 0) (type default)) (uuid \"aaaaaaaa-0000-0000-0000-000000000001\"))\n\
+           (wire (pts (xy 101.6 50.8) (xy 101.6 76.2)) (stroke (width 0) (type default)) (uuid \"aaaaaaaa-0000-0000-0000-000000000002\"))\n\
+           (wire (pts (xy 152.4 50.8) (xy 152.4 76.2)) (stroke (width 0) (type default)) (uuid \"aaaaaaaa-0000-0000-0000-000000000003\"))\n\
+         )\n",
+    )
+    .unwrap();
+
+    let h = handler().await;
+
+    // 1. Clean power symbol on wire 3 produces no merged_nets key.
+    let clean_pwr = serve(
+        &h,
+        "add_power_symbol",
+        &path,
+        json!({ "power_net": "GND", "x": 152.4, "y": 76.2 }),
+    )
+    .await;
+    assert_eq!(clean_pwr["is_error"], json!(false), "{clean_pwr}");
+    assert!(clean_pwr.get("merged_nets").is_none(), "{clean_pwr}");
+
+    // 2. Batch labels SIG_A + SIG_B on wire 1 report the new pair.
+    let batch_short = serve(
+        &h,
+        "batch_add_schematic_net_label",
+        &path,
+        json!({
+            "labels": [
+                { "net": "SIG_A", "x": 50.8, "y": 63.5 },
+                { "net": "SIG_B", "x": 50.8, "y": 55.88 },
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(batch_short["is_error"], json!(false), "{batch_short}");
+    assert_eq!(
+        batch_short["merged_nets"],
+        json!([["SIG_A", "SIG_B"]]),
+        "{batch_short}"
+    );
+
+    // 3. Adding GND on wire 1 expands the shorted group and reports all three.
+    let power_short = serve(
+        &h,
+        "add_power_symbol",
+        &path,
+        json!({ "power_net": "GND", "x": 50.8, "y": 76.2 }),
+    )
+    .await;
+    assert_eq!(power_short["is_error"], json!(false), "{power_short}");
+    assert_eq!(
+        power_short["merged_nets"],
+        json!([["GND", "SIG_A", "SIG_B"]]),
+        "{power_short}"
+    );
+
+    // 4. Adding one label SIG_C on wire 2 stays silent despite the pre-existing short on wire 1.
+    let clean_label = serve(
+        &h,
+        "add_schematic_net_label",
+        &path,
+        json!({ "net": "SIG_C", "x": 101.6, "y": 63.5 }),
+    )
+    .await;
+    assert_eq!(clean_label["is_error"], json!(false), "{clean_label}");
+    assert!(clean_label.get("merged_nets").is_none(), "{clean_label}");
+
+    // 5. Adding SIG_D on wire 2 reports only the newly shorted pair.
+    let label_short = serve(
+        &h,
+        "add_schematic_net_label",
+        &path,
+        json!({ "net": "SIG_D", "x": 101.6, "y": 55.88 }),
+    )
+    .await;
+    assert_eq!(label_short["is_error"], json!(false), "{label_short}");
+    assert_eq!(
+        label_short["merged_nets"],
+        json!([["SIG_C", "SIG_D"]]),
+        "{label_short}"
+    );
+
+    // 6. batch_add_power_symbol tying R1 pin 2 (at 101.6, 50.8 on wire 2) to GND
+    //    expands wire 2's shorted group and reports all three.
+    let batch_pwr_short = serve(
+        &h,
+        "batch_add_power_symbol",
+        &path,
+        json!({
+            "power_net": "GND",
+            "pins": [{ "reference": "R1", "pin_number": "2" }],
+        }),
+    )
+    .await;
+    assert_eq!(
+        batch_pwr_short["is_error"],
+        json!(false),
+        "{batch_pwr_short}"
+    );
+    assert_eq!(
+        batch_pwr_short["merged_nets"],
+        json!([["GND", "SIG_A", "SIG_B", "SIG_C", "SIG_D"]]),
+        "{batch_pwr_short}"
+    );
+}

@@ -973,7 +973,6 @@ pub(super) async fn handle_add_power_symbol(
         Err(refusal) => return Ok(refusal),
     };
     let (lib_id, lib_id_source) = power_lib_id(lib_id, &tree, &power_net);
-    let mut pin_tree = None;
     let mut pin_obstacles = None;
     let site = match selector {
         PowerSelector::Point { x, y } => PowerSite::Point { x, y },
@@ -1014,7 +1013,6 @@ pub(super) async fn handle_add_power_symbol(
                     "y": round6(endpoint.1),
                 })));
             }
-            pin_tree = Some(tree);
             site
         }
     };
@@ -1091,7 +1089,7 @@ pub(super) async fn handle_add_power_symbol(
                 outward,
                 wire,
                 requested_rotation,
-                pin_tree.as_ref().expect("named pin has a source tree"),
+                &tree,
             )?;
             (reference, placement, Some(pin))
         }
@@ -1099,24 +1097,22 @@ pub(super) async fn handle_add_power_symbol(
     let segment = pin_placement.as_ref().and_then(|pin| pin.segment);
     let mut stub_junctions = Vec::new();
     if let Some((start, end)) = segment {
-        let tree = pin_tree.as_ref().expect("only named pins get a stub");
-        let exits = power_junction_exits(tree);
+        let exits = power_junction_exits(&tree);
         for (x, y) in new_wire_junctions(&cse_wires_to_sexp(&sch), &exits, start, end) {
             if add_missing_junctions(&mut sch, &[(x, y)]) != 0 {
                 stub_junctions.push((x, y));
             }
         }
-        let guard = RouteGuard::for_power(tree, start, &[], &power_net);
+        let guard = RouteGuard::for_power(&tree, start, &[], &power_net);
         if let Some(reason) = guard.refusal("power stub", &sch.to_source())? {
             return Ok(power_stub_blocked("add_power_symbol", vec![reason]));
         }
     } else if pin_placement.is_some() {
-        let tree = pin_tree.as_ref().expect("named pin has a source tree");
         let at = match site {
             PowerSite::Pin { endpoint, .. } => endpoint,
             PowerSite::Point { .. } => unreachable!(),
         };
-        if extract_wires(tree)
+        if extract_wires(&tree)
             .iter()
             .any(|w| !pins_mid_segment(&[at], w.x1, w.y1, w.x2, w.y2).is_empty())
             && add_missing_junctions(&mut sch, &[at]) != 0
@@ -1192,28 +1188,28 @@ pub(super) async fn handle_add_power_symbol(
             .map(|(x, y)| json!({"x": x, "y": y}))
             .collect::<Vec<_>>()
     );
+    let committed_tree = match parse_sexp(&committed_source) {
+        Ok(committed_tree) => committed_tree,
+        Err(error) => {
+            return Ok(uncertain(format!(
+                "saved schematic could not be parsed: {error}"
+            )));
+        }
+    };
     if let Some(pin) = pin_placement {
-        let tree = match parse_sexp(&committed_source) {
-            Ok(tree) => tree,
-            Err(error) => {
-                return Ok(uncertain(format!(
-                    "saved pin placement could not be read: {error}"
-                )));
-            }
-        };
-        let saved_dots = copperpour_sexp::schematic::extract_junctions(&tree);
+        let saved_dots = copperpour_sexp::schematic::extract_junctions(&committed_tree);
         if junctions_added.iter().any(|at| !saved_dots.contains(at)) {
             return Ok(uncertain(
                 "a new junction was not found in the saved file".to_string(),
             ));
         }
-        if let Err(reason) = pin.disclose(
-            &mut observed,
-            pin_tree.as_ref().expect("named pin has a source tree"),
-            &tree,
-        ) {
+        if let Err(reason) = pin.disclose(&mut observed, &tree, &committed_tree) {
             return Ok(uncertain(reason));
         }
+    }
+    let merged_nets = crate::tools::sch_connectivity::newly_merged_nets(&tree, &committed_tree);
+    if !merged_nets.is_empty() {
+        observed["merged_nets"] = json!(merged_nets);
     }
 
     Ok(CallToolResult::json(&observed))
@@ -2024,6 +2020,10 @@ pub(crate) async fn handle_batch_add_power_symbol(
         reply["errors"] = json!(errors);
     }
     numbering.disclose(&mut reply);
+    let merged_nets = crate::tools::sch_connectivity::newly_merged_nets(&tree, &committed_tree);
+    if !merged_nets.is_empty() {
+        reply["merged_nets"] = json!(merged_nets);
+    }
     Ok(CallToolResult::json(&reply))
 }
 

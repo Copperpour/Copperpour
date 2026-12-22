@@ -163,7 +163,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "add_schematic_net_label",
             "Add a net label to the schematic. Type can be 'net_label', 'global_label', \
-             or 'hierarchical_label'.",
+             or 'hierarchical_label'. Reports merged_nets when the added label joins \
+             differently named nets.",
             json!({
                 "type": "object",
                 "properties": {
@@ -284,7 +285,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              against itself alone, and a sheet file that cannot be read is named in \
              other_sheets_unreadable, its numbers unseen. Preserves every \
              saved hierarchy instance and reports committed-file readback; refuses stale \
-             instance metadata before writing.",
+             instance metadata before writing. Reports merged_nets when the placed symbol \
+             joins differently named nets.",
             json!({
                 "type": "object",
                 "properties": {
