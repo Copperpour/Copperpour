@@ -962,6 +962,26 @@ async fn power_and_label_writers_report_newly_merged_nets_only() {
                  )\n\
                )\n\
              )\n\
+            (symbol \"Device:R\"\n\
+              (in_bom yes) (on_board yes)\n\
+              (property \"Reference\" \"R\" (at 2.032 0 90))\n\
+              (property \"Value\" \"R\" (at 0 0 90))\n\
+              (symbol \"R_0_1\"\n\
+                (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none)))\n\
+           )\n\
+              (symbol \"R_1_1\"\n\
+                (pin passive line (at 0 3.81 270) (length 1.27) (name \"~\" (effects (font (size 1.27 1.27)))) (number \"1\" (effects (font (size 1.27 1.27)))))\n\
+                (pin passive line (at 0 -3.81 90) (length 1.27) (name \"~\" (effects (font (size 1.27 1.27)))) (number \"2\" (effects (font (size 1.27 1.27)))))\n\
+              )\n\
+            )\n\
+           )\n\
+           (symbol (lib_id \"Device:R\") (at 97.79 50.8 90) (unit 1) (in_bom yes) (on_board yes)\n\
+            (uuid \"bbbbbbbb-0000-0000-0000-000000000001\")\n\
+            (property \"Reference\" \"R1\" (at 97.79 48.26 0) (effects (font (size 1.27 1.27))))\n\
+            (property \"Value\" \"10k\" (at 97.79 53.34 0) (effects (font (size 1.27 1.27))))\n\
+            (pin \"1\" (uuid \"bbbbbbbb-0000-0000-0000-000000000002\"))\n\
+            (pin \"2\" (uuid \"bbbbbbbb-0000-0000-0000-000000000003\"))\n\
+            (instances (project \"short\" (path \"/11111111-2222-3333-4444-555555555555\" (reference \"R1\") (unit 1))))\n\
            )\n\
            (wire (pts (xy 50.8 50.8) (xy 50.8 76.2)) (stroke (width 0) (type default)) (uuid \"aaaaaaaa-0000-0000-0000-000000000001\"))\n\
            (wire (pts (xy 101.6 50.8) (xy 101.6 76.2)) (stroke (width 0) (type default)) (uuid \"aaaaaaaa-0000-0000-0000-000000000002\"))\n\
@@ -1042,5 +1062,28 @@ async fn power_and_label_writers_report_newly_merged_nets_only() {
         label_short["merged_nets"],
         json!([["SIG_C", "SIG_D"]]),
         "{label_short}"
+    );
+
+    // 6. batch_add_power_symbol tying R1 pin 2 (at 101.6, 50.8 on wire 2) to GND
+    //    expands wire 2's shorted group and reports all three.
+    let batch_pwr_short = serve(
+        &h,
+        "batch_add_power_symbol",
+        &path,
+        json!({
+            "power_net": "GND",
+            "pins": [{ "reference": "R1", "pin_number": "2" }],
+        }),
+    )
+    .await;
+    assert_eq!(
+        batch_pwr_short["is_error"],
+        json!(false),
+        "{batch_pwr_short}"
+    );
+    assert_eq!(
+        batch_pwr_short["merged_nets"],
+        json!([["GND", "SIG_A", "SIG_B", "SIG_C", "SIG_D"]]),
+        "{batch_pwr_short}"
     );
 }
