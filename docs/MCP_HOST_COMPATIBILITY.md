@@ -6,9 +6,10 @@ This page records how MCP hosts negotiated protocol revisions `2026-07-28` and
 `41e41c0beeed5882a15884c37093697aca9bcb84`; some checks used the earlier commit
 `438170a4` of the same pull request, as noted). Measured before #1762 merged; the
 change at `41e41c0b` landed on `main` as `0f9e402d` with an identical patch. These
-results are from that build, not from a release. Antigravity CLI was tested separately
-on `main` commit `df3a5b38` (which includes `0f9e402d` with no subsequent MCP transport
-or handler changes).
+results are from that build, not from a release. Two hosts were tested separately on
+Fedora Linux 45, against later `main` commits that include `0f9e402d`: Antigravity CLI
+on `df3a5b38` (with no subsequent MCP transport or handler changes) and Mistral Vibe CLI
+on `52ce4754`.
 
 ## What to use
 
@@ -19,6 +20,10 @@ or handler changes).
   `--enable mcp_2026_07_28`.
 - **Claude Desktop (stdio)**: uses `2025-06-18` and lists every toolset with nothing
   to set.
+- **Mistral Vibe CLI 3.2.8**: uses `2025-06-18` on stdio and HTTP. It offers
+  `2025-11-25` in `initialize`, does not call `server/discover`, and is rejected
+  by modern-only servers. The runs used no MCP protocol flags or opt-ins;
+  `vibe config schema` exposed no MCP protocol-negotiation setting.
 - **VS Code (Local harness, stdio)** and **Grok Build**: use `2025-06-18`. Over stdio,
   the full listing was seen with `eager_toolsets = true` (see
   [Configuration](CONFIGURATION.md) and
@@ -67,6 +72,15 @@ case, against `copperpour 0.21.1+df3a5b38`.
 | Antigravity CLI 1.6.2 | None | stdio | 2026-07-28 | 337 | OK | Both work |
 | Antigravity CLI 1.6.2 | None | HTTP | 2026-07-28 | 336 | OK | Both work |
 
+Environment: Fedora Linux 45 (7.3.10-300.fc45.x86_64), x86_64, 2026-12-22. One run per
+case, against `copperpour 0.21.1+52ce4754`. The headless CLI ran with
+`--trust --auto-approve`, which are not MCP protocol opt-ins.
+
+| Host | Flags or opt-ins | Transport | Revision | Listed | Call | Modern-only servers |
+|---|---|---|---|---|---|---|
+| Mistral Vibe CLI 3.2.8 | None | stdio | 2025-06-18 | 27 | OK | Both fail |
+| Mistral Vibe CLI 3.2.8 | None | HTTP | 2025-06-18 | 26 | OK | Both fail |
+
 ## How it was measured
 
 For each host and transport we recorded the negotiated revision, how many entries the
@@ -75,19 +89,26 @@ real `2026-07-28` support from a successful fallback to `2025-06-18`, we then po
 the host at two small test servers per transport that accept only `2026-07-28` and
 differ in how they refuse an older client.
 
-Where asked to locate an editing tool without calling it, each tested host found
+Where asked to locate an editing tool without calling it, these hosts found
 `add_schematic_component` and named its four required parameters (`schematic`,
 `lib_id`, `x`, `y`): Claude Code, Codex CLI, both VS Code harnesses, Grok Build on
 both transports (over HTTP through `find_tools`), Claude Desktop, and Antigravity CLI
-on both transports. The Claude Code and Codex CLI lookups ran on commit `438170a4`. No
-editing tool was called.
+on both transports. The lookup was not run for Mistral Vibe CLI. The Claude Code and
+Codex CLI lookups ran on commit `438170a4`. No editing tool was called.
 
 Scripted `2025-06-18` checks against the same server pass on both transports. On
-`df3a5b38`, scripted probes passed for `2025-06-18` (27 stdio, 26 HTTP) and `2026-07-28`
-(337 stdio, 336 HTTP), with `get_guidance` succeeding in all four cases.
+`df3a5b38` and again on `52ce4754`, scripted probes passed for `2025-06-18` (27 stdio,
+26 HTTP) and `2026-07-28` (337 stdio, 336 HTTP), with `get_guidance` succeeding in all
+four cases. On `52ce4754`, modern discovery advertised both revisions on both
+transports. For the Vibe runs, logging proxies recorded the JSON-RPC messages.
 
 ## Host details
 
+- **Mistral Vibe CLI 3.2.8**: on Fedora Linux 45, both transports opened with
+  `initialize` offering `2025-11-25` and `clientInfo` `mistral-vibe` `3.2.8`.
+  Copperpour answered `2025-06-18`; Vibe then listed tools and called
+  `get_guidance`. It did not send `server/discover`. Both modern-only controls
+  rejected `initialize` with `-32022` and `-32601` on stdio and HTTP.
 - **Claude Code**: `MCP_SDK_GENERATION` was unset in every run.
   `MCP_PROTOCOL_NEGOTIATION` was unset in the default runs.
 - **Claude Desktop**: opens with `initialize` offering `2025-11-25` and never tries
@@ -119,13 +140,15 @@ Scripted `2025-06-18` checks against the same server pass on both transports. On
   used in that harness was not recorded.
 - **HTTP on two hosts**: VS Code (Local harness) over HTTP and Claude Desktop over
   HTTP were not tested.
-- **Platform and sample size**: only macOS (plus Fedora Linux 45 for Antigravity CLI)
-  was tested, with one run per case.
+- **Mistral Vibe Desktop and ACP**: not tested, only the Vibe CLI.
+- **Platform and sample size**: only macOS (plus Fedora Linux 45 for Antigravity CLI
+  and Mistral Vibe CLI) was tested, with one run per case.
 
 ## Support policy
 
 `2025-06-18` has to stay while Claude Desktop, Grok Build, Codex CLI over HTTP
-(default), and VS Code's Local harness use it. Our reading: without `2025-06-18`, we
-expect these setups to fail as they did against the modern-only servers, except that
-Grok Build over HTTP worked with one of the two modern-only servers and Codex CLI
-over HTTP has the `--enable mcp_2026_07_28` opt-in.
+(default), VS Code's Local harness, and Mistral Vibe CLI 3.2.8 use it. Our reading:
+without `2025-06-18`, we expect these setups to fail as they did against the
+modern-only servers, except that Grok Build over HTTP worked with one of the two
+modern-only servers and Codex CLI over HTTP has the `--enable mcp_2026_07_28`
+opt-in.
