@@ -171,7 +171,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "Add multiple net labels in a single file read/write cycle, each as \
              add_schematic_net_label takes it: a sheet's hierarchical labels are one call. \
              Every label is checked before the file is touched, so a malformed one adds \
-             none. `added` is read back from the written file, with each label's uuid.",
+             none. `added` is read back from the written file, with each label's uuid. \
+             Reports merged_nets when the added labels join differently named nets.",
             json!({
                 "type": "object",
                 "properties": {
@@ -229,7 +230,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              against itself alone; a \
              sheet file that cannot be read is named in other_sheets_unreadable, its numbers \
              unseen). One \
-             file write with committed-file readback.",
+             file write with committed-file readback. Reports merged_nets when the placed \
+             symbols join differently named nets.",
             json!({
                 "type": "object",
                 "properties": {

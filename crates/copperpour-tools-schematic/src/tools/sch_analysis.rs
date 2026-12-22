@@ -894,24 +894,9 @@ async fn handle_find_shorted_nets(
         Ok(tree) => tree,
         Err(refusal) => return Ok(refusal),
     };
-    let wires = extract_wires(&tree);
-    let labels = saved_net_labels(&tree);
-    let mut g = net_graph_for(&tree, &wires, &labels);
-    let mut root_nets: HashMap<(i64, i64), Vec<&str>> = HashMap::new();
-    for (root, label) in label_roots(&mut g, &labels) {
-        root_nets.entry(root).or_default().push(label.net.as_str());
-    }
-    let shorts: Vec<serde_json::Value> = root_nets
-        .into_values()
-        .filter_map(|mut nets| {
-            nets.sort();
-            nets.dedup();
-            if nets.len() > 1 {
-                Some(json!({ "shorted_nets": nets }))
-            } else {
-                None
-            }
-        })
+    let shorts: Vec<serde_json::Value> = crate::tools::sch_connectivity::shorted_net_groups(&tree)
+        .into_iter()
+        .map(|nets| json!({ "shorted_nets": nets }))
         .collect();
     Ok(CallToolResult::json(
         &json!({ "short_count": shorts.len(), "shorts": shorts }),

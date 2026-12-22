@@ -53,13 +53,27 @@ pub(super) async fn handle_add_net_label(
         },
     };
 
-    let mut sch = cse::Schematic::load(&sch_path)?;
+    let (content, before_tree) = read_schematic(&sch_path)?;
+    let mut sch = cse::Schematic::from_source(&sch_path, content)?;
     push_net_label(&mut sch, label_type, &net, shape, (x, y), rotation);
     sch.overwrite()?;
 
-    Ok(CallToolResult::json(
-        &json!({ "added_label": net, "type": label_type, "x": x, "y": y }),
-    ))
+    let after_tree = match read_schematic(&sch_path) {
+        Ok((_, written)) => written,
+        Err(error) => {
+            return Ok(crate::tools::mutation_outcome_uncertain(
+                &sch_path,
+                "add_schematic_net_label",
+                format!("the sheet could not be read back: {error}"),
+            ));
+        }
+    };
+    let mut reply = json!({ "added_label": net, "type": label_type, "x": x, "y": y });
+    let merged_nets = crate::tools::sch_connectivity::newly_merged_nets(&before_tree, &after_tree);
+    if !merged_nets.is_empty() {
+        reply["merged_nets"] = json!(merged_nets);
+    }
+    Ok(CallToolResult::json(&reply))
 }
 
 /// The `label_type`s `add_schematic_net_label` writes, in `LABEL_TAGS` order.
@@ -326,10 +340,15 @@ pub(crate) async fn handle_batch_add_schematic_net_label(
                 .to_owned(),
         ));
     };
-    Ok(CallToolResult::json(&json!({
+    let mut reply = json!({
         "added_count": added.len(),
         "added": added
-    })))
+    });
+    let merged_nets = crate::tools::sch_connectivity::newly_merged_nets(&tree, &written);
+    if !merged_nets.is_empty() {
+        reply["merged_nets"] = json!(merged_nets);
+    }
+    Ok(CallToolResult::json(&reply))
 }
 
 pub(super) async fn handle_delete_net_label(
