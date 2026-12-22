@@ -31,7 +31,8 @@ pub async fn run_stdio(handler: McpHandler) -> Result<StdioExit> {
     // (issue #19). Notifications are only ever generated synchronously while
     // handling a request, so draining right after each message catches them —
     // no separate task or cancellation-prone select! over read_line is needed.
-    let (notif_tx, mut notif_rx) = mpsc::channel::<String>(16);
+    // One slot: however many changes are pending, the client lists once.
+    let (notif_tx, mut notif_rx) = mpsc::channel::<String>(1);
     handler.register_notification_sink(notif_tx).await;
 
     // notifications/progress is emitted *during* a tool call, while this loop

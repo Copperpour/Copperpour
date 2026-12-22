@@ -619,6 +619,32 @@ fn the_modern_catalogue_ignores_legacy_toolsets() {
     }
 }
 
+/// Many list changes over HTTP while stdio sends nothing, or only modern
+/// requests: the next legacy request on stdio gets one notification, and later
+/// ones still arrive.
+#[test]
+fn http_list_changes_do_not_end_stdio_notifications() {
+    for modern_between in [false, true] {
+        let mut server = Server::spawn(json!({}));
+        for i in 0..20 {
+            let tool = ["load_toolset", "unload_toolset"][i % 2];
+            let change = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": tool, "arguments": {"name": "sch_bus"}}});
+            let (_, changed) = server.post(&[], &change);
+            assert_eq!(changed["result"]["isError"], false, "{changed}");
+            if modern_between {
+                server.modern_tools(Via::Stdio);
+            }
+        }
+        server.legacy("ping", json!({}));
+        let notification = server.stdio_line();
+        assert_eq!(notification["method"], "notifications/tools/list_changed");
+        // Its response must be the next line, so there was only one.
+        server.modern_tools(Via::Stdio);
+        server.legacy_call_changing_the_list("load_toolset", json!({ "name": "sch_wiring" }));
+    }
+}
+
 /// The toolsets a modern client has whole in its list, and those it has in
 /// part.
 fn listed_toolsets(server: &mut Server) -> (Vec<String>, Vec<String>) {

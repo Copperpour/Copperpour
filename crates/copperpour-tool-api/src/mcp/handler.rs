@@ -1050,7 +1050,14 @@ impl<F: ContextFlavor> McpHandler<F> {
 
         {
             let mut sinks = self.notif_sinks.write().await;
-            sinks.retain(|tx| tx.try_send(json.clone()).is_ok());
+            // Only `list_changed` is queued here, so a full queue already
+            // holds one that covers this change. Drop only a closed sink.
+            sinks.retain(|tx| {
+                !matches!(
+                    tx.try_send(json.clone()),
+                    Err(mpsc::error::TrySendError::Closed(_))
+                )
+            });
         }
     }
 }
