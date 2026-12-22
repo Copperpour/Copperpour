@@ -579,6 +579,60 @@ pub fn check_text_extent(node: &SexpNode, extent: &TextExtent) -> Result<(), &'s
     checked_text(&extent.text, node)
 }
 
+/// Ink bounds in mm of a graphic `(text …)` item inside a library symbol,
+/// placed through `transform`.
+///
+/// KiCad stores library-symbol graphic text rotation in tenths of a degree
+/// (e.g. `900` for 90°). Returns `Ok(None)` when the text is private, hidden,
+/// or whitespace-only, and `Err(reason)` when the text uses an unmeasured
+/// style, non-quarter-turn angle, multiline text, markup, or variable.
+pub fn library_text_bounds(
+    node: &SexpNode,
+    transform: PinTransform,
+) -> Result<Option<SymbolBounds>, &'static str> {
+    if node.head() != Some("text") {
+        return Err("library_symbol_graphic_text_not_measured");
+    }
+    if matches!(node.get(1), Some(SexpNode::Atom(a)) if a == "private")
+        || flag(node, "hide")
+        || node.find("effects").is_some_and(|e| flag(e, "hide"))
+    {
+        return Ok(None);
+    }
+    let raw = match node.get(1) {
+        Some(SexpNode::Str(text)) => text,
+        _ => return Err("library_symbol_graphic_text_not_measured"),
+    };
+    let text = unescape(raw);
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    checked_text(&text, node)?;
+    if ["~{", "^{", "_{"]
+        .iter()
+        .any(|markup| text.contains(markup))
+    {
+        return Err("unsupported_markup");
+    }
+    let (x, y, raw_angle) = parse_at(node).ok_or("invalid_text_geometry")?;
+    if ![x, y, raw_angle].into_iter().all(f64::is_finite) {
+        return Err("invalid_text_geometry");
+    }
+    // KiCad library symbol graphic text stores rotation in tenths of a degree.
+    if (raw_angle / 900.0).fract().abs() > 1e-9 {
+        return Err("library_symbol_graphic_text_not_measured");
+    }
+    let angle_deg = (raw_angle / 10.0).rem_euclid(360.0);
+    let style = TextStyle::of(node);
+    let anchor = transform_pin(x, y, transform);
+    Ok(Some(field_run(
+        &style,
+        &text,
+        (anchor.0, anchor.1, angle_deg),
+        &transform,
+    )))
+}
+
 /// Plot a non-symbol field at its saved position. The offset is used for
 /// global labels, whose fields follow the same offset as their main text.
 pub fn saved_field_bounds(
@@ -1749,5 +1803,62 @@ mod tests {
         // A stroke of 1.27/5 against one of the 0.1524 default line.
         let widened = length(" (bold yes)") - length("");
         assert!((widened - (1.27 / 5.0 - 0.1524)).abs() < 1e-6, "{widened}");
+    }
+
+    #[test]
+    fn library_text_bounds_match_kicad_10_svg_oracle() {
+        let psram =
+            parse_sexp(r#"(text "PSRAM" (at 2.54 1.27 900) (effects (font (size 1.27 1.27))))"#)
+                .unwrap();
+        let horiz =
+            parse_sexp(r#"(text "HORIZ" (at -1.27 -2.54 0) (effects (font (size 1.27 1.27))))"#)
+                .unwrap();
+
+        // KiCad 10.0.8 SVG oracle (strokes + half-pen 0.0762 mm):
+        // - (50.8, 50.8, 0) PSRAM: x [52.6495, 53.9195], y [46.6875, 52.3723]
+        let t0 = PinTransform {
+            comp_x: 50.8,
+            comp_y: 50.8,
+            rotation_deg: 0.0,
+            mirror_x: false,
+            mirror_y: false,
+        };
+        let b0 = library_text_bounds(&psram, t0).unwrap().unwrap();
+        assert!((b0.min_x - (52.6495 - 0.0762)).abs() < 0.25, "{b0:?}");
+        assert!((b0.max_x - (53.9195 + 0.0762)).abs() < 0.25, "{b0:?}");
+        assert!((b0.min_y - (46.6875 - 0.0762)).abs() < 0.25, "{b0:?}");
+        assert!((b0.max_y - (52.3723 + 0.0762)).abs() < 0.25, "{b0:?}");
+
+        // - (101.6, 50.8, 90) PSRAM rotates to horizontal: x [97.4876, 103.1724], y [47.5695, 48.8395]
+        let t90 = PinTransform {
+            comp_x: 101.6,
+            comp_y: 50.8,
+            rotation_deg: 90.0,
+            mirror_x: false,
+            mirror_y: false,
+        };
+        let b90 = library_text_bounds(&psram, t90).unwrap().unwrap();
+        assert!(b90.width() > b90.height(), "{b90:?}");
+        assert!((b90.min_x - (97.4876 - 0.0762)).abs() < 0.25, "{b90:?}");
+        assert!((b90.max_x - (103.1724 + 0.0762)).abs() < 0.25, "{b90:?}");
+
+        // - (50.8, 50.8, 0) HORIZ: x [46.9597, 52.2212], y [52.6495, 53.9195]
+        let bh = library_text_bounds(&horiz, t0).unwrap().unwrap();
+        assert!(bh.width() > bh.height(), "{bh:?}");
+        assert!((bh.min_x - (46.9597 - 0.0762)).abs() < 0.25, "{bh:?}");
+        assert!((bh.max_x - (52.2212 + 0.0762)).abs() < 0.25, "{bh:?}");
+
+        // Private/hidden text draws no ink; non-quarter-turn angle is rejected.
+        let hidden = parse_sexp(
+            r#"(text "HIDDEN" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        )
+        .unwrap();
+        assert_eq!(library_text_bounds(&hidden, t0), Ok(None));
+        let diag =
+            parse_sexp(r#"(text "DIAG" (at 0 0 450) (effects (font (size 1.27 1.27))))"#).unwrap();
+        assert_eq!(
+            library_text_bounds(&diag, t0),
+            Err("library_symbol_graphic_text_not_measured")
+        );
     }
 }

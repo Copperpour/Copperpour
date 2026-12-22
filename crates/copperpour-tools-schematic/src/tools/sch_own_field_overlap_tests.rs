@@ -488,3 +488,19 @@ async fn own_field_hides_non_drawn_pins_and_discloses_unmeasured_pins() {
         );
     }
 }
+
+#[tokio::test]
+async fn own_field_measures_library_symbol_graphic_text_without_unresolved_gap() {
+    let with_text = PIN.replacen(
+        "(symbol \"R_0_1\"",
+        "(symbol \"R_0_1\"\n\t\t\t\t(text \"PSRAM\" (at 0 0 900) (effects (font (size 1.27 1.27))))",
+        1,
+    );
+    assert_ne!(with_text, PIN);
+    let body = served_overlaps(with_text.as_bytes()).await;
+    assert_eq!(
+        body["field_own_overlap_unresolved"],
+        json!([]),
+        "measurable library graphic text must not mark symbol geometry unresolved: {body}"
+    );
+}

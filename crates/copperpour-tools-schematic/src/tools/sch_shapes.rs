@@ -865,6 +865,17 @@ impl SavedBodyShape {
         })
     }
 
+    pub(super) fn from_filled_box(bounds: SymbolBounds) -> Self {
+        Self {
+            bounds,
+            region: BodyRegion::RoundedBox {
+                core: bounds,
+                radius: 0.0,
+            },
+            pen: 0.0,
+        }
+    }
+
     pub(super) fn intersects(&self, field: SymbolBounds) -> bool {
         self.bounds.interiors_intersect(field)
             && match &self.region {

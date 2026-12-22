@@ -15,8 +15,8 @@ use copperpour_sexp::{
     },
     text_bounds::{
         LabelPlacement, PinNameChoice, TextExtent, check_text_extent, free_note_bounds,
-        label_placement, pin_text_bounds, saved_field_bounds, symbol_field_extent,
-        unwrapped_text_box_bounds,
+        label_placement, library_text_bounds, pin_text_bounds, saved_field_bounds,
+        symbol_field_extent, unwrapped_text_box_bounds,
     },
     transform_pin,
     writer::read_consistent,
@@ -28,7 +28,8 @@ pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "check_schematic_page_fit",
         "Check one saved schematic against its inner frame and title block without changing it. \
-         Includes ordinary inverted pins at the default pin symbol size and line width. \
+         Includes ordinary inverted pins at the default pin symbol size and line width, and \
+         single-line quarter-turn library-symbol graphic text. \
          Reports per-item overflow and intrusion in millimetres. fits is null when there is \
          no known conflict but the drawing area or some item bounds could not be checked.",
         json!({
@@ -563,9 +564,14 @@ fn measure_symbol(
                                     Ok(())
                                 })
                         }
-                        Some("text" | "text_box") => {
-                            Err("library_symbol_graphic_text_not_measured")
-                        }
+                        Some("text") => (|| {
+                            plot.default_text_pen()?;
+                            if let Some(bounds) = library_text_bounds(child, transform)? {
+                                measured.include_box(bounds, title)?;
+                            }
+                            Ok(())
+                        })(),
+                        Some("text_box") => Err("library_symbol_graphic_text_not_measured"),
                         Some("pin") => (|| {
                             let pin = parse_lib_pin(child).ok_or("invalid_pin_geometry")?;
                             if pin.hidden {

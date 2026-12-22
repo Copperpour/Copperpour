@@ -1678,7 +1678,19 @@ fn own_field_body(
                 complete &= shape.is_some();
                 shape
             }
-            Some("text" | "text_box") => {
+            Some("text") => {
+                match copperpour_sexp::text_bounds::library_text_bounds(item, transform) {
+                    Ok(Some(bounds)) => {
+                        Some(super::sch_shapes::SavedBodyShape::from_filled_box(bounds))
+                    }
+                    Ok(None) => None,
+                    Err(_) => {
+                        complete = false;
+                        None
+                    }
+                }
+            }
+            Some("text_box") => {
                 complete = false;
                 None
             }

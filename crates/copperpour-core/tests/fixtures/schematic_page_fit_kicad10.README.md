@@ -120,3 +120,19 @@ right frame at x = 285.0022. All distances are in millimetres.
 | −18.49, 64 | Circle centre `(176.455, 165.6)` is 0.6821 from the corner, inside the outer radius of 0.7112. | Only the circle's stroke enters the title block. |
 | −18.58, 64 | Centre `(176.365, 165.6)` is 0.7562 from the corner. | The bounding box overlaps but the ink clears it. |
 | 87.63, 0 | The stem ends at x = 285.75. Its round cap reaches 285.8262. | Right overflow 0.824. |
+
+## Library-symbol graphic text
+
+Plotted with KiCad 10.0.8 using `kicad-cli sch export svg --exclude-drawing-sheet` on a
+symbol containing `(text "PSRAM" (at 2.54 1.27 900) (effects (font (size 1.27 1.27))))`
+and `(text "HORIZ" (at -1.27 -2.54 0) (effects (font (size 1.27 1.27))))`, plus
+left/right-justified variants under 0°, 90°, 180°, 270°, `mirror x`, and `mirror y`.
+KiCad stores library-symbol graphic text rotation in tenths of a degree (`900` = 90°)
+and plots the stroked run upright around the transformed anchor:
+
+| Placement | Text | KiCad SVG stroked bbox (mm) |
+| --- | --- | --- |
+| `(50.8, 50.8, 0)` | `PSRAM` `(at 2.54 1.27 900)` | `x [52.6495, 53.9195]`, `y [46.6875, 52.3723]` |
+| `(101.6, 50.8, 90)` | `PSRAM` `(at 2.54 1.27 900)` | `x [97.4876, 103.1724]`, `y [47.5695, 48.8395]` |
+| `(101.6, 101.6, 0, mirror y)` | `PSRAM` `(at 2.54 1.27 900)` | `x [98.3695, 99.6395]`, `y [97.4875, 103.1723]` |
+| `(50.8, 50.8, 0)` | `HORIZ` `(at -1.27 -2.54 0)` | `x [46.9597, 52.2212]`, `y [52.6495, 53.9195]` |
