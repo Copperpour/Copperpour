@@ -21,10 +21,11 @@ use crate::observability::CallObserver;
 use crate::observability::CallStatus;
 #[cfg(test)]
 use crate::outcome::OutcomeStatus;
-use crate::router::{ToolRouter, meta_tools};
+use crate::router::{ToolRouter, meta_tools, modern};
 use crate::tools::{ServerConfig, ToolContext};
 use axum::response::sse::Event;
 use copperpour_tool_api::hooks::{BoxFuture, ServerHooks};
+use copperpour_tool_api::router::startup::ToolAccess;
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
@@ -52,6 +53,25 @@ impl ServerHooks<ToolRouter> for CoreServerHooks {
         Box::pin(meta_tools::handle_meta_tool_with_reload(
             name, args, ctx, reload,
         ))
+    }
+
+    fn modern_instructions(&self, notice: Option<&str>) -> String {
+        crate::guidance::modern_instructions(notice)
+    }
+
+    fn modern_meta_tool_descriptions(&self, reload_enabled: bool) -> Vec<McpToolDescription> {
+        modern::meta_tool_descriptions(reload_enabled)
+    }
+
+    fn handle_modern_meta_tool<'a>(
+        &'a self,
+        name: &'a str,
+        args: &'a Value,
+        ctx: &'a Arc<crate::tools::ToolContext>,
+        reload: &'a meta_tools::ReloadControl,
+        access: &'a ToolAccess<ToolRouter>,
+    ) -> BoxFuture<'a, Option<CallToolResult>> {
+        Box::pin(modern::handle_meta_tool(name, args, ctx, reload, access))
     }
 
     fn list_resources(&self, params: Option<&Value>) -> anyhow::Result<Value> {
@@ -160,6 +180,11 @@ impl McpHandler {
 
     pub fn allow_call_tool_writes(&self) {
         self.inner.allow_call_tool_writes();
+    }
+
+    /// See the kernel's `set_startup_tools`.
+    pub fn set_startup_tools(&mut self, names: &[String]) -> anyhow::Result<()> {
+        self.inner.set_startup_tools(names)
     }
 
     pub fn call_tool_writes_allowed(&self) -> bool {

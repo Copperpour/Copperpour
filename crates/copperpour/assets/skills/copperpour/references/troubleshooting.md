@@ -128,9 +128,14 @@ uncertain outcome, or behaves unexpectedly in the client or KiCad.
 
 ### Tools Missing from the Client
 
-1. If the client supports dynamic tool discovery, call `list_toolboxes` and
-   `load_toolset` for the needed toolset.
-2. If the loaded tools stay unknown to the client, find the tool's name with
+1. If `load_toolset` is not in your tool list, skip the loading steps and call
+   tools directly by name. Only if a tool is not in your list, use `find_tools`
+   and `call_tool`; if a write tool cannot be run, tell the user that the
+   operator can add it (or its toolset) to `startup_tools` in the server
+   configuration and restart the server.
+2. Otherwise, if the client supports dynamic tool discovery, call
+   `list_toolboxes` and `load_toolset` for the needed toolset.
+3. If the loaded tools stay unknown to the client, find the tool's name with
    `find_tools` (`include_schema: true` also returns its arguments) and run it
    with `call_tool`. This works in the same session, because `eager_toolsets`
    only helps after a restart. By default `call_tool` runs only read-only tools:
@@ -138,9 +143,9 @@ uncertain outcome, or behaves unexpectedly in the client or KiCad.
    to set `call_tool_allow_writes`. For which clients see a loaded toolset, see
    "Which clients see a loaded toolset" in `docs/TROUBLESHOOTING.md` rather than
    guessing from the steps here.
-3. Check `get_recent_calls` to see whether calls reached the server. Remember
+4. Check `get_recent_calls` to see whether calls reached the server. Remember
    that absence from `get_recent_calls` does not prove a specific client failure.
-4. Suggest client-specific configuration only when the client is known (for
+5. Suggest client-specific configuration only when the client is known (for
    example from `initialize` `clientInfo` or user context). Setting
    `eager_toolsets: true` helps clients that cache the initial `tools/list`,
    but it is not a universal fix for clients with hard tool-count limits.

@@ -31,7 +31,10 @@ load_toolset('library_maintenance') # upgrade_library, rename_footprint, delete_
 load_toolset('pcb_components') # update_footprints_from_library for placed instances
 ```
 
-Always call `get_active_toolsets()` first to see what is already loaded.
+If your tool list has `load_toolset`, call `get_active_toolsets()` first to see
+what is already loaded. Otherwise skip loading and call tools by name; only if a
+tool is missing, use `find_tools` and `call_tool`, and ask the user to have the
+operator add any unavailable write tool to `startup_tools`.
 
 ---
 
@@ -850,6 +853,7 @@ Dimension format: `LxW` in mm (body dimensions, not pad-to-pad).
 7. **Mark pin 1 clearly** — both on symbol and footprint silkscreen
 8. **Use project scope by default** — avoid polluting global libraries
 9. **Name footprints per IPC** — consistent naming helps future reuse
-10. **Load toolsets first** — check `get_active_toolsets()` and load `library` before starting
+10. **Load toolsets first** — if your tool list has `load_toolset`, check
+    `get_active_toolsets()` and load `library` before starting
 11. **Use layer-scoped graphic edits deliberately** — `replace` and `delete` affect every
     supported primitive on the selected layer

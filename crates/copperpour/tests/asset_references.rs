@@ -887,6 +887,7 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         "handler_error",
         "auto_load_toolsets",
         "eager_toolsets",
+        "startup_tools",
         "kicad_cli",
         "kicad_binary",
         "ipc_address",

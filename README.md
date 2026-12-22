@@ -49,8 +49,10 @@ source in October 2026, and Konnect was the successor to
   time, with KiCad's own undo/redo, not the SWIG bindings KiCad is deprecating.
 - **Safe schematic writes.** Its own S-expression engine edits `.kicad_sch` files
   with revision-checked atomic writes.
-- **Small context.** A ~2K-token starter kit, with toolsets loaded on demand, instead
-  of a ~23K-token catalogue on every listing.
+- **Configurable context.** MCP `2025-06-18` clients start with a ~4,600-token
+  (~18 KB) starter kit and load toolsets on demand; MCP `2026-07-28` clients get
+  the full ~127,000-token (~506 KB) catalogue unless narrowed with
+  [`startup_tools`](docs/CONFIGURATION.md#startup-tool-list).
 
 ## What it does
 

@@ -6,12 +6,15 @@
 //! with the full 27-toolset registry and core hooks (guidance, runtime info,
 //! issue reporting, stdio reload).
 
+pub mod modern;
+
 use super::error::{ToolErrorKind, extract_error_kind};
 use super::protocol::*;
 use super::server::McpServerState;
 use crate::hooks::{GuidanceProbe, NoopServerHooks, ResourceRequestError, ServerHooks};
 use crate::observability::{CallObserver, CallRecord, CallStatus, new_call_id, unix_ms};
 use crate::outcome::OutcomeStatus;
+use crate::router::startup::StartupCatalogue;
 use crate::router::{DynamicCatalogue, ReloadControl, ReloadPlan, ToolRouter, call_tool_policy};
 #[cfg(any(test, all(feature = "test-support", unix)))]
 use crate::tools::ContextInternals;
@@ -54,6 +57,8 @@ pub struct McpHandler<F: ContextFlavor = Standalone> {
     /// tools outside the reviewed read-only list. Set once at startup from
     /// the server configuration; no request can change it.
     call_tool_allow_writes: Arc<AtomicBool>,
+    /// What `2026-07-28` requests list and call directly.
+    startup: Arc<StartupCatalogue<F>>,
     /// One-shot guidance drift notice latched on the first non-`get_guidance`
     /// tool call of this session (#722). Kept on non-`get_guidance` tool
     /// results throughout that one drifted session so multi-step turns still
@@ -74,9 +79,19 @@ impl<F: ContextFlavor> Clone for McpHandler<F> {
             observer: self.observer.clone(),
             meta_tool_inputs: self.meta_tool_inputs.clone(),
             call_tool_allow_writes: self.call_tool_allow_writes.clone(),
+            startup: self.startup.clone(),
             session_guidance_notice: self.session_guidance_notice.clone(),
         }
     }
+}
+
+/// Which protocol a request came in on: the `initialize` session of
+/// `2025-06-18` with its loadable toolsets, or a self-contained `2026-07-28`
+/// request with the fixed startup tool list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Era {
+    Legacy,
+    Modern,
 }
 
 struct MetaToolInput {
@@ -237,6 +252,21 @@ fn extract_result_message(result: &CallToolResult, capture: ToolFailureCapture) 
     String::new()
 }
 
+/// The JSON-RPC error for a request that failed outside a tool.
+fn rpc_error(error: &anyhow::Error) -> JsonRpcError {
+    let resource = error.downcast_ref::<ResourceRequestError>();
+    let code = match resource {
+        Some(resource) => resource.code,
+        None if error.is::<MethodNotFoundError>() => METHOD_NOT_FOUND,
+        None => INTERNAL_ERROR,
+    };
+    JsonRpcError {
+        code,
+        message: error.to_string(),
+        data: resource.and_then(|resource| resource.data.clone()),
+    }
+}
+
 /// An `invalid_argument` refusal for `field`.
 fn invalid_argument(field: &str, reason: &str) -> (CallToolResult, CallStatus, Option<String>) {
     (
@@ -246,12 +276,35 @@ fn invalid_argument(field: &str, reason: &str) -> (CallToolResult, CallStatus, O
     )
 }
 
-/// The refusal for a target `call_tool` may not run.
+const LEGACY_ONLY_REASON: &str = "It changes or reports the toolsets of a 2025-06-18 session. \
+     Over MCP 2026-07-28 the tool list is fixed when the server starts: use find_tools and \
+     call_tool to reach other tools.";
+
+const OPERATOR_CAN_ENABLE: &str = "Only the server's operator can make it available, in the \
+     server configuration: add it to startup_tools, or turn call_tool_allow_writes on, and \
+     restart the server.";
+
+/// The refusal for a target `call_tool` may not run. `listed` says whether a
+/// `2026-07-28` client has the target in its tool list, and is `None` for a
+/// legacy client, which can load it.
 fn tool_not_permitted(
     target: &str,
     refusal: call_tool_policy::Refusal,
+    listed: Option<bool>,
 ) -> (CallToolResult, CallStatus, Option<String>) {
     let message = match refusal {
+        call_tool_policy::Refusal::LegacyOnly => {
+            format!("call_tool did not run '{target}'. {LEGACY_ONLY_REASON}")
+        }
+        call_tool_policy::Refusal::WritesNotEnabled if let Some(listed) = listed => format!(
+            "call_tool did not run '{target}': it is not on the list of read-only tools, \
+             and this server's call_tool_allow_writes is off. {}",
+            if listed {
+                "It is in your tool list: call it directly under its own name."
+            } else {
+                OPERATOR_CAN_ENABLE
+            }
+        ),
         call_tool_policy::Refusal::WritesNotEnabled => format!(
             "call_tool did not run '{target}': it is not on the list of read-only tools, \
              and this server's call_tool_allow_writes is off. Call '{target}' directly under \
@@ -305,12 +358,12 @@ impl<F: ContextFlavor> McpHandler<F> {
         hooks: Arc<dyn ServerHooks<F>>,
     ) -> anyhow::Result<Self> {
         // Load only the starter kit at startup so baseline `tools/list` stays small
-        // (~2K tokens, not ~23K). The LLM expands on demand via `load_toolset`.
+        // (~5K tokens, not ~127K). The LLM expands on demand via `load_toolset`.
         //
         // `eager_toolsets` opts out of that for clients that cache the initial
         // tool list and ignore `notifications/tools/list_changed` — for those,
         // a tool missing from the first listing is permanently uncallable
-        // (#134, #169). Costs ~25K tokens per listing, hence off by default.
+        // (#134, #169). Costs ~127K tokens per listing, hence off by default.
         if ctx.config.eager_toolsets {
             ctx.tool_router().load_all().await;
         } else {
@@ -333,7 +386,10 @@ impl<F: ContextFlavor> McpHandler<F> {
             })
             .collect();
 
+        let startup = ctx.tool_router().startup_catalogue(None)?;
+
         Ok(McpHandler {
+            startup: Arc::new(startup),
             observer: ctx.observer.clone(),
             ctx: Arc::new(ctx),
             hooks,
@@ -386,6 +442,14 @@ impl<F: ContextFlavor> McpHandler<F> {
     /// Whether `call_tool` may run tools outside the read-only list.
     pub fn call_tool_writes_allowed(&self) -> bool {
         self.call_tool_allow_writes.load(Ordering::Relaxed)
+    }
+
+    /// Limit the tools `2026-07-28` requests list and call directly to the
+    /// starter kit plus these tools or whole toolsets. Takes `&mut self` because the list
+    /// must be settled before the handler is shared with a transport.
+    pub fn set_startup_tools(&mut self, names: &[String]) -> anyhow::Result<()> {
+        self.startup = Arc::new(self.ctx.tool_router().startup_catalogue(Some(names))?);
+        Ok(())
     }
 
     pub fn take_reload_request(&self) -> Option<ReloadPlan> {
@@ -501,29 +565,15 @@ impl<F: ContextFlavor> McpHandler<F> {
 
         debug!(target: LOG_TARGET, "Handling method: {}", req.method);
 
+        if modern::is_modern(&req.method, req.params.as_ref()) {
+            return Some(self.handle_modern(id, &req.method, req.params).await);
+        }
+
         let result = self.dispatch(&req).await;
 
         match result {
             Ok(val) => Some(JsonRpcResponse::success(id, val)),
-            Err(e) => {
-                let code = if let Some(error) = e.downcast_ref::<ResourceRequestError>() {
-                    error.code
-                } else if e.is::<MethodNotFoundError>() {
-                    METHOD_NOT_FOUND
-                } else {
-                    INTERNAL_ERROR
-                };
-                Some(JsonRpcResponse::error(
-                    id,
-                    JsonRpcError {
-                        code,
-                        message: e.to_string(),
-                        data: e
-                            .downcast_ref::<ResourceRequestError>()
-                            .and_then(|error| error.data.clone()),
-                    },
-                ))
-            }
+            Err(e) => Some(JsonRpcResponse::error(id, rpc_error(&e))),
         }
     }
 
@@ -558,30 +608,26 @@ impl<F: ContextFlavor> McpHandler<F> {
         }
     }
 
+    /// What a connecting client is told once: a pending guidance notice. Also
+    /// lets the issue reporter send what earlier runs left behind.
+    fn connection_notice(&self) -> Option<String> {
+        if let Some(hook) = self.ctx.issue_reporting_hook() {
+            hook.on_initialize();
+        }
+        self.ctx
+            .guidance
+            .get()
+            .and_then(|probe| probe.peek_notice())
+            .filter(|notice| !notice.is_empty())
+    }
+
     #[doc(hidden)]
     pub async fn dispatch(&self, req: &JsonRpcRequest) -> anyhow::Result<Value> {
         match req.method.as_str() {
             "initialize" => {
                 self.adapt_to_client(req.params.as_ref()).await;
-                let mut notices = Vec::new();
-                if let Some(guidance) = self
-                    .ctx
-                    .guidance
-                    .get()
-                    .and_then(|probe| probe.peek_notice())
-                    && !guidance.is_empty()
-                {
-                    notices.push(guidance);
-                }
-                if let Some(hook) = self.ctx.issue_reporting_hook() {
-                    hook.on_initialize();
-                }
-                let combined = if notices.is_empty() {
-                    None
-                } else {
-                    Some(notices.join("\n\n"))
-                };
-                let instructions = self.hooks.session_instructions(combined.as_deref());
+                let notice = self.connection_notice();
+                let instructions = self.hooks.session_instructions(notice.as_deref());
                 let result = McpServerState::build_initialize_result(instructions);
                 Ok(serde_json::to_value(result)?)
             }
@@ -627,6 +673,10 @@ impl<F: ContextFlavor> McpHandler<F> {
     }
 
     pub async fn execute_tool(&self, params: &CallToolParams) -> CallToolResult {
+        self.execute_tool_in(Era::Legacy, params).await
+    }
+
+    async fn execute_tool_in(&self, era: Era, params: &CallToolParams) -> CallToolResult {
         let args = params.arguments.clone().unwrap_or(json!({}));
         let call_id = new_call_id();
         let started = Instant::now();
@@ -652,7 +702,7 @@ impl<F: ContextFlavor> McpHandler<F> {
             "tool_call_start"
         );
 
-        let dispatch = self.dispatch_tool(&params.name, &args);
+        let dispatch = self.dispatch_tool_in(era, &params.name, &args);
         let ((mut result, status, error_kind), capture) = TOOL_FAILURE_CAPTURE
             .scope(std::cell::Cell::default(), async {
                 let result = dispatch.await;
@@ -733,24 +783,46 @@ impl<F: ContextFlavor> McpHandler<F> {
         name: &str,
         args: &Value,
     ) -> (CallToolResult, CallStatus, Option<String>) {
+        self.dispatch_tool_in(Era::Legacy, name, args).await
+    }
+
+    async fn dispatch_tool_in(
+        &self,
+        era: Era,
+        name: &str,
+        args: &Value,
+    ) -> (CallToolResult, CallStatus, Option<String>) {
         if let Some(input) = self.meta_tool_inputs.get(name) {
             if let Err(error) = input.validator.validate(args) {
                 return schema_argument_error(&input.schema, &error);
             }
             if name == CALL_TOOL {
-                return self.dispatch_call_tool(args).await;
+                return self.dispatch_call_tool(era, args).await;
             }
         }
-        if let Some(result) = self
-            .hooks
-            .handle_meta_tool(name, args, &self.ctx, &self.reload)
-            .await
-        {
+        let access = self.tool_access();
+        let meta_result = match era {
+            Era::Legacy => self
+                .hooks
+                .handle_meta_tool(name, args, &self.ctx, &self.reload),
+            Era::Modern => {
+                self.hooks
+                    .handle_modern_meta_tool(name, args, &self.ctx, &self.reload, &access)
+            }
+        };
+        if let Some(result) = meta_result.await {
             if name == "load_toolset" || name == "unload_toolset" {
                 self.notify_tools_list_changed().await;
             }
             let status = call_status(&result);
             return (result, status, None);
+        }
+
+        if era == Era::Modern {
+            return match self.startup.get(name) {
+                Some(def) => self.run_tool_definition(name, def, args).await,
+                None => self.tool_not_loaded(name),
+            };
         }
 
         let router = self.ctx.tool_router();
@@ -773,6 +845,7 @@ impl<F: ContextFlavor> McpHandler<F> {
 
     async fn dispatch_call_tool(
         &self,
+        era: Era,
         args: &Value,
     ) -> (CallToolResult, CallStatus, Option<String>) {
         let Some(target) = args["name"].as_str() else {
@@ -783,9 +856,22 @@ impl<F: ContextFlavor> McpHandler<F> {
             Value::Object(_) => args["arguments"].clone(),
             _ => return invalid_argument("arguments", "not an object"),
         };
-        let refusal = call_tool_policy::refusal(target, self.call_tool_writes_allowed());
-        if refusal == Some(call_tool_policy::Refusal::Never) {
-            return tool_not_permitted(target, call_tool_policy::Refusal::Never);
+        let access = self.tool_access();
+        let (refusal, listed) = match era {
+            Era::Legacy => (
+                call_tool_policy::refusal(target, self.call_tool_writes_allowed()),
+                None,
+            ),
+            Era::Modern => (
+                access.call_tool_refusal(target),
+                Some(self.lists_modern(target)),
+            ),
+        };
+        if let Some(
+            refusal @ (call_tool_policy::Refusal::Never | call_tool_policy::Refusal::LegacyOnly),
+        ) = refusal
+        {
+            return tool_not_permitted(target, refusal, listed);
         }
         let is_meta_tool = self.meta_tool_inputs.contains_key(target);
         let router = self.ctx.tool_router();
@@ -793,10 +879,10 @@ impl<F: ContextFlavor> McpHandler<F> {
             return self.tool_not_loaded(target);
         }
         if let Some(refusal) = refusal {
-            return tool_not_permitted(target, refusal);
+            return tool_not_permitted(target, refusal, listed);
         }
         if is_meta_tool {
-            return Box::pin(self.dispatch_tool(target, &target_args)).await;
+            return Box::pin(self.dispatch_tool_in(era, target, &target_args)).await;
         }
         let tool_def = match router.get_tool(target).await {
             Some(def) => Some(def),

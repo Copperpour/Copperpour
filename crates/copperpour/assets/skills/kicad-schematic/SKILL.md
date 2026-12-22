@@ -34,7 +34,10 @@ load_toolset('sch_batch')        # batch operations for 3+ items; free text item
 load_toolset('sch_tables')       # tables, such as a test-point table with cross-references
 ```
 
-Always call `get_active_toolsets()` first to see what is already loaded.
+If your tool list has `load_toolset`, call `get_active_toolsets()` first to see
+what is already loaded. Otherwise skip loading and call tools by name; only if a
+tool is missing, use `find_tools` and `call_tool`, and ask the user to have the
+operator add any unavailable write tool to `startup_tools`.
 
 ---
 
@@ -444,6 +447,7 @@ production-ready claim.
 7. **Net labels for named signals** — keeps schematics readable
 8. **No separate save step** — schematic tools write the `.kicad_sch` file directly;
    `save_project` saves only the PCB open in KiCad, never a schematic
-9. **Load toolsets first** — check `get_active_toolsets()` and load what you need before starting
+9. **Load toolsets first** — if your tool list has `load_toolset`, check
+   `get_active_toolsets()` and load what you need before starting
 10. **Batch for bulk** — use batch toolset for 3+ repetitive operations
 11. **BOM & assembly metadata on request** — attach vendor and assembly fields (`MPN`, `Manufacturer`, `LCSC`) to passives when the user requests turnkey PCBA, JLCPCB assembly, or BOM-readiness; keep generic passives vendor-neutral by default for general schematic design

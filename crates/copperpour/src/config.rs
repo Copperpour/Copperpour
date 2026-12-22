@@ -48,6 +48,12 @@ pub enum ConfigLoadError {
         path: PathBuf,
         detail: String,
     },
+    #[error("configuration file '{}' ({}) has an invalid setting: {detail}", .path.display(), .origin.as_str())]
+    InvalidSetting {
+        origin: ConfigLoadOrigin,
+        path: PathBuf,
+        detail: String,
+    },
 }
 
 /// Log which configuration file configured the running process.
@@ -122,9 +128,10 @@ pub struct Config {
     #[serde(default)]
     pub auto_load_toolsets: bool,
 
-    /// Pre-load every toolset at startup so the very first `tools/list` is
-    /// complete. Off by default: a full listing costs roughly 25K tokens
-    /// against the ~2K baseline, which is the whole reason the router exists.
+    /// Pre-load every toolset at startup so the very first `tools/list` of an
+    /// MCP `2025-06-18` client is complete. Off by default: a full listing is
+    /// about 506 KB, roughly 127K tokens, which is the whole reason the router
+    /// exists. `startup_tools` is the setting for MCP `2026-07-28` clients.
     ///
     /// Turn it on for an MCP client that caches the initial tool list and does
     /// not act on `notifications/tools/list_changed`. For those clients a tool
@@ -144,6 +151,14 @@ pub struct Config {
     /// user accepts that. `call_tool` and `reload_server` stay refused.
     #[serde(default)]
     pub call_tool_allow_writes: bool,
+
+    /// The tool list of MCP `2026-07-28` clients, which is fixed while the
+    /// server runs, since they have no `load_toolset`. Unset lists every tool.
+    /// Otherwise it is the starter kit plus the tools or whole toolsets named
+    /// here, so an empty list is the starter kit alone. An unknown name stops
+    /// the server at startup. `eager_toolsets` does not affect these clients.
+    #[serde(default)]
+    pub startup_tools: Option<Vec<String>>,
 
     /// Timeout, in seconds, of long kicad-cli operations (DRC, ERC, exports). A full DRC of a
     /// large board with creepage rules can take more than the default 600 s, all the more on a
@@ -320,7 +335,13 @@ impl Config {
     /// Apply the settings that live on the handler, not in `ServerConfig`.
     /// Both entry points call this on the handler they built, as they call
     /// `apply_to_process` before building it.
-    pub fn apply_to_handler(&self, handler: &copperpour_core::mcp::handler::McpHandler) {
+    pub fn apply_to_handler(
+        &self,
+        handler: &mut copperpour_core::mcp::handler::McpHandler,
+    ) -> anyhow::Result<()> {
+        if let Some(names) = &self.startup_tools {
+            handler.set_startup_tools(names)?;
+        }
         if self.call_tool_allow_writes {
             handler.allow_call_tool_writes();
             warn!(
@@ -333,6 +354,7 @@ impl Config {
             let reporter = self.install_process_issue_reporting(handler.selected_config_path());
             handler.set_issue_reporter(reporter);
         }
+        Ok(())
     }
 }
 
@@ -485,7 +507,7 @@ impl Config {
         })?;
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
 
-        match ext {
+        let config: Self = match ext {
             "json" => {
                 serde_json::from_str(&content).map_err(|err| ConfigLoadError::MalformedJson {
                     origin,
@@ -498,7 +520,17 @@ impl Config {
                 path: path.to_path_buf(),
                 detail: err.to_string(),
             }),
+        }?;
+        if let Some(names) = &config.startup_tools {
+            copperpour_core::router::ToolRouter::new()
+                .check_startup_tools(names)
+                .map_err(|err| ConfigLoadError::InvalidSetting {
+                    origin,
+                    path: path.to_path_buf(),
+                    detail: err.to_string(),
+                })?;
         }
+        Ok(config)
     }
 }
 
@@ -517,6 +549,7 @@ impl Default for Config {
             auto_load_toolsets: false,
             eager_toolsets: false,
             call_tool_allow_writes: false,
+            startup_tools: None,
             kicad_cli_timeout_seconds: default_kicad_cli_timeout_seconds(),
             issue_reporting: copperpour_core::issue_reporting::IssueReportingConfig::default(),
         }
@@ -683,7 +716,7 @@ mod tests {
             (Config::load_from(json.path()).unwrap(), true),
         ] {
             assert_eq!(config.call_tool_allow_writes, expected);
-            let handler = copperpour_core::mcp::handler::McpHandler::new(
+            let mut handler = copperpour_core::mcp::handler::McpHandler::new(
                 copperpour_core::tools::ServerConfig {
                     kicad_cli: config.kicad_cli.clone(),
                     kicad_binary: config.kicad_binary.clone(),
@@ -697,7 +730,7 @@ mod tests {
             .await
             .unwrap();
             assert!(!handler.call_tool_writes_allowed());
-            config.apply_to_handler(&handler);
+            config.apply_to_handler(&mut handler).unwrap();
             assert_eq!(handler.call_tool_writes_allowed(), expected);
         }
     }
@@ -713,7 +746,7 @@ mod tests {
             },
             ..Config::default()
         };
-        let handler =
+        let mut handler =
             copperpour_core::mcp::handler::McpHandler::new(copperpour_core::tools::ServerConfig {
                 kicad_cli: config.kicad_cli.clone(),
                 kicad_binary: config.kicad_binary.clone(),
@@ -732,7 +765,7 @@ mod tests {
             "unit tests must not construct a host-disk pending-reports store"
         );
 
-        config.apply_to_handler(&handler);
+        config.apply_to_handler(&mut handler).unwrap();
 
         assert!(
             handler.issue_reporter().store().is_none(),

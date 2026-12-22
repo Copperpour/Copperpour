@@ -81,7 +81,10 @@ load_toolset('config')           # design rule storage: add_design_rule, list_de
 load_toolset('verification')     # open_board, run_drc, rules/sizes, check_clearance (explicit anchor/courtyard mode)
 ```
 
-Always call `get_active_toolsets()` first to see what is already loaded.
+If your tool list has `load_toolset`, call `get_active_toolsets()` first to see
+what is already loaded. Otherwise skip loading and call tools by name; only if a
+tool is missing, use `find_tools` and `call_tool`, and ask the user to have the
+operator add any unavailable write tool to `startup_tools`.
 
 ### References by decision
 
@@ -574,5 +577,6 @@ geometry is the board outline or a cutout the footprint carries itself.
    when a tool explicitly offers them. Treat `unsafe_file_fallback` as a human recovery
    boundary; other PCB edits still require the live IPC connection.
 8. **Save frequently** — call `save_project` after major operations
-9. **Load toolsets first** — check `get_active_toolsets()` and load what you need
+9. **Load toolsets first** — if your tool list has `load_toolset`, check
+   `get_active_toolsets()` and load what you need
 10. **Copper pour last** — add zones only after routing is substantially complete

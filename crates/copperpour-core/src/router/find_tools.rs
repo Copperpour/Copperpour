@@ -1,6 +1,7 @@
-use super::registry;
+use super::{ToolRouter, registry};
 use crate::mcp::protocol::{CallToolResult, McpToolDescription};
 use crate::tools::{BoundedList, ToolContext, invalid_arg, opt_bool, require_str, response_limit};
+use copperpour_tool_api::router::startup::ToolAccess;
 use serde_json::{Value, json};
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -43,7 +44,50 @@ pub(super) fn description() -> McpToolDescription {
     }
 }
 
+/// Adapt [`description`] to MCP `2026-07-28`, see [`handle_modern`].
+pub(super) fn describe_modern(tool: &mut McpToolDescription) {
+    tool.description = "Search all registered KiCad tools by name or capability. For each match, \
+         listed says whether it is in your tool list, so you can call it by its own name, and \
+         call_tool says whether call_tool may run it. A match only call_tool can run comes with \
+         its input_schema. A match with both false is not available here: only the server's \
+         operator can enable it."
+        .to_string();
+    let include_schema = &mut tool.input_schema["properties"]["include_schema"];
+    *include_schema = json!({
+        "type": "boolean",
+        "description": "true returns input_schema for every match, false for none. By default only matches that only call_tool can run have it."
+    });
+}
+
 pub(super) async fn handle_find_tools(args: &Value, ctx: &ToolContext) -> CallToolResult {
+    let active: HashSet<_> = ctx.router.active_names().await.into_iter().collect();
+    search(args, |toolset, _, include_schema| {
+        (
+            json!({ "loaded": active.contains(toolset) }),
+            include_schema.unwrap_or(false),
+        )
+    })
+}
+
+/// `find_tools` for MCP `2026-07-28`: how the caller can reach each match,
+/// from the check that dispatch applies.
+pub(super) fn handle_modern(args: &Value, access: &ToolAccess<ToolRouter>) -> CallToolResult {
+    search(args, |_, tool, include_schema| {
+        let listed = access.listed(tool);
+        let call_tool = access.call_tool_refusal(tool).is_none();
+        (
+            json!({ "listed": listed, "call_tool": call_tool }),
+            include_schema.unwrap_or(call_tool && !listed),
+        )
+    })
+}
+
+/// `reach(toolset, tool, include_schema)` gives the fields that say how the
+/// caller can use a match, and whether to add its schema.
+fn search(
+    args: &Value,
+    reach: impl Fn(&str, &str, Option<bool>) -> (Value, bool),
+) -> CallToolResult {
     let query = match require_str(args, "query") {
         Ok(query) => query,
         Err(error) => return error,
@@ -70,7 +114,7 @@ pub(super) async fn handle_find_tools(args: &Value, ctx: &ToolContext) -> CallTo
         Err(error) => return error,
     };
     let include_schema = match opt_bool(args, "include_schema") {
-        Ok(include_schema) => include_schema,
+        Ok(_) => args["include_schema"].as_bool(),
         Err(error) => return error,
     };
 
@@ -87,7 +131,6 @@ pub(super) async fn handle_find_tools(args: &Value, ctx: &ToolContext) -> CallTo
     ranked.sort_unstable_by_key(|(key, _, _)| *key);
 
     let results = BoundedList::new(&ranked, limit);
-    let active: HashSet<_> = ctx.router.active_names().await.into_iter().collect();
     let matches: Vec<_> = results
         .items
         .iter()
@@ -96,9 +139,12 @@ pub(super) async fn handle_find_tools(args: &Value, ctx: &ToolContext) -> CallTo
                 "tool": def.name,
                 "toolset": toolset,
                 "description": def.description,
-                "loaded": active.contains(*toolset)
             });
-            if include_schema {
+            let (fields, with_schema) = reach(toolset, def.name, include_schema);
+            if let (Value::Object(entry), Value::Object(fields)) = (&mut entry, fields) {
+                entry.extend(fields);
+            }
+            if with_schema {
                 entry["input_schema"] = def.input_schema.clone();
             }
             entry
