@@ -712,6 +712,53 @@ fn the_ipc_item_carries_custom_pads_as_kicad_places_them() {
     );
 }
 
+/// Placement sends the custom pads of KiCad 6's stock VQFN-20 with the 90°
+/// spoke angle KiCad gives them on load (`custom_pads_vqfn20_kicad6.README.md`).
+#[test]
+fn a_kicad_6_custom_pad_is_placed_with_its_file_versions_spoke_angle() {
+    use copperpour_ipc::proto::kiapi::board::types as board;
+    let prepared = PreparedFootprintPlacement::from_library(
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_kicad6.kicad_mod"
+        ),
+        "Package_DFN_QFN:VQFN-20-1EP_3x3mm_P0.45mm_EP1.55x1.55mm",
+        "U1",
+        None,
+        100.0,
+        100.0,
+        0.0,
+        "F.Cu",
+        None,
+    )
+    .unwrap();
+    let item = prepared
+        .ipc_item(
+            "Package_DFN_QFN:VQFN-20-1EP_3x3mm_P0.45mm_EP1.55x1.55mm",
+            "U1",
+            100.0,
+            100.0,
+            crate::tools::library_footprint::CarriedByKiCad::ALL,
+        )
+        .unwrap();
+    let built = board::FootprintInstance::decode(item.value.as_slice()).unwrap();
+    let angles = built
+        .definition
+        .unwrap()
+        .items
+        .iter()
+        .filter(|item| copperpour_ipc::builders::any_is(item, "kiapi.board.types.Pad"))
+        .map(|item| board::Pad::decode(item.value.as_slice()).unwrap())
+        .filter_map(|pad| {
+            let stack = pad.pad_stack.unwrap();
+            (stack.copper_layers[0].shape == board::PadStackShape::PssCustom as i32).then(|| {
+                let spokes = stack.zone_settings.unwrap().thermal_spokes.unwrap();
+                spokes.angle.unwrap().value_degrees
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(angles, [90.0; 8]);
+}
+
 /// Pad solder margins reach the IPC item as KiCad 10.0.8 holds them after
 /// placing the same stock footprints itself: the PQFN-8's paste margin on
 /// four of its pads (`issue_300_ipc.README.md`) and the fiducial's mask

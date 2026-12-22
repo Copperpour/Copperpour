@@ -3,7 +3,9 @@
 //! Checked against KiCad 10.0.9: `pad_clearance_thermal_kicad10.README.md`.
 
 use super::footprint_ops::set_pad_child;
-use crate::tools::library_footprint::default_thermal_spoke_angle;
+use crate::tools::library_footprint::{
+    CUSTOM_PAD_DEFAULTS_TO_90, custom_pad_defaults_to_90, default_thermal_spoke_angle,
+};
 use crate::tools::solder_margins::{self, Refusal, Setting, ZERO_IS_INHERITED};
 use copperpour_ipc::proto::kiapi::board::types::PadStackShape;
 use copperpour_sexp::{SexpNode, parse_sexp};
@@ -11,10 +13,6 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 const ANGLE: &str = "thermal_bridge_angle";
-
-/// The last format in which KiCad gives every custom pad a default spoke
-/// angle of 90, whatever its anchor.
-const CUSTOM_PAD_DEFAULTS_TO_90: u32 = 20211014;
 
 /// The settings that are lengths and can be inherited.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -201,7 +199,7 @@ pub(super) type PadCopperObserved = BTreeMap<&'static str, Vec<serde_json::Value
 fn default_spoke_angle(pad: &SexpNode, file_version: u32) -> f64 {
     let shape = match pad.get(3).and_then(SexpNode::as_str) {
         Some("circle") => PadStackShape::PssCircle,
-        Some("custom") if file_version > CUSTOM_PAD_DEFAULTS_TO_90 => PadStackShape::PssCustom,
+        Some("custom") if !custom_pad_defaults_to_90(pad, file_version) => PadStackShape::PssCustom,
         // KiCad treats every other pad alike here, older custom pads included.
         _ => PadStackShape::PssRectangle,
     };

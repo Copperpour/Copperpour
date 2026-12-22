@@ -452,7 +452,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     crate::tools::library_footprint::masked_copper_count(&graphics) > 0;
                 let pad_properties =
                     crate::tools::library_footprint::pad_properties(&pad_nodes, pads.len())?;
-                let pad_zones = crate::tools::library_footprint::pad_zones(&pad_nodes)?;
+                let pad_zones = crate::tools::library_footprint::pad_zones(&root, &pad_nodes)?;
                 let pad_margins = crate::tools::library_footprint::pad_margins(&root, &pad_nodes)?;
                 let has_fab_props = pad_properties
                     .iter()

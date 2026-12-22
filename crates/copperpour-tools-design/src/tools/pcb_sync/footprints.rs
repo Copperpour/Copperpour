@@ -237,7 +237,8 @@ pub(super) fn prepare_footprint_source(
     let pad_nodes = root.find_all("pad");
     let pad_properties = crate::tools::library_footprint::pad_properties(&pad_nodes, pads.len())
         .map_err(unsupported)?;
-    let pad_zones = crate::tools::library_footprint::pad_zones(&pad_nodes).map_err(unsupported)?;
+    let pad_zones =
+        crate::tools::library_footprint::pad_zones(&root, &pad_nodes).map_err(unsupported)?;
     let pad_margins =
         crate::tools::library_footprint::pad_margins(&root, &pad_nodes).map_err(unsupported)?;
     let margins =

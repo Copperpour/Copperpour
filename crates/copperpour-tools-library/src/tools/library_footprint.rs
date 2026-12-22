@@ -872,14 +872,15 @@ pub struct PadZoneSettings {
     pub spoke_width: Option<f64>,
     /// `(thermal_gap g)`, in mm.
     pub gap: Option<f64>,
-    /// `(thermal_bridge_angle a)`, in degrees.
+    /// `(thermal_bridge_angle a)`, in degrees, or the 90° KiCad gives a custom
+    /// pad without one in an older file (`custom_pad_defaults_to_90`).
     pub spoke_angle: Option<f64>,
 }
 
 impl PadZoneSettings {
-    /// Read a library pad's clauses. A clause given twice keeps its last
-    /// value, as in KiCad's parser.
-    pub fn of_pad(pad: &SexpNode) -> Result<Self> {
+    /// Read a library pad's clauses from a footprint file of `file_version`.
+    /// A clause given twice keeps its last value, as in KiCad's parser.
+    pub fn of_pad(pad: &SexpNode, file_version: u32) -> Result<Self> {
         let mut settings = Self::default();
         for child in pad.children().unwrap_or_default().iter().skip(4) {
             let Some(tag) = child.head() else {
@@ -914,6 +915,10 @@ impl PadZoneSettings {
                 "thermal_gap" => settings.gap = Some(value),
                 _ => settings.spoke_angle = Some(value),
             }
+        }
+        // The pad stack has no file version to choose this default by later.
+        if settings.spoke_angle.is_none() && custom_pad_defaults_to_90(pad, file_version) {
+            settings.spoke_angle = Some(90.0);
         }
         Ok(settings)
     }
@@ -975,12 +980,13 @@ impl PadZoneSettings {
     }
 }
 
-/// Each pad's zone connection and thermal relief settings, from `pad_nodes`.
-pub fn pad_zones(pad_nodes: &[&SexpNode]) -> Result<Vec<PadZoneSettings>> {
+/// Each pad's zone connection and thermal relief settings, from `pad_nodes`
+/// in the footprint `root`.
+pub fn pad_zones(root: &SexpNode, pad_nodes: &[&SexpNode]) -> Result<Vec<PadZoneSettings>> {
+    let file_version = super::solder_margins::file_version(root);
     pad_nodes
         .iter()
-        .copied()
-        .map(PadZoneSettings::of_pad)
+        .map(|pad| PadZoneSettings::of_pad(pad, file_version))
         .collect()
 }
 
@@ -1213,14 +1219,26 @@ pub fn apply_pad_margins(stack: &mut kiapi::board::types::PadStack, margins: &So
     }
 }
 
+/// The last format in which KiCad gives every custom pad a default spoke
+/// angle of 90, whatever its anchor.
+pub(crate) const CUSTOM_PAD_DEFAULTS_TO_90: u32 = 20211014;
+
+/// Whether `pad` is a custom pad whose default spoke angle is 90° because its
+/// file is of format [`CUSTOM_PAD_DEFAULTS_TO_90`] or older.
+pub(crate) fn custom_pad_defaults_to_90(pad: &SexpNode, file_version: u32) -> bool {
+    file_version <= CUSTOM_PAD_DEFAULTS_TO_90
+        && pad.get(3).and_then(SexpNode::as_str) == Some("custom")
+}
+
 /// The spoke angle KiCad's parser gives a pad that doesn't set one
 /// (`parsePAD`, `pcb_io_kicad_sexpr_parser.cpp`, 10.0.8): 90° for ovals and
 /// rectangles, rounded or chamfered, and for a custom pad with a rect anchor;
-/// 45° for circles and a custom pad with a circle anchor (in files from KiCad
-/// 6 on). `PADSTACK::DefaultThermalSpokeAngleForShape` gives every custom pad
-/// 45°, but a pad loaded from a file holds the parser's angle, and KiCad
-/// reports that over IPC (`custom_pads_ipc.README.md`: 90° on the rect-anchored
-/// pads, 45° on the others).
+/// 45° for circles and a custom pad with a circle anchor (90° in an older
+/// file, `custom_pad_defaults_to_90`).
+/// `PADSTACK::DefaultThermalSpokeAngleForShape` gives every custom pad 45°,
+/// but a pad loaded from a file holds the parser's angle, and KiCad reports
+/// that over IPC (`custom_pads_ipc.README.md`: 90° on the rect-anchored pads,
+/// 45° on the others).
 pub fn default_thermal_spoke_angle(shape: i32, anchor: i32) -> f64 {
     use kiapi::board::types::PadStackShape;
     if shape == PadStackShape::PssCustom as i32 {
