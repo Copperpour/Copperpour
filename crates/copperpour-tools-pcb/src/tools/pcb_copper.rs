@@ -25,8 +25,6 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         super::pcb_routing_net::tool(),
         super::pcb_item_transform::tool(),
         super::pcb_item_query::tool(),
-        super::pcb_zone_stitching::tool(),
-        super::pcb_zone_stitching::edge_stitching_tool(),
     ];
     tools.extend(super::pcb_teardrops::tools());
     tools

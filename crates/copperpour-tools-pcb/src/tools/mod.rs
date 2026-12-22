@@ -1,3 +1,4 @@
+pub mod autorouting;
 mod board_mask_settings;
 mod board_stackup;
 mod board_stackup_set;
@@ -35,10 +36,12 @@ mod pcb_routing_delete;
 mod pcb_routing_items;
 mod pcb_routing_lock;
 mod pcb_routing_net;
+pub mod pcb_rules;
 mod pcb_teardrops;
 pub mod pcb_text;
 mod pcb_via_positions;
 mod pcb_zone_stitching;
+pub mod pcb_zones;
 mod placed_footprint_models;
 pub mod placement;
 pub mod svg_import;

@@ -244,7 +244,7 @@ async fn an_out_of_range_or_mistyped_minimum_is_refused_before_writing() {
 /// Clients see the range before calling.
 #[test]
 fn the_schema_advertises_kicads_ranges() {
-    let tool = super::verification::tools()
+    let tool = super::pcb_rules::tools()
         .into_iter()
         .find(|tool| tool.name == "set_design_rules")
         .unwrap();

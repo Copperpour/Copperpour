@@ -53,7 +53,7 @@ Tool handlers in `src/tools` delegate vendor and external program logic to
 domain modules.
 
 - `copperpour-routing/src/autorouting/freerouting`: Freerouting discovery, the
-  Java checks and the headless routing session, for the `integration` toolset's
+  Java checks and the headless routing session, for the `autorouting` toolset's
   `check_freerouting` and `route_specctra_dsn`.
 - `copperpour-tools-fab/src/fab`: each fab house as a `FabProfile`, with its
   design-rule limits, price model and assembly format. `fab/jlcpcb` holds
@@ -69,7 +69,7 @@ domain modules.
   finds it in the same place and reports a missing or unreadable one alike.
 
 `sourcing/catalog`, `sourcing/lcsc_api` and `sourcing/easyeda` need the
-`jlcpcb` Cargo feature, and `autorouting` needs `freerouting`.
+`jlcpcb` Cargo feature, and `autorouting/freerouting` needs `freerouting`.
 `native_specctra_bridge.rs` reaches the KiCad plugin only with `native-bridge`.
 All three features are on by default. `fab` and `sourcing`'s
 `LcscCatalog` are in every build: fabrication and assembly output need no

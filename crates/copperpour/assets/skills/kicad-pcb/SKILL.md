@@ -20,7 +20,7 @@ Most PCB layout operations require KiCAD to be running with the board file open.
 connection communicates with the running KiCAD instance in real-time.
 
 Before starting live PCB work when the requested `.kicad_pcb` is not yet open (or when
-IPC reports no PCB editor or a different open board), load `verification` and call
+IPC reports no PCB editor or a different open board), load `editor_navigation` and call
 `open_board(board, display?, timeout_seconds?)` with the absolute `.kicad_pcb` path
 instead of asking the user to open KiCAD manually. `open_board` reuses an existing IPC
 endpoint already holding that exact board without launching a duplicate window, or starts
@@ -55,7 +55,7 @@ clean close and an authoritative saved file, they may restart Copperpour to deli
 begin a new closed-board session.
 
 If connection fails or the requested board is not open:
-- Call `open_board` (from `verification`) with the target `.kicad_pcb` path first so Copperpour opens the PCB editor and binds its IPC endpoint.
+- Call `open_board` (from `editor_navigation`) with the target `.kicad_pcb` path first so Copperpour opens the PCB editor and binds its IPC endpoint.
 - If `open_board` returns `requested_open: false` or an error (for example, no display available, IPC API disabled, or a conflicting Project Manager socket), follow its returned note and `recovery.next_steps`, and ask the user to open the exact `.kicad_pcb` in KiCAD's PCB editor with KiCAD's IPC API enabled (Preferences → Plugins → Enable KiCad API).
 
 ---
@@ -69,16 +69,20 @@ load_toolset('pcb_board')        # board outline, layers, setup, stackup
 load_toolset('pcb_components')   # place, refresh, move, rotate, align footprints
 load_toolset('pcb_routing')      # traces, vias, differential pairs
 load_toolset('pcb_copper')       # apply_copper: a planned batch of tracks and vias; teardrops
+load_toolset('pcb_zones')        # add_zone, list_zones, refill_zones, stitching plans
 load_toolset('sch_export')       # update PCB from the saved schematic hierarchy
 ```
 
-Zones (`pcb_board`: add_zone; `pcb_routing`: add_copper_pour), component/net queries (`pcb_components`: find_component, get_component_list; `pcb_board`: get_board_info), and bulk placement (`pcb_components`: place_component_array, align_components, duplicate_component) are already covered by the toolsets loaded above.
+Component/net queries (`pcb_components`: find_component, get_component_list; `pcb_board`: get_board_info), and bulk placement (`pcb_components`: place_component_array, align_components, duplicate_component) are already covered by the toolsets loaded above.
 
 Load additional toolsets as needed:
 
 ```
 load_toolset('config')           # design rule storage: add_design_rule, list_design_rules
-load_toolset('verification')     # open_board, run_drc, rules/sizes, check_clearance (explicit anchor/courtyard mode)
+load_toolset('editor_navigation') # open_board, check_kicad_ui
+load_toolset('pcb_rules')        # design rules, custom rules, predefined sizes, netclasses
+load_toolset('autorouting')      # export_specctra_dsn, route_specctra_dsn, SES import
+load_toolset('verification')     # run_drc, check_clearance (explicit anchor/courtyard mode)
 ```
 
 If your tool list has `load_toolset`, call `get_active_toolsets()` first to see
@@ -436,7 +440,7 @@ are not DRC limits. KiCad reads the list on next project open.
 
 ## Copper Pour
 
-Zone tools live in the `pcb_board` toolset.
+Zone tools live in the `pcb_zones` toolset.
 
 ### add_zone
 
@@ -572,7 +576,7 @@ geometry is the board outline or a cutout the footprint carries itself.
 4. **Refill zones after changes** — stale zone fills cause phantom DRC errors
 5. **Check DRC before finishing** — run `run_drc()` and resolve all errors
 6. **Use netclasses for consistency** — define track widths per net type, not per trace
-7. **KiCAD normally must be running** — call `open_board` (in `verification`) before live
+7. **KiCAD normally must be running** — call `open_board` (in `editor_navigation`) before live
    PCB work when the requested board is not yet open; use guarded closed-board paths only
    when a tool explicitly offers them. Treat `unsafe_file_fallback` as a human recovery
    boundary; other PCB edits still require the live IPC connection.

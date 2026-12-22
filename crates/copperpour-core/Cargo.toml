@@ -46,7 +46,7 @@ default = ["jlcpcb", "freerouting", "native-bridge", "issue-reporting"]
 # output don't need it.
 jlcpcb = ["dep:rusqlite", "copperpour-tools-fab/jlcpcb", "copperpour-tools-design/jlcpcb"]
 # Freerouting discovery and headless routing: a Java subprocess, no network.
-freerouting = ["copperpour-routing/freerouting", "copperpour-tools-pcb/freerouting", "copperpour-tools-design/freerouting"]
+freerouting = ["copperpour-routing/freerouting", "copperpour-tools-pcb/freerouting"]
 # The KiCad plugin's native Specctra export bridge: HTTP to localhost only.
 native-bridge = ["copperpour-routing/native-bridge", "copperpour-tools-pcb/native-bridge"]
 # Agent issue reporting and opt-in crash/error capture to Sentry (#824).

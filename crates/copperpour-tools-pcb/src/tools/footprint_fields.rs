@@ -2,7 +2,7 @@
 //!
 //! Custom fields are how a KiCad board carries its own BOM data — an `LCSC`
 //! part number, an `MPN` — without a schematic. The tool lives in the
-//! `pcb_board` toolset.
+//! `pcb_text` toolset.
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;

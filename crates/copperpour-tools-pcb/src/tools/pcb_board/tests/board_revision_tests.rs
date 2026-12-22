@@ -60,6 +60,7 @@ fn cases(dir: &Path, board: &Path) -> Vec<(&'static str, serde_json::Value)> {
 async fn call(tool: &str, args: &serde_json::Value) -> CallToolResult {
     let def = tools()
         .into_iter()
+        .chain([add_board_text_tool(), add_zone_tool()])
         .find(|def| def.name == tool)
         .expect("registered tool");
     (def.handler)(args, Arc::new(ctx_talking_to(String::new())))

@@ -1,9 +1,8 @@
 //! Freerouting: finding the JAR and its Java runtime, and routing a Specctra
 //! DSN through the JAR's headless MCP server ([`mcp`]).
 //!
-//! The `check_freerouting` and `route_specctra_dsn` tools stay registered in
-//! the `integration` toolset (#209). Their handlers there delegate to
-//! [`check_freerouting`] and [`route_specctra_dsn`].
+//! The `check_freerouting` and `route_specctra_dsn` tools are registered in
+//! the `autorouting` toolset.
 
 pub mod mcp;
 
@@ -497,7 +496,7 @@ pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>()
     ]
 }
 
-/// The `check_freerouting` tool, which `integration`'s handler delegates to.
+/// The `check_freerouting` tool.
 pub async fn check_freerouting<F: copperpour_tool_api::tools::ContextFlavor>(
     args: &serde_json::Value,
     _ctx: &copperpour_tool_api::tools::ToolContext<F>,
@@ -1002,7 +1001,7 @@ fn note_ignored_classes(body: &mut serde_json::Value, ignored_net_classes: &[Str
     }
 }
 
-/// The `route_specctra_dsn` tool, which `integration`'s handler delegates to.
+/// The `route_specctra_dsn` tool.
 pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
     args: &serde_json::Value,
     _ctx: &copperpour_tool_api::tools::ToolContext<F>,
@@ -2074,7 +2073,7 @@ mod freerouting_tests {
                     eager_toolsets: true,
                     ..Default::default()
                 },
-                vec![("integration", super::tools())],
+                vec![("autorouting", super::tools())],
             )
             .await
             .unwrap();
@@ -2293,7 +2292,7 @@ mod freerouting_tests {
                     eager_toolsets: true,
                     ..Default::default()
                 },
-                vec![("integration", super::tools())],
+                vec![("autorouting", super::tools())],
             )
             .await
             .unwrap();

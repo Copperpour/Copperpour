@@ -1,4 +1,6 @@
-//! `verification` toolset — DRC, design rules, KiCAD UI management, routing utilities.
+//! `verification` toolset — DRC, net lengths and clearance checks. The design
+//! rule, KiCad UI and routing-pattern tools here are served in `pcb_rules`,
+//! `editor_navigation` and `pcb_routing`.
 //!
 //! DRC delegates to `kicad-cli`. Design rules are read/written as S-expressions.
 //! KiCAD UI management uses process inspection + subprocess spawning.
@@ -33,7 +35,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "run_drc",
             "Run the Design Rule Check on the PCB and return structured violation results, \
              with error/warning counts overall and by rule, and optional result filtering by rule. Prefer this over \
-             `get_drc_violations` (pcb_export toolset) — they run the same underlying \
+             `get_drc_violations` — they run the same underlying \
              kicad-cli check, but `run_drc` returns a cleaner breakdown. KiCad runs the \
              complete configured DRC ruleset; kicad-cli has no per-test selector. \
              `ignored_checks` lists disabled checks; `rules_at_kicad_limit` names each \
@@ -69,8 +71,158 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             |args, ctx| async move { handle_run_drc(args, ctx).await }
         )
         .with_board_access(crate::tools::BoardAccess::CliSaved),
+        super::pcb_export::drc_violations_tool(),
         super::drc_severity::tool(),
         super::drc_exclusions::tool(),
+        super::net_lengths::tool(),
+        tool!(
+            "check_clearance",
+            "Measure spacing between two footprints on the requested board. `mode: anchor` \
+             (the compatibility default) returns straight-line placement-anchor distance. \
+             `mode: courtyard` returns edge-to-edge distance between transformed, authored \
+             courtyard bounding boxes for same-side footprints. It refuses missing or \
+             malformed courtyard geometry and does not substitute pads or anchors. Neither \
+             mode measures pad, trace or copper clearance; use `run_drc` for electrical \
+             clearance and `get_component_pads` for pad geometry. Reads the live KiCad board \
+             when open, otherwise the saved file ('board_source' selects auto, live, or \
+             saved), and reports the source.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "board": { "type": "string", "description": "Path to .kicad_pcb file" },
+                    "ref1":  { "type": "string", "description": "First component reference (e.g. 'U1')" },
+                    "ref2":  { "type": "string", "description": "Second component reference (e.g. 'C1')" },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["anchor", "courtyard"],
+                        "default": "anchor",
+                        "description": "anchor: placement-origin distance; courtyard: authored courtyard bbox edge distance"
+                    },
+                    "board_source": super::board_source::board_source_schema()
+                },
+                "required": ["board", "ref1", "ref2"]
+            }),
+            |args, ctx| async move { handle_check_clearance(args, ctx).await }
+        )
+        .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
+    ]
+}
+
+/// The KiCad UI tools, served in the `editor_navigation` toolset.
+pub fn kicad_ui_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+    vec![
+        tool!(
+            "check_kicad_ui",
+            "Check whether the KiCad GUI application is running and whether IPC responds within a bounded timeout. When IPC does not answer, ipc_failure.kind says why: not_configured, no_listener, access_denied (the operating system refused this account; likely a different account or a restrictive ACL, as with a sandboxed client), handshake_failed (the listener did not complete NNG's handshake, so it is probably not KiCad; this takes NNG's 10 s limit, so pass timeout_seconds above 10 to see it), transport_error, or request_failed (the request did not complete and may have reached the endpoint; an explicit KiCad status such as AS_NOT_READY proves receipt, a timeout or malformed reply does not), and ipc_failure.recovery provides structured cause, mutation_outcome, retry_safe, next_steps, and troubleshooting_url. ipc_failure is null when no kind was established: the Ping succeeded with AS_OK, or this check's own timeout expired first (timed_out: true).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "timeout_seconds": {
+                        "type": "integer",
+                        "description": "Timeout for the health check in seconds",
+                        "minimum": 1,
+                        "maximum": 300,
+                        "default": 5
+                    }
+                },
+                "required": []
+            }),
+            |args, ctx| async move { handle_check_kicad_ui(args, ctx).await }
+        ),
+        tool!(
+            "launch_kicad_ui",
+            "Launch the KiCAD GUI application and optionally open a project file. When KiCad \
+             exits during startup, the error quotes its stderr; on Linux it also says when the \
+             server has no DISPLAY or WAYLAND_DISPLAY, as when it runs from an SSH session.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string", "description": "Path to .kicad_pro file to open (optional)" },
+                    "display": {
+                        "type": "string",
+                        "description": "X display to open KiCad on, such as \":0\" for the desktop when the server runs from an SSH session. Local displays only (:N or :N.S). Sets DISPLAY and GDK_BACKEND=x11 and unsets WAYLAND_DISPLAY for KiCad, so GTK uses X11 (Xwayland on a Wayland desktop); KiCad takes XAUTHORITY from the server's environment. Linux and other X11 systems only: refused on Windows and macOS."
+                    },
+                    "wait_ready": {
+                        "type": "boolean",
+                        "description": "Wait until KiCAD IPC is responsive before returning",
+                        "default": true
+                    },
+                    "timeout_seconds": {
+                        "type": "integer",
+                        "description": "Maximum wait time in seconds",
+                        "default": 30
+                    }
+                },
+                "required": []
+            }),
+            |args, ctx| async move { handle_launch_kicad_ui(args, ctx).await }
+        ),
+        tool!(
+            "open_board",
+            "Open a .kicad_pcb in KiCad's PCB editor (pcbnew) and wait until a KiCad IPC \
+             endpoint reports that exact board; when several endpoints answer, the calls \
+             that follow use that one. An endpoint already holding the board is used \
+             without starting an editor. requested_open is false, with a note, when none \
+             reports it within timeout_seconds.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "board": { "type": "string", "description": "Path to the .kicad_pcb file to open" },
+                    "display": {
+                        "type": "string",
+                        "description": "X display to open the editor on, as launch_kicad_ui takes it. Linux and other X11 systems only: refused on Windows and macOS."
+                    },
+                    "timeout_seconds": {
+                        "type": "integer",
+                        "description": "Maximum wait for the board, in seconds",
+                        "minimum": 1,
+                        "maximum": 300,
+                        "default": 30
+                    }
+                },
+                "required": ["board"]
+            }),
+            |args, ctx| async move { handle_open_board(args, ctx).await }
+        )
+        .with_board_access(crate::tools::BoardAccess::EditorLifecycle),
+    ]
+}
+
+/// `copy_routing_pattern`, served in the `pcb_routing` toolset.
+pub(super) fn copy_routing_pattern_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+    tool!(
+        "copy_routing_pattern",
+        "Copy the segments, arcs and vias inside a source region of a board KiCad is not \
+         holding, shifted by (dest_x - src_x1, dest_y - src_y1). An item is copied when all \
+         of its points (segment start/end, arc start/mid/end, via position) are inside the \
+         region, edges included; one that crosses the edge is listed in `excluded_crossing` \
+         and not copied. Copies keep every attribute and get fresh UUIDs.",
+        json!({
+            "type": "object",
+            "properties": {
+                "board": { "type": "string", "description": "Path to .kicad_pcb file" },
+                "src_x1": { "type": "number", "description": "Source region bounding box min X" },
+                "src_y1": { "type": "number", "description": "Source region bounding box min Y" },
+                "src_x2": { "type": "number", "description": "Source region bounding box max X" },
+                "src_y2": { "type": "number", "description": "Source region bounding box max Y" },
+                "dest_x": { "type": "number", "description": "Destination anchor X (maps to src_x1)" },
+                "dest_y": { "type": "number", "description": "Destination anchor Y (maps to src_y1)" },
+                "net_map": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" },
+                    "description": "Optional mapping from source net names to destination net names"
+                }
+            },
+            "required": ["board", "src_x1", "src_y1", "src_x2", "src_y2", "dest_x", "dest_y"]
+        }),
+        |args, ctx| async move { handle_copy_routing_pattern(args, ctx).await }
+    )
+    .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly)
+}
+
+/// The design rule tools, served in the `pcb_rules` toolset.
+pub(super) fn design_rule_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+    vec![
         tool!(
             "set_design_rules",
             "Set board-level design rules (clearance, trace width, via size, via annular width, \
@@ -169,108 +321,6 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         )
         .with_board_access(crate::tools::BoardAccess::SavedSnapshot),
         tool!(
-            "check_kicad_ui",
-            "Check whether the KiCad GUI application is running and whether IPC responds within a bounded timeout. When IPC does not answer, ipc_failure.kind says why: not_configured, no_listener, access_denied (the operating system refused this account; likely a different account or a restrictive ACL, as with a sandboxed client), handshake_failed (the listener did not complete NNG's handshake, so it is probably not KiCad; this takes NNG's 10 s limit, so pass timeout_seconds above 10 to see it), transport_error, or request_failed (the request did not complete and may have reached the endpoint; an explicit KiCad status such as AS_NOT_READY proves receipt, a timeout or malformed reply does not), and ipc_failure.recovery provides structured cause, mutation_outcome, retry_safe, next_steps, and troubleshooting_url. ipc_failure is null when no kind was established: the Ping succeeded with AS_OK, or this check's own timeout expired first (timed_out: true).",
-            json!({
-                "type": "object",
-                "properties": {
-                    "timeout_seconds": {
-                        "type": "integer",
-                        "description": "Timeout for the health check in seconds",
-                        "minimum": 1,
-                        "maximum": 300,
-                        "default": 5
-                    }
-                },
-                "required": []
-            }),
-            |args, ctx| async move { handle_check_kicad_ui(args, ctx).await }
-        ),
-        tool!(
-            "launch_kicad_ui",
-            "Launch the KiCAD GUI application and optionally open a project file. When KiCad \
-             exits during startup, the error quotes its stderr; on Linux it also says when the \
-             server has no DISPLAY or WAYLAND_DISPLAY, as when it runs from an SSH session.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "project": { "type": "string", "description": "Path to .kicad_pro file to open (optional)" },
-                    "display": {
-                        "type": "string",
-                        "description": "X display to open KiCad on, such as \":0\" for the desktop when the server runs from an SSH session. Local displays only (:N or :N.S). Sets DISPLAY and GDK_BACKEND=x11 and unsets WAYLAND_DISPLAY for KiCad, so GTK uses X11 (Xwayland on a Wayland desktop); KiCad takes XAUTHORITY from the server's environment. Linux and other X11 systems only: refused on Windows and macOS."
-                    },
-                    "wait_ready": {
-                        "type": "boolean",
-                        "description": "Wait until KiCAD IPC is responsive before returning",
-                        "default": true
-                    },
-                    "timeout_seconds": {
-                        "type": "integer",
-                        "description": "Maximum wait time in seconds",
-                        "default": 30
-                    }
-                },
-                "required": []
-            }),
-            |args, ctx| async move { handle_launch_kicad_ui(args, ctx).await }
-        ),
-        tool!(
-            "open_board",
-            "Open a .kicad_pcb in KiCad's PCB editor (pcbnew) and wait until a KiCad IPC \
-             endpoint reports that exact board; when several endpoints answer, the calls \
-             that follow use that one. An endpoint already holding the board is used \
-             without starting an editor. requested_open is false, with a note, when none \
-             reports it within timeout_seconds.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "board": { "type": "string", "description": "Path to the .kicad_pcb file to open" },
-                    "display": {
-                        "type": "string",
-                        "description": "X display to open the editor on, as launch_kicad_ui takes it. Linux and other X11 systems only: refused on Windows and macOS."
-                    },
-                    "timeout_seconds": {
-                        "type": "integer",
-                        "description": "Maximum wait for the board, in seconds",
-                        "minimum": 1,
-                        "maximum": 300,
-                        "default": 30
-                    }
-                },
-                "required": ["board"]
-            }),
-            |args, ctx| async move { handle_open_board(args, ctx).await }
-        )
-        .with_board_access(crate::tools::BoardAccess::EditorLifecycle),
-        tool!(
-            "copy_routing_pattern",
-            "Copy the segments, arcs and vias inside a source region of a board KiCad is not \
-             holding, shifted by (dest_x - src_x1, dest_y - src_y1). An item is copied when all \
-             of its points (segment start/end, arc start/mid/end, via position) are inside the \
-             region, edges included; one that crosses the edge is listed in `excluded_crossing` \
-             and not copied. Copies keep every attribute and get fresh UUIDs.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "board": { "type": "string", "description": "Path to .kicad_pcb file" },
-                    "src_x1": { "type": "number", "description": "Source region bounding box min X" },
-                    "src_y1": { "type": "number", "description": "Source region bounding box min Y" },
-                    "src_x2": { "type": "number", "description": "Source region bounding box max X" },
-                    "src_y2": { "type": "number", "description": "Source region bounding box max Y" },
-                    "dest_x": { "type": "number", "description": "Destination anchor X (maps to src_x1)" },
-                    "dest_y": { "type": "number", "description": "Destination anchor Y (maps to src_y1)" },
-                    "net_map": {
-                        "type": "object",
-                        "additionalProperties": { "type": "string" },
-                        "description": "Optional mapping from source net names to destination net names"
-                    }
-                },
-                "required": ["board", "src_x1", "src_y1", "src_x2", "src_y2", "dest_x", "dest_y"]
-            }),
-            |args, ctx| async move { handle_copy_routing_pattern(args, ctx).await }
-        )
-        .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly),
-        tool!(
             "set_layer_constraints",
             "Set per-layer design constraints (e.g. min trace width, clearance) in the sibling \
              .kicad_dru custom rules file. When updating constraints (min_clearance or \
@@ -293,45 +343,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             |args, ctx| async move { handle_set_layer_constraints(args, ctx).await }
         )
         .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly),
-        super::pcb_board::layers::set_board_layer_name_tool(),
-        super::custom_rules::tool(),
-        super::custom_rules::delete_tool(),
-        super::custom_rules::list_tool(),
-        super::net_lengths::tool(),
-        tool!(
-            "check_clearance",
-            "Measure spacing between two footprints on the requested board. `mode: anchor` \
-             (the compatibility default) returns straight-line placement-anchor distance. \
-             `mode: courtyard` returns edge-to-edge distance between transformed, authored \
-             courtyard bounding boxes for same-side footprints. It refuses missing or \
-             malformed courtyard geometry and does not substitute pads or anchors. Neither \
-             mode measures pad, trace or copper clearance; use `run_drc` for electrical \
-             clearance and `get_component_pads` for pad geometry. Reads the live KiCad board \
-             when open, otherwise the saved file ('board_source' selects auto, live, or \
-             saved), and reports the source.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "board": { "type": "string", "description": "Path to .kicad_pcb file" },
-                    "ref1":  { "type": "string", "description": "First component reference (e.g. 'U1')" },
-                    "ref2":  { "type": "string", "description": "Second component reference (e.g. 'C1')" },
-                    "mode": {
-                        "type": "string",
-                        "enum": ["anchor", "courtyard"],
-                        "default": "anchor",
-                        "description": "anchor: placement-origin distance; courtyard: authored courtyard bbox edge distance"
-                    },
-                    "board_source": super::board_source::board_source_schema()
-                },
-                "required": ["board", "ref1", "ref2"]
-            }),
-            |args, ctx| async move { handle_check_clearance(args, ctx).await }
-        )
-        .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
     ]
-    .into_iter()
-    .chain(super::board_mask_settings::tools())
-    .collect()
 }
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
@@ -3828,10 +3840,7 @@ mod required_coordinate_tests {
             ("dest_x", 5.0),
             ("dest_y", 6.0),
         ];
-        let def = tools()
-            .into_iter()
-            .find(|t| t.name == "copy_routing_pattern")
-            .expect("registered");
+        let def = copy_routing_pattern_tool();
 
         // Leave out exactly one each time: the partial omission is the case
         // that used to write.

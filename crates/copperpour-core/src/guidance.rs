@@ -439,14 +439,14 @@ mod tests {
                 "kicad-pcb/SKILL.md",
                 &[
                     "open_board(board, display?, timeout_seconds?)",
-                    "load_toolset('verification')",
+                    "load_toolset('editor_navigation')",
                     "instead of asking the user to open KiCAD manually",
                 ][..],
             ),
             (
                 "copperpour/SKILL.md",
                 &[
-                    "call `open_board` (in `verification`)",
+                    "call `open_board` (in `editor_navigation`)",
                     "call `open_board` with the `.kicad_pcb` path",
                 ][..],
             ),

@@ -55,7 +55,7 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "editor_navigation",
-        description: "Observe and semantically navigate exact KiCad editor, document, sheet, selection, and cross-probe context",
+        description: "Check or launch the KiCad UI and open a board in the PCB editor; observe and semantically navigate exact KiCad editor, document, sheet, selection, and cross-probe context",
         category: "project",
     },
     ToolsetMeta {
@@ -75,7 +75,7 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "sch_analysis",
-        description: "Net connectivity, pin queries, trace paths, and orphan detection",
+        description: "Net connectivity, pin queries, trace paths, orphan detection, layout summary, and wire and component connection checks",
         category: "schematic",
     },
     ToolsetMeta {
@@ -105,12 +105,12 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "pcb_board",
-        description: "Board outline, layers, zones, mounting holes, board text, SVG logo import, custom fields on placed footprints",
+        description: "Board outline, page, title block, layers and their names, stackup, mounting holes, SVG logo import",
         category: "pcb",
     },
     ToolsetMeta {
         name: "pcb_text",
-        description: "List and edit placed board text and footprint reference/value fields in place, and place KiCad's board stackup table",
+        description: "Add, list and edit board text, footprint reference/value fields and custom fields, and place KiCad's board stackup table",
         category: "pcb",
     },
     ToolsetMeta {
@@ -125,12 +125,27 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "pcb_routing",
-        description: "Traces, vias, pad nets, copper pours, net classes, differential pairs, and strict Specctra SES import",
+        description: "Traces, vias, pad nets, differential pairs, and copying a routing pattern",
         category: "pcb",
     },
     ToolsetMeta {
         name: "pcb_copper",
-        description: "Copper edits on the board open in KiCad: create tracks and vias, batch-move existing vias, list the footprints, vias, tracks, arcs, zones, texts, text boxes and graphics in a region, move or turn board items and groups as one rigid block, read or set native pad and via teardrops, and plan stitching for cut-off pour islands and along the board edge",
+        description: "Copper edits on the board open in KiCad: create tracks and vias, batch-move existing vias, list the footprints, vias, tracks, arcs, zones, texts, text boxes and graphics in a region, move or turn board items and groups as one rigid block, and read or set native pad and via teardrops",
+        category: "pcb",
+    },
+    ToolsetMeta {
+        name: "pcb_zones",
+        description: "Copper zones and pours: add, list, delete and refill them, and plan stitching for cut-off pour islands and along the board edge",
+        category: "pcb",
+    },
+    ToolsetMeta {
+        name: "pcb_rules",
+        description: "Board design rules, custom rules, layer constraints, solder mask settings, predefined track and via sizes, and netclasses",
+        category: "pcb",
+    },
+    ToolsetMeta {
+        name: "autorouting",
+        description: AUTOROUTING_DESCRIPTION,
         category: "pcb",
     },
     ToolsetMeta {
@@ -140,7 +155,7 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "pcb_export",
-        description: "Drawing-sheet fit, Gerber, PDF, SVG, 3D model, BOM, Specctra DSN, pick-and-place, DRC, DXF/GenCAD/IPC-2581/ODB++",
+        description: "Drawing-sheet fit, Gerber, PDF, SVG, 3D model, BOM, netlist, pick-and-place, DXF/GenCAD/IPC-2581/ODB++",
         category: "pcb",
     },
     ToolsetMeta {
@@ -159,15 +174,15 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
         category: "library",
     },
     // A toolset whose tools are all compiled out isn't listed (#210).
-    #[cfg(any(feature = "jlcpcb", feature = "freerouting"))]
+    #[cfg(feature = "jlcpcb")]
     ToolsetMeta {
         name: "integration",
-        description: INTEGRATION_DESCRIPTION,
+        description: "JLCPCB parts database, datasheet URLs",
         category: "integration",
     },
     ToolsetMeta {
         name: "verification",
-        description: "DRC and its checks' severities, design rules, layer constraints and names, clearance checks, KiCAD UI control (ERC is in sch_export)",
+        description: "DRC, its violations, exclusions and checks' severities, net lengths, clearance checks (ERC is in sch_export; design rules are in pcb_rules)",
         category: "verification",
     },
     ToolsetMeta {
@@ -192,14 +207,12 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
 ];
 
-/// What this build's `integration` toolset holds.
-#[cfg(all(feature = "jlcpcb", feature = "freerouting"))]
-const INTEGRATION_DESCRIPTION: &str =
-    "JLCPCB parts database, local Freerouting MCP routing, datasheet URLs";
-#[cfg(all(feature = "jlcpcb", not(feature = "freerouting")))]
-const INTEGRATION_DESCRIPTION: &str = "JLCPCB parts database, datasheet URLs";
-#[cfg(all(not(feature = "jlcpcb"), feature = "freerouting"))]
-const INTEGRATION_DESCRIPTION: &str = "Local Freerouting MCP routing";
+/// What this build's `autorouting` toolset holds.
+#[cfg(feature = "freerouting")]
+const AUTOROUTING_DESCRIPTION: &str = "Specctra round trip for a live board: export a DSN, route it with a local Freerouting, plan and apply the SES";
+#[cfg(not(feature = "freerouting"))]
+const AUTOROUTING_DESCRIPTION: &str =
+    "Specctra round trip for a live board: export a DSN, plan and apply a routed SES";
 
 static TOOL_CATALOGUE: OnceLock<HashMap<&'static str, Vec<ToolDef>>> = OnceLock::new();
 
@@ -255,12 +268,15 @@ fn build_tools_for(name: &str) -> Option<Vec<ToolDef>> {
         "pcb_components" => Some(pcb_components::tools()),
         "pcb_routing" => Some(pcb_routing::tools()),
         "pcb_copper" => Some(pcb_copper::tools()),
+        "pcb_zones" => Some(pcb_zones::tools()),
+        "pcb_rules" => Some(pcb_rules::tools()),
+        "autorouting" => Some(autorouting::tools()),
         "placement" => Some(placement::tools()),
         "pcb_export" => Some(pcb_export::tools()),
         "library" => Some(library::tools()),
         "library_maintenance" => Some(copperpour_tools_library::library_maintenance_tools()),
         "model_3d" => Some(model_3d::tools()),
-        #[cfg(any(feature = "jlcpcb", feature = "freerouting"))]
+        #[cfg(feature = "jlcpcb")]
         "integration" => Some(integration::tools()),
         "verification" => Some(verification::tools()),
         "config" => Some(config::tools()),

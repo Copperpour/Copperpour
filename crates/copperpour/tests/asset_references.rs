@@ -232,7 +232,7 @@ fn agents_make_claimed_evidence_executable() {
         ),
         (
             "kicad-design-review-agent.md",
-            &["sch_export", "pcb_export"][..],
+            &["sch_export", "verification"][..],
             &["run_erc", "get_drc_violations", "INCOMPLETE"][..],
         ),
     ];
@@ -433,7 +433,7 @@ fn pcb_and_troubleshooting_guidance_prescribe_open_board() {
     for marker in [
         "open_board(board, display?, timeout_seconds?)",
         "instead of asking the user to open KiCAD manually",
-        "load_toolset('verification')     # open_board,",
+        "load_toolset('editor_navigation') # open_board,",
     ] {
         assert!(
             pcb.contains(marker),

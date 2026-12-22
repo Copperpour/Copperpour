@@ -21,7 +21,7 @@ use super::navigation_target::{
 };
 
 pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
-    vec![
+    let mut tools = vec![
         tool!(
             "get_editor_state",
             "Observe the configured KiCad IPC endpoint: running KiCad version, addressable schematic and PCB editors, exact open document identities, and semantic navigation capabilities. Active editor/document/sheet fields are null when KiCad has no stable typed query; open-document order is never treated as active state.",
@@ -110,7 +110,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             }),
             |args, ctx| async move { handle_resolve_cross_probe_target(args, ctx).await }
         ),
-    ]
+    ];
+    tools.extend(copperpour_tools_pcb::tools::verification::kicad_ui_tools());
+    tools
 }
 
 async fn handle_get_editor_state(
@@ -1062,7 +1064,7 @@ mod tests {
     #[test]
     fn public_tool_is_read_only_and_takes_no_required_arguments() {
         let definitions = tools::<crate::tools::Standalone>();
-        assert_eq!(definitions.len(), 5);
+        assert_eq!(definitions.len(), 8);
         let state = definitions
             .iter()
             .find(|tool| tool.name == "get_editor_state")

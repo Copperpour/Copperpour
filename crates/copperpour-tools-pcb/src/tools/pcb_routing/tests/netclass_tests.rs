@@ -2,7 +2,7 @@
 //! The old handlers inserted a `(netclass …)` node into the `.kicad_pcb` —
 //! as a direct child of `(kicad_pcb` on any modern board, a token pcbnew's
 //! parser rejects outright, so the board no longer loaded (#190).
-use super::super::tools;
+use super::super::netclass_tools;
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
@@ -472,7 +472,7 @@ async fn differential_pair_settings_out_of_bounds_are_refused_by_name() {
     let (_dir, board) = fixture(true);
     let pro = board.with_extension("kicad_pro");
     let before = std::fs::read_to_string(&pro).unwrap();
-    let def = tools::<crate::tools::Standalone>()
+    let def = netclass_tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|tool| tool.name == "create_netclass")
         .expect("create_netclass is registered");

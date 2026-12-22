@@ -514,10 +514,7 @@ async fn refuses_a_zero_offset() {
 #[tokio::test]
 async fn the_handler_refuses_a_net_map_value_that_is_not_a_string() {
     let board = board(LOCKED);
-    let tool = super::verification::tools()
-        .into_iter()
-        .find(|t| t.name == "copy_routing_pattern")
-        .expect("registered");
+    let tool = super::verification::copy_routing_pattern_tool();
     let ctx = std::sync::Arc::new(crate::tools::ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),

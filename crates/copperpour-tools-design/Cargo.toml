@@ -13,7 +13,6 @@ copperpour-tools-library.workspace = true
 copperpour-tools-schematic.workspace = true
 copperpour-tools-pcb.workspace = true
 copperpour-tools-fab.workspace = true
-copperpour-routing = { workspace = true, optional = true }
 copperpour-sexp.workspace = true
 copperpour-ipc.workspace = true
 copperpour-schematic-editor.workspace = true
@@ -35,7 +34,6 @@ tempfile = "3"
 [features]
 default = []
 jlcpcb = ["dep:reqwest", "dep:rusqlite", "dep:svgtypes", "copperpour-tools-fab/jlcpcb"]
-freerouting = ["dep:copperpour-routing", "copperpour-routing/freerouting"]
 
 [dev-dependencies]
 copperpour-tools-library = { workspace = true, features = ["test-support"] }

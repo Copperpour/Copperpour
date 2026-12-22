@@ -25,102 +25,41 @@ pub(crate) use tool;
 pub(crate) async fn test_handler(
     config: copperpour_tool_api::tools::ServerConfig,
 ) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
-    test_handler_with(config, Vec::new()).await
-}
-
-/// The PCB toolsets plus `extra`, for a test that calls another crate's tool.
-#[cfg(test)]
-pub(crate) async fn test_handler_with(
-    config: copperpour_tool_api::tools::ServerConfig,
-    extra: Vec<(
-        copperpour_tool_api::router::ToolsetMeta,
-        Vec<copperpour_tool_api::tools::ToolDef>,
-    )>,
-) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
     use copperpour_tool_api::router::ToolsetMeta;
     use copperpour_tool_api::test_support::served_handler;
 
+    let areas = [
+        ("pcb_board", tools::pcb_board::tools()),
+        ("pcb_rule_areas", tools::pcb_board_rule_area::tools()),
+        ("pcb_components", tools::pcb_components::tools()),
+        ("pcb_copper", tools::pcb_copper::tools()),
+        ("pcb_export", tools::pcb_export::tools()),
+        ("pcb_routing", tools::pcb_routing::tools()),
+        ("pcb_text", tools::pcb_text::tools()),
+        ("placement", tools::placement::tools()),
+        ("verification", tools::verification::tools()),
+        ("pcb_rules", tools::pcb_rules::tools()),
+        ("pcb_zones", tools::pcb_zones::tools()),
+        ("autorouting", tools::autorouting::tools()),
+        ("editor_navigation", tools::verification::kicad_ui_tools()),
+    ];
     // Keep starter_kit empty so tests with eager_toolsets=false genuinely
     // exercise explicit load_toolset(...) and auto_load_toolsets dispatch.
     served_handler(
         config,
-        vec![
-            (
-                ToolsetMeta {
-                    name: "pcb_board",
-                    description: "pcb_board",
-                    category: "pcb",
-                },
-                tools::pcb_board::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "pcb_rule_areas",
-                    description: "pcb_rule_areas",
-                    category: "pcb",
-                },
-                tools::pcb_board_rule_area::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "pcb_components",
-                    description: "pcb_components",
-                    category: "pcb",
-                },
-                tools::pcb_components::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "pcb_copper",
-                    description: "pcb_copper",
-                    category: "pcb",
-                },
-                tools::pcb_copper::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "pcb_export",
-                    description: "pcb_export",
-                    category: "pcb",
-                },
-                tools::pcb_export::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "pcb_routing",
-                    description: "pcb_routing",
-                    category: "pcb",
-                },
-                tools::pcb_routing::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "pcb_text",
-                    description: "pcb_text",
-                    category: "pcb",
-                },
-                tools::pcb_text::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "placement",
-                    description: "placement",
-                    category: "pcb",
-                },
-                tools::placement::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "verification",
-                    description: "verification",
-                    category: "pcb",
-                },
-                tools::verification::tools(),
-            ),
-        ]
-        .into_iter()
-        .chain(extra)
-        .collect(),
+        areas
+            .into_iter()
+            .map(|(name, tools)| {
+                (
+                    ToolsetMeta {
+                        name,
+                        description: name,
+                        category: "pcb",
+                    },
+                    tools,
+                )
+            })
+            .collect(),
         Vec::new(),
     )
     .await

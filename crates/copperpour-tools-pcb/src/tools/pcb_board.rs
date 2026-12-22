@@ -1,4 +1,5 @@
-//! `pcb_board` toolset — board setup, layers, outlines, zones, and board-level items.
+//! `pcb_board` toolset — board setup, layers, outlines and board-level items.
+//! `add_board_text` and `add_zone` are served in `pcb_text` and `pcb_zones`.
 //!
 //! Most operations use S-expression file manipulation so they work without a running
 //! KiCad instance. `get_board_info`, `get_layer_list` and `get_board_extents`
@@ -63,7 +64,7 @@ use serde_json::json;
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
 pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
-    let mut tools = vec![
+    vec![
         tool!(
             "set_board_size",
             "Set a rectangular board outline of the given dimensions on the Edge.Cuts layer. \
@@ -310,46 +311,6 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         )
         .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
         tool!(
-            "add_board_text",
-            "Add a silkscreen or fabrication text string to the board.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "board":     { "type": "string" },
-                    "text":      { "type": "string" },
-                    "x":         { "type": "number" },
-                    "y":         { "type": "number" },
-                    "layer":     { "type": "string", "description": "Layer name", "default": "F.SilkS" },
-                    "size":      { "type": "number", "exclusiveMinimum": 0, "description": "Font size in mm", "default": 1.0 },
-                    "rotation":  { "type": "number", "description": "Rotation in degrees", "default": 0 },
-                    "thickness": { "type": "number", "exclusiveMinimum": 0, "description": "Stroke thickness in mm (default: size * 0.15)" },
-                    "mirror":    { "type": "boolean", "description": "Mirror the glyphs; set true on back layers (e.g. B.SilkS) so text reads correctly from the back", "default": false },
-                    "bold":      { "type": "boolean", "description": "Render text bold", "default": false },
-                    "italic":    { "type": "boolean", "description": "Render text italic", "default": false }
-                },
-                "required": ["board", "text", "x", "y"]
-            }),
-            |args, ctx| async move { handle_add_board_text(args, ctx).await }
-        )
-        .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
-        tool!(
-            "add_zone",
-            "Add a copper fill zone polygon on a specified layer and net. Tries KiCAD IPC \
-             first — with KiCAD live on this board the zone is created through the API and \
-             refilled, so it shows up at once and is undoable there. Only when no live KiCAD \
-             answers does it fall back to inserting the (zone …) S-expression into the file, \
-             and that result carries a warning, because a file-only edit is invisible to an \
-             open pcbnew and is lost on its next save. Refuses a net the board does not \
-             declare rather than binding copper to net 0, and a layer the live board has not \
-             enabled. A KiCad too busy to create the zone refuses as plan_blocked, nothing \
-             created; if KiCad creates the zone but is too busy to refill it, the result has \
-             zones_refilled: false and a warning: run refill_zones later rather than adding the \
-             zone again.",
-            zone_schema(),
-            |args, ctx| async move { handle_add_zone(args, ctx).await }
-        )
-        .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
-        tool!(
             "import_svg_logo",
             "Import an SVG file as filled silkscreen or copper artwork (a logo, icon, or other \
              graphic). Curved paths are flattened into polygon outlines since KiCAD's board \
@@ -377,8 +338,54 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
         super::board_stackup::tool(),
         super::board_stackup_set::tool(),
-        super::footprint_fields::tool(),
-    ];
-    tools.extend(super::pcb_board_zones::tools());
-    tools
+        layers::set_board_layer_name_tool(),
+    ]
+}
+
+/// `add_board_text`, served in the `pcb_text` toolset.
+pub(super) fn add_board_text_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+    tool!(
+        "add_board_text",
+        "Add a silkscreen or fabrication text string to the board.",
+        json!({
+            "type": "object",
+            "properties": {
+                "board":     { "type": "string" },
+                "text":      { "type": "string" },
+                "x":         { "type": "number" },
+                "y":         { "type": "number" },
+                "layer":     { "type": "string", "description": "Layer name", "default": "F.SilkS" },
+                "size":      { "type": "number", "exclusiveMinimum": 0, "description": "Font size in mm", "default": 1.0 },
+                "rotation":  { "type": "number", "description": "Rotation in degrees", "default": 0 },
+                "thickness": { "type": "number", "exclusiveMinimum": 0, "description": "Stroke thickness in mm (default: size * 0.15)" },
+                "mirror":    { "type": "boolean", "description": "Mirror the glyphs; set true on back layers (e.g. B.SilkS) so text reads correctly from the back", "default": false },
+                "bold":      { "type": "boolean", "description": "Render text bold", "default": false },
+                "italic":    { "type": "boolean", "description": "Render text italic", "default": false }
+            },
+            "required": ["board", "text", "x", "y"]
+        }),
+        |args, ctx| async move { handle_add_board_text(args, ctx).await }
+    )
+    .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback)
+}
+
+/// `add_zone`, served in the `pcb_zones` toolset.
+pub(super) fn add_zone_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+    tool!(
+        "add_zone",
+        "Add a copper fill zone polygon on a specified layer and net. Tries KiCAD IPC \
+         first — with KiCAD live on this board the zone is created through the API and \
+         refilled, so it shows up at once and is undoable there. Only when no live KiCAD \
+         answers does it fall back to inserting the (zone …) S-expression into the file, \
+         and that result carries a warning, because a file-only edit is invisible to an \
+         open pcbnew and is lost on its next save. Refuses a net the board does not \
+         declare rather than binding copper to net 0, and a layer the live board has not \
+         enabled. A KiCad too busy to create the zone refuses as plan_blocked, nothing \
+         created; if KiCad creates the zone but is too busy to refill it, the result has \
+         zones_refilled: false and a warning: run refill_zones later rather than adding the \
+         zone again.",
+        zone_schema(),
+        |args, ctx| async move { handle_add_zone(args, ctx).await }
+    )
+    .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback)
 }

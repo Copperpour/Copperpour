@@ -26,7 +26,7 @@ uncertain outcome, or behaves unexpectedly in the client or KiCad.
 3. **Perform an already-authorized, safe recovery step** when its prerequisites
    are established: for example, call `load_toolset` when the client supports
    dynamic discovery, pass an absolute filesystem path, call `open_board` (from
-   `verification`) with the requested `.kicad_pcb` path when no PCB editor holds
+   `editor_navigation`) with the requested `.kicad_pcb` path when no PCB editor holds
    that board, or give the user the returned `url` when `open_schematic_viewer`
    reports `browser_launch_error` with a running loopback service. Avoid
    unnecessary confirmation for read-only diagnostics and already-authorized
@@ -98,7 +98,7 @@ uncertain outcome, or behaves unexpectedly in the client or KiCad.
   A responding endpoint can still lack a ready PCB Editor or open PCB
   document. Verify the exact board before calling live tools.
 - **Wrong board, no PCB editor, or "KiCAD must be running with the board loaded":**
-  Load `verification` and call `open_board` with the exact `.kicad_pcb` path
+  Load `editor_navigation` and call `open_board` with the exact `.kicad_pcb` path
   first so Copperpour finds an existing `pcbnew` endpoint holding that board or
   launches PCB Editor and binds its IPC endpoint. Only if `open_board` cannot
   reach the board (for example, IPC API disabled or no display), ask the user to

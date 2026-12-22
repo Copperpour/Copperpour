@@ -129,7 +129,7 @@ pub fn for_unreachable(
                 ],
                 next_steps: vec![
                     user_step("Verify KiCad is open, check Preferences > Plugins > 'Enable KiCad API', and compare KiCad's 'Listening on' address against the configured endpoint."),
-                    agent_step("check_kicad_ui", "Call check_kicad_ui to verify editor and API readiness, or open_board (in the verification toolset) to launch KiCad's PCB Editor on a .kicad_pcb (launch_kicad_ui opens the Project Manager)."),
+                    agent_step("check_kicad_ui", "Call check_kicad_ui to verify editor and API readiness, or open_board (in the editor_navigation toolset) to launch KiCad's PCB Editor on a .kicad_pcb (launch_kicad_ui opens the Project Manager)."),
                 ],
                 troubleshooting_url: Some(troubleshooting_url("kicad-is-running-but-ipc_failure-says-it-did-not-answer")),
             }
@@ -303,7 +303,7 @@ pub fn for_board_target_error(error: &BoardTargetError) -> RecoveryGuidance {
                 "Open the requested board in KiCad's PCB Editor.".to_string(),
             ],
             next_steps: vec![
-                agent_step("open_board", "Call open_board (in the verification toolset) with the requested .kicad_pcb path to open it in KiCad's PCB Editor and bind its IPC endpoint before retrying."),
+                agent_step("open_board", "Call open_board (in the editor_navigation toolset) with the requested .kicad_pcb path to open it in KiCad's PCB Editor and bind its IPC endpoint before retrying."),
                 user_step("Or open the requested .kicad_pcb file in KiCad's PCB Editor manually."),
             ],
             troubleshooting_url: Some(troubleshooting_url("pcb-tools-return-kicad-must-be-running-with-the-board-loaded")),
@@ -324,7 +324,7 @@ pub fn for_board_target_error(error: &BoardTargetError) -> RecoveryGuidance {
                 "Open the requested board in KiCad or confirm which open board should be targeted.".to_string(),
             ],
             next_steps: vec![
-                agent_step("open_board", "Do not switch targets automatically; call open_board (in the verification toolset) with the requested .kicad_pcb path to find or open it in KiCad's PCB Editor and bind its IPC endpoint before retrying."),
+                agent_step("open_board", "Do not switch targets automatically; call open_board (in the editor_navigation toolset) with the requested .kicad_pcb path to find or open it in KiCad's PCB Editor and bind its IPC endpoint before retrying."),
                 user_step("Or open the requested board in KiCad's PCB Editor manually, or confirm which open document should be targeted instead."),
             ],
             troubleshooting_url: Some(troubleshooting_url("pcb-tools-return-kicad-must-be-running-with-the-board-loaded")),
@@ -386,7 +386,7 @@ pub fn for_board_target_error(error: &BoardTargetError) -> RecoveryGuidance {
                 "Reopen or restore the exact requested board in KiCad's PCB Editor.".to_string(),
             ],
             next_steps: vec![
-                agent_step("open_board", "Call open_board (in the verification toolset) with the requested .kicad_pcb path to locate or reopen it in KiCad's PCB Editor and bind its IPC endpoint before retrying."),
+                agent_step("open_board", "Call open_board (in the editor_navigation toolset) with the requested .kicad_pcb path to locate or reopen it in KiCad's PCB Editor and bind its IPC endpoint before retrying."),
                 user_step("Or reopen the requested board in KiCad's PCB Editor manually."),
             ],
             troubleshooting_url: Some(troubleshooting_url("pcb-tools-return-kicad-must-be-running-with-the-board-loaded")),
@@ -454,7 +454,7 @@ pub fn for_board_editor_absence(absence: BoardEditorAbsence, message: &str) -> R
                 "Open the requested board in KiCad's PCB Editor.".to_string(),
             ],
             next_steps: vec![
-                agent_step("open_board", "Call open_board (in the verification toolset) with the requested .kicad_pcb path to find or launch KiCad's PCB Editor and bind its IPC endpoint before retrying."),
+                agent_step("open_board", "Call open_board (in the editor_navigation toolset) with the requested .kicad_pcb path to find or launch KiCad's PCB Editor and bind its IPC endpoint before retrying."),
                 user_step("Or open the requested .kicad_pcb board in KiCad's PCB Editor manually."),
             ],
             troubleshooting_url: Some(troubleshooting_url("pcb-tools-return-kicad-must-be-running-with-the-board-loaded")),

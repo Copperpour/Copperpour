@@ -24,6 +24,11 @@ mod bus_and_rules_writer_tests;
 mod crlf_library_table_tests;
 #[cfg(test)]
 mod crlf_table_tests;
+pub mod autorouting {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_pcb::tools::autorouting::tools()
+    }
+}
 pub mod config {
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_design::tools::config::tools()
@@ -59,7 +64,7 @@ pub mod editor_navigation {
         copperpour_tools_design::tools::editor_navigation::tools()
     }
 }
-#[cfg(any(feature = "jlcpcb", feature = "freerouting"))]
+#[cfg(feature = "jlcpcb")]
 pub mod integration {
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_design::tools::integration::tools()
@@ -129,9 +134,19 @@ pub mod pcb_routing {
         copperpour_tools_pcb::tools::pcb_routing::tools()
     }
 }
+pub mod pcb_rules {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_pcb::tools::pcb_rules::tools()
+    }
+}
 pub(crate) mod pcb_text {
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_pcb::tools::pcb_text::tools()
+    }
+}
+pub mod pcb_zones {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_pcb::tools::pcb_zones::tools()
     }
 }
 pub mod placement {

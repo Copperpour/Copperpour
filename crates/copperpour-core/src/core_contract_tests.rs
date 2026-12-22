@@ -585,7 +585,6 @@ fn bounded_drc_tool_schemas_refuse_negative_limits_and_accept_integral_floats() 
     ] {
         let def = crate::tools::verification::tools()
             .into_iter()
-            .chain(crate::tools::pcb_export::tools())
             .find(|def| def.name == tool)
             .unwrap();
         for (limit, valid) in [

@@ -511,10 +511,7 @@ mod required_argument_dispatch_tests {
         let listed = crate::router::registry::ALL_TOOLSETS
             .iter()
             .any(|toolset| toolset.name == "integration");
-        assert_eq!(
-            listed,
-            cfg!(any(feature = "jlcpcb", feature = "freerouting"))
-        );
+        assert_eq!(listed, cfg!(feature = "jlcpcb"));
     }
 
     #[tokio::test]
