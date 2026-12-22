@@ -1,0 +1,107 @@
+# MCP host compatibility
+
+This page records how MCP hosts negotiated protocol revisions `2026-07-28` and
+`2025-06-18` against the Copperpour build from
+[pull request #1762](https://github.com/Copperpour/Copperpour/pull/1762) (commit
+`41e41c0beeed5882a15884c37093697aca9bcb84`; some checks used the earlier commit
+`438170a4` of the same pull request, as noted). Measured before #1762 merged; the
+change at `41e41c0b` landed on `main` as `0f9e402d` with an identical patch. These
+results are from that build, not from a release.
+
+## What to use
+
+- **Claude Code** and **VS Code (Copilot harness)**: either stdio or HTTP uses
+  `2026-07-28` with nothing to set.
+- **Codex CLI**: stdio uses `2026-07-28` with nothing to set. Over HTTP it stays on
+  `2025-06-18` with the short starter listing unless started with
+  `--enable mcp_2026_07_28`.
+- **Claude Desktop (stdio)**: uses `2025-06-18` and lists every toolset with nothing
+  to set.
+- **VS Code (Local harness, stdio)** and **Grok Build**: use `2025-06-18`. Over stdio,
+  the full listing was seen with `eager_toolsets = true` (see
+  [Configuration](CONFIGURATION.md) and
+  [Which clients see a loaded toolset](TROUBLESHOOTING.md#which-clients-see-a-loaded-toolset));
+  without it the listing is the short starter one. Over HTTP, Grok Build received a
+  listing of 26 and reached `add_schematic_component` through `find_tools`.
+
+A host on `2025-06-18` still works with Copperpour: listing and the read-only call
+succeeded in every tested case.
+
+## Results
+
+Environment: macOS 26.7.3 (25G342), arm64, 2026-12-22. One run per case.
+
+| Host | Flags or opt-ins | Transport | Revision | Listed | Call | Modern-only servers |
+|---|---|---|---|---|---|---|
+| Claude Code 2.1.355 | None | stdio | 2026-07-28 | 337 | OK | Both work |
+| Claude Code 2.1.355 | None | HTTP | 2026-07-28 | 336 | OK | Both work |
+| Claude Code 2.1.355 | `MCP_PROTOCOL_NEGOTIATION=auto` | stdio | 2026-07-28 | 337 | OK | Both work |
+| Claude Code 2.1.355 | `MCP_PROTOCOL_NEGOTIATION=auto` | HTTP | 2026-07-28 | 336 | OK | Both work |
+| Claude Desktop 19.39161.7 | None | stdio | 2025-06-18 | 340 (a) | OK | Both fail |
+| Codex CLI 0.179.0 | None | stdio | 2026-07-28 | 337 | OK | Both work |
+| Codex CLI 0.179.0 | None | HTTP | 2025-06-18 | 26 | OK | Both fail |
+| Codex CLI 0.179.0 | `--enable mcp_2026_07_28` | stdio | 2026-07-28 | 337 | OK | Both work |
+| Codex CLI 0.179.0 | `--enable mcp_2026_07_28` | HTTP | 2026-07-28 | 336 | OK | Both work |
+| VS Code 1.151.1, Copilot harness | None | stdio | 2026-07-28 | 337 (b) | OK | Connected and listed; test tool not called |
+| VS Code 1.151.1, Copilot harness | None | HTTP | 2026-07-28 | 336 | OK | Connected and listed; test tool not called |
+| VS Code 1.151.1, Local harness | None | stdio | 2025-06-18 | 340 (b) | OK on the second try | Both fail (c) |
+| VS Code 1.151.1, Local harness | None | HTTP | Not tested | - | - | Not tested |
+| Grok Build 3.35.19 (Cursor-based) | None | stdio | 2025-06-18 | 340 (b) | OK | Both fail |
+| Grok Build 3.35.19 (Cursor-based) | None | HTTP | 2025-06-18 | 26 | OK | One works, one fails |
+
+Notes:
+
+- (a) Pure defaults. An existing Copperpour rule gives clients named `claude-ai*` or
+  `local-agent-mode-*` every toolset on `2025-06-18`.
+- (b) The Copperpour stdio server had `eager_toolsets = true`. That setting has no
+  effect on `2026-07-28`. On `2025-06-18` the listing without it is 27 over stdio.
+- (c) Observed with commit `438170a4`; the modern-only test servers were the same.
+
+## How it was measured
+
+For each host and transport we recorded the negotiated revision, how many entries the
+host's tool listing had, and one call of the read-only tool `get_guidance`. To tell
+real `2026-07-28` support from a successful fallback to `2025-06-18`, we then pointed
+the host at two small test servers per transport that accept only `2026-07-28` and
+differ in how they refuse an older client.
+
+Where asked to locate an editing tool without calling it, each tested host found
+`add_schematic_component` and named its four required parameters (`schematic`,
+`lib_id`, `x`, `y`): Claude Code, Codex CLI, both VS Code harnesses, Grok Build on
+both transports (over HTTP through `find_tools`), and Claude Desktop. The Claude Code
+and Codex CLI lookups ran on commit `438170a4`. No editing tool was called.
+
+Scripted `2025-06-18` checks against the same server pass on both transports.
+
+## Host details
+
+- **Claude Code**: `MCP_SDK_GENERATION` was unset in every run.
+  `MCP_PROTOCOL_NEGOTIATION` was unset in the default runs.
+- **Claude Desktop**: opens with `initialize` offering `2025-11-25` and never tries
+  `2026-07-28`. The modern-only servers answered with errors `-32022` and `-32601`.
+- **VS Code**: has two MCP clients — the Copilot harness (`vscode-agent-host`) and
+  the editor's own client, which the Local harness uses and which offers `2025-11-25`.
+- **Grok Build**: identifies itself as `cursor-vscode` 1.0.0 and opens with
+  `initialize` offering `2025-11-25`. It switched to `2026-07-28` only over HTTP,
+  after error `-32022`. It did not switch after `-32020` (HTTP 400), and never on
+  stdio. Our reading: this is client behaviour, not a Copperpour fault.
+
+## Not tested
+
+- **Cursor**: the Cursor app itself was not run, only Grok Build, which is
+  Cursor-based. Do not treat Grok Build's results as Cursor's.
+- **VS Code (Copilot harness) modern-only calls**: the modern-only servers connected
+  and listed, but their test tool was not called; the model reported the tool as
+  unavailable although the servers were connected. Cause unknown; the exact model
+  used in that harness was not recorded.
+- **HTTP on two hosts**: VS Code (Local harness) over HTTP and Claude Desktop over
+  HTTP were not tested.
+- **Platform and sample size**: only macOS was tested, with one run per case.
+
+## Support policy
+
+`2025-06-18` has to stay while Claude Desktop, Grok Build, Codex CLI over HTTP
+(default), and VS Code's Local harness use it. Our reading: without `2025-06-18`, we
+expect these setups to fail as they did against the modern-only servers, except that
+Grok Build over HTTP worked with one of the two modern-only servers and Codex CLI
+over HTTP has the `--enable mcp_2026_07_28` opt-in.
