@@ -1,14 +1,14 @@
 //! Footprint library resolution and S-expression / IPC data extraction.
 
 use super::closed_board::{
-    check_single_board_form, flip_footprint_block, footprint_references, indent_block,
-    persist_board_replacement,
+    board_zone_frame, check_single_board_form, flip_footprint_block, footprint_references,
+    indent_block, move_board_frame_children, persist_board_replacement,
 };
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::library::{footprint_lib_nickname_for_dir, is_lib_id, resolve_footprint_path};
 use anyhow::Context;
 use copperpour_ipc::client::KiCadIpcClient;
-use copperpour_ipc::transform::readable_text_angle;
+use copperpour_ipc::transform::{FootprintZoneFrame, readable_text_angle};
 use copperpour_sexp::SexpEdit;
 use copperpour_sexp::layers::CopperStack;
 use copperpour_sexp::writer::read_consistent_with_stage;
@@ -933,11 +933,18 @@ pub(super) fn replace_footprint_layer(content: &str, layer: &str) -> String {
 /// `#`-commented paren would be miscounted. KiCad does not write comments into
 /// `.kicad_pcb`, and no reader in this workspace understands them either, so
 /// the assumption is at least consistent.
-pub(super) fn insert_into_board(board_path: &Path, blocks: &[String]) -> anyhow::Result<()> {
+///
+/// `blocks` makes the footprints for the frame this board writes their zone
+/// outlines and points in.
+pub(super) fn insert_into_board(
+    board_path: &Path,
+    blocks: impl FnOnce(FootprintZoneFrame) -> anyhow::Result<Vec<String>>,
+) -> anyhow::Result<()> {
     let content = read_consistent_with_stage(board_path)?;
+    let blocks = blocks(board_zone_frame(&content))?;
     let existing_references = footprint_references(&content)?;
     let mut inserted_references = HashSet::new();
-    for block in blocks {
+    for block in &blocks {
         for reference in footprint_references(block)? {
             if existing_references.contains(&reference)
                 || !inserted_references.insert(reference.clone())
@@ -1402,16 +1409,22 @@ impl PreparedFootprintPlacement {
     }
 
     /// The block the closed-board path inserts: the prepared F.Cu block, or
-    /// that block mirrored to B.Cu by the closed-board flip.
-    pub(super) fn file_block(&self) -> anyhow::Result<String> {
+    /// that block mirrored to B.Cu by the closed-board flip. The library's
+    /// rule areas and points are written in `frame`, the board's.
+    pub(super) fn file_block(&self, frame: FootprintZoneFrame) -> anyhow::Result<String> {
         let board_sexp = self
             .board_sexp
             .as_deref()
             .context("closed-board placement requires a board file block")?;
+        // The library draws the footprint at 0/0, not turned.
+        let (x, y, rotation) =
+            copperpour_sexp::board::footprint_placement(&copperpour_sexp::parse_sexp(board_sexp)?)?;
+        let board_sexp =
+            move_board_frame_children(board_sexp, (0.0, 0.0), (x, y), rotation, frame)?;
         if !self.on_back {
-            return Ok(board_sexp.to_string());
+            return Ok(board_sexp);
         }
-        flip_footprint_block(board_sexp, CopperStack::new(2).unwrap()).context(
+        flip_footprint_block(&board_sexp, CopperStack::new(2).unwrap()).context(
             "the footprint cannot be mirrored to B.Cu in the closed board file; place it while \
              the board is open in KiCad 10.0.6 or newer, which flips it natively",
         )
@@ -1420,7 +1433,7 @@ impl PreparedFootprintPlacement {
     /// Insert exactly this footprint through the same atomic, duplicate-safe
     /// path used by ordinary library placement.
     pub(crate) fn insert_into_board(&self, board_path: &Path) -> anyhow::Result<()> {
-        insert_into_board(board_path, &[self.file_block()?])
+        insert_into_board(board_path, |frame| Ok(vec![self.file_block(frame)?]))
     }
 }
 
