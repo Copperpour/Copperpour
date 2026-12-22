@@ -60,26 +60,32 @@ async fn served_pcb_board_refusals_return_structured_error_kinds() {
     assert_eq!(err["error"]["kind"], "invalid_argument");
     assert_eq!(err["error"]["field"], "layer_name");
 
-    // 2. add_layer: missing (layers) section -> malformed_file
-    let no_layers = dir.path().join("no_layers.kicad_pcb");
-    std::fs::write(
-        &no_layers,
-        "(kicad_pcb (version 20241229) (generator \"pcbnew\"))\n",
-    )
-    .unwrap();
+    // 2. add_layer: non-board file -> malformed_file; KiCad 10 empty stub without
+    //    (layers) synthesizes KiCad's default 2-layer table and accepts inner pair.
+    let not_a_board = dir.path().join("not_a_board.kicad_pcb");
+    std::fs::write(&not_a_board, "(kicad_sch (version 20250610))\n").unwrap();
     let err = call_served(
         &handler,
         "add_layer",
-        json!({ "board": no_layers, "layer_name": "In1.Cu" }),
+        json!({ "board": not_a_board, "layer_name": "User.5" }),
     )
     .await;
     assert_eq!(err["error"]["kind"], "malformed_file");
-    assert!(
-        err["message"]
-            .as_str()
-            .unwrap()
-            .contains("No (layers) section found")
-    );
+
+    let empty_stub = dir.path().join("empty_stub.kicad_pcb");
+    std::fs::write(
+        &empty_stub,
+        "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\"))\n",
+    )
+    .unwrap();
+    // Odd single inner copper layer against the default 2-layer stack is refused cleanly.
+    let odd = call_served(
+        &handler,
+        "add_layer",
+        json!({ "board": empty_stub, "layer_name": "In1.Cu" }),
+    )
+    .await;
+    assert_eq!(odd["error"]["kind"], "invalid_argument");
 
     // 3. add_layer: a layer the table has, `Rescue`, which KiCad drops at its
     // next save, or a type KiCad does not give the layer -> invalid_argument,
@@ -168,6 +174,12 @@ async fn served_pcb_board_refusals_return_structured_error_kinds() {
     .await;
     assert_eq!(err["error"]["kind"], "file_not_found");
 
+    let no_layers = dir.path().join("no_layers.kicad_pcb");
+    std::fs::write(
+        &no_layers,
+        "(kicad_pcb (version 20241229) (generator \"pcbnew\"))\n",
+    )
+    .unwrap();
     let err = call_served(
         &handler,
         "get_layer_list",

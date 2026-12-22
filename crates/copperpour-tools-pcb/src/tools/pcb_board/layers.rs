@@ -16,7 +16,10 @@ use copperpour_ipc::builders;
 use copperpour_sexp::{
     layers::{Layer, is_copper_name, kicad_id, table_layers},
     parser::parse_sexp,
-    writer::{SexpEdit, apply_edits, find_direct_child_blocks, quote_string, read_consistent},
+    writer::{
+        SexpEdit, apply_edits, edits_as_written_into, find_direct_child_blocks, quote_string,
+        read_consistent,
+    },
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -274,17 +277,49 @@ pub(super) async fn handle_add_layer(
 
     let content = read_consistent(&board_path)?;
 
-    // Find the (layers ...) block and insert before its closing paren
-    let layers_pos = match content.find("(layers") {
-        Some(p) => p,
+    // KiCad 10 creates new projects with a minimal `(kicad_pcb ...)` stub that
+    // has no `(layers ...)` section until first save. Treat a missing section
+    // on a valid board as KiCad's default 2-layer table (#1742).
+    let (working, layers_pos, synthesized_layers) = match content.find("(layers") {
+        Some(p) => (content.clone(), p, false),
         None => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::MalformedFile {
-                    path: board_path.display().to_string(),
-                    reason: "No (layers) section found".to_string(),
-                },
-                "No (layers) section found".to_string(),
-            ));
+            let parsed = match parse_sexp(&content) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    let reason = error.to_string();
+                    return Ok(CallToolResult::error_kind(
+                        ToolErrorKind::MalformedFile {
+                            path: board_path.display().to_string(),
+                            reason: reason.clone(),
+                        },
+                        reason,
+                    ));
+                }
+            };
+            if parsed.head() != Some("kicad_pcb") {
+                let reason = "File is not a KiCad PCB board".to_string();
+                return Ok(CallToolResult::error_kind(
+                    ToolErrorKind::MalformedFile {
+                        path: board_path.display().to_string(),
+                        reason: reason.clone(),
+                    },
+                    reason,
+                ));
+            }
+            let Some(with_layers) = copperpour_sexp::layers::insert_default_layers_block(&content)
+            else {
+                return Ok(CallToolResult::error_kind(
+                    ToolErrorKind::MalformedFile {
+                        path: board_path.display().to_string(),
+                        reason: "Unbalanced (kicad_pcb) block; refusing to write".to_string(),
+                    },
+                    "Unbalanced (kicad_pcb) block; refusing to write".to_string(),
+                ));
+            };
+            let pos = with_layers
+                .find("(layers")
+                .expect("inserted default layers block contains (layers");
+            (with_layers, pos, true)
         }
     };
 
@@ -292,7 +327,7 @@ pub(super) async fn handle_add_layer(
     // a literal "\n  )", which a tab-indented KiCad 10 file never contains; the
     // fallback then found the first ')' in the block — the close of the *first
     // layer entry* — and the new layer was written inside it.
-    let close = match close_of_block(&content, layers_pos) {
+    let close = match close_of_block(&working, layers_pos) {
         Some(p) => p,
         None => {
             return Ok(CallToolResult::error_kind(
@@ -306,7 +341,7 @@ pub(super) async fn handle_add_layer(
     };
 
     // A layer the table already has is refused, not written a second time.
-    let tree = match parse_sexp(&content) {
+    let tree = match parse_sexp(&working) {
         Ok(tree) => tree,
         Err(error) => {
             let reason = error.to_string();
@@ -359,7 +394,7 @@ pub(super) async fn handle_add_layer(
         if let Err(refusal) = check_copper_result(field, layer_type, &table, &new_layers) {
             return Ok(refusal);
         }
-        let edit = match copper_run_edit(&content, layers_pos, close, &new_layers) {
+        let edit = match copper_run_edit(&working, layers_pos, close, &new_layers) {
             Ok(edit) => edit,
             Err(reason) => {
                 return Ok(CallToolResult::error_kind(
@@ -379,7 +414,7 @@ pub(super) async fn handle_add_layer(
             .map(|layer| layer.name.as_str())
             .collect::<Vec<_>>();
         if let Err(reason) =
-            check_written_copper(&apply_edits(content.clone(), vec![edit.clone()]), &added)
+            check_written_copper(&apply_edits(working.clone(), vec![edit.clone()]), &added)
         {
             return Ok(CallToolResult::error_kind(
                 ToolErrorKind::PlanBlocked {
@@ -394,18 +429,27 @@ pub(super) async fn handle_add_layer(
         // Insert after the last entry rather than immediately before the close, so
         // the newline and indent that already sit in front of `)` stay in front of
         // it and the block keeps KiCad's own layout.
-        let insert_pos = content[..close].trim_end().len();
+        let insert_pos = working[..close].trim_end().len();
 
         // Match whatever the file already indents entries with, rather than
         // hardcoding spaces into a file that may be tab-indented.
-        let indent = entry_indent(&content, layers_pos).unwrap_or_else(|| "    ".to_string());
+        let indent = entry_indent(&working, layers_pos).unwrap_or_else(|| "    ".to_string());
         let text = new_layers
             .iter()
             .map(|layer| format!("\n{indent}{}", layer.entry()))
             .collect::<String>();
         SexpEdit::insert(insert_pos, text)
     };
-    if let Some(conflict) = write_board_edits(&board_path, "add_layer", content, vec![edit])? {
+    if synthesized_layers {
+        let edits = edits_as_written_into(vec![edit], &working);
+        let next = apply_edits(working, edits);
+        if let Some(conflict) =
+            replace_if_unchanged(&board_path, "board", "add_layer", &content, next)?
+        {
+            return Ok(conflict);
+        }
+    } else if let Some(conflict) = write_board_edits(&board_path, "add_layer", content, vec![edit])?
+    {
         return Ok(conflict);
     }
 

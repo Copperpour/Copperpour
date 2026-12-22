@@ -670,3 +670,43 @@ async fn add_layer_reports_each_layer_written() {
         json!({"added_layer": "User.1", "id": 39, "type": "user"})
     );
 }
+
+/// KiCad 10 creates new projects with a minimal `(kicad_pcb ...)` stub that
+/// omits `(layers)`. `add_layer` synthesizes KiCad's default 2-layer table and
+/// inserts the requested pair in one write (#1742).
+#[tokio::test]
+async fn add_layer_expands_empty_kicad_10_board_stub() {
+    let handler = served_handler().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty_stub.kicad_pcb");
+    std::fs::write(
+        &path,
+        "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\"))\n",
+    )
+    .unwrap();
+
+    let (is_error, body) = add_layer(
+        &handler,
+        json!({"board": path, "layer_names": ["In1.Cu", "In2.Cu"]}),
+    )
+    .await;
+    assert!(!is_error, "{body}");
+    assert_eq!(
+        body,
+        json!({"added_layers": [
+            {"name": "In1.Cu", "id": 4, "type": "signal"},
+            {"name": "In2.Cu", "id": 6, "type": "signal"}
+        ]})
+    );
+    let saved = std::fs::read_to_string(&path).unwrap();
+    let tree = copperpour_sexp::parser::parse_sexp(&saved).unwrap();
+    let layers = copperpour_sexp::layers::layers(&tree);
+    let copper: Vec<_> = layers
+        .iter()
+        .filter(|l| l.is_copper())
+        .map(|l| l.name.as_str())
+        .collect();
+    assert_eq!(copper, vec!["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]);
+    assert!(layers.iter().any(|l| l.name == "Edge.Cuts"));
+    assert!(layers.iter().any(|l| l.name == "F.Mask"));
+}
