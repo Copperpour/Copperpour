@@ -907,7 +907,13 @@ impl RoutingSnapshot {
             component_count: self.footprints.len(),
             pad_count: self.footprints.iter().map(|f| f.pads.len()).sum(),
             net_count: self.net_pins.len(),
-            class_count: self.class_nets.len(),
+            // The classes written: a rule group with nets on both sides of
+            // a net selection is two (#1654).
+            class_count: self
+                .routed_net_classes()
+                .values()
+                .collect::<BTreeSet<_>>()
+                .len(),
             copper_layer_count: self.copper_layers.len(),
             copper_zone_count: self.zones.len(),
             rule_area_count: self.rule_areas.len(),
@@ -990,18 +996,235 @@ pub const UNROUTED_CLASS_PREFIX: &str = "copperpour_unrouted_";
 /// names of its `(network (class NAME …))` declarations that start with
 /// [`UNROUTED_CLASS_PREFIX`], sorted, each once. Text in quoted names
 /// elsewhere in the DSN is not read as a declaration.
+///
+/// Freerouting reads keywords in any case and skips comments, which this
+/// reader does not know. So comments are blanked out first, as Freerouting
+/// skips them ([`strip_dsn_comments`]), and every `network` list at any depth
+/// counts, its keywords and the prefix in any case.
 pub fn unrouted_classes_in_dsn(dsn: &str) -> Result<Vec<String>> {
-    let root = native::parse_dsn_sexp(dsn)?;
-    let classes = root
-        .find("network")
-        .map(|network| network.find_all("class"))
-        .unwrap_or_default()
+    fn is(node: &SexpNode, keyword: &str) -> bool {
+        node.head()
+            .is_some_and(|head| head.eq_ignore_ascii_case(keyword))
+    }
+    fn networks<'a>(node: &'a SexpNode, found: &mut Vec<&'a SexpNode>) {
+        if is(node, "network") {
+            found.push(node);
+        }
+        for child in node.children().unwrap_or_default() {
+            networks(child, found);
+        }
+    }
+    let root = native::parse_dsn_sexp(&strip_dsn_comments(dsn))?;
+    let mut found = Vec::new();
+    networks(&root, &mut found);
+    let classes = found
         .into_iter()
+        .flat_map(|network| network.children().unwrap_or_default())
+        .filter(|child| is(child, "class"))
         .filter_map(|class| class.get(1).and_then(SexpNode::as_str))
-        .filter(|name| name.starts_with(UNROUTED_CLASS_PREFIX))
+        .filter(|name| names_unrouted_class(name))
         .map(str::to_string)
         .collect::<BTreeSet<_>>();
     Ok(classes.into_iter().collect())
+}
+
+/// The names starting with [`UNROUTED_CLASS_PREFIX`], in any case, written
+/// after a `class` keyword anywhere in `dsn`: in or out of `network`, a comment
+/// or a string. It reads no structure, so nothing around a declaration can hide
+/// it: a name here that [`unrouted_classes_in_dsn`] does not find may be a
+/// class Freerouting reads.
+pub fn unrouted_classes_written_in(dsn: &str) -> BTreeSet<String> {
+    // ASCII lowercase keeps every byte offset.
+    let lower = dsn.to_ascii_lowercase();
+    let space = |c: char| c.is_whitespace() || c.is_control();
+    lower
+        .match_indices(UNROUTED_CLASS_PREFIX)
+        .filter(|&(at, _)| {
+            let before = &lower[..at];
+            let before = before.strip_suffix(['"', '\'']).unwrap_or(before);
+            let keyword = before.trim_end_matches(space);
+            keyword.len() < before.len()
+                && keyword.strip_suffix("class").is_some_and(|rest| {
+                    !rest.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+        })
+        .map(|(at, _)| {
+            let name = &dsn[at..];
+            let end = name
+                .find(|c| space(c) || matches!(c, '(' | ')' | '"' | '\''))
+                .unwrap_or(name.len());
+            name[..end].to_string()
+        })
+        .collect()
+}
+
+/// The keywords after which Freerouting reads the next token as a name, in
+/// which a `#` is a character, not a comment (its lexer's `NAME`,
+/// `LAYER_NAME` and `IGNORE_QUOTE` states).
+const DSN_NAMING_KEYWORDS: &[&str] = &[
+    "circ",
+    "circle",
+    "class",
+    "clearance_class",
+    "comp",
+    "component",
+    "host_cad",
+    "host_version",
+    "image",
+    "keepout",
+    "layer",
+    "layer_rule",
+    "logical_part",
+    "logical_part_mapping",
+    "net",
+    "padstack",
+    "path",
+    "place",
+    "place_keepout",
+    "plane",
+    "poly",
+    "polygon",
+    "polyline_path",
+    "rect",
+    "rectangle",
+    "string_quote",
+    "use_layer",
+    "use_net",
+    "use_via",
+    "via",
+    "via_keepout",
+    "wire",
+    "wire_keepout",
+];
+
+/// How Freerouting reads the next token of a DSN.
+#[derive(Clone, Copy, PartialEq)]
+enum DsnReading {
+    /// By its lexer, which skips comments and reads `"` and `'` strings.
+    Lexer,
+    /// Also by its lexer, as the one name after a keyword in
+    /// [`DSN_NAMING_KEYWORDS`]: a `#` there is a character.
+    Name,
+    /// As `Name`, after `string_quote`: a quote is a character too.
+    IgnoreQuote,
+    /// Past its lexer, by `nextString`: no comments, and only `"` strings,
+    /// which end at a line break. With `list`, up to the next parenthesis.
+    Raw { list: bool },
+}
+
+/// How Freerouting reads on after the token `word` (lowercase). `lists` holds
+/// the first token of each enclosing list, `None` until it is read. In
+/// `network`, a class's name and nets and a net's name are read past the
+/// lexer, and so are the pins of a net (`Network` and `NetClass` in its DSN
+/// parser).
+fn dsn_reading_after(reading: DsnReading, lists: &mut [Option<String>], word: &str) -> DsnReading {
+    if let Some((first @ None, enclosing)) = lists.split_last_mut() {
+        *first = Some(word.to_string());
+        match (enclosing.last().and_then(Option::as_deref), word) {
+            (Some("network"), "class") => return DsnReading::Raw { list: true },
+            (Some("network"), "net") => return DsnReading::Raw { list: false },
+            (Some("net"), "pins" | "order" | "fromto") => return DsnReading::Raw { list: true },
+            _ => {}
+        }
+    }
+    match reading {
+        DsnReading::Raw { list: true } => reading,
+        DsnReading::Lexer if word == "string_quote" => DsnReading::IgnoreQuote,
+        DsnReading::Lexer if DSN_NAMING_KEYWORDS.contains(&word) => DsnReading::Name,
+        _ => DsnReading::Lexer,
+    }
+}
+
+/// Where the comment starting at `at` ends, if Freerouting's lexer reads one
+/// there: `#` to the end of the line; `/*`, a character other than `*`, and
+/// on to `*/`; or `/*`, only `*`s, and `/`. Without that end it is a name.
+fn dsn_comment_end(chars: &[char], at: usize) -> Option<usize> {
+    match chars.get(at..)? {
+        ['#', ..] => (at..chars.len()).find(|&i| matches!(chars[i], '\n' | '\r')),
+        ['/', '*', '*', ..] => {
+            let end = (at + 2..chars.len()).find(|&i| chars[i] != '*')?;
+            (chars[end] == '/').then_some(end + 1)
+        }
+        ['/', '*', _, ..] => (at + 3..chars.len())
+            .find(|&i| chars[i] == '*' && chars.get(i + 1) == Some(&'/'))
+            .map(|i| i + 2),
+        _ => None,
+    }
+}
+
+/// `dsn` with the comments Freerouting skips blanked out, each character a
+/// space and line breaks kept. A comment starts only where a token would, and
+/// only where Freerouting's lexer reads that token ([`DsnReading`]). Without
+/// this, parentheses in comments could move a class out of `network` in this
+/// reader while Freerouting still reads it there.
+pub(crate) fn strip_dsn_comments(dsn: &str) -> String {
+    let chars = dsn.chars().collect::<Vec<_>>();
+    let blank = |c: char| if c == '\n' || c == '\r' { c } else { ' ' };
+    let mut out = String::with_capacity(dsn.len());
+    let mut token = String::new();
+    let mut reading = DsnReading::Lexer;
+    let mut lists = Vec::<Option<String>>::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        if token.is_empty() {
+            let comment = (reading == DsnReading::Lexer)
+                .then(|| dsn_comment_end(&chars, at))
+                .flatten();
+            if let Some(end) = comment {
+                out.extend(chars[at..end].iter().map(|&c| blank(c)));
+                at = end;
+                continue;
+            }
+            let string = match reading {
+                DsnReading::Raw { .. } if c == '"' => (at + 1..chars.len())
+                    .find(|&i| matches!(chars[i], '"' | '\n' | '\r'))
+                    .map(|i| i + usize::from(chars[i] == '"')),
+                DsnReading::Lexer | DsnReading::Name if c == '"' || c == '\'' => (at + 1
+                    ..chars.len())
+                    .find(|&i| chars[i] == c)
+                    .map(|i| i + 1),
+                _ => Some(at),
+            }
+            .unwrap_or(chars.len());
+            if string > at {
+                out.extend(&chars[at..string]);
+                at = string;
+                reading = dsn_reading_after(reading, &mut lists, "");
+                continue;
+            }
+        }
+        if c.is_whitespace() || c == '(' || c == ')' {
+            if !token.is_empty() {
+                let word = std::mem::take(&mut token).to_ascii_lowercase();
+                reading = dsn_reading_after(reading, &mut lists, &word);
+            }
+            if c == '(' {
+                lists.push(None);
+                reading = DsnReading::Lexer;
+            } else if c == ')' {
+                lists.pop();
+                reading = DsnReading::Lexer;
+            }
+        } else {
+            token.push(c);
+        }
+        out.push(c);
+        at += 1;
+    }
+    out
+}
+
+/// Whether `text` starts with [`UNROUTED_CLASS_PREFIX`], in any case, as
+/// Freerouting matches class names.
+pub fn names_unrouted_class(text: &str) -> bool {
+    text.get(..UNROUTED_CLASS_PREFIX.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(UNROUTED_CLASS_PREFIX))
+}
+
+/// Whether `text` holds [`UNROUTED_CLASS_PREFIX`] anywhere, in any case.
+pub fn mentions_unrouted_class(text: &str) -> bool {
+    text.to_ascii_lowercase().contains(UNROUTED_CLASS_PREFIX)
 }
 
 /// The DSN name of the class holding the `index`th rule group's nets that are

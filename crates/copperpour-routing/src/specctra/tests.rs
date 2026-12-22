@@ -7514,6 +7514,9 @@ fn a_net_left_out_of_routing_keeps_its_pins_and_locked_copper_in_an_unrouted_cla
         classes.keys().collect::<Vec<_>>(),
         ["copperpour_class_0001", "copperpour_unrouted_0001"]
     );
+    // The class count is of the classes written.
+    assert_eq!(plain.class_count, plain_classes.len());
+    assert_eq!(export.class_count, classes.len());
     assert_eq!(plain_classes["copperpour_class_0001"][0], "GND VCC");
     assert_eq!(classes["copperpour_class_0001"][0], "VCC");
     assert_eq!(classes["copperpour_unrouted_0001"][0], "GND");
@@ -7608,4 +7611,50 @@ fn a_net_selection_naming_no_pad_or_leaving_nothing_to_route_is_refused() {
             .unwrap()
             .dsn
     );
+}
+
+/// Comments are blanked where Freerouting's lexer skips them: `#` to the end
+/// of the line and `/* … */`, starting a token. A `#` inside a token, in the
+/// name after a naming keyword (any case), or in a `"` or `'` string stays,
+/// and so does the quote `string_quote` names, which opens no string.
+#[test]
+fn dsn_comments_are_blanked_where_freerouting_skips_them() {
+    for (dsn, comment) in [
+        ("(a # x )\n(b)", "# x )"),
+        ("(a # x\r\n(b))", "# x"),
+        ("(a /* ) */ b)", "/* ) */"),
+        // Without its end, each is a name to Freerouting, not a comment.
+        ("(a # x", ""),
+        ("(a /* x)\n(b)", ""),
+        // `/*` and a `*` start a comment only when `*`s run up to the `/`.
+        ("(a /**/ b)", "/**/"),
+        ("(a /***/ b)", "/***/"),
+        ("(a /** x ) */ b)", ""),
+        ("(a \"x # y\") # z\n", "# z"),
+        ("(a 'x # y') # z\n", "# z"),
+        ("(string_quote \")\n # z\n", "# z"),
+        ("(a b#c) (d)\n", ""),
+        ("(net #A (pins A-1))\n", ""),
+        ("(NET #A (pins A-1))\n", ""),
+        ("(class\n  #A x)\n", ""),
+        // In `network`, a class's nets and a net's pins are all names.
+        ("(network (class A B #C /*D 'E #F) # x\n)", "# x"),
+        ("(network (class A \"B # )\" #C\n#D (rule # x\n)))", "# x"),
+        ("(network (net A (pins #B-1 /*C-2) # x\n))", "# x"),
+        ("(network (net A (order #B-1) (fromto #C-2)))\n", ""),
+        ("(network (net #A # x\n))", "# x"),
+        ("(structure (class A # x\n))", "# x"),
+        // One name ends the name state, even a name spelled as a keyword.
+        ("(net net # )\n(b)", "# )"),
+        ("(net via # (\n(b)", "# ("),
+        ("(net \"x\" # z\n", "# z"),
+        ("(string_quote string_quote # z\n", "# z"),
+    ] {
+        let expected = if comment.is_empty() {
+            dsn.to_string()
+        } else {
+            dsn.replace(comment, &" ".repeat(comment.chars().count()))
+        };
+        assert_eq!(strip_dsn_comments(dsn), expected, "{dsn:?}");
+    }
 }
