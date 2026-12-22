@@ -1319,8 +1319,16 @@ pub async fn run_drc_with(
     let checked_pcb = view
         .as_ref()
         .map_or_else(|| pcb.to_path_buf(), |(_, path)| path.clone());
-    let mut report =
-        run_drc_checking(cli, pcb, &checked_pcb, pcb, refill_zones, excluded_only).await?;
+    let mut report = run_drc_checking(
+        cli,
+        pcb,
+        &checked_pcb,
+        pcb,
+        refill_zones,
+        excluded_only,
+        true,
+    )
+    .await?;
     report.creepage_skipped = view.is_some();
     drop(view);
     Ok(report)
@@ -1350,6 +1358,22 @@ pub async fn run_drc_as_project(
     project_board: &Path,
     skip_creepage: bool,
 ) -> Result<DrcReport> {
+    run_drc_as_project_with(cli, candidate, project_board, skip_creepage, false, true).await
+}
+
+/// [`run_drc_as_project`], with the candidate's zones refilled before the
+/// check when `refill_zones` is set (kicad-cli's `--refill-zones`, without
+/// `--save-board`), and without the schematic parity test when
+/// `schematic_parity` is not: the report's `schematic_parity` is then `None`
+/// with the reason, never an empty array read as a checked zero (#516).
+pub async fn run_drc_as_project_with(
+    cli: &str,
+    candidate: &Path,
+    project_board: &Path,
+    skip_creepage: bool,
+    refill_zones: bool,
+    schematic_parity: bool,
+) -> Result<DrcReport> {
     let rules = if skip_creepage {
         std::fs::read_to_string(project_board.with_extension("kicad_dru"))
             .ok()
@@ -1360,14 +1384,29 @@ pub async fn run_drc_as_project(
     #[cfg(unix)]
     let mut report = {
         let (view, checked) = project_view(project_board, candidate, rules.as_deref())?;
-        let report =
-            run_drc_checking(cli, candidate, &checked, project_board, false, false).await?;
+        let report = run_drc_checking(
+            cli,
+            candidate,
+            &checked,
+            project_board,
+            refill_zones,
+            false,
+            schematic_parity,
+        )
+        .await?;
         drop(view);
         report
     };
     #[cfg(not(unix))]
-    let mut report =
-        run_drc_in_copied_view(cli, candidate, project_board, rules.as_deref()).await?;
+    let mut report = run_drc_in_copied_view(
+        cli,
+        candidate,
+        project_board,
+        rules.as_deref(),
+        refill_zones,
+        schematic_parity,
+    )
+    .await?;
     report.creepage_skipped = rules.is_some();
     Ok(report)
 }
@@ -1384,13 +1423,16 @@ pub async fn run_drc_as_project(
 /// reason: a root without its sheets would turn their footprints into false
 /// parity findings.
 /// The directory is removed when the check ends, also when it fails; nothing
-/// in the project is written.
+/// in the project is written. Without `schematic_parity`, no schematic is
+/// copied.
 #[cfg(any(not(unix), test))]
 async fn run_drc_in_copied_view(
     cli: &str,
     candidate: &Path,
     project_board: &Path,
     rules: Option<&str>,
+    refill_zones: bool,
+    schematic_parity: bool,
 ) -> Result<DrcReport> {
     let view = tempfile::Builder::new()
         .prefix("copperpour-drc-")
@@ -1413,8 +1455,21 @@ async fn run_drc_in_copied_view(
             &board.with_extension("kicad_dru"),
         )?,
     }
-    let left_out = copy_schematic_hierarchy(project_board, view.path())?;
-    let mut report = run_drc_checking(cli, candidate, &board, project_board, false, false).await?;
+    let left_out = if schematic_parity {
+        copy_schematic_hierarchy(project_board, view.path())?
+    } else {
+        None
+    };
+    let mut report = run_drc_checking(
+        cli,
+        candidate,
+        &board,
+        project_board,
+        refill_zones,
+        false,
+        schematic_parity,
+    )
+    .await?;
     if let Some(reason) = left_out {
         report.schematic_parity = None;
         report.schematic_parity_diagnostic = Some(format!(
@@ -1536,7 +1591,7 @@ fn copy_schematic_hierarchy(project_board: &Path, view: &Path) -> Result<Option<
 /// Runs kicad-cli's DRC on `checked_pcb`, the path kicad-cli is given, and
 /// reports it for `pcb`, the board whose contents that path holds: ownership
 /// is read from `pcb`. `parity_board` is the board whose project schematic
-/// the parity check reads.
+/// the parity check reads, when `schematic_parity` asks for it.
 async fn run_drc_checking(
     cli: &str,
     pcb: &Path,
@@ -1544,6 +1599,7 @@ async fn run_drc_checking(
     parity_board: &Path,
     refill_zones: bool,
     excluded_only: bool,
+    schematic_parity: bool,
 ) -> Result<DrcReport> {
     let report_dir = tempfile::Builder::new()
         .prefix("copperpour-drc-report-")
@@ -1558,6 +1614,7 @@ async fn run_drc_checking(
                 .context("temporary DRC path is not UTF-8")?,
             refill_zones,
             excluded_only,
+            schematic_parity,
             checked_pcb.to_str().context("board path is not UTF-8")?,
         );
         let output = run_cli_captured(cli, &args, long_timeout()).await?;
@@ -1568,7 +1625,15 @@ async fn run_drc_checking(
         let raw: serde_json::Value = serde_json::from_str(&json_str)?;
 
         let mut report = parse_drc_report(&raw)?;
-        apply_parity_evidence(&mut report, &output.stderr, parity_board);
+        if schematic_parity {
+            apply_parity_evidence(&mut report, &output.stderr, parity_board);
+        } else {
+            report.schematic_parity = None;
+            report.schematic_parity_diagnostic = Some(
+                "kicad-cli was not asked to run the schematic parity test for this check"
+                    .to_string(),
+            );
+        }
 
         // Ownership comes from the exact board this DRC ran on, and it is attached
         // here — the one path `run_drc` and `get_drc_violations` share — so the two
@@ -1792,25 +1857,23 @@ pub fn strip_creepage_constraints(dru: &str) -> Option<String> {
 /// The `kicad-cli pcb drc` argument list. Split out so a test can pin what is
 /// sent without running kicad-cli.
 ///
-/// `--schematic-parity` is always requested: without it KiCad 10 still writes
-/// the `schematic_parity` key, as an empty array, so the parser read "never
-/// asked" as "checked, none found" and a board whose footprints disagreed with
-/// its schematic in 129 places reported parity `0` (#516).
+/// `--schematic-parity` is requested unless the caller leaves it out: without
+/// it KiCad 10 still writes the `schematic_parity` key, as an empty array, so
+/// the parser read "never asked" as "checked, none found" and a board whose
+/// footprints disagreed with its schematic in 129 places reported parity `0`
+/// (#516). A check that leaves it out reports parity as not run
+/// ([`run_drc_checking`]).
 fn drc_args<'a>(
     out_path: &'a str,
     refill_zones: bool,
     excluded_only: bool,
+    schematic_parity: bool,
     pcb: &'a str,
 ) -> Vec<&'a str> {
-    let mut args = vec![
-        "pcb",
-        "drc",
-        "--output",
-        out_path,
-        "--format",
-        "json",
-        "--schematic-parity",
-    ];
+    let mut args = vec!["pcb", "drc", "--output", out_path, "--format", "json"];
+    if schematic_parity {
+        args.push("--schematic-parity");
+    }
     if refill_zones {
         args.push("--refill-zones");
     }
@@ -3258,6 +3321,7 @@ mod drc_parse_tests {
                 "/out/board.drc.json",
                 refill,
                 excluded_only,
+                true,
                 "/in/board.kicad_pcb",
             );
             let flag = args
@@ -3271,6 +3335,15 @@ mod drc_parse_tests {
             assert_eq!(args.contains(&"--severity-exclusions"), excluded_only);
             assert_eq!(&args[..2], ["pcb", "drc"]);
         }
+        let args = drc_args(
+            "/out/board.drc.json",
+            true,
+            false,
+            false,
+            "/in/board.kicad_pcb",
+        );
+        assert!(!args.contains(&"--schematic-parity"), "{args:?}");
+        assert_eq!(args.last(), Some(&"/in/board.kicad_pcb"));
     }
 
     const NOT_RUN_STDERR: &str = "Failed to fetch schematic netlist for parity tests.\n\
@@ -5388,8 +5461,9 @@ mod copied_view_tests {
         candidate
     }
 
-    /// Copies the directory of the board it is given to `seen/view`, then
-    /// writes an empty report, as KiCad does whether or not parity ran.
+    /// Copies the directory of the board it is given to `seen/view` and its
+    /// arguments to `seen/args`, one a line, then writes an empty report, as
+    /// KiCad does whether or not parity ran.
     #[cfg(unix)]
     fn recording_cli(seen: &Path) -> PathBuf {
         test_support::write_script(
@@ -5399,11 +5473,108 @@ mod copied_view_tests {
                 "#!/bin/sh\nprev=\nfor a; do [ \"$prev\" = --output ] && out=\"$a\"; prev=\"$a\"; last=\"$a\"; done\n\
                  rm -rf '{seen}/view'; cp -R \"$(dirname \"$last\")\" '{seen}/view'\n\
                  printf '%s' \"$last\" > '{seen}/board'\n\
+                 printf '%s\\n' \"$@\" > '{seen}/args'\n\
                  printf '%s' '{{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}}' > \"$out\"\nexit 0\n",
                 seen = seen.display()
             ),
             "@exit /b 1\r\n",
         )
+    }
+
+    /// The arguments `recording_cli` was last given.
+    #[cfg(unix)]
+    fn recorded_args(seen: &Path) -> Vec<String> {
+        std::fs::read_to_string(seen.join("args"))
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Without parity, the copied view holds no schematic, the zones are
+    /// refilled when asked, and the empty parity array KiCad writes is
+    /// reported as not run, not as a checked zero (#516).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_copied_view_without_parity_holds_no_schematic_and_reports_parity_not_run() {
+        let project_dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let seen = tempfile::tempdir().unwrap();
+        let board = project(
+            project_dir.path(),
+            "sub/bank.kicad_sch",
+            &project_dir.path().join("sub/bank.kicad_sch"),
+        );
+        let before = files(project_dir.path());
+        let candidate = candidate(elsewhere.path());
+        let cli = recording_cli(seen.path());
+
+        let report =
+            run_drc_in_copied_view(cli.to_str().unwrap(), &candidate, &board, None, true, false)
+                .await
+                .unwrap();
+
+        assert!(report.schematic_parity.is_none());
+        assert!(
+            report
+                .schematic_parity_diagnostic
+                .as_deref()
+                .is_some_and(|reason| reason.contains("not asked")),
+            "{:?}",
+            report.schematic_parity_diagnostic
+        );
+        let view = files(&seen.path().join("view"));
+        assert!(
+            view.keys()
+                .all(|name| name.extension().is_none_or(|ext| ext != "kicad_sch")),
+            "{:?}",
+            view.keys().collect::<Vec<_>>()
+        );
+        let args = recorded_args(seen.path());
+        assert!(args.iter().any(|arg| arg == "--refill-zones"), "{args:?}");
+        assert!(
+            !args.iter().any(|arg| arg == "--schematic-parity"),
+            "{args:?}"
+        );
+        assert_eq!(files(project_dir.path()), before);
+    }
+
+    /// The symbolic-link view takes the same two switches.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_project_view_refills_and_leaves_parity_out_when_asked() {
+        let project_dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let seen = tempfile::tempdir().unwrap();
+        let board = project(
+            project_dir.path(),
+            "sub/bank.kicad_sch",
+            &project_dir.path().join("sub/bank.kicad_sch"),
+        );
+        let candidate = candidate(elsewhere.path());
+        let cli = recording_cli(seen.path());
+        let cli = cli.to_str().unwrap();
+
+        let report = run_drc_as_project_with(cli, &candidate, &board, false, true, false)
+            .await
+            .unwrap();
+        assert!(report.schematic_parity.is_none());
+        let args = recorded_args(seen.path());
+        assert!(args.iter().any(|arg| arg == "--refill-zones"), "{args:?}");
+        assert!(
+            !args.iter().any(|arg| arg == "--schematic-parity"),
+            "{args:?}"
+        );
+
+        run_drc_as_project(cli, &candidate, &board, false)
+            .await
+            .unwrap();
+        let args = recorded_args(seen.path());
+        assert!(!args.iter().any(|arg| arg == "--refill-zones"), "{args:?}");
+        assert!(
+            args.iter().any(|arg| arg == "--schematic-parity"),
+            "{args:?}"
+        );
     }
 
     /// Every file under `dir` with its bytes, by path relative to `dir`.
@@ -5445,7 +5616,7 @@ mod copied_view_tests {
         let cli = recording_cli(seen.path());
         let cli = cli.to_str().unwrap();
 
-        let report = run_drc_in_copied_view(cli, &candidate, &board, None)
+        let report = run_drc_in_copied_view(cli, &candidate, &board, None, false, true)
             .await
             .unwrap();
 
@@ -5461,7 +5632,7 @@ mod copied_view_tests {
         assert!(!checked.parent().unwrap().exists(), "the copy is removed");
         assert_eq!(files(project_dir.path()), before);
 
-        run_drc_in_copied_view(cli, &candidate, &board, Some("(version 1)\n"))
+        run_drc_in_copied_view(cli, &candidate, &board, Some("(version 1)\n"), false, true)
             .await
             .unwrap();
         let view = files(&seen.path().join("view"));
@@ -5537,9 +5708,16 @@ mod copied_view_tests {
             // A `..` step is resolved on disk, as from a sheet that lives in it.
             std::fs::create_dir_all(project_dir.join("sub")).unwrap();
 
-            let report = run_drc_in_copied_view(cli.to_str().unwrap(), &candidate, &board, None)
-                .await
-                .unwrap();
+            let report = run_drc_in_copied_view(
+                cli.to_str().unwrap(),
+                &candidate,
+                &board,
+                None,
+                false,
+                true,
+            )
+            .await
+            .unwrap();
 
             let diagnostic = report.schematic_parity_diagnostic.unwrap_or_default();
             let names: Vec<PathBuf> = files(&seen.path().join("view")).into_keys().collect();
@@ -5594,9 +5772,10 @@ mod copied_view_tests {
             "@exit /b 1\r\n",
         );
 
-        let report = run_drc_in_copied_view(cli.to_str().unwrap(), &candidate, &board, None)
-            .await
-            .unwrap();
+        let report =
+            run_drc_in_copied_view(cli.to_str().unwrap(), &candidate, &board, None, false, true)
+                .await
+                .unwrap();
 
         assert!(root.is_file());
         assert!(report.schematic_parity.is_none());
@@ -5632,9 +5811,10 @@ mod copied_view_tests {
             "@exit /b 1\r\n",
         );
 
-        let error = run_drc_in_copied_view(cli.to_str().unwrap(), &candidate, &board, None)
-            .await
-            .unwrap_err();
+        let error =
+            run_drc_in_copied_view(cli.to_str().unwrap(), &candidate, &board, None, false, true)
+                .await
+                .unwrap_err();
 
         assert!(format!("{error:#}").contains("exited with 3"), "{error:#}");
         let checked = PathBuf::from(std::fs::read_to_string(seen.path().join("board")).unwrap());

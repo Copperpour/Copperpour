@@ -18,6 +18,21 @@
 //! apply with any is refused before anything is sent unless the caller allows
 //! it. Only contact counts; clearance, holes, zones and rule areas are DRC's.
 //!
+//! A dry run with `drc` also runs kicad-cli's DRC on a copy of the board KiCad
+//! holds with the plan added (#1699's second road): KiCad's text of the board
+//! (`SaveDocumentToString`) with each planned item written as KiCad writes it,
+//! checked under the rules in the project's saved files with the zones
+//! refilled, as they would be around that copper, and without the schematic
+//! parity test. Each finding that names a planned item is listed, the item by
+//! its label, as its UUID is the copy's alone; a rule KiCad stopped recording
+//! at its limit is named, as a finding of it may be missing. The board is read
+//! under KiCad's binding and checked after it is released; a DRC that cannot
+//! run is an error, as it is to `run_drc`. KiCad's connectivity can move a
+//! planned item that touches copper of another net onto that net as it loads
+//! the copy, unless that copper joins pads of two nets (`propagateConnections`,
+//! `pcbnew/connectivity/connectivity_algo.cpp`), as it does on apply, so the
+//! DRC checks that item there and the copper check is what reports the contact.
+//!
 //! An apply is one commit plus a read-back, not an atomic transaction. KiCad
 //! answers `CreateItems` per item, and its answer echoes the request: it names
 //! the requested net even for an item it then stores on the net of the copper
@@ -33,6 +48,7 @@ use crate::hex::encode_hex;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::tool;
+use crate::tools::cli;
 use crate::tools::footprint_graphics::point_schema;
 use crate::tools::pcb_board_outline::{beyond_board_limit, board_coordinate_nm, mm_text};
 use crate::tools::pcb_copper_check::{self, PlannedCheck, PlannedCopper};
@@ -40,10 +56,12 @@ use crate::tools::{
     BoardAccess, BoardBinding, ContextInternals, ToolContext, ToolDef, get_path, invalid_arg,
     ipc_failure_result, with_bound_board_ipc_classified,
 };
+use anyhow::Context as _;
 use copperpour_ipc::builders::{self, any_is, nm_to_mm, pack_any};
 use copperpour_ipc::client::{IpcItemCreation, IpcOutcomeUnknown, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::{IpcEnabledLayers, IpcNet};
+use copperpour_sexp::title_block::quote;
 use kiapi::board::types::{BoardLayer, ViaType};
 use kiapi::common::types::{DocumentSpecifier, Vector2};
 use prost::Message;
@@ -135,7 +153,15 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          sent, unless allow_copper_conflicts is true; a check that cannot complete is \
          plan_blocked. Only contact with those counts, not clearance, holes, zones, copper \
          graphic shapes or text, or rule areas, and the items of one batch are not tested \
-         against each other: run_drc checks those after a save. KiCad answers per item \
+         against each other: a dry run with drc=true checks those on a copy, or run_drc \
+         after a save. With drc, the dry run also runs kicad-cli's DRC on a copy of the board \
+         KiCad holds with the plan added, under the rules in the project's saved files, \
+         zones refilled, no schematic parity; drc lists each finding that names a planned \
+         item, the item by its label (planned) for its copy-only UUID, and names in \
+         rules_at_kicad_limit each rule KiCad stopped recording, whose findings may be \
+         missing. KiCad can move an item touching another net's copper onto that net and \
+         check it there, so that contact is copper_check's. A DRC that cannot run fails \
+         the call. KiCad answers per item \
          and can store an item on the net of the copper it touches, so this \
          is one commit plus a read-back, not an atomic transaction: every created item is read \
          back by UUID after the commit and the response comes from that read-back. If KiCad \
@@ -179,6 +205,16 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                     "type": "boolean",
                     "default": false,
                     "description": "Apply even when an item would touch a pad, via, track or arc of another net, for a caller that removes that copper next. The conflicts are still reported, and an item KiCad stores on another net still removes the whole batch. This cannot override a check that cannot complete (plan_blocked)"
+                },
+                "drc": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Dry run only: also check the plan with kicad-cli's DRC on a copy of the board KiCad holds, as run_drc checks a saved board, and list each finding that names a planned item. Findings are reported, not refused"
+                },
+                "skip_creepage": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "With drc: check without the project's creepage constraints (KiCad checks creepage single-threaded over every net pair: minutes to hours on a large board). Every other rule still applies; drc.creepage_skipped says whether constraints were left out"
                 }
             },
             "required": ["board"],
@@ -888,6 +924,50 @@ impl Plan {
         tracks.chain(vias).collect()
     }
 
+    /// Each item's label and its text as KiCad 10 writes a track or via
+    /// (`PCB_IO_KICAD_SEXPR::format( const PCB_TRACK* )`), up to its UUID: a
+    /// via with the normal padstack it is created with, whose type token
+    /// KiCad leaves out for a through via.
+    fn item_texts(&self) -> Vec<(String, String)> {
+        let point = |(x, y): Point| format!("{} {}", mm_text(x), mm_text(y));
+        let tracks = self.tracks.iter().enumerate().map(|(index, (track, _))| {
+            (
+                format!("tracks[{index}]"),
+                format!(
+                    "(segment (start {}) (end {}) (width {}) (layer {}) (net {})",
+                    point(track.start),
+                    point(track.end),
+                    mm_text(track.width),
+                    quote(layer_text(track.layer)),
+                    quote(&track.net)
+                ),
+            )
+        });
+        let vias = self.vias.iter().enumerate().map(|(index, (via, _))| {
+            // `parse_via` takes only the four types of `VIA_TYPES`.
+            let kind = match via.via_type {
+                ViaType::VtBlind => " blind",
+                ViaType::VtBuried => " buried",
+                ViaType::VtMicro => " micro",
+                ViaType::VtThrough | ViaType::VtUnknown | ViaType::VtBlindBuried => "",
+            };
+            let (start, end) = via.span();
+            (
+                format!("vias[{index}]"),
+                format!(
+                    "(via{kind} (at {}) (size {}) (drill {}) (layers {} {}) (net {})",
+                    point(via.position),
+                    mm_text(via.size),
+                    mm_text(via.drill),
+                    quote(layer_text(start)),
+                    quote(layer_text(end)),
+                    quote(&via.net)
+                ),
+            )
+        });
+        tracks.chain(vias).collect()
+    }
+
     /// The `CreateItems` payload, in exact nanometres: the builders take
     /// millimetres, so the plan's nanometre geometry is set after them rather
     /// than converted back and forth.
@@ -1240,6 +1320,139 @@ fn conflicts_refused(check: &PlannedCheck) -> CallToolResult {
     }
 }
 
+// ─── The DRC on a copy ────────────────────────────────────────────────────────
+
+/// How many of the plan's DRC findings a dry run lists, as many as the SES
+/// import's candidate DRC lists.
+const DRC_FINDINGS_LIMIT: usize = 50;
+
+/// What the call answers once KiCad's binding is released: its result, or a
+/// dry run's to complete with the DRC on a copy.
+enum Live {
+    Done(CallToolResult),
+    Drc(DrcCopy),
+}
+
+/// A dry run's answer, its plan and KiCad's text of the board.
+struct DrcCopy {
+    answer: Value,
+    plan: Plan,
+    board_text: String,
+}
+
+/// KiCad's text of the board with the plan's items added before its closing
+/// parenthesis, a line each, and each item's label by the UUID it is written
+/// with: one derived from its label and text, so a finding names the item it
+/// was written for. `None` when the text does not end in a parenthesis.
+fn candidate_text(board: &str, plan: &Plan) -> Option<(String, HashMap<String, String>)> {
+    let mut text = board.trim_end().strip_suffix(')')?.to_string();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let mut planned = HashMap::new();
+    for (label, item) in plan.item_texts() {
+        let digest = Sha256::new()
+            .chain_update(label.as_bytes())
+            .chain_update([0])
+            .chain_update(item.as_bytes())
+            .finalize();
+        let mut bytes = [0; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        let uuid = uuid::Builder::from_random_bytes(bytes)
+            .into_uuid()
+            .to_string();
+        text.push_str(&format!("\t{item} (uuid {}))\n", quote(&uuid)));
+        planned.insert(uuid, label);
+    }
+    text.push_str(")\n");
+    Some((text, planned))
+}
+
+/// kicad-cli's DRC of `text`, written to a temporary file removed when the
+/// check ends, under the rules of `board_path`'s project, with the zones
+/// refilled and no schematic parity test.
+async fn check_copy(
+    cli_path: &str,
+    board_path: &Path,
+    text: &str,
+    skip_creepage: bool,
+) -> anyhow::Result<cli::DrcReport> {
+    let dir = tempfile::tempdir().context("create a directory for the board's copy")?;
+    let copy = dir
+        .path()
+        .join(board_path.file_name().unwrap_or("board.kicad_pcb".as_ref()));
+    std::fs::write(&copy, text)
+        .with_context(|| format!("write the board's copy {}", copy.display()))?;
+    cli::run_drc_as_project_with(cli_path, &copy, board_path, skip_creepage, true, false).await
+}
+
+/// The dry run's answer with the DRC of a copy of the board with the plan
+/// added. A DRC that cannot run is an error, as it is to `run_drc`.
+async fn checked_on_copy(
+    cli_path: &str,
+    board_path: &Path,
+    copy: DrcCopy,
+    skip_creepage: bool,
+) -> anyhow::Result<CallToolResult> {
+    const NOT_RUN: &str = "the DRC of the board's copy could not run";
+    let DrcCopy {
+        mut answer,
+        plan,
+        board_text,
+    } = copy;
+    let (text, planned) = candidate_text(&board_text, &plan).with_context(|| {
+        format!("{NOT_RUN}: KiCad's text of the board does not end in a parenthesis")
+    })?;
+    let report = check_copy(cli_path, board_path, &text, skip_creepage)
+        .await
+        .context(NOT_RUN)?;
+    answer["drc"] = drc_json(&report, &planned);
+    Ok(CallToolResult::json(&answer))
+}
+
+/// The DRC's findings that name a planned item, worst first, each planned item
+/// named by its label (`planned`) in place of the UUID it has on the copy
+/// alone, and the rules KiCad stopped recording at its limit, of which a
+/// finding naming a planned item may be missing.
+fn drc_json(report: &cli::DrcReport, planned: &HashMap<String, String>) -> Value {
+    let names_planned = |item: &cli::ReportItem| {
+        item.uuid
+            .as_ref()
+            .is_some_and(|uuid| planned.contains_key(uuid))
+    };
+    let mut findings: Vec<&cli::DrcViolation> = report
+        .all()
+        .filter(|finding| finding.items.iter().any(names_planned))
+        .collect();
+    findings
+        .sort_by_key(|finding| std::cmp::Reverse(crate::tools::severity_rank(&finding.severity)));
+    let bounded = crate::tools::BoundedList::new(&findings, DRC_FINDINGS_LIMIT);
+    json!({
+        "finding_count": bounded.count,
+        "shown": bounded.shown,
+        "truncated": bounded.truncated,
+        "findings": bounded.items.iter().map(|finding| {
+            let mut listed = crate::tools::drc::drc_finding_json(finding);
+            for item in listed["items"].as_array_mut().into_iter().flatten() {
+                let Some(item) = item.as_object_mut() else { continue };
+                let label = item
+                    .get("uuid")
+                    .and_then(Value::as_str)
+                    .and_then(|uuid| planned.get(uuid));
+                if let Some(label) = label {
+                    item.remove("uuid");
+                    item.insert("planned".to_string(), json!(label));
+                }
+            }
+            listed
+        }).collect::<Vec<_>>(),
+        "rules_at_kicad_limit": crate::tools::drc::rules_at_kicad_limit(report),
+        "zones_refilled": true,
+        "project_rules_applied": true,
+        "creepage_skipped": report.creepage_skipped,
+    })
+}
+
 // ─── The handler ──────────────────────────────────────────────────────────────
 
 async fn handle_apply_copper(
@@ -1262,6 +1475,25 @@ async fn handle_apply_copper(
         Value::Bool(allow) => *allow,
         _ => return Ok(invalid_arg("allow_copper_conflicts", "must be a boolean")),
     };
+    let drc = match &args["drc"] {
+        Value::Null => false,
+        Value::Bool(drc) => *drc,
+        _ => return Ok(invalid_arg("drc", "must be a boolean")),
+    };
+    let skip_creepage = match &args["skip_creepage"] {
+        Value::Null => false,
+        Value::Bool(skip) => *skip,
+        _ => return Ok(invalid_arg("skip_creepage", "must be a boolean")),
+    };
+    if drc && !dry_run {
+        return Ok(invalid_arg(
+            "drc",
+            "checks a dry run only: the apply commits the plan its dry run checked",
+        ));
+    }
+    if skip_creepage && !drc {
+        return Ok(invalid_arg("skip_creepage", "applies only with drc"));
+    }
     if !dry_run && expected.is_none() {
         return Ok(CallToolResult::error_kind(
             ToolErrorKind::InvalidArgument {
@@ -1313,11 +1545,15 @@ async fn handle_apply_copper(
             expected.as_deref().filter(|_| !dry_run),
             dry_run.then_some(&*kept),
             allow_copper_conflicts,
+            drc,
         )
     })
     .await?;
     Ok(match outcome {
-        Ok(BoardBinding::Bound(result)) => result,
+        Ok(BoardBinding::Bound(Live::Done(result))) => result,
+        Ok(BoardBinding::Bound(Live::Drc(copy))) => {
+            checked_on_copy(&ctx.config.kicad_cli, &bound_path, copy, skip_creepage).await?
+        }
         Ok(BoardBinding::Unserved { absence, message }) => {
             crate::tools::ipc_unserved_result(absence, &message)
         }
@@ -1335,9 +1571,11 @@ async fn handle_apply_copper(
 }
 
 /// The plan on the board KiCad holds, with its copper check, for a dry run,
-/// which keeps it in `keep_in`; or, given the revision a dry run returned, the
+/// which keeps it in `keep_in` and, with `drc`, hands on KiCad's text of the
+/// board for the DRC on a copy; or, given the revision a dry run returned, the
 /// batch in one commit, read back and guarded, when the check finds no
 /// conflict or `allow_copper_conflicts` lets one through.
+#[allow(clippy::too_many_arguments)]
 fn apply_live(
     client: &KiCadIpcClient,
     document: DocumentSpecifier,
@@ -1346,26 +1584,60 @@ fn apply_live(
     expected: Option<&str>,
     keep_in: Option<&KeptPlans>,
     allow_copper_conflicts: bool,
-) -> anyhow::Result<CallToolResult> {
+    drc: bool,
+) -> anyhow::Result<Live> {
     let nets = client.get_nets_in(document.clone())?;
     let enabled = client.get_enabled_layers_in(document.clone())?;
     let plan = match resolve(request, &nets, &enabled) {
         Ok(plan) => plan,
-        Err(faults) => return Ok(refusal(&faults)),
+        Err(faults) => return Ok(Live::Done(refusal(&faults))),
     };
     let revision = plan_revision(&document, &nets, &enabled, &plan);
     if keep_in.is_none() && expected != Some(revision.as_str()) {
-        return Ok(crate::tools::stale_plan_result(board_path, STALE_PLAN));
+        return Ok(Live::Done(crate::tools::stale_plan_result(
+            board_path, STALE_PLAN,
+        )));
     }
     let check = pcb_copper_check::check_planned(client, document.clone(), &plan.planned_copper())?;
     if let Some(kept) = keep_in {
         kept.keep(revision.clone(), board_path, request);
         let mut answer = plan_json(&plan, &revision);
         answer["copper_check"] = check.report();
-        return Ok(CallToolResult::json(&answer));
+        if drc {
+            let board_text = client.save_document_to_string_in(document)?;
+            return Ok(Live::Drc(DrcCopy {
+                answer,
+                plan,
+                board_text,
+            }));
+        }
+        return Ok(Live::Done(CallToolResult::json(&answer)));
     }
+    apply_checked(
+        client,
+        document,
+        board_path,
+        &plan,
+        revision,
+        &check,
+        allow_copper_conflicts,
+    )
+    .map(Live::Done)
+}
+
+/// The batch in one commit, read back and guarded, when the copper check finds
+/// no conflict or `allow_copper_conflicts` lets one through.
+fn apply_checked(
+    client: &KiCadIpcClient,
+    document: DocumentSpecifier,
+    board_path: &Path,
+    plan: &Plan,
+    revision: String,
+    check: &PlannedCheck,
+    allow_copper_conflicts: bool,
+) -> anyhow::Result<CallToolResult> {
     if check.has_conflicts() && !allow_copper_conflicts {
-        return Ok(conflicts_refused(&check));
+        return Ok(conflicts_refused(check));
     }
 
     let requested = plan.requested();
@@ -2320,6 +2592,66 @@ mod plan_tests {
             )
         );
     }
+
+    /// Each planned item is a line before the board's closing parenthesis,
+    /// with the UUID that names its label: a track and each type of via as
+    /// KiCad 10.0.8 writes them back when it resaves that copy
+    /// (`tests/fixtures/issue_96_layers_planned.README.md`).
+    #[test]
+    fn the_copy_holds_each_planned_item_as_kicad_writes_it() {
+        let mut blind = spanned("blind", Some("F.Cu"), Some("In1.Cu"));
+        blind["position"] = json!({ "x": 150, "y": 100 });
+        let mut buried = spanned("buried", Some("In1.Cu"), Some("In2.Cu"));
+        buried["position"] = json!({ "x": 152, "y": 100 });
+        let mut micro = spanned("micro", Some("F.Cu"), Some("In1.Cu"));
+        micro["position"] = json!({ "x": 154, "y": 100 });
+        let request = json!({
+            "tracks": [track((150.0, 100.0), (154.0, 100.0), 0.2, "In1.Cu", "NET_C")],
+            "vias": [blind, buried, micro, via((156.0, 100.0), 0.3, 0.6, "NET_C")],
+        });
+        let plan = resolve(&parse_request(&request).unwrap(), &nets(), &four_layers()).unwrap();
+        let board =
+            include_str!("../../../copperpour-core/tests/fixtures/issue_96_layers.kicad_pcb");
+        let (text, planned) = candidate_text(board, &plan).unwrap();
+        let added = text
+            .strip_prefix(board.trim_end().strip_suffix(')').unwrap())
+            .unwrap();
+        assert_eq!(added.lines().count(), 6, "{added}");
+        assert!(added.ends_with("\n)\n"), "{added}");
+        let copper = |text: &str| {
+            let board = copperpour_sexp::parse_sexp(text).unwrap();
+            let mut copper: Vec<copperpour_sexp::SexpNode> = board
+                .children()
+                .unwrap()
+                .iter()
+                .filter(|node| matches!(node.head(), Some("segment" | "via")))
+                .cloned()
+                .collect();
+            copper.sort_by(|a, b| a.find_str("uuid").cmp(&b.find_str("uuid")));
+            copper
+        };
+        assert_eq!(
+            copper(&text),
+            copper(include_str!(
+                "../../../copperpour-core/tests/fixtures/issue_96_layers_planned.kicad_pcb"
+            ))
+        );
+        let labels: HashMap<&str, &str> = planned
+            .iter()
+            .map(|(uuid, label)| (uuid.as_str(), label.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            HashMap::from([
+                ("36b76730-474e-4198-9483-a6788d4f70d6", "tracks[0]"),
+                ("5e68e5e0-e359-4632-9ea3-ccb333dc1a9e", "vias[0]"),
+                ("9befa5de-488f-43d6-a052-a4bf6bb20a5d", "vias[1]"),
+                ("46fadbc1-0997-4fe3-9868-dfc102edc76c", "vias[2]"),
+                ("ce6d7a9f-bc07-470e-9237-df032f4a549d", "vias[3]"),
+            ])
+        );
+        assert!(candidate_text("(kicad_pcb", &plan).is_none());
+    }
 }
 
 /// `apply_copper` through served `tools/call`, against a KiCad double that
@@ -2383,6 +2715,14 @@ mod served_tests {
     const STALE_F_CU_OUTLINES: &[u8] = include_bytes!(
         "../../../copperpour-core/tests/fixtures/issue_96_polygons_case2_F_Cu.ipc.bin"
     );
+    /// KiCad's text of the board, as its file holds it.
+    const BOARD_TEXT: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/issue_96.kicad_pcb");
+    /// kicad-cli 10.0.8's DRC of the board's copy with the full batch added
+    /// (`issue_96_planned.README.md`).
+    #[cfg(unix)]
+    const PLANNED_DRC: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/issue_96_planned.drc.json");
 
     // The board's NET_C copper, as KiCad names it: the track from R2 pad 1,
     // where T2 ends, and the via at (120, 100) with no track.
@@ -2742,14 +3082,13 @@ mod served_tests {
                 "kiapi.board.commands.BoardEnabledLayersResponse",
                 ENABLED_LAYERS,
             )),
-            // The recovery snapshot is only ever compared with another one.
             "SaveDocumentToString" => {
                 let asked =
                     command::SaveDocumentToString::decode(command.value.as_slice()).unwrap();
                 ok(pack_any(
                     &command::SavedDocumentResponse {
                         document: asked.document,
-                        contents: "(kicad_pcb (snapshot))".to_string(),
+                        contents: BOARD_TEXT.to_string(),
                     },
                     "kiapi.common.commands.SavedDocumentResponse",
                 ))
@@ -2959,6 +3298,20 @@ mod served_tests {
     }
 
     async fn kicad_with(quirks: Quirks) -> Kicad {
+        kicad_serving(quirks, crate::tools::ServerConfig::default()).await
+    }
+
+    /// The double, served with `cli` as kicad-cli.
+    #[cfg(unix)]
+    async fn kicad_checking_with(cli: &std::path::Path) -> Kicad {
+        let config = crate::tools::ServerConfig {
+            kicad_cli: cli.display().to_string(),
+            ..Default::default()
+        };
+        kicad_serving(Quirks::default(), config).await
+    }
+
+    async fn kicad_serving(quirks: Quirks, config: crate::tools::ServerConfig) -> Kicad {
         let dir = tempfile::tempdir().unwrap();
         let board_path = dir.path().join("issue96.kicad_pcb");
         std::fs::write(&board_path, "(kicad_pcb (version 20260206))").unwrap();
@@ -2971,7 +3324,7 @@ mod served_tests {
         let handler = crate::test_handler(crate::tools::ServerConfig {
             ipc_address: server.address().to_string(),
             eager_toolsets: true,
-            ..Default::default()
+            ..config
         })
         .await
         .unwrap();
@@ -3829,6 +4182,8 @@ mod served_tests {
             ("dry_run", json!("false")),
             ("expected_plan_revision", json!(7)),
             ("allow_copper_conflicts", json!("yes")),
+            ("drc", json!("yes")),
+            ("skip_creepage", json!(1)),
         ] {
             let mut arguments = clear_batch();
             arguments["board"] = json!("/boards/issue96.kicad_pcb");
@@ -3841,5 +4196,243 @@ mod served_tests {
             );
             assert!(format!("{:?}", result.content).contains(option), "{option}");
         }
+    }
+
+    /// `drc` checks a dry run, and `skip_creepage` only that DRC: either asked
+    /// where it would check nothing is refused before KiCad is reached.
+    #[tokio::test]
+    async fn drc_options_that_would_check_nothing_are_refused() {
+        let kicad = kicad().await;
+        let mut apply = full_batch();
+        apply["dry_run"] = json!(false);
+        apply["expected_plan_revision"] = json!("sha256:any");
+        apply["drc"] = json!(true);
+        let mut alone = full_batch();
+        alone["skip_creepage"] = json!(true);
+        for (arguments, field) in [(apply, "drc"), (alone, "skip_creepage")] {
+            let (is_error, answer) = kicad.call(arguments).await;
+            assert!(is_error, "{answer}");
+            assert_eq!(kind(&answer), "invalid_argument", "{answer}");
+            assert_eq!(answer["error"]["field"], field, "{answer}");
+        }
+        assert!(kicad.sent().is_empty(), "{:?}", kicad.sent());
+        assert!(
+            kicad.reports.captured().is_empty(),
+            "a refusal is not reported"
+        );
+    }
+
+    /// The full batch and T3, a NET_D track along R1's pads 0.1 mm from their
+    /// copper, touching none, with `drc`.
+    #[cfg(unix)]
+    fn checked_batch() -> Value {
+        let mut batch = full_batch();
+        batch["tracks"].as_array_mut().unwrap().push(json!({
+            "start": { "x": 106, "y": 95.7 }, "end": { "x": 114, "y": 95.7 },
+            "width": 0.25, "layer": "F.Cu", "net": "NET_D"
+        }));
+        batch["drc"] = json!(true);
+        batch
+    }
+
+    /// That batch as the copy holds it: each item a line as KiCad 10.0.8
+    /// writes it back, T2 and V2 on the nets it moves them to.
+    #[cfg(unix)]
+    const PLANNED_LINES: &str = "\
+        \t(segment (start 130 90) (end 135 90) (width 0.25) (layer \"F.Cu\") (net \"NET_D\") (uuid \"ef30b2e2-bce5-4790-a3bd-a7a3fbd49b1d\"))\n\
+        \t(segment (start 95 110) (end 99.175 110) (width 0.25) (layer \"F.Cu\") (net \"NET_D\") (uuid \"d1e170f6-b422-47c0-8ce6-b93da98b577a\"))\n\
+        \t(segment (start 106 95.7) (end 114 95.7) (width 0.25) (layer \"F.Cu\") (net \"NET_D\") (uuid \"902f4b35-1c39-4403-b0cb-0d1df6fc1ee0\"))\n\
+        \t(via (at 135 90) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net \"NET_D\") (uuid \"42ec32d3-901f-41be-9479-c1c9d36b8bf8\"))\n\
+        \t(via (at 109.175 95) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net \"NET_D\") (uuid \"7de099fb-3753-4917-a9e9-ee98a48919fe\"))\n";
+
+    /// A kicad-cli that keeps in `seen` the arguments it was given, the board
+    /// it checks and the rules beside it, and answers the recorded report.
+    #[cfg(unix)]
+    fn recording_kicad_cli(seen: &std::path::Path) -> std::path::PathBuf {
+        std::fs::write(seen.join("report.json"), PLANNED_DRC).unwrap();
+        crate::tools::cli::test_support::write_script(
+            seen,
+            "kicad-cli",
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{seen}/args'\n\
+                 prev=\nfor a; do [ \"$prev\" = --output ] && out=\"$a\"; prev=\"$a\"; last=\"$a\"; done\n\
+                 cp \"$last\" '{seen}/board'\n\
+                 cp \"${{last%.kicad_pcb}}.kicad_dru\" '{seen}/rules' 2>/dev/null\n\
+                 cp '{seen}/report.json' \"$out\"\nexit 0\n",
+                seen = seen.display()
+            ),
+            "@exit /b 1\r\n",
+        )
+    }
+
+    /// Each finding a `drc` block lists: its rule, severity and the labels of
+    /// its planned items.
+    #[cfg(unix)]
+    fn listed(drc: &Value) -> Value {
+        drc["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| {
+                let planned: Vec<&Value> = finding["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|item| item.get("planned"))
+                    .collect();
+                json!([finding["rule"], finding["severity"], planned])
+            })
+            .collect()
+    }
+
+    /// The recorded report's findings of the planned items, worst first.
+    #[cfg(unix)]
+    fn checked_batch_findings() -> Value {
+        json!([
+            ["clearance", "error", ["tracks[2]"]],
+            ["unconnected_items", "error", ["tracks[2]"]],
+            ["unconnected_items", "error", ["tracks[0]", "tracks[2]"]],
+            ["track_dangling", "warning", ["tracks[0]"]],
+            ["track_dangling", "warning", ["tracks[1]"]],
+            ["track_dangling", "warning", ["tracks[2]"]],
+            ["via_dangling", "warning", ["vias[0]"]],
+            ["via_dangling", "warning", ["vias[1]"]],
+        ])
+    }
+
+    /// The copy is KiCad's text of the board with each planned item added;
+    /// kicad-cli checks it with the zones refilled and no parity test, and
+    /// each finding that names a planned item is listed, none of the board's
+    /// own: T3's clearance to R1 pad 1, which the copper check passes.
+    /// Nothing reaches the board but the reads.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dry_run_with_drc_checks_a_copy_with_the_plan_added() {
+        let seen = tempfile::tempdir().unwrap();
+        let kicad = kicad_checking_with(&recording_kicad_cli(seen.path())).await;
+        let (is_error, answer) = kicad.call(checked_batch()).await;
+        assert!(!is_error, "{answer}");
+        assert_eq!(answer["copper_check"], full_batch_check(), "{answer:#}");
+        let drc = &answer["drc"];
+        assert_eq!(listed(drc), checked_batch_findings(), "{drc:#}");
+        assert_eq!(
+            drc["findings"][0]["items"][0]["description"], "Pad 1 [NET_A] of R1 on F.Cu",
+            "{drc:#}"
+        );
+        // KiCad checks T2 on the net of the pad it ends on. A planned item is
+        // named by its label, not by the UUID it has on the copy alone.
+        let t2 = &drc["findings"][4]["items"][0];
+        assert_eq!(
+            t2["description"], "Track [NET_C] on F.Cu, length 4.1750 mm",
+            "{drc:#}"
+        );
+        assert_eq!(t2["planned"], "tracks[1]", "{drc:#}");
+        assert!(t2.get("uuid").is_none(), "{drc:#}");
+        assert_eq!(
+            drc["findings"][0]["items"][0]["uuid"], "868530b1-e4d1-41a1-9f30-416b9442cd39",
+            "the board's own pad keeps its UUID: {drc:#}"
+        );
+        for (key, value) in [
+            ("finding_count", json!(8)),
+            ("shown", json!(8)),
+            ("truncated", json!(false)),
+            ("rules_at_kicad_limit", json!({})),
+            ("zones_refilled", json!(true)),
+            ("project_rules_applied", json!(true)),
+            ("creepage_skipped", json!(false)),
+        ] {
+            assert_eq!(drc[key], value, "{key}: {drc:#}");
+        }
+        let copy = std::fs::read_to_string(seen.path().join("board")).unwrap();
+        let kept = BOARD_TEXT.trim_end().strip_suffix(')').unwrap();
+        assert_eq!(copy, format!("{kept}{PLANNED_LINES})\n"));
+        let args = std::fs::read_to_string(seen.path().join("args")).unwrap();
+        assert!(args.lines().any(|arg| arg == "--refill-zones"), "{args}");
+        assert!(
+            !args.lines().any(|arg| arg == "--schematic-parity"),
+            "{args}"
+        );
+        assert_eq!(kicad.count("SaveDocumentToString"), 1, "{:?}", kicad.sent());
+        for command in ["BeginCommit", "CreateItems", "DeleteItems"] {
+            assert_eq!(kicad.count(command), 0, "{:?}", kicad.sent());
+        }
+        assert!(kicad.on_board().is_empty());
+    }
+
+    /// With `skip_creepage`, the copy is checked under the project's rules
+    /// without their creepage constraints.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn skip_creepage_checks_the_copy_without_the_projects_creepage() {
+        let seen = tempfile::tempdir().unwrap();
+        let kicad = kicad_checking_with(&recording_kicad_cli(seen.path())).await;
+        std::fs::write(
+            kicad.board_path.with_extension("kicad_dru"),
+            "(version 1)\n(rule \"mains\"\n\t(constraint clearance (min 40mm)))\n\
+             (rule \"hv\"\n\t(constraint creepage (min 8mm)))\n",
+        )
+        .unwrap();
+        let mut batch = clear_batch();
+        batch["drc"] = json!(true);
+        batch["skip_creepage"] = json!(true);
+        let (is_error, answer) = kicad.call(batch).await;
+        assert!(!is_error, "{answer}");
+        assert_eq!(answer["drc"]["creepage_skipped"], true, "{answer:#}");
+        let rules = std::fs::read_to_string(seen.path().join("rules")).unwrap();
+        assert!(rules.contains("mains"), "{rules}");
+        assert!(!rules.contains("creepage"), "{rules}");
+    }
+
+    /// A DRC that cannot run fails the dry run as an error, reported as one;
+    /// nothing is written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_drc_that_cannot_run_fails_the_dry_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = crate::tools::cli::test_support::write_script(
+            dir.path(),
+            "kicad-cli",
+            "#!/bin/sh\necho 'Failed to load board' >&2\nexit 1\n",
+            "@exit /b 1\r\n",
+        );
+        let kicad = kicad_checking_with(&cli).await;
+        let mut batch = full_batch();
+        batch["drc"] = json!(true);
+        let (is_error, answer) = kicad.call(batch).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "handler_error", "{answer}");
+        assert!(
+            answer["message"]
+                .as_str()
+                .unwrap()
+                .contains("the DRC of the board's copy could not run"),
+            "{answer}"
+        );
+        assert_eq!(
+            kicad.reports.captured().len(),
+            1,
+            "a failed DRC is reported"
+        );
+        for command in ["BeginCommit", "CreateItems", "DeleteItems"] {
+            assert_eq!(kicad.count(command), 0, "{:?}", kicad.sent());
+        }
+        assert!(kicad.on_board().is_empty());
+    }
+
+    /// The recorded report's findings of the planned items are those a real
+    /// kicad-cli reports on the copy.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "needs a real kicad-cli"]
+    async fn kicad_cli_reports_the_recorded_findings_on_the_copy() {
+        let cli = std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".into());
+        let kicad = kicad_checking_with(std::path::Path::new(&cli)).await;
+        let (is_error, answer) = kicad.call(checked_batch()).await;
+        assert!(!is_error, "{answer}");
+        assert_eq!(
+            listed(&answer["drc"]),
+            checked_batch_findings(),
+            "{answer:#}"
+        );
     }
 }
