@@ -108,12 +108,14 @@ structurally unable to impersonate output from the current invocation.
 For a package attempt:
 
 ```
-export_manufacturing_package(board, output_dir, fab_house?, schematic?, jlcpcb_cpl_corrections_path?)
+export_manufacturing_package(board, output_dir, schematic, fab_house?, include_assembly?, jlcpcb_cpl_corrections_path?)
 ```
 
-Pass `schematic` when assembly output requires a BOM. The tool attempts Gerber,
-drill, position, and BOM exports according to the request; individual failures
-can still leave a partial directory.
+`include_assembly` defaults to true and needs `schematic`, the root `.kicad_sch`,
+for the BOM. For a fabrication-only package, pass `include_assembly: false` and no
+schematic. The tool attempts Gerber, drill, position, and BOM exports according to
+the request; individual failures can still leave a partial directory. The error of
+an incomplete package names the failed steps, and `warnings` says why each failed.
 
 For JLCPCB assembly, open the exact target board with IPC enabled before export.
 The package uses a stable live board snapshot and native pad-box midpoints;

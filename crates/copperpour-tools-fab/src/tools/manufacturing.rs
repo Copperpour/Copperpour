@@ -28,7 +28,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                 "type": "object",
                 "properties": {
                     "board": { "type": "string", "description": "Path to .kicad_pcb file" },
-                    "schematic": { "type": "string", "description": "Path to .kicad_sch file (for BOM generation)" },
+                    "schematic": { "type": "string", "description": "Path to the root .kicad_sch file, for the BOM. Required when include_assembly is true, which is the default" },
                     "output_dir": { "type": "string", "description": "Directory to write all output files" },
                     "fab_house": {
                         "type": "string",
@@ -37,7 +37,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     },
                     "include_assembly": {
                         "type": "boolean",
-                        "description": "Include BOM + pick-and-place files for SMT assembly",
+                        "description": "Include BOM + pick-and-place files for SMT assembly. Pass false for a fabrication-only package, which needs no schematic",
                         "default": true
                     },
                     "bom_fields": {
@@ -249,12 +249,35 @@ struct PackageResponse<'a> {
     /// An incomplete package may have written some files, so it is a
     /// reportable failure rather than a refusal.
     #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<&'static str>,
+    message: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<crate::mcp::error::ToolErrorKind>,
 }
 
-const INCOMPLETE_PACKAGE: &str = "the package is incomplete: resolve its warnings and export again";
+/// What an incomplete package's error says. Issue reports keep only a
+/// fingerprint of it, so it names the steps that failed and nothing from the
+/// design: each combination of steps gets a fingerprint of its own (#1571).
+fn incomplete_package_message(failures: &[(&'static str, String)]) -> String {
+    let steps = failures.iter().map(|(step, _)| *step).collect::<Vec<_>>();
+    format!(
+        "the package is incomplete (failed: {}): resolve its warnings and export again",
+        steps.join(", ")
+    )
+}
+
+/// The refusal for an input file that is not there (#1571). Any other failure
+/// to look at it surfaces where the file is used.
+fn missing_input(label: &str, path: &std::path::Path, remedy: &str) -> Option<CallToolResult> {
+    matches!(path.try_exists(), Ok(false)).then(|| {
+        CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::file_not_found(path),
+            format!(
+                "{label} file not found: {}. Nothing was exported; {remedy}.",
+                path.display()
+            ),
+        )
+    })
+}
 
 /// Writes the package `args` ask for: the body of `export_manufacturing_package`.
 pub(crate) async fn build_package(
@@ -300,22 +323,45 @@ pub(crate) async fn build_package(
     ) {
         return Ok(Err(invalid_arg(field, reason)));
     }
+    // Assembly needs the schematic; a fabrication-only package ignores it.
+    let schematic = match (include_assembly, schematic) {
+        (true, None) => {
+            return Ok(Err(invalid_arg(
+                "schematic",
+                "assembly needs the schematic for its BOM; pass it, or include_assembly: false for a fabrication-only package. Nothing was exported",
+            )));
+        }
+        (true, schematic) => schematic,
+        (false, _) => None,
+    };
+    let inputs = [
+        (
+            "Schematic",
+            schematic.as_deref(),
+            "pass the path of the saved root .kicad_sch file, or include_assembly: false",
+        ),
+        (
+            "CPL correction policy",
+            jlcpcb_cpl_corrections_path.as_deref(),
+            "pass the path of an existing policy file, or omit jlcpcb_cpl_corrections_path",
+        ),
+    ];
+    for (label, path, remedy) in inputs {
+        if let Some(refusal) = path.and_then(|path| missing_input(label, path, remedy)) {
+            return Ok(Err(refusal));
+        }
+    }
 
     // Establish native geometry before creating/publishing any output. Keep the
     // staging owner alive for every CLI board export, not just CPL.
     let snapshot = match assembly.capture(ctx, &board, include_assembly).await? {
         Ok(super::BoardBinding::Bound(Some(snapshot))) => Some(snapshot),
-        // Exported from the saved board, which must be there (#1571). Any
-        // other failure to look at it surfaces where the board is used.
+        // Exported from the saved board, which must be there (#1571).
         Ok(super::BoardBinding::Bound(None)) => {
-            if matches!(board.try_exists(), Ok(false)) {
-                return Ok(Err(CallToolResult::error_kind(
-                    crate::mcp::error::ToolErrorKind::file_not_found(&board),
-                    format!(
-                        "Board file not found: {}. Nothing was exported; pass the path of a saved .kicad_pcb file.",
-                        board.display()
-                    ),
-                )));
+            if let Some(refusal) =
+                missing_input("Board", &board, "pass the path of a saved .kicad_pcb file")
+            {
+                return Ok(Err(refusal));
             }
             None
         }
@@ -376,7 +422,8 @@ pub(crate) async fn build_package(
     let cli_path = &ctx.config.kicad_cli;
     let mut files_generated = Vec::new();
     let mut verified_paths = Vec::new();
-    let mut warnings = Vec::new();
+    // Each step that left the package incomplete, with its warning.
+    let mut failures: Vec<(&'static str, String)> = Vec::new();
     let mut cpl_designators = None;
     let mut bom_designators = None;
     let mut cpl_orientation_evidence = None;
@@ -407,7 +454,7 @@ pub(crate) async fn build_package(
         }
         Err(e) => {
             error!(target: "copperpour_core::tools::manufacturing", error = %e, "[BETA] Gerber export failed");
-            warnings.push(format!("Gerber export failed: {}", e));
+            failures.push(("gerber_export", format!("Gerber export failed: {}", e)));
         }
     }
 
@@ -432,7 +479,7 @@ pub(crate) async fn build_package(
         }
         Err(e) => {
             error!(target: "copperpour_core::tools::manufacturing", error = %e, "[BETA] Drill export failed");
-            warnings.push(format!("Drill export failed: {e}"));
+            failures.push(("drill_export", format!("Drill export failed: {e}")));
         }
     }
 
@@ -492,15 +539,19 @@ pub(crate) async fn build_package(
                     .await;
                     match written {
                         Ok(()) => orientation_evidence_path = Some(path),
-                        Err(e) => warnings.push(format!(
-                            "Placement orientation evidence was not written: {e:#}"
+                        Err(e) => failures.push((
+                            "orientation_evidence",
+                            format!("Placement orientation evidence was not written: {e:#}"),
                         )),
                     }
                 }
             }
             Err(e) => {
                 error!(target: "copperpour_core::tools::manufacturing", error = %e, "[BETA] Position file export failed");
-                warnings.push(format!("Position file export failed: {e:#}"));
+                failures.push((
+                    "position_export",
+                    format!("Position file export failed: {e:#}"),
+                ));
             }
         }
 
@@ -549,7 +600,7 @@ pub(crate) async fn build_package(
                         Ok(None) => {}
                         Err(e) => {
                             error!(target: "copperpour_core::tools::manufacturing", error = %e, "[BETA] Hand-fitted BOM split failed");
-                            warnings.push(format!("Hand-fitted BOM split failed: {e:#}"));
+                            failures.push(("hand_fitted_bom", format!("Hand-fitted BOM split failed: {e:#}")));
                         }
                     }
                     let parsed = assembly
@@ -570,23 +621,24 @@ pub(crate) async fn build_package(
                         }
                         Err(e) => {
                             error!(target: "copperpour_core::tools::manufacturing", error = %e, "[BETA] JLCPCB BOM validation failed");
-                            warnings.push(format!("JLCPCB BOM validation failed: {e:#}"));
+                            failures.push((
+                                "bom_validation",
+                                format!("JLCPCB BOM validation failed: {e:#}"),
+                            ));
                         }
                     }
                 }
                 Err(e) => {
                     error!(target: "copperpour_core::tools::manufacturing", error = %e, "[BETA] BOM export failed");
-                    warnings.push(format!("BOM export failed: {}", e));
+                    failures.push(("bom_export", format!("BOM export failed: {}", e)));
                 }
             }
-        } else {
-            warnings.push("No schematic provided — BOM not generated. Pass 'schematic' for full assembly package.".to_string());
         }
 
         if let (Some(cpl), Some(bom)) = (&cpl_designators, &bom_designators)
             && let Some(mismatch) = assembly.designator_mismatch(cpl, bom)
         {
-            warnings.push(mismatch);
+            failures.push(("bom_cpl_mismatch", mismatch));
         }
     }
 
@@ -608,7 +660,12 @@ pub(crate) async fn build_package(
     // Placement warnings do not make the files incomplete, but they must never
     // be summarized as "No warnings": each names parts left at KiCad's raw
     // rotation that the JLCPCB preview still has to confirm.
-    let complete = warnings.is_empty();
+    let complete = failures.is_empty();
+    let incomplete = (!complete).then(|| incomplete_package_message(&failures));
+    let mut warnings = failures
+        .into_iter()
+        .map(|(_, warning)| warning)
+        .collect::<Vec<_>>();
     let placement_warnings = cpl_orientation_evidence
         .as_ref()
         .map(crate::fab::jlcpcb::JlcpcbOrientationEvidence::review_warnings)
@@ -698,11 +755,7 @@ pub(crate) async fn build_package(
         } else {
             super::board_source::FROM_UNAVAILABLE
         });
-        sources["schematic"] = json!(if schematic.is_some() {
-            super::board_source::FROM_SAVED_SCHEMATIC
-        } else {
-            super::board_source::FROM_UNAVAILABLE
-        });
+        sources["schematic"] = json!(super::board_source::FROM_SAVED_SCHEMATIC);
         sources["bom"] = json!(if bom_written.is_some() {
             super::board_source::FROM_KICAD_CLI
         } else {
@@ -714,10 +767,8 @@ pub(crate) async fn build_package(
     } else {
         super::board_source::saved_snapshot_evidence(ctx, &board)
     };
-    let source_evidence = super::board_source::with_saved_schematic_evidence(
-        board_evidence,
-        include_assembly.then_some(schematic.as_deref()).flatten(),
-    );
+    let source_evidence =
+        super::board_source::with_saved_schematic_evidence(board_evidence, schematic.as_deref());
     let evidence_path = orientation_evidence_path
         .as_deref()
         .and_then(std::path::Path::to_str);
@@ -744,10 +795,10 @@ pub(crate) async fn build_package(
         placement_orientation: cpl_orientation_evidence
             .as_ref()
             .map(|evidence| evidence.summary(evidence_path, limit)),
-        message: (!complete).then_some(INCOMPLETE_PACKAGE),
-        error: (!complete).then(|| crate::mcp::error::ToolErrorKind::HandlerError {
-            reason: INCOMPLETE_PACKAGE.into(),
-        }),
+        message: incomplete.as_deref(),
+        error: incomplete
+            .clone()
+            .map(|reason| crate::mcp::error::ToolErrorKind::HandlerError { reason }),
     })
     .unwrap();
     Ok(Ok(PackageBuild {
@@ -909,13 +960,6 @@ async fn handle_generate_jlcpcb_order_link(
     let board = get_path(args, "board")?;
     let include_assembly = args["include_assembly"].as_bool().unwrap_or(true);
     let skip_drc = args["skip_drc"].as_bool().unwrap_or(false);
-    let schematic = args["schematic"].as_str().map(PathBuf::from);
-    if include_assembly && schematic.is_none() {
-        return Ok(invalid_arg(
-            "schematic",
-            "assembly needs the schematic for its BOM; pass it, or include_assembly: false for a PCB-only order",
-        ));
-    }
     let staging = tempfile::tempdir()?;
     let mut package_args = json!({
         "board": board,
@@ -926,11 +970,10 @@ async fn handle_generate_jlcpcb_order_link(
         "bom_labels": order::BOM_LABELS,
         "bom_group_by": order::BOM_GROUP_BY,
     });
-    if let Some(schematic) = &schematic {
-        package_args["schematic"] = json!(schematic);
-    }
-    if let Some(path) = args.get("jlcpcb_cpl_corrections_path") {
-        package_args["jlcpcb_cpl_corrections_path"] = path.clone();
+    for input in ["schematic", "jlcpcb_cpl_corrections_path"] {
+        if let Some(path) = args.get(input) {
+            package_args[input] = path.clone();
+        }
     }
     let package = match build_package(&package_args, ctx).await? {
         Ok(package) => package,
@@ -2506,6 +2549,49 @@ mod order_link_tests {
             "{:?}",
             body(&result)
         );
+
+        // One that is not there is the package's own refusal (#1571).
+        let result = handle_generate_jlcpcb_order_link(
+            &json!({ "board": "/no/board.kicad_pcb", "schematic": "/no/board.kicad_sch" }),
+            &ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_error);
+        let missing_body = body(&result);
+        assert_eq!(
+            missing_body["error"]["kind"], "file_not_found",
+            "{missing_body}"
+        );
+        assert_eq!(
+            missing_body["error"]["path"], "/no/board.kicad_sch",
+            "{missing_body}"
+        );
+
+        // The order link forwards the policy path to the package, which
+        // refuses a policy file that is not there (#1571).
+        let dir = tempfile::tempdir().unwrap();
+        let schematic = dir.path().join("board.kicad_sch");
+        std::fs::write(&schematic, "(kicad_sch)").unwrap();
+        let policy = dir.path().join("missing-policy.json");
+        let result = handle_generate_jlcpcb_order_link(
+            &json!({ "board": "/no/board.kicad_pcb", "schematic": schematic,
+                     "jlcpcb_cpl_corrections_path": policy }),
+            &ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_error);
+        let policy_body = body(&result);
+        assert_eq!(
+            policy_body["error"]["kind"], "file_not_found",
+            "{policy_body}"
+        );
+        assert_eq!(
+            policy_body["error"]["path"],
+            policy.display().to_string(),
+            "{policy_body}"
+        );
     }
 
     fn report(violations: serde_json::Value, unconnected: serde_json::Value) -> cli::DrcReport {
@@ -2697,6 +2783,11 @@ mod package_export_option_tests {
 
     use copperpour_tool_api::test_support::result_json;
 
+    /// A schematic KiCad saved, for a package that needs one: the stand-in
+    /// kicad-cli never reads it.
+    const SCHEMATIC: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/pin_net_names_sub_kicad10.kicad_sch");
+
     #[test]
     fn package_schema_exposes_applied_gerber_and_position_options() {
         let package = tools::<crate::tools::Standalone>()
@@ -2822,6 +2913,7 @@ mod package_export_option_tests {
     /// lists what was written, and stays reportable.
     #[tokio::test]
     async fn an_incomplete_package_reports_its_written_files() {
+        const DRILL_FAILED: &str = "the package is incomplete (failed: drill_export): resolve its warnings and export again";
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("order.kicad_pcb");
         std::fs::write(
@@ -2846,10 +2938,10 @@ mod package_export_option_tests {
         let body = result_json(&result);
         assert_eq!(
             body["error"],
-            json!({ "kind": "handler_error", "reason": INCOMPLETE_PACKAGE }),
+            json!({ "kind": "handler_error", "reason": DRILL_FAILED }),
             "{body}"
         );
-        assert_eq!(body["message"], INCOMPLETE_PACKAGE, "{body}");
+        assert_eq!(body["message"], DRILL_FAILED, "{body}");
         assert_reported(&reporter, "export_manufacturing_package", &body, 1);
         assert_eq!(body["complete"], false);
         let files = body["files"].as_array().unwrap();
@@ -2967,6 +3059,8 @@ mod package_export_option_tests {
             let original =
                 include_str!("../../../copperpour-ipc/tests/fixtures/live_ipc.kicad_pcb");
             std::fs::write(&board, original).unwrap();
+            let schematic = dir.path().join("board.kicad_sch");
+            std::fs::write(&schematic, SCHEMATIC).unwrap();
             let output = dir.path().join("package");
             let launched = dir.path().join("cli-started");
             let cli = crate::tools::cli::test_support::write_script(
@@ -3002,9 +3096,10 @@ mod package_export_option_tests {
             .unwrap();
             let arguments = if tool == "export_manufacturing_package" {
                 json!({"board":board,"output_dir":output,"fab_house":"jlcpcb",
+                       "schematic":schematic,
                        "include_assembly":true,"gerber_layers":["F.Cu"]})
             } else {
-                json!({"board":board,"schematic":dir.path().join("board.kicad_sch"),
+                json!({"board":board,"schematic":schematic,
                        "include_assembly":true})
             };
             let response = handler
@@ -3266,6 +3361,149 @@ mod package_export_option_tests {
         assert!(!launched.exists(), "kicad-cli started before the refusal");
         assert!(!output.exists());
         assert_eq!(std::fs::read_to_string(&occupied).unwrap(), "not a folder");
+    }
+
+    /// #1571: the error names every step that failed, in the order they run,
+    /// so a report's fingerprint tells one cause from another.
+    #[tokio::test]
+    async fn an_incomplete_assembly_package_names_each_failed_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("order.kicad_pcb");
+        std::fs::write(
+            &board,
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+            ),
+        )
+        .unwrap();
+        let schematic = dir.path().join("order.kicad_sch");
+        std::fs::write(&schematic, SCHEMATIC).unwrap();
+        // Writes the Gerbers, fails the drill export, and exits 0 without a
+        // file for the positions and the BOM.
+        let handler = crate::test_handler(crate::tools::ServerConfig {
+            kicad_cli: board_files_cli(dir.path(), false).display().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+
+        let result = call_served(
+            &handler,
+            "export_manufacturing_package",
+            json!({ "board": board, "schematic": schematic, "fab_house": "generic",
+                    "output_dir": dir.path().join("package") }),
+        )
+        .await;
+        let body = result_json(&result);
+        assert!(result.is_error, "{body}");
+        assert_eq!(
+            body["error"],
+            json!({
+                "kind": "handler_error",
+                "reason": "the package is incomplete (failed: drill_export, position_export, \
+                           bom_export): resolve its warnings and export again"
+            }),
+            "{body}"
+        );
+        assert_eq!(body["warnings"].as_array().unwrap().len(), 3, "{body}");
+        // A source that gave nothing reports "unavailable", never a
+        // provenance that claims otherwise (#1571).
+        assert_eq!(body["sources"]["bom"], "unavailable", "{body}");
+        assert_eq!(body["sources"]["positions"], "unavailable", "{body}");
+        assert_reported(&reporter, "export_manufacturing_package", &body, 1);
+    }
+
+    /// #1571: assembly without a schematic, or with an input file that is not
+    /// there, is an expected refusal: nothing is exported or reported.
+    #[tokio::test]
+    async fn assembly_without_its_input_files_is_refused_before_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("live_ipc.kicad_pcb");
+        std::fs::write(
+            &board,
+            include_str!("../../../copperpour-ipc/tests/fixtures/live_ipc.kicad_pcb"),
+        )
+        .unwrap();
+        let missing = dir.path().join("missing");
+        let output = dir.path().join("package");
+        let handler = crate::test_handler(crate::tools::ServerConfig {
+            kicad_cli: board_files_cli(dir.path(), true).display().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+
+        // include_assembly defaults to true, and no editor is needed to tell.
+        for fab_house in ["jlcpcb", "generic"] {
+            let result = call_served(
+                &handler,
+                "export_manufacturing_package",
+                json!({ "board": board, "output_dir": output, "fab_house": fab_house }),
+            )
+            .await;
+            let body = result_json(&result);
+            assert!(result.is_error, "{body}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+            assert_eq!(body["error"]["field"], "schematic", "{body}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("include_assembly: false"),
+                "{body}"
+            );
+        }
+
+        // No editor is open, so a JLCPCB refusal comes before the live board
+        // is read.
+        let schematic = dir.path().join("live_ipc.kicad_sch");
+        std::fs::write(&schematic, SCHEMATIC).unwrap();
+        for (fab_house, schematic, policy, message) in [
+            ("generic", &missing, None, "Schematic file not found: "),
+            ("jlcpcb", &missing, None, "Schematic file not found: "),
+            (
+                "jlcpcb",
+                &schematic,
+                Some(&missing),
+                "CPL correction policy file not found: ",
+            ),
+        ] {
+            let mut arguments = json!({ "board": board, "schematic": schematic,
+                "output_dir": output, "fab_house": fab_house });
+            if let Some(policy) = policy {
+                arguments["jlcpcb_cpl_corrections_path"] = json!(policy);
+            }
+            let result = call_served(&handler, "export_manufacturing_package", arguments).await;
+            let body = result_json(&result);
+            assert!(result.is_error, "{body}");
+            assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+            assert_eq!(
+                body["error"]["path"],
+                missing.display().to_string(),
+                "{body}"
+            );
+            assert!(
+                body["message"].as_str().unwrap().starts_with(message),
+                "{body}"
+            );
+        }
+        assert!(!output.exists());
+
+        // A fabrication-only package reads no schematic, so it is not refused.
+        let result = call_served(
+            &handler,
+            "export_manufacturing_package",
+            json!({ "board": board, "schematic": missing, "output_dir": output,
+                    "include_assembly": false }),
+        )
+        .await;
+        let body = result_json(&result);
+        assert_eq!(body["complete"], true, "{body}");
+        assert!(reporter.captured().is_empty(), "{:?}", reporter.captured());
     }
 }
 
