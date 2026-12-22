@@ -6,12 +6,14 @@ This page records how MCP hosts negotiated protocol revisions `2026-07-28` and
 `41e41c0beeed5882a15884c37093697aca9bcb84`; some checks used the earlier commit
 `438170a4` of the same pull request, as noted). Measured before #1762 merged; the
 change at `41e41c0b` landed on `main` as `0f9e402d` with an identical patch. These
-results are from that build, not from a release.
+results are from that build, not from a release. Antigravity CLI was tested separately
+on `main` commit `df3a5b38` (which includes `0f9e402d` with no subsequent MCP transport
+or handler changes).
 
 ## What to use
 
-- **Claude Code** and **VS Code (Copilot harness)**: either stdio or HTTP uses
-  `2026-07-28` with nothing to set.
+- **Claude Code**, **VS Code (Copilot harness)**, and **Antigravity CLI**: either stdio
+  or HTTP uses `2026-07-28` with nothing to set.
 - **Codex CLI**: stdio uses `2026-07-28` with nothing to set. Over HTTP it stays on
   `2025-06-18` with the short starter listing unless started with
   `--enable mcp_2026_07_28`.
@@ -57,6 +59,14 @@ Notes:
   effect on `2026-07-28`. On `2025-06-18` the listing without it is 27 over stdio.
 - (c) Observed with commit `438170a4`; the modern-only test servers were the same.
 
+Environment: Fedora Linux 45 (7.3.10-300.fc45.x86_64), x86_64, 2026-12-23. One run per
+case, against `copperpour 0.21.1+df3a5b38`.
+
+| Host | Flags or opt-ins | Transport | Revision | Listed | Call | Modern-only servers |
+|---|---|---|---|---|---|---|
+| Antigravity CLI 1.6.2 | None | stdio | 2026-07-28 | 337 | OK | Both work |
+| Antigravity CLI 1.6.2 | None | HTTP | 2026-07-28 | 336 | OK | Both work |
+
 ## How it was measured
 
 For each host and transport we recorded the negotiated revision, how many entries the
@@ -68,10 +78,13 @@ differ in how they refuse an older client.
 Where asked to locate an editing tool without calling it, each tested host found
 `add_schematic_component` and named its four required parameters (`schematic`,
 `lib_id`, `x`, `y`): Claude Code, Codex CLI, both VS Code harnesses, Grok Build on
-both transports (over HTTP through `find_tools`), and Claude Desktop. The Claude Code
-and Codex CLI lookups ran on commit `438170a4`. No editing tool was called.
+both transports (over HTTP through `find_tools`), Claude Desktop, and Antigravity CLI
+on both transports. The Claude Code and Codex CLI lookups ran on commit `438170a4`. No
+editing tool was called.
 
-Scripted `2025-06-18` checks against the same server pass on both transports.
+Scripted `2025-06-18` checks against the same server pass on both transports. On
+`df3a5b38`, scripted probes passed for `2025-06-18` (27 stdio, 26 HTTP) and `2026-07-28`
+(337 stdio, 336 HTTP), with `get_guidance` succeeding in all four cases.
 
 ## Host details
 
@@ -85,6 +98,16 @@ Scripted `2025-06-18` checks against the same server pass on both transports.
   `initialize` offering `2025-11-25`. It switched to `2026-07-28` only over HTTP,
   after error `-32022`. It did not switch after `-32020` (HTTP 400), and never on
   stdio. Our reading: this is client behaviour, not a Copperpour fault.
+- **Antigravity CLI (`agy`)**: identifies itself as `antigravity-client` `v1.0.0` (HTTP
+  `User-Agent: antigravity-client/1.6.2`). It opens directly with `server/discover`
+  carrying `2026-07-28` `_meta` and never sends `initialize`. Over HTTP it sends
+  matching `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` headers. It called
+  `modern_ping` on all four modern-only test servers (refusing `initialize` with
+  `-32022` and `-32601` over stdio, and HTTP 400 `-32022` and `-32020` over HTTP). Over
+  HTTP, Copperpour answered `get_guidance` as `text/event-stream` because `agy` sent
+  `_meta.progressToken` and accepted SSE, and `agy` handled it cleanly. It also sends
+  `notifications/roots/list_changed`, which Copperpour ignores (logging a warning on
+  stdio and returning HTTP 202 on HTTP).
 
 ## Not tested
 
@@ -96,7 +119,8 @@ Scripted `2025-06-18` checks against the same server pass on both transports.
   used in that harness was not recorded.
 - **HTTP on two hosts**: VS Code (Local harness) over HTTP and Claude Desktop over
   HTTP were not tested.
-- **Platform and sample size**: only macOS was tested, with one run per case.
+- **Platform and sample size**: only macOS (plus Fedora Linux 45 for Antigravity CLI)
+  was tested, with one run per case.
 
 ## Support policy
 
