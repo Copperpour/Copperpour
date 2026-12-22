@@ -780,6 +780,51 @@ pub struct FootprintCourtyard {
     /// user has pinned in the editor: automated placement must treat it as an
     /// obstacle, never as something to move.
     pub locked: bool,
+    /// Closed courtyard polygons in board coordinates when the footprint's
+    /// `F.CrtYd`/`B.CrtYd` shapes form closed polygonal loops (`fp_rect`,
+    /// `fp_poly`, or chained `fp_line` loops). Empty when no closed polygonal
+    /// outline is available (e.g. pad fallback, open lines, or curved shapes),
+    /// in which case [`Self::overlaps_courtyard`] falls back to `bbox`.
+    pub polygons: Vec<Vec<(f64, f64)>>,
+}
+
+impl FootprintCourtyard {
+    /// Whether `self` and `other` have overlapping courtyard interiors in
+    /// board coordinates. Uses `bbox` as a fast reject, then exact polygon
+    /// interior intersection whenever either footprint carries closed
+    /// courtyard polygons (falling back to the conservative `bbox` rectangle
+    /// for a footprint without closed polygons).
+    pub fn overlaps_courtyard(&self, other: &Self) -> bool {
+        let ix = self.bbox.2.min(other.bbox.2) - self.bbox.0.max(other.bbox.0);
+        let iy = self.bbox.3.min(other.bbox.3) - self.bbox.1.max(other.bbox.1);
+        if !(ix > 0.0 && iy > 0.0) {
+            return false;
+        }
+        if self.polygons.is_empty() && other.polygons.is_empty() {
+            return true;
+        }
+        let bbox_poly =
+            |(x0, y0, x1, y1): (f64, f64, f64, f64)| vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+        let a_fallback;
+        let a_polys: &[Vec<(f64, f64)>] = if self.polygons.is_empty() {
+            a_fallback = [bbox_poly(self.bbox)];
+            &a_fallback
+        } else {
+            &self.polygons
+        };
+        let b_fallback;
+        let b_polys: &[Vec<(f64, f64)>] = if other.polygons.is_empty() {
+            b_fallback = [bbox_poly(other.bbox)];
+            &b_fallback
+        } else {
+            &other.polygons
+        };
+        a_polys.iter().any(|pa| {
+            b_polys
+                .iter()
+                .any(|pb| crate::geometry::polygons_interiors_intersect(pa, pb))
+        })
+    }
 }
 
 /// Per-footprint courtyard bboxes in board coordinates, in file order.
@@ -813,6 +858,11 @@ pub fn footprint_courtyard(fp: &SexpNode) -> Option<FootprintCourtyard> {
     // Hull of the courtyard artwork in footprint-local coordinates.
     // All-or-nothing: one unreadable courtyard shape poisons the footprint.
     let mut local: Option<(f64, f64, f64, f64)> = None;
+    let mut closed_polygons: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut line_segments: Vec<((f64, f64), (f64, f64))> = Vec::new();
+    // ponytail: curved courtyard shapes (fp_arc/fp_circle) fall back to bbox
+    // until flattened polygon support is needed.
+    let mut polygons_exact = true;
     for child in fp.children().unwrap_or(&[]) {
         let Some(head) = child.head() else { continue };
         if !FP_SHAPE_TAGS.contains(&head) {
@@ -824,7 +874,72 @@ pub fn footprint_courtyard(fp: &SexpNode) -> Option<FootprintCourtyard> {
         }
         let bb = fp_shape_bbox(child, head)?;
         local = Some(merge_bbox(local, bb));
+        if polygons_exact {
+            let place = |(lx, ly)| crate::geometry::transform_pad(lx, ly, fx, fy, rot);
+            match head {
+                "fp_line" => {
+                    if let (Some(a), Some(b)) = (
+                        child.find("start").and_then(SexpNode::finite_pair),
+                        child.find("end").and_then(SexpNode::finite_pair),
+                    ) {
+                        line_segments.push((place(a), place(b)));
+                    } else {
+                        polygons_exact = false;
+                    }
+                }
+                "fp_rect" => {
+                    if let (Some((x1, y1)), Some((x2, y2))) = (
+                        child.find("start").and_then(SexpNode::finite_pair),
+                        child.find("end").and_then(SexpNode::finite_pair),
+                    ) {
+                        closed_polygons.push(vec![
+                            place((x1, y1)),
+                            place((x2, y1)),
+                            place((x2, y2)),
+                            place((x1, y2)),
+                        ]);
+                    } else {
+                        polygons_exact = false;
+                    }
+                }
+                "fp_poly" => {
+                    if let Some(pts) = child.find("pts").and_then(SexpNode::children) {
+                        let mut ring = Vec::new();
+                        let mut ok = true;
+                        for pt in pts.iter().skip(1) {
+                            if pt.head() == Some("xy")
+                                && let Some(xy) = pt.finite_pair()
+                            {
+                                ring.push(place(xy));
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if ok && ring.len() >= 3 {
+                            closed_polygons.push(ring);
+                        } else {
+                            polygons_exact = false;
+                        }
+                    } else {
+                        polygons_exact = false;
+                    }
+                }
+                _ => polygons_exact = false,
+            }
+        }
     }
+    let polygons = if local.is_some() && polygons_exact {
+        match crate::geometry::chain_segments_into_polygons(&line_segments, 1e-3) {
+            Some(chained) => {
+                closed_polygons.extend(chained);
+                closed_polygons
+            }
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
 
     let (bbox, local_bbox, bbox_source) = match local {
         Some(lb) => (
@@ -901,6 +1016,7 @@ pub fn footprint_courtyard(fp: &SexpNode) -> Option<FootprintCourtyard> {
         local_bbox,
         bbox_source,
         locked: footprint_locked(fp),
+        polygons,
     })
 }
 

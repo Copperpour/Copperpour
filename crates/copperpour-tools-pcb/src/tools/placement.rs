@@ -544,7 +544,7 @@ async fn handle_score_placement(
             }
             let ix = a.bbox.2.min(b.bbox.2) - a.bbox.0.max(b.bbox.0);
             let iy = a.bbox.3.min(b.bbox.3) - a.bbox.1.max(b.bbox.1);
-            if ix > 0.0 && iy > 0.0 {
+            if ix > 0.0 && iy > 0.0 && a.overlaps_courtyard(b) {
                 overlap_pairs += 1;
                 let (ra, rb) = (courtyard_reference(a), courtyard_reference(b));
                 overlap_refs.insert(ra.to_string());
@@ -6608,6 +6608,55 @@ mod tests {
                 .count(),
             1,
             "the B.Cu footprint at the same anchor must still fail outside_outline: {body}"
+        );
+    }
+
+    /// KiCad-saved board with `RF_Module:ESP32-S3-WROOM-1`'s 8-line T-shaped
+    /// `F.CrtYd` rotated 90° at `(60, 60)` and `C1` (`C_0603_1608Metric`) in the
+    /// rotated notch at `(65, 44)`: sits inside `U1`'s AABB (and inside an
+    /// unrotated `U1`'s antenna bar, pinning rotation) but outside the rotated T
+    /// polygon, so it must pass, while body/bar overlaps hard-fail (#1749).
+    #[tokio::test]
+    async fn t_shaped_courtyard_notch_is_clear_while_body_overlap_hard_fails() {
+        let fixture = include_str!(
+            "../../../copperpour-core/tests/fixtures/t_courtyard_rotated_kicad10.kicad_pcb"
+        );
+        let move_c1 = |c1_x: f64, c1_y: f64| {
+            let moved = fixture.replacen("(at 65 44)", &format!("(at {c1_x} {c1_y})"), 1);
+            assert_ne!(moved, fixture, "C1 placement must exist in fixture");
+            moved
+        };
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Fixture as saved by KiCad: C1 at (65, 44) in the 90°-rotated notch
+        //    [53.25..73.45, 36..50.25] -> pass.
+        let clear_path = write_variant(&dir, "t_clear.kicad_pcb", fixture.to_string());
+        let clear = score(&clear_path).await;
+        assert_eq!(clear["verdict"], "pass", "{clear}");
+        assert_eq!(clear["hard_failures"], json!([]), "{clear}");
+
+        // 2. C1 at (65, 49.52): bottom edge (49.52 + 0.73 = 50.25) touches U1's
+        //    narrow body flush with zero area overlap -> pass.
+        let touching_path = write_variant(&dir, "t_touching.kicad_pcb", move_c1(65.0, 49.52));
+        let touching = score(&touching_path).await;
+        assert_eq!(touching["verdict"], "pass", "{touching}");
+
+        // 3. C1 at (65, 50.0): overlaps U1's rotated narrow body (y >= 50.25) -> hard_fail.
+        let hit_body_path = write_variant(&dir, "t_hit_body.kicad_pcb", move_c1(65.0, 50.0));
+        let hit_body = score(&hit_body_path).await;
+        assert_eq!(hit_body["verdict"], "hard_fail", "{hit_body}");
+        assert_eq!(
+            hit_body["hard_failures"][0]["kind"], "courtyard_overlap",
+            "{hit_body}"
+        );
+
+        // 4. C1 at (53.0, 44.0): overlaps U1's rotated antenna bar (x <= 53.25) -> hard_fail.
+        let hit_bar_path = write_variant(&dir, "t_hit_bar.kicad_pcb", move_c1(53.0, 44.0));
+        let hit_bar = score(&hit_bar_path).await;
+        assert_eq!(hit_bar["verdict"], "hard_fail", "{hit_bar}");
+        assert_eq!(
+            hit_bar["hard_failures"][0]["kind"], "courtyard_overlap",
+            "{hit_bar}"
         );
     }
 }
