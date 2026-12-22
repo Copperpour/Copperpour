@@ -66,7 +66,7 @@ pub const KICAD_DEFAULT_LAYERS: &[(i32, &str, &str, Option<&str>)] = &[
     (13, "F.Paste", "user", None),
     (15, "B.Paste", "user", None),
     (5, "F.SilkS", "user", Some("F.Silkscreen")),
-    (7, "B.SilkS", "user", Some("F.Silkscreen")),
+    (7, "B.SilkS", "user", Some("B.Silkscreen")),
     (1, "F.Mask", "user", None),
     (3, "B.Mask", "user", None),
     (17, "Dwgs.User", "user", Some("User.Drawings")),
@@ -822,5 +822,42 @@ mod tests {
         ] {
             assert_eq!(read(graphic), Err(reason.to_string()), "{graphic}");
         }
+    }
+
+    /// Whole-table check against the exact `(layers …)` block KiCad 10 writes
+    /// when saving an empty new-project stub with `kicad-cli pcb upgrade --force`.
+    #[test]
+    fn default_layers_block_matches_kicad_10_stub_save() {
+        let expected = "\
+(layers
+\t\t(0 \"F.Cu\" signal)
+\t\t(2 \"B.Cu\" signal)
+\t\t(9 \"F.Adhes\" user \"F.Adhesive\")
+\t\t(11 \"B.Adhes\" user \"B.Adhesive\")
+\t\t(13 \"F.Paste\" user)
+\t\t(15 \"B.Paste\" user)
+\t\t(5 \"F.SilkS\" user \"F.Silkscreen\")
+\t\t(7 \"B.SilkS\" user \"B.Silkscreen\")
+\t\t(1 \"F.Mask\" user)
+\t\t(3 \"B.Mask\" user)
+\t\t(17 \"Dwgs.User\" user \"User.Drawings\")
+\t\t(19 \"Cmts.User\" user \"User.Comments\")
+\t\t(21 \"Eco1.User\" user \"User.Eco1\")
+\t\t(23 \"Eco2.User\" user \"User.Eco2\")
+\t\t(25 \"Edge.Cuts\" user)
+\t\t(27 \"Margin\" user)
+\t\t(31 \"F.CrtYd\" user \"F.Courtyard\")
+\t\t(29 \"B.CrtYd\" user \"B.Courtyard\")
+\t\t(35 \"F.Fab\" user)
+\t\t(33 \"B.Fab\" user)
+\t\t(39 \"User.1\" user)
+\t\t(41 \"User.2\" user)
+\t\t(43 \"User.3\" user)
+\t\t(45 \"User.4\" user)
+\t)";
+        let rendered = format_default_layers_block("\t", "\t", "\n");
+        assert_eq!(rendered, expected);
+        let parsed = table_layers(&parse_sexp(&rendered).unwrap());
+        assert_eq!(parsed, default_layers());
     }
 }

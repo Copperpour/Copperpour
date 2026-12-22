@@ -1817,7 +1817,7 @@ mod tests {
     /// while KiCad 10's empty new-project stub (no `(layers)`, `(general)`, or `(setup)`)
     /// is accepted and round-trips cleanly.
     #[tokio::test]
-    async fn a_board_without_setup_or_thickness_is_refused() {
+    async fn a_general_block_without_thickness_is_refused() {
         let fixture = fixture_text(TWO_LAYER);
         let no_thickness = fixture.replace("\t\t(thickness 1.6)\n", "");
         let (_dir, board) = board_from(&no_thickness);
