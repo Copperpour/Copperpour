@@ -371,7 +371,7 @@ pub struct ZoneSpec<'a> {
     pub min_island_area_mm2: f64,
 }
 
-fn closed_polygon_outline(
+pub(crate) fn closed_polygon_outline(
     points: impl Iterator<Item = kiapi::common::types::Vector2>,
 ) -> kiapi::common::types::PolySet {
     kiapi::common::types::PolySet {

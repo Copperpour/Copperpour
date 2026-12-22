@@ -1870,6 +1870,9 @@ pub(super) fn build_mutation_items(
                                 library,
                                 copper_layers,
                                 &snapshot.net_codes,
+                                carried
+                                    .zone_frame
+                                    .context("a replacement needs KiCad's version")?,
                             )?,
                             "kiapi.board.types.FootprintInstance",
                         );

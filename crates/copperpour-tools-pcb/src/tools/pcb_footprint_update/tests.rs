@@ -35,7 +35,7 @@ use crate::tools::library_footprint::test_margins::{
 use copperpour_ipc::builders;
 pub(super) use copperpour_ipc::builders::field_text;
 use copperpour_ipc::proto::kiapi;
-use copperpour_ipc::transform::within_a_turn;
+use copperpour_ipc::transform::{FootprintZoneFrame, within_a_turn};
 use kiapi::common::types::ElectricalPinType;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,6 +46,26 @@ use crate::tools::library_footprint::{LibraryPoint, PadZoneSettings};
 
 pub(super) fn two_layers() -> CopperStack {
     CopperStack::new(2).unwrap()
+}
+
+/// The update as it goes to KiCad 10, whose captures these tests refresh.
+pub(super) fn build_updated_instance(
+    current: &kiapi::board::types::FootprintInstance,
+    library: &LibraryFootprint,
+    stack: CopperStack,
+    net_codes: &BTreeMap<String, i32>,
+    routed_nets: &BTreeSet<String>,
+    resets: Resets,
+) -> Result<PreparedUpdate> {
+    super::apply::build_updated_instance(
+        current,
+        library,
+        stack,
+        net_codes,
+        routed_nets,
+        resets,
+        FootprintZoneFrame::Board,
+    )
 }
 
 pub(super) const KICAD_LIBRARY_FOOTPRINT: &str =

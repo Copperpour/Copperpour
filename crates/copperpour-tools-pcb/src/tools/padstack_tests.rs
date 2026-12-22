@@ -8,6 +8,7 @@ use super::normalize::normalized_items;
 use super::plan::ChangedDomain;
 use crate::tools::pcb_components::PreparedFootprintPlacement;
 use copperpour_ipc::proto::kiapi;
+use copperpour_ipc::transform::FootprintZoneFrame;
 use copperpour_sexp::layers::CopperStack;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,6 +74,7 @@ fn refresh_on(
         &BTreeMap::new(),
         &BTreeSet::new(),
         Resets::default(),
+        FootprintZoneFrame::Board,
     )?;
     let updated =
         kiapi::board::types::FootprintInstance::decode(prepared.item.value.as_slice()).unwrap();

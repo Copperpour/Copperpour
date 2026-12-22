@@ -840,6 +840,7 @@ pub(super) fn plan_updates(
             net_codes,
             routed_nets,
             filters.resets,
+            copperpour_ipc::transform::FootprintZoneFrame::of(kicad),
         ) {
             Ok(prepared) => prepared,
             Err(error) => {

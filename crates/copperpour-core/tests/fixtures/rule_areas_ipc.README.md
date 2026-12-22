@@ -1,6 +1,6 @@
 # `rule_areas_*`
 
-Five stock footprints with rule areas, and eight
+Five stock footprints with rule areas, and eight KiCad 10 and three KiCad 11
 `kiapi.board.types.FootprintInstance` messages, serialised exactly as KiCad's
 IPC API sent them for those footprints placed by KiCad itself on a 4-layer
 board. The tests in `tools/rule_area_tests.rs` build the same footprints from
@@ -58,6 +58,30 @@ angle shown and then flipped.
 | `rule_areas_oscillator_back_90_ipc.bin` | `86ecb8fb8658bc98` | 5390 |
 | `rule_areas_tag_connect_front_90_ipc.bin` | `72908767267d16cd` | 5591 |
 | `rule_areas_hirose_back_0_ipc.bin` | `45e62c8afaece9e4` | 6245 |
+
+## KiCad 11
+
+Three more messages hold the oscillator as KiCad 11.0.0-rc1 sent it
+(`rule_areas_oscillator_*_kicad11_ipc.bin`, #1680). KiCad 11 gives a footprint
+zone's outline in the footprint's frame, not in board coordinates
+(`ZONE::Serialize` packs the outline as it is stored; `ZONE::GetBoardOutline`
+places it). Every other child is in board coordinates as before.
+
+| Capture | Placed at | First outline point sent | Same point in the KiCad 10.0.9 file |
+|---|---|---|---|
+| Y2 (`_back_90`) | 110/120 mm, 90°, then flipped to B.Cu | -0.15/1.3 | 108.7/119.85 |
+| Y3 (`_front_90`) | 100/140 mm, F.Cu, 90° | -0.15/-1.3 | 98.7/140.15 |
+| Y4 (`_front_30`) | 120/140 mm, F.Cu, 30° | -0.15/-1.3 | 119.220096/138.949167 |
+
+The board was built as below with KiCad 10.0.9's Python on Linux and opened by
+`kicad-cli api-server` of the `kicad/kicad:11.0.0-rc1` Docker image on
+2026-12-22; `GetItems` gave the messages.
+
+| File | SHA-256 (first 16) | Bytes |
+|---|---|---|
+| `rule_areas_oscillator_back_90_kicad11_ipc.bin` | `28170e529f814ac4` | 5450 |
+| `rule_areas_oscillator_front_90_kicad11_ipc.bin` | `44a0929b9e31294d` | 5449 |
+| `rule_areas_oscillator_front_30_kicad11_ipc.bin` | `6968cd3d55c99a65` | 5449 |
 
 The `.kicad_mod` files are the stock files of the Windows installer, byte for
 byte (CRLF as installed).

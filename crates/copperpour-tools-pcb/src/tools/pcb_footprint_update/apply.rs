@@ -7,7 +7,7 @@ use crate::tools::library_footprint::{
 };
 use anyhow::{Context, Result, bail};
 use copperpour_ipc::proto::kiapi;
-use copperpour_ipc::transform::within_a_turn;
+use copperpour_ipc::transform::{FootprintZoneFrame, within_a_turn};
 use copperpour_sexp::layers::{CopperStack, flip_layer};
 use prost::Message;
 use serde::Serialize;
@@ -159,6 +159,7 @@ pub fn replace_footprint(
     library: &ReplacementFootprint,
     copper_layers: u32,
     net_codes: &BTreeMap<String, i32>,
+    zone_frame: FootprintZoneFrame,
 ) -> Result<kiapi::board::types::FootprintInstance> {
     let library = &library.0;
     let (library_nickname, entry_name) = library
@@ -203,6 +204,7 @@ pub fn replace_footprint(
         net_codes,
         &BTreeSet::new(),
         resets,
+        zone_frame,
     )?;
     kiapi::board::types::FootprintInstance::decode(prepared.item.value.as_slice())
         .context("typed footprint builder returned an invalid item")
@@ -215,6 +217,7 @@ pub(super) fn build_updated_instance(
     net_codes: &BTreeMap<String, i32>,
     routed_nets: &BTreeSet<String>,
     resets: Resets,
+    zone_frame: FootprintZoneFrame,
 ) -> Result<PreparedUpdate> {
     if current.id.as_ref().is_none_or(|id| id.value.is_empty()) {
         bail!("board footprint has no KIID");
@@ -406,6 +409,7 @@ pub(super) fn build_updated_instance(
         rotation,
         Some(stack),
         is_back,
+        Some(zone_frame),
     )?;
     // The builder emits the pads in the library's order.
     let mut pad_properties = library
