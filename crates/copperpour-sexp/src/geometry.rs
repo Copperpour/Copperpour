@@ -424,6 +424,7 @@ pub fn chain_segments_into_polygons(
 pub fn polygons_interiors_intersect(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
     const BOUNDARY_EPS: f64 = 1e-6;
     const CROSS_EPS: f64 = 1e-9;
+    const SPLIT_EPS: f64 = 1e-7;
 
     if a.len() < 3 || b.len() < 3 {
         return false;
@@ -434,9 +435,26 @@ pub fn polygons_interiors_intersect(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool 
     fn edges(poly: &[(f64, f64)]) -> impl Iterator<Item = ((f64, f64), (f64, f64))> + '_ {
         (0..poly.len()).map(move |i| (poly[i], poly[(i + 1) % poly.len()]))
     }
-    fn sample_points(poly: &[(f64, f64)]) -> impl Iterator<Item = (f64, f64)> + '_ {
-        edges(poly).flat_map(|(v1, v2)| [v1, ((v1.0 + v2.0) * 0.5, (v1.1 + v2.1) * 0.5)])
+    let signed_area_sign = |poly: &[(f64, f64)]| -> f64 {
+        let twice: f64 = edges(poly).map(|(p, q)| p.0 * q.1 - q.0 * p.1).sum();
+        if twice > CROSS_EPS {
+            1.0
+        } else if twice < -CROSS_EPS {
+            -1.0
+        } else {
+            0.0
+        }
+    };
+    let sign_a = signed_area_sign(a);
+    let sign_b = signed_area_sign(b);
+    if sign_a == 0.0 || sign_b == 0.0 {
+        return false;
     }
+    let inward_normal = |e: ((f64, f64), (f64, f64)), sign: f64| -> (f64, f64) {
+        let dx = e.1.0 - e.0.0;
+        let dy = e.1.1 - e.0.1;
+        if sign > 0.0 { (-dy, dx) } else { (dy, -dx) }
+    };
     let strictly_inside = |p: (f64, f64), poly: &[(f64, f64)]| {
         if edges(poly).any(|(s1, s2)| point_segment_distance(p, s1, s2) <= BOUNDARY_EPS) {
             return false;
@@ -460,6 +478,7 @@ pub fn polygons_interiors_intersect(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool 
             && ((o3 > CROSS_EPS && o4 < -CROSS_EPS) || (o3 < -CROSS_EPS && o4 > CROSS_EPS))
     };
 
+    // 1. Proper edge crossing guarantees interior overlap.
     for (a1, a2) in edges(a) {
         for (b1, b2) in edges(b) {
             if properly_cross(a1, a2, b1, b2) {
@@ -467,33 +486,75 @@ pub fn polygons_interiors_intersect(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool 
             }
         }
     }
-    if sample_points(a).any(|p| strictly_inside(p, b))
-        || sample_points(b).any(|p| strictly_inside(p, a))
-    {
+    // 2. Complete containment without boundary contact.
+    if a.iter().any(|&p| strictly_inside(p, b)) || b.iter().any(|&p| strictly_inside(p, a)) {
         return true;
     }
-    // Handle congruent / boundary-aligned polygons where every vertex and edge
-    // midpoint of one lies on the other's boundary.
-    let interior_point = |poly: &[(f64, f64)]| -> Option<(f64, f64)> {
-        let n = poly.len();
-        for i in 0..n {
-            let prev = poly[(i + n - 1) % n];
-            let curr = poly[i];
-            let next = poly[(i + 1) % n];
-            if cross(prev, curr, next).abs() > CROSS_EPS {
-                let mid = (
-                    (prev.0 + curr.0 + next.0) / 3.0,
-                    (prev.1 + curr.1 + next.1) / 3.0,
-                );
-                if strictly_inside(mid, poly) {
-                    return Some(mid);
+    // 3. Split each edge of `src` at every point where it meets an edge of
+    //    `dst`, then inspect the midpoint of every resulting sub-segment:
+    //    - if strictly inside `dst`, interiors overlap;
+    //    - if coincident with an edge of `dst`, interiors overlap iff both
+    //      polygons lie on the same side of the shared sub-segment.
+    let edge_pieces_overlap =
+        |src: &[(f64, f64)], src_sign: f64, dst: &[(f64, f64)], dst_sign: f64| -> bool {
+            let mut splits = Vec::new();
+            for (s1, s2) in edges(src) {
+                let dx = s2.0 - s1.0;
+                let dy = s2.1 - s1.1;
+                let len_sq = dx * dx + dy * dy;
+                if len_sq <= CROSS_EPS * CROSS_EPS {
+                    continue;
+                }
+                splits.clear();
+                splits.push(0.0_f64);
+                splits.push(1.0_f64);
+                for (d1, d2) in edges(dst) {
+                    // Project endpoints of `d` that lie on `s`.
+                    for &pt in &[d1, d2] {
+                        if point_segment_distance(pt, s1, s2) <= BOUNDARY_EPS {
+                            let t = ((pt.0 - s1.0) * dx + (pt.1 - s1.1) * dy) / len_sq;
+                            splits.push(t.clamp(0.0, 1.0));
+                        }
+                    }
+                    // Non-parallel touch point (e.g. a T-junction of `s` hitting `d`).
+                    let denom = dx * (d2.1 - d1.1) - dy * (d2.0 - d1.0);
+                    if denom.abs() > CROSS_EPS {
+                        let rx = d1.0 - s1.0;
+                        let ry = d1.1 - s1.1;
+                        let t = (rx * (d2.1 - d1.1) - ry * (d2.0 - d1.0)) / denom;
+                        let u = (rx * dy - ry * dx) / denom;
+                        if (-SPLIT_EPS..=1.0 + SPLIT_EPS).contains(&t)
+                            && (-SPLIT_EPS..=1.0 + SPLIT_EPS).contains(&u)
+                        {
+                            splits.push(t.clamp(0.0, 1.0));
+                        }
+                    }
+                }
+                splits.sort_by(f64::total_cmp);
+                let n_src = inward_normal((s1, s2), src_sign);
+                for win in splits.windows(2) {
+                    if win[1] - win[0] <= SPLIT_EPS {
+                        continue;
+                    }
+                    let tm = 0.5 * (win[0] + win[1]);
+                    let mid = (s1.0 + tm * dx, s1.1 + tm * dy);
+                    if strictly_inside(mid, dst) {
+                        return true;
+                    }
+                    for (d1, d2) in edges(dst) {
+                        if point_segment_distance(mid, d1, d2) <= BOUNDARY_EPS {
+                            let n_dst = inward_normal((d1, d2), dst_sign);
+                            if n_src.0 * n_dst.0 + n_src.1 * n_dst.1 > CROSS_EPS {
+                                return true;
+                            }
+                        }
+                    }
                 }
             }
-        }
-        None
-    };
-    interior_point(a).is_some_and(|p| strictly_inside(p, b))
-        || interior_point(b).is_some_and(|p| strictly_inside(p, a))
+            false
+        };
+
+    edge_pieces_overlap(a, sign_a, b, sign_b) || edge_pieces_overlap(b, sign_b, a, sign_a)
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -925,6 +986,124 @@ mod tests {
 
             let pad_got = transform_pad(2.54, -1.27, 123.73, 60.6, deg);
             assert_eq!(pad_got, got);
+        }
+    }
+
+    #[test]
+    fn polygons_interiors_intersect_catches_aligned_concave_overlaps_and_passes_touching() {
+        // Exact counterexample pair from #1750 review: two L-shapes sharing 12 mm²
+        // with aligned edges, no proper crossings, and no vertices strictly inside.
+        let u1 = [
+            (4.0, 2.0),
+            (10.0, 2.0),
+            (10.0, 4.0),
+            (7.0, 4.0),
+            (7.0, 9.0),
+            (4.0, 9.0),
+        ];
+        let u2 = [
+            (2.0, 2.0),
+            (2.0, 9.0),
+            (4.0, 9.0),
+            (4.0, 4.0),
+            (10.0, 4.0),
+            (10.0, 2.0),
+        ];
+        assert!(polygons_interiors_intersect(&u1, &u2));
+        assert!(polygons_interiors_intersect(&u2, &u1));
+
+        // Same pair with reversed windings must still agree.
+        let u1_rev: Vec<_> = u1.iter().copied().rev().collect();
+        let u2_rev: Vec<_> = u2.iter().copied().rev().collect();
+        assert!(polygons_interiors_intersect(&u1_rev, &u2));
+        assert!(polygons_interiors_intersect(&u1, &u2_rev));
+
+        // Grid oracle across aligned L, T, U, and plus shapes at integer translations.
+        let shapes: &[&[(f64, f64)]] = &[
+            &[
+                (0.0, 0.0),
+                (4.0, 0.0),
+                (4.0, 2.0),
+                (2.0, 2.0),
+                (2.0, 5.0),
+                (0.0, 5.0),
+            ],
+            &[
+                (0.0, 0.0),
+                (6.0, 0.0),
+                (6.0, 2.0),
+                (4.0, 2.0),
+                (4.0, 5.0),
+                (2.0, 5.0),
+                (2.0, 2.0),
+                (0.0, 2.0),
+            ],
+            &[
+                (0.0, 0.0),
+                (6.0, 0.0),
+                (6.0, 4.0),
+                (4.0, 4.0),
+                (4.0, 2.0),
+                (2.0, 2.0),
+                (2.0, 4.0),
+                (0.0, 4.0),
+            ],
+            &[
+                (2.0, 0.0),
+                (4.0, 0.0),
+                (4.0, 2.0),
+                (6.0, 2.0),
+                (6.0, 4.0),
+                (4.0, 4.0),
+                (4.0, 6.0),
+                (2.0, 6.0),
+                (2.0, 4.0),
+                (0.0, 4.0),
+                (0.0, 2.0),
+                (2.0, 2.0),
+            ],
+        ];
+        let in_poly = |p: (f64, f64), poly: &[(f64, f64)]| {
+            let mut inside = false;
+            for i in 0..poly.len() {
+                let v1 = poly[i];
+                let v2 = poly[(i + 1) % poly.len()];
+                if ((v1.1 > p.1) != (v2.1 > p.1))
+                    && (p.0 < (v2.0 - v1.0) * (p.1 - v1.1) / (v2.1 - v1.1) + v1.0)
+                {
+                    inside = !inside;
+                }
+            }
+            inside
+        };
+        for (si, a) in shapes.iter().enumerate() {
+            for (sj, base_b) in shapes.iter().enumerate() {
+                for dx in -4..=6 {
+                    for dy in -4..=6 {
+                        let b: Vec<_> = base_b
+                            .iter()
+                            .map(|&(x, y)| (x + dx as f64, y + dy as f64))
+                            .collect();
+                        // All vertices lie on integer coordinates, so every 1x1 cell
+                        // centre (ix + 0.5, iy + 0.5) is an exact interior oracle.
+                        let mut oracle = false;
+                        'grid: for ix in -5..=12 {
+                            for iy in -5..=12 {
+                                let p = (ix as f64 + 0.5, iy as f64 + 0.5);
+                                if in_poly(p, a) && in_poly(p, &b) {
+                                    oracle = true;
+                                    break 'grid;
+                                }
+                            }
+                        }
+                        assert_eq!(
+                            polygons_interiors_intersect(a, &b),
+                            oracle,
+                            "mismatch shape {si} vs {sj} at offset ({dx}, {dy})"
+                        );
+                    }
+                }
+            }
         }
     }
 }
