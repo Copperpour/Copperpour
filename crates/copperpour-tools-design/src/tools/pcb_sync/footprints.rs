@@ -13,6 +13,7 @@ use crate::tools::library_footprint::{CarriedByKiCad, carries_net_ties};
 use crate::tools::pcb_footprint_update::apply_library_fields;
 use anyhow::{Context, Result, bail};
 use copperpour_ipc::builders::field_text;
+use copperpour_ipc::transform::FootprintZoneFrame;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -861,6 +862,7 @@ pub(super) fn replacements_that_cannot_be_built(
     replacements: &BTreeMap<String, crate::tools::pcb_footprint_update::ReplacementFootprint>,
     copper_layers: u32,
     snapshot: &LiveSnapshot,
+    zone_frame: FootprintZoneFrame,
 ) -> Vec<SyncDiagnostic> {
     let mut diagnostics = Vec::new();
     for change in &plan.changes {
@@ -892,6 +894,7 @@ pub(super) fn replacements_that_cannot_be_built(
                     library,
                     copper_layers,
                     &snapshot.net_codes,
+                    zone_frame,
                 )
             });
         if let Err(error) = built {
@@ -1323,6 +1326,7 @@ pub(super) fn build_added_footprint(
             0.0,
             Some(copperpour_sexp::layers::CopperStack::new(copper_layers)?),
             false,
+            carried.zone_frame,
         )?;
     }
     apply_library_data(&mut footprint, part)?;

@@ -1219,10 +1219,18 @@ impl PreparedFootprintPlacement {
             .is_some_and(|lib| !lib.net_ties.is_empty())
     }
 
+    /// Whether this footprint has a rule area, whose outline KiCad 10 and 11
+    /// take in different frames.
+    fn has_rule_areas(&self) -> bool {
+        self.library
+            .as_ref()
+            .is_some_and(|lib| !lib.rule_areas.is_empty())
+    }
+
     /// Ask the connected KiCad's version only when this footprint has what
     /// not every KiCad 10 release carries: pad fabrication properties,
     /// reference points or copper graphics with their solder mask open
-    /// (10.0.7+), or net-tie pad groups (10.0.1+). Returns
+    /// (10.0.7+), or net-tie pad groups (10.0.1+), or a rule area. Returns
     /// what to send, and the KiCad when it is too old for some of what the
     /// footprint has.
     pub(crate) fn resolve_kicad_carried(
@@ -1233,7 +1241,7 @@ impl PreparedFootprintPlacement {
         Option<copperpour_ipc::IpcKiCadVersion>,
     )> {
         let (needs_10_0_7, has_net_ties) = (self.needs_kicad_10_0_7(), self.has_net_ties());
-        if !needs_10_0_7 && !has_net_ties {
+        if !needs_10_0_7 && !has_net_ties && !self.has_rule_areas() {
             return Ok((Default::default(), None));
         }
         let kicad = client.get_kicad_version()?;
@@ -1242,6 +1250,7 @@ impl PreparedFootprintPlacement {
             fields_10_0_7: needs_10_0_7
                 && crate::tools::library_footprint::carries_kicad_10_0_7_fields(&kicad),
             net_ties: crate::tools::library_footprint::carries_net_ties(&kicad),
+            zone_frame: Some(copperpour_ipc::transform::FootprintZoneFrame::of(&kicad)),
         };
         let left_out =
             (needs_10_0_7 && !carried.fields_10_0_7) || (has_net_ties && !carried.net_ties);
@@ -1366,6 +1375,7 @@ impl PreparedFootprintPlacement {
             self.front_rotation,
             None,
             false,
+            carried.zone_frame,
         )?;
         if let Ok(properties) = &library.properties {
             apply_library_properties(&mut footprint, properties, reference, &self.value)?;

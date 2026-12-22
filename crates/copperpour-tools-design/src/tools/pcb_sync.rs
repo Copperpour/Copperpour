@@ -23,6 +23,7 @@ use crate::tools::{BoundedList, ToolContext};
 use anyhow::Result;
 use copperpour_ipc::proto::kiapi::board::types::SymbolPinInfo;
 use copperpour_ipc::proto::kiapi::common::types::ElectricalPinType;
+use copperpour_ipc::transform::FootprintZoneFrame;
 use footprints::{
     UnpreparedFootprint, additions_missing_pads, adds_rule_areas, carries_symbol_units,
     kicad_10_0_7_not_carried, leave_out_unconnected_pins, library_fields_not_carried,
@@ -1125,6 +1126,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                     &replacements,
                     copper,
                     &snapshot,
+                    FootprintZoneFrame::of(&kicad),
                 ));
                 (replacements, copper)
             } else {
@@ -1263,8 +1265,9 @@ pub(crate) async fn handle_update_pcb_from_schematic(
             plan.diagnostics
                 .extend(unsupported_features_not_carried(&plan, &prepared));
             // Asked only when a part has a pad property, a reference point,
-            // copper with its solder mask open (#1187) or a net tie, so every
-            // other sync sends what it sent before #149.
+            // copper with its solder mask open (#1187), a net tie or a rule
+            // area (#1680), or a footprint is replaced, so every other sync
+            // sends what it sent before #149.
             let needs_10_0_7 = prepared.values().any(|part| {
                 super::library_footprint::needs_kicad_10_0_7(
                     &part.pad_properties,
@@ -1273,12 +1276,14 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 )
             });
             let has_net_ties = prepared.values().any(|part| !part.net_ties.is_empty());
-            let carried = if needs_10_0_7 || has_net_ties {
+            let sends_rule_areas = replacing || adds_rule_areas(&plan, &prepared);
+            let carried = if needs_10_0_7 || has_net_ties || sends_rule_areas {
                 let kicad = kicad_version(client, &mut asked_version)
                     .map_err(planning_read_error)?;
                 let carried = CarriedByKiCad {
                     fields_10_0_7: needs_10_0_7 && carries_kicad_10_0_7_fields(&kicad),
                     net_ties: carries_net_ties(&kicad),
+                    zone_frame: Some(FootprintZoneFrame::of(&kicad)),
                 };
                 if needs_10_0_7 && !carried.fields_10_0_7 {
                     plan.diagnostics

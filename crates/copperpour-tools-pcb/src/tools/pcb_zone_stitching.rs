@@ -58,6 +58,7 @@ use crate::tools::{BoardAccess, ToolContext, ToolDef, get_path, invalid_arg};
 use copperpour_ipc::builders::{any_is, layer_name, mm_to_nm, nm_to_mm};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi;
+use copperpour_ipc::transform::{FootprintZoneFrame, footprint_zone_to_board};
 use copperpour_sexp::geometry::point_segment_distance;
 use copperpour_sexp::{SexpNode, parse_sexp};
 use prost::Message;
@@ -2145,9 +2146,16 @@ fn live_model(
             Kind::KotPcbDimension,
         ],
     )?;
+    let footprints = items
+        .iter()
+        .filter(|item| any_is(item, "kiapi.board.types.FootprintInstance"))
+        .filter_map(|item| {
+            kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).ok()
+        });
+    let zone_frame = client.footprint_zone_frame(footprints)?;
     let mut custom: Vec<CustomLand> = Vec::new();
     for item in &items {
-        live_item(&mut model, item, net, &mut custom);
+        live_item(&mut model, item, net, zone_frame, &mut custom);
     }
     // KiCad's own outline for each custom land, on the layer its shape is for.
     let mut by_layer: BTreeMap<i32, Vec<(usize, String)>> = BTreeMap::new();
@@ -2245,7 +2253,13 @@ fn decoded<M: Message + Default>(
     }
 }
 
-fn live_item(model: &mut Model, item: &prost_types::Any, net: &str, custom: &mut Vec<CustomLand>) {
+fn live_item(
+    model: &mut Model,
+    item: &prost_types::Any,
+    net: &str,
+    zone_frame: FootprintZoneFrame,
+    custom: &mut Vec<CustomLand>,
+) {
     use kiapi::board::types as board;
     let net_of =
         |n: &Option<board::Net>| n.as_ref().map(|n| n.name.clone()).filter(|n| !n.is_empty());
@@ -2342,9 +2356,11 @@ fn live_item(model: &mut Model, item: &prost_types::Any, net: &str, custom: &mut
                     None => model.skip("pad"),
                 }
             } else if any_is(child, "kiapi.board.types.Zone") {
-                // A footprint's rule areas, in board coordinates as KiCad
-                // sends every child (`rule_areas_ipc.README.md`).
-                if let Some(z) = decoded::<board::Zone>(model, child, "zone") {
+                // A footprint's rule areas, in board coordinates as KiCad 10
+                // sends every child (`rule_areas_ipc.README.md`), or in the
+                // footprint's frame as KiCad 11 does.
+                if let Some(mut z) = decoded::<board::Zone>(model, child, "zone") {
+                    footprint_zone_to_board(&mut z, &fp, zone_frame);
                     live_zone(model, &z, net);
                 }
             } else if any_is(child, "kiapi.board.types.BoardGraphicShape") {

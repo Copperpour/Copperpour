@@ -9,13 +9,51 @@
 //! silkscreen at the old location, detached from the anchor. Before sending
 //! `UpdateItems`, every child must get the same rigid-body transform KiCAD
 //! would apply natively (`FOOTPRINT::SetPosition` / `SetOrientation`).
+//!
+//! KiCad 11 keeps that but for one child: a zone's outline is sent and read
+//! in the footprint's own frame ([`FootprintZoneFrame`], #1680).
 
 use crate::client::{PreflightCause, PreflightRefusal};
 use crate::proto::kiapi;
+use crate::types::IpcKiCadVersion;
 use anyhow::Result;
 use kiapi::board::types as board;
 use kiapi::common::types as common;
 use prost::Message;
+
+/// The frame KiCad's API gives the outline of a zone a footprint owns in.
+/// `ZONE::Serialize` and `ZONE::Deserialize` pass the outline as KiCad holds
+/// it: in board coordinates in KiCad 10, and in the footprint's frame since
+/// KiCad 11 (`ZONE::GetBoardOutline`, `pcbnew/zone.cpp` at 11.0.0-rc1). A back
+/// footprint's outline is already mirrored in that frame, so its position and
+/// rotation alone place it. The zone's fills are in board coordinates in both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FootprintZoneFrame {
+    /// Board coordinates (KiCad 10).
+    Board,
+    /// The footprint's frame (KiCad 11 and its 10.99 development builds).
+    Footprint,
+}
+
+impl FootprintZoneFrame {
+    /// The frame the running KiCad uses. It goes by the editor's version, not
+    /// the board file's: KiCad 11 converts a KiCad 10 board when it loads it.
+    pub fn of(kicad: &IpcKiCadVersion) -> Self {
+        if (kicad.major, kicad.minor) >= (10, 99) {
+            Self::Footprint
+        } else {
+            Self::Board
+        }
+    }
+}
+
+/// Whether `fp` owns a zone, whose outline [`FootprintZoneFrame`] places.
+pub fn owns_zone(fp: &board::FootprintInstance) -> bool {
+    fp.definition
+        .iter()
+        .flat_map(|definition| &definition.items)
+        .any(|item| crate::builders::any_is(item, "kiapi.board.types.Zone"))
+}
 
 /// The transform to apply to a footprint's children.
 #[derive(Clone, Copy)]
@@ -326,6 +364,34 @@ pub fn transform_zone(zone: &mut board::Zone, xf: &Xform) {
     if let Some(outline) = zone.outline.as_mut() {
         xform_polyset(outline, xf);
     }
+    transform_zone_fill(zone, xf);
+}
+
+/// Put the outline of a zone `fp` owns in board coordinates, whichever frame
+/// KiCad gave it in. KiCad 11's API does not send a footprint's scale, so a
+/// scaled one is read at scale 1.
+pub fn footprint_zone_to_board(
+    zone: &mut board::Zone,
+    fp: &board::FootprintInstance,
+    zone_frame: FootprintZoneFrame,
+) {
+    if let (FootprintZoneFrame::Footprint, Some(outline)) = (zone_frame, zone.outline.as_mut()) {
+        let position = fp.position.unwrap_or_default();
+        let turn = Xform::Rotate {
+            cx_nm: 0,
+            cy_nm: 0,
+            delta_deg: fp.orientation.map_or(0.0, |angle| angle.value_degrees),
+        };
+        let offset = Xform::Translate {
+            dx_nm: position.x_nm,
+            dy_nm: position.y_nm,
+        };
+        xform_polyset(outline, &turn);
+        xform_polyset(outline, &offset);
+    }
+}
+
+fn transform_zone_fill(zone: &mut board::Zone, xf: &Xform) {
     for filled in zone.filled_polygons.iter_mut() {
         if let Some(shapes) = filled.shapes.as_mut() {
             xform_polyset(shapes, xf);
@@ -364,8 +430,14 @@ fn xform_dimension(dim: &mut board::Dimension, xf: &Xform) {
 
 /// Apply `xf` to every position-bearing child carried in `fp`: the four
 /// mandatory fields plus all `definition.items`. Does NOT touch
-/// `fp.position` / `fp.orientation` — the caller sets those.
-pub fn transform_footprint_children(fp: &mut board::FootprintInstance, xf: &Xform) -> Result<()> {
+/// `fp.position` / `fp.orientation` — the caller sets those. A zone outline
+/// in the footprint's frame (`zone_frame`) follows the anchor by itself and
+/// is left as it is.
+pub fn transform_footprint_children(
+    fp: &mut board::FootprintInstance,
+    xf: &Xform,
+    zone_frame: FootprintZoneFrame,
+) -> Result<()> {
     let reference = crate::builders::footprint_reference(fp).to_owned();
     xform_field(&mut fp.reference_field, xf);
     xform_field(&mut fp.value_field, xf);
@@ -417,7 +489,10 @@ pub fn transform_footprint_children(fp: &mut board::FootprintInstance, xf: &Xfor
             item.value = shape.encode_to_vec();
         } else if url == "kiapi.board.types.Zone" {
             let mut zone = board::Zone::decode(item.value.as_slice())?;
-            transform_zone(&mut zone, xf);
+            match zone_frame {
+                FootprintZoneFrame::Board => transform_zone(&mut zone, xf),
+                FootprintZoneFrame::Footprint => transform_zone_fill(&mut zone, xf),
+            }
             item.value = zone.encode_to_vec();
         } else if url == "kiapi.board.types.Dimension" {
             let mut dim = board::Dimension::decode(item.value.as_slice())?;
@@ -592,6 +667,58 @@ mod tests {
     use super::*;
     use crate::builders;
 
+    /// The outline of a KiCad 11 footprint zone stays, and its fill, in board
+    /// coordinates in both, moves (`ZONE::Move`).
+    #[test]
+    fn a_zone_outline_in_the_footprints_frame_stays_and_its_fill_moves() {
+        let square =
+            |x: f64| builders::closed_polygon_outline(std::iter::once(builders::vec2(x, x)));
+        let zone = |outline: f64, fill: f64| board::Zone {
+            outline: Some(square(outline)),
+            filled_polygons: vec![board::ZoneFilledPolygons {
+                shapes: Some(square(fill)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let xf = Xform::Translate {
+            dx_nm: 10_000_000,
+            dy_nm: 10_000_000,
+        };
+        for (frame, moved) in [
+            (FootprintZoneFrame::Board, zone(11.0, 111.0)),
+            (FootprintZoneFrame::Footprint, zone(1.0, 111.0)),
+        ] {
+            let mut fp = instance_with(vec![builders::pack_any(
+                &zone(1.0, 101.0),
+                "kiapi.board.types.Zone",
+            )]);
+            transform_footprint_children(&mut fp, &xf, frame).unwrap();
+            let items = fp.definition.unwrap().items;
+            assert_eq!(
+                board::Zone::decode(items[0].value.as_slice()).unwrap(),
+                moved
+            );
+        }
+    }
+
+    #[test]
+    fn the_zone_frame_goes_by_the_kicad_version() {
+        for (major, minor, frame) in [
+            (10, 0, FootprintZoneFrame::Board),
+            (10, 99, FootprintZoneFrame::Footprint),
+            (11, 0, FootprintZoneFrame::Footprint),
+        ] {
+            let kicad = IpcKiCadVersion {
+                major,
+                minor,
+                patch: 9,
+                full_version: String::new(),
+            };
+            assert_eq!(FootprintZoneFrame::of(&kicad), frame, "{major}.{minor}");
+        }
+    }
+
     fn pad_at(x_mm: f64, y_mm: f64, angle_deg: f64) -> board::Pad {
         board::Pad {
             position: Some(builders::vec2(x_mm, y_mm)),
@@ -648,7 +775,7 @@ mod tests {
             dx_nm: builders::mm_to_nm(-50.0),
             dy_nm: builders::mm_to_nm(-50.0),
         };
-        transform_footprint_children(&mut fp, &xf).unwrap();
+        transform_footprint_children(&mut fp, &xf, FootprintZoneFrame::Board).unwrap();
 
         let items = &fp.definition.as_ref().unwrap().items;
         let pad = decode_pad(&items[0]);
@@ -678,7 +805,7 @@ mod tests {
             cy_nm: builders::mm_to_nm(100.0),
             delta_deg: 90.0,
         };
-        transform_footprint_children(&mut fp, &xf).unwrap();
+        transform_footprint_children(&mut fp, &xf, FootprintZoneFrame::Board).unwrap();
 
         // KiCAD positive rotation is counterclockwise on screen (Y down):
         // (+1, 0) relative -> (0, -1) relative.
@@ -697,7 +824,7 @@ mod tests {
             cy_nm: builders::mm_to_nm(100.0),
             delta_deg: 20.0,
         };
-        transform_footprint_children(&mut fp, &xf).unwrap();
+        transform_footprint_children(&mut fp, &xf, FootprintZoneFrame::Board).unwrap();
 
         let pad = decode_pad(&fp.definition.as_ref().unwrap().items[0]);
         assert_eq!(pad.pad_stack.unwrap().angle.unwrap().value_degrees, -170.0);
@@ -716,7 +843,7 @@ mod tests {
             cy_nm: builders::mm_to_nm(100.0),
             delta_deg: 45.0,
         };
-        transform_footprint_children(&mut fp, &xf).unwrap();
+        transform_footprint_children(&mut fp, &xf, FootprintZoneFrame::Board).unwrap();
 
         let shape = board::BoardGraphicShape::decode(
             fp.definition.as_ref().unwrap().items[0].value.as_slice(),
@@ -757,7 +884,7 @@ mod tests {
             cy_nm: builders::mm_to_nm(100.0),
             delta_deg: -45.0,
         };
-        transform_footprint_children(&mut fp, &xf).unwrap();
+        transform_footprint_children(&mut fp, &xf, FootprintZoneFrame::Board).unwrap();
 
         let shape = board::BoardGraphicShape::decode(
             fp.definition.as_ref().unwrap().items[0].value.as_slice(),
@@ -803,7 +930,8 @@ mod tests {
             cy_nm: builders::mm_to_nm(100.0),
             delta_deg: 45.0,
         };
-        let error = transform_footprint_children(&mut fp, &xf).unwrap_err();
+        let error =
+            transform_footprint_children(&mut fp, &xf, FootprintZoneFrame::Board).unwrap_err();
         let err = error.to_string();
         assert!(err.contains("'Y1'") && err.contains("F.Fab"), "{err}");
         assert_eq!(fp.definition, before.definition);
@@ -836,7 +964,7 @@ mod tests {
             cy_nm: builders::mm_to_nm(100.0),
             delta_deg: 180.0,
         };
-        transform_footprint_children(&mut fp, &xf).unwrap();
+        transform_footprint_children(&mut fp, &xf, FootprintZoneFrame::Board).unwrap();
 
         let shape = board::BoardGraphicShape::decode(
             fp.definition.as_ref().unwrap().items[0].value.as_slice(),
@@ -863,7 +991,8 @@ mod tests {
             cy_nm: builders::mm_to_nm(100.0),
             delta_deg: 30.0,
         };
-        let error = transform_footprint_children(&mut fp, &xf).unwrap_err();
+        let error =
+            transform_footprint_children(&mut fp, &xf, FootprintZoneFrame::Board).unwrap_err();
         let err = error.to_string();
         assert!(err.contains("'U3'") && err.contains("textbox"), "{err}");
         assert_eq!(
@@ -888,7 +1017,8 @@ mod tests {
             dx_nm: 1000,
             dy_nm: 0,
         };
-        let error = transform_footprint_children(&mut fp, &xf).unwrap_err();
+        let error =
+            transform_footprint_children(&mut fp, &xf, FootprintZoneFrame::Board).unwrap_err();
         let err = error.to_string();
         assert!(
             err.contains("SomethingNew") && err.contains("'J2'"),
@@ -930,7 +1060,7 @@ mod tests {
                 &point,
                 "kiapi.board.types.ReferencePoint",
             )]);
-            transform_footprint_children(&mut fp, &xf).unwrap();
+            transform_footprint_children(&mut fp, &xf, FootprintZoneFrame::Board).unwrap();
             let items = fp.definition.unwrap().items;
             board::ReferencePoint::decode(items[0].value.as_slice()).unwrap()
         };
@@ -1130,7 +1260,7 @@ mod tests {
             dx_nm: builders::mm_to_nm(10.0),
             dy_nm: 0,
         };
-        transform_footprint_children(&mut fp, &xf).unwrap();
+        transform_footprint_children(&mut fp, &xf, FootprintZoneFrame::Board).unwrap();
         assert_eq!(fp.definition.unwrap().items[0].value, original);
     }
 }

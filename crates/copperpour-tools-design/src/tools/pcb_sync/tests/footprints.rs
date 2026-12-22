@@ -4821,3 +4821,40 @@ async fn added_footprint_carries_the_solder_mask_of_its_copper() {
         "{message}"
     );
 }
+
+/// #1680: to KiCad 11 the sync sends an added or a replacing footprint's rule
+/// area in the footprint's frame, as KiCad 11.0.0-rc1 holds the same
+/// footprint's (`rule_areas_ipc.README.md`).
+#[tokio::test]
+async fn kicad_11_gets_rule_areas_in_the_footprints_frame() {
+    let kicad = copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
+        &include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/rule_areas_oscillator_front_30_kicad11_ipc.bin"
+        )[..],
+    )
+    .unwrap();
+
+    let added = ServedSync::reading_back(Readback::AsSent).await;
+    added.report_kicad_version(11, 0, 0);
+    margins_library(&added, &[("Oscillator", OSCILLATOR)]);
+    let pins = &["1", "2", "3", "4"][..];
+    let applied = added
+        .apply(&exported_netlist(&[("U1", "Margins:Oscillator", pins)]))
+        .await;
+    assert_eq!(applied["outcome"]["status"], "complete", "{applied:#}");
+
+    let replaced = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+    replaced.report_kicad_version(11, 0, 0);
+    margins_library(&replaced, &[("Oscillator", OSCILLATOR)]);
+    let applied = replaced.apply(&r1_on("Margins:Oscillator")).await;
+    assert_eq!(applied["outcome"]["status"], "complete", "{applied:#}");
+
+    let replacing = copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
+        replaced.held.lock().unwrap()[0].value.as_slice(),
+    )
+    .unwrap();
+
+    for footprint in [&added.sent_footprints()[0], &replacing] {
+        assert_eq!(rule_areas_of(footprint), rule_areas_of(&kicad));
+    }
+}

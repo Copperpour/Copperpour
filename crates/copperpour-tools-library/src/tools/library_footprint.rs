@@ -11,6 +11,7 @@ use super::library::PadFabricationProperty;
 use super::solder_margins::Margin;
 use anyhow::{Context, Result, anyhow, bail};
 use copperpour_ipc::proto::kiapi;
+use copperpour_ipc::transform::FootprintZoneFrame;
 use copperpour_sexp::SexpNode;
 use copperpour_sexp::layers::{CopperStack, flip_layer};
 use prost::Message;
@@ -125,14 +126,18 @@ pub struct CarriedByKiCad {
     pub fields_10_0_7: bool,
     /// Net-tie pad groups (KiCad 10.0.1+, [`carries_net_ties`]).
     pub net_ties: bool,
+    /// Where it takes a footprint zone's outline, `None` when KiCad was not
+    /// asked; a footprint with a rule area needs it.
+    pub zone_frame: Option<FootprintZoneFrame>,
 }
 
 impl CarriedByKiCad {
-    /// Both, as KiCad 10.0.7 and later take them.
+    /// Both, as KiCad 10.0.7 and later 10.0 releases take them.
     #[cfg(any(test, feature = "test-support"))]
     pub const ALL: Self = Self {
         fields_10_0_7: true,
         net_ties: true,
+        zone_frame: Some(FootprintZoneFrame::Board),
     };
 }
 
@@ -1606,7 +1611,8 @@ pub fn rule_area_zone(
 }
 
 /// Append a `Zone` for each library rule area to `definition.items`; see
-/// [`rule_area_zone`].
+/// [`rule_area_zone`]. In [`FootprintZoneFrame::Footprint`] each is sent as on
+/// an unplaced footprint, which KiCad places.
 pub fn apply_rule_areas(
     definition: &mut kiapi::board::types::Footprint,
     areas: &[LibraryRuleArea],
@@ -1614,10 +1620,19 @@ pub fn apply_rule_areas(
     footprint_rotation: f64,
     board: Option<CopperStack>,
     mirror: bool,
+    zone_frame: Option<FootprintZoneFrame>,
 ) -> Result<()> {
+    if areas.is_empty() {
+        return Ok(());
+    }
+    let (position, rotation) =
+        match zone_frame.context("a rule area needs the KiCad version it is sent to")? {
+            FootprintZoneFrame::Board => (*footprint_position, footprint_rotation),
+            FootprintZoneFrame::Footprint => (Default::default(), 0.0),
+        };
     for area in areas {
         definition.items.push(copperpour_ipc::builders::pack_any(
-            &rule_area_zone(area, footprint_position, footprint_rotation, board, mirror)?,
+            &rule_area_zone(area, &position, rotation, board, mirror)?,
             "kiapi.board.types.Zone",
         ));
     }

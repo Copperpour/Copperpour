@@ -38,7 +38,7 @@ These modules are common entry points for implementation changes.
 | `copperpour-sexp/src/geometry.rs` | Canonical schematic pin geometry |
 | `copperpour-sexp/src/writer.rs` and `transaction.rs` | Revision-checked writes and multi-file journals |
 | `copperpour-schematic-editor/src/sexp` | Indent-preserving schematic serialization |
-| `copperpour-ipc/src/builders.rs` and `transform.rs` | Protobuf builders, mm-to-nm conversion, and footprint children in absolute board coordinates |
+| `copperpour-ipc/src/builders.rs` and `transform.rs` | Protobuf builders, mm-to-nm conversion, and footprint children in absolute board coordinates (on KiCad 11, zone outlines in the footprint's frame) |
 
 ## KiCad 10 Integration
 

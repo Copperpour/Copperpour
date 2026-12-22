@@ -1969,6 +1969,7 @@ fn a_live_pad_stack_has_a_land_per_layer() {
             "../../../copperpour-core/tests/fixtures/padstacks_front_0_ipc.bin"
         )),
         "GND",
+        FootprintZoneFrame::Board,
         &mut custom,
     );
     assert!(model.skipped.is_empty(), "{:?}", model.skipped);
@@ -1998,6 +1999,7 @@ fn a_footprint_rule_area_is_read_from_kicads_live_footprint() {
             "../../../copperpour-core/tests/fixtures/rule_areas_layer_marker_front_0_ipc.bin"
         )),
         "GND",
+        FootprintZoneFrame::Board,
         &mut Vec::new(),
     );
     assert_eq!(model.keepouts.len(), 1, "{:?}", model.keepouts);
@@ -2012,6 +2014,66 @@ fn a_footprint_rule_area_is_read_from_kicads_live_footprint() {
         (b.max_y, 100.0),
     ] {
         assert!((got - want).abs() < 1e-6, "{b:?}");
+    }
+}
+
+/// #1680: KiCad 11 sends the outline in the footprint's frame; it is read
+/// where KiCad 10.0.9 wrote the same rule area on the board, at 120/140 mm
+/// turned 30° (`rule_areas_ipc.README.md`).
+#[test]
+fn a_kicad_11_footprint_rule_area_is_read_on_the_board() {
+    use copperpour_ipc::builders::pack_any;
+    use kiapi::board::types::BoardLayer;
+    use kiapi::common::commands;
+    let (_dir, board) = board_in_temp_dir();
+    let server = crate::tools::pcb_board::board_mock::spawn_kicad_holding_board(
+        &board,
+        |command| match command.type_url.rsplit('.').next()? {
+            "GetVersion" => Some(pack_any(
+                &commands::GetVersionResponse {
+                    version: Some(kiapi::common::types::KiCadVersion {
+                        major: 11,
+                        ..Default::default()
+                    }),
+                },
+                "kiapi.common.commands.GetVersionResponse",
+            )),
+            "GetBoardEnabledLayers" => Some(pack_any(
+                &kiapi::board::commands::BoardEnabledLayersResponse {
+                    copper_layer_count: 2,
+                    layers: vec![BoardLayer::BlFCu as i32, BoardLayer::BlBCu as i32],
+                },
+                "kiapi.board.commands.BoardEnabledLayersResponse",
+            )),
+            "GetItems" => Some(pack_any(
+                &commands::GetItemsResponse {
+                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                    items: vec![captured_footprint(include_bytes!(
+                        "../../../copperpour-core/tests/fixtures/rule_areas_oscillator_front_30_kicad11_ipc.bin"
+                    ))],
+                    ..Default::default()
+                },
+                "kiapi.common.commands.GetItemsResponse",
+            )),
+            _ => None,
+        },
+    );
+    let client = KiCadIpcClient::new(server.address());
+    let document = client.find_open_board(&board).unwrap();
+    let model = live_model(&client, document, "GND").unwrap();
+    let [keepout] = model.keepouts.as_slice() else {
+        panic!("one rule area: {:?}", model.keepouts);
+    };
+    for (got, want) in keepout.ring.iter().zip([
+        (119.220096, 138.949167),
+        (119.479904, 138.799167),
+        (119.829904, 139.405385),
+        (120.566025, 138.980385),
+    ]) {
+        assert!(
+            (got.0 - want.0).abs() < 2e-6 && (got.1 - want.1).abs() < 2e-6,
+            "{got:?} is not {want:?}"
+        );
     }
 }
 
@@ -2062,7 +2124,13 @@ fn an_item_that_does_not_decode_is_skipped_not_fatal() {
         "kiapi.board.types.Zone",
         "kiapi.board.types.FootprintInstance",
     ] {
-        live_item(&mut model, &garbage(name), "GND", &mut custom);
+        live_item(
+            &mut model,
+            &garbage(name),
+            "GND",
+            FootprintZoneFrame::Board,
+            &mut custom,
+        );
     }
     // A footprint that decodes, holding a pad that does not.
     let footprint = board::FootprintInstance {
@@ -2076,6 +2144,7 @@ fn an_item_that_does_not_decode_is_skipped_not_fatal() {
         &mut model,
         &pack_any(&footprint, "kiapi.board.types.FootprintInstance"),
         "GND",
+        FootprintZoneFrame::Board,
         &mut custom,
     );
     assert_eq!(
@@ -2736,7 +2805,13 @@ fn the_board_edge_is_read_from_kicads_live_shapes() {
         ),
         pack_any(&footprint, "kiapi.board.types.FootprintInstance"),
     ] {
-        live_item(&mut model, &item, "GND", &mut custom);
+        live_item(
+            &mut model,
+            &item,
+            "GND",
+            FootprintZoneFrame::Board,
+            &mut custom,
+        );
     }
     let ends: Vec<(P, P)> = model.edges.iter().map(|e| (e.a, e.b)).collect();
     assert_eq!(
@@ -3665,7 +3740,13 @@ fn copper_shapes_and_text_are_read_from_kicads_live_board() {
     };
     let mut custom = Vec::new();
     for item in &items {
-        live_item(&mut model, item, "GND", &mut custom);
+        live_item(
+            &mut model,
+            item,
+            "GND",
+            FootprintZoneFrame::Board,
+            &mut custom,
+        );
     }
     // The filled SIG rectangle is an area and four tracks; the footprint's
     // unfilled one of no net four tracks.

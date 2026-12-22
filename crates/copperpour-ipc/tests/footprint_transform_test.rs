@@ -494,6 +494,7 @@ fn placement_batch_moves_and_rotates_multiple_footprints_in_one_update() {
             dx_nm: 100_000_000,
             dy_nm: 0,
         },
+        copperpour_ipc::transform::FootprintZoneFrame::Board,
     )
     .unwrap();
     r2.position = Some(builders::vec2(200.0, 100.0));

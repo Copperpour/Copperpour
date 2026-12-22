@@ -552,7 +552,12 @@ impl State {
         let id = format!("65200000-0000-4000-8000-{index:012}");
         let mut footprint = self.footprint(source);
         let (dx_nm, dy_nm) = by;
-        transform_footprint_children(&mut footprint, &Xform::Translate { dx_nm, dy_nm }).unwrap();
+        transform_footprint_children(
+            &mut footprint,
+            &Xform::Translate { dx_nm, dy_nm },
+            FootprintZoneFrame::Board,
+        )
+        .unwrap();
         let anchor = footprint.position.as_mut().unwrap();
         anchor.x_nm += dx_nm;
         anchor.y_nm += dy_nm;
@@ -782,6 +787,17 @@ fn answer(state: &mut State, command: &prost_types::Any) -> Option<prost_types::
     }
     let bytes = command.value.as_slice();
     Some(match name.as_str() {
+        // Asked only for a footprint that owns a zone.
+        "GetVersion" => pack_any(
+            &commands::GetVersionResponse {
+                version: Some(copperpour_ipc::proto::kiapi::common::types::KiCadVersion {
+                    major: 11,
+                    full_version: "11.0.0".into(),
+                    ..Default::default()
+                }),
+            },
+            "kiapi.common.commands.GetVersionResponse",
+        ),
         "SaveDocumentToString" => pack_any(
             &commands::SavedDocumentResponse {
                 document: commands::SaveDocumentToString::decode(bytes)
@@ -4989,4 +5005,47 @@ async fn live_transform_fixture_kinds_and_groups() {
     }
     eprintln!("transform fixture: {summary}");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// #1680: a footprint moved or turned on KiCad 11 keeps its rule area's
+/// outline, which KiCad 11 sends in the footprint's frame. R1 is given the
+/// one KiCad 11.0.0-rc1 sent (`rule_areas_ipc.README.md`).
+#[tokio::test]
+async fn a_footprint_on_kicad_11_keeps_its_rule_area_outline() {
+    let kicad_11 = FootprintInstance::decode(
+        &include_bytes!(
+            "../../../copperpour-core/tests/fixtures/rule_areas_oscillator_front_90_kicad11_ipc.bin"
+        )[..],
+    )
+    .unwrap();
+    let zones = |footprint: &FootprintInstance| {
+        let items = &footprint.definition.as_ref().unwrap().items;
+        let zones = items.iter().filter(|item| any_is(item, ZONE));
+        zones.cloned().collect::<Vec<_>>()
+    };
+    let sent = zones(&kicad_11);
+    assert_eq!(sent.len(), 1);
+    for args in [
+        json!({"references": ["R1"], "offset": {"x": 1.25, "y": -2.5}}),
+        json!({"references": ["R1"], "rotation": 90.0, "origin": {"x": 100.0, "y": 100.0}}),
+    ] {
+        let mut state = State::of(&ISSUE_96);
+        state.edit(R1, |item| {
+            let Item::Footprint(footprint) = item else {
+                panic!("R1 is a footprint")
+            };
+            let items = &mut footprint.definition.as_mut().unwrap().items;
+            items.extend(sent.iter().cloned());
+        });
+        let was = state.footprint(R1);
+        let scene = Scene::new(state).await;
+        let (error, result) = scene.apply(args.clone()).await;
+        assert!(!error, "{args}: {result}");
+        let held = scene.state.lock().unwrap().footprint(R1);
+        assert_ne!(
+            (held.position, held.orientation),
+            (was.position, was.orientation)
+        );
+        assert_eq!(zones(&held), sent, "{args}");
+    }
 }

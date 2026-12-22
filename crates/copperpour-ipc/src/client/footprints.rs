@@ -1,6 +1,7 @@
 //! Footprint placement, movement, rotation and deletion.
 
 use super::*;
+use crate::transform::FootprintZoneFrame;
 
 /// True when `rotation` keeps axis-aligned shapes axis-aligned.
 pub(super) fn is_cardinal_rotation(rotation_deg: f64) -> bool {
@@ -9,6 +10,23 @@ pub(super) fn is_cardinal_rotation(rotation_deg: f64) -> bool {
 }
 
 impl KiCadIpcClient {
+    /// The frame the running KiCad gives `footprints`' zone outlines in. The
+    /// version is asked only when one owns a zone.
+    pub fn footprint_zone_frame(
+        &self,
+        footprints: impl IntoIterator<
+            Item = impl std::borrow::Borrow<kiapi::board::types::FootprintInstance>,
+        >,
+    ) -> Result<FootprintZoneFrame> {
+        if !footprints
+            .into_iter()
+            .any(|footprint| crate::transform::owns_zone(footprint.borrow()))
+        {
+            return Ok(FootprintZoneFrame::Board);
+        }
+        Ok(FootprintZoneFrame::of(&self.get_kicad_version()?))
+    }
+
     /// Move a footprint to a new position.
     pub fn move_footprint(&self, reference: &str, x: f64, y: f64) -> Result<()> {
         self.send_footprint_move_in(self.get_board_document()?, reference, x, y)
@@ -87,12 +105,14 @@ impl KiCadIpcClient {
                     // text) in absolute board coordinates and re-creates them
                     // verbatim on update, so they must be shifted along with
                     // the anchor (issue #23).
+                    let zone_frame = self.footprint_zone_frame([&fp])?;
                     crate::transform::transform_footprint_children(
                         &mut fp,
                         &crate::transform::Xform::Translate {
                             dx_nm: new_pos.x_nm - old.x_nm,
                             dy_nm: new_pos.y_nm - old.y_nm,
                         },
+                        zone_frame,
                     )?;
                     let any = crate::builders::pack_any(&fp, "kiapi.board.types.FootprintInstance");
                     self.update_items_in(document.clone(), vec![any])?;
@@ -332,6 +352,7 @@ impl KiCadIpcClient {
                     // angles; rotate them around the anchor like KiCAD's
                     // FOOTPRINT::SetOrientation does natively (issue #23).
                     let anchor = fp.position.unwrap_or_default();
+                    let zone_frame = self.footprint_zone_frame([&fp])?;
                     crate::transform::transform_footprint_children(
                         &mut fp,
                         &crate::transform::Xform::Rotate {
@@ -339,6 +360,7 @@ impl KiCadIpcClient {
                             cy_nm: anchor.y_nm,
                             delta_deg: angle - old_deg,
                         },
+                        zone_frame,
                     )?;
                     let any = crate::builders::pack_any(&fp, "kiapi.board.types.FootprintInstance");
                     self.update_items(vec![any])?;
@@ -393,6 +415,8 @@ impl KiCadIpcClient {
             let items = client.get_items(kiapi::common::types::KiCadObjectType::KotPcbFootprint)?;
             let mut matched = std::collections::HashSet::new();
             let mut updates = Vec::with_capacity(placements.len());
+            // Asked once, for the first footprint that owns a zone.
+            let mut zone_frame = None;
 
             for item in items {
                 if !crate::builders::any_is(&item, "kiapi.board.types.FootprintInstance") {
@@ -419,13 +443,17 @@ impl KiCadIpcClient {
                     .into());
                 }
 
+                if zone_frame.is_none() && crate::transform::owns_zone(&footprint) {
+                    zone_frame = Some(FootprintZoneFrame::of(&client.get_kicad_version()?));
+                }
+                let frame = zone_frame.unwrap_or(FootprintZoneFrame::Board);
                 // Rotation about the held anchor, then translation: the same
                 // transforms the copper check (#96) moves pad outlines by.
                 let new_position = crate::builders::vec2(target.x, target.y);
                 for xform in
                     crate::transform::placement_xforms(&footprint, new_position, target.rotation)
                 {
-                    crate::transform::transform_footprint_children(&mut footprint, &xform)?;
+                    crate::transform::transform_footprint_children(&mut footprint, &xform, frame)?;
                 }
                 footprint.position = Some(new_position);
                 footprint.orientation = Some(kiapi::common::types::Angle {

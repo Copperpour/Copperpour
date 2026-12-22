@@ -8,6 +8,7 @@ use super::normalize::normalized_items;
 use super::plan::ChangedDomain;
 use crate::tools::pcb_components::PreparedFootprintPlacement;
 use copperpour_ipc::proto::kiapi;
+use copperpour_ipc::transform::FootprintZoneFrame;
 use copperpour_sexp::layers::CopperStack;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,17 +99,26 @@ fn zones(footprint: &kiapi::board::types::FootprintInstance) -> Vec<Vec<u8>> {
     normalized_items(footprint.definition.as_ref().unwrap(), "Zone").unwrap()
 }
 
-/// The refresh of KiCad's placed footprint `capture` from `source`: the
-/// update it builds, the domains it plans and whether it reads the rule
-/// areas back.
-fn refresh(
-    capture: &[u8],
-    source: &str,
-) -> anyhow::Result<(
+/// An update, the domains it plans, and whether it reads the rule areas back.
+type Refreshed = (
     kiapi::board::types::FootprintInstance,
     BTreeSet<ChangedDomain>,
     bool,
-)> {
+);
+
+/// The refresh of KiCad's placed footprint `capture` from `source`: the
+/// update it builds, the domains it plans and whether it reads the rule
+/// areas back.
+fn refresh(capture: &[u8], source: &str) -> anyhow::Result<Refreshed> {
+    refresh_in(FootprintZoneFrame::Board, capture, source)
+}
+
+/// [`refresh`], for a KiCad with footprint zones in `zone_frame`.
+fn refresh_in(
+    zone_frame: FootprintZoneFrame,
+    capture: &[u8],
+    source: &str,
+) -> anyhow::Result<Refreshed> {
     let current = decode(capture);
     let library = parse_library_footprint(&library_id(&current), source)?;
     let prepared = build_updated_instance(
@@ -118,6 +128,7 @@ fn refresh(
         &BTreeMap::new(),
         &BTreeSet::new(),
         Resets::default(),
+        zone_frame,
     )?;
     let updated =
         kiapi::board::types::FootprintInstance::decode(prepared.item.value.as_slice()).unwrap();
@@ -289,6 +300,7 @@ fn a_rule_area_and_a_footprint_zone_connection_are_both_refreshed() {
                 clearance_overrides,
                 ..Resets::default()
             },
+            FootprintZoneFrame::Board,
         )
         .unwrap();
         assert_eq!(prepared.changed_domains, domains, "{clearance_overrides}");
@@ -423,4 +435,236 @@ fn a_malformed_rule_area_is_refused() {
             "{error}"
         );
     }
+}
+
+/// The oscillator as KiCad 11.0.0-rc1 reports it, its rule area in the
+/// footprint's frame: at 110/120 mm flipped to the back at -90°, at
+/// 100/140 mm at 90° and at 120/140 mm at 30° (`rule_areas_ipc.README.md`).
+const KICAD_11_BACK_90: &[u8] = include_bytes!(
+    "../../../copperpour-core/tests/fixtures/rule_areas_oscillator_back_90_kicad11_ipc.bin"
+);
+const KICAD_11_FRONT_90: &[u8] = include_bytes!(
+    "../../../copperpour-core/tests/fixtures/rule_areas_oscillator_front_90_kicad11_ipc.bin"
+);
+const KICAD_11_FRONT_30: &[u8] = include_bytes!(
+    "../../../copperpour-core/tests/fixtures/rule_areas_oscillator_front_30_kicad11_ipc.bin"
+);
+
+/// #1680: the refresh builds the rule area KiCad 11 holds, on the back and at
+/// an angle too, and plans no change to it. In board coordinates, as KiCad 10
+/// takes it, it would be planned as changed.
+#[test]
+fn kicad_11_rule_areas_match_their_library() {
+    for (name, capture) in [
+        ("back 90", KICAD_11_BACK_90),
+        ("front 90", KICAD_11_FRONT_90),
+        ("front 30", KICAD_11_FRONT_30),
+    ] {
+        let (updated, changed, reads_back) =
+            refresh_in(FootprintZoneFrame::Footprint, capture, OSCILLATOR).unwrap();
+        assert!(!changed.contains(&ChangedDomain::RuleAreas), "{name}");
+        assert!(reads_back, "{name}");
+        assert_eq!(zones(&updated).len(), 1, "{name}");
+        assert_eq!(zones(&updated), zones(&decode(capture)), "{name}");
+
+        let (_, changed, _) = refresh(capture, OSCILLATOR).unwrap();
+        assert!(changed.contains(&ChangedDomain::RuleAreas), "{name}");
+    }
+}
+
+/// `tool` called through served dispatch on a KiCad of `version` holding
+/// `footprints`, beside a project library with the oscillator; the
+/// footprints it holds afterwards. They are held without
+/// their pads, so that the copper check has nothing to ask the double.
+async fn served_on(
+    version: (u32, u32, u32),
+    footprints: &[&[u8]],
+    tool: &str,
+    arguments: serde_json::Value,
+) -> Vec<kiapi::board::types::FootprintInstance> {
+    let (result, held) = call_on(Some(version), footprints, tool, arguments).await;
+    crate::test_support::ok_json(&result);
+    assert_eq!(held.updates + held.creates, 1, "{tool}");
+    held.items.iter().map(|item| decode(&item.value)).collect()
+}
+
+/// [`served_on`]'s call: its result and what KiCad holds after it. `None` is
+/// a KiCad that answers `GetVersion` without a version.
+async fn call_on(
+    version: Option<(u32, u32, u32)>,
+    footprints: &[&[u8]],
+    tool: &str,
+    mut arguments: serde_json::Value,
+) -> (
+    crate::mcp::protocol::CallToolResult,
+    crate::tools::pcb_board::board_mock::ItemStore,
+) {
+    use crate::tools::pcb_board::board_mock::{ItemStore, spawn_kicad_holding_items};
+    use std::sync::{Arc, Mutex};
+    let id = library_id(&decode(KICAD_11_FRONT_30));
+    let (nickname, name) = id.split_once(':').unwrap();
+    let (_dir, board) = super::tests::library_project(nickname, name, OSCILLATOR);
+    arguments["board"] = serde_json::json!(board);
+    let store = Arc::new(Mutex::new(ItemStore {
+        items: footprints
+            .iter()
+            .map(|capture| {
+                let mut footprint = decode(capture);
+                let items = &mut footprint.definition.as_mut().unwrap().items;
+                items.retain(|item| !item.type_url.ends_with("kiapi.board.types.Pad"));
+                copperpour_ipc::builders::pack_any(
+                    &footprint,
+                    "kiapi.board.types.FootprintInstance",
+                )
+            })
+            .collect(),
+        ..Default::default()
+    }));
+    let server = spawn_kicad_holding_items(
+        &board,
+        vec![],
+        store.clone(),
+        |_| {},
+        move |command, _| {
+            command.type_url.ends_with("GetVersion").then(|| {
+                let version =
+                    version.map(|(major, minor, patch)| kiapi::common::types::KiCadVersion {
+                        major,
+                        minor,
+                        patch,
+                        full_version: format!("{major}.{minor}.{patch}"),
+                    });
+                copperpour_ipc::builders::pack_any(
+                    &kiapi::common::commands::GetVersionResponse { version },
+                    "kiapi.common.commands.GetVersionResponse",
+                )
+            })
+        },
+    );
+    let handler = super::tests::served(server.address()).await;
+    let result = crate::test_support::served_call(&handler, tool, arguments).await;
+    let held = std::mem::take(&mut *store.lock().unwrap());
+    (result, held)
+}
+
+/// #1680: without KiCad's version a footprint that owns a rule area is not
+/// sent, since either frame could be wrong.
+#[tokio::test]
+async fn a_footprint_with_a_rule_area_is_not_sent_without_kicads_version() {
+    use serde_json::json;
+    let placed = json!({ "reference": "Y3", "x": 120.0, "y": 140.0, "rotation": 180.0 });
+    let footprint = library_id(&decode(KICAD_11_FRONT_90));
+    for (tool, arguments) in [
+        (
+            "set_component_placements",
+            json!({ "placements": [placed] }),
+        ),
+        (
+            "move_component",
+            json!({ "reference": "Y3", "x": 120.0, "y": 140.0 }),
+        ),
+        (
+            "rotate_component",
+            json!({ "reference": "Y3", "rotation": 180.0 }),
+        ),
+        (
+            "place_component",
+            json!({ "footprint": footprint, "reference": "Y9", "x": 1.0, "y": 1.0 }),
+        ),
+    ] {
+        let (result, held) = call_on(None, &[KICAD_11_FRONT_90], tool, arguments).await;
+        let body = crate::test_support::result_json(&result);
+        assert!(result.is_error, "{tool}: {body}");
+        assert_eq!(body["error"]["kind"], "handler_error", "{tool}: {body}");
+        assert!(
+            body.to_string().contains("did not contain a KiCad version"),
+            "{tool}: {body}"
+        );
+        assert_eq!((held.updates, held.creates), (0, 0), "{tool}");
+    }
+}
+
+/// #1680: each tool that moves or turns a footprint leaves its rule area on
+/// KiCad 11 as KiCad holds it at any pose, and on KiCad 10 carries it to
+/// where the library puts it at the new pose, in board coordinates.
+#[tokio::test]
+async fn a_moved_or_turned_footprint_keeps_its_rule_area_in_place() {
+    use serde_json::json;
+    const KICAD_10_FRONT_0: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/rule_areas_oscillator_front_0_ipc.bin"
+    );
+    let reference = |capture: &[u8]| {
+        let field = decode(capture).reference_field;
+        copperpour_ipc::builders::field_text(field.as_ref()).to_string()
+    };
+    for (version, capture, frame) in [
+        ((11, 0, 0), KICAD_11_FRONT_90, FootprintZoneFrame::Footprint),
+        ((10, 99, 0), KICAD_11_BACK_90, FootprintZoneFrame::Footprint),
+        ((10, 0, 9), KICAD_10_FRONT_0, FootprintZoneFrame::Board),
+    ] {
+        let name = reference(capture);
+        for (tool, arguments) in [
+            (
+                "set_component_placements",
+                json!({ "placements": [
+                    { "reference": name, "x": 120.0, "y": 140.0, "rotation": 180.0 }
+                ] }),
+            ),
+            (
+                "move_component",
+                json!({ "reference": name, "x": 120.0, "y": 140.0 }),
+            ),
+            (
+                "rotate_component",
+                json!({ "reference": name, "rotation": 180.0 }),
+            ),
+        ] {
+            let held = served_on(version, &[capture], tool, arguments).await;
+            let after = held[0].encode_to_vec();
+            assert_ne!(after, capture, "{version:?} {tool}: it moved");
+            let (expected, ..) = refresh_in(frame, &after, OSCILLATOR).unwrap();
+            assert_eq!(zones(&held[0]), zones(&expected), "{version:?} {tool}");
+            if frame == FootprintZoneFrame::Footprint {
+                assert_eq!(
+                    zones(&held[0]),
+                    zones(&decode(capture)),
+                    "{version:?} {tool}"
+                );
+            }
+        }
+    }
+}
+
+/// #1680: a batch turns KiCad 11's footprint at 90° to the pose of the one at
+/// 30°, with the rule area KiCad itself holds there; and a footprint placed
+/// from the library carries it too.
+#[tokio::test]
+async fn kicad_11_footprints_carry_the_rule_area_kicad_holds() {
+    use serde_json::json;
+    let at_30 = decode(KICAD_11_FRONT_30);
+    let held = served_on(
+        (11, 0, 0),
+        &[KICAD_11_BACK_90, KICAD_11_FRONT_90],
+        "set_component_placements",
+        json!({ "placements": [
+            { "reference": "Y2", "x": 90.0, "y": 90.0, "rotation": 0.0 },
+            { "reference": "Y3", "x": 120.0, "y": 140.0, "rotation": 30.0 },
+        ] }),
+    )
+    .await;
+    assert_eq!(zones(&held[0]), zones(&decode(KICAD_11_BACK_90)));
+    assert_eq!(held[1].position, at_30.position);
+    assert_eq!(zones(&held[1]), zones(&at_30));
+
+    let held = served_on(
+        (11, 0, 0),
+        &[],
+        "place_component",
+        json!({
+            "footprint": library_id(&at_30), "reference": "Y4",
+            "x": 120.0, "y": 140.0, "rotation": 30.0,
+        }),
+    )
+    .await;
+    assert_eq!(zones(&held[0]), zones(&at_30));
 }

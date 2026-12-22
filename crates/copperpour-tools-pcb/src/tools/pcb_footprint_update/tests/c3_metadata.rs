@@ -480,10 +480,7 @@ fn c3_parser_edge_cases_and_malformed_clauses() {
 /// `private_layers`, and `IpcLineStyle::Dash` with no `not_carried` items.
 #[test]
 fn live_placement_carries_c3_metadata() {
-    let carried = CarriedByKiCad {
-        fields_10_0_7: true,
-        net_ties: true,
-    };
+    let carried = CarriedByKiCad::ALL;
 
     let clearance_place = PreparedFootprintPlacement::from_library(
         CLEARANCE_MOD,

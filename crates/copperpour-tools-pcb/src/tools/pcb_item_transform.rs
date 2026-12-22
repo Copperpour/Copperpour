@@ -26,8 +26,9 @@ use copperpour_ipc::proto::kiapi::{
     },
 };
 use copperpour_ipc::transform::{
-    Xform, keep_footprint_text_upright, normalize_deg, rotate_point, transform_board_graphic,
-    transform_board_text_box, transform_footprint_children, transform_zone, within_a_turn,
+    FootprintZoneFrame, Xform, keep_footprint_text_upright, normalize_deg, rotate_point,
+    transform_board_graphic, transform_board_text_box, transform_footprint_children,
+    transform_zone, within_a_turn,
 };
 use copperpour_ipc::types::IpcFootprintPlacement;
 use copperpour_ipc::{IpcFailure, PreflightRefusal};
@@ -457,7 +458,12 @@ impl Item {
     /// or a rounded rectangle, or a footprint holding one, turns by an exact
     /// multiple of 90° only: KiCad 10.0.8 crashes on a text box at 45°, and a
     /// rounded rectangle has no exact form off its axes.
-    fn carry(&mut self, transform: Transform, label: &str) -> Refusal<Option<String>> {
+    fn carry(
+        &mut self,
+        transform: Transform,
+        zone_frame: FootprintZoneFrame,
+        label: &str,
+    ) -> Refusal<Option<String>> {
         let xform = transform.xform();
         let unfit = |result: anyhow::Result<()>| result.err().map(|e| format!("{label}: {e:#}"));
         if transform.degrees().rem_euclid(90.0) != 0.0
@@ -466,7 +472,7 @@ impl Item {
             return Ok(Some(format!("{label}: {why}")));
         }
         let refused = match self {
-            Self::Footprint(footprint) => place(footprint, transform, label)?,
+            Self::Footprint(footprint) => place(footprint, transform, zone_frame, label)?,
             Self::Via(via) => carry_points(vec![&mut via.position], transform, label)?,
             Self::Track(track) => {
                 carry_points(vec![&mut track.start, &mut track.end], transform, label)?
@@ -573,6 +579,8 @@ impl Item {
                         _ => {}
                     }
                 }
+                // KiCad 11 gives a zone child's outline in the footprint's
+                // frame: there the anchor and the other children stand for it.
                 points.extend(children(footprint).flat_map(|child| child.points()));
                 points
             }
@@ -1422,12 +1430,17 @@ fn owned_group_reasons(tree: &SexpNode, targets: &Items) -> Vec<String> {
 /// sent, so every native property round-trips. A target that cannot follow
 /// adds its reason; a destination out of range is the `Err`, once every
 /// target was planned.
-fn plan(targets: &Items, transform: Transform, reasons: &mut Vec<String>) -> Refusal<Items> {
+fn plan(
+    targets: &Items,
+    transform: Transform,
+    zone_frame: FootprintZoneFrame,
+    reasons: &mut Vec<String>,
+) -> Refusal<Items> {
     let mut after = targets.clone();
     let mut out_of_range = None;
     for (id, item) in &mut after {
         let label = item.label(id);
-        match item.carry(transform, &label) {
+        match item.carry(transform, zone_frame, &label) {
             Ok(reason) => reasons.extend(reason),
             Err(refusal) => {
                 out_of_range.get_or_insert(refusal);
@@ -1448,6 +1461,7 @@ fn plan(targets: &Items, transform: Transform, reasons: &mut Vec<String>) -> Ref
 fn place(
     footprint: &mut FootprintInstance,
     transform: Transform,
+    zone_frame: FootprintZoneFrame,
     label: &str,
 ) -> Refusal<Option<String>> {
     let Some(anchor) = footprint.position else {
@@ -1470,7 +1484,7 @@ fn place(
     let mut carried = xforms
         .iter()
         .flatten()
-        .try_for_each(|xform| transform_footprint_children(footprint, xform));
+        .try_for_each(|xform| transform_footprint_children(footprint, xform, zone_frame));
     if transform.degrees() != 0.0 {
         carried = carried
             .and_then(|()| keep_footprint_text_upright(footprint))
@@ -2030,7 +2044,12 @@ fn apply(
         touched,
         grouped,
     } = resolve(client, document, &contents, request, &board)?;
-    let planned = plan(&before, request.transform, &mut reasons);
+    let zone_frame =
+        client.footprint_zone_frame(before.values().filter_map(|item| match item {
+            Item::Footprint(footprint) => Some(footprint.as_ref()),
+            _ => None,
+        }))?;
+    let planned = plan(&before, request.transform, zone_frame, &mut reasons);
     // Every reason about the targets comes before a destination out of range.
     if !reasons.is_empty() {
         return Ok(blocked(TOOL, reasons));
