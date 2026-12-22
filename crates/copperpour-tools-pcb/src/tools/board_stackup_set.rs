@@ -204,10 +204,14 @@ async fn handle_set_board_stackup(
             version.map_or("none".to_string(), |v| v.to_string())
         )));
     }
-    let names: Vec<String> = layers::layers(&tree)
-        .into_iter()
-        .map(|layer| layer.name)
-        .collect();
+    let names: Vec<String> = if tree.find("layers").is_some() {
+        layers::layers(&tree)
+    } else {
+        layers::default_layers()
+    }
+    .into_iter()
+    .map(|layer| layer.name)
+    .collect();
     let current = tree
         .find("setup")
         .and_then(|setup| setup.find("stackup"))
@@ -1072,36 +1076,72 @@ fn indent_before(content: &str, offset: usize) -> &str {
 /// or made the first item of `(setup …)` as KiCad writes it, and `thickness`
 /// as its `(general (thickness …))`. The file's indent and line ends are kept.
 fn edited(board: &str, stack: &Stack, thickness: i64) -> Result<String, String> {
-    let setup = find_block_starts(board, "setup")
-        .into_iter()
-        .next()
-        .ok_or("the board has no (setup …) block")?;
-    let setup_indent = indent_before(board, setup);
-    let unit = if setup_indent.is_empty() {
-        "\t"
-    } else {
-        setup_indent
-    };
     let newline = if board.contains("\r\n") { "\r\n" } else { "\n" };
-    let stack_indent = format!("{setup_indent}{unit}");
-    let block = format_stack(stack, &stack_indent, unit, newline);
+    let setup = find_block_starts(board, "setup").into_iter().next();
+    let layers_block = find_block_starts(board, "layers").into_iter().next();
+    let general_block = find_block_starts(board, "general").into_iter().next();
+
+    let sample_offset = setup.or(layers_block).or(general_block);
+    let block_indent = sample_offset.map_or("\t", |offset| {
+        let indent = indent_before(board, offset);
+        if indent.is_empty() { "\t" } else { indent }
+    });
+    let unit = block_indent;
 
     let mut edits = Vec::new();
-    match direct_children_with_tag(board, "setup", "stackup").first() {
-        Some(&(start, end)) => edits.push(SexpEdit::replace(start, end, block)),
-        None => edits.push(SexpEdit::insert(
-            setup + "(setup".len(),
-            format!("{newline}{stack_indent}{block}"),
-        )),
+    let mut trailing_blocks = String::new();
+
+    if let Some(&(start, end)) = direct_children_with_tag(board, "general", "thickness").first() {
+        edits.push(SexpEdit::replace(
+            start,
+            end,
+            format!("(thickness {})", mm_text(thickness)),
+        ));
+    } else if general_block.is_none() {
+        trailing_blocks += &format!(
+            "{newline}{block_indent}(general{newline}{block_indent}{unit}(thickness {}){newline}{block_indent})",
+            mm_text(thickness)
+        );
+    } else {
+        return Err(
+            "the board has no (general (thickness …)), which KiCad writes on every save"
+                .to_string(),
+        );
     }
-    let &(start, end) = direct_children_with_tag(board, "general", "thickness")
-        .first()
-        .ok_or("the board has no (general (thickness …)), which KiCad writes on every save")?;
-    edits.push(SexpEdit::replace(
-        start,
-        end,
-        format!("(thickness {})", mm_text(thickness)),
-    ));
+
+    if layers_block.is_none() {
+        let default_layers = layers::format_default_layers_block(block_indent, unit, newline);
+        trailing_blocks += &format!("{newline}{block_indent}{default_layers}");
+    }
+
+    let stack_indent = format!("{block_indent}{unit}");
+    let block = format_stack(stack, &stack_indent, unit, newline);
+    if let Some(setup) = setup {
+        match direct_children_with_tag(board, "setup", "stackup").first() {
+            Some(&(start, end)) => edits.push(SexpEdit::replace(start, end, block)),
+            None => edits.push(SexpEdit::insert(
+                setup + "(setup".len(),
+                format!("{newline}{stack_indent}{block}"),
+            )),
+        }
+    } else {
+        trailing_blocks += &format!(
+            "{newline}{block_indent}(setup{newline}{stack_indent}{block}{newline}{block_indent})"
+        );
+    }
+
+    if !trailing_blocks.is_empty() {
+        let close = board
+            .rfind(')')
+            .ok_or("the board has no closing ')' for (kicad_pcb …)")?;
+        let insert_at = board[..close].trim_end().len();
+        edits.push(SexpEdit::replace(
+            insert_at,
+            close,
+            format!("{trailing_blocks}{newline}"),
+        ));
+    }
+
     Ok(apply_edits(board.to_string(), edits))
 }
 
@@ -1773,24 +1813,75 @@ mod tests {
         );
     }
 
-    /// A board without the blocks KiCad always writes is refused untouched.
+    /// A board with a `(general …)` block missing `(thickness …)` is refused untouched,
+    /// while KiCad 10's empty new-project stub (no `(layers)`, `(general)`, or `(setup)`)
+    /// is accepted and round-trips cleanly.
     #[tokio::test]
-    async fn a_board_without_setup_or_thickness_is_refused() {
+    async fn a_general_block_without_thickness_is_refused() {
         let fixture = fixture_text(TWO_LAYER);
-        let (start, _) = direct_children_with_tag(&fixture, "kicad_pcb", "setup")[0];
-        let (from, to) = find_block_with_leading_whitespace(&fixture, start).unwrap();
-        let no_setup = format!("{}{}", &fixture[..from], &fixture[to..]);
         let no_thickness = fixture.replace("\t\t(thickness 1.6)\n", "");
-        for (text, says) in [
-            (no_setup, "no (setup …)"),
-            (no_thickness, "no (general (thickness"),
-        ] {
-            let (_dir, board) = board_from(&text);
-            let body = call(two_layer(&board)).await;
-            assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
-            assert!(body["message"].as_str().unwrap().contains(says), "{body}");
-            assert_eq!(std::fs::read_to_string(&board).unwrap(), text);
-        }
+        let (_dir, board) = board_from(&no_thickness);
+        let body = call(two_layer(&board)).await;
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("no (general (thickness"),
+            "{body}"
+        );
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), no_thickness);
+    }
+
+    #[tokio::test]
+    async fn an_empty_kicad_10_board_gets_default_layers_general_and_stackup() {
+        let stub =
+            "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\"))\n";
+        let (_dir, board) = board_from(stub);
+        let body = call(two_layer(&board)).await;
+        assert_ne!(body["is_error"], true, "{body}");
+        let saved = std::fs::read_to_string(&board).unwrap();
+        let tree = parse_sexp(&saved).unwrap();
+        let copper: Vec<_> = layers::layers(&tree)
+            .into_iter()
+            .filter(|layer| layer.is_copper())
+            .map(|layer| layer.name)
+            .collect();
+        assert_eq!(copper, vec!["F.Cu", "B.Cu"]);
+        assert!(tree.find("setup").and_then(|s| s.find("stackup")).is_some());
+        assert!(
+            tree.find("general")
+                .and_then(|g| g.find("thickness"))
+                .is_some()
+        );
+
+        // A board with (layers) from add_layer but still no (general)/(setup) also succeeds.
+        let four_layer_stub = "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")\n\
+            \t(layers\n\
+            \t\t(0 \"F.Cu\" signal)\n\
+            \t\t(4 \"In1.Cu\" signal)\n\
+            \t\t(6 \"In2.Cu\" signal)\n\
+            \t\t(2 \"B.Cu\" signal)\n\
+            \t\t(1 \"F.Mask\" user)\n\
+            \t\t(3 \"B.Mask\" user)\n\
+            \t\t(5 \"F.SilkS\" user \"F.Silkscreen\")\n\
+            \t\t(7 \"B.SilkS\" user \"B.Silkscreen\")\n\
+            \t\t(13 \"F.Paste\" user)\n\
+            \t\t(15 \"B.Paste\" user)\n\
+            \t)\n\
+            )\n";
+        let (_dir4, board4) = board_from(four_layer_stub);
+        let body4 = call(json!({
+            "board": board4,
+            "copper_layers": vec![json!({"thickness_mm": 0.035}); 4],
+            "dielectrics": [
+                {"type": "prepreg", "thickness_mm": 0.2},
+                {"type": "core", "thickness_mm": 1.0},
+                {"type": "prepreg", "thickness_mm": 0.2},
+            ]
+        }))
+        .await;
+        assert_ne!(body4["is_error"], true, "{body4}");
     }
 
     #[tokio::test]

@@ -55,6 +55,84 @@ pub fn layers(board: &SexpNode) -> Vec<Layer> {
     board.find("layers").map(table_layers).unwrap_or_default()
 }
 
+/// Default `(layers …)` entries KiCad 10 loads for a minimal new-project board
+/// file that omits `(layers …)` (verified with `kicad-cli pcb upgrade --force`
+/// on KiCad 10.0.8).
+pub const KICAD_DEFAULT_LAYERS: &[(i32, &str, &str, Option<&str>)] = &[
+    (0, "F.Cu", "signal", None),
+    (2, "B.Cu", "signal", None),
+    (9, "F.Adhes", "user", Some("F.Adhesive")),
+    (11, "B.Adhes", "user", Some("B.Adhesive")),
+    (13, "F.Paste", "user", None),
+    (15, "B.Paste", "user", None),
+    (5, "F.SilkS", "user", Some("F.Silkscreen")),
+    (7, "B.SilkS", "user", Some("B.Silkscreen")),
+    (1, "F.Mask", "user", None),
+    (3, "B.Mask", "user", None),
+    (17, "Dwgs.User", "user", Some("User.Drawings")),
+    (19, "Cmts.User", "user", Some("User.Comments")),
+    (21, "Eco1.User", "user", Some("User.Eco1")),
+    (23, "Eco2.User", "user", Some("User.Eco2")),
+    (25, "Edge.Cuts", "user", None),
+    (27, "Margin", "user", None),
+    (31, "F.CrtYd", "user", Some("F.Courtyard")),
+    (29, "B.CrtYd", "user", Some("B.Courtyard")),
+    (35, "F.Fab", "user", None),
+    (33, "B.Fab", "user", None),
+    (39, "User.1", "user", None),
+    (41, "User.2", "user", None),
+    (43, "User.3", "user", None),
+    (45, "User.4", "user", None),
+];
+
+/// KiCad 10's default layer table for an empty new-project board.
+pub fn default_layers() -> Vec<Layer> {
+    KICAD_DEFAULT_LAYERS
+        .iter()
+        .map(|&(id, name, kind, user_name)| Layer {
+            id,
+            name: name.to_string(),
+            kind: kind.to_string(),
+            user_name: user_name.map(str::to_string),
+        })
+        .collect()
+}
+
+/// Format KiCad 10's default `(layers …)` block using `indent`, `unit`, and `newline`.
+pub fn format_default_layers_block(indent: &str, unit: &str, newline: &str) -> String {
+    let entry_indent = format!("{newline}{indent}{unit}");
+    let mut out = String::from("(layers");
+    for &(id, name, kind, user_name) in KICAD_DEFAULT_LAYERS {
+        match user_name {
+            Some(label) => {
+                out += &format!("{entry_indent}({id} \"{name}\" {kind} \"{label}\")");
+            }
+            None => {
+                out += &format!("{entry_indent}({id} \"{name}\" {kind})");
+            }
+        }
+    }
+    out += &format!("{newline}{indent})");
+    out
+}
+
+/// Insert KiCad 10's default `(layers …)` block before the closing `)` of a
+/// board file that omits `(layers …)`, preserving line endings.
+pub fn insert_default_layers_block(content: &str) -> Option<String> {
+    let close = content.rfind(')')?;
+    let newline = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let before_close = content[..close].trim_end();
+    let block = format_default_layers_block("\t", "\t", newline);
+    Some(format!(
+        "{before_close}{newline}\t{block}{newline}){}",
+        &content[close + 1..]
+    ))
+}
+
 /// The entries of a parsed `(layers …)` table itself.
 pub fn table_layers(node: &SexpNode) -> Vec<Layer> {
     node.children()
@@ -744,5 +822,42 @@ mod tests {
         ] {
             assert_eq!(read(graphic), Err(reason.to_string()), "{graphic}");
         }
+    }
+
+    /// Whole-table check against the exact `(layers …)` block KiCad 10 writes
+    /// when saving an empty new-project stub with `kicad-cli pcb upgrade --force`.
+    #[test]
+    fn default_layers_block_matches_kicad_10_stub_save() {
+        let expected = "\
+(layers
+\t\t(0 \"F.Cu\" signal)
+\t\t(2 \"B.Cu\" signal)
+\t\t(9 \"F.Adhes\" user \"F.Adhesive\")
+\t\t(11 \"B.Adhes\" user \"B.Adhesive\")
+\t\t(13 \"F.Paste\" user)
+\t\t(15 \"B.Paste\" user)
+\t\t(5 \"F.SilkS\" user \"F.Silkscreen\")
+\t\t(7 \"B.SilkS\" user \"B.Silkscreen\")
+\t\t(1 \"F.Mask\" user)
+\t\t(3 \"B.Mask\" user)
+\t\t(17 \"Dwgs.User\" user \"User.Drawings\")
+\t\t(19 \"Cmts.User\" user \"User.Comments\")
+\t\t(21 \"Eco1.User\" user \"User.Eco1\")
+\t\t(23 \"Eco2.User\" user \"User.Eco2\")
+\t\t(25 \"Edge.Cuts\" user)
+\t\t(27 \"Margin\" user)
+\t\t(31 \"F.CrtYd\" user \"F.Courtyard\")
+\t\t(29 \"B.CrtYd\" user \"B.Courtyard\")
+\t\t(35 \"F.Fab\" user)
+\t\t(33 \"B.Fab\" user)
+\t\t(39 \"User.1\" user)
+\t\t(41 \"User.2\" user)
+\t\t(43 \"User.3\" user)
+\t\t(45 \"User.4\" user)
+\t)";
+        let rendered = format_default_layers_block("\t", "\t", "\n");
+        assert_eq!(rendered, expected);
+        let parsed = table_layers(&parse_sexp(&rendered).unwrap());
+        assert_eq!(parsed, default_layers());
     }
 }
