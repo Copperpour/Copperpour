@@ -820,3 +820,100 @@ async fn a_schematic_alias_does_not_hide_its_project_worksheet() {
     assert_eq!(fs::read_link(&alias).unwrap(), sheet.path);
     assert_eq!(fs::read_dir(other.path()).unwrap().count(), 1);
 }
+
+#[tokio::test]
+async fn library_symbol_graphic_text_is_measured_in_page_fit() {
+    // Minimal KiCad 10 sheet with a library symbol carrying vertical graphic
+    // text stored in tenths of a degree (same shape as RF_Module:ESP32-S3-WROOM-1).
+    let make = |sym_x: f64, sym_y: f64, extra: &str| {
+        format!(
+            r#"(kicad_sch
+  (version 20250114)
+  (generator "eeschema")
+  (generator_version "10.0")
+  (uuid "00000000-0000-0000-0000-000000000001")
+  (paper "A4")
+  (lib_symbols
+    (symbol "Test:Mod"
+      (in_bom yes) (on_board yes)
+      (property "Reference" "U" (at 0 10 0) (effects (font (size 1.27 1.27))))
+      (property "Value" "Mod" (at 0 -10 0) (effects (font (size 1.27 1.27))))
+      (symbol "Mod_0_1"
+        (rectangle (start -5.08 5.08) (end 5.08 -5.08) (stroke (width 0.254) (type default)) (fill (type background)))
+        (text "PSRAM" (at 2.54 1.27 900) (effects (font (size 1.27 1.27))))
+        {extra}
+      )
+    )
+  )
+  (symbol (lib_id "Test:Mod") (at {sym_x} {sym_y} 0) (unit 1) (in_bom yes) (on_board yes) (uuid "00000000-0000-0000-0000-000000000010")
+    (property "Reference" "U1" (at {sym_x} 38.1 0) (effects (font (size 1.27 1.27))))
+    (property "Value" "Mod" (at {sym_x} 63.5 0) (effects (font (size 1.27 1.27))))
+  )
+)"#
+        )
+    };
+
+    let sheet = Sheet::new(CUSTOM).await;
+    // 1. Inside frame: fits is true with complete coverage (previously fits: null).
+    let clear_path = sheet.dir.path().join("lib_text_clear.kicad_sch");
+    fs::write(&clear_path, make(50.8, 50.8, "")).unwrap();
+    let body = body_of(&sheet.call(&clear_path).await);
+    assert_complete(&body, 1, true);
+
+    // 2. Library graphic text extending past the right frame reports overflow.
+    let overflow_path = sheet.dir.path().join("lib_text_overflow.kicad_sch");
+    fs::write(
+        &overflow_path,
+        make(
+            260.0,
+            50.8,
+            r#"(text "WIDE_LABEL_TEXT" (at 28.0 0 0) (effects (font (size 1.27 1.27))))"#,
+        ),
+    )
+    .unwrap();
+    let body = body_of(&sheet.call(&overflow_path).await);
+    assert_eq!(body["fits"], false, "{body}");
+    assert_eq!(body["coverage_complete"], true, "{body}");
+
+    // 3. Unsupported non-quarter-turn angle or text_box remains unmeasured (fits: null).
+    for extra in [
+        r#"(text "DIAG" (at 0 0 450) (effects (font (size 1.27 1.27))))"#,
+        r#"(text_box "BOX" (at 0 0 0) (size 5 5) (effects (font (size 1.27 1.27))))"#,
+    ] {
+        let unmeasured_path = sheet.dir.path().join("lib_text_unmeasured.kicad_sch");
+        fs::write(&unmeasured_path, make(50.8, 50.8, extra)).unwrap();
+        let body = body_of(&sheet.call(&unmeasured_path).await);
+        assert_eq!(body["fits"], Value::Null, "{body}");
+        assert_eq!(body["coverage_complete"], false, "{body}");
+        assert_eq!(
+            body["unmeasured"][0]["reason"], "library_symbol_graphic_text_not_measured",
+            "{body}"
+        );
+    }
+
+    // 4. Non-default project text pen must gate library graphic text as unmeasured.
+    let pen_dir = tempfile::tempdir().unwrap();
+    let pen_sheet = pen_dir.path().join("lib_text_pen.kicad_sch");
+    let hidden_fields = make(50.8, 50.8, "")
+        .replace(
+            r#"(property "Reference" "U1" (at 50.8 38.1 0) (effects (font (size 1.27 1.27))))"#,
+            r#"(property "Reference" "U1" (at 50.8 38.1 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        )
+        .replace(
+            r#"(property "Value" "Mod" (at 50.8 63.5 0) (effects (font (size 1.27 1.27))))"#,
+            r#"(property "Value" "Mod" (at 50.8 63.5 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        );
+    fs::write(&pen_sheet, hidden_fields).unwrap();
+    fs::write(
+        pen_dir.path().join("lib_text_pen.kicad_pro"),
+        r#"{"schematic":{"drawing":{"default_line_thickness":0.3}}}"#,
+    )
+    .unwrap();
+    let body = body_of(&sheet.call(&pen_sheet).await);
+    assert_eq!(body["fits"], Value::Null, "{body}");
+    assert_eq!(body["coverage_complete"], false, "{body}");
+    assert_eq!(
+        body["unmeasured"][0]["reason"], "project_text_pen_not_measured",
+        "{body}"
+    );
+}

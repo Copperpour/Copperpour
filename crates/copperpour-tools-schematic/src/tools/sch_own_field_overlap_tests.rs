@@ -488,3 +488,36 @@ async fn own_field_hides_non_drawn_pins_and_discloses_unmeasured_pins() {
         );
     }
 }
+
+#[tokio::test]
+async fn own_field_measures_library_symbol_graphic_text_without_unresolved_gap() {
+    let with_text = PIN.replacen(
+        "(symbol \"R_0_1\"",
+        "(symbol \"R_0_1\"\n\t\t\t\t(text \"PSRAM\" (at 0 0 900) (effects (font (size 1.27 1.27))))",
+        1,
+    );
+    assert_ne!(with_text, PIN);
+    let body = served_overlaps(with_text.as_bytes()).await;
+    assert_eq!(
+        body["field_own_overlap_unresolved"],
+        json!([]),
+        "measurable library graphic text must not mark symbol geometry unresolved: {body}"
+    );
+
+    // Moving Reference directly onto the library graphic text (well outside the
+    // resistor body/pins) must report field_own_body_overlap.
+    let with_offset_text = PIN.replacen(
+        "(symbol \"R_0_1\"",
+        "(symbol \"R_0_1\"\n\t\t\t\t(text \"PSRAM\" (at 10.16 0 0) (effects (font (size 1.27 1.27))))",
+        1,
+    );
+    let overlapped = with_offset_text.replacen(FIELD_ANCHOR, "(at 86.36 50.8 0)", 1);
+    assert_ne!(overlapped, with_offset_text);
+    let body = served_overlaps(overlapped.as_bytes()).await;
+    assert!(
+        findings(&body)
+            .iter()
+            .any(|f| f["type"] == "field_own_body_overlap" && f["a"]["field"] == "Reference"),
+        "Reference overlapping library graphic text must be reported: {body}"
+    );
+}

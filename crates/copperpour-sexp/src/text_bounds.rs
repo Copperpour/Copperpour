@@ -579,6 +579,104 @@ pub fn check_text_extent(node: &SexpNode, extent: &TextExtent) -> Result<(), &'s
     checked_text(&extent.text, node)
 }
 
+/// Ink bounds in mm of a graphic `(text …)` item inside a library symbol,
+/// placed through `transform`.
+///
+/// KiCad stores library-symbol graphic text rotation in tenths of a degree
+/// (e.g. `900` for 90°). Returns `Ok(None)` when the text is private, hidden,
+/// or whitespace-only, and `Err(reason)` when the text uses an unmeasured
+/// style, non-quarter-turn angle, multiline text, markup, or variable.
+pub fn library_text_bounds(
+    node: &SexpNode,
+    transform: PinTransform,
+) -> Result<Option<SymbolBounds>, &'static str> {
+    if node.head() != Some("text") {
+        return Err("library_symbol_graphic_text_not_measured");
+    }
+    if matches!(node.get(1), Some(SexpNode::Atom(a)) if a == "private")
+        || flag(node, "hide")
+        || node.find("effects").is_some_and(|e| flag(e, "hide"))
+    {
+        return Ok(None);
+    }
+    let raw = match node.get(1) {
+        Some(SexpNode::Str(text)) => text,
+        _ => return Err("library_symbol_graphic_text_not_measured"),
+    };
+    let text = unescape(raw);
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    checked_text(&text, node)?;
+    if ["~{", "^{", "_{"]
+        .iter()
+        .any(|markup| text.contains(markup))
+    {
+        return Err("unsupported_markup");
+    }
+    let (x, y, raw_angle) = parse_at(node).ok_or("invalid_text_geometry")?;
+    if ![x, y, raw_angle].into_iter().all(f64::is_finite) {
+        return Err("invalid_text_geometry");
+    }
+    // KiCad library symbol graphic text stores rotation in tenths of a degree
+    // and treats any non-zero quarter-turn (900, 1800, 2700) as vertical (90°).
+    if (raw_angle / 900.0).fract().abs() > 1e-9 {
+        return Err("library_symbol_graphic_text_not_measured");
+    }
+    let lib_angle = if raw_angle.rem_euclid(3600.0) == 0.0 {
+        0.0
+    } else {
+        90.0
+    };
+    let style = TextStyle::of(node);
+    let drawn = Drawn::of(&text);
+    let anchor = transform_pin(x, y, transform);
+    let drawn_vertical = (lib_angle == 90.0) != is_vertical(transform.rotation_deg);
+    let flip = |j: Justify| match j {
+        Justify::Start => Justify::End,
+        Justify::Center => Justify::Center,
+        Justify::End => Justify::Start,
+    };
+    // Horizontal justify follows the transformed baseline direction, keeping text upright.
+    let baseline_dir = placed(turn((1.0, 0.0), lib_angle), transform);
+    let flip_h = if drawn_vertical {
+        baseline_dir.1 > 0.0
+    } else {
+        baseline_dir.0 < 0.0
+    };
+    let eff_h = if flip_h {
+        flip(style.horizontal)
+    } else {
+        style.horizontal
+    };
+    // Vertical justify stays upright under pure rotations (det > 0) and mirrors
+    // under reflections (det < 0) per KiCad's LIB_TEXT::Plot transform rules.
+    let (a11, a21) = placed((1.0, 0.0), transform);
+    let (a12, a22) = placed((0.0, 1.0), transform);
+    let det = a11 * a22 - a12 * a21;
+    let flip_v = det < 0.0
+        && if drawn_vertical {
+            a11 < -0.5
+        } else {
+            a12.abs() > 0.5 || a22 < -0.5
+        };
+    let eff_v = if flip_v {
+        flip(style.vertical)
+    } else {
+        style.vertical
+    };
+    let oriented = TextStyle {
+        horizontal: eff_h,
+        vertical: eff_v,
+        ..style
+    };
+    let mut bounds = oriented.drawn(&drawn, eff_v);
+    if drawn_vertical {
+        bounds = turned(bounds, 90.0);
+    }
+    Ok(Some(moved(bounds, anchor.0, anchor.1, 0.0)))
+}
+
 /// Plot a non-symbol field at its saved position. The offset is used for
 /// global labels, whose fields follow the same offset as their main text.
 pub fn saved_field_bounds(
@@ -1749,5 +1847,261 @@ mod tests {
         // A stroke of 1.27/5 against one of the 0.1524 default line.
         let widened = length(" (bold yes)") - length("");
         assert!((widened - (1.27 / 5.0 - 0.1524)).abs() < 1e-6, "{widened}");
+    }
+
+    #[test]
+    fn library_text_bounds_match_kicad_10_svg_oracle() {
+        // Ground-truth stroked-text bboxes (relative to transformed anchor) from
+        // `kicad-cli sch export svg --exclude-drawing-sheet` (KiCad 10.0.8) for
+        // `(text "ABCdg" (at 2.54 1.27 A) (effects (font (size 1.27 1.27)) ...))`.
+        // Each tuple: (raw_angle, justify, sym_rot, mirror_x, mirror_y, expected_dx0, dx1, dy0, dy1)
+        // where expected values are the SVG stroke extents padded by half pen (0.0762 mm).
+        let half_pen = DEFAULT_LINE_WIDTH_MM / 2.0;
+        type OracleCase = (i32, &'static str, f64, bool, bool, (f64, f64, f64, f64));
+        let cases: &[OracleCase] = &[
+            // A=0: top/bottom across 0, 180, 270, mirror x, mirror y, 90 + mirror y
+            (
+                0,
+                "top",
+                0.0,
+                false,
+                false,
+                (-2.8424, 2.6609, 0.0524, 1.7458),
+            ),
+            (
+                0,
+                "top",
+                180.0,
+                false,
+                false,
+                (-2.8424, 2.6609, 0.0524, 1.7458),
+            ),
+            (
+                0,
+                "top",
+                270.0,
+                false,
+                false,
+                (0.0524, 1.7458, -2.6610, 2.8423),
+            ),
+            (
+                0,
+                "top",
+                0.0,
+                true,
+                false,
+                (-2.8424, 2.6609, -1.4335, 0.2599),
+            ),
+            (
+                0,
+                "top",
+                90.0,
+                false,
+                true,
+                (0.0524, 1.7458, -2.6610, 2.8423),
+            ),
+            (
+                0,
+                "bottom",
+                180.0,
+                false,
+                false,
+                (-2.8424, 2.6609, -1.4335, 0.2599),
+            ),
+            (
+                0,
+                "bottom",
+                270.0,
+                false,
+                false,
+                (-1.4335, 0.2599, -2.6610, 2.8423),
+            ),
+            (
+                0,
+                "bottom",
+                90.0,
+                false,
+                true,
+                (-1.4335, 0.2599, -2.6610, 2.8423),
+            ),
+            // A=900: top/bottom across 0, 90, 180, 90 + mirror x, 0 + mirror y
+            (
+                900,
+                "top",
+                0.0,
+                false,
+                false,
+                (0.0524, 1.7458, -2.6610, 2.8423),
+            ),
+            (
+                900,
+                "top",
+                90.0,
+                false,
+                false,
+                (-2.8424, 2.6609, 0.0524, 1.7458),
+            ),
+            (
+                900,
+                "top",
+                180.0,
+                false,
+                false,
+                (0.0524, 1.7458, -2.6610, 2.8423),
+            ),
+            (
+                900,
+                "top",
+                90.0,
+                true,
+                false,
+                (-2.8424, 2.6609, -1.4335, 0.2599),
+            ),
+            (
+                900,
+                "top",
+                0.0,
+                false,
+                true,
+                (-1.4335, 0.2599, -2.6610, 2.8423),
+            ),
+            (
+                900,
+                "bottom",
+                90.0,
+                true,
+                false,
+                (-2.8424, 2.6609, 0.0524, 1.7458),
+            ),
+            // A=1800 and A=2700: KiCad plots all non-zero quarter-turns identically to 900
+            (
+                1800,
+                "",
+                0.0,
+                false,
+                false,
+                (-0.6905, 1.0029, -2.6610, 2.8423),
+            ),
+            (
+                1800,
+                "left",
+                0.0,
+                false,
+                false,
+                (-0.6905, 1.0029, -5.7245, -0.2212),
+            ),
+            (
+                1800,
+                "right",
+                90.0,
+                false,
+                false,
+                (0.2211, 5.7244, -0.6905, 1.0029),
+            ),
+            (
+                2700,
+                "",
+                0.0,
+                false,
+                false,
+                (-0.6905, 1.0029, -2.6610, 2.8423),
+            ),
+            (
+                2700,
+                "left",
+                0.0,
+                false,
+                false,
+                (-0.6905, 1.0029, -5.7245, -0.2212),
+            ),
+            (
+                2700,
+                "right",
+                0.0,
+                false,
+                false,
+                (-0.6905, 1.0029, 0.4025, 5.9058),
+            ),
+            (
+                2700,
+                "left bottom",
+                270.0,
+                false,
+                true,
+                (-5.9059, -0.4026, 0.0524, 1.7458),
+            ),
+        ];
+        for &(angle, just, rot, mx, my, (ex0, ex1, ey0, ey1)) in cases {
+            let j = if just.is_empty() {
+                String::new()
+            } else {
+                format!(" (justify {just})")
+            };
+            let src = format!(
+                r#"(text "ABCdg" (at 2.54 1.27 {angle}) (effects (font (size 1.27 1.27)){j}))"#
+            );
+            let node = parse_sexp(&src).unwrap();
+            let t = PinTransform {
+                comp_x: 50.8,
+                comp_y: 50.8,
+                rotation_deg: rot,
+                mirror_x: mx,
+                mirror_y: my,
+            };
+            let anchor = transform_pin(2.54, 1.27, t);
+            let got = library_text_bounds(&node, t).unwrap().unwrap();
+            let rel = (
+                got.min_x - anchor.0,
+                got.max_x - anchor.0,
+                got.min_y - anchor.1,
+                got.max_y - anchor.1,
+            );
+            let exp = (
+                ex0 - half_pen,
+                ex1 + half_pen,
+                ey0 - half_pen,
+                ey1 + half_pen,
+            );
+            let err = (rel.0 - exp.0)
+                .abs()
+                .max((rel.1 - exp.1).abs())
+                .max((rel.2 - exp.2).abs())
+                .max((rel.3 - exp.3).abs());
+            assert!(
+                err < 0.02,
+                "angle={angle} just={just:?} rot={rot} mx={mx} my={my}: got={rel:?} exp={exp:?} err={err:.4}"
+            );
+        }
+
+        let t0 = PinTransform {
+            comp_x: 50.8,
+            comp_y: 50.8,
+            rotation_deg: 0.0,
+            mirror_x: false,
+            mirror_y: false,
+        };
+        // Private/hidden text draws no ink; non-quarter-turn angle and markup are rejected.
+        let hidden = parse_sexp(
+            r#"(text "HIDDEN" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        )
+        .unwrap();
+        assert_eq!(library_text_bounds(&hidden, t0), Ok(None));
+        let diag =
+            parse_sexp(r#"(text "DIAG" (at 0 0 450) (effects (font (size 1.27 1.27))))"#).unwrap();
+        assert_eq!(
+            library_text_bounds(&diag, t0),
+            Err("library_symbol_graphic_text_not_measured")
+        );
+        for marked in ["~{EN}", "x^{2}", "V_{cc}"] {
+            let node = parse_sexp(&format!(
+                r#"(text "{marked}" (at 0 0 0) (effects (font (size 1.27 1.27))))"#
+            ))
+            .unwrap();
+            assert_eq!(
+                library_text_bounds(&node, t0),
+                Err("unsupported_markup"),
+                "{marked}"
+            );
+        }
     }
 }

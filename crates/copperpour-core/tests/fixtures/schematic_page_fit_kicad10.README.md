@@ -120,3 +120,23 @@ right frame at x = 285.0022. All distances are in millimetres.
 | −18.49, 64 | Circle centre `(176.455, 165.6)` is 0.6821 from the corner, inside the outer radius of 0.7112. | Only the circle's stroke enters the title block. |
 | −18.58, 64 | Centre `(176.365, 165.6)` is 0.7562 from the corner. | The bounding box overlaps but the ink clears it. |
 | 87.63, 0 | The stem ends at x = 285.75. Its round cap reaches 285.8262. | Right overflow 0.824. |
+
+## Library-symbol graphic text
+
+Plotted with KiCad 10.0.8 using `kicad-cli sch export svg --exclude-drawing-sheet` on a
+symbol containing `(text "ABCdg" (at 2.54 1.27 A) (effects (font (size 1.27 1.27)) …))`
+across all 432 combinations of `A ∈ {0, 900, 1800, 2700}`, all 9 horizontal/vertical
+justifications, and all 12 symbol transforms (0°/90°/180°/270° × none/`mirror x`/`mirror
+y`). KiCad stores library-symbol graphic text rotation in tenths of a degree and plots
+every non-zero quarter-turn (`900`, `1800`, `2700`) identically to vertical `90°`,
+keeping vertical justification upright under pure rotations and mirroring it under
+reflections:
+
+| `A` | Justify | Symbol transform | KiCad SVG relative bbox `(dx0, dx1, dy0, dy1)` (mm) |
+| --- | --- | --- | --- |
+| `0` | `top` | `180°` | `(-2.8424, +2.6609, +0.0524, +1.7458)` |
+| `0` | `top` | `90° + mirror y` | `(+0.0524, +1.7458, -2.6610, +2.8423)` |
+| `900` | `top` | `90° + mirror x` | `(-2.8424, +2.6609, -1.4335, +0.2599)` |
+| `1800` | `left` | `0°` | `(-0.6905, +1.0029, -5.7245, -0.2212)` |
+| `2700` | `right` | `0°` | `(-0.6905, +1.0029, +0.4025, +5.9058)` |
+| `2700` | `left bottom` | `270° + mirror y` | `(-5.9059, -0.4026, +0.0524, +1.7458)` |
