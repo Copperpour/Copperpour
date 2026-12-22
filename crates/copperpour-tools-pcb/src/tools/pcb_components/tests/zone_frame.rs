@@ -1,6 +1,7 @@
 //! A footprint's zones and `(point …)`s in the closed board file (#1754):
 //! KiCad 10 writes them in board coordinates, so they go where the footprint
-//! goes; since board version 20260616 only a zone's fills are.
+//! goes; since board version 20260616 only a zone's fills are. A flip takes
+//! the points along, on a KiCad 10 board to the other side's layer (#1763).
 
 use super::library_ipc::library_fixture;
 use super::*;
@@ -14,6 +15,9 @@ const AFTER: &str = include_str!(
 );
 const PLACED: &str = include_str!(
     "../../../../../copperpour-core/tests/fixtures/closed_board_footprint_zones/placed.kicad_pcb"
+);
+const FLIPPED: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/closed_board_footprint_zones/flipped.kicad_pcb"
 );
 const RULE_AREAS_10: &str = include_str!(
     "../../../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/footprint_rule_areas_kicad10.kicad_pcb"
@@ -34,6 +38,7 @@ struct Children {
     outlines: Coordinates,
     fills: Coordinates,
     points: Coordinates,
+    point_layers: Vec<String>,
 }
 
 fn coordinates(node: &SexpNode, out: &mut Coordinates) {
@@ -58,6 +63,7 @@ fn children(board: &str, reference: &str) -> Children {
         outlines: Vec::new(),
         fills: Vec::new(),
         points: Vec::new(),
+        point_layers: Vec::new(),
     };
     for zone in footprint.find_all("zone") {
         for outline in zone.find_all("polygon") {
@@ -69,6 +75,9 @@ fn children(board: &str, reference: &str) -> Children {
     }
     for point in footprint.find_all("point") {
         coordinates(point, &mut found.points);
+        found
+            .point_layers
+            .push(point.find_str("layer").unwrap().to_string());
     }
     found
 }
@@ -83,6 +92,7 @@ fn close(a: &Coordinates, b: &Coordinates) -> bool {
 
 fn assert_same(got: &Children, kicad: &Children, what: &str) {
     assert_eq!(got.placement, kicad.placement, "{what}: placement");
+    assert_eq!(got.point_layers, kicad.point_layers, "{what}: point layer");
     for (kind, got, kicad) in [
         ("outline", &got.outlines, &kicad.outlines),
         ("fill", &got.fills, &kicad.fills),
@@ -327,5 +337,126 @@ async fn place_component_puts_zones_and_points_at_the_footprint() {
                 assert_eq!(got.points, own, "{reference} on {version}");
             }
         }
+    }
+}
+
+/// `flip_component` mirrors a footprint's points and moves them to the other
+/// side's layer as KiCad 10.0.9 does (`FLIPPED`), from either side.
+#[tokio::test]
+async fn flip_component_mirrors_points_as_in_kicad() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("b.kicad_pcb");
+    std::fs::write(&path, BEFORE).unwrap();
+    for (reference, layer, point_layer) in [
+        ("S1", "B.Cu", "B.Fab"),
+        ("S2", "F.Cu", "F.Fab"),
+        ("S3", "B.Cu", "B.Fab"),
+    ] {
+        let args =
+            json!({ "board": path.to_string_lossy(), "reference": reference, "layer": layer });
+        let result = handle_flip_component(&args, &test_ctx()).await.unwrap();
+        assert!(!result.is_error, "{reference}: {:?}", result.content);
+
+        let kicad = children(FLIPPED, reference);
+        assert_eq!(kicad.point_layers, [point_layer], "{reference}");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_same(&children(&written, reference), &kicad, reference);
+    }
+}
+
+/// On a KiCad 10.99 board a point is in the footprint's frame, so the flip
+/// mirrors it about 0. On the board that is the mirror image about the
+/// footprint, as on a KiCad 10 one. Its layer stays: `PCB_POINT::Flip` in
+/// KiCad's `master` changes it only for a point no footprint owns.
+#[test]
+fn a_10_99_boards_points_are_mirrored_in_the_footprints_frame() {
+    for reference in ["J1", "U2", "P2"] {
+        let on_board = |found: &Children| {
+            let (x, y, rotation) = found.placement;
+            let (px, py) = found.points[0];
+            copperpour_sexp::geometry::transform_pad(px, py, x, y, rotation)
+        };
+        let before = children(POINTS_10_99, reference);
+        let (updated, changed) =
+            prepare_closed_board_footprint_side(POINTS_10_99, reference, None, "B.Cu").unwrap();
+        assert!(changed);
+        let after = children(&updated, reference);
+        assert_eq!(after.point_layers, ["F.Fab"], "{reference}");
+        let (x, y) = before.points[0];
+        assert_eq!(after.points, [(x, -y)], "{reference}");
+        let (x, y) = on_board(&before);
+        assert!(
+            close(
+                &vec![on_board(&after)],
+                &vec![(x, 2.0 * before.placement.1 - y)]
+            ),
+            "{reference}: {after:?}"
+        );
+    }
+}
+
+/// `place_component` on `B.Cu` puts a library point where KiCad 10.0.9 has it
+/// after the same placement and flip, and on a board of version 20260616
+/// mirrors it in the footprint's frame and keeps its layer.
+#[tokio::test]
+async fn place_component_on_the_back_mirrors_points() {
+    const DIP: &str = "SW_DIP_SPSTx01_Slide_Copal_CHS-01A_W5.08mm_P1.27mm_JPin";
+    let library = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../copperpour-core/tests/fixtures/closed_board_footprint_zones/library")
+        .join(format!("{DIP}.kicad_mod"));
+    for version in ["20260206", "20260616"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let pretty = tmp.path().join("Parts.pretty");
+        std::fs::create_dir_all(&pretty).unwrap();
+        std::fs::copy(&library, pretty.join(format!("{DIP}.kicad_mod"))).unwrap();
+        let board = library_fixture(tmp.path(), "Parts", &pretty);
+        let empty = std::fs::read_to_string(&board).unwrap();
+        let versioned = empty.replacen("(version 20260206)", &format!("(version {version})"), 1);
+        std::fs::write(&board, versioned).unwrap();
+        for reference in ["S1", "S3"] {
+            let (x, y, rotation) = children(FLIPPED, reference).placement;
+            let args = json!({
+                "board": board.to_string_lossy(),
+                "footprint": format!("Parts:{DIP}"),
+                "reference": reference,
+                "x": x, "y": y, "rotation": rotation, "layer": "B.Cu",
+            });
+            let result = handle_place_component(&args, &test_ctx()).await.unwrap();
+            assert!(!result.is_error, "{reference}: {:?}", result.content);
+            let got = children(&std::fs::read_to_string(&board).unwrap(), reference);
+            let mut expected = children(FLIPPED, reference);
+            if version == "20260616" {
+                // The library has it at 2.54/0.
+                expected.points = vec![(2.54, 0.0)];
+                expected.point_layers = vec!["F.Fab".to_string()];
+            }
+            assert_same(&got, &expected, &format!("{reference} on {version}"));
+        }
+    }
+}
+
+/// A point that cannot be mirrored refuses the flip: KiCad writes none of
+/// these.
+#[test]
+fn a_point_that_cannot_be_flipped_is_refused() {
+    for (from, to, named) in [
+        ("(at 72.54 60)", "(at 72.54 oops)", "invalid (at"),
+        ("(at 72.54 60)", "(at 72.54 inf)", "invalid (at"),
+        ("(at 72.54 60)", "(at 72.54 60 90)", "invalid (at"),
+        ("(at 72.54 60)", "", "exactly one direct (at"),
+        (
+            "(at 72.54 60)",
+            "(at 72.54 60) (layer \"F.Fab\")",
+            "exactly one direct (layer",
+        ),
+    ] {
+        let broken = BEFORE.replacen(from, to, 1);
+        assert_ne!(broken, BEFORE);
+        let result = prepare_closed_board_footprint_side(&broken, "S3", None, "B.Cu");
+        assert!(
+            matches!(&result, Err(ClosedBoardError::Unusable(reason)) if reason.contains(named)),
+            "{to}: {}",
+            result.map_or_else(|error| format!("{error:?}"), |_| "written".to_string())
+        );
     }
 }

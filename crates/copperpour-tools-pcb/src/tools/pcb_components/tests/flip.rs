@@ -2,6 +2,15 @@ use super::fallback::{FLIP_FOOTPRINT, spawn_rejecting_kicad};
 use super::*;
 use copperpour_sexp::board::footprint_reference_str;
 
+/// The flip on a KiCad 10 board.
+fn flip_footprint_block(footprint: &str, stack: CopperStack) -> anyhow::Result<String> {
+    super::super::flip_footprint_block(
+        footprint,
+        stack,
+        copperpour_ipc::transform::FootprintZoneFrame::Board,
+    )
+}
+
 fn flip_board(footprints: &[&str], eol: &str) -> String {
     let body = footprints
         .iter()

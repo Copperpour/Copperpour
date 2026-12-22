@@ -457,6 +457,31 @@ pub(super) fn board_zone_frame(board: &str) -> FootprintZoneFrame {
     }
 }
 
+/// `block`, a `(tag x y)` of a footprint's zone or point, at the place `map`
+/// gives for it.
+fn map_coordinate(
+    block: &str,
+    tag: &str,
+    map: impl FnOnce(f64, f64) -> (f64, f64),
+) -> anyhow::Result<String> {
+    let node = copperpour_sexp::parse_sexp(block)?;
+    // Exactly `(tag x y)`: with a list nested in it, a caller's two edits
+    // would overlap.
+    let position = match (
+        node.children().map(<[_]>::len),
+        node.get_f64(1),
+        node.get_f64(2),
+    ) {
+        (Some(3), Some(x), Some(y)) => Some(map(x, y)),
+        _ => None,
+    };
+    let (x, y) = position
+        // Not finite either when the footprint's own placement is not.
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .with_context(|| format!("a footprint's zone or point has an invalid ({tag} ...)"))?;
+    Ok(format_xy(tag, x, y))
+}
+
 /// Take what `footprint` writes in board coordinates along with it, from the
 /// position `from` to `to`, turned by `turn` degrees about `to`: the outlines
 /// and fills of the zones it owns and its `(point …)`s, as
@@ -480,33 +505,16 @@ pub(super) fn move_board_frame_children(
             for offset in find_block_starts(&footprint[start..end], tag) {
                 let (at, close) = find_balanced_block(footprint, start + offset)
                     .with_context(|| format!("unbalanced ({tag} ...) block"))?;
-                let node = copperpour_sexp::parse_sexp(&footprint[at..close])?;
-                // Exactly `(tag x y)`: with a list nested in it, two edits
-                // would overlap.
-                let position = match (
-                    node.children().map(<[_]>::len),
-                    node.get_f64(1),
-                    node.get_f64(2),
-                ) {
-                    (Some(3), Some(x), Some(y)) => Some((x, y)),
-                    _ => None,
-                };
-                let (x, y) = position
-                    .map(|(x, y)| {
-                        copperpour_sexp::geometry::transform_pad(
-                            x - from.0,
-                            y - from.1,
-                            to.0,
-                            to.1,
-                            turn,
-                        )
-                    })
-                    // Not finite either when the footprint's own placement is not.
-                    .filter(|(x, y)| x.is_finite() && y.is_finite())
-                    .with_context(|| {
-                        format!("a footprint's zone or point has an invalid ({tag} ...)")
-                    })?;
-                edits.push(SexpEdit::replace(at, close, format_xy(tag, x, y)));
+                let moved = map_coordinate(&footprint[at..close], tag, |x, y| {
+                    copperpour_sexp::geometry::transform_pad(
+                        x - from.0,
+                        y - from.1,
+                        to.0,
+                        to.1,
+                        turn,
+                    )
+                })?;
+                edits.push(SexpEdit::replace(at, close, moved));
             }
         }
         Ok(())
@@ -906,6 +914,33 @@ fn flip_poly_block(block: &str, stack: CopperStack) -> anyhow::Result<String> {
     ))
 }
 
+/// Mirror a `(point …)` of a footprint at height `root_y` about the
+/// footprint's position, as `FOOTPRINT::Flip` does through `PCB_POINT::Flip`
+/// (`pcbnew/pcb_point.cpp`). KiCad 10.0.9 also moves it to the other side's
+/// layer. KiCad's `master` (`ba4bf2f51f`), which writes
+/// [`FootprintZoneFrame::Footprint`], mirrors it in that frame and keeps its
+/// layer.
+fn flip_point_block(
+    block: &str,
+    root_y: f64,
+    stack: CopperStack,
+    frame: FootprintZoneFrame,
+) -> anyhow::Result<String> {
+    let (axis, other_side) = match frame {
+        FootprintZoneFrame::Board => (root_y, true),
+        FootprintZoneFrame::Footprint => (0.0, false),
+    };
+    let (start, end) = exactly_one_direct_child(block, "point", "at")?;
+    let at = map_coordinate(&block[start..end], "at", |x, y| (x, 2.0 * axis - y))?;
+    let mut edits = vec![SexpEdit::replace(start, end, at)];
+    if other_side {
+        let (start, end) = exactly_one_direct_child(block, "point", "layer")?;
+        let layer = flip_layer_block(&block[start..end], stack)?;
+        edits.push(SexpEdit::replace(start, end, layer));
+    }
+    Ok(apply_edits(block.to_string(), edits))
+}
+
 fn contains_descendant_tag(node: &copperpour_sexp::SexpNode, tag: &str) -> bool {
     node.children().is_some_and(|children| {
         children
@@ -994,26 +1029,31 @@ pub(super) fn refuse_model_a_flip_would_move(block: &str) -> anyhow::Result<()> 
     Ok(())
 }
 
-pub(super) fn flip_footprint_block(footprint: &str, stack: CopperStack) -> anyhow::Result<String> {
+/// Turn `footprint` over to the other side of the board about its own
+/// position. `frame` is the one its board writes its `(point …)`s in
+/// ([`board_zone_frame`]).
+pub(super) fn flip_footprint_block(
+    footprint: &str,
+    stack: CopperStack,
+    frame: FootprintZoneFrame,
+) -> anyhow::Result<String> {
     let root = copperpour_sexp::parse_sexp(footprint)?;
     if root.head() != Some("footprint") {
         anyhow::bail!("expected a footprint root");
     }
     // KiCad 10.99 spells the root placement `(transform ...)`; children stay mirrored as before (#74).
-    let root_placement = if root.find("transform").is_some() {
+    let (root_placement, root_y) = if root.find("transform").is_some() {
         let (start, end) = exactly_one_direct_child(footprint, "footprint", "transform")?;
         let (x, y, angle) = copperpour_sexp::board::footprint_placement(&root)?;
         let flipped = normalize_root_angle(-angle);
-        (
-            start,
-            end,
-            super::footprint_data::format_transform(x, y, flipped),
-        )
+        let placement = super::footprint_data::format_transform(x, y, flipped);
+        ((start, end, placement), y)
     } else {
         let (start, end) = exactly_one_direct_child(footprint, "footprint", "at")?;
         let (x, y, angle, suffix) = at_components(&footprint[start..end])?;
         let flipped = normalize_root_angle(-angle);
-        (start, end, format_at_with_suffix(x, y, flipped, &suffix))
+        let placement = format_at_with_suffix(x, y, flipped, &suffix);
+        ((start, end, placement), y)
     };
     let (root_layer_start, root_layer_end) =
         exactly_one_direct_child(footprint, "footprint", "layer")?;
@@ -1049,6 +1089,7 @@ pub(super) fn flip_footprint_block(footprint: &str, stack: CopperStack) -> anyho
             }
             "fp_poly" => Some(flip_poly_block(block, stack)?),
             "pad" => Some(flip_pad_block(block, stack)?),
+            "point" => Some(flip_point_block(block, root_y, stack, frame)?),
             "model" => {
                 refuse_model_a_flip_would_move(block)?;
                 None
@@ -1228,13 +1269,12 @@ pub(super) fn prepare_closed_board_footprint_side(
         None => CopperStack::new(2),
     }
     .map_err(|error| ClosedBoardError::FlipBlocked(error.to_string()))?;
-    let flipped = flip_footprint_block(block, stack).map_err(|error| {
-        match error.downcast_ref::<FlipLayerError>() {
-            Some(FlipLayerError::InnerLayerNotOnBoard { .. }) => {
-                ClosedBoardError::FlipBlocked(format!("footprint '{reference}': {error:#}"))
-            }
-            _ => ClosedBoardError::Unusable(format!("{error:#}")),
+    let flipped = flip_footprint_block(block, stack, board_zone_frame(content));
+    let flipped = flipped.map_err(|error| match error.downcast_ref::<FlipLayerError>() {
+        Some(FlipLayerError::InnerLayerNotOnBoard { .. }) => {
+            ClosedBoardError::FlipBlocked(format!("footprint '{reference}': {error:#}"))
         }
+        _ => ClosedBoardError::Unusable(format!("{error:#}")),
     })?;
     if footprint_layer(&flipped).map_err(ClosedBoardError::Io)? != target_layer {
         return Err(ClosedBoardError::Unusable(format!(

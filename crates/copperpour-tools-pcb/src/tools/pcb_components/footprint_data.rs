@@ -1424,7 +1424,7 @@ impl PreparedFootprintPlacement {
         if !self.on_back {
             return Ok(board_sexp);
         }
-        flip_footprint_block(&board_sexp, CopperStack::new(2).unwrap()).context(
+        flip_footprint_block(&board_sexp, CopperStack::new(2).unwrap(), frame).context(
             "the footprint cannot be mirrored to B.Cu in the closed board file; place it while \
              the board is open in KiCad 10.0.6 or newer, which flips it natively",
         )
