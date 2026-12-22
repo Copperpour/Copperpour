@@ -3463,16 +3463,6 @@ mod freerouting_tests {
         (temp, body, ses, export.manifest, board)
     }
 
-    /// The unrouted classes are read from the export's own DSN, and only
-    /// those: not `copperpour_class_*`, not lists with other heads (a net
-    /// named with the prefix), not a class outside `network`, and not text in
-    /// a quoted name. A KiCad-native DSN's quote parser line does not hide
-    /// them, nor keywords and prefix in another case, nor `#` and `/* */`
-    /// comments, parentheses in them included: they are skipped as
-    /// Freerouting skips them, while a `#` in a quoted name or in a name after
-    /// `net` stays. A DSN that does not parse
-    /// is refused only when it names an unrouted class; one that is not UTF-8
-    /// only when it declares one.
     /// A left-out class written where the scan finds none is refused, naming
     /// it: Freerouting may still read it.
     #[test]
@@ -3548,6 +3538,16 @@ mod freerouting_tests {
         );
     }
 
+    /// The unrouted classes are read from the export's own DSN, and only
+    /// those: not `copperpour_class_*`, not lists with other heads (a net
+    /// named with the prefix), not a class outside `network`, and not text in
+    /// a quoted name. A KiCad-native DSN's quote parser line does not hide
+    /// them, nor keywords and prefix in another case, nor `#` and `/* */`
+    /// comments, parentheses in them included: they are skipped as
+    /// Freerouting skips them, while a `#` in a quoted name or in a name after
+    /// `net` stays. A DSN that does not parse
+    /// is refused only when it names an unrouted class; one that is not UTF-8
+    /// only when it declares one.
     #[test]
     fn the_exports_unrouted_classes_are_found_in_its_dsn() {
         let board = std::path::Path::new("board.kicad_pcb");

@@ -7637,7 +7637,6 @@ fn dsn_comments_are_blanked_where_freerouting_skips_them() {
         ("(net #A (pins A-1))\n", ""),
         ("(NET #A (pins A-1))\n", ""),
         ("(class\n  #A x)\n", ""),
-        // One name ends the name state, even a name spelled as a keyword.
         // In `network`, a class's nets and a net's pins are all names.
         ("(network (class A B #C /*D 'E #F) # x\n)", "# x"),
         ("(network (class A \"B # )\" #C\n#D (rule # x\n)))", "# x"),
@@ -7645,6 +7644,7 @@ fn dsn_comments_are_blanked_where_freerouting_skips_them() {
         ("(network (net A (order #B-1) (fromto #C-2)))\n", ""),
         ("(network (net #A # x\n))", "# x"),
         ("(structure (class A # x\n))", "# x"),
+        // One name ends the name state, even a name spelled as a keyword.
         ("(net net # )\n(b)", "# )"),
         ("(net via # (\n(b)", "# ("),
         ("(net \"x\" # z\n", "# z"),
