@@ -251,6 +251,10 @@ impl Placed<'_> {
 }
 
 fn centered(field: &SexpNode, angle: f64) -> Option<SexpNode> {
+    probe_field(field, angle, None)
+}
+
+fn probe_field(field: &SexpNode, angle: f64, justify: Option<&str>) -> Option<SexpNode> {
     let SexpNode::List(mut children) = field.clone() else {
         return None;
     };
@@ -260,6 +264,9 @@ fn centered(field: &SexpNode, angle: f64) -> Option<SexpNode> {
         return None;
     };
     effects.retain(|n| n.head() != Some("justify"));
+    if let Some(justify) = justify {
+        effects.push(parse_sexp(&format!("(justify {justify})")).ok()?);
+    }
     Some(SexpNode::List(children))
 }
 
@@ -319,17 +326,35 @@ fn move_field(source: &str, uuid: &str, name: &str, pos: &Position) -> Option<St
     let base = start + p;
     let mut edits = vec![SexpEdit::replace(base + *at, base + *stop, pos.at())];
     let (e, end) = *direct_children_with_tag(prop, "property", "effects").first()?;
-    for (j, k) in direct_children_with_tag(&prop[e..end], "effects", "justify") {
+    let justify_blocks = direct_children_with_tag(&prop[e..end], "effects", "justify");
+    let replacement =
+        (!pos.justify.is_empty()).then(|| format!("(justify {})", pos.justify.join(" ")));
+    for (index, (j, k)) in justify_blocks.iter().enumerate() {
         let (start, end) = (base + e + j, base + e + k);
-        let line_start = source[..start].rfind('\n').map_or(0, |nl| nl + 1);
-        let line_end = source[end..]
-            .find('\n')
-            .map_or(source.len(), |nl| end + nl + 1);
-        if source[line_start..start].trim().is_empty() && source[end..line_end].trim().is_empty() {
-            edits.push(SexpEdit::delete(line_start, line_end));
+        if index == 0
+            && let Some(block) = &replacement
+        {
+            edits.push(SexpEdit::replace(start, end, block.clone()));
         } else {
-            edits.push(SexpEdit::delete(start, end));
+            let line_start = source[..start].rfind('\n').map_or(0, |nl| nl + 1);
+            let line_end = source[end..]
+                .find('\n')
+                .map_or(source.len(), |nl| end + nl + 1);
+            if source[line_start..start].trim().is_empty()
+                && source[end..line_end].trim().is_empty()
+            {
+                edits.push(SexpEdit::delete(line_start, line_end));
+            } else {
+                edits.push(SexpEdit::delete(start, end));
+            }
         }
+    }
+    if justify_blocks.is_empty()
+        && let Some(block) = replacement
+    {
+        let close = base + end - 1;
+        let insert_at = source[..close].trim_end().len();
+        edits.push(SexpEdit::insert(insert_at, format!(" {block}")));
     }
     for (j, k) in direct_children_with_tag(symbol, "symbol", "fields_autoplaced") {
         edits.push(SexpEdit::delete(start + j, start + k));
@@ -816,6 +841,19 @@ fn options(
                 let names = movers.iter().map(|(_, name, _)| *name).collect::<Vec<_>>();
                 let mut candidate = None;
                 let mut labels_neighbour = false;
+                let evaluate = |trial: &str, labels_neighbour: &mut bool| {
+                    parse_sexp(trial).is_ok_and(|after| {
+                        let (clear, neighbour) = clearance(&after, uuid, &names);
+                        *labels_neighbour |= neighbour;
+                        clear
+                            && matches!(
+                                baseline
+                                    .get_or_init(|| LayoutBaseline::new(tree))
+                                    .verdict(&after),
+                                "improved" | "unchanged"
+                            )
+                    })
+                };
                 for side in sides {
                     let cx = (body.min_x + body.max_x) / 2.0;
                     let cy = (body.min_y + body.max_y) / 2.0;
@@ -843,21 +881,66 @@ fn options(
                         positions.push((*idx, pos));
                         trial = next;
                     }
-                    if positions.len() == movers.len()
-                        && parse_sexp(&trial).is_ok_and(|after| {
-                            let (clear, neighbour) = clearance(&after, uuid, &names);
-                            labels_neighbour |= neighbour;
-                            clear
-                                && matches!(
-                                    baseline
-                                        .get_or_init(|| LayoutBaseline::new(tree))
-                                        .verdict(&after),
-                                    "improved" | "unchanged"
-                                )
-                        })
-                    {
+                    if positions.len() == movers.len() && evaluate(&trial, &mut labels_neighbour) {
                         candidate = Some(positions);
                         break;
+                    }
+                    // When a centred stack on the left or right side fails (e.g. a
+                    // shorter Reference floats toward a close neighbour), try
+                    // hugging the body edge with right/left justification (#1745).
+                    if matches!(side, 1 | 3) {
+                        let justify_token = ["right", "left"]
+                            .into_iter()
+                            .find(|token| {
+                                probe_field(movers[0].2, angle, Some(token))
+                                    .and_then(|node| part.measure(&node))
+                                    .is_some_and(|b| {
+                                        if side == 3 {
+                                            b.max_x.abs() <= b.min_x.abs()
+                                        } else {
+                                            b.min_x.abs() <= b.max_x.abs()
+                                        }
+                                    })
+                            })
+                            .unwrap_or(if side == 3 { "right" } else { "left" });
+                        let j_probes: Option<Vec<_>> = movers
+                            .iter()
+                            .map(|(_, _, field)| {
+                                part.measure(&probe_field(field, angle, Some(justify_token))?)
+                            })
+                            .collect();
+                        if let Some(j_probes) = j_probes {
+                            let j_height: f64 =
+                                j_probes.iter().map(|r| r.max_y - r.min_y + GAP_MM).sum();
+                            let mut jy = cy - j_height / 2.0;
+                            let mut j_trial = source.to_owned();
+                            let mut j_positions = Vec::new();
+                            for ((idx, name, _), probe) in movers.iter().zip(&j_probes) {
+                                let x_mm = if side == 3 {
+                                    round_field_coordinate((body.min_x - GAP_MM) - probe.max_x)
+                                } else {
+                                    round_field_coordinate((body.max_x + GAP_MM) - probe.min_x)
+                                };
+                                let pos = Position {
+                                    x_mm,
+                                    y_mm: round_field_coordinate(jy - probe.min_y),
+                                    rotation_degrees: angle,
+                                    justify: vec![justify_token.to_owned()],
+                                };
+                                jy += probe.max_y - probe.min_y + GAP_MM;
+                                let Some(next) = move_field(&j_trial, uuid, name, &pos) else {
+                                    break;
+                                };
+                                j_positions.push((*idx, pos));
+                                j_trial = next;
+                            }
+                            if j_positions.len() == movers.len()
+                                && evaluate(&j_trial, &mut labels_neighbour)
+                            {
+                                candidate = Some(j_positions);
+                                break;
+                            }
+                        }
                     }
                 }
                 if candidate.is_none() && labels_neighbour {
