@@ -3,6 +3,7 @@ mod fallback;
 mod flip;
 mod library_ipc;
 mod pads;
+mod zone_frame;
 
 pub(super) use fallback::fallback_fixture;
 pub(super) use flip::{SHARED_FIRST_UUID, SHARED_SECOND_UUID};

@@ -8,12 +8,13 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::pcb_board::NoLiveBoard;
 use crate::tools::pcb_copper_check;
 use anyhow::Context;
+use copperpour_ipc::transform::FootprintZoneFrame;
 use copperpour_sexp::SexpEdit;
 use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::layers::{CopperStack, FlipLayerError, flip_layer};
 use copperpour_sexp::writer::{
     apply_edits, as_written_into, direct_children_with_tag, edits_as_written_into,
-    find_balanced_block, find_direct_child_blocks, read_consistent_with_stage,
+    find_balanced_block, find_block_starts, find_direct_child_blocks, read_consistent_with_stage,
     write_atomic_if_unchanged,
 };
 use serde_json::json;
@@ -246,6 +247,7 @@ fn prepare_closed_board_footprint_updates(
     }
 
     let index = index_closed_board_footprints(content);
+    let frame = board_zone_frame(content);
     let mut replacements: BTreeMap<FootprintSpan, String> = BTreeMap::new();
     let mut target_poses: HashMap<FootprintSpan, Option<FootprintPose>> = HashMap::new();
     let mut resolved: Vec<(FootprintSpan, Option<FootprintPose>)> =
@@ -263,7 +265,7 @@ fn prepare_closed_board_footprint_updates(
             .get(&span)
             .map(String::as_str)
             .unwrap_or(&content[span.0..span.1]);
-        let (replacement, parsed) = update_footprint_placement_parsed(current_block, update)
+        let (replacement, parsed) = update_footprint_placement_parsed(current_block, update, frame)
             .map_err(|error| ClosedBoardError::Unusable(format!("{error:#}")))?;
         target_poses.insert(
             span,
@@ -435,12 +437,107 @@ pub(super) fn update_footprint_placement(
     footprint: &str,
     update: FootprintPlacementUpdate,
 ) -> anyhow::Result<String> {
-    Ok(update_footprint_placement_parsed(footprint, update)?.0)
+    Ok(update_footprint_placement_parsed(footprint, update, FootprintZoneFrame::Board)?.0)
+}
+
+/// The frame `board`, a `.kicad_pcb`'s text, writes the outline of a zone a
+/// footprint owns, and a footprint's `(point …)`, in. It goes by the file's
+/// version, since no KiCad has the board open.
+pub(super) fn board_zone_frame(board: &str) -> FootprintZoneFrame {
+    let in_footprint_frame = direct_children_with_tag(board, "kicad_pcb", "version")
+        .first()
+        .and_then(|&(start, end)| {
+            copperpour_sexp::parse_sexp(&format!("(kicad_pcb {})", &board[start..end])).ok()
+        })
+        .is_some_and(|root| copperpour_sexp::board::footprint_zones_in_footprint_frame(&root));
+    if in_footprint_frame {
+        FootprintZoneFrame::Footprint
+    } else {
+        FootprintZoneFrame::Board
+    }
+}
+
+/// Take what `footprint` writes in board coordinates along with it, from the
+/// position `from` to `to`, turned by `turn` degrees about `to`: the outlines
+/// and fills of the zones it owns and its `(point …)`s, as
+/// `FOOTPRINT::SetPosition` and `FOOTPRINT::SetOrientation` do
+/// (`pcbnew/footprint.cpp`, 10.0.9). In [`FootprintZoneFrame::Footprint`]
+/// only the fills are in board coordinates.
+pub(super) fn move_board_frame_children(
+    footprint: &str,
+    from: (f64, f64),
+    to: (f64, f64),
+    turn: f64,
+    frame: FootprintZoneFrame,
+) -> anyhow::Result<String> {
+    if from == to && turn % 360.0 == 0.0 {
+        return Ok(footprint.to_string());
+    }
+    let mut edits = Vec::new();
+    // Every `(tag x y)` in the block, wherever it is nested.
+    let mut move_coordinates = |start: usize, end: usize, tags: &[&str]| -> anyhow::Result<()> {
+        for tag in tags {
+            for offset in find_block_starts(&footprint[start..end], tag) {
+                let (at, close) = find_balanced_block(footprint, start + offset)
+                    .with_context(|| format!("unbalanced ({tag} ...) block"))?;
+                let node = copperpour_sexp::parse_sexp(&footprint[at..close])?;
+                // Exactly `(tag x y)`: with a list nested in it, two edits
+                // would overlap.
+                let position = match (
+                    node.children().map(<[_]>::len),
+                    node.get_f64(1),
+                    node.get_f64(2),
+                ) {
+                    (Some(3), Some(x), Some(y)) => Some((x, y)),
+                    _ => None,
+                };
+                let (x, y) = position
+                    .map(|(x, y)| {
+                        copperpour_sexp::geometry::transform_pad(
+                            x - from.0,
+                            y - from.1,
+                            to.0,
+                            to.1,
+                            turn,
+                        )
+                    })
+                    // Not finite either when the footprint's own placement is not.
+                    .filter(|(x, y)| x.is_finite() && y.is_finite())
+                    .with_context(|| {
+                        format!("a footprint's zone or point has an invalid ({tag} ...)")
+                    })?;
+                edits.push(SexpEdit::replace(at, close, format_xy(tag, x, y)));
+            }
+        }
+        Ok(())
+    };
+    let outlines_move = frame == FootprintZoneFrame::Board;
+    for (start, end) in direct_children_with_tag(footprint, "footprint", "zone") {
+        for (child_start, child_end, tag) in
+            direct_children_with_tags(&footprint[start..end], "zone")?
+        {
+            if tag == "filled_polygon" || (tag == "polygon" && outlines_move) {
+                // An arc is `(arc (start …) (mid …) (end …))` among the `(xy …)`s.
+                move_coordinates(
+                    start + child_start,
+                    start + child_end,
+                    &["xy", "start", "mid", "end"],
+                )?;
+            }
+        }
+    }
+    if outlines_move {
+        for (start, end) in direct_children_with_tag(footprint, "footprint", "point") {
+            move_coordinates(start, end, &["at"])?;
+        }
+    }
+    Ok(apply_edits(footprint.to_string(), edits))
 }
 
 fn update_footprint_placement_parsed(
     footprint: &str,
     update: FootprintPlacementUpdate,
+    frame: FootprintZoneFrame,
 ) -> anyhow::Result<(String, copperpour_sexp::SexpNode)> {
     // The root placement is `(at ...)`, or `(transform ...)` in KiCad 10.99 files (#74).
     let at_ranges: Vec<_> = find_direct_child_blocks(footprint, "footprint")
@@ -516,6 +613,13 @@ fn update_footprint_placement_parsed(
             apply_rotation_to_children(&updated, rotation - old_rotation)
         }
     };
+    let updated = move_board_frame_children(
+        &updated,
+        (old_x, old_y),
+        (x, y),
+        rotation - old_rotation,
+        frame,
+    )?;
     let parsed = copperpour_sexp::parse_sexp(&updated)?;
     if parsed.head() != Some("footprint") {
         anyhow::bail!("placement update changed the footprint root");
