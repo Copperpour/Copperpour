@@ -1427,7 +1427,13 @@ pub(super) fn component_overlap_pairs(
 const PIN_TEXT_PEN_MM: f64 = 0.1524;
 const PIN_TEXT_OFFSET_RATIO: f64 = 0.15;
 /// Default KiCad pin symbol diameter (twice the 25 mil decoration radius).
-const PIN_SYMBOL_DIAMETER_MM: f64 = 1.27;
+pub(super) const PIN_SYMBOL_DIAMETER_MM: f64 = 1.27;
+
+/// Whether `SCH_PIN::PlotPinType` stops the stem one pin symbol diameter short
+/// of the body for this graphic style.
+pub(super) fn pin_symbol_shortens_stem(style: &str) -> bool {
+    matches!(style, "inverted" | "inverted_clock" | "edge_clock_high")
+}
 
 /// Wires entering a drawn pin name or number (#842), and the symbols whose
 /// pin text could not all be measured, with why.
@@ -1621,12 +1627,8 @@ fn own_field_pins(
             if pin.number.is_empty() {
                 return None;
             }
-            if matches!(
-                placed_pin_graphic_style(placed, saved, &pin.number)?,
-                "inverted" | "inverted_clock" | "edge_clock_high"
-            ) {
-                // SCH_PIN::PlotPinType stops the stem at the far side of the
-                // decoration. Use the default project pin symbol size.
+            if pin_symbol_shortens_stem(placed_pin_graphic_style(placed, saved, &pin.number)?) {
+                // Use the default project pin symbol size.
                 pin.length -= PIN_SYMBOL_DIAMETER_MM;
             }
             Some(pin)
