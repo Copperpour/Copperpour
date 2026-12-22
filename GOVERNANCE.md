@@ -134,6 +134,12 @@ scoped fix may land while broader expansion is deferred.
   builds every release binary and package and runs the real-KiCad gate,
   without publishing anything. The tag's own run creates a draft release,
   which a maintainer publishes once the written notes replace GitHub's list.
+- Publishing the release triggers `.github/workflows/homebrew-tap.yml`, which
+  verifies the four Unix release tarballs and updates `Formula/copperpour.rb`
+  in `Copperpour/homebrew-tap` using the `HOMEBREW_TAP_TOKEN` secret. The secret
+  belongs to the `homebrew-tap` environment, whose deployment rules admit only
+  `main` and `v*` tags. Never store it as a repository secret, which a workflow on
+  any branch here could read.
 - The pre-release gate is CI, the real-KiCad E2E job, the live IPC tests,
   and an end-to-end benchmark run against the candidate. The benchmark has
   twice found what CI could not; it is a step, not a nicety.

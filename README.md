@@ -330,6 +330,20 @@ For unusual KiCad locations or a custom API socket, see
 [Manual configuration](docs/CONFIGURATION.md).
 
 <details>
+<summary><b>Install with Homebrew</b>: prebuilt binary on <code>PATH</code></summary>
+
+```bash
+brew install copperpour/tap/copperpour
+```
+
+This installs the standalone `copperpour` MCP server from the
+[Copperpour/homebrew-tap](https://github.com/Copperpour/homebrew-tap) tap using the
+published `x86_64` or `aarch64` release tarball for macOS or Linux. Register the
+installed binary as in Step 2 (it lives at `$(brew --prefix)/bin/copperpour`).
+
+</details>
+
+<details>
 <summary><b>Standalone binary</b>: run the server without the KiCad plugin</summary>
 
 The Releases page also has standalone server archives (`copperpour-v<version>-<target>`,

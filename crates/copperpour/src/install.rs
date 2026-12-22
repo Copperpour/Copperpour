@@ -253,9 +253,11 @@ fn legacy_hook_command_tail(hook_name: &str) -> String {
     format!(" skill {hook_name}")
 }
 
-/// `exe`, then the server its PCM launcher runs.
+/// `exe`, then the server its PCM launcher runs and its Homebrew counterpart.
 fn own_executables(exe: &str) -> impl Iterator<Item = String> + use<> {
-    std::iter::once(exe.to_string()).chain(pcm_server_beside(exe))
+    std::iter::once(exe.to_string())
+        .chain(pcm_server_beside(exe))
+        .chain(homebrew_counterpart(exe))
 }
 
 /// Every command an install by one of [`own_executables`] wrote for
@@ -293,9 +295,48 @@ fn registered_exe() -> Result<String> {
 
 pub(crate) fn registered_executable() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
+    if let Some(stable) = homebrew_stable_exe(&exe) {
+        return Ok(stable);
+    }
     Ok(PCM_SERVER_DIR
         .and_then(|dir| pcm_launcher_for(&exe, dir))
         .unwrap_or(exe))
+}
+
+/// The `<prefix>/bin/copperpour` link to register for a Homebrew keg executable.
+/// On Linux `current_exe()` resolves that link to the versioned keg, which
+/// `brew upgrade` removes (#18). `None` unless the link runs this very keg, so an
+/// unlinked keg run directly keeps its own path.
+fn homebrew_stable_exe(exe: &Path) -> Option<PathBuf> {
+    let link = homebrew_link_path(exe)?;
+    (fs::canonicalize(&link).ok()? == fs::canonicalize(exe).ok()?).then_some(link)
+}
+
+/// `<prefix>/bin/copperpour` for `<prefix>/Cellar/copperpour/<version>/bin/copperpour`,
+/// whether or not it exists.
+fn homebrew_link_path(exe: &Path) -> Option<PathBuf> {
+    let bin_dir = exe.parent()?;
+    if exe.file_name()? != "copperpour" || bin_dir.file_name()? != "bin" {
+        return None;
+    }
+    let formula_dir = bin_dir.parent()?.parent()?;
+    let cellar_dir = formula_dir.parent()?;
+    if formula_dir.file_name()? != "copperpour" || cellar_dir.file_name()? != "Cellar" {
+        return None;
+    }
+    Some(cellar_dir.parent()?.join("bin").join("copperpour"))
+}
+
+/// The other path a Homebrew install may have written its hooks with: the link
+/// for a keg, the keg for a link. Linking or unlinking between `init` and
+/// `uninstall` changes which one is registered.
+fn homebrew_counterpart(exe: &str) -> Option<String> {
+    let exe = Path::new(exe);
+    let other = homebrew_link_path(exe).or_else(|| {
+        let keg = fs::canonicalize(exe).ok()?;
+        (homebrew_link_path(&keg)? == exe).then_some(keg)
+    })?;
+    Some(other.to_string_lossy().into_owned())
 }
 
 /// `<plugins>/bin/copperpour` when `exe` is `<plugins>/<server_dir>/copperpour`
@@ -3492,6 +3533,117 @@ mod tests {
         ] {
             assert_eq!(pcm_launcher_for(&exe, dir), None, "{case}");
         }
+    }
+
+    /// Homebrew installs the binary at `<prefix>/Cellar/copperpour/<version>/bin/`
+    /// with a `bin/copperpour` symlink. On Linux `current_exe()` resolves the
+    /// symlink to the versioned keg; `brew upgrade` removes the old keg (#18).
+    /// Registrations must use the stable `<prefix>/bin/copperpour` path, but only
+    /// when that symlink runs this keg (an unlinked keg keeps its Cellar path).
+    #[test]
+    fn homebrew_cellar_paths_map_to_the_stable_bin_symlink() {
+        let temp = TempDir::new().unwrap();
+        let prefix = temp.path();
+
+        // Create a Homebrew-style layout: Cellar + bin symlink.
+        let cellar_bin = prefix.join("Cellar/copperpour/0.21.1/bin");
+        fs::create_dir_all(&cellar_bin).unwrap();
+        let cellar_exe = cellar_bin.join("copperpour");
+        fs::write(&cellar_exe, b"\x7fELF").unwrap();
+
+        let stable_bin = prefix.join("bin");
+        fs::create_dir_all(&stable_bin).unwrap();
+        let stable_exe = stable_bin.join("copperpour");
+
+        // No symlink yet: the stable path does not exist, so fall back.
+        assert_eq!(homebrew_stable_exe(&cellar_exe), None, "no symlink");
+
+        // Create the symlink: now the stable path resolves. Unix only, because
+        // creating one on Windows needs Developer Mode or a privilege.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&cellar_exe, &stable_exe).unwrap();
+            assert_eq!(homebrew_stable_exe(&cellar_exe), Some(stable_exe.clone()));
+
+            let newer_keg = prefix.join("Cellar/copperpour/0.22.0/bin/copperpour");
+            fs::create_dir_all(newer_keg.parent().unwrap()).unwrap();
+            fs::write(&newer_keg, b"\x7fELF").unwrap();
+            assert_eq!(homebrew_stable_exe(&newer_keg), None, "other keg linked");
+        }
+
+        // Wrong binary name in the Cellar.
+        let other_exe = cellar_bin.join("other");
+        fs::write(&other_exe, b"\x7fELF").unwrap();
+        assert_eq!(homebrew_stable_exe(&other_exe), None, "wrong binary name");
+
+        // Wrong formula name.
+        let other_formula = prefix.join("Cellar/other/0.21.1/bin/copperpour");
+        fs::create_dir_all(other_formula.parent().unwrap()).unwrap();
+        fs::write(&other_formula, b"\x7fELF").unwrap();
+        assert_eq!(homebrew_stable_exe(&other_formula), None, "wrong formula");
+
+        // No Cellar directory.
+        let opt_exe = prefix.join("opt/copperpour/bin/copperpour");
+        fs::create_dir_all(opt_exe.parent().unwrap()).unwrap();
+        fs::write(&opt_exe, b"\x7fELF").unwrap();
+        assert_eq!(homebrew_stable_exe(&opt_exe), None, "no Cellar");
+
+        // Missing version directory.
+        let no_version = prefix.join("Cellar/copperpour/bin/copperpour");
+        fs::create_dir_all(no_version.parent().unwrap()).unwrap();
+        fs::write(&no_version, b"\x7fELF").unwrap();
+        assert_eq!(
+            homebrew_stable_exe(&no_version),
+            None,
+            "missing version dir"
+        );
+
+        // Already-stable path (not a Cellar path).
+        assert_eq!(homebrew_stable_exe(&stable_exe), None, "already stable");
+
+        // System path and relative path.
+        assert_eq!(
+            homebrew_stable_exe(Path::new("/usr/bin/copperpour")),
+            None,
+            "system path"
+        );
+        assert_eq!(
+            homebrew_stable_exe(Path::new("copperpour")),
+            None,
+            "relative path"
+        );
+    }
+
+    /// `init` and `uninstall` may run on either side of a `brew link` or
+    /// `brew unlink`, so each removes the hooks the other path wrote.
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_removes_homebrew_hooks_after_a_link_change() {
+        let temp = TempDir::new().unwrap();
+        let prefix = temp.path().canonicalize().unwrap();
+        let settings_path = test_paths(&temp).claude_settings_path();
+        let keg = prefix.join("Cellar/copperpour/0.21.1/bin/copperpour");
+        let link = prefix.join("bin/copperpour");
+        for file in [&keg, &link] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        fs::write(&keg, b"\x7fELF").unwrap();
+        let (keg_str, link_str) = (keg.to_str().unwrap(), link.to_str().unwrap());
+        let event = HOOK_SKILLS[0].event;
+
+        patch_claude_settings(&settings_path, link_str).unwrap();
+        remove_hooks_from_settings(&settings_path, "/usr/bin/copperpour").unwrap();
+        assert!(!handler_commands(&settings_path, event).is_empty());
+        remove_hooks_from_settings(&settings_path, keg_str).unwrap();
+        assert!(
+            handler_commands(&settings_path, event).is_empty(),
+            "unlinked"
+        );
+
+        std::os::unix::fs::symlink(&keg, &link).unwrap();
+        patch_claude_settings(&settings_path, keg_str).unwrap();
+        remove_hooks_from_settings(&settings_path, link_str).unwrap();
+        assert!(handler_commands(&settings_path, event).is_empty(), "linked");
     }
 
     /// `PCM_SERVER_DIR` is the directory the package puts this platform's
