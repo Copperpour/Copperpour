@@ -39,6 +39,7 @@ named their items in KIID order. Nothing was rebuilt or edited after capture.
 |---|---|
 | KiCad | 10.0.9: the board built with its `pcbnew` Python on Windows 11, the answers captured from its PCB Editor on Ubuntu 26.04 (WSL, the `kicad/kicad-10.0-releases` PPA) |
 | Board | A new board (`NewBoard`): each footprint loaded with `FootprintLoad` from KiCad's stock library as installed, its library id set with `SetFPID`, its reference and position set, its pads put on the nets above with `SetNet`; a `PCB_TRACK` and two `PCB_VIA`s (`VIATYPE_THROUGH`, `SetLayerPair(F_Cu, B_Cu)`, `SetWidth`, `SetDrill`) added on `GND`; saved with `SaveBoard`. KiCad on Windows wrote it with CRLF line endings; it is stored with LF, otherwise unchanged |
+| Board SHA-256 | `7edfe5c8b21fdf7cbdcaa49c86c2ee24395be75abce327a426057e5e7128740e` (`route_pad_to_pad_1711.kicad_pcb`) |
 | Transport | The PCB Editor's IPC socket, with the board open and unchanged, read-only |
 | Captured | 2026-12-21 |
 

@@ -26,8 +26,6 @@ fn invalid_routing_endpoint(field: &str, message: String) -> CallToolResult {
     )
 }
 
-/// A pad's board position on the live board, or the tool error naming what
-/// is missing from it.
 /// A pad as the board open in KiCad holds it: its centre in mm and its net,
 /// empty for none.
 struct LivePad {
@@ -35,6 +33,8 @@ struct LivePad {
     net: String,
 }
 
+/// A pad's board position and net on the live board, or the tool error naming
+/// what is missing from it.
 fn get_live_pad(
     c: &copperpour_ipc::client::KiCadIpcClient,
     document: &copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
