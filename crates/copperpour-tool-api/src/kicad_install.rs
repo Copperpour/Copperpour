@@ -6,6 +6,8 @@
 //! while an explicit Copperpour configuration remains the durable override.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Install dirs probed when absent from disk listings; found version dirs come first.
 #[cfg(target_os = "windows")]
@@ -261,8 +263,177 @@ fn push_existing_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
+/// How long `kicad-cli --version` may take, and how long a failure to learn the
+/// version stands before it is asked again. Giving up on a slow first start would
+/// send a global registration to the wrong folder, so the limit is generous.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
+const VERSION_RETRY: Duration = Duration::from_secs(60);
+
+/// How long a resolved executable stands before `PATH` is searched again. The
+/// version is asked for once per library row, too often to search each time.
+const RESOLVE_AGAIN: Duration = Duration::from_secs(1);
+
+/// The `kicad-cli` whose version [`running_version`] reports.
+static RUNNING: Mutex<Option<RunningCli>> = Mutex::new(None);
+
+struct RunningCli {
+    configured: String,
+    probe: Option<VersionProbe>,
+}
+
+/// What one executable answered; it stands while the file is unchanged.
+struct VersionProbe {
+    /// The path as resolved, which `ask_version` runs.
+    path: PathBuf,
+    /// The canonicalized path, so a symlink retargeted to a different
+    /// executable is noticed even when every file has the same mtime (the
+    /// Nix store gives all of them mtime 1).
+    canonical: PathBuf,
+    modified: Option<SystemTime>,
+    version: Option<(u32, u32)>,
+    asked: Instant,
+    resolved: Instant,
+}
+
+/// Name the `kicad_cli` this server process runs. Only a server sets it: until
+/// then [`running_version`] is unknown, and nothing is executed.
+pub fn set_running_cli(configured: &str) {
+    *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(RunningCli {
+        configured: configured.to_owned(),
+        probe: None,
+    });
+}
+
+/// The `(major, minor)` of the KiCad this server runs against, as its
+/// `kicad-cli` reports it. The answer is kept until the executable changes —
+/// a replaced file, or a symlink retargeted to a different executable — so a
+/// KiCad upgrade under a running server is followed. A blank `kicad_cli`
+/// leaves the version unknown.
+pub fn running_version() -> Option<(u32, u32)> {
+    RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()?
+        .version()
+}
+
+impl RunningCli {
+    fn version(&mut self) -> Option<(u32, u32)> {
+        // A blank `kicad_cli` means no CLI: the version stays unknown and the
+        // newest settings folder is used, as elsewhere blank disables the CLI.
+        if self.configured.trim().is_empty() {
+            return None;
+        }
+        let recent = self
+            .probe
+            .as_ref()
+            .filter(|probe| probe.resolved.elapsed() < RESOLVE_AGAIN)
+            .map(|probe| probe.path.clone());
+        let resolved_again = recent.is_none();
+        let path = recent.unwrap_or_else(|| self.resolve());
+        // Read before the version, so a file replaced meanwhile is asked again.
+        let modified = std::fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok();
+        // The canonical path notices a symlink retargeted to a different
+        // executable even when the target's mtime does not change.
+        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if let Some(probe) = &mut self.probe
+            && probe.path == path
+            && probe.canonical == canonical
+            && probe.modified == modified
+            && (probe.version.is_some() || probe.asked.elapsed() < VERSION_RETRY)
+        {
+            if resolved_again {
+                probe.resolved = Instant::now();
+            }
+            return probe.version;
+        }
+        let version = ask_version(&path, VERSION_TIMEOUT);
+        if version.is_none() {
+            tracing::warn!(
+                target: "copperpour::kicad_install",
+                "kicad-cli '{}' did not report a KiCad version; using the newest KiCad settings folder",
+                path.display()
+            );
+        }
+        self.probe = Some(VersionProbe {
+            path,
+            canonical,
+            modified,
+            version,
+            asked: Instant::now(),
+            resolved: Instant::now(),
+        });
+        version
+    }
+
+    /// As the tools resolve it: a wrong explicit path is not replaced by
+    /// another KiCad. A blank setting is handled in [`RunningCli::version`]
+    /// before this is called.
+    fn resolve(&self) -> PathBuf {
+        crate::tools::cli::resolve_cli_executable(&self.configured)
+    }
+}
+
+/// Run `cli --version`, for at most `timeout`. The callers are synchronous and
+/// run inside the server's runtime, so `tools::cli`'s async runner can't serve them.
+fn ask_version(cli: &Path, timeout: Duration) -> Option<(u32, u32)> {
+    use std::process::{Command, Stdio};
+
+    let deadline = Instant::now() + timeout;
+    // Stdin is the MCP stream of a stdio server, so the child must not get it.
+    let mut child = Command::new(cli)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    // Read on a thread: a grandchild can hold the pipe open past the deadline.
+    let (sender, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = std::io::Read::read_to_end(&mut stdout, &mut bytes);
+        let _ = sender.send(read.map(|_| bytes));
+    });
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let bytes = output
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()?
+        .ok()?;
+    status
+        .success()
+        .then(|| parse_version_output(&String::from_utf8_lossy(&bytes)))
+        .flatten()
+}
+
+/// The version line of `kicad-cli --version`: `10.0.8`, or `KiCad 10.0.8`.
+fn parse_version_output(output: &str) -> Option<(u32, u32)> {
+    output
+        .lines()
+        .map(|line| {
+            let line = line.trim();
+            line.strip_prefix("KiCad ").unwrap_or(line)
+        })
+        .filter(|line| !line.contains(char::is_whitespace))
+        .find_map(parse_kicad_release_version)
+}
+
 /// A release version such as `10.0.3`, `10.0.0-rc1` or `10.99.0-123-gabc` as `(major, minor)`.
-#[cfg(any(target_os = "windows", test))]
 pub fn parse_kicad_release_version(version: &str) -> Option<(u32, u32)> {
     let (major, rest) = version.trim().split_once('.')?;
     let minor_len = rest.bytes().take_while(u8::is_ascii_digit).count();
@@ -522,6 +693,194 @@ mod tests {
         assert_eq!(parse_kicad_version_dir("10.99.1"), None);
         assert_eq!(parse_kicad_version_dir("10.99-foo"), None);
         assert_eq!(parse_kicad_version_dir("10.0.0-rc1"), None);
+    }
+
+    #[test]
+    fn version_output_is_a_line_of_its_own() {
+        for (output, version) in [
+            ("10.0.9\n", Some((10, 0))),
+            ("KiCad 10.0.5\r\n", Some((10, 0))),
+            ("10.99.0-123-gabc\n", Some((10, 99))),
+            ("1.2 is a warning\n10.0.9\n", Some((10, 0))),
+            ("no version\n", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_version_output(output), version, "{output:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_is_asked_again_only_when_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("kicad-cli");
+        let runs = dir.path().join("runs");
+        let install = |version: &str, modified: u64| {
+            crate::write_executable_script::write_executable_script(
+                &cli,
+                format!("#!/bin/sh\necho run >> '{}'\n{version}\n", runs.display()),
+            );
+            std::fs::File::open(&cli)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(modified))
+                .unwrap();
+        };
+        let run_count = || std::fs::read_to_string(&runs).unwrap().lines().count();
+        let mut running = RunningCli {
+            configured: cli.display().to_string(),
+            probe: None,
+        };
+
+        install("echo 10.0.8", 1_000);
+        assert_eq!(running.version(), Some((10, 0)));
+        assert_eq!(running.version(), Some((10, 0)));
+        assert_eq!(run_count(), 1);
+
+        install("echo 10.99.0", 2_000);
+        assert_eq!(running.version(), Some((10, 99)));
+        assert_eq!(run_count(), 2);
+
+        // A failure is not asked again for each library row.
+        install("echo 10.0.8; exit 1", 3_000);
+        assert_eq!(running.version(), None);
+        assert_eq!(running.version(), None);
+        assert_eq!(run_count(), 3);
+
+        // After VERSION_RETRY the failure is asked again.
+        running.probe.as_mut().unwrap().asked -= VERSION_RETRY;
+        assert_eq!(running.version(), None);
+        assert_eq!(run_count(), 4);
+    }
+
+    /// A symlink retargeted to a different executable is noticed even when
+    /// the target's mtime does not change (every Nix store file has mtime 1).
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_retargeted_to_a_different_executable_is_asked_again() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("kicad-cli");
+        let stable = dir.path().join("stable");
+        let nightly = dir.path().join("nightly");
+        for (path, version) in [(&stable, "10.0.8"), (&nightly, "11.0.0")] {
+            crate::write_executable_script::write_executable_script(
+                path,
+                format!("#!/bin/sh\necho {version}\n"),
+            );
+            // Both files get the same mtime, as in the Nix store.
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+                .unwrap();
+        }
+        symlink(&stable, &link).unwrap();
+        let mut running = RunningCli {
+            configured: link.display().to_string(),
+            probe: None,
+        };
+        assert_eq!(running.version(), Some((10, 0)));
+
+        // Retarget the link; the target's mtime is unchanged.
+        symlink(&nightly, dir.path().join("next")).unwrap();
+        std::fs::rename(dir.path().join("next"), &link).unwrap();
+        assert_eq!(running.version(), Some((11, 0)));
+    }
+
+    /// A blank `kicad_cli` means no CLI: the version stays unknown and
+    /// nothing is executed.
+    #[test]
+    fn a_blank_cli_leaves_the_version_unknown() {
+        let mut running = RunningCli {
+            configured: "  ".to_string(),
+            probe: None,
+        };
+        assert_eq!(running.version(), None);
+        assert!(running.probe.is_none());
+    }
+
+    /// As when another `kicad-cli` appears earlier on `PATH`, which the test
+    /// cannot change: it is process-wide.
+    #[cfg(unix)]
+    #[test]
+    fn another_executable_is_followed_while_the_old_one_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = |name: &str, version: &str| {
+            let path = dir.path().join(name);
+            crate::write_executable_script::write_executable_script(
+                &path,
+                format!("#!/bin/sh\necho {version}\n"),
+            );
+            path.display().to_string()
+        };
+        let mut running = RunningCli {
+            configured: cli("stable", "10.0.8"),
+            probe: None,
+        };
+        assert_eq!(running.version(), Some((10, 0)));
+        running.configured = cli("nightly", "10.99.0");
+        running.probe.as_mut().unwrap().resolved -= RESOLVE_AGAIN;
+        assert_eq!(running.version(), Some((10, 99)));
+    }
+
+    /// The upgrade lands while the old executable still answers.
+    #[cfg(unix)]
+    #[test]
+    fn an_executable_replaced_during_the_probe_is_asked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("kicad-cli");
+        let upgrade = dir.path().join("upgrade");
+        use crate::write_executable_script::write_executable_script as write;
+        write(&upgrade, "#!/bin/sh\necho 10.99.0\n");
+        write(
+            &cli,
+            format!(
+                "#!/bin/sh\nmv '{}' '{}'\necho 10.0.8\n",
+                upgrade.display(),
+                cli.display()
+            ),
+        );
+        std::fs::File::open(&cli)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        let mut running = RunningCli {
+            configured: cli.display().to_string(),
+            probe: None,
+        };
+        assert_eq!(running.version(), Some((10, 0)));
+        assert_eq!(running.version(), Some((10, 99)));
+    }
+
+    #[test]
+    fn a_missing_explicit_cli_is_not_replaced_by_another_kicad() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("kicad-cli");
+        let mut running = RunningCli {
+            configured: missing.display().to_string(),
+            probe: None,
+        };
+        assert_eq!(running.version(), None);
+        assert_eq!(running.probe.unwrap().path, missing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_that_hangs_is_given_up_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("kicad-cli");
+        // `exec` hangs the child itself; without it, only its pipe stays open.
+        for script in ["exec sleep 30", "echo 10.0.8\nsleep 30 &"] {
+            crate::write_executable_script::write_executable_script(
+                &cli,
+                format!("#!/bin/sh\n{script}\n"),
+            );
+            let started = Instant::now();
+            assert_eq!(ask_version(&cli, Duration::from_millis(300)), None);
+            assert!(started.elapsed() < Duration::from_secs(10), "{script}");
+        }
     }
 
     #[test]

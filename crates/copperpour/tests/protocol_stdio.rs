@@ -445,6 +445,82 @@ fn prerequisite_health_is_cached_until_explicit_refresh() {
     );
 }
 
+/// A `10.99` settings folder left behind by a removed nightly, whose global
+/// table nests one that went with it, does not hide the libraries of the KiCad
+/// the server runs (#1679). `kicad-cli` 10.0.9 given these two folders reads
+/// only `10.0`.
+#[cfg(unix)]
+#[test]
+fn global_libraries_follow_the_kicad_cli_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cli = tmp.path().join("kicad-cli");
+    let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../copperpour-core/tests/fixtures/symbol_pins_kicad10.kicad_sym");
+    let kicad = tmp.path().join("kicad");
+    let row = |name: &str, kind: &str, uri: &std::path::Path| {
+        format!(
+            "(sym_lib_table\n\t(version 7)\n\t(lib (name \"{name}\") (type \"{kind}\") (uri \"{}\") (options \"\") (descr \"\"))\n)\n",
+            uri.display()
+        )
+    };
+    let missing = tmp.path().join("KiCad/10.99/template/sym-lib-table");
+    for (version, table) in [
+        ("10.0", row("Stock", "KiCad", &library)),
+        ("10.99", row("KiCad", "Table", &missing)),
+    ] {
+        std::fs::create_dir_all(kicad.join(version)).unwrap();
+        std::fs::write(kicad.join(version).join("sym-lib-table"), table).unwrap();
+    }
+    std::fs::write(
+        tmp.path().join("copperpour.toml"),
+        format!("kicad_cli = {}\nauto_load_toolsets = true\n", json!(cli)),
+    )
+    .unwrap();
+    write_executable_script(&cli, "#!/bin/sh\necho 10.0.8\n");
+    let mut server = McpProcess::spawn_with_env(
+        Some(tmp.path()),
+        true,
+        &[("KICAD_CONFIG_HOME", kicad.to_str().unwrap())],
+    );
+    let nicknames = |server: &mut McpProcess| {
+        let listed = server.call_tool("list_symbol_libraries", json!({"scope": "global"}));
+        assert_ne!(listed["isError"], true, "{listed}");
+        McpProcess::tool_body(&listed)["libraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|library| library["nickname"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(nicknames(&mut server), ["Stock"]);
+    let schematic = tmp.path().join("board.kicad_sch");
+    std::fs::write(
+        &schematic,
+        copperpour_sexp::schematic::format_blank_schematic(),
+    )
+    .unwrap();
+    let placed = server.call_tool(
+        "add_schematic_component",
+        json!({
+            "schematic": schematic, "lib_id": "Stock:STACKED", "reference": "U1",
+            "value": "STACKED", "x": 50.8, "y": 50.8
+        }),
+    );
+    assert_ne!(placed["isError"], true, "{placed}");
+    let stale = std::fs::read(kicad.join("10.99/sym-lib-table")).unwrap();
+    let registered = server.call_tool(
+        "register_symbol_library",
+        json!({"scope": "global", "nickname": "Added", "library_path": library}),
+    );
+    assert_ne!(registered["isError"], true, "{registered}");
+    assert_eq!(nicknames(&mut server), ["Stock", "Added"]);
+    assert_eq!(
+        std::fs::read(kicad.join("10.99/sym-lib-table")).unwrap(),
+        stale
+    );
+}
+
 #[test]
 fn prerequisite_health_respects_disabled_cli_and_requires_a_boolean_refresh() {
     let tmp = tempfile::tempdir().unwrap();

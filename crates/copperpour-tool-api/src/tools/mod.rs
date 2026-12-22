@@ -4111,11 +4111,16 @@ pub fn require_user_path(
     })
 }
 
-/// KiCad's user config dir: the newest `MAJOR.MINOR` under the base (#138); `None` when no base is known.
+/// KiCad's user config dir: the one of the KiCad version the server runs against
+/// (#1679), or the newest `MAJOR.MINOR` under the base when that version is
+/// unknown (#138); `None` when no base is known.
 pub fn kicad_config_dir() -> Option<std::path::PathBuf> {
     let config_home = std::env::var_os("KICAD_CONFIG_HOME");
     let base = choose_kicad_config_base(config_home.as_deref(), kicad_config_base())?;
-    Some(select_kicad_config_dir(&base))
+    Some(select_kicad_config_dir(
+        &base,
+        crate::kicad_install::running_version(),
+    ))
 }
 
 /// An absolute `KICAD_CONFIG_HOME` (KiCad appends its version dir to it too), else `platform_base`.
@@ -4129,8 +4134,17 @@ fn choose_kicad_config_base(
     }
 }
 
-/// The highest `MAJOR.MINOR` subdir of `base` (10.99 beats 10.0, 11.0 beats 10.99), else `base/10.0`.
-fn select_kicad_config_dir(base: &std::path::Path) -> std::path::PathBuf {
+/// The `running` version's subdir of `base`, also when it does not exist yet:
+/// KiCad creates its own and never reads another version's. With no known
+/// version, the highest `MAJOR.MINOR` subdir (10.99 beats 10.0, 11.0 beats
+/// 10.99), else `base/10.0`.
+fn select_kicad_config_dir(
+    base: &std::path::Path,
+    running: Option<(u32, u32)>,
+) -> std::path::PathBuf {
+    if let Some((major, minor)) = running {
+        return base.join(format!("{major}.{minor}"));
+    }
     crate::kicad_install::version_subdirs_newest_first(base)
         .into_iter()
         .next()
@@ -4199,7 +4213,7 @@ mod kicad_config_dir_tests {
     fn a_stable_dir_alone_is_selected() {
         let base = base_with(&["9.0", "10.0"]);
         assert_eq!(
-            select_kicad_config_dir(base.path()),
+            select_kicad_config_dir(base.path(), None),
             base.path().join("10.0")
         );
     }
@@ -4208,16 +4222,27 @@ mod kicad_config_dir_tests {
     fn a_nightly_dir_beats_an_older_stable_dir() {
         let base = base_with(&["10.0", "10.99", "9.0"]);
         assert_eq!(
-            select_kicad_config_dir(base.path()),
+            select_kicad_config_dir(base.path(), None),
             base.path().join("10.99")
         );
+    }
+
+    #[test]
+    fn the_running_version_is_used_with_or_without_its_dir() {
+        let base = base_with(&["10.0", "10.99"]);
+        for (running, dir) in [((10, 0), "10.0"), ((10, 99), "10.99"), ((9, 0), "9.0")] {
+            assert_eq!(
+                select_kicad_config_dir(base.path(), Some(running)),
+                base.path().join(dir)
+            );
+        }
     }
 
     #[test]
     fn the_next_major_beats_the_nightly() {
         let base = base_with(&["10.99", "11.0"]);
         assert_eq!(
-            select_kicad_config_dir(base.path()),
+            select_kicad_config_dir(base.path(), None),
             base.path().join("11.0")
         );
     }
@@ -4227,7 +4252,7 @@ mod kicad_config_dir_tests {
         let base = base_with(&["9.0", "99", "10.0.bak", "colors", "11.x", "v12.0"]);
         std::fs::write(base.path().join("12.0"), "not a dir").unwrap();
         assert_eq!(
-            select_kicad_config_dir(base.path()),
+            select_kicad_config_dir(base.path(), None),
             base.path().join("9.0")
         );
     }
@@ -4236,11 +4261,14 @@ mod kicad_config_dir_tests {
     fn an_empty_or_missing_base_falls_back_to_10_0() {
         let base = base_with(&[]);
         assert_eq!(
-            select_kicad_config_dir(base.path()),
+            select_kicad_config_dir(base.path(), None),
             base.path().join("10.0")
         );
         let missing = base.path().join("missing");
-        assert_eq!(select_kicad_config_dir(&missing), missing.join("10.0"));
+        assert_eq!(
+            select_kicad_config_dir(&missing, None),
+            missing.join("10.0")
+        );
     }
 }
 
