@@ -2746,6 +2746,65 @@ async fn justified_stack_flips_justify_for_180_degree_rotated_symbol() {
     }
 }
 
+/// Freshly placed `Device:R` fields carry no `(justify …)` clause; autoplace
+/// must insert `(justify right)` inside `(effects …)` when choosing the left side.
+#[tokio::test]
+async fn justified_stack_inserts_justify_when_field_has_none() {
+    const FIXTURE: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/autoplace_close_neighbours_kicad10.kicad_sch"
+    );
+    let without_justify = FIXTURE.replace("\n\t\t\t\t(justify left)", "");
+    assert_ne!(without_justify, FIXTURE);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("close_neighbours_no_justify.kicad_sch");
+    fs::write(&path, without_justify).unwrap();
+    let sheet = Sheet {
+        _dir: dir,
+        path,
+        handler: crate::test_handler(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap(),
+    };
+    let preview = sheet.call("autoplace_schematic_fields", json!({})).await;
+    let r2_approvals = approvals(&preview, "R2");
+    assert_eq!(
+        r2_approvals.len(),
+        2,
+        "R2 fields should be proposed: {preview}"
+    );
+    let applied = sheet
+        .call(
+            "autoplace_schematic_fields",
+            json!({ "revision": preview["revision"], "approvals": r2_approvals }),
+        )
+        .await;
+    assert_eq!(applied["written"], true, "{applied}");
+
+    let written = fs::read_to_string(&sheet.path).unwrap();
+    let tree = parse_sexp(&written).unwrap();
+    let r2 = tree
+        .find_all("symbol")
+        .into_iter()
+        .find(|n| n.find_str("uuid") == Some("33333333-3333-4333-8333-333333333333"))
+        .unwrap();
+    for field_name in ["Reference", "Value"] {
+        let prop = property(r2, field_name).unwrap();
+        let pos = Position::read(prop).unwrap();
+        assert!(
+            pos.x_mm < 160.02,
+            "R2 {field_name} should be placed on the left side: {pos:?}"
+        );
+        assert_eq!(
+            pos.justify,
+            vec!["right".to_string()],
+            "R2 {field_name} should insert (justify right) when none was present: {pos:?}"
+        );
+    }
+}
+
 /// A candidate run whose tip enters a neighbour's body must be rejected even
 /// when the run's centre is closer to its own body than to the neighbour
 /// (for example a long horizontal value above/below a horizontal resistor).
@@ -2758,8 +2817,8 @@ async fn candidate_entering_neighbour_body_is_not_proposed() {
     // below candidates extend to x ≈ 156.3, while R2 sits at x = 154.94 (body
     // x ∈ [153.92, 155.96]) above-right and C1 sits at (154.94, 277.49) below-right.
     // In both above and below candidates the value's centre stays at x = 147.32
-    // (distance ~2 mm to R1 vs ~6.6 mm to the neighbour), so only the explicit
-    // neighbour-body intersection check blocks placing text across the neighbour.
+    // (distance ~2 mm to R1 vs ~6.6 mm to the neighbour), so the overlap check
+    // rejects both and forces the fallback to the clear left side.
     let modified = FIXTURE
         .replacen("\"Value\" \"10k\"", "\"Value\" \"10k 0.1% thin film\"", 1)
         .replacen("(at 160.02 278.13 0)", "(at 154.94 271.15 0)", 1)

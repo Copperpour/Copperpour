@@ -1113,14 +1113,10 @@ fn clearance(tree: &SexpNode, uuid: &str, names: &[&str]) -> (bool, bool) {
                 placed.iter().all(|part| {
                     part.geometry.as_ref().is_some_and(|g| {
                         if part.instance.uuid.as_deref() != Some(uuid)
-                            && let Some(other) = g.body
+                            && g.body
+                                .is_some_and(|other| distance_to(body) >= distance_to(other))
                         {
-                            if run.interiors_intersect(other) {
-                                return false;
-                            }
-                            if distance_to(body) >= distance_to(other) {
-                                labels_neighbour = true;
-                            }
+                            labels_neighbour = true;
                         }
                         !g.pins.iter().any(|pin| touches_pin(run, pin))
                     })

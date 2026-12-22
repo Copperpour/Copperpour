@@ -10,5 +10,4 @@ their own body (`field_own_body_overlap`).
 When a centred stack on the left or right side does not clear, the planner now also
 tries a body-hugging justified candidate (`justify right` on the left side, `justify
 left` on the right side, accounting for symbol orientation) and `move_field` writes the
-requested `(justify …)` clause. `clearance()` also rejects real intersections with a
-neighbour's body. Callers need no input changes.
+requested `(justify …)` clause. Callers need no input changes.
