@@ -1,5 +1,6 @@
 pub mod call_tool_policy;
 pub mod reload;
+pub mod startup;
 
 pub use reload::{ReloadControl, ReloadPlan};
 
@@ -148,7 +149,7 @@ impl<F: ContextFlavor> ToolRouter<F> {
     ///
     /// This is what runs at server startup. Additional toolsets are loaded on demand
     /// by the LLM calling `load_toolset(name)`. Keeping the baseline small means
-    /// `tools/list` costs ~2K tokens instead of ~23K.
+    /// `tools/list` costs ~5K tokens instead of ~127K.
     pub async fn load_starter_kit(&self) {
         for name in self.catalogue.starter_kit() {
             let _ = self.load(name).await;
@@ -164,8 +165,8 @@ impl<F: ContextFlavor> ToolRouter<F> {
     /// nothing to invoke and `auto_load_toolsets` never gets a chance to fire
     /// — it only helps a caller that already knows the tool name (#134, #169).
     ///
-    /// The cost is the whole point of the router: a complete listing is ~25K
-    /// tokens per `tools/list` instead of ~2K. Off by default; opt in only if
+    /// The cost is the whole point of the router: a complete listing is ~127K
+    /// tokens per `tools/list` instead of ~5K. Off by default; opt in only if
     /// your client needs it.
     pub async fn load_all(&self) {
         for ts in self.catalogue.all_toolsets() {

@@ -739,8 +739,20 @@ above), which takes effect at the next start, or `call_tool`, which needs no
 refresh. For which process to restart, see
 ["Which Copperpour binary is this client using?"](#which-copperpour-binary-is-this-client-using).
 
-What has been observed, by client and setting. "Not observed" means nobody has
-reported it yet.
+On MCP `2026-07-28`, there is no session tool list to mutate: `tools/list` is
+fixed at startup, `tools.listChanged` is `false`, and `load_toolset`,
+`unload_toolset`, and `get_active_toolsets` are omitted (`auto_load_toolsets`,
+`eager_toolsets`, and the automatic full list for Claude Desktop apply to
+`2025-06-18` only). With nothing configured, `2026-07-28` clients receive the
+full catalogue (about 506 KB, roughly 127,000 tokens for a client that loads
+every tool definition up front; clients that defer tool definitions do not pay
+that cost). Setting `startup_tools` narrows the list to the starter kit plus
+the named tools or toolsets; unlisted tools are then found with `find_tools`
+and run with `call_tool` (read-only by default). See
+[MCP `2026-07-28`](TOOL_SYSTEM.md#mcp-2026-07-28).
+
+What has been observed, by client and setting (the Claude Code rows below were
+observed on `2025-06-18`). "Not observed" means nobody has reported it yet.
 
 | Client | Default (`load_toolset`) | `eager_toolsets = true` | Recommended |
 | --- | --- | --- | --- |
@@ -771,6 +783,29 @@ Still to observe, so none of it is claimed above:
 To add a result, open an issue with the client and its version, the Copperpour
 version, the transport, and the `MCP client: …` line the server logs to stderr
 at startup.
+
+### Tool is missing in Claude Code
+
+Claude Code asks for MCP `2026-07-28` by default in its v2 MCP runtime (default
+from v2.1.232, or v2.1.274 in sessions that do not fetch feature flags; see
+<https://code.claude.com/docs/en/mcp#mcp-client-runtimes>). With default
+Copperpour settings, it receives the full tool catalogue directly. A tool is
+missing on `2026-07-28` when the server configuration sets `startup_tools` to a
+shorter list: unlisted read-only tools still run through `call_tool`, while
+unlisted write tools are refused unless enabled.
+
+To make missing tools available when `startup_tools` is set:
+
+1. **Recommended:** Add the tool or toolset names to `startup_tools` in your
+   active server config (see
+   [Startup tool list](CONFIGURATION.md#startup-tool-list)) and restart the
+   server. Each tool keeps its own approval prompt in Claude Code.
+2. Or remove `startup_tools` to restore the full catalogue (about 506 KB,
+   roughly 127,000 tokens for a client that loads every tool definition up
+   front), or set `call_tool_allow_writes = true` (one approval of `call_tool`
+   then covers every tool), and restart the server.
+3. Or set `MCP_PROTOCOL_NEGOTIATION=legacy` in Claude Code's environment to
+   stay on `2025-06-18` with `load_toolset` as before.
 
 ## Tools don't appear after `load_toolset`
 
@@ -815,7 +850,8 @@ in `copperpour.toml` in the working directory, or a `settings.json` beside the b
 startup, so `tools/list` carries all 339 tools from the first call.
 
 It is off by default because it costs what the router exists to save: roughly
-25K tokens per listing instead of ~2K. Turn it on only if your client needs it.
+127,000 tokens (~506 KB) per listing instead of ~4,600 (~18 KB). Turn it on only
+if your client needs it.
 
 Note that `auto_load_toolsets` does **not** solve this. It loads a toolset when
 a tool from it is *called*, which helps only a client that already knows the
@@ -919,8 +955,8 @@ every tool resolves with no further loading. Prefer
 `settings.json` beside the binary — a harness-spawned server may run with a
 redirected environment that never sees a user-profile config file. Then
 restart the Muse session: Muse does not respawn a running MCP server, so the
-setting takes effect on the next session start. Cost is the usual ~25K tokens
-per listing instead of ~2K.
+setting takes effect on the next session start. Cost is the usual ~127,000
+tokens (~506 KB) per listing instead of ~4,600 (~18 KB).
 
 ## Plugin doesn't appear in KiCad
 

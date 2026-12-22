@@ -129,7 +129,7 @@ column comes from `extract_error_kind()`, so JSONL logs share the vocabulary.
 |--------|------|
 | `toolset_not_loaded` | Tool exists but its toolset isn't loaded |
 | `unknown_tool` | No toolset has that tool |
-| `tool_not_permitted` | `call_tool` may not run the target — carries `tool`, `reason` (`writes_not_enabled`, `never_through_call_tool`); nothing of the target ran, and it stays callable under its own name |
+| `tool_not_permitted` | `call_tool` may not run the target — carries `tool`, `reason` (`writes_not_enabled`, `never_through_call_tool`, `legacy_protocol_only`); nothing of the target ran, and it stays callable under its own name when listed (after `load_toolset` on `2025-06-18`, or in the startup list on `2026-07-28`; otherwise only the operator can enable it, and `legacy_protocol_only` targets are unavailable on `2026-07-28`) |
 | `invalid_argument` | Required argument missing/malformed |
 | `file_not_found` | Referenced file or project-discovery directory missing or unreadable |
 | `conflict` | File changed, a write would replace existing paths, schematic project ownership is not provably unique, or Copperpour's document lock directory cannot be prepared (a file where the `locks` directory belongs, or an uncreatable state root) — carries the paths; ownership conflicts include the schematic dir and all candidate roots. For the lock-directory case `paths` names that directory: fix it or `COPPERPOUR_STATE_DIR`, then retry (reloading the document does not help) |
@@ -251,4 +251,4 @@ Run workspace unit and integration tests with
 - **28 toolsets, 327 tools** + 12 meta-tools (6 routing + 2 observability + 1 guidance + 1 runtime
   diagnostic + 2 issue reporting — see `tool-directory.md`). The standalone Unix executable adds
   `reload_server` over stdio only — not embedded, HTTP, mixed transport or Windows.
-- Baseline `tools/list`: 26 tools / ~2K tokens. Full catalogue: 339 tools (327 registered + 12 meta) / ~25K tokens.
+- Baseline `tools/list`: 26 tools / ~4,600 tokens (~18 KB). Full catalogue: 339 tools (327 registered + 12 meta) / ~127,000 tokens (~506 KB).

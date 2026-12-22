@@ -5,6 +5,7 @@
 use crate::mcp::protocol::{CallToolResult, McpToolDescription};
 use crate::observability::CallRecord;
 use crate::router::ReloadControl;
+use crate::router::startup::ToolAccess;
 use crate::tools::{ContextFlavor, Standalone, ToolContext};
 use serde_json::{Value, json};
 use std::future::Future;
@@ -93,6 +94,30 @@ pub trait ServerHooks<F: ContextFlavor = Standalone>: Send + Sync {
         _reload: &'a ReloadControl,
     ) -> BoxFuture<'a, Option<CallToolResult>> {
         Box::pin(async { None })
+    }
+
+    /// Instructions returned in `server/discover`.
+    fn modern_instructions(&self, notice: Option<&str>) -> String {
+        self.session_instructions(notice)
+    }
+
+    /// Meta-tools described for MCP `2026-07-28`, whose tool list is fixed.
+    /// The handler leaves out the ones that change a session's list.
+    fn modern_meta_tool_descriptions(&self, reload_enabled: bool) -> Vec<McpToolDescription> {
+        self.meta_tool_descriptions(reload_enabled)
+    }
+
+    /// As [`Self::handle_meta_tool`], for a `2026-07-28` request. `access`
+    /// replaces the router's loaded toolsets as the source of what is callable.
+    fn handle_modern_meta_tool<'a>(
+        &'a self,
+        name: &'a str,
+        args: &'a Value,
+        ctx: &'a Arc<ToolContext<F>>,
+        reload: &'a ReloadControl,
+        _access: &'a ToolAccess<F>,
+    ) -> BoxFuture<'a, Option<CallToolResult>> {
+        self.handle_meta_tool(name, args, ctx, reload)
     }
 
     /// `resources/list`

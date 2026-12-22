@@ -1,5 +1,5 @@
 use anyhow::Result;
-use copperpour_core::mcp::{handler::McpHandler, protocol::*};
+use copperpour_core::mcp::{handler::McpHandler, modern, protocol::*};
 use serde_json::Value;
 use std::future::Future;
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -45,6 +45,7 @@ pub async fn run_stdio(handler: McpHandler) -> Result<StdioExit> {
     let (immediate_tx, mut immediate_rx) = mpsc::channel::<String>(64);
     handler.register_immediate_sink(immediate_tx);
 
+    let mut is_modern = false;
     loop {
         line.clear();
         let n = reader.read_line(&mut line).await?;
@@ -63,6 +64,11 @@ pub async fn run_stdio(handler: McpHandler) -> Result<StdioExit> {
 
         let response = match serde_json::from_str::<Value>(trimmed) {
             Ok(msg) => {
+                // A client's notification need not say which version it speaks.
+                if msg.get("id").is_some() {
+                    let method = msg["method"].as_str().unwrap_or_default();
+                    is_modern = modern::is_modern(method, msg.get("params"));
+                }
                 call_writing_progress(handler.handle_message(msg), &mut immediate_rx, &mut stdout)
                     .await?
             }
@@ -87,9 +93,13 @@ pub async fn run_stdio(handler: McpHandler) -> Result<StdioExit> {
 
         // Flush any notifications the handler queued while processing this
         // message, after the response so the client sees the response first.
-        while let Ok(notif) = notif_rx.try_recv() {
-            debug!("STDIO send notification: {}", notif);
-            write_line(&mut stdout, notif).await?;
+        // A 2026-07-28 client was told `listChanged: false`: one queued by a
+        // legacy HTTP client waits for the next legacy request, if any.
+        if !is_modern {
+            while let Ok(notif) = notif_rx.try_recv() {
+                debug!("STDIO send notification: {}", notif);
+                write_line(&mut stdout, notif).await?;
+            }
         }
 
         // The handler only queues a reload. Reaching this point proves the

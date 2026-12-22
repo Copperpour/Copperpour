@@ -1,4 +1,4 @@
-//! Streamable HTTP transport (MCP spec 2025-03-26 / 2025-06-18).
+//! Streamable HTTP transport (MCP spec 2025-03-26 / 2025-06-18 and 2026-07-28).
 //!
 //! A single MCP endpoint at `/mcp` supports:
 //!   POST /mcp    — client sends one JSON-RPC message.
@@ -11,6 +11,11 @@
 //!   GET  /mcp    — opens an SSE stream for server-initiated messages not tied
 //!                  to a request (e.g. `notifications/tools/list_changed`).
 //!   DELETE /mcp  — 405 (this server is stateless; no session termination).
+//!
+//! A `2026-07-28` request (one with that revision's `_meta` or version header)
+//! must repeat its version, method and target in the `MCP-Protocol-Version`,
+//! `Mcp-Method` and `Mcp-Name` headers, so that a proxy which routes on them
+//! cannot disagree with what runs. That revision has no GET stream.
 //!
 //! `GET /mcp/sse` is kept as an alias for older configs. `GET /health`
 //! returns "ok" for probes.
@@ -33,7 +38,10 @@ use axum::{
     routing::get,
 };
 use copperpour_core::mcp::handler::McpHandler;
-use copperpour_core::mcp::protocol::tools_call_progress_token;
+use copperpour_core::mcp::modern;
+use copperpour_core::mcp::protocol::{
+    JsonRpcError, JsonRpcResponse, METHOD_NOT_FOUND, tools_call_progress_token,
+};
 use serde_json::Value;
 use std::convert::Infallible;
 use std::future::Future;
@@ -98,11 +106,100 @@ async fn validate_origin(
     next.run(request).await
 }
 
+const VERSION_HEADER: &str = "mcp-protocol-version";
+
+/// The value of a header that must appear once: `None` when it is absent,
+/// repeated or not visible ASCII.
+fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    match (values.next(), values.next()) {
+        (Some(value), None) => value.to_str().ok().map(str::trim),
+        _ => None,
+    }
+}
+
+/// Undo the `=?base64?...?=` form clients use for values a header cannot hold.
+fn decode_header_value(value: &str) -> Option<String> {
+    use base64::Engine;
+    let Some(encoded) = value
+        .strip_prefix("=?base64?")
+        .and_then(|rest| rest.strip_suffix("?="))
+    else {
+        return Some(value.to_string());
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// Compare the headers of a `2026-07-28` request with its body.
+fn check_headers(headers: &HeaderMap, method: &str, params: Option<&Value>) -> Result<(), String> {
+    let expect = |name: &str, header: Option<&str>, body: &str| {
+        if header == Some(body) {
+            return Ok(());
+        }
+        Err(format!(
+            "Header mismatch: the {name} header must be present once and match '{body}' in the body"
+        ))
+    };
+    let version = modern::claimed_version(params).unwrap_or_default();
+    let version_header = single_header(headers, VERSION_HEADER);
+    expect("MCP-Protocol-Version", version_header, version)?;
+    expect("Mcp-Method", single_header(headers, "Mcp-Method"), method)?;
+    let target = match method {
+        "tools/call" => "name",
+        "resources/read" => "uri",
+        _ => return Ok(()),
+    };
+    // A request without its target is refused later as invalid parameters.
+    match params.and_then(|params| params[target].as_str()) {
+        Some(target) => {
+            // The only one of the three that may be encoded.
+            let name = single_header(headers, "Mcp-Name").and_then(decode_header_value);
+            expect("Mcp-Name", name.as_deref(), target)
+        }
+        None => Ok(()),
+    }
+}
+
+/// Whether a body is a `2026-07-28` request, and the refusal when it is one
+/// that must not be dispatched. Every refusal here is HTTP 400.
+fn check_modern(headers: &HeaderMap, body: &Value) -> (bool, Option<JsonRpcResponse>) {
+    let (Some(id), Some(method)) = (body.get("id"), body["method"].as_str()) else {
+        return (false, None);
+    };
+    let params = body.get("params");
+    let version_header = single_header(headers, VERSION_HEADER);
+    if !modern::is_modern(method, params) && version_header != Some(modern::PROTOCOL_VERSION) {
+        return (false, None);
+    }
+    let checked = modern::check_envelope(id, params)
+        .and_then(|()| {
+            check_headers(headers, method, params).map_err(|message| JsonRpcError {
+                code: modern::HEADER_MISMATCH,
+                message,
+                data: None,
+            })
+        })
+        .and_then(|()| modern::check_version(params));
+    let refusal = checked.err().map(|error| {
+        // JSON-RPC answers an id that is neither string nor number with null.
+        let valid_id = id.is_string() || id.is_number();
+        JsonRpcResponse::error(if valid_id { id.clone() } else { Value::Null }, error)
+    });
+    (true, refusal)
+}
+
 async fn handle_post(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    let (is_modern, refusal) = check_modern(&headers, &body);
+    if let Some(refusal) = refusal {
+        return (StatusCode::BAD_REQUEST, Json(refusal)).into_response();
+    }
     if accepts_event_stream(&headers) && tools_call_progress_token(&body).is_some() {
         let handler = state.handler.clone();
         let events = call_events(move |progress| async move {
@@ -115,7 +212,13 @@ async fn handle_post(
     }
     match state.handler.handle_message(body).await {
         // JSON-RPC request → single JSON response object.
-        Some(resp) => Json(resp).into_response(),
+        Some(resp) => {
+            let status = match resp.error.as_ref().map(|error| error.code) {
+                Some(METHOD_NOT_FOUND) if is_modern => StatusCode::NOT_FOUND,
+                _ => StatusCode::OK,
+            };
+            (status, Json(resp)).into_response()
+        }
         // JSON-RPC notification or response → 202 Accepted, no body.
         None => StatusCode::ACCEPTED.into_response(),
     }
@@ -183,9 +286,10 @@ impl Drop for CallEvents {
 }
 
 /// GET on the MCP endpoint: open an SSE stream for server-initiated messages.
-async fn handle_sse(
-    State(state): State<AppState>,
-) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+async fn handle_sse(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if single_header(&headers, VERSION_HEADER) == Some(modern::PROTOCOL_VERSION) {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
     let (tx, rx) = tokio::sync::mpsc::channel::<Event>(32);
 
     // Register SSE sender with handler so it can push notifications
@@ -193,8 +297,8 @@ async fn handle_sse(
     state.handler.register_sse_sender(tx).await;
 
     use tokio_stream::StreamExt;
-    let stream = ReceiverStream::new(rx).map(Ok);
-    Sse::new(stream)
+    let stream = ReceiverStream::new(rx).map(Ok::<_, Infallible>);
+    Sse::new(stream).into_response()
 }
 
 async fn handle_health() -> &'static str {

@@ -34,7 +34,10 @@ load_toolset('sch_analysis')     # get net info, trace connections, inspect comp
 load_toolset('pcb_routing')      # query_traces, get_nets_list
 ```
 
-Always call `get_active_toolsets()` first to see what is already loaded.
+If your tool list has `load_toolset`, call `get_active_toolsets()` first to see
+what is already loaded. Otherwise skip loading and call tools by name; only if a
+tool is missing, use `find_tools` and `call_tool`, and ask the user to have the
+operator add any unavailable write tool to `startup_tools`.
 
 ## Evidence hierarchy
 
@@ -355,7 +358,8 @@ Present findings grouped by severity with actionable fix suggestions:
 3. **Provide specific fixes** — name the MCP tool and parameters to resolve each issue
 4. **Run DRC after fixes** — verify that corrections did not introduce new violations
 5. **Do not approve a design with CRITICAL issues** — even if the user says "it's fine"
-6. **Load toolsets first** — check `get_active_toolsets()` and load what you need
+6. **Load toolsets first** — if your tool list has `load_toolset`, check
+   `get_active_toolsets()` and load what you need
 7. **Save before reviewing** — ensures checks run against current state
 8. **Offer to fix** — after reporting, offer to use MCP tools to resolve issues
 9. **Re-run after fixes** — always verify fixes resolved the issue and created no new ones

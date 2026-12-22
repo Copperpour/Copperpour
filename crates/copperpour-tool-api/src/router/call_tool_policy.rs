@@ -438,6 +438,12 @@ pub const ISSUE_REPORTING_META_TOOLS: &[&str] = &["discard_pending_reports", "re
 /// explicit confirmation.
 pub const NEVER_THROUGH_CALL_TOOL: &[&str] = &["call_tool", "reload_server"];
 
+/// Meta-tools that only make sense with a mutable session tool list, so MCP
+/// `2026-07-28` requests can neither list nor call them, whatever the
+/// configuration.
+pub const LEGACY_ONLY_META_TOOLS: &[&str] =
+    &["load_toolset", "unload_toolset", "get_active_toolsets"];
+
 /// Why `call_tool` does not run a target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -446,6 +452,8 @@ pub enum Refusal {
     WritesNotEnabled,
     /// The target is in [`NEVER_THROUGH_CALL_TOOL`].
     Never,
+    /// A `2026-07-28` request named one of [`LEGACY_ONLY_META_TOOLS`].
+    LegacyOnly,
 }
 
 impl Refusal {
@@ -454,6 +462,7 @@ impl Refusal {
         match self {
             Self::WritesNotEnabled => "writes_not_enabled",
             Self::Never => "never_through_call_tool",
+            Self::LegacyOnly => "legacy_protocol_only",
         }
     }
 }
@@ -469,6 +478,14 @@ pub fn refusal(target: &str, allow_writes: bool) -> Option<Refusal> {
         return None;
     }
     Some(Refusal::WritesNotEnabled)
+}
+
+/// As [`refusal`], for a `2026-07-28` request.
+pub fn modern_refusal(target: &str, allow_writes: bool) -> Option<Refusal> {
+    if LEGACY_ONLY_META_TOOLS.contains(&target) {
+        return Some(Refusal::LegacyOnly);
+    }
+    refusal(target, allow_writes)
 }
 
 #[cfg(test)]

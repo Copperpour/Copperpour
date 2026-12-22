@@ -397,6 +397,7 @@ version = "0.21.1"
 dependencies = [
  "anyhow",
  "axum",
+ "base64",
  "copperpour-core",
  "copperpour-ipc",
  "copperpour-sexp",

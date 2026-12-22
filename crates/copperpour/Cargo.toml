@@ -27,6 +27,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 tokio.workspace = true
 tokio-stream.workspace = true
 axum.workspace = true
+base64.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

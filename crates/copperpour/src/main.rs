@@ -135,9 +135,9 @@ async fn main() -> Result<()> {
 
     let server_config = config.apply_to_process();
     let calls_log_path = Config::resolve_calls_log_path();
-    let handler =
+    let mut handler =
         McpHandler::new_with_calls_log(server_config, config_resolution, calls_log_path).await?;
-    config.apply_to_handler(&handler);
+    config.apply_to_handler(&mut handler)?;
     if ipc_source.rediscovers() {
         handler.enable_ipc_rediscovery();
     }

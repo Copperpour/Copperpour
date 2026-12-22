@@ -75,6 +75,34 @@ For other server settings, see the
 MCP client needs `eager_toolsets` is in
 [Which clients see a loaded toolset](TROUBLESHOOTING.md#which-clients-see-a-loaded-toolset).
 
+## Startup tool list
+
+On MCP `2026-07-28`, `tools/list` is fixed when the server starts, with no
+`load_toolset`. With nothing configured, Copperpour sends the full catalogue
+(about 506 KB, roughly 127,000 tokens for a client that loads every tool
+definition up front; clients that defer tool definitions do not pay that cost),
+and each tool keeps its own approval prompt in the client.
+
+Set `startup_tools` to serve a shorter list to `2026-07-28` clients. For the
+starter kit (`project`, `config`) plus the meta-tools only:
+
+```toml
+startup_tools = []
+```
+
+For the starter kit plus named tools or whole toolsets:
+
+```toml
+startup_tools = ["sch_components", "sch_wiring", "route_trace"]
+```
+
+In `settings.json`, use the same key (`"startup_tools": ["sch_components"]`). A
+name that is neither a tool nor a toolset of the build stops the server at
+startup with an error naming it. `startup_tools` affects `2026-07-28` clients
+only, and `eager_toolsets` affects `2025-06-18` clients only. Restart the server
+after changing either setting. See [MCP `2026-07-28`](TOOL_SYSTEM.md#mcp-2026-07-28)
+for how unlisted tools are reached when `startup_tools` is set.
+
 ## Override the home directory
 
 Set `COPPERPOUR_HOME` to an absolute directory to make Copperpour use it as the

@@ -132,6 +132,12 @@ unload_toolset("name")  → Remove a toolset when done
 
 `load_toolset` also accepts an array of names to load several toolsets in one call, with a single context refresh.
 
+If your tool list has no `load_toolset`, your client is on a fixed startup list:
+skip the loading steps and call tools directly by name. Only if a tool is not in
+your list, use `find_tools` and `call_tool`; if a write tool cannot be run, tell
+the user that the operator can add it (or its toolset) to `startup_tools` in the
+server configuration.
+
 ### Available Toolsets
 
 | Category | Toolsets |

@@ -333,6 +333,25 @@ fn explicit_malformed_toml_config_is_structured_refusal() {
 }
 
 #[test]
+fn unknown_startup_tools_name_is_structured_refusal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let bad = tmp.path().join("bad.toml");
+    std::fs::write(&bad, "startup_tools = [\"add_wires\"]").unwrap();
+
+    let (rc, stdout, stderr) =
+        run_refusal_case(tmp.path(), &home, "path", Some(bad.to_str().unwrap()));
+
+    assert_eq!(rc, -1, "{stderr}");
+    assert_no_mcp_response(&stdout);
+    let refusal = parse_refusal_from_stderr(&stderr).expect(&stderr);
+    assert_eq!(refusal["error"]["kind"], "invalid_configuration");
+    let reason = refusal["error"]["reason"].as_str().unwrap();
+    assert!(reason.contains("'add_wires' is not a tool"), "{refusal}");
+}
+
+#[test]
 fn explicit_empty_and_invalid_utf8_paths_are_structured_refusals() {
     for (mode, val, expected_reason) in [
         ("path", Some(""), "empty_path"),
