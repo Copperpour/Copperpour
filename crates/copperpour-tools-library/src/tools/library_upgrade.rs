@@ -920,7 +920,7 @@ fn padstack_as_read(padstack: &SexpNode) -> String {
 
 /// What a `.kicad_mod` holds, or why it cannot be read.
 fn footprint_content(text: &str) -> Result<FootprintContent, String> {
-    let root = copperpour_sexp::parse_sexp(text).map_err(|error| error.to_string())?;
+    let root = super::parse_footprint(text).map_err(|error| error.to_string())?;
     if !matches!(root.head(), Some("footprint" | "module")) {
         return Err("it is not a (footprint …) file".to_string());
     }
@@ -2194,6 +2194,38 @@ mod tests {
         assert_eq!(body["status"], "applied", "{body}");
         assert_eq!(body["replaced"], 1);
         assert_eq!(std::fs::read_to_string(&library).unwrap(), SYMBOLS_KICAD10);
+    }
+
+    /// KiCad 11 nests the upgraded footprint in a `(kicad_footprint_lib …)`;
+    /// the stock 0603 and its KiCad 11.0.0-rc1 upgrade compare equal (#1760).
+    #[tokio::test]
+    async fn an_upgrade_to_the_kicad_11_root_is_applied() {
+        const KICAD11: &str = include_str!(
+            "../../../copperpour-core/tests/fixtures/footprint_lib_root_kicad11.kicad_mod"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (library, upgraded) = (dir.path().join("C.pretty"), dir.path().join("up.pretty"));
+        for (folder, text) in [
+            (
+                &library,
+                include_str!(
+                    "../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+                ),
+            ),
+            (&upgraded, KICAD11),
+        ] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("C_0603_1608Metric.kicad_mod"), text).unwrap();
+        }
+        let cli = copying_cli(dir.path(), &upgraded, false);
+
+        let body = call(&cli, json!({"library_path": library, "dry_run": false})).await;
+
+        assert_eq!(body["status"], "applied", "{body}");
+        assert_eq!(
+            std::fs::read_to_string(library.join("C_0603_1608Metric.kicad_mod")).unwrap(),
+            KICAD11
+        );
     }
 
     /// Only a footprint older than kicad-cli's format is replaced, in one

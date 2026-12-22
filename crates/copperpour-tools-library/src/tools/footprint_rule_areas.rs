@@ -6,14 +6,14 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    ToolContext, ToolDef, footprint_root_reason, invalid_arg, mm_text, read_file_or_refusal,
-    replace_if_unchanged,
+    ToolContext, ToolDef, footprint_root_reason, footprint_span, invalid_arg, mm_text,
+    parse_footprint, read_file_or_refusal, replace_if_unchanged,
 };
 use copperpour_sexp::layers::{is_canonical_name, kicad_id};
 use copperpour_sexp::paths::display_path;
 use copperpour_sexp::writer::{
-    SexpEdit, apply_edits, find_balanced_block, find_block_with_leading_whitespace, new_uuid,
-    quote_string, read_consistent,
+    SexpEdit, apply_edits, find_block_with_leading_whitespace, new_uuid, quote_string,
+    read_consistent,
 };
 use copperpour_sexp::{SexpNode, parse_sexp, prettify};
 use serde::{Deserialize, Serialize};
@@ -987,14 +987,14 @@ fn prepare_mutation(
     source: &str,
     request: &RuleAreaRequest<'_>,
 ) -> Result<PreparedMutation, CallToolResult> {
-    let root = parse_sexp(source)
+    let root = parse_footprint(source)
         .map_err(|error| malformed_file(path, bound_parse_reason(&error.to_string())))?;
     if root.head() != Some("footprint") {
         return Err(malformed_file(path, footprint_root_reason(root.head())));
     }
 
-    let layout = footprint_root_and_children(source, &root)
-        .map_err(|reason| malformed_file(path, reason))?;
+    let layout =
+        footprint_root_and_children(source).map_err(|reason| malformed_file(path, reason))?;
 
     let mut rule_areas = Vec::new();
     let mut copper_zone_ids = Vec::new();
@@ -1177,7 +1177,7 @@ fn prepare_mutation(
     }
 
     let replacement = apply_edits(source.to_string(), edits);
-    let parsed = parse_sexp(&replacement).map_err(|error| {
+    let parsed = parse_footprint(&replacement).map_err(|error| {
         malformed_file(
             path,
             bound_parse_reason(&format!("replacement does not parse: {error}")),
@@ -1211,12 +1211,12 @@ struct FootprintRootLayout {
     children: Vec<ChildBlock>,
 }
 
-fn footprint_root_and_children(
-    source: &str,
-    root: &SexpNode,
-) -> Result<FootprintRootLayout, String> {
-    let root_start = source.len() - source.trim_start().len();
-    let Some(after_open) = source.get(root_start..).and_then(|s| s.strip_prefix('(')) else {
+fn footprint_root_and_children(source: &str) -> Result<FootprintRootLayout, String> {
+    let (root_start, root_end) =
+        footprint_span(source).ok_or_else(|| "unbalanced footprint root".to_string())?;
+    let root = parse_sexp(&source[root_start..root_end])
+        .map_err(|error| bound_parse_reason(&error.to_string()))?;
+    let Some(after_open) = source[root_start..].strip_prefix('(') else {
         return Err("missing opening parenthesis on footprint root".to_string());
     };
     let after_ws = after_open.trim_start();
@@ -1229,8 +1229,6 @@ fn footprint_root_and_children(
     ) {
         return Err("footprint root spans do not match parsed structure".to_string());
     }
-    let (_, root_end) = find_balanced_block(source, root_start)
-        .ok_or_else(|| "unbalanced footprint root".to_string())?;
 
     let bytes = source.as_bytes();
     let mut spans = Vec::new();
@@ -1573,7 +1571,7 @@ fn verify_rule_areas_readback(
     removed_ids: &[String],
     expected_total_count: usize,
 ) -> Result<Vec<Value>, String> {
-    let tree = parse_sexp(after)
+    let tree = parse_footprint(after)
         .map_err(|error| format!("footprint read back does not parse: {error}"))?;
     if tree.head() != Some("footprint") {
         return Err("footprint read back does not have a footprint root".to_string());

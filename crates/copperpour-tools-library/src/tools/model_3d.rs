@@ -5,7 +5,7 @@ use crate::model_3d::{self, BoxSolid};
 use crate::step_reader::{self, StepError};
 use crate::tool;
 use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, require_f64, require_str};
-use copperpour_sexp::{SexpNode, parse_sexp};
+use copperpour_sexp::SexpNode;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -316,7 +316,8 @@ fn footprint_rectangle(path: &Path) -> Result<([f64; 2], [f64; 2], Value), CallT
             ));
         }
     };
-    let root = parse_sexp(&text).map_err(|e| invalid_arg("footprint_path", e.to_string()))?;
+    let root = crate::tools::parse_footprint(&text)
+        .map_err(|e| invalid_arg("footprint_path", e.to_string()))?;
     if root.head() != Some("footprint") {
         return Err(invalid_arg(
             "footprint_path",
@@ -585,6 +586,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use copperpour_sexp::parse_sexp;
     fn args(path: &Path) -> Value {
         json!({"output":path,"body":{"width_mm":4.,"length_mm":6.,"height_mm":2.,"standoff_mm":0.3},
         "pin_rows":[{"axis":"x","count":3,"pitch_mm":1.5,"width_mm":0.4,"length_mm":0.8,"height_mm":0.3,"center_x_mm":0.,"center_y_mm":-3.4}]})

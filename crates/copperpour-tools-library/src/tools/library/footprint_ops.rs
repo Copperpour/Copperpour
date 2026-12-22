@@ -1386,7 +1386,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
         Ok(content) => content,
         Err(refusal) => return Ok(refusal),
     };
-    let file_version = match parse_sexp(&content) {
+    let file_version = match crate::tools::parse_footprint(&content) {
         Ok(root) if root.head() == Some("footprint") => solder_margins::file_version(&root),
         Ok(root) => {
             return Ok(invalid_arg(

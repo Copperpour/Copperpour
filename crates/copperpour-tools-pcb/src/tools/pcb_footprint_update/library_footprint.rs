@@ -60,6 +60,7 @@ pub(super) fn parse_library_footprint(library_id: &str, source: &str) -> Result<
         .split_once(':')
         .filter(|(nickname, entry)| !nickname.is_empty() && !entry.is_empty())
         .context("footprint identifier must use non-empty Library:Footprint syntax")?;
+    let source = &*crate::tools::footprint_text(source);
     let root = copperpour_sexp::parse_sexp(source).context("invalid footprint S-expression")?;
     if root.head() != Some("footprint") {
         bail!("library source root must be a footprint");

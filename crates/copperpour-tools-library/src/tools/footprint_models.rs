@@ -4,9 +4,8 @@ use crate::tool;
 use crate::tools::{ToolContext, ToolDef, invalid_arg};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::writer::{
-    SexpEdit, apply_edits, edits_as_written_into, find_balanced_block,
-    find_block_with_leading_whitespace, find_direct_child_blocks, quote_string,
-    write_atomic_if_unchanged,
+    SexpEdit, apply_edits, edits_as_written_into, find_block_with_leading_whitespace,
+    find_direct_child_blocks, quote_string, write_atomic_if_unchanged,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -358,7 +357,7 @@ fn validate_models(models: &[FootprintModel]) -> Result<(), ModelError> {
 
 fn prepare_mutation(source: &str, request: &ModelRequest) -> Result<PreparedMutation, ModelError> {
     validate_models(&request.models)?;
-    let root = copperpour_sexp::parse_sexp(source)
+    let root = crate::tools::parse_footprint(source)
         .map_err(|error| invalid("footprint_path", format!("invalid S-expression: {error}")))?;
     if root.head() != Some("footprint") {
         return Err(invalid(
@@ -429,7 +428,7 @@ fn prepare_mutation(source: &str, request: &ModelRequest) -> Result<PreparedMuta
 
     // In the footprint's line ending (#1513).
     let replacement = apply_edits(source.to_string(), edits_as_written_into(edits, source));
-    let parsed = copperpour_sexp::parse_sexp(&replacement)
+    let parsed = crate::tools::parse_footprint(&replacement)
         .map_err(|error| invalid("models", format!("replacement does not parse: {error}")))?;
     if parsed.head() != Some("footprint") {
         return Err(invalid("models", "replacement changed the footprint root"));
@@ -454,7 +453,7 @@ fn insert_models_at_root(
     indent: &str,
     edits: &mut Vec<SexpEdit>,
 ) -> Result<(), ModelError> {
-    let root_end = find_balanced_block(source, 0)
+    let root_end = crate::tools::footprint_span(source)
         .map(|range| range.1 - 1)
         .ok_or_else(|| invalid("footprint_path", "unbalanced footprint root"))?;
     let insertion = if source[..root_end].ends_with('\n') {

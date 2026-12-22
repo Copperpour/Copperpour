@@ -4,6 +4,8 @@ pub(crate) mod footprint_delete;
 pub mod footprint_field_placements;
 pub mod footprint_graphics;
 pub mod footprint_kicad10;
+#[cfg(test)]
+mod footprint_lib_root_tests;
 pub mod footprint_metadata;
 pub mod footprint_models;
 pub mod footprint_rename;

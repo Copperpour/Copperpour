@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 pub(crate) fn resolve_footprint_source(lib_id: &str, board: &Path) -> anyhow::Result<String> {
     let path = resolve_footprint_file(lib_id, board)?;
     std::fs::read_to_string(&path)
+        .map(|source| crate::tools::footprint_text(&source).into_owned())
         .map_err(|error| anyhow::anyhow!("failed to read {}: {error}", path.display()))
 }
 
@@ -1073,6 +1074,13 @@ impl PreparedFootprintPlacement {
         } else {
             rotation
         };
+        // A board's footprint has no version of its own: KiCad would read the
+        // rest of the board by a newer one, so the file block is built without
+        // the version the readers get.
+        let (start, end) =
+            crate::tools::footprint_span(source).context("invalid footprint S-expression")?;
+        let file_block = &source[start..end];
+        let source = &*crate::tools::footprint_text(source);
         let prepared = prepare_footprint_source(
             source,
             lib_id,
@@ -1116,7 +1124,7 @@ impl PreparedFootprintPlacement {
                 resolve_footprint_path(lib_id, Some(dir)).map_err(anyhow::Error::msg)?;
             Some(
                 board_footprint_sexp(
-                    source,
+                    file_block,
                     &library_path,
                     lib_id,
                     x,
