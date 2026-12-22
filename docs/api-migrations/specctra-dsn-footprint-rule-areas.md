@@ -13,3 +13,8 @@ inventory for SES route validation, across both KiCad 10 board-coordinate boards
 copper layers on `ESP32-S3-WROOM-1`) are intersected with the board's enabled copper
 stack, while non-copper layers, footprint copper zones, nets, placement rooms, arcs,
 cutouts, and off-grid vertices remain refused. Callers need no input changes.
+
+Footprint keep-outs export through the Rust writer (`native_bridge_mode: "disable"` or
+`"prefer"` fallback); KiCad's native DSN writes them in the component `library` image
+rather than `structure`, so native adoption fails closed (`plan_blocked` under
+`require`, fallback to the Rust writer under `prefer`).

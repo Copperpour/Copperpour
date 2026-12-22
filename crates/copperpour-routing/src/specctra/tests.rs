@@ -7788,3 +7788,110 @@ fn kicad_10_and_10_99_footprint_rule_area_inventories_match() {
     assert_eq!(inv10.len(), 2);
     assert_eq!(inv10, inv1099);
 }
+
+#[test]
+fn footprint_rule_area_refusals_and_180_270_footprint_frame_rotations() {
+    // 1. Footprint rule area carrying a net must be refused.
+    let with_net = RULE_AREAS.replacen(
+        "(property \"Reference\" \"J1\"",
+        "(zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (keepout (tracks not_allowed) (vias allowed)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))\n\t\t(property \"Reference\" \"J1\"",
+        1,
+    );
+    let err = export_dsn(
+        Path::new("board.kicad_pcb"),
+        &with_net,
+        &native_fixture_rules(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("footprint J1 rule area") && err.contains("cannot belong to net"),
+        "{err}"
+    );
+
+    // 2. Footprint-frame (version 20260616) arc and cutout refusals + 180/270 rotations.
+    let fp_frame_board = |rot: i32, polygon: &str| {
+        format!(
+            r#"(kicad_pcb (version 20260616) (generator "pcbnew")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (gr_rect (start 0 0) (end 100 100) (layer "Edge.Cuts"))
+  (footprint "Test:FP"
+    (layer "F.Cu")
+    (at 50 40 {rot})
+    (property "Reference" "U1" (at 0 0) (layer "F.SilkS"))
+    (zone
+      (layer "F.Cu")
+      (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour allowed) (footprints allowed))
+      {polygon}
+    )
+  )
+)"#
+        )
+    };
+    let arc_err = board_rule_area_inventory(&fp_frame_board(
+        0,
+        "(polygon (pts (xy 0 0) (arc (start 0 0) (mid 1 1) (end 2 0)) (xy 1 2)))",
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(arc_err.contains("outline has a 'arc' point"), "{arc_err}");
+
+    let cutout_err = board_rule_area_inventory(&fp_frame_board(
+        0,
+        "(polygon (pts (xy 0 0) (xy 4 0) (xy 4 4) (xy 0 4))) (polygon (pts (xy 1 1) (xy 2 1) (xy 2 2)))",
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        cutout_err.contains("has 2 outlines; an outline with a cutout is not exported"),
+        "{cutout_err}"
+    );
+
+    // Local (1, 2) around (50, 40):
+    // - 180° -> board (49, 38) -> Specctra (49_000, -38_000)
+    // - 270° -> board (48, 41) -> Specctra (48_000, -41_000)
+    let inv180 = board_rule_area_inventory(&fp_frame_board(
+        180,
+        "(polygon (pts (xy 1 2) (xy 3 2) (xy 3 5)))",
+    ))
+    .unwrap();
+    assert_eq!(
+        inv180[0].outline_um,
+        [
+            ManifestPointUm {
+                x_um: 49_000,
+                y_um: -38_000
+            },
+            ManifestPointUm {
+                x_um: 47_000,
+                y_um: -38_000
+            },
+            ManifestPointUm {
+                x_um: 47_000,
+                y_um: -35_000
+            },
+        ]
+    );
+    let inv270 = board_rule_area_inventory(&fp_frame_board(
+        270,
+        "(polygon (pts (xy 1 2) (xy 3 2) (xy 3 5)))",
+    ))
+    .unwrap();
+    assert_eq!(
+        inv270[0].outline_um,
+        [
+            ManifestPointUm {
+                x_um: 48_000,
+                y_um: -41_000
+            },
+            ManifestPointUm {
+                x_um: 48_000,
+                y_um: -43_000
+            },
+            ManifestPointUm {
+                x_um: 45_000,
+                y_um: -43_000
+            },
+        ]
+    );
+}
