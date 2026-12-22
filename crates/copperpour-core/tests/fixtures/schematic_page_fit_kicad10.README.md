@@ -124,15 +124,19 @@ right frame at x = 285.0022. All distances are in millimetres.
 ## Library-symbol graphic text
 
 Plotted with KiCad 10.0.8 using `kicad-cli sch export svg --exclude-drawing-sheet` on a
-symbol containing `(text "PSRAM" (at 2.54 1.27 900) (effects (font (size 1.27 1.27))))`
-and `(text "HORIZ" (at -1.27 -2.54 0) (effects (font (size 1.27 1.27))))`, plus
-left/right-justified variants under 0°, 90°, 180°, 270°, `mirror x`, and `mirror y`.
-KiCad stores library-symbol graphic text rotation in tenths of a degree (`900` = 90°)
-and plots the stroked run upright around the transformed anchor:
+symbol containing `(text "ABCdg" (at 2.54 1.27 A) (effects (font (size 1.27 1.27)) …))`
+across all 432 combinations of `A ∈ {0, 900, 1800, 2700}`, all 9 horizontal/vertical
+justifications, and all 12 symbol transforms (0°/90°/180°/270° × none/`mirror x`/`mirror
+y`). KiCad stores library-symbol graphic text rotation in tenths of a degree and plots
+every non-zero quarter-turn (`900`, `1800`, `2700`) identically to vertical `90°`,
+keeping vertical justification upright under pure rotations and mirroring it under
+reflections:
 
-| Placement | Text | KiCad SVG stroked bbox (mm) |
-| --- | --- | --- |
-| `(50.8, 50.8, 0)` | `PSRAM` `(at 2.54 1.27 900)` | `x [52.6495, 53.9195]`, `y [46.6875, 52.3723]` |
-| `(101.6, 50.8, 90)` | `PSRAM` `(at 2.54 1.27 900)` | `x [97.4876, 103.1724]`, `y [47.5695, 48.8395]` |
-| `(101.6, 101.6, 0, mirror y)` | `PSRAM` `(at 2.54 1.27 900)` | `x [98.3695, 99.6395]`, `y [97.4875, 103.1723]` |
-| `(50.8, 50.8, 0)` | `HORIZ` `(at -1.27 -2.54 0)` | `x [46.9597, 52.2212]`, `y [52.6495, 53.9195]` |
+| `A` | Justify | Symbol transform | KiCad SVG relative bbox `(dx0, dx1, dy0, dy1)` (mm) |
+| --- | --- | --- | --- |
+| `0` | `top` | `180°` | `(-2.8424, +2.6609, +0.0524, +1.7458)` |
+| `0` | `top` | `90° + mirror y` | `(+0.0524, +1.7458, -2.6610, +2.8423)` |
+| `900` | `top` | `90° + mirror x` | `(-2.8424, +2.6609, -1.4335, +0.2599)` |
+| `1800` | `left` | `0°` | `(-0.6905, +1.0029, -5.7245, -0.2212)` |
+| `2700` | `right` | `0°` | `(-0.6905, +1.0029, +0.4025, +5.9058)` |
+| `2700` | `left bottom` | `270° + mirror y` | `(-5.9059, -0.4026, +0.0524, +1.7458)` |

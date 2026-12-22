@@ -890,4 +890,30 @@ async fn library_symbol_graphic_text_is_measured_in_page_fit() {
             "{body}"
         );
     }
+
+    // 4. Non-default project text pen must gate library graphic text as unmeasured.
+    let pen_dir = tempfile::tempdir().unwrap();
+    let pen_sheet = pen_dir.path().join("lib_text_pen.kicad_sch");
+    let hidden_fields = make(50.8, 50.8, "")
+        .replace(
+            r#"(property "Reference" "U1" (at 50.8 38.1 0) (effects (font (size 1.27 1.27))))"#,
+            r#"(property "Reference" "U1" (at 50.8 38.1 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        )
+        .replace(
+            r#"(property "Value" "Mod" (at 50.8 63.5 0) (effects (font (size 1.27 1.27))))"#,
+            r#"(property "Value" "Mod" (at 50.8 63.5 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        );
+    fs::write(&pen_sheet, hidden_fields).unwrap();
+    fs::write(
+        pen_dir.path().join("lib_text_pen.kicad_pro"),
+        r#"{"schematic":{"drawing":{"default_line_thickness":0.3}}}"#,
+    )
+    .unwrap();
+    let body = body_of(&sheet.call(&pen_sheet).await);
+    assert_eq!(body["fits"], Value::Null, "{body}");
+    assert_eq!(body["coverage_complete"], false, "{body}");
+    assert_eq!(
+        body["unmeasured"][0]["reason"], "project_text_pen_not_measured",
+        "{body}"
+    );
 }
