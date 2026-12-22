@@ -118,11 +118,10 @@
   #client-setup a { color: var(--copper); }
   #setup-executable { overflow-wrap: anywhere; }
   #setup-clients { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; }
-  .client { padding: 14px; border: 1px solid var(--line); border-radius: 8px; }
+  .client { overflow-wrap: anywhere; padding: 14px; border: 1px solid var(--line); border-radius: 8px; }
   .client h2 { margin: 0 0 6px; font-size: 1rem; }
   .client p { margin: 0 0 8px; }
   .client button { margin: 0 8px 8px 0; }
-  .client small { overflow-wrap: anywhere; }
   @media (max-width: 700px) { .settings-grid { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 440px) { main { padding-inline: 16px; } }
   @container (max-width: 460px) { .two { grid-template-columns: minmax(0, 1fr); } }

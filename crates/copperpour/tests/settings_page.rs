@@ -3,7 +3,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -1046,100 +1046,25 @@ fn client_setup_uses_create_only_registration_and_rejects_bad_profiles() {
 fn client_setup_supports_antigravity_mcp_registration() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
-    let empty_path = home.join("empty-path");
-    let config_dir = home.join(".gemini/config");
-    let config = config_dir.join("mcp_config.json");
-
-    let page = Page::launch_with(
-        &home.join("settings.json"),
-        &[("COPPERPOUR_HOME", home), ("PATH", &empty_path)],
-    );
-    assert_eq!(setup_client(&page, "antigravity")["mcp"], "undetected");
-    assert_eq!(
-        page.request("POST", "/client-setup/antigravity/mcp", "").0,
-        409
-    );
-    assert!(!config.exists());
-
-    // A client directory alone is enough before a profile has been written.
-    fs::create_dir_all(&config_dir).unwrap();
-    assert_eq!(setup_client(&page, "antigravity")["mcp"], "unconfigured");
-    assert!(!config.exists());
-    let action = "/client-setup/antigravity/mcp";
-    let (status, body) = page.request("POST", action, "");
-    assert_eq!(status, 200, "{body}");
-    assert!(body.contains("Restart"));
-    let written = fs::read(&config).unwrap();
-    let profile: Value = serde_json::from_slice(&written).unwrap();
-    let entry = &profile["mcpServers"]["copperpour"];
-    assert!(entry.get("type").is_none());
-    assert_eq!(
-        Path::new(entry["command"].as_str().unwrap()),
-        Path::new(env!("CARGO_BIN_EXE_copperpour"))
-    );
-    assert_eq!(entry["args"], json!(["--stdio"]));
-    assert_eq!(setup_client(&page, "antigravity")["mcp"], "configured");
-    assert_eq!(page.request("POST", action, "").0, 200);
-    assert_eq!(fs::read(&config).unwrap(), written);
-
-    let other = json!({
-        "otherKey": true,
-        "mcpServers": {
-            "other": {"command": "other-mcp"}
-        }
-    });
-    fs::write(&config, other.to_string()).unwrap();
-    assert_eq!(setup_client(&page, "antigravity")["mcp"], "unconfigured");
-    assert_eq!(
-        page.request("POST", "/client-setup/antigravity/mcp", "").0,
-        200
-    );
-    let mut installed: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
-    let installed_entry = installed["mcpServers"]
-        .as_object_mut()
-        .unwrap()
-        .remove("copperpour")
-        .unwrap();
-    assert_eq!(installed_entry["args"], json!(["--stdio"]));
-    assert_eq!(installed, other);
-    assert_eq!(setup_client(&page, "antigravity")["mcp"], "configured");
+    let page = isolated_page(home);
+    let config = home.join(".gemini/config/mcp_config.json");
+    check_json_client(&page, "antigravity", &config, None);
+    fs::remove_dir(&config).unwrap();
 
     // Disabled and remote `serverUrl` entries are conflicts and stay untouched.
-    let disabled = json!({
-        "mcpServers": {
-            "copperpour": {
-                "command": env!("CARGO_BIN_EXE_copperpour"),
-                "args": ["--stdio"],
-                "disabled": true
-            }
-        }
-    })
-    .to_string();
-    fs::write(&config, &disabled).unwrap();
-    assert_eq!(setup_client(&page, "antigravity")["mcp"], "conflict");
-    assert_eq!(
-        page.request("POST", "/client-setup/antigravity/mcp", "").0,
-        409
-    );
-    assert_eq!(fs::read_to_string(&config).unwrap(), disabled);
-
-    let remote = json!({
-        "mcpServers": {
-            "copperpour": {
-                "command": env!("CARGO_BIN_EXE_copperpour"),
-                "args": ["--stdio"],
-                "serverUrl": "https://example.test/mcp"
-            }
-        }
-    })
-    .to_string();
-    fs::write(&config, &remote).unwrap();
-    assert_eq!(setup_client(&page, "antigravity")["mcp"], "conflict");
-    assert_eq!(
-        page.request("POST", "/client-setup/antigravity/mcp", "").0,
-        409
-    );
-    assert_eq!(fs::read_to_string(&config).unwrap(), remote);
+    for rest in [
+        json!({"disabled": true}),
+        json!({"serverUrl": "https://example.test/mcp"}),
+    ] {
+        let entry = copperpour_entry(env!("CARGO_BIN_EXE_copperpour"), rest).to_string();
+        fs::write(&config, &entry).unwrap();
+        assert_eq!(setup_client(&page, "antigravity")["mcp"], "conflict");
+        assert_eq!(
+            page.request("POST", "/client-setup/antigravity/mcp", "").0,
+            409
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), entry);
+    }
 }
 
 #[test]
@@ -1372,4 +1297,298 @@ fn client_setup_refuses_antigravity_marker_path_traversal() {
     assert!(body.contains("not a skill file path"), "{body}");
     assert_eq!(fs::read_to_string(&outside).unwrap(), "mine");
     assert_eq!(fs::read_to_string(&marker).unwrap(), marker_text);
+}
+
+/// A config entry for `copperpour`, with `rest` merged into it.
+fn copperpour_entry(command: &str, rest: Value) -> Value {
+    let mut entry = json!({"command": command, "args": ["--stdio"]});
+    entry
+        .as_object_mut()
+        .unwrap()
+        .extend(rest.as_object().unwrap().clone());
+    json!({"mcpServers": {"copperpour": entry}})
+}
+
+/// Settings with every client folder redirected into `home`.
+fn isolated_page(home: &Path) -> Page {
+    let empty_path = home.join("empty-path");
+    // Not the `~/.config` fallback, so that ignoring the variable fails.
+    let xdg = home.join("xdg");
+    let roaming = home.join("Roaming");
+    let local = home.join("Local");
+    Page::launch_with(
+        &home.join("settings.json"),
+        &[
+            ("COPPERPOUR_HOME", home),
+            ("PATH", &empty_path),
+            ("XDG_CONFIG_HOME", &xdg),
+            ("APPDATA", &roaming),
+            ("LOCALAPPDATA", &local),
+        ],
+    )
+}
+
+fn claude_desktop_dir(home: &Path) -> PathBuf {
+    home.join(if cfg!(windows) {
+        "Roaming/Claude"
+    } else if cfg!(target_os = "macos") {
+        "Library/Application Support/Claude"
+    } else {
+        "xdg/Claude"
+    })
+}
+
+/// The registration contract of the JSON clients that their folder detects.
+fn check_json_client(page: &Page, client: &str, config: &Path, written_type: Option<&str>) {
+    let action = format!("/client-setup/{client}/mcp");
+    let post = || page.request("POST", &action, "");
+    let exe = env!("CARGO_BIN_EXE_copperpour");
+
+    let undetected = setup_client(page, client);
+    assert_eq!(undetected["mcp"], "undetected");
+    assert_eq!(undetected["registered_command"], Value::Null);
+    assert_eq!(post().0, 409);
+    assert!(!config.parent().unwrap().exists());
+
+    // The client's folder alone detects it, and a status check writes nothing.
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    assert_eq!(setup_client(page, client)["mcp"], "unconfigured");
+    assert!(!config.exists());
+    let (status, body) = post();
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("Restart"), "{body}");
+
+    // Unrelated settings and servers survive, down to a number's spelling.
+    let other = r#"{"preferences":{"zoom":1.50},"mcpServers":{"other":{"command":"other-mcp"}}}"#;
+    fs::write(config, other).unwrap();
+    assert_eq!(setup_client(page, client)["mcp"], "unconfigured");
+    let (status, body) = post();
+    assert_eq!(status, 200, "{body}");
+    let written = fs::read_to_string(config).unwrap();
+    assert!(written.contains(r#"{"zoom":1.50}"#), "{written}");
+    let mut profile: Value = serde_json::from_str(&written).unwrap();
+    let entry = profile["mcpServers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("copperpour")
+        .unwrap();
+    assert_eq!(profile, serde_json::from_str::<Value>(other).unwrap());
+    assert_eq!(entry.get("type").and_then(Value::as_str), written_type);
+    assert_eq!(
+        Path::new(entry["command"].as_str().unwrap()),
+        Path::new(exe)
+    );
+    assert_eq!(entry["args"], json!(["--stdio"]));
+    let configured = setup_client(page, client);
+    assert_eq!(configured["mcp"], "configured");
+    assert_eq!(configured["registered_command"], Value::Null);
+    assert_eq!(post().0, 200);
+    assert_eq!(fs::read_to_string(config).unwrap(), written);
+
+    // An entry for another executable is named; one that only differs in its
+    // transport is not, since its executable is the right one.
+    let old = "/old/plugins/bin/copperpour";
+    for (entry, registered) in [
+        (copperpour_entry(old, json!({})), json!(old)),
+        (
+            copperpour_entry("copperpour", json!({})),
+            json!("copperpour"),
+        ),
+        (copperpour_entry(exe, json!({"type": "http"})), Value::Null),
+    ] {
+        let entry = entry.to_string();
+        fs::write(config, &entry).unwrap();
+        let conflict = setup_client(page, client);
+        assert_eq!(conflict["mcp"], "conflict", "{entry}");
+        assert_eq!(conflict["registered_command"], registered, "{entry}");
+        assert_eq!(post().0, 409);
+        assert_eq!(fs::read_to_string(config).unwrap(), entry);
+    }
+
+    for bad in ["{", r#"{"mcpServers":[]}"#] {
+        fs::write(config, bad).unwrap();
+        assert_eq!(setup_client(page, client)["mcp"], "unavailable");
+        assert_eq!(post().0, 409);
+        assert_eq!(fs::read_to_string(config).unwrap(), bad);
+    }
+    fs::remove_file(config).unwrap();
+    fs::create_dir(config).unwrap();
+    assert_eq!(setup_client(page, client)["mcp"], "unavailable");
+}
+
+#[test]
+fn client_setup_registers_cursor() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let page = isolated_page(home);
+    check_json_client(
+        &page,
+        "cursor",
+        &home.join(".cursor/mcp.json"),
+        Some("stdio"),
+    );
+}
+
+#[test]
+fn client_setup_registers_claude_desktop() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let page = isolated_page(home);
+    let config = claude_desktop_dir(home).join("claude_desktop_config.json");
+    check_json_client(&page, "claude_desktop", &config, None);
+
+    let client = setup_client(&page, "claude_desktop");
+    assert_eq!(client["guidance"], Value::Null);
+    let (status, body) = page.request("POST", "/client-setup/claude_desktop/guidance", "");
+    assert_eq!(status, 409, "{body}");
+}
+
+#[test]
+fn client_setup_does_not_register_claude_desktop_beside_its_extension() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let page = isolated_page(home);
+    let dir = claude_desktop_dir(home);
+    let config = dir.join("claude_desktop_config.json");
+    // The folder and settings names Claude Desktop gives the released `.mcpb`.
+    let extension = dir.join("Claude Extensions/local.mcpb.copperpour.copperpour");
+    let settings = dir.join("Claude Extensions Settings/local.mcpb.copperpour.copperpour.json");
+    fs::create_dir_all(&extension).unwrap();
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let manual = copperpour_entry(env!("CARGO_BIN_EXE_copperpour"), json!({})).to_string();
+    let action = "/client-setup/claude_desktop/mcp";
+
+    // Without a settings file the extension counts as enabled.
+    for (enabled, beside_manual) in [
+        (None, "extension_conflict"),
+        (Some(true), "extension_conflict"),
+        (Some(false), "configured"),
+    ] {
+        if let Some(enabled) = enabled {
+            fs::write(&settings, json!({"isEnabled": enabled}).to_string()).unwrap();
+        }
+        let alone = setup_client(&page, "claude_desktop");
+        assert_eq!(alone["mcp"], "extension", "{enabled:?}");
+        let (status, body) = page.request("POST", action, "");
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("extension"), "{body}");
+        assert!(!config.exists());
+
+        fs::write(&config, &manual).unwrap();
+        assert_eq!(
+            setup_client(&page, "claude_desktop")["mcp"],
+            beside_manual,
+            "{enabled:?}"
+        );
+        let (status, body) = page.request("POST", action, "");
+        let refused = beside_manual == "extension_conflict";
+        assert_eq!(status, if refused { 409 } else { 200 }, "{body}");
+        assert_eq!(body.contains("only one copy"), refused, "{body}");
+        assert_eq!(fs::read_to_string(&config).unwrap(), manual);
+
+        // An entry for another executable is named beside the extension too.
+        let old = "/old/bin/copperpour";
+        fs::write(&config, copperpour_entry(old, json!({})).to_string()).unwrap();
+        let other = setup_client(&page, "claude_desktop");
+        let state = if refused { beside_manual } else { "conflict" };
+        assert_eq!(other["mcp"], state, "{enabled:?}");
+        assert_eq!(other["registered_command"], old);
+        fs::remove_file(&config).unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn client_setup_uses_the_packaged_claude_desktop_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let page = isolated_page(home);
+    fs::create_dir_all(claude_desktop_dir(home)).unwrap();
+    let packaged = home.join("Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude");
+    fs::create_dir_all(&packaged).unwrap();
+    let (status, body) = page.request("POST", "/client-setup/claude_desktop/mcp", "");
+    assert_eq!(status, 200, "{body}");
+    assert!(packaged.join("claude_desktop_config.json").exists());
+    assert!(
+        !claude_desktop_dir(home)
+            .join("claude_desktop_config.json")
+            .exists()
+    );
+}
+
+#[test]
+fn client_setup_names_the_other_executable_for_toml_and_claude_code_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let page = Page::launch_with(
+        &home.join("settings.json"),
+        &[("CODEX_HOME", home), ("CLAUDE_CONFIG_DIR", home)],
+    );
+    let old = "/old/plugins/bin/copperpour";
+    fs::write(
+        home.join("config.toml"),
+        format!("[mcp_servers.copperpour]\ncommand = \"{old}\"\n"),
+    )
+    .unwrap();
+    fs::write(
+        home.join(".claude.json"),
+        copperpour_entry(old, json!({})).to_string(),
+    )
+    .unwrap();
+    for client in ["codex", "claude"] {
+        let status = setup_client(&page, client);
+        assert_eq!(status["mcp"], "conflict");
+        assert_eq!(status["registered_command"], old, "{client}");
+    }
+}
+
+#[test]
+fn client_setup_updates_cursor_guidance_under_the_shared_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let root = home.join(".cursor/skills");
+    let marker = root.join(".copperpour-skills.json");
+    let page = isolated_page(home);
+    let action = "/client-setup/cursor/guidance";
+    let guidance = || setup_client(&page, "cursor")["guidance"].clone();
+    assert_eq!(guidance()["state"], "not_installed");
+    let (status, body) = page.request("POST", action, "");
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("copperpour init --skills-dir"), "{body}");
+
+    let init = || {
+        Command::new(env!("CARGO_BIN_EXE_copperpour"))
+            .args(["init", "--client", "cursor"])
+            .env("COPPERPOUR_HOME", home)
+            .output()
+            .unwrap()
+    };
+    let output = init();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(guidance()["state"], "current");
+
+    let stale = root.join("copperpour/SKILL.md");
+    let bundled = fs::read_to_string(&stale).unwrap();
+    let edited = root.join("kicad-pcb/SKILL.md");
+    let mut ownership: Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+    ownership["files"]["copperpour/SKILL.md"] = json!("old bundle");
+    fs::write(&marker, ownership.to_string()).unwrap();
+    fs::write(&stale, "old bundle").unwrap();
+    fs::write(&edited, "my guidance").unwrap();
+    assert_eq!(guidance()["can_update"], true);
+
+    let lock = HeldGuidanceLock::acquire(&home.join(".copperpour-guidance.lock"), true);
+    let (status, body) = page.request("POST", action, "");
+    assert_eq!(status, 500, "{body}");
+    let output = init();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("lock native guidance"));
+    assert_eq!(fs::read_to_string(&stale).unwrap(), "old bundle");
+    drop(lock);
+
+    let (status, body) = page.request("POST", action, "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("manual review"), "{body}");
+    assert_eq!(fs::read_to_string(&stale).unwrap(), bundled);
+    assert_eq!(fs::read_to_string(&edited).unwrap(), "my guidance");
 }

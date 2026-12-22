@@ -133,14 +133,20 @@ load the registration.
 | --- | --- | --- |
 | [Codex](https://learn.chatgpt.com/docs/extend/mcp) | Linux, macOS, Windows | `~/.codex/config.toml`, or `config.toml` in `CODEX_HOME` |
 | [Claude Code](https://code.claude.com/docs/en/mcp#user-scope) | Linux, macOS, Windows | `~/.claude.json`, or `.claude.json` in `CLAUDE_CONFIG_DIR` |
+| [Claude Desktop](docs/CLAUDE_DESKTOP_EXTENSION.md) | Linux, macOS, Windows | `claude_desktop_config.json` in the [Claude Desktop folder](#setup-with-claude-desktop); the `.mcpb` extension is recommended |
+| [Cursor](https://cursor.com/docs/mcp) | Linux, macOS, Windows | `~/.cursor/mcp.json` |
 | [Antigravity](https://antigravity.google/docs/mcp) | Linux, macOS, Windows | `~/.gemini/config/mcp_config.json` |
 
-Settings detects the profile file, the client CLI on `PATH`, or Antigravity's
-`~/.gemini/config` directory. It checks the
+Settings detects the profile file, the client CLI on `PATH`, or the profile's
+folder for Claude Desktop, Cursor and Antigravity. It checks the
 user-level profile only. Workspace, project and managed registrations are
 configured in the client. If a profile is unavailable or has a conflicting
 Copperpour entry, review it in your client and use the manual instructions below.
 Opening or refreshing Settings only checks status.
+
+When the conflicting entry starts another Copperpour, for example an older PCM
+install, Settings shows that command next to its own executable. If Claude Desktop
+already has the Copperpour extension, Settings doesn't offer to register a second copy.
 
 The PCM install puts the server binary at:
 
@@ -172,10 +178,12 @@ skill ZIP uploads remain separate). See the
 uninstall, and Linux notes.
 
 **Claude Desktop (manual fallback)**: if you prefer manual registration or your
-Linux Claude Desktop build does not support `.mcpb` installs, add to
+Linux Claude Desktop build does not support `.mcpb` installs, add the entry below to
 `claude_desktop_config.json` (`%APPDATA%\Claude\` on Windows,
 `~/Library/Application Support/Claude/` on macOS, `~/.config/Claude/` on Linux)
-and restart Claude Desktop:
+and restart Claude Desktop. The packaged (MSIX) Windows app uses
+`%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\`
+instead, when that folder exists.
 
 ```json
 {
@@ -222,6 +230,12 @@ codex mcp add copperpour -- "/path/to/copperpour" --client codex --stdio
 To make toolsets loaded during a Codex session available for direct calls, enable
 [MCP tool-list refresh](docs/TROUBLESHOOTING.md#codex-keeps-the-initial-tool-list).
 
+**Cursor**
+
+When Settings reports a conflict, inspect the `mcpServers` entry in
+`~/.cursor/mcp.json`. To replace it, remove that entry and select **Install
+Copperpour MCP** again.
+
 **Antigravity**
 
 When Settings reports a conflict, inspect `~/.gemini/config/mcp_config.json` or
@@ -253,7 +267,7 @@ The server also serves its bundled skills and references on demand through
 installation is needed for this guidance. Client support determines whether it
 uses the instructions/resources; `get_guidance` is available before toolset loading.
 
-For an existing native Claude Code, Codex, or Antigravity guidance install,
+For an existing native Claude Code, Codex, Cursor, or Antigravity guidance install,
 Settings compares the default guidance paths against the bundle. **Update
 guidance** uses the installation manifest or portable skills ownership marker to
 refresh unmodified files and hooks. Locally edited or untracked items may still
