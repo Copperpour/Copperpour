@@ -1518,6 +1518,14 @@ fn build_rect_unit(
 
 type SymbolRect = Option<(f64, f64, f64, f64)>;
 
+/// The smallest rectangle holding both.
+fn rect_union(a: SymbolRect, b: SymbolRect) -> SymbolRect {
+    match (a, b) {
+        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
+        _ => a.or(b),
+    }
+}
+
 /// Where a pin ended up, next to where the caller asked for it.
 ///
 /// `create_symbol` treats a pin's `x`/`y` as a starting point, not a fixed
@@ -1817,11 +1825,11 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
             warnings.extend(unit2.displacement_warning("unit 2"));
             warnings.extend(unit2.off_grid_pin_warning("unit 2"));
             units_report.push(unit2.to_json(2));
-            let inner2 = unit2.sexp;
+            let (inner2, body2) = (unit2.sexp, unit2.rect);
             units_sexp.push_str(&unit_symbol(2, &inner2));
             unit_count = 2;
             power_pin_count = power_laid.len();
-            ref_body = body1;
+            ref_body = rect_union(body1, body2);
         } else {
             // Single unit: body + all pins live in NAME_0_1 (unchanged behavior).
             let unit = match build_symbol_unit(
@@ -1850,7 +1858,7 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
         // the four gates as units 1..4 and VCC/GND as unit 5). It means the
         // power pins appear on exactly one placed unit instead of on every
         // unit, where each duplicate would otherwise need wiring to pass ERC.
-        let mut first_body: SymbolRect = None;
+        let mut all_bodies: SymbolRect = None;
         for (i, u) in unit_objs.iter().enumerate() {
             let unit_pins = u["pins"].as_array().cloned().unwrap_or_default();
             // A per-unit `glyph` overrides the symbol-level default.
@@ -1908,9 +1916,7 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
             warnings.extend(unit.off_grid_pin_warning(&unit_label));
             units_report.push(unit.to_json(i + 1));
             let (inner, body) = (unit.sexp, unit.rect);
-            if i == 0 {
-                first_body = body;
-            }
+            all_bodies = rect_union(all_bodies, body);
             units_sexp.push_str(&unit_symbol(i + 1, &inner));
         }
         let mut total = unit_objs.len();
@@ -1948,15 +1954,16 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
             warnings.extend(unit.displacement_warning(&unit_label));
             warnings.extend(unit.off_grid_pin_warning(&unit_label));
             units_report.push(unit.to_json(total));
-            let inner = unit.sexp;
-            units_sexp.push_str(&unit_symbol(total, &inner));
+            all_bodies = rect_union(all_bodies, unit.rect);
+            units_sexp.push_str(&unit_symbol(total, &unit.sexp));
         }
         unit_count = total;
         power_pin_count = power_pins.len();
-        ref_body = first_body;
+        ref_body = all_bodies;
     }
 
-    // Reference/value placement above/below the (first) unit body (Y-up).
+    // Reference above and Value below every unit's body (Y-up). The fields are
+    // shared, so one placed over unit 1 alone overlaps a taller unit.
     let (ref_y, value_y) = match ref_body {
         Some((_, min_y, _, max_y)) => (max_y + 2.54, min_y - 2.54),
         None => (2.54, -2.54),

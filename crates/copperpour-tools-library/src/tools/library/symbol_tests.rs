@@ -2546,3 +2546,190 @@ mod off_grid_pin_warning_tests {
     // `get_pin_net_name`) alongside `create_symbol`, so it lives in
     // `copperpour-core/src/core_contract_tests.rs`.
 }
+
+/// Each unit's body as `(unit name, min y, max y)`, from its rectangles and
+/// polylines, and the Reference and Value y of `symbol` in `source`.
+fn field_and_body_heights(source: &str, symbol: &str) -> (f64, f64, Vec<(String, f64, f64)>) {
+    let root = parse_sexp(source).unwrap();
+    let sym = root
+        .find_all("symbol")
+        .into_iter()
+        .find(|s| s.get(1).and_then(|n| n.as_str()) == Some(symbol))
+        .unwrap();
+    let field_y = |name: &str| {
+        sym.find_all("property")
+            .into_iter()
+            .find(|p| p.get(1).and_then(|n| n.as_str()) == Some(name))
+            .and_then(|p| p.find("at"))
+            .and_then(|at| at.get_f64(2))
+            .unwrap()
+    };
+    let units = sym
+        .find_all("symbol")
+        .into_iter()
+        .filter_map(|unit| {
+            let mut ys = Vec::new();
+            for rect in unit.find_all("rectangle") {
+                for corner in ["start", "end"] {
+                    ys.push(rect.find(corner).unwrap().get_f64(2).unwrap());
+                }
+            }
+            for poly in unit.find_all("polyline") {
+                for xy in poly.find("pts").unwrap().find_all("xy") {
+                    ys.push(xy.get_f64(2).unwrap());
+                }
+            }
+            let min = ys.iter().copied().reduce(f64::min)?;
+            let max = ys.iter().copied().reduce(f64::max)?;
+            Some((unit.get(1)?.as_str()?.to_string(), min, max))
+        })
+        .collect();
+    (field_y("Reference"), field_y("Value"), units)
+}
+
+/// Reference and Value are shared by every unit, so they clear the tallest
+/// unit, not only unit 1 (#26). In `ENVELOPE`, unit 2 reaches highest and the
+/// power unit lowest; in `SPLIT`, the long supply names make the generated
+/// power unit taller than the op-amp triangle. The resaved fixture shows KiCad
+/// keeps the positions. `ENVELOPE_U1` and `SPLIT_U1` cover the reverse case on
+/// the written library so dropping unit 1 cannot pass: in `ENVELOPE_U1` unit 1
+/// reaches both highest and lowest, and in `SPLIT_U1` one short power pin keeps
+/// unit 2 strictly above the bottom of the op-amp triangle (`layout_power_unit`
+/// always pins the first supply at root y = 5.08, so a glyph split cannot put
+/// unit 1 strictly higher than unit 2).
+#[tokio::test]
+async fn create_symbol_places_reference_and_value_clear_of_every_unit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("FieldEnvelope.kicad_sym");
+    let side = |n: u32, name: &str, y: f64| {
+        json!({"number": n.to_string(), "name": name, "type": "passive",
+               "x": -7.62, "y": y, "angle": 0, "length": 2.54})
+    };
+    let up: Vec<_> = (0..6)
+        .map(|i| side(10 + i, &format!("U{i}"), 2.54 * f64::from(i)))
+        .collect();
+    let down: Vec<_> = (0..6)
+        .map(|i| {
+            let mut pin = side(20 + i, &format!("P{i}"), -2.54 * f64::from(i));
+            pin["type"] = json!("power_in");
+            pin
+        })
+        .collect();
+    let envelope = json!({
+        "library_path": lib, "name": "ENVELOPE", "reference_prefix": "U",
+        "units": [
+            {"pins": [
+                {"number": "1", "name": "A", "type": "input"},
+                {"number": "2", "name": "B", "type": "output"}
+            ]},
+            {"pins": up}
+        ],
+        "power_pins": down
+    });
+    let split = json!({
+        "library_path": lib, "name": "SPLIT", "reference_prefix": "U", "glyph": "opamp",
+        "pins": [
+            {"number": "3", "name": "+", "type": "input"},
+            {"number": "2", "name": "-", "type": "input"},
+            {"number": "6", "name": "OUT", "type": "output"},
+            {"number": "7", "name": "VCC_ANALOG_SUPPLY", "type": "power_in"},
+            {"number": "4", "name": "GND_ANALOG_RETURN", "type": "power_in"}
+        ]
+    });
+    let tall_u1: Vec<_> = (-5..=5)
+        .map(|i| {
+            side(
+                10 + (i + 5) as u32,
+                &format!("T{}", i + 5),
+                2.54 * f64::from(i),
+            )
+        })
+        .collect();
+    let short_power: Vec<_> = [(20, "V+", 1.27), (21, "V-", -1.27)]
+        .into_iter()
+        .map(|(n, name, y)| {
+            let mut pin = side(n, name, y);
+            pin["type"] = json!("power_in");
+            pin
+        })
+        .collect();
+    let envelope_u1 = json!({
+        "library_path": lib, "name": "ENVELOPE_U1", "reference_prefix": "U",
+        "units": [
+            {"pins": tall_u1},
+            {"pins": [
+                {"number": "1", "name": "A", "type": "input"},
+                {"number": "2", "name": "B", "type": "output"}
+            ]}
+        ],
+        "power_pins": short_power
+    });
+    let split_u1 = json!({
+        "library_path": lib, "name": "SPLIT_U1", "reference_prefix": "U", "glyph": "opamp",
+        "pins": [
+            {"number": "3", "name": "+", "type": "input"},
+            {"number": "2", "name": "-", "type": "input"},
+            {"number": "6", "name": "OUT", "type": "output"},
+            {"number": "7", "name": "V+", "type": "power_in"}
+        ]
+    });
+    for args in [envelope, split, envelope_u1, split_u1] {
+        let (is_error, body, _) = crate::test_support::served_tool("create_symbol", args).await;
+        assert!(!is_error, "{body}");
+    }
+
+    let assert_clear = |source: &str, symbol: &str| {
+        let (reference_y, value_y, units) = field_and_body_heights(source, symbol);
+        assert!(units.len() >= 2, "{symbol}: {units:?}");
+        for (unit, min_y, max_y) in &units {
+            assert!(
+                reference_y > *max_y,
+                "{symbol} Reference {reference_y} on {unit}"
+            );
+            assert!(value_y < *min_y, "{symbol} Value {value_y} on {unit}");
+        }
+        // The migration note promises 2.54 mm beyond the outermost bodies.
+        let top = units.iter().map(|u| u.2).fold(f64::MIN, f64::max);
+        let bottom = units.iter().map(|u| u.1).fold(f64::MAX, f64::min);
+        assert!(
+            (reference_y - top - 2.54).abs() < 1e-6,
+            "{symbol} Reference {reference_y} over {top}"
+        );
+        assert!(
+            (bottom - value_y - 2.54).abs() < 1e-6,
+            "{symbol} Value {value_y} under {bottom}"
+        );
+        units
+    };
+
+    let written = std::fs::read_to_string(&lib).unwrap();
+    let resaved = include_str!(
+        "../../../../copperpour-core/tests/fixtures/create_symbol_field_envelope_kicad10.kicad_sym"
+    );
+    for source in [written.as_str(), resaved] {
+        for symbol in ["ENVELOPE", "SPLIT"] {
+            assert_clear(source, symbol);
+        }
+    }
+    let u1_units = assert_clear(&written, "ENVELOPE_U1");
+    let (_, u1_min, u1_max) = u1_units.iter().find(|u| u.0 == "ENVELOPE_U1_1_1").unwrap();
+    for (unit, min_y, max_y) in u1_units.iter().filter(|u| u.0 != "ENVELOPE_U1_1_1") {
+        assert!(
+            u1_max > max_y && u1_min < min_y,
+            "ENVELOPE_U1 unit 1 ({u1_min}..{u1_max}) must enclose {unit} ({min_y}..{max_y})"
+        );
+    }
+    let split_u1_units = assert_clear(&written, "SPLIT_U1");
+    let (_, s1_min, _) = split_u1_units
+        .iter()
+        .find(|u| u.0 == "SPLIT_U1_1_1")
+        .unwrap();
+    let (_, s2_min, _) = split_u1_units
+        .iter()
+        .find(|u| u.0 == "SPLIT_U1_2_1")
+        .unwrap();
+    assert!(
+        s1_min < s2_min,
+        "SPLIT_U1 unit 1 bottom ({s1_min}) must sit below unit 2 ({s2_min})"
+    );
+}
