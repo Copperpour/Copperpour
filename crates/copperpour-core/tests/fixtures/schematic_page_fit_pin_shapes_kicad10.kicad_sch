@@ -1,0 +1,750 @@
+(kicad_sch
+	(version 20260306)
+	(generator "eeschema")
+	(generator_version "10.0")
+	(uuid "3f3d5ff6-5db8-4088-a3ad-ea8b92e082f5")
+	(paper "A4")
+	(lib_symbols
+		(symbol "PinShapes:PinShapes"
+			(pin_names
+				(offset 1.016)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "U"
+				(at 0 22.86 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Value" "PinShapes"
+				(at 0 -22.86 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "PinShapes_0_1"
+				(polyline
+					(pts
+						(xy 2.54 20.32) (xy 2.54 -20.32)
+					)
+					(stroke
+						(width 0.1524)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(pin passive inverted
+					(at -6.35 20.32 0)
+					(length 3.81)
+					(name ""
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive clock
+					(at -6.35 15.24 0)
+					(length 3.81)
+					(name ""
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive inverted_clock
+					(at -6.35 10.16 0)
+					(length 3.81)
+					(name ""
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive input_low
+					(at -6.35 5.08 0)
+					(length 3.81)
+					(name ""
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive clock_low
+					(at -6.35 0 0)
+					(length 3.81)
+					(name ""
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "5"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive output_low
+					(at -6.35 -5.08 0)
+					(length 3.81)
+					(name ""
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "6"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive edge_clock_high
+					(at -6.35 -10.16 0)
+					(length 3.81)
+					(name ""
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "7"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive non_logic
+					(at -6.35 -15.24 0)
+					(length 3.81)
+					(name ""
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "8"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin no_connect line
+					(at -6.35 -20.32 0)
+					(length 3.81)
+					(name ""
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "9"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+	)
+	(symbol
+		(lib_id "PinShapes:PinShapes")
+		(at 152.4 50.8 0)
+		(mirror x)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "8ddde9f3-dc53-49b4-8212-cb4ad31dfb8e")
+		(property "Reference" "U5"
+			(at 152.4 73.66 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "PinShapes"
+			(at 152.4 27.94 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 152.4 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 152.4 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 152.4 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "8"
+			(uuid "d84369f7-b4f7-466b-b8ec-691e9575e84f")
+		)
+		(pin "6"
+			(uuid "9edaff18-21ee-4425-8fa9-f31f52442c8b")
+		)
+		(pin "1"
+			(uuid "7b0b899d-0d37-4b37-99b6-f558748ca9f2")
+		)
+		(pin "4"
+			(uuid "a7e32250-590a-4a32-b3b5-d77fbc6fb53f")
+		)
+		(pin "7"
+			(uuid "9268a262-78ff-4223-ad80-220854d3f69e")
+		)
+		(pin "5"
+			(uuid "906dc286-bc97-4dfc-bc5b-a0b6874d5ca8")
+		)
+		(pin "9"
+			(uuid "a522c4f6-f20a-474b-b011-6545faba47b5")
+		)
+		(pin "3"
+			(uuid "37dbe018-217a-44a9-8fdc-156527cb9c53")
+		)
+		(pin "2"
+			(uuid "156ab8b2-6830-4afe-a806-0c21e0fe9f61")
+		)
+		(instances
+			(project "schematic_page_fit_pin_shapes_kicad10"
+				(path "/3f3d5ff6-5db8-4088-a3ad-ea8b92e082f5"
+					(reference "U5")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "PinShapes:PinShapes")
+		(at 63.5 127 90)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "c1954b7e-c258-489d-ab6b-ed5a8237a101")
+		(property "Reference" "U2"
+			(at 40.64 127 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "PinShapes"
+			(at 86.36 127 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 63.5 127 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 63.5 127 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 63.5 127 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "8"
+			(uuid "75eba9bf-a10e-4d74-b7ca-997221b4e9a2")
+		)
+		(pin "4"
+			(uuid "fda4d18a-f837-4c01-baa3-0dd0aa37bea4")
+		)
+		(pin "6"
+			(uuid "dc5d8f08-0dd2-4e1a-8f44-a2a66b0334fb")
+		)
+		(pin "1"
+			(uuid "2c6d4e17-2e44-4b08-a7b2-6ef042bb7f7e")
+		)
+		(pin "5"
+			(uuid "705c9fab-e193-49f1-b0d2-c799d93b939b")
+		)
+		(pin "2"
+			(uuid "700e7dae-f5d4-499c-af66-54d3fd02192d")
+		)
+		(pin "3"
+			(uuid "1cf6bbc1-5992-4ba1-b4ac-b6a4115b7388")
+		)
+		(pin "9"
+			(uuid "b255adfa-0485-4a40-b442-9956963d620e")
+		)
+		(pin "7"
+			(uuid "f25ef51a-cfbd-48d0-bd50-5c3c2c100058")
+		)
+		(instances
+			(project "schematic_page_fit_pin_shapes_kicad10"
+				(path "/3f3d5ff6-5db8-4088-a3ad-ea8b92e082f5"
+					(reference "U2")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "PinShapes:PinShapes")
+		(at 50.8 50.8 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "c3f14ae4-761c-4db7-bb97-b5a5ae014a0f")
+		(property "Reference" "U1"
+			(at 50.8 27.94 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "PinShapes"
+			(at 50.8 73.66 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 50.8 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 50.8 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 50.8 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "7"
+			(uuid "359fa128-0c1b-4644-a382-fa0e85396176")
+		)
+		(pin "9"
+			(uuid "004cb1ad-6046-4e76-a8c6-1fd36772192c")
+		)
+		(pin "6"
+			(uuid "4d832d37-c1dd-450c-9391-e64a86537431")
+		)
+		(pin "2"
+			(uuid "91f65312-2b3a-4b6e-9b95-675f14ba7162")
+		)
+		(pin "4"
+			(uuid "eaecddb6-e4d6-45da-b6c3-cbf582d39726")
+		)
+		(pin "3"
+			(uuid "fd313125-63ca-45b2-9340-204c5df899f0")
+		)
+		(pin "1"
+			(uuid "2f7937ac-44f8-4f1c-9761-bfeeb605a06a")
+		)
+		(pin "5"
+			(uuid "4edbd643-5b76-4d83-a698-fdba8abf9fcc")
+		)
+		(pin "8"
+			(uuid "67b0d920-f404-4381-a936-029226bbf84b")
+		)
+		(instances
+			(project "schematic_page_fit_pin_shapes_kicad10"
+				(path "/3f3d5ff6-5db8-4088-a3ad-ea8b92e082f5"
+					(reference "U1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "PinShapes:PinShapes")
+		(at 127 127 270)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "c77fe7fe-8402-439f-a4ce-cf18b1474c94")
+		(property "Reference" "U4"
+			(at 149.86 127 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "PinShapes"
+			(at 104.14 127 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 127 127 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 127 127 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 127 127 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "2"
+			(uuid "1bbcd8b2-ca07-485b-baea-27e2ef71647b")
+		)
+		(pin "5"
+			(uuid "ce2501bd-ef4e-42e7-a88b-2166485069f9")
+		)
+		(pin "1"
+			(uuid "ceecdfdb-e4cd-4247-ba50-58e824587c45")
+		)
+		(pin "9"
+			(uuid "e08a679c-8178-47e0-ac88-6721b0fb4769")
+		)
+		(pin "8"
+			(uuid "b10b6a84-f4fc-4c25-ab74-53c874f9f3e1")
+		)
+		(pin "7"
+			(uuid "6dee779b-77df-4470-9be2-9eca5d6d7eec")
+		)
+		(pin "4"
+			(uuid "d0092ba1-3e9d-4fcb-8f87-35bd4d5ed36b")
+		)
+		(pin "3"
+			(uuid "2d027c0c-7344-4208-bcd7-7f2cc5f7aa97")
+		)
+		(pin "6"
+			(uuid "e6653aad-c65c-4c7e-9e2f-b3953c3a1ad8")
+		)
+		(instances
+			(project "schematic_page_fit_pin_shapes_kicad10"
+				(path "/3f3d5ff6-5db8-4088-a3ad-ea8b92e082f5"
+					(reference "U4")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "PinShapes:PinShapes")
+		(at 101.6 50.8 180)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "e97edb8d-a218-4f67-b741-84592c9a998e")
+		(property "Reference" "U3"
+			(at 101.6 73.66 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "PinShapes"
+			(at 101.6 27.94 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 101.6 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 101.6 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 101.6 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "9"
+			(uuid "953a3235-37d1-4ff9-a196-166cd01c2feb")
+		)
+		(pin "8"
+			(uuid "84ae8bf5-c622-4e04-9364-628857769023")
+		)
+		(pin "3"
+			(uuid "2476cf72-3284-4c41-bc8f-0789bede5961")
+		)
+		(pin "2"
+			(uuid "51268947-4ebd-40a4-b78f-17412f0dae3c")
+		)
+		(pin "6"
+			(uuid "0ce2efee-8a68-4b01-8f3a-72d7bc43c5db")
+		)
+		(pin "1"
+			(uuid "75a39b8b-3764-4580-bdc7-dd6d91c0b968")
+		)
+		(pin "5"
+			(uuid "ccae0037-eada-4cdd-82b7-8a74f71605ec")
+		)
+		(pin "4"
+			(uuid "d4b5a0cd-6e99-444c-96c9-bc90c4b98760")
+		)
+		(pin "7"
+			(uuid "df828eea-7ba7-4f56-abb8-e789c6f3549f")
+		)
+		(instances
+			(project "schematic_page_fit_pin_shapes_kicad10"
+				(path "/3f3d5ff6-5db8-4088-a3ad-ea8b92e082f5"
+					(reference "U3")
+					(unit 1)
+				)
+			)
+		)
+	)
+)

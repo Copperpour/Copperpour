@@ -11,6 +11,7 @@ const MARKED: &str = "page_fit_custom_marked.kicad_wks";
 const UNMARKED: &str = "page_fit_custom_unmarked.kicad_wks";
 const COVERAGE: &str = "schematic_page_fit_coverage_kicad10.kicad_sch";
 const GATE: &str = "wire_end_junctions_kicad10.kicad_sch";
+const PIN_SHAPES: &str = "schematic_page_fit_pin_shapes_kicad10.kicad_sch";
 const U1: &str = "f4efd464-4a35-4257-8991-7a46a28929dd";
 
 struct Sheet {
@@ -545,7 +546,7 @@ async fn inverted_pin_ink_at_the_title_corner_and_frame() {
 }
 
 #[tokio::test]
-async fn inverted_pin_coverage_stays_specific_to_page_fit_and_default_settings() {
+async fn pin_decoration_coverage_stays_specific_to_page_fit_and_default_settings() {
     let sheet = Sheet::new(GATE).await;
     copy_fixture(sheet.dir.path(), "wire_end_junctions_child.kicad_sch");
     assert_complete(&sheet.report().await, 5, true);
@@ -579,15 +580,190 @@ async fn inverted_pin_coverage_stays_specific_to_page_fit_and_default_settings()
         measure(&pin, "inverted", json!({"pin_symbol_size":25})),
         (Ok(()), false)
     );
-    for drawing in [
+    let custom = [
         json!({"pin_symbol_size":30}),
         json!({"default_line_thickness":8}),
-    ] {
-        assert_eq!(measure(&pin, "inverted", drawing).0, Err(missing));
+    ];
+    for drawing in &custom {
+        for shape in ["inverted", "clock"] {
+            assert_eq!(measure(&pin, shape, drawing.clone()).0, Err(missing));
+        }
     }
-    assert_eq!(measure(&pin, "clock", json!({})).0, Err(missing));
+    assert_eq!(measure(&pin, "unknown", json!({})).0, Err(missing));
     pin.electrical_type = "no_connect".into();
-    assert_eq!(measure(&pin, "inverted", json!({})).0, Err(missing));
+    for drawing in custom {
+        assert_eq!(measure(&pin, "line", drawing).0, Err(missing));
+    }
+}
+
+// Centreline extents from the pin's tip: nearest and farthest along the pin, then lowest
+// and highest sheet y of a horizontal pin or sheet x of a vertical one. KiCad 10.0.9 plots
+// in schematic_page_fit_kicad10.README.md.
+const PIN_INK: [(&str, [f64; 4]); 9] = [
+    ("inverted", [0.0, 3.81, -0.635, 0.635]),
+    ("clock", [0.0, 5.08, -0.635, 0.635]),
+    ("inverted_clock", [0.0, 5.08, -0.635, 0.635]),
+    ("input_low", [0.0, 3.81, -1.27, 0.0]),
+    ("clock_low", [0.0, 5.08, -1.27, 0.635]),
+    ("output_low", [0.0, 3.81, -1.27, 0.0]),
+    ("edge_clock_high", [0.0, 3.81, -0.635, 0.635]),
+    ("non_logic", [0.0, 4.445, -0.635, 0.635]),
+    ("line", [-0.381, 3.81, -0.381, 0.381]),
+];
+
+/// Every pin of the shapes sheet as (reference, shape, pin, transform).
+fn placed_shapes() -> Vec<(String, String, LibPin, PinTransform)> {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, tree) = read_schematic(&copy_fixture(dir.path(), PIN_SHAPES)).unwrap();
+    let library = tree.find("lib_symbols").unwrap().find_all("symbol");
+    let mut placed = Vec::new();
+    for symbol in tree.find_all("symbol") {
+        let instance = symbol_instance(symbol).unwrap();
+        let lib = find_lib_symbol(&library, &instance).unwrap();
+        for node in copperpour_sexp::schematic::lib_pin_nodes_for_body_style(lib, 1, 1) {
+            placed.push((
+                instance.reference.clone(),
+                node.get(2).and_then(SexpNode::as_str).unwrap().to_owned(),
+                parse_lib_pin(node).unwrap(),
+                instance.pin_transform(),
+            ));
+        }
+    }
+    placed
+}
+
+fn measure_shape(
+    pin: &LibPin,
+    shape: &str,
+    transform: PinTransform,
+    title: SymbolBounds,
+) -> Measurement {
+    let mut measured = Measurement::default();
+    measured
+        .include_pin(pin, Some(shape), transform, &PlotSettings::default(), title)
+        .unwrap();
+    measured
+}
+
+#[test]
+fn every_pin_decoration_matches_the_kicad_plot_in_each_orientation() {
+    let nowhere = SymbolBounds::spanning((-9.0, -9.0), (-8.0, -8.0));
+    let placed = placed_shapes();
+    assert_eq!(placed.len(), 45);
+    for (reference, shape, pin, transform) in placed {
+        let [near, far, low, high] = PIN_INK.iter().find(|row| row.0 == shape).unwrap().1;
+        // U5 is U1 mirrored about x. KiCad draws its pins like U1's.
+        let ink = match reference.as_str() {
+            "U1" | "U5" => [near, low, far, high],
+            "U2" => [low, -far, high, -near],
+            "U3" => [-far, low, -near, high],
+            "U4" => [low, near, high, far],
+            other => panic!("unexpected symbol {other}"),
+        };
+        let bounds = measure_shape(&pin, &shape, transform, nowhere)
+            .bounds
+            .unwrap();
+        let tip = transform_pin(pin.local_x, pin.local_y, transform);
+        // Half of the plotted 0.1524 mm stroke.
+        let expected = [
+            tip.0 + ink[0] - 0.0762,
+            tip.1 + ink[1] - 0.0762,
+            tip.0 + ink[2] + 0.0762,
+            tip.1 + ink[3] + 0.0762,
+        ];
+        let actual = [bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y];
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() < 1e-3,
+                "{reference} {shape}: {actual} vs {expected}"
+            );
+        }
+    }
+}
+
+// Points relative to the tip of a pin drawn to the right (U1), read from the same plot.
+#[test]
+fn pin_decorations_are_strokes_with_empty_space_between_them() {
+    let shapes = [
+        ("inverted", vec![(3.175, -0.635)], vec![(3.175, 0.0)]),
+        (
+            "clock",
+            vec![(4.445, 0.3175), (4.445, -0.3175)],
+            vec![(4.2, 0.0)],
+        ),
+        (
+            "inverted_clock",
+            vec![(3.175, -0.635), (4.445, 0.3175), (4.445, -0.3175)],
+            vec![(3.175, 0.0), (4.2, 0.0)],
+        ),
+        (
+            "input_low",
+            vec![(2.54, -0.635), (3.175, -0.635)],
+            vec![(2.9, -0.35), (3.6, -1.0), (2.54, 0.635)],
+        ),
+        (
+            "clock_low",
+            vec![(2.54, -0.635), (3.175, -0.635), (4.445, 0.3175)],
+            vec![(2.9, -0.35), (4.2, 0.0)],
+        ),
+        (
+            "output_low",
+            vec![(3.175, -0.635)],
+            vec![(2.7, -0.9), (3.6, -0.4), (3.175, 0.635)],
+        ),
+        (
+            "edge_clock_high",
+            vec![(3.175, 0.3175), (3.175, -0.3175)],
+            vec![(3.5, 0.0), (3.81, 0.0)],
+        ),
+        (
+            "non_logic",
+            vec![(3.5, -0.31), (4.12, 0.31), (4.12, -0.31), (3.5, 0.31)],
+            vec![(4.2, 0.0), (3.81, 0.4)],
+        ),
+        (
+            "line",
+            vec![(-0.2, -0.2), (0.2, 0.2), (0.2, -0.2), (-0.2, 0.2)],
+            vec![(-0.25, 0.0), (0.0, 0.25)],
+        ),
+    ];
+    let placed = placed_shapes();
+    for (shape, ink, empty) in shapes {
+        let (_, _, pin, transform) = placed
+            .iter()
+            .find(|(reference, name, ..)| reference == "U1" && name == shape)
+            .unwrap();
+        let tip = transform_pin(pin.local_x, pin.local_y, *transform);
+        let probes = ink
+            .into_iter()
+            .map(|p| (p, true))
+            .chain(empty.into_iter().map(|p| (p, false)));
+        for ((dx, dy), drawn) in probes {
+            let (x, y) = (tip.0 + dx, tip.1 + dy);
+            let probe = SymbolBounds::spanning((x - 0.02, y - 0.02), (x + 0.02, y + 0.02));
+            let measured = measure_shape(pin, shape, *transform, probe);
+            assert_eq!(measured.intrudes, drawn, "{shape} at ({dx}, {dy})");
+        }
+    }
+}
+
+#[tokio::test]
+async fn decorated_and_no_connect_pins_reach_a_verdict_and_can_overflow_the_frame() {
+    let sheet = Sheet::new(PIN_SHAPES).await;
+    assert_complete(&sheet.report().await, 5, true);
+    // Only the no-connect X of U1 crosses the left frame at x = 12.
+    sheet
+        .setup(
+            "move_region",
+            json!({"include":"all", "x1":40, "y1":25, "x2":62, "y2":76, "dx":-32.26, "dy":0}),
+        )
+        .await;
+    let body = sheet.report().await;
+    assert_complete(&body, 5, false);
+    let rows = body["findings"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{body}");
+    assert_eq!(rows[0]["title_block_intrusion"], false);
+    near(&rows[0]["frame_overflow_mm"]["left"], 0.2672);
 }
 
 #[tokio::test]

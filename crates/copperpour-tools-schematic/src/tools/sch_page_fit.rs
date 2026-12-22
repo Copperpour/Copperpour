@@ -1,3 +1,4 @@
+use super::sch_analysis::{PIN_SYMBOL_DIAMETER_MM, pin_symbol_shortens_stem};
 use super::{
     ToolDef, get_path, invalid_arg, resolve_schematic_ownership, sch_hierarchy::paper_dimensions,
     sch_shapes::saved_shape_bounds,
@@ -28,8 +29,8 @@ pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "check_schematic_page_fit",
         "Check one saved schematic against its inner frame and title block without changing it. \
-         Includes ordinary inverted pins at the default pin symbol size and line width, and \
-         single-line quarter-turn library-symbol graphic text. \
+         Includes pin graphic styles and visible no-connect pins at the default pin symbol size \
+         and line width, and single-line quarter-turn library-symbol graphic text. \
          Reports per-item overflow and intrusion in millimetres. fits is null when there is \
          no known conflict but the drawing area or some item bounds could not be checked.",
         json!({
@@ -214,10 +215,12 @@ fn unresolved(
 
 type Point = (f64, f64);
 const DEFAULT_PLOT_PEN_MM: f64 = 0.1524;
+/// KiCad's fixed `TARGET_PIN_RADIUS` (15 mil).
+const NO_CONNECT_PIN_RADIUS_MM: f64 = 0.381;
 
 struct PlotSettings {
     pen: f64,
-    measure_inverted_pins: bool,
+    measure_pin_decorations: bool,
     label_size_ratio: f64,
     text_offset_ratio: f64,
     junction_diameter: f64,
@@ -234,7 +237,7 @@ impl Default for PlotSettings {
     fn default() -> Self {
         Self {
             pen: DEFAULT_PLOT_PEN_MM,
-            measure_inverted_pins: true,
+            measure_pin_decorations: true,
             label_size_ratio: 0.375,
             text_offset_ratio: 0.15,
             junction_diameter: 0.9144,
@@ -282,7 +285,7 @@ impl PlotSettings {
         let line_mils = number("default_line_thickness", 6.0);
         Self {
             pen: line_mils * 0.0254,
-            measure_inverted_pins: number("pin_symbol_size", 25.0) == 25.0 && line_mils == 6.0,
+            measure_pin_decorations: number("pin_symbol_size", 25.0) == 25.0 && line_mils == 6.0,
             label_size_ratio: number("label_size_ratio", 0.375),
             text_offset_ratio: number("text_offset_ratio", 0.15),
             junction_diameter: (default_width_mils * multiplier * 0.0254).max(0.0001),
@@ -402,15 +405,15 @@ impl Measurement {
         title: SymbolBounds,
     ) -> Result<(), &'static str> {
         let a = pin.rotation.to_radians();
-        let along_pin = |length: f64| {
+        // `along` the pin from its tip and `across` it, in millimetres.
+        let at = |along: f64, across: f64| {
             transform_pin(
-                pin.local_x + length * a.cos(),
-                pin.local_y + length * a.sin(),
+                pin.local_x + along * a.cos() - across * a.sin(),
+                pin.local_y + along * a.sin() + across * a.cos(),
                 transform,
             )
         };
-        let tip = transform_pin(pin.local_x, pin.local_y, transform);
-        let root = along_pin(pin.length);
+        let (tip, root) = (at(0.0, 0.0), at(pin.length, 0.0));
         if ![tip.0, tip.1, root.0, root.1]
             .into_iter()
             .all(f64::is_finite)
@@ -418,24 +421,68 @@ impl Measurement {
             return Err("invalid_pin_geometry");
         }
         let half_pen = plot.pen / 2.0;
-        let end = match (pin.electrical_type.as_str(), shape) {
-            ("no_connect", _) => None,
-            (_, Some("line")) => Some(root),
-            (_, Some("inverted")) if plot.measure_inverted_pins => {
-                // SCH_PIN::PlotPinType stops the stem at the 25 mil ring.
-                let radius = 0.635;
-                self.include_circle(
-                    along_pin(pin.length - radius),
-                    radius - half_pen,
-                    radius + half_pen,
-                    title,
-                );
-                Some(along_pin(pin.length - 2.0 * radius))
-            }
-            _ => None,
+        let no_connect = pin.electrical_type == "no_connect";
+        if shape == Some("line") && !no_connect {
+            self.include_stroked_segment((tip, root), half_pen, title);
+            return Ok(());
+        }
+
+        // The strokes of SCH_PIN::PlotPinType.
+        let size = PIN_SYMBOL_DIAMETER_MM;
+        let radius = size / 2.0;
+        let (outer, apex) = (at(pin.length - size, 0.0), at(pin.length + size, 0.0));
+        let wedge = |to: Point| [-radius, radius].map(|across| (at(pin.length, across), to));
+        // KiCad draws the active-low slopes above a horizontal pin and left of
+        // a vertical one, however the symbol is rotated or mirrored.
+        let (dx, dy) = (outer.0 - root.0, outer.1 - root.1);
+        let raised = |(x, y): Point| (x - dy.abs(), y - dx.abs());
+        let slope = [(outer, raised(outer)), (raised(outer), root)];
+        let cross = |(x, y): Point, r: f64| {
+            [
+                ((x - r, y - r), (x + r, y + r)),
+                ((x + r, y - r), (x - r, y + r)),
+            ]
         };
-        self.include_stroked_segment((tip, end.unwrap_or(root)), half_pen, title);
-        end.ok_or("pin_decoration_not_measured")?;
+
+        let mut strokes = Vec::new();
+        let mut ring = false;
+        match shape.filter(|_| plot.measure_pin_decorations) {
+            Some("line") => {}
+            Some("inverted") => ring = true,
+            Some("clock") => strokes.extend(wedge(apex)),
+            Some("inverted_clock") => {
+                ring = true;
+                strokes.extend(wedge(apex));
+            }
+            Some("input_low") => strokes.extend(slope),
+            Some("clock_low") => {
+                strokes.extend(wedge(apex));
+                strokes.extend(slope);
+            }
+            Some("output_low") => strokes.push((raised(root), outer)),
+            Some("edge_clock_high") => strokes.extend(wedge(outer)),
+            Some("non_logic") => strokes.extend(cross(root, radius)),
+            _ => {
+                self.include_stroked_segment((tip, root), half_pen, title);
+                return Err("pin_decoration_not_measured");
+            }
+        }
+        if ring {
+            self.include_circle(
+                at(pin.length - radius, 0.0),
+                radius - half_pen,
+                radius + half_pen,
+                title,
+            );
+        }
+        if no_connect {
+            strokes.extend(cross(tip, NO_CONNECT_PIN_RADIUS_MM));
+        }
+        let shortened = shape.is_some_and(pin_symbol_shortens_stem);
+        strokes.push((tip, if shortened { outer } else { root }));
+        for stroke in strokes {
+            self.include_stroked_segment(stroke, half_pen, title);
+        }
         Ok(())
     }
 
@@ -1129,7 +1176,7 @@ impl SheetBounds {
         let mut plot = PlotSettings::default();
         let (_, area) = drawing_area(path, paper_size(sheet), &mut plot);
         // Block-order previews still require undecorated pins.
-        plot.measure_inverted_pins = false;
+        plot.measure_pin_decorations = false;
         Ok(Self { area: area?, plot })
     }
 

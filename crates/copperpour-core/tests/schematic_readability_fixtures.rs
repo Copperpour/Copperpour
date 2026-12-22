@@ -8,7 +8,7 @@ use copperpour_sexp::{SexpNode, parse_sexp};
 use std::path::{Path, PathBuf};
 
 /// `(schematic, README that describes it, generator in the file header)`, relative to
-/// `tests/fixtures`. Every sheet is a KiCad 10.0.8 resave except one: the note-rotation
+/// `tests/fixtures`. Every sheet is a KiCad 10 resave except one: the note-rotation
 /// fixture is Copperpour's own output and must never be saved by KiCad.
 const SCHEMATICS: &[(&str, &str, &str)] = &[
     (
@@ -153,6 +153,11 @@ const SCHEMATICS: &[(&str, &str, &str)] = &[
     ),
     (
         "schematic_page_fit_custom_sheet_kicad10.kicad_sch",
+        "schematic_page_fit_kicad10.README.md",
+        "eeschema",
+    ),
+    (
+        "schematic_page_fit_pin_shapes_kicad10.kicad_sch",
         "schematic_page_fit_kicad10.README.md",
         "eeschema",
     ),

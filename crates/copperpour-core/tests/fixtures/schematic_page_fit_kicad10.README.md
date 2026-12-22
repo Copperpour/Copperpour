@@ -1,15 +1,16 @@
 # Drawing-area fixtures for schematic page fit
 
 These sheets back the proposed read-only check for content outside a schematic's drawing
-frame or inside its title block. Each `schematic_page_fit_*_kicad10.kicad_sch` sheet was
-drawn by tool calls, not by hand (`create_schematic`, `add_schematic_text`, `add_wire`,
-`add_schematic_component`, `add_schematic_net_label`, `add_no_connect`), then resaved with
+frame or inside its title block. Except for the pin shapes sheet, described in its own
+section, each `schematic_page_fit_*_kicad10.kicad_sch` sheet was drawn by tool calls, not
+by hand (`create_schematic`, `add_schematic_text`, `add_wire`, `add_schematic_component`,
+`add_schematic_net_label`, `add_no_connect`), then resaved with
 `kicad-cli sch upgrade --force` (KiCad 10.0.8), so each carries `(generator "eeschema")`
 and `(version 20260306)`. The resave kept every item, UUID, coordinate and property; it
 added KiCad's default fields, R1's pin UUIDs and wrote R1's instance under the project
 name `""`, as a save without a project does. KiCad 10.0.8's `kicad-cli sch export svg`
 plotted each sheet with default settings, and the plotted drawing is the same before and
-after the resave. The expected values for the four saved sheets come from those plots,
+after the resave. The expected values for those four sheets come from those plots,
 not from any code under test. The two `.kicad_wks` files are not schematics. They are
 minimal edits of KiCad's default drawing sheet description, written by hand in KiCad's
 own format, because `kicad-cli` has no command that writes or resaves a drawing sheet.
@@ -120,6 +121,37 @@ right frame at x = 285.0022. All distances are in millimetres.
 | −18.49, 64 | Circle centre `(176.455, 165.6)` is 0.6821 from the corner, inside the outer radius of 0.7112. | Only the circle's stroke enters the title block. |
 | −18.58, 64 | Centre `(176.365, 165.6)` is 0.7562 from the corner. | The bounding box overlaps but the ink clears it. |
 | 87.63, 0 | The stem ends at x = 285.75. Its round cap reaches 285.8262. | Right overflow 0.824. |
+
+## `schematic_page_fit_pin_shapes_kicad10.kicad_sch`
+
+A4 landscape with five placements of one symbol whose nine pins each have a length of
+3.81 mm: one passive pin for each graphic style other than `line`, and a `line` pin of
+electrical type `no_connect`. The symbol was made with `create_symbol`, placed with
+`add_schematic_component` and resaved with `kicad-cli sch upgrade --force` (KiCad 10.0.9).
+U1 to U4 are rotated 0°, 90°, 180° and 270°, and U5 is mirrored about x.
+
+Plotted with KiCad 10.0.9 using `kicad-cli sch export svg --exclude-drawing-sheet`. Each
+stroke is 0.1524 mm wide. These are the centreline strokes of U1's pins relative to the
+pin tip, with the body to the right and y down, in millimetres:
+
+| Pin | Stem ends at x | Decoration |
+| --- | --- | --- |
+| `inverted` | 2.54 | circle at (3.175, 0), radius 0.635 |
+| `clock` | 3.81 | (3.81, 0.635) to (5.08, 0) to (3.81, −0.635) |
+| `inverted_clock` | 2.54 | the `inverted` circle and the `clock` wedge |
+| `input_low` | 3.81 | (2.54, 0) to (2.54, −1.27) to (3.81, 0) |
+| `clock_low` | 3.81 | the `clock` wedge and the `input_low` slope |
+| `output_low` | 3.81 | (3.81, −1.27) to (2.54, 0) |
+| `edge_clock_high` | 2.54 | (3.81, 0.635) to (2.54, 0) to (3.81, −0.635) |
+| `non_logic` | 3.81 | X centred on (3.81, 0), ±0.635 |
+| `no_connect` type | 3.81 | X centred on the tip, ±0.381 |
+
+The strokes turn with the pin in U2 to U4, except the `input_low`, `clock_low` and
+`output_low` slopes: KiCad plots them above every horizontal pin (U1, U3, U5) and left of
+every vertical one (U2, U4). U5's strokes are the same as U1's, not mirrored.
+
+The sheet fits. Moving U1 by dx = −32.26 puts its no-connect pin's tip at x = 12.19, so
+only the X crosses the left frame at x = 12, by 0.2672 mm with its stroke.
 
 ## Library-symbol graphic text
 
