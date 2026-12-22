@@ -4663,12 +4663,16 @@ fn kicad_share_roots() -> Vec<std::path::PathBuf> {
     crate::kicad_install::share_roots()
 }
 
+/// KiCad majors whose exported library variables are read, newest first. A KiCad
+/// names them after its own major version only.
+pub const KICAD_VARIABLE_MAJORS: [&str; 4] = ["11", "10", "9", "8"];
+
 /// Find directories holding a bundled KiCAD library kind — `"symbols"`,
 /// `"footprints"`, `"3dmodels"` or `"template"`.
 ///
 /// The matching environment variable wins when KiCad has exported it (it does
-/// so for plugins); otherwise the well-known install locations are searched,
-/// newest KiCad first. The names are not a plain uppercasing of `kind` — they
+/// so for plugins); otherwise the installs are searched in the order of
+/// [`crate::kicad_install::share_roots`]. The names are not a plain uppercasing of `kind` — they
 /// are singular, and the 3D one is not a word:
 ///
 /// | `kind`        | variable                |
@@ -4686,7 +4690,7 @@ pub fn find_kicad_library_dirs(kind: &str) -> Vec<std::path::PathBuf> {
     };
 
     if let Some(suffix) = kicad_env_suffix(kind) {
-        for major in ["10", "9", "8"] {
+        for major in KICAD_VARIABLE_MAJORS {
             // var_os, not var: a directory whose name is not valid Unicode is
             // still a directory KiCad may have pointed us at, and `var` reports
             // those as absent — silently falling back to the install roots, or

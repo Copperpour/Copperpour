@@ -521,6 +521,83 @@ fn global_libraries_follow_the_kicad_cli_version() {
     );
 }
 
+/// A stock library row resolves into the KiCad that holds the running
+/// `kicad-cli`, although no install list names that folder (#1752).
+#[cfg(unix)]
+#[test]
+fn stock_libraries_come_from_the_kicad_cli_installation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let install = tmp.path().join("custom-kicad");
+    let cli = install.join("bin/kicad-cli");
+    let library = install.join("share/kicad/symbols/OnlyInThisInstall.kicad_sym");
+    let settings = tmp.path().join("settings");
+    for dir in [cli.parent(), library.parent(), Some(&settings.join("10.0"))] {
+        std::fs::create_dir_all(dir.unwrap()).unwrap();
+    }
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../copperpour-core/tests/fixtures/symbol_pins_kicad10.kicad_sym"),
+        &library,
+    )
+    .unwrap();
+    std::fs::write(
+        settings.join("10.0/sym-lib-table"),
+        "(sym_lib_table\n\t(version 7)\n\t(lib (name \"OnlyInThisInstall\") (type \"KiCad\") (uri \"${KICAD10_SYMBOL_DIR}/OnlyInThisInstall.kicad_sym\") (options \"\") (descr \"\"))\n)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("copperpour.toml"),
+        format!("kicad_cli = {}\nauto_load_toolsets = true\n", json!(cli)),
+    )
+    .unwrap();
+    write_executable_script(&cli, "#!/bin/sh\necho 10.0.8\n");
+    let mut server = McpProcess::spawn_with_env_without(
+        Some(tmp.path()),
+        true,
+        &[("KICAD_CONFIG_HOME", settings.to_str().unwrap())],
+        &["KICAD10_SYMBOL_DIR"],
+    );
+
+    let found = server.call_tool(
+        "get_symbol_info",
+        json!({"lib_id": "OnlyInThisInstall:STACKED"}),
+    );
+    assert_ne!(found["isError"], true, "{found}");
+}
+
+/// The folder KiCad 11 exports is searched, and its files are named by its
+/// variable (#1752).
+#[test]
+fn a_kicad_11_library_variable_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let models = tmp.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../copperpour-core/tests/fixtures/models-3d/resistor.step"),
+        models.join("OnlyInThisInstall.step"),
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("copperpour.toml"),
+        "auto_load_toolsets = true\n",
+    )
+    .unwrap();
+    let mut server = McpProcess::spawn_with_env(
+        Some(tmp.path()),
+        true,
+        &[("KICAD11_3DMODEL_DIR", models.to_str().unwrap())],
+    );
+    let found = McpProcess::tool_body(&server.call_tool(
+        "search_3d_models",
+        json!({"query": "OnlyInThisInstall", "scope": "kicad"}),
+    ));
+    assert_eq!(
+        found["results"][0]["kicad_path"], "${KICAD11_3DMODEL_DIR}/OnlyInThisInstall.step",
+        "{found}"
+    );
+}
+
 #[test]
 fn prerequisite_health_respects_disabled_cli_and_requires_a_boolean_refresh() {
     let tmp = tempfile::tempdir().unwrap();
