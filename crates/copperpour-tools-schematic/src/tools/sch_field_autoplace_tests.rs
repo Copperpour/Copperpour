@@ -2613,3 +2613,93 @@ async fn a_wire_across_a_visible_power_reference_is_not_clear() {
     assert_ne!(reference["reason"], "already_clear", "{reference}");
     assert_ne!(reference["reason"], "hidden", "{reference}");
 }
+
+/// Exact reproduction of #1745: a vertical resistor with a wide value flanked
+/// closely by a horizontal resistor on the upper-left and a capacitor on the
+/// right must place its fields clearly on the left instead of failing with
+/// `would_label_neighbour` and leaving `field_own_body_overlap`.
+#[tokio::test]
+async fn close_neighbours_allow_body_hugging_left_side_without_own_body_overlap() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("close_neighbours.kicad_sch");
+    // Minimal KiCad 10 sheet embedding Device:R and Device:C so the test needs
+    // no external KiCad symbol library install.
+    fs::write(
+        &path,
+        r#"(kicad_sch
+  (version 20250114)
+  (generator "eeschema")
+  (generator_version "10.0")
+  (uuid "00000000-0000-0000-0000-000000000001")
+  (paper "A4")
+  (lib_symbols
+    (symbol "Device:R"
+      (pin_numbers (hide yes))
+      (pin_names (offset 0))
+      (in_bom yes) (on_board yes)
+      (property "Reference" "R" (at 2.032 0 90) (effects (font (size 1.27 1.27))))
+      (property "Value" "R" (at 0 0 90) (effects (font (size 1.27 1.27))))
+      (symbol "R_0_1"
+        (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none)))
+      )
+      (symbol "R_1_1"
+        (pin passive line (at 0 3.81 270) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
+        (pin passive line (at 0 -3.81 90) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
+      )
+    )
+    (symbol "Device:C"
+      (pin_numbers (hide yes))
+      (pin_names (offset 0.254))
+      (in_bom yes) (on_board yes)
+      (property "Reference" "C" (at 0.635 2.54 0) (effects (font (size 1.27 1.27)) (justify left)))
+      (property "Value" "C" (at 0.635 -2.54 0) (effects (font (size 1.27 1.27)) (justify left)))
+      (symbol "C_0_1"
+        (polyline (pts (xy -2.032 -0.762) (xy 2.032 -0.762)) (stroke (width 0.508) (type default)) (fill (type none)))
+        (polyline (pts (xy -2.032 0.762) (xy 2.032 0.762)) (stroke (width 0.508) (type default)) (fill (type none)))
+      )
+      (symbol "C_1_1"
+        (pin passive line (at 0 3.81 270) (length 3.048) (name "~" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
+        (pin passive line (at 0 -3.81 90) (length 3.048) (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
+      )
+    )
+  )
+)"#,
+    )
+    .unwrap();
+
+    let sheet = Sheet {
+        _dir: dir,
+        path,
+        handler: crate::test_handler(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap(),
+    };
+    let placed = sheet
+        .call(
+            "batch_place_components",
+            json!({
+                "components": [
+                    { "lib_id": "Device:R", "reference": "R1", "value": "10k", "x": 147.32, "y": 274.32, "rotation": 90, "autoplace_fields": true },
+                    { "lib_id": "Device:R", "reference": "R2", "value": "10k 0.1%", "x": 160.02, "y": 278.13, "rotation": 0, "autoplace_fields": true },
+                    { "lib_id": "Device:C", "reference": "C1", "value": "100n", "x": 170.18, "y": 278.13, "rotation": 0, "autoplace_fields": true }
+                ]
+            }),
+        )
+        .await;
+    assert_ne!(placed["is_error"], true, "{placed}");
+
+    let overlaps = sheet.call("check_schematic_overlaps", json!({})).await;
+    let own_body: Vec<_> = overlaps["overlaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["type"] == "field_own_body_overlap" && o["a"]["reference"] == "R2")
+        .collect();
+    assert!(
+        own_body.is_empty(),
+        "R2 should autoplace clear of its own body: placed={placed}, overlaps={overlaps}"
+    );
+}
