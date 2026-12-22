@@ -23,10 +23,12 @@ use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
 const SERVER_NAME: &str = "copperpour";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub(super) enum SetupClient {
     Codex,
     Claude,
+    ClaudeDesktop,
+    Cursor,
     Antigravity,
 }
 
@@ -35,6 +37,8 @@ impl SetupClient {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::ClaudeDesktop => "claude_desktop",
+            Self::Cursor => "cursor",
             Self::Antigravity => "antigravity",
         }
     }
@@ -43,15 +47,23 @@ impl SetupClient {
         match self {
             Self::Codex => "Codex",
             Self::Claude => "Claude Code",
+            Self::ClaudeDesktop => "Claude Desktop",
+            Self::Cursor => "Cursor",
             Self::Antigravity => "Antigravity",
         }
+    }
+
+    /// Whether the profile's folder belongs to the client alone, so that it
+    /// shows the client is there before a profile is written.
+    fn detected_by_folder(self) -> bool {
+        matches!(self, Self::ClaudeDesktop | Self::Cursor | Self::Antigravity)
     }
 }
 
 #[derive(Serialize)]
 pub(super) struct SetupStatus {
     executable: String,
-    clients: [ClientStatus; 3],
+    clients: [ClientStatus; 5],
 }
 
 #[derive(Serialize)]
@@ -60,15 +72,22 @@ struct ClientStatus {
     name: &'static str,
     mcp: Registration,
     config_path: Option<String>,
-    guidance: SettingsGuidance,
+    /// The command of a conflicting entry that starts another executable.
+    registered_command: Option<String>,
+    /// `None` for a client without a native skills directory.
+    guidance: Option<SettingsGuidance>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Registration {
     Undetected,
     Unconfigured,
     Configured,
+    /// Provided by the Claude Desktop extension, with no profile entry.
+    Extension,
+    /// The Claude Desktop extension and a profile entry would both start.
+    ExtensionConflict,
     Conflict,
     Unavailable,
 }
@@ -94,32 +113,41 @@ pub(super) fn status() -> SettingsResult<SetupStatus> {
     let clients = [
         SetupClient::Codex,
         SetupClient::Claude,
+        SetupClient::ClaudeDesktop,
+        SetupClient::Cursor,
         SetupClient::Antigravity,
     ]
     .map(|client| {
         let config_path = config_path(client, &home);
-        let mcp = config_path
+        let profile = config_path
             .as_deref()
-            .map_or(Registration::Unavailable, |path| {
-                inspect(client, path, &executable)
-                    .map_or(Registration::Unavailable, |profile| profile.registration)
-            });
+            .and_then(|path| inspect(client, path, &executable).ok());
         let guidance = match client {
-            SetupClient::Codex => {
-                install::settings_guidance(InstallClient::Codex, &home, &executable)
-            }
-            SetupClient::Claude => {
-                install::settings_guidance(InstallClient::Claude, &home, &executable)
-            }
-            SetupClient::Antigravity => {
-                portable_skills::settings_guidance(&portable_skills::antigravity_skills_dir(&home))
+            SetupClient::Codex => Some(install::settings_guidance(
+                InstallClient::Codex,
+                &home,
+                &executable,
+            )),
+            SetupClient::Claude => Some(install::settings_guidance(
+                InstallClient::Claude,
+                &home,
+                &executable,
+            )),
+            SetupClient::ClaudeDesktop => None,
+            SetupClient::Cursor | SetupClient::Antigravity => {
+                Some(portable_skills::settings_guidance(
+                    &portable_skills::preset_skills_dir(&home, client.id()),
+                ))
             }
         };
         ClientStatus {
             id: client.id(),
             name: client.name(),
-            mcp,
+            mcp: profile
+                .as_ref()
+                .map_or(Registration::Unavailable, |profile| profile.registration),
             config_path: config_path.map(|path| path.display().to_string()),
+            registered_command: profile.and_then(|profile| profile.registered_command),
             guidance,
         }
     });
@@ -137,6 +165,10 @@ fn config_path(client: SetupClient, home: &Path) -> Option<PathBuf> {
             ".claude.json",
         ),
         SetupClient::Codex => (Some("CODEX_HOME"), home.join(".codex"), "config.toml"),
+        SetupClient::ClaudeDesktop => {
+            return claude_desktop_dir(home).map(|dir| dir.join("claude_desktop_config.json"));
+        }
+        SetupClient::Cursor => (None, home.join(".cursor"), "mcp.json"),
         SetupClient::Antigravity => (None, home.join(".gemini").join("config"), "mcp_config.json"),
     };
     let dir = variable
@@ -146,10 +178,58 @@ fn config_path(client: SetupClient, home: &Path) -> Option<PathBuf> {
     dir.is_absolute().then(|| dir.join(filename))
 }
 
+/// Claude Desktop's data folder, which holds its profile and its extensions.
+#[cfg(windows)]
+fn claude_desktop_dir(_home: &Path) -> Option<PathBuf> {
+    // The packaged (MSIX) app reads a private copy of the roaming folder, when it
+    // has one, instead of `%APPDATA%\Claude`.
+    env::var_os("LOCALAPPDATA")
+        .map(|local| {
+            PathBuf::from(local).join(r"Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude")
+        })
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .or_else(|| Some(copperpour_core::app_dirs::app_data_dir()?.join("Claude")))
+}
+
+#[cfg(target_os = "macos")]
+fn claude_desktop_dir(home: &Path) -> Option<PathBuf> {
+    Some(home.join("Library/Application Support/Claude"))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn claude_desktop_dir(home: &Path) -> Option<PathBuf> {
+    let config = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    Some(config.join("Claude"))
+}
+
+/// Whether the Copperpour `.mcpb` extension is enabled, or `None` if Claude Desktop
+/// doesn't have it.
+fn claude_desktop_extension_enabled(dir: &Path) -> Option<bool> {
+    // Claude Desktop names a sideloaded bundle after its manifest's author and name.
+    const ID: &str = "local.mcpb.copperpour.copperpour";
+    if !dir.join("Claude Extensions").join(ID).is_dir() {
+        return None;
+    }
+    let settings = dir
+        .join("Claude Extensions Settings")
+        .join(format!("{ID}.json"));
+    // Without readable settings, assume that the client starts the extension.
+    let enabled = fs::read(settings)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_none_or(|settings| settings["isEnabled"] != false);
+    Some(enabled)
+}
+
 fn client_on_path(client: SetupClient) -> bool {
     let names: &[&str] = match client {
         SetupClient::Codex => &["codex"],
         SetupClient::Claude => &["claude"],
+        SetupClient::ClaudeDesktop => &["claude-desktop"],
+        SetupClient::Cursor => &["cursor", "cursor-agent"],
         SetupClient::Antigravity => &["agy", "antigravity"],
     };
     #[cfg(windows)]
@@ -174,22 +254,37 @@ struct Profile {
     source: Option<String>,
     config: Config,
     registration: Registration,
+    registered_command: Option<String>,
 }
 
 fn inspect(client: SetupClient, path: &Path, exe: &str) -> SettingsResult<Profile> {
     let source = read(path)?;
     let config = Config::parse(client, source.as_deref())?;
-    let mut registration = config.registration(exe);
+    let (mut registration, registered_command) = config.registration(exe);
     let detected = source.is_some()
-        || client_on_path(client)
-        || (client == SetupClient::Antigravity && path.parent().is_some_and(Path::is_dir));
+        || (client.detected_by_folder() && path.parent().is_some_and(Path::is_dir))
+        || client_on_path(client);
     if !detected {
         registration = Registration::Undetected;
     }
+    let extension_enabled = if client == SetupClient::ClaudeDesktop {
+        path.parent().and_then(claude_desktop_extension_enabled)
+    } else {
+        None
+    };
+    registration = match (registration, extension_enabled) {
+        // Even a disabled extension can be enabled again beside a new entry.
+        (Registration::Unconfigured, Some(_)) => Registration::Extension,
+        (Registration::Configured | Registration::Conflict, Some(true)) => {
+            Registration::ExtensionConflict
+        }
+        (registration, _) => registration,
+    };
     Ok(Profile {
         source,
         config,
         registration,
+        registered_command,
     })
 }
 
@@ -204,6 +299,14 @@ pub(super) fn register(client: SetupClient) -> SettingsResult<&'static str> {
     let profile = inspect(client, &path, &exe)?;
     match profile.registration {
         Registration::Configured => return Ok("Copperpour MCP is already configured."),
+        Registration::Extension => return Err((
+            StatusCode::CONFLICT,
+            "Copperpour is installed as a Claude Desktop extension. Manage it in Claude Desktop under Settings, Extensions.".into(),
+        )),
+        Registration::ExtensionConflict => return Err((
+            StatusCode::CONFLICT,
+            "Claude Desktop has both the Copperpour extension and a manual entry. Keep one of them, so that only one copy starts.".into(),
+        )),
         Registration::Conflict => return Err((
             StatusCode::CONFLICT,
             "Review the existing Copperpour entry. Check its executable, enabled state, and stdio transport using manual setup.".into(),
@@ -215,7 +318,7 @@ pub(super) fn register(client: SetupClient) -> SettingsResult<&'static str> {
         Registration::Unconfigured => {}
         Registration::Unavailable => unreachable!("inspect returns an error for an unreadable profile"),
     }
-    let content = profile.config.with_registration(client, &exe)?;
+    let content = profile.config.with_registration(&exe)?;
     save_registration(&path, profile.source.as_deref(), &content)
 }
 
@@ -264,24 +367,26 @@ pub(super) fn update_guidance(client: SetupClient) -> SettingsResult<&'static st
             install::update_settings_guidance(InstallClient::Claude, &home, &executable()?)
                 .map_err(file_error)
         }
-        SetupClient::Antigravity => portable_skills::update_settings_guidance(
-            &home,
-            &portable_skills::antigravity_skills_dir(&home),
-        )
-        .map_err(file_error),
+        SetupClient::ClaudeDesktop => Err((
+            StatusCode::CONFLICT,
+            "Claude Desktop has no native guidance folder. Copperpour serves guidance over MCP."
+                .into(),
+        )),
+        SetupClient::Cursor | SetupClient::Antigravity => {
+            portable_skills::update_settings_guidance(
+                &home,
+                &portable_skills::preset_skills_dir(&home, client.id()),
+            )
+            .map_err(file_error)
+        }
     }
 }
 
 type JsonObject = BTreeMap<String, Box<RawValue>>;
 
-enum JsonFormat {
-    Claude,
-    Antigravity,
-}
-
 enum Config {
     Json {
-        format: JsonFormat,
+        client: SetupClient,
         root: JsonObject,
         servers: JsonObject,
     },
@@ -294,7 +399,10 @@ impl Config {
             (StatusCode::CONFLICT, "The client profile could not be read as MCP configuration. Repair it or use manual setup.".into())
         };
         match client {
-            SetupClient::Claude | SetupClient::Antigravity => {
+            SetupClient::Claude
+            | SetupClient::ClaudeDesktop
+            | SetupClient::Cursor
+            | SetupClient::Antigravity => {
                 let root: JsonObject =
                     serde_json::from_str(source.unwrap_or("{}")).map_err(|_| invalid())?;
                 let servers = root
@@ -303,13 +411,8 @@ impl Config {
                     .transpose()
                     .map_err(|_| invalid())?
                     .unwrap_or_default();
-                let format = match client {
-                    SetupClient::Claude => JsonFormat::Claude,
-                    SetupClient::Antigravity => JsonFormat::Antigravity,
-                    SetupClient::Codex => unreachable!(),
-                };
                 Ok(Self::Json {
-                    format,
+                    client,
                     root,
                     servers,
                 })
@@ -327,10 +430,11 @@ impl Config {
         }
     }
 
-    fn registration(&self, exe: &str) -> Registration {
+    /// The registration state, and the command of an entry for another executable.
+    fn registration(&self, exe: &str) -> (Registration, Option<String>) {
         match self {
             Self::Json {
-                format, servers, ..
+                client, servers, ..
             } => registration_for(
                 servers.iter().map(|(name, raw)| {
                     let entry = serde_json::from_str::<JsonObject>(raw.get()).unwrap_or_default();
@@ -341,15 +445,18 @@ impl Config {
                     let args = entry.get("args").map_or(Some(Vec::new()), |raw| {
                         serde_json::from_str::<Vec<String>>(raw.get()).ok()
                     });
-                    let enabled = match format {
-                        JsonFormat::Claude => true,
-                        JsonFormat::Antigravity => {
+                    let enabled = match client {
+                        SetupClient::Antigravity => {
                             !entry.contains_key("serverUrl")
                                 && entry.get("disabled").is_none_or(|raw| {
                                     serde_json::from_str::<bool>(raw.get())
                                         .is_ok_and(|disabled| !disabled)
                                 })
                         }
+                        SetupClient::Codex
+                        | SetupClient::Claude
+                        | SetupClient::ClaudeDesktop
+                        | SetupClient::Cursor => true,
                     };
                     let stdio = enabled
                         && !entry.contains_key("url")
@@ -395,18 +502,21 @@ impl Config {
         }
     }
 
-    fn with_registration(self, client: SetupClient, exe: &str) -> SettingsResult<String> {
+    fn with_registration(self, exe: &str) -> SettingsResult<String> {
         match self {
             Self::Json {
-                format,
+                client,
                 mut root,
                 mut servers,
             } => {
-                let entry = match format {
-                    JsonFormat::Claude => {
+                let entry = match client {
+                    SetupClient::Claude => {
                         json!({"type": "stdio", "command": exe, "args": ["--client", client.id(), "--stdio"]})
                     }
-                    JsonFormat::Antigravity => {
+                    SetupClient::Cursor => {
+                        json!({"type": "stdio", "command": exe, "args": ["--stdio"]})
+                    }
+                    SetupClient::Codex | SetupClient::ClaudeDesktop | SetupClient::Antigravity => {
                         json!({"command": exe, "args": ["--stdio"]})
                     }
                 };
@@ -423,7 +533,7 @@ impl Config {
                     .map_err(file_error)
             }
             Self::Codex(mut doc) => {
-                let args = ["--client", client.id(), "--stdio"];
+                let args = ["--client", SetupClient::Codex.id(), "--stdio"];
                 let servers = doc.entry("mcp_servers").or_insert_with(|| {
                     let mut table = Table::new();
                     table.set_implicit(true);
@@ -446,7 +556,7 @@ impl Config {
 fn registration_for<'a>(
     entries: impl Iterator<Item = (&'a str, Option<Cow<'a, str>>, Option<Vec<String>>)>,
     exe: &str,
-) -> Registration {
+) -> (Registration, Option<String>) {
     let canonical_exe = fs::canonicalize(exe).ok();
     let mut registration = Registration::Unconfigured;
     for (name, command, args) in entries {
@@ -472,12 +582,16 @@ fn registration_for<'a>(
             || copperpour_command
         {
             if !same_install || !args.is_some_and(server_invocation) {
-                return Registration::Conflict;
+                let other = command.filter(|_| !same_install);
+                return (
+                    Registration::Conflict,
+                    other.map(|command| command.display().to_string()),
+                );
             }
             registration = Registration::Configured;
         }
     }
-    registration
+    (registration, None)
 }
 
 fn server_invocation(args: Vec<String>) -> bool {

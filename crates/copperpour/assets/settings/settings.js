@@ -135,6 +135,8 @@ const registrationStatus = {
   undetected: "Client profile not detected. Use manual setup if you already have this client.",
   unconfigured: "Copperpour MCP is ready to install. Finish saving your changes in the client before installing.",
   configured: "Copperpour MCP is configured.",
+  extension: "Copperpour is installed as a Claude Desktop extension. Manage it in Claude Desktop under Settings, Extensions.",
+  extension_conflict: "Claude Desktop has both the Copperpour extension and a manual entry. Keep one of them, so that only one copy starts.",
   conflict: "Review the existing Copperpour entry. Check its executable, enabled state, and stdio transport using manual setup.",
   unavailable: "Could not read the client profile. Check the profile path and use manual setup.",
 };
@@ -151,15 +153,30 @@ function appendText(parent, tag, text) {
   return element;
 }
 
-function renderClient(client) {
+function renderClient(client, executable) {
   const card = document.createElement("section");
   card.className = "client";
   appendText(card, "h2", client.name);
   appendText(card, "p", registrationStatus[client.mcp]);
+  if (client.registered_command) {
+    appendText(card, "p", "The client starts a different command: " + client.registered_command);
+    appendText(card, "p", "This Settings page would install: " + executable);
+  }
   if (client.mcp === "unconfigured") {
+    if (client.id === "claude_desktop") {
+      appendText(card, "p", "The .mcpb extension is the recommended setup for Claude Desktop. Install here to use this executable instead.");
+    }
     setupButton(card, client.id, "mcp", "Install Copperpour MCP");
   }
 
+  if (client.guidance) renderGuidance(card, client);
+  if (client.config_path && client.mcp !== "undetected") {
+    appendText(card, "small", "MCP profile " + client.config_path);
+  }
+  return card;
+}
+
+function renderGuidance(card, client) {
   const guidance = client.guidance;
   const guidanceStatus = {
     not_installed: "Native guidance is optional. Copperpour also serves guidance over MCP.",
@@ -173,15 +190,11 @@ function renderClient(client) {
   if (guidance.can_update) {
     setupButton(card, client.id, "guidance", "Update guidance");
   }
-  if (client.config_path && client.mcp !== "undetected") {
-    appendText(card, "small", "MCP profile " + client.config_path);
-  }
-  return card;
 }
 
 async function loadClientSetup() {
   const state = await request("GET", undefined, "/client-setup");
-  setupClients.replaceChildren(...state.clients.map(renderClient));
+  setupClients.replaceChildren(...state.clients.map(client => renderClient(client, state.executable)));
   setupExe.textContent = "Copperpour executable " + state.executable;
   setupExe.hidden = false;
 }

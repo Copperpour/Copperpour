@@ -101,10 +101,9 @@ fn preset_directory(client: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn antigravity_skills_dir(home: &Path) -> PathBuf {
-    home.join(
-        preset_directory("antigravity").expect("antigravity has a documented skills directory"),
-    )
+/// The skills directory of an installer preset that Settings also manages.
+pub(crate) fn preset_skills_dir(home: &Path, client: &str) -> PathBuf {
+    home.join(preset_directory(client).expect("client has a documented skills directory"))
 }
 
 /// Read-only inspection of a portable skills directory for Settings.
@@ -242,7 +241,8 @@ pub(crate) fn update_settings_guidance(home: &Path, root: &Path) -> Result<&'sta
     check_path(root, Path::new(MARKER))?;
     let Some(marker_bytes) = read_optional(&marker_path)? else {
         bail!(
-            "No Copperpour skills ownership marker found in {}. Run `copperpour init --client antigravity` to install skills.",
+            "No Copperpour skills ownership marker found in {}. Run `copperpour init --skills-dir \"{}\"` to install skills.",
+            root.display(),
             root.display()
         );
     };
@@ -649,18 +649,21 @@ fn write_marker(root: &Path, ownership: &Ownership) -> Result<()> {
         .with_context(|| format!("replace {}", root.join(MARKER).display()))
 }
 
-fn is_antigravity_target(root: &Path, home: &Path) -> bool {
-    let target = antigravity_skills_dir(home);
-    root == target
-        || fs::canonicalize(root)
-            .is_ok_and(|root| fs::canonicalize(target).is_ok_and(|target| root == target))
+/// Whether Settings also updates this root, so that both must share a lock.
+fn is_settings_target(root: &Path, home: &Path) -> bool {
+    ["cursor", "antigravity"].iter().any(|client| {
+        let target = preset_skills_dir(home, client);
+        root == target
+            || fs::canonicalize(root)
+                .is_ok_and(|root| fs::canonicalize(target).is_ok_and(|target| root == target))
+    })
 }
 
 fn run_at(command: &str, root: &Path, home: Option<&Path>) -> Result<()> {
     let lock = if command == "status" {
         None
     } else {
-        home.filter(|home| is_antigravity_target(root, home))
+        home.filter(|home| is_settings_target(root, home))
             .map(install::lock_guidance_for_home)
             .transpose()?
     };
@@ -811,7 +814,7 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let root = antigravity_skills_dir(home);
+        let root = preset_skills_dir(home, "antigravity");
         let marker = root.join(MARKER);
         let files = bundled();
         let (name, new_content) = files.first_key_value().unwrap();
@@ -861,7 +864,7 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let root = antigravity_skills_dir(home);
+        let root = preset_skills_dir(home, "antigravity");
         let marker = root.join(MARKER);
         let files = bundled();
         let mut ownership = Ownership::default();
@@ -912,7 +915,7 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let root = antigravity_skills_dir(home);
+        let root = preset_skills_dir(home, "antigravity");
         let marker = root.join(MARKER);
         fs::create_dir_all(&root).unwrap();
         fs::write(&marker, r#"{"files":{}}"#).unwrap();
@@ -954,7 +957,7 @@ mod tests {
         }
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let root = antigravity_skills_dir(home);
+        let root = preset_skills_dir(home, "antigravity");
         let marker = root.join(MARKER);
         let files = bundled();
         let mut items = files.iter();
@@ -1012,7 +1015,7 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let root = antigravity_skills_dir(home);
+        let root = preset_skills_dir(home, "antigravity");
         let marker = root.join(MARKER);
         let files = bundled();
         let (name, current) = files.first_key_value().unwrap();
@@ -1055,7 +1058,7 @@ mod tests {
         }
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let root = antigravity_skills_dir(home);
+        let root = preset_skills_dir(home, "antigravity");
         let marker = root.join(MARKER);
         let files = bundled();
         let mut names = files.keys();
@@ -1092,7 +1095,7 @@ mod tests {
     #[test]
     fn antigravity_recovery_commit_refuses_stale_marker_and_keeps_staging() {
         let temp = tempfile::tempdir().unwrap();
-        let root = antigravity_skills_dir(temp.path());
+        let root = preset_skills_dir(temp.path(), "antigravity");
         let marker = root.join(MARKER);
         let files = bundled();
         let (name, content) = files.first_key_value().unwrap();
