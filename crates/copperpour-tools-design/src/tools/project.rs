@@ -789,19 +789,26 @@ async fn handle_snapshot_project(
     let pdf_name = format!("{}_{}_{}.pdf", stem, label, ts);
     let pdf_path = output_dir.join(&pdf_name);
 
-    crate::tools::cli::export_schematic_pdf(
+    let exported = crate::tools::cli::export_schematic_pdf(
         &ctx.config.kicad_cli,
         &schematic,
         &pdf_path,
         &crate::tools::cli::SchematicPdfOptions::default(),
     )
-    .await?;
+    .await;
+    let from_root = match exported {
+        Ok(from_root) => from_root,
+        Err(error) => return crate::tools::subsheet::subsheet_refusal(error, "schematic"),
+    };
 
     let mut result = json!({
         "snapshot": pdf_path.display().to_string(),
         "label": label,
         "timestamp": ts
     });
+    if let Some(plot) = from_root {
+        result["plotted_from_root"] = json!(plot);
+    }
 
     // Optionally snapshot PCB too
     if let Some(pcb_str) = opt_str(args, "pcb") {

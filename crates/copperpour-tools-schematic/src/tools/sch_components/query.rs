@@ -358,23 +358,31 @@ pub(super) async fn handle_get_schematic_view(
 
     // KiCad has no schematic rasteriser: `sch export` offers no bitmap format
     // and there is no `sch render` at all. SVG is what there is.
-    let svg_path = crate::tools::cli::render_schematic_svg(
+    let rendered = crate::tools::cli::render_schematic_svg(
         &ctx.config.kicad_cli,
         &sch_path,
         &out_dir,
         &crate::tools::cli::SchematicSvgOptions::default(),
     )
-    .await?;
+    .await;
+    let (svg_path, from_root) = match rendered {
+        Ok(rendered) => rendered,
+        Err(error) => return crate::tools::subsheet::subsheet_refusal(error, "schematic"),
+    };
 
     // Deliberately not deleted. The previous handler rendered the file, read its
     // length, removed it, and then reported "The SVG file has been generated" —
     // the caller got neither the image nor a path to it.
     let bytes = tokio::fs::metadata(&svg_path).await?.len();
 
-    Ok(CallToolResult::json(&json!({
+    let mut response = json!({
         "schematic": sch_path.display().to_string(),
         "svg": svg_path.display().to_string(),
         "bytes": bytes,
         "format": "svg"
-    })))
+    });
+    if let Some(plot) = from_root {
+        response["plotted_from_root"] = json!(plot);
+    }
+    Ok(CallToolResult::json(&response))
 }

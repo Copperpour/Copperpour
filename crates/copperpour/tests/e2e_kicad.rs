@@ -216,7 +216,12 @@ fn structural_scan_fixture_reloads_through_real_kicad() {
         .join("../copperpour-core/tests/fixtures/structural_scans_kicad10.kicad_sch");
     let directory = tempfile::tempdir().unwrap();
     let schematic = directory.path().join("structural_scans.kicad_sch");
-    std::fs::copy(&source, &schematic).unwrap();
+    // The fixture was saved as a child sheet. KiCad 11 exports only a root,
+    // which is a schematic that records its page.
+    let child = std::fs::read_to_string(&source).unwrap();
+    let body = child.trim_end().strip_suffix(')').unwrap();
+    let root = format!("{body}(sheet_instances (path \"/\" (page \"1\")))\n)\n");
+    std::fs::write(&schematic, root).unwrap();
 
     let upgrade = Command::new(&kicad_cli)
         .args(["sch", "upgrade", "--force"])

@@ -7,6 +7,7 @@
 use crate::hex::sha256_hex;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
+use crate::tools::subsheet::{RootPlot, SubsheetError, subsheet_refusal};
 use crate::tools::{
     ToolContext, ToolDef, get_path, invalid_arg, placed_pins, placed_pins_by_reference,
 };
@@ -40,7 +41,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              doubles as a machine-readable geometry source: kicad-cli writes every string \
              twice — visibly as stroke paths, and again as an invisible <text opacity=\"0\"> \
              element carrying x, y, textLength, font-size and text-anchor — so text content, \
-             position and width are checkable without rendering a pixel.",
+             position and width are checkable without rendering a pixel. A child sheet that \
+             kicad-cli refuses (KiCad 11) is plotted with the sheets below it from the project's \
+             root, at its first placement, reported as `plotted_from_root`.",
             json!({
                 "type": "object",
                 "properties": {
@@ -60,7 +63,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              PNG path and its actual pixel dimensions; with 'inline' true the response also \
              carries the image as an image content block so the caller can look at its own \
              output. Width is \
-             capped at 4096 px.",
+             capped at 4096 px. A child sheet that kicad-cli refuses (KiCad 11) is rendered from \
+             the project's root, at its first placement, reported as `plotted_from_root`.",
             json!({
                 "type": "object",
                 "properties": {
@@ -109,7 +113,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "export_schematic_pdf",
-            "Export a schematic sheet to a PDF file using kicad-cli.",
+            "Export a schematic sheet to a PDF file using kicad-cli. A child sheet that kicad-cli \
+             refuses (KiCad 11) is plotted from the project's root, at its first placement, \
+             reported as `plotted_from_root`.",
             json!({
                 "type": "object",
                 "properties": {
@@ -124,7 +130,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "generate_netlist",
-            "Generate a KiCAD netlist file from the schematic using kicad-cli.",
+            "Generate a KiCAD netlist file from the schematic using kicad-cli. A child sheet that \
+             kicad-cli refuses (KiCad 11) is refused naming the project's root.",
             json!({
                 "type": "object",
                 "properties": {
@@ -213,15 +220,29 @@ async fn handle_export_svg(
         theme: args["theme"].as_str(),
     };
 
-    let files =
-        cli::export_schematic_svg(&ctx.config.kicad_cli, &sch_path, &output_path, &options).await?;
+    let kicad_cli = &ctx.config.kicad_cli;
+    let export = match cli::export_schematic_svg(kicad_cli, &sch_path, &output_path, &options).await
+    {
+        Ok(export) => export,
+        Err(error) => return subsheet_refusal(error, "schematic"),
+    };
+    let files = export.files;
 
-    Ok(CallToolResult::json(&json!({
+    let mut response = json!({
         "exported": files[0].display().to_string(),
         "files": files.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
         "black_and_white": options.black_and_white,
         "theme": options.theme
-    })))
+    });
+    report_root_plot(&mut response, export.from_root.as_ref());
+    Ok(CallToolResult::json(&response))
+}
+
+/// Say which placement was plotted when it came from the project's root.
+fn report_root_plot(response: &mut serde_json::Value, from_root: Option<&RootPlot>) {
+    if let Some(plot) = from_root {
+        response["plotted_from_root"] = json!(plot);
+    }
 }
 
 const MAX_VISUAL_WIDTH: u64 = 4096;
@@ -266,7 +287,7 @@ async fn handle_render_png(
         black_and_white: monochrome,
         theme: None,
     };
-    let rendered =
+    let (rendered, from_root) =
         match render_sheet_png(ctx, &sch_path, width_px, &options, "render_schematic_png").await? {
             Ok(rendered) => rendered,
             Err(refusal) => return Ok(refusal),
@@ -277,13 +298,14 @@ async fn handle_render_png(
     }
 
     // Dimensions come from the produced image, never echoed from the request.
-    let response = json!({
+    let mut response = json!({
         "rendered": output_path.display().to_string(),
         "width_px": rendered.width_px,
         "height_px": rendered.height_px,
         "png_bytes": rendered.png.len(),
         "monochrome": monochrome
     });
+    report_root_plot(&mut response, from_root.as_ref());
     Ok(json_with_png(
         &response,
         inline.then_some(&rendered.png[..]),
@@ -378,13 +400,13 @@ async fn render_sheet_png(
     width_px: u32,
     options: &cli::SchematicSvgOptions<'_>,
     operation: &str,
-) -> anyhow::Result<Result<copperpour_render::Rendered, CallToolResult>> {
+) -> anyhow::Result<Result<(copperpour_render::Rendered, Option<RootPlot>), CallToolResult>> {
     // Keep the intermediate SVG away from caller files.
     let svg_dir = tempfile::tempdir()?;
     let kicad_cli = &ctx.config.kicad_cli;
-    let svg_path =
+    let (svg_path, from_root) =
         match cli::render_schematic_svg(kicad_cli, sch_path, svg_dir.path(), options).await {
-            Ok(path) => path,
+            Ok(rendered) => rendered,
             Err(error) => {
                 return schematic_cli_refusal(error.as_ref(), sch_path, kicad_cli, operation)
                     .map(Err)
@@ -392,8 +414,9 @@ async fn render_sheet_png(
             }
         };
     let svg_bytes = std::fs::read(&svg_path)?;
-    Ok(
-        copperpour_render::svg_to_png(&svg_bytes, width_px).map_err(|error| {
+    Ok(copperpour_render::svg_to_png(&svg_bytes, width_px)
+        .map(|rendered| (rendered, from_root))
+        .map_err(|error| {
             visual_plan_blocked(
                 operation,
                 format!(
@@ -401,8 +424,7 @@ async fn render_sheet_png(
                     copperpour_sexp::paths::display_path(sch_path)
                 ),
             )
-        }),
-    )
+        }))
 }
 
 async fn handle_baseline_set(
@@ -427,7 +449,7 @@ async fn handle_baseline_set(
     };
 
     let source_bytes = std::fs::read(&sch_path)?;
-    let rendered = match render_sheet_png(
+    let (rendered, from_root) = match render_sheet_png(
         ctx,
         &sch_path,
         width_px,
@@ -459,7 +481,7 @@ async fn handle_baseline_set(
 
     // Report what was stored by re-reading it — the write is not its own witness.
     let stored = std::fs::metadata(&png_path)?.len();
-    Ok(CallToolResult::json(&json!({
+    let mut response = json!({
         "baseline_png": png_path.display().to_string(),
         "baseline_meta": json_path.display().to_string(),
         "png_bytes": stored,
@@ -467,7 +489,9 @@ async fn handle_baseline_set(
         "height_px": rendered.height_px,
         "source_sha256": source_sha256,
         "renderer": copperpour_render::RENDERER_ID,
-    })))
+    });
+    report_root_plot(&mut response, from_root.as_ref());
+    Ok(CallToolResult::json(&response))
 }
 
 /// Drift above this percentage of changed pixels is reported as DRIFT.
@@ -519,7 +543,7 @@ async fn handle_baseline_compare(
     let source_changed = meta["source_sha256"] != json!(current_sha);
 
     // Compare at the BASELINE's width so pixel counts stay commensurable.
-    let rendered = match render_sheet_png(
+    let (rendered, from_root) = match render_sheet_png(
         ctx,
         &sch_path,
         baseline_width as u32,
@@ -564,7 +588,7 @@ async fn handle_baseline_compare(
     } else {
         "PASS"
     };
-    let response = json!({
+    let mut response = json!({
         "status": status,
         "changed_pct_of_content": diff.changed_pct_of_content,
         "content_pixels": diff.content_pixels,
@@ -579,6 +603,7 @@ async fn handle_baseline_compare(
         "baseline_renderer": meta["renderer"],
         "warnings": warnings,
     });
+    report_root_plot(&mut response, from_root.as_ref());
     Ok(json_with_png(
         &response,
         inline_diff.then_some(&rendered.png[..]),
@@ -625,15 +650,20 @@ async fn handle_export_pdf(
 
     let exported =
         cli::export_schematic_pdf(&ctx.config.kicad_cli, &sch_path, &output_path, &options).await;
-    if let Err(error) = exported {
-        return pdf_export_refusal(&error, &sch_path, &ctx.config.kicad_cli).ok_or(error);
-    }
+    let from_root = match exported {
+        Ok(from_root) => from_root,
+        Err(error) => {
+            return pdf_export_refusal(&error, &sch_path, &ctx.config.kicad_cli).ok_or(error);
+        }
+    };
 
-    Ok(CallToolResult::json(&json!({
+    let mut response = json!({
         "exported": output_path.display().to_string(),
         "black_and_white": options.black_and_white,
         "all_sheets": options.all_sheets
-    })))
+    });
+    report_root_plot(&mut response, from_root.as_ref());
+    Ok(CallToolResult::json(&response))
 }
 
 fn schematic_source_refusal(
@@ -734,6 +764,9 @@ fn schematic_cli_refusal(
     kicad_cli: &str,
     operation: &str,
 ) -> Option<CallToolResult> {
+    if let Some(error) = error.downcast_ref::<SubsheetError>() {
+        return Some(error.to_tool_result("schematic"));
+    }
     if let Some(error) = error.downcast_ref::<cli::CliSpawnError>()
         && error.source.kind() == std::io::ErrorKind::NotFound
     {
@@ -776,7 +809,11 @@ async fn handle_generate_netlist(
         std::fs::create_dir_all(parent)?;
     }
 
-    cli::export_netlist(&ctx.config.kicad_cli, &sch_path, &output_path, format).await?;
+    if let Err(error) =
+        cli::export_netlist(&ctx.config.kicad_cli, &sch_path, &output_path, format).await
+    {
+        return subsheet_refusal(error, "schematic");
+    }
 
     Ok(CallToolResult::json(&json!({
         "exported": output_path.display().to_string(),
@@ -2490,6 +2527,9 @@ mod image_content_tests {
         assert!(matches!(&without.content[..], [ToolContent::Text { .. }]));
     }
 }
+
+#[cfg(all(test, unix))]
+mod child_sheet_tests;
 
 #[cfg(test)]
 mod svg_output_filename_tests {

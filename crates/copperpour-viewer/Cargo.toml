@@ -10,6 +10,7 @@ license.workspace = true
 
 [dependencies]
 copperpour-schematic-editor.workspace = true
+copperpour-tool-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 axum.workspace = true
@@ -24,4 +25,5 @@ roxmltree.workspace = true
 tempfile = "3"
 
 [dev-dependencies]
+copperpour-tool-api = { workspace = true, features = ["test-support"] }
 reqwest.workspace = true

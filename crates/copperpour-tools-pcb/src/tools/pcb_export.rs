@@ -7,6 +7,7 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
+use crate::tools::subsheet::subsheet_refusal;
 use crate::tools::{
     BoardBinding, ToolContext, ToolDef, extension_is, get_path, invalid_arg, require_array,
     with_bound_board_ipc_classified,
@@ -294,7 +295,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         .with_board_access(crate::tools::BoardAccess::SavedSnapshot),
         tool!(
             "export_bom",
-            "Generate a Bill of Materials (BOM) CSV from the schematic's component data.",
+            "Generate a Bill of Materials (BOM) CSV from the schematic's component data. A child \
+             sheet that kicad-cli refuses (KiCad 11) is refused naming the project's root; export \
+             the root with `${SHEETPATH}` in `fields` to tell the sheets apart.",
             json!({
                 "type": "object",
                 "properties": {
@@ -900,7 +903,9 @@ async fn handle_export_bom(
     };
 
     let cli = &ctx.config.kicad_cli;
-    cli::export_bom(cli, &schematic, &output, &options).await?;
+    if let Err(error) = cli::export_bom(cli, &schematic, &output, &options).await {
+        return subsheet_refusal(error, "schematic");
+    }
 
     Ok(CallToolResult::text(
         serde_json::to_string(&json!({
@@ -939,7 +944,9 @@ async fn handle_export_netlist(
             attach_saved_cli_provenance(&mut response, ctx, board, "netlist");
         }
         NetlistSource::Schematic(schematic) => {
-            cli::export_netlist(cli, schematic, &output, format).await?;
+            if let Err(error) = cli::export_netlist(cli, schematic, &output, format).await {
+                return subsheet_refusal(error, "board");
+            }
             response["source_schematic"] = json!(schematic.to_str().unwrap_or(""));
             super::board_source::provenance(
                 &mut response,
@@ -2077,6 +2084,39 @@ mod new_export_format_tests {
         };
         let error: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(error["error"]["field"], "format");
+    }
+
+    /// The root's BOM is the whole project's, so it is not written as the
+    /// sheet's (#1759).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_sheet_bom_or_netlist_is_refused_naming_the_root() {
+        use copperpour_tool_api::test_support::{kicad_11_cli, nested_pages_project, result_json};
+        let directory = tempfile::tempdir().unwrap();
+        let project = nested_pages_project(directory.path());
+        let mut ctx = test_ctx();
+        ctx.config.kicad_cli = kicad_11_cli(&project).display().to_string();
+        let bank = project.join("bank.kicad_sch");
+        let output = project.join("bank.out");
+
+        let bom = json!({ "schematic": bank, "output": output });
+        let netlist = json!({ "board": bank, "output": output });
+        for (field, result) in [
+            ("schematic", handle_export_bom(&bom, &ctx).await),
+            ("board", handle_export_netlist(&netlist, &ctx).await),
+        ] {
+            let body = result_json(&result.unwrap());
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+            assert_eq!(body["error"]["field"], field, "{body}");
+            assert!(
+                body["error"]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("nested_pages.kicad_sch"),
+                "{body}"
+            );
+            assert!(!output.exists());
+        }
     }
 }
 

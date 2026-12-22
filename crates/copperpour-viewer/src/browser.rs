@@ -13,6 +13,7 @@ use axum::{
     },
     routing::{get, post},
 };
+use copperpour_tool_api::tools::subsheet;
 use notify::{EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -460,79 +461,45 @@ async fn render_selected(
             errors.push(e.to_string());
             continue;
         }
-        let mut command = tokio::process::Command::new(cli);
-        command
-            .args(["sch", "export", "svg", "--output"])
-            .arg(&out)
-            .arg(&snapshot[&entry.file]);
-        let mut diagnostics = match tempfile::tempfile() {
-            Ok(file) => file,
-            Err(error) => {
-                errors.push(format!(
-                    "{}: create diagnostic capture: {error}",
-                    entry.name
-                ));
-                continue;
-            }
+        let source = &snapshot[&entry.file];
+        let Some(mut run) = run_renderer(cli, source, &out, None, timeout, &mut stop).await else {
+            break;
         };
-        let output = match diagnostics
-            .try_clone()
-            .and_then(|stdout| diagnostics.try_clone().map(|stderr| (stdout, stderr)))
-        {
-            Ok(output) => output,
-            Err(error) => {
-                errors.push(format!("{}: capture renderer output: {error}", entry.name));
-                continue;
-            }
-        };
-        command
-            .kill_on_drop(true)
-            .stdout(Stdio::from(output.0))
-            .stderr(Stdio::from(output.1));
-        #[cfg(target_os = "windows")]
-        {
-            command.creation_flags(0x08000000);
-        }
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(e) => {
-                errors.push(format!("{}: launch kicad-cli: {e}", entry.name));
-                continue;
-            }
-        };
-        let status = tokio::select! {
-            _ = stop.changed() => { let _ = child.kill().await; let _ = child.wait().await; break; }
-            status = tokio::time::timeout(timeout, child.wait()) => status,
-        };
-        let successful = match status {
-            Err(_) => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                errors.push(format!("{}: render timed out", entry.name));
-                continue;
-            }
-            Ok(Err(e)) => {
-                errors.push(format!("{}: wait for renderer: {e}", entry.name));
-                continue;
-            }
-            Ok(Ok(status)) => status.success(),
-        };
-        use std::io::{Read, Seek};
-        let mut output = Vec::new();
-        let diagnostic = match diagnostics
-            .rewind()
-            .and_then(|_| diagnostics.take(64 * 1024).read_to_end(&mut output))
-        {
-            Ok(_) => String::from_utf8_lossy(&output).trim().to_string(),
-            Err(error) => format!("renderer diagnostic unavailable: {error}"),
-        };
-        let svg_path = out.join(format!(
+        let mut svg_path = out.join(format!(
             "{}.svg",
-            Path::new(&entry.file)
-                .file_stem()
-                .unwrap()
-                .to_string_lossy()
+            source.file_stem().unwrap().to_string_lossy()
         ));
+        // KiCad 11 takes only a root, so a sheet it refuses is plotted from ours.
+        if index > 0
+            && let Ok(refused) = &run
+            && subsheet::is_refusal(refused.status.code(), &refused.diagnostic, source)
+        {
+            let root = &snapshot[&entries[0].file];
+            run = match subsheet::placement_under(root, source) {
+                Ok(plot) => {
+                    let page = Some(plot.page.as_str());
+                    match run_renderer(cli, root, &out, page, timeout, &mut stop).await {
+                        Some(run) => run,
+                        None => break,
+                    }
+                }
+                Err(reason) => Err(format!("cannot plot this sheet from the root: {reason}")),
+            };
+            // One page is one file, named after the root and the sheet.
+            if let Some(plotted) = std::fs::read_dir(&out)
+                .ok()
+                .and_then(|mut files| files.next()?.ok())
+            {
+                svg_path = plotted.path();
+            }
+        }
+        let (successful, diagnostic) = match run {
+            Ok(run) => (run.status.success(), run.diagnostic),
+            Err(error) => {
+                errors.push(format!("{}: {error}", entry.name));
+                continue;
+            }
+        };
         match std::fs::read_to_string(svg_path) {
             Ok(svg) if valid_svg(&svg) => {
                 cache.insert(entry.file.clone(), svg);
@@ -550,6 +517,75 @@ async fn render_selected(
         }
     }
     (cache, errors)
+}
+/// A kicad-cli that ran to its end.
+struct RendererRun {
+    status: std::process::ExitStatus,
+    diagnostic: String,
+}
+
+/// Plot `schematic` into `out`, all of it or one `page`. `None` once `stop`
+/// changes, with the process killed.
+async fn run_renderer(
+    cli: &str,
+    schematic: &Path,
+    out: &Path,
+    page: Option<&str>,
+    timeout: Duration,
+    stop: &mut watch::Receiver<bool>,
+) -> Option<Result<RendererRun, String>> {
+    use std::io::{Read, Seek};
+    let mut command = tokio::process::Command::new(cli);
+    command.args(["sch", "export", "svg", "--output"]).arg(out);
+    if let Some(page) = page {
+        command.args(["--pages", page]);
+    }
+    command.arg(schematic);
+    let mut diagnostics = match tempfile::tempfile() {
+        Ok(file) => file,
+        Err(error) => return Some(Err(format!("create diagnostic capture: {error}"))),
+    };
+    let output = match diagnostics
+        .try_clone()
+        .and_then(|stdout| diagnostics.try_clone().map(|stderr| (stdout, stderr)))
+    {
+        Ok(output) => output,
+        Err(error) => return Some(Err(format!("capture renderer output: {error}"))),
+    };
+    command
+        .kill_on_drop(true)
+        .stdout(Stdio::from(output.0))
+        .stderr(Stdio::from(output.1));
+    #[cfg(target_os = "windows")]
+    {
+        command.creation_flags(0x08000000);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => return Some(Err(format!("launch kicad-cli: {e}"))),
+    };
+    let status = tokio::select! {
+        _ = stop.changed() => { let _ = child.kill().await; let _ = child.wait().await; return None; }
+        status = tokio::time::timeout(timeout, child.wait()) => status,
+    };
+    let status = match status {
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Some(Err("render timed out".into()));
+        }
+        Ok(Err(e)) => return Some(Err(format!("wait for renderer: {e}"))),
+        Ok(Ok(status)) => status,
+    };
+    let mut output = Vec::new();
+    let diagnostic = match diagnostics
+        .rewind()
+        .and_then(|_| diagnostics.take(64 * 1024).read_to_end(&mut output))
+    {
+        Ok(_) => String::from_utf8_lossy(&output).trim().to_string(),
+        Err(error) => format!("renderer diagnostic unavailable: {error}"),
+    };
+    Some(Ok(RendererRun { status, diagnostic }))
 }
 fn valid_svg(svg: &str) -> bool {
     // KiCad emits the SVG 1.1 external DOCTYPE. No resolver is supplied:
@@ -1250,6 +1286,45 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
             name, file, 50.0, 50.0, 80.0, 50.0,
         ));
         sch.overwrite().unwrap();
+    }
+    /// KiCad 11 takes only a root, so the children come from its pages (#1759).
+    #[tokio::test]
+    async fn sheets_refused_on_their_own_are_rendered_from_the_root() {
+        use copperpour_tool_api::test_support::{kicad_11_cli, nested_pages_project};
+        let directory = tempfile::tempdir().unwrap();
+        let project = nested_pages_project(&directory.path().canonicalize().unwrap());
+        let root = project.join("nested_pages.kicad_sch");
+        let entries = checked_sheets(&root).unwrap();
+        let cli = kicad_11_cli(&project);
+        let (_stop, stopped) = watch::channel(false);
+
+        let (cache, errors) = render(
+            &root,
+            &entries,
+            cli.to_str().unwrap(),
+            Duration::from_secs(5),
+            stopped,
+        )
+        .await;
+
+        assert_eq!(errors, Vec::<String>::new());
+        assert_eq!(cache.len(), 3);
+        for (sheet, page) in [("nested_pages", 1), ("bank", 2), ("cell", 3)] {
+            let file = project.join(format!("{sheet}.kicad_sch"));
+            let svg = &cache[file.to_str().unwrap()];
+            assert!(svg.contains(&format!("page {page}<")), "{sheet}: {svg}");
+        }
+
+        // A viewer opened on a child has no root to plot from: KiCad's reason shows.
+        let bank = project.join("bank.kicad_sch");
+        let entries = checked_sheets(&bank).unwrap();
+        let (_stop, stopped) = watch::channel(false);
+        let timeout = Duration::from_secs(5);
+        let (_, errors) = render(&bank, &entries, cli.to_str().unwrap(), timeout, stopped).await;
+        assert!(
+            errors[0].contains("Laden Sie seinen Stammschaltplan"),
+            "{errors:?}"
+        );
     }
     #[tokio::test]
     async fn browser_startup_renders_each_unchanged_sheet_only_once() {

@@ -8,6 +8,7 @@
 //!   pcb export (gerbers/drill/pdf/svg/step/vrml/pos/ipcd356/dxf/gencad/ipc2581/odb),
 //!   pcb render
 
+use super::subsheet::{self, RootPlot};
 use anyhow::{Context, Result};
 use copperpour_sexp::board::{ItemOwner, UuidIndexEntry};
 use serde::{Deserialize, Serialize};
@@ -2063,6 +2064,15 @@ fn parse_drc_report(raw: &serde_json::Value) -> Result<DrcReport> {
 
 // ─── Schematic Export ────────────────────────────────────────────────────────
 
+/// What [`export_schematic_svg`] published.
+#[derive(Debug)]
+pub struct SchematicSvgExport {
+    /// Every published path, the requested sheet's first.
+    pub files: Vec<PathBuf>,
+    /// Set when kicad-cli would not take the sheet on its own.
+    pub from_root: Option<RootPlot>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct SchematicSvgOptions<'a> {
     pub black_and_white: bool,
@@ -2073,8 +2083,12 @@ fn schematic_svg_args<'a>(
     output_dir: &'a str,
     schematic: &'a str,
     options: &'a SchematicSvgOptions<'a>,
+    pages: Option<&'a str>,
 ) -> Vec<&'a str> {
     let mut args = vec!["sch", "export", "svg", "--output", output_dir];
+    if let Some(pages) = pages {
+        args.extend(["--pages", pages]);
+    }
     if options.black_and_white {
         args.push("--black-and-white");
     }
@@ -2092,13 +2106,14 @@ fn schematic_svg_args<'a>(
 /// kicad-cli names every file after the schematic: `<stem>.svg` for the root
 /// and `<stem>-<sheetname>.svg` per child sheet. `output` names the root file
 /// the caller asked for; every sheet is published under the caller's stem
-/// (#25). Returns every published path, root first.
+/// (#25). A sheet kicad-cli refuses on its own is plotted from its project's
+/// root, under the same names.
 pub async fn export_schematic_svg(
     cli: &str,
     schematic: &Path,
     output: &Path,
     options: &SchematicSvgOptions<'_>,
-) -> Result<Vec<PathBuf>> {
+) -> Result<SchematicSvgExport> {
     ensure_file_destination(output, "schematic SVG")?;
     let output_dir = output
         .parent()
@@ -2113,11 +2128,23 @@ pub async fn export_schematic_svg(
         staging.path().to_str().unwrap(),
         schematic.to_str().unwrap(),
         options,
+        None,
     );
-    run_cli(cli, &args, long_timeout()).await?;
-    let stem = schematic.file_stem().unwrap_or_default().to_string_lossy();
-    let staged_root = staging.path().join(format!("{}.svg", stem));
-    verify_nonempty_file(&staged_root, "schematic SVG").await?;
+    let from_root = match run_cli(cli, &args, long_timeout()).await {
+        Ok(_) => None,
+        Err(error) => {
+            let plot = subsheet::root_plot_after(error, schematic)?;
+            let pages = plot.subtree_pages.join(",");
+            let args = schematic_svg_args(
+                staging.path().to_str().unwrap(),
+                plot.root.to_str().unwrap(),
+                options,
+                Some(&pages),
+            );
+            run_cli(cli, &args, long_timeout()).await?;
+            Some(plot)
+        }
+    };
 
     let mut staged_files = Vec::new();
     let mut entries = tokio::fs::read_dir(staging.path()).await?;
@@ -2128,6 +2155,18 @@ pub async fn export_schematic_svg(
         }
     }
     staged_files.sort();
+    let stem = match from_root {
+        None => schematic.file_stem().unwrap_or_default().to_string_lossy(),
+        // `<root>-<sheet>` for the sheet, which starts the name of each below it.
+        Some(_) => staged_files
+            .iter()
+            .filter_map(|path| Some(path.file_stem()?.to_string_lossy()))
+            .min_by_key(|stem| stem.len())
+            .context("kicad-cli did not create the schematic SVG")?,
+    }
+    .into_owned();
+    let staged_root = staging.path().join(format!("{stem}.svg"));
+    verify_nonempty_file(&staged_root, "schematic SVG").await?;
     // The root sorts after its children (`-` < `.`); report it first.
     if let Some(position) = staged_files.iter().position(|path| path == &staged_root) {
         let root = staged_files.remove(position);
@@ -2159,7 +2198,8 @@ pub async fn export_schematic_svg(
         tokio::fs::rename(staged, &target).await?;
         renamed.push(target);
     }
-    publish_verified_files(&renamed, output_dir, "schematic SVG").await
+    let files = publish_verified_files(&renamed, output_dir, "schematic SVG").await?;
+    Ok(SchematicSvgExport { files, from_root })
 }
 
 #[derive(Debug, Clone)]
@@ -2181,13 +2221,14 @@ fn schematic_pdf_args<'a>(
     output: &'a str,
     schematic: &'a str,
     options: &SchematicPdfOptions,
+    pages: Option<&'a str>,
 ) -> Vec<&'a str> {
     let mut args = vec!["sch", "export", "pdf", "--output", output];
     if options.black_and_white {
         args.push("--black-and-white");
     }
-    if !options.all_sheets {
-        args.extend(["--pages", "1"]);
+    if let Some(pages) = pages.or((!options.all_sheets).then_some("1")) {
+        args.extend(["--pages", pages]);
     }
     args.push(schematic);
     args
@@ -2203,12 +2244,15 @@ pub struct PdfOutputPreparationError {
 
 /// KiCAD 10: `sch export pdf --output <path> [--black-and-white]
 /// [--pages 1] <input>`
+///
+/// Returns the placement plotted when kicad-cli refuses `schematic` on its own
+/// and it is plotted from its project's root.
 pub async fn export_schematic_pdf(
     cli: &str,
     schematic: &Path,
     output: &Path,
     options: &SchematicPdfOptions,
-) -> Result<()> {
+) -> Result<Option<RootPlot>> {
     ensure_file_destination(output, "schematic PDF")?;
     let staged = StagedSingleFile::new(
         output,
@@ -2226,8 +2270,25 @@ pub async fn export_schematic_pdf(
         staged.path.to_str().unwrap(),
         schematic.to_str().unwrap(),
         options,
+        None,
     );
-    staged.run_and_publish(cli, &args).await
+    let Err(error) = staged.run_and_publish(cli, &args).await else {
+        return Ok(None);
+    };
+    let plot = subsheet::root_plot_after(error, schematic)?;
+    let pages = if options.all_sheets {
+        plot.subtree_pages.join(",")
+    } else {
+        plot.page.clone()
+    };
+    let args = schematic_pdf_args(
+        staged.path.to_str().unwrap(),
+        plot.root.to_str().unwrap(),
+        options,
+        Some(&pages),
+    );
+    staged.run_and_publish(cli, &args).await?;
+    Ok(Some(plot))
 }
 
 /// Column and filtering options for `sch export bom`.
@@ -2331,7 +2392,10 @@ async fn export_bom_with_options(
         options,
         ref_range_delimiter,
     );
-    staged.run_and_publish(cli, &args).await
+    staged
+        .run_and_publish(cli, &args)
+        .await
+        .map_err(|error| subsheet::whole_project_only(error, schematic, "a BOM"))
 }
 
 /// The `sch export netlist --format` value for a netlist format name, or
@@ -2373,7 +2437,9 @@ pub async fn export_netlist(
         v10_format,
         schematic.to_str().unwrap(),
     ];
-    run_cli(cli, &args, long_timeout()).await?;
+    run_cli(cli, &args, long_timeout())
+        .await
+        .map_err(|error| subsheet::whole_project_only(error, schematic, "a netlist"))?;
     Ok(())
 }
 
@@ -2927,11 +2993,11 @@ pub async fn render_schematic_svg(
     schematic: &Path,
     output_dir: &Path,
     options: &SchematicSvgOptions<'_>,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, Option<RootPlot>)> {
     let stem = schematic.file_stem().unwrap_or_default().to_string_lossy();
     let root = output_dir.join(format!("{}.svg", stem));
-    export_schematic_svg(cli, schematic, &root, options).await?;
-    Ok(root)
+    let export = export_schematic_svg(cli, schematic, &root, options).await?;
+    Ok((root, export.from_root))
 }
 
 /// KiCAD 10: `pcb render --output <path> --width <w> --height <h> <input>`
@@ -2975,7 +3041,7 @@ mod schematic_export_option_tests {
             black_and_white: true,
             theme: Some("Solarized Dark"),
         };
-        let args = schematic_svg_args("/out", "/tmp/design.kicad_sch", &options);
+        let args = schematic_svg_args("/out", "/tmp/design.kicad_sch", &options, None);
 
         assert!(args.contains(&"--black-and-white"));
         let theme = args
@@ -2992,7 +3058,7 @@ mod schematic_export_option_tests {
             black_and_white: true,
             all_sheets: false,
         };
-        let args = schematic_pdf_args("/out/design.pdf", "/tmp/design.kicad_sch", &options);
+        let args = schematic_pdf_args("/out/design.pdf", "/tmp/design.kicad_sch", &options, None);
 
         assert!(args.contains(&"--black-and-white"));
         let pages = args
@@ -3005,12 +3071,17 @@ mod schematic_export_option_tests {
     #[test]
     fn schematic_defaults_leave_kicad_theme_and_page_selection_alone() {
         let svg_options = SchematicSvgOptions::default();
-        let svg = schematic_svg_args("/out", "/tmp/design.kicad_sch", &svg_options);
+        let svg = schematic_svg_args("/out", "/tmp/design.kicad_sch", &svg_options, None);
         assert!(!svg.contains(&"--black-and-white"));
         assert!(!svg.contains(&"--theme"));
 
         let pdf_options = SchematicPdfOptions::default();
-        let pdf = schematic_pdf_args("/out/design.pdf", "/tmp/design.kicad_sch", &pdf_options);
+        let pdf = schematic_pdf_args(
+            "/out/design.pdf",
+            "/tmp/design.kicad_sch",
+            &pdf_options,
+            None,
+        );
         assert!(!pdf.contains(&"--black-and-white"));
         assert!(!pdf.contains(&"--pages"));
     }
