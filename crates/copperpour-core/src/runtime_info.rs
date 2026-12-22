@@ -164,7 +164,7 @@ fn classify_installation(executable_path: &Path) -> InstallSource {
     if let Some(path) = manifest_path.filter(|path| is_copperpour_pcm_manifest(path)) {
         return InstallSource {
             name: "kicad_pcm",
-            evidence: "A sibling KiCad executable-plugin manifest has Copperpour's exact public identifier.",
+            evidence: "A sibling KiCad PCM plugin manifest has Copperpour's exact public identifier.",
             manifest_path: Some(path),
         };
     }
@@ -184,11 +184,13 @@ fn is_copperpour_pcm_manifest(path: &Path) -> bool {
         return false;
     };
     manifest.get("identifier").and_then(Value::as_str) == Some(PCM_IDENTIFIER)
-        && manifest
-            .get("runtime")
-            .and_then(|runtime| runtime.get("type"))
-            .and_then(Value::as_str)
-            == Some("exec")
+        && matches!(
+            manifest
+                .get("runtime")
+                .and_then(|runtime| runtime.get("type"))
+                .and_then(Value::as_str),
+            Some("python" | "exec")
+        )
 }
 
 #[derive(Clone, Copy)]
@@ -564,10 +566,28 @@ mod tests {
         assert_eq!(classify_installation(&executable).name, "unknown");
         std::fs::write(
             plugin_dir.join("plugin.json"),
+            r#"{"identifier":"com.github.copperpour.copperpour","runtime":{"type":"unknown"}}"#,
+        )
+        .unwrap();
+        assert_eq!(classify_installation(&executable).name, "unknown");
+
+        // Legacy exec-runtime PCM manifests still classify as kicad_pcm.
+        std::fs::write(
+            plugin_dir.join("plugin.json"),
             r#"{"identifier":"com.github.copperpour.copperpour","runtime":{"type":"exec"}}"#,
         )
         .unwrap();
 
+        let source = classify_installation(&executable);
+        assert_eq!(source.name, "kicad_pcm");
+        assert_eq!(source.manifest_path, Some(plugin_dir.join("plugin.json")));
+
+        // Shipped KiCad 10 PCM manifests declare runtime.type = "python" for settings_launcher.py.
+        std::fs::write(
+            plugin_dir.join("plugin.json"),
+            include_str!("../../../plugin/plugin.json"),
+        )
+        .unwrap();
         let source = classify_installation(&executable);
         assert_eq!(source.name, "kicad_pcm");
         assert_eq!(source.manifest_path, Some(plugin_dir.join("plugin.json")));

@@ -2,9 +2,10 @@
 //! reaps the records whose owner is gone (#103).
 //!
 //! `server.pid` only ever named the last server started through the Python
-//! ActionPlugin's toolbar button. KiCad 10 launches the binary itself —
-//! `plugin/plugin.json` declares `"runtime": { "type": "exec" }` with
-//! `"entrypoint": "bin/copperpour.exe"` — so for the configuration most users are on
+//! ActionPlugin's toolbar button. MCP clients launch the binary directly
+//! (`bin/copperpour`), while KiCad 10's `plugin/plugin.json` declares
+//! `"runtime": { "type": "python" }` for `settings_launcher.py`, so for the
+//! configuration most users are on
 //! the Python bookkeeping is never in the picture, and nothing records the
 //! server at all. An HTTP server compounds it: `run_http` never reads stdin,
 //! so the parent's death is invisible to it and it outlives the session.
