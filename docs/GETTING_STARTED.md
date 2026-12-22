@@ -2,7 +2,9 @@
 
 You drive Copperpour by talking to your AI client; it picks the tools. The prompts
 below are examples, not fixed commands. Copperpour loads tools in groups on demand
-(`list_toolboxes` / `load_toolset`), so you never need to enable anything by hand.
+(`list_toolboxes` / `load_toolset`), so you never need to enable anything by hand. See
+[MCP host compatibility](MCP_HOST_COMPATIBILITY.md) for per-client protocol support and
+opt-in flags.
 
 ### 1. Open or create a project
 
