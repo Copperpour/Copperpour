@@ -2055,6 +2055,8 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
     let (is_error, body) = call_tool(&handler, "move_component", move_args).await;
     assert!(is_error, "{body}");
     assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    let message = body["message"].as_str().unwrap();
+    assert!(message.contains(locks.to_str().unwrap()), "{body}");
     assert_eq!(fs::read(&board).unwrap(), original);
     let pending = handler.issue_reporter().list_pending();
     assert_eq!(pending.iter().map(|report| report.count).sum::<u32>(), 1);

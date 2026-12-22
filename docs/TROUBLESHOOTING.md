@@ -700,6 +700,30 @@ to project-local sidecars or the user's home directory, and so is a relative
 default (a relative `HOME`, say): edits then refuse until `HOME`,
 `XDG_DATA_HOME` or `COPPERPOUR_STATE_DIR` is an absolute path.
 
+## The lock directory keeps growing
+
+Copperpour keeps one empty lock file for each document path it has read or
+written, and never removes them. With millions of files the directory's index
+can fill up. Tools then fail at random with `No space left on device` and the
+name of the lock directory, although the disk has free space.
+
+The lock directory is `COPPERPOUR_STATE_DIR/locks` when that variable is set to
+a nonempty value. Otherwise it is:
+
+- Linux: `~/.local/share/copperpour/locks`, or `$XDG_DATA_HOME/copperpour/locks`
+- macOS: `~/Library/Application Support/copperpour/locks`
+- Windows: `%LOCALAPPDATA%\copperpour\locks`
+- `cargo test` and `cargo run` in a Copperpour checkout: `target/copperpour-state/locks`
+
+To clear it:
+
+1. Close every MCP client and KiCad, and check that no `copperpour` process is
+   still running. Deleting a lock file that a running process holds lets a
+   second process lock the same document, and one could overwrite the other's
+   edit.
+2. Delete the `locks` directory and nothing beside it. The next read or write
+   creates it again.
+
 ## Which clients see a loaded toolset
 
 Copperpour decides which toolsets are loaded; each MCP client keeps its own copy
