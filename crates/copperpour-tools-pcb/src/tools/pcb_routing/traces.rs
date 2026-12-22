@@ -9,6 +9,9 @@ use crate::tools::{
 use copperpour_ipc::types::{IpcNetChange, IpcTraceModify};
 use serde_json::json;
 
+use crate::tools::pcb_copper_check::{self, PlannedCheck, PlannedCopper};
+use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
+
 use super::routing_dimension;
 use super::routing_preflight;
 use super::routing_zone_refill;
@@ -23,8 +26,15 @@ fn invalid_routing_endpoint(field: &str, message: String) -> CallToolResult {
     )
 }
 
-/// A pad's board position on the live board, or the tool error naming what
-/// is missing from it.
+/// A pad as the board open in KiCad holds it: its centre in mm and its net,
+/// empty for none.
+struct LivePad {
+    at: (f64, f64),
+    net: String,
+}
+
+/// A pad's board position and net on the live board, or the tool error naming
+/// what is missing from it.
 fn get_live_pad(
     c: &copperpour_ipc::client::KiCadIpcClient,
     document: &copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
@@ -32,7 +42,7 @@ fn get_live_pad(
     pad: &str,
     ref_field: &str,
     pad_field: &str,
-) -> anyhow::Result<Result<(f64, f64), CallToolResult>> {
+) -> anyhow::Result<Result<LivePad, CallToolResult>> {
     let Some(pads) = c.get_footprint_pads_in(document.clone(), reference)? else {
         return Ok(Err(invalid_routing_endpoint(
             ref_field,
@@ -42,7 +52,10 @@ fn get_live_pad(
     Ok(pads
         .iter()
         .find(|p| p.number == pad)
-        .map(|p| (p.x, p.y))
+        .map(|p| LivePad {
+            at: (p.x, p.y),
+            net: p.net.clone(),
+        })
         .ok_or_else(|| {
             invalid_routing_endpoint(pad_field, format!("Pad '{pad}' not found on '{reference}'"))
         }))
@@ -138,36 +151,93 @@ pub(super) async fn handle_route_pad_to_pad(
     // Both pads come from the board open in KiCad, the one the tracks are
     // written to. The saved file lags any unsaved move, including
     // move_component's own, and routing to it left a dangling track (#700).
+    let requested_board = get_path(args, "board")?;
     let (net_ipc, layer_ipc) = (net_name.clone(), layer.clone());
     let ends = [(ref1.clone(), pad1.clone()), (ref2.clone(), pad2.clone())];
-    let routed = ipc!(ctx, args, |c, document| {
+    let outcome = with_bound_board_ipc_classified(ctx, &requested_board, move |c, document| {
         if let Some(refusal) =
             routing_preflight(c, &document, Some(&layer_ipc), &[("net_name", &net_ipc)])?
         {
             return Ok(Err(refusal));
         }
         let [(ref1, pad1), (ref2, pad2)] = &ends;
-        let (x1, y1) = match get_live_pad(c, &document, ref1, pad1, "ref1", "pad1")? {
-            Ok(at) => at,
+        let LivePad {
+            at: from,
+            net: from_net,
+        } = match get_live_pad(c, &document, ref1, pad1, "ref1", "pad1")? {
+            Ok(pad) => pad,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let (x2, y2) = match get_live_pad(c, &document, ref2, pad2, "ref2", "pad2")? {
-            Ok(at) => at,
+        let LivePad {
+            at: to,
+            net: to_net,
+        } = match get_live_pad(c, &document, ref2, pad2, "ref2", "pad2")? {
+            Ok(pad) => pad,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let segments: &[_] = if (x1 - x2).abs() < 0.01 || (y1 - y2).abs() < 0.01 {
-            // Already axis-aligned: single segment
-            &[(x1, y1, x2, y2)]
-        } else {
-            // L-bend: horizontal then vertical
-            &[(x1, y1, x2, y1), (x2, y1, x2, y2)]
+        // The track joins the pads at both ends whatever layer it is on, so
+        // each must be on the route's net: the copper check sees a pad only
+        // on a layer that holds its copper (#1711).
+        let off_net: Vec<String> = [(ref1, pad1, &from_net), (ref2, pad2, &to_net)]
+            .into_iter()
+            .filter(|(_, _, net)| **net != *net_ipc || net.is_empty())
+            .map(|(reference, pad, net)| {
+                if net.is_empty() {
+                    format!("{reference} pad {pad} has no net")
+                } else {
+                    format!("{reference} pad {pad} is on {net}, not {net_ipc}")
+                }
+            })
+            .collect();
+        if !off_net.is_empty() {
+            return Ok(Err(end_pads_refused(off_net)));
+        }
+        // Every path is tested in one check, which reads the board once, and
+        // before anything is written (#1711).
+        let paths = PadToPadPath::between(from, to);
+        let board_layer = copperpour_ipc::builders::layer_from_name(&layer_ipc);
+        let planned: Vec<PlannedCopper> = paths
+            .iter()
+            .flat_map(|path| path.planned(&net_ipc, board_layer, width))
+            .collect();
+        // A check that cannot complete is plan_blocked, as apply_copper's;
+        // KiCad turning a read away as busy keeps its retry guidance.
+        let check = match pcb_copper_check::check_planned(c, document.clone(), &planned) {
+            Ok(check) => check,
+            Err(error) => match error.downcast_ref::<copperpour_ipc::PreflightRefusal>() {
+                Some(refusal) => return Ok(Err(check_incomplete(refusal))),
+                None => return Err(error),
+            },
         };
-        c.add_tracks_in(document, &net_ipc, &layer_ipc, width, segments)?;
-        Ok(Ok(((x1, y1), (x2, y2))))
-    });
-    let ((x1, y1), (x2, y2)) = match routed {
-        Ok(ends) => ends,
-        Err(refusal) => return Ok(refusal),
+        let mut checks: Vec<PlannedCheck> = paths
+            .iter()
+            .map(|path| check.of_items(|item| path.owns(item)))
+            .collect();
+        let Some(clear) = checks.iter().position(|check| !check.has_conflicts()) else {
+            return Ok(Err(copper_conflicts_refused(&ends, &paths, &checks)));
+        };
+        c.add_tracks_in(
+            document,
+            &net_ipc,
+            &layer_ipc,
+            width,
+            &paths[clear].segments,
+        )?;
+        Ok(Ok((
+            from,
+            to,
+            paths[clear].name,
+            checks.swap_remove(clear).report(),
+        )))
+    })
+    .await?;
+    let ((x1, y1), (x2, y2), path, copper_check) = match outcome {
+        Ok(BoardBinding::Bound(Ok(routed))) => routed,
+        Ok(BoardBinding::Bound(Err(refusal))) => return Ok(refusal),
+        Ok(BoardBinding::Unserved { absence, message }) => {
+            return Ok(crate::tools::ipc_unserved_result(absence, &message));
+        }
+        Err(failure) => return Ok(crate::tools::ipc_failure_result(failure)),
     };
 
     Ok(CallToolResult::json(&json!({
@@ -175,9 +245,161 @@ pub(super) async fn handle_route_pad_to_pad(
         "net": net_name, "layer": layer, "width": width,
         "from": { "ref": ref1, "pad": pad1, "x": x1, "y": y1 },
         "to":   { "ref": ref2, "pad": pad2, "x": x2, "y": y2 },
+        "path": path,
+        "copper_check": copper_check,
         "source": "ipc",
         "zone_refill": routing_zone_refill()
     })))
+}
+
+/// One way `route_pad_to_pad` can draw its track between two pad centres:
+/// its name in the answer and its segments `(x1, y1, x2, y2)` in mm.
+struct PadToPadPath {
+    name: &'static str,
+    segments: Vec<(f64, f64, f64, f64)>,
+}
+
+impl PadToPadPath {
+    /// The paths in the order they are tried: one straight segment when the
+    /// pads line up within 0.01 mm, else the L drawn horizontal first, then
+    /// the L drawn vertical first.
+    fn between((x1, y1): (f64, f64), (x2, y2): (f64, f64)) -> Vec<Self> {
+        if (x1 - x2).abs() < 0.01 || (y1 - y2).abs() < 0.01 {
+            return vec![Self {
+                name: "straight",
+                segments: vec![(x1, y1, x2, y2)],
+            }];
+        }
+        vec![
+            Self {
+                name: "horizontal_first",
+                segments: vec![(x1, y1, x2, y1), (x2, y1, x2, y2)],
+            },
+            Self {
+                name: "vertical_first",
+                segments: vec![(x1, y1, x1, y2), (x1, y2, x2, y2)],
+            },
+        ]
+    }
+
+    /// The path in words, for a refusal.
+    fn label(&self) -> &'static str {
+        match self.name {
+            "straight" => "the straight track",
+            "horizontal_first" => "the L drawn horizontal first",
+            _ => "the L drawn vertical first",
+        }
+    }
+
+    /// Whether the copper check's `item` is one of this path's segments,
+    /// which it names `horizontal_first[1]`, say.
+    fn owns(&self, item: &str) -> bool {
+        item.strip_prefix(self.name)
+            .is_some_and(|index| index.starts_with('['))
+    }
+
+    /// Its segments as the copper check tests them: what `add_tracks_in`
+    /// sends, rounded to the nanometre as `build_track` rounds them.
+    fn planned<'a>(
+        &'a self,
+        net: &'a str,
+        layer: BoardLayer,
+        width_mm: f64,
+    ) -> impl Iterator<Item = PlannedCopper> + 'a {
+        let nm = copperpour_ipc::builders::mm_to_nm;
+        self.segments
+            .iter()
+            .enumerate()
+            .map(move |(index, &(x1, y1, x2, y2))| {
+                PlannedCopper::track(
+                    format!("{}[{index}]", self.name),
+                    (nm(x1), nm(y1)),
+                    (nm(x2), nm(y2)),
+                    nm(width_mm),
+                    layer,
+                    net,
+                )
+            })
+    }
+}
+
+/// An end pad is not on the route's net. Nothing was sent to KiCad but reads.
+fn end_pads_refused(reasons: Vec<String>) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: "route_pad_to_pad".to_string(),
+            reasons: reasons.clone(),
+        },
+        format!(
+            "route_pad_to_pad refused: {}. Nothing was written. A track between two pads joins \
+             their nets: route between pads of net_name, or give the pad its net first.",
+            reasons.join("; ")
+        ),
+    )
+}
+
+/// The copper check could not complete: nothing was written.
+fn check_incomplete(refusal: &copperpour_ipc::PreflightRefusal) -> CallToolResult {
+    let kind =
+        crate::tools::pcb_board::preflight_refusal_kind("route_pad_to_pad", refusal, |_, name| {
+            name.to_string()
+        });
+    crate::tools::pcb_board::preflight_refusal_result("track", refusal, Some(kind))
+}
+
+/// How many conflicts a refusal's message lists; its `reasons` hold all.
+const LISTED_CONFLICTS: usize = 20;
+
+/// Every path touches copper of another net or a pad with no net. Nothing
+/// was sent to KiCad but reads. The reasons are the first path's, the one
+/// `route_pad_to_pad` draws when it can; the message counts the others'.
+fn copper_conflicts_refused(
+    ends: &[(String, String); 2],
+    paths: &[PadToPadPath],
+    checks: &[PlannedCheck],
+) -> CallToolResult {
+    let [(ref1, pad1), (ref2, pad2)] = ends;
+    let reasons = checks[0].conflict_reasons();
+    let more = reasons.len().saturating_sub(LISTED_CONFLICTS);
+    let mut listed = reasons
+        .iter()
+        .take(LISTED_CONFLICTS)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if more > 0 {
+        listed.push_str(&format!("; and {more} more"));
+    }
+    for (path, check) in paths.iter().zip(checks).skip(1) {
+        let count = check.conflict_count();
+        listed.push_str(&format!(
+            "; {} has {count} conflict{} too",
+            path.label(),
+            if count == 1 { "" } else { "s" }
+        ));
+    }
+    let message = format!(
+        "route_pad_to_pad refused: {} from {ref1} pad {pad1} to {ref2} pad {pad2} would touch \
+         copper of another net or a pad with no net: {listed}. Nothing was written. Copper of \
+         two nets that touch is one short, and a track on a pad with no net makes a connection \
+         the netlist does not have. Check both pads' nets, or draw a path clear of that copper \
+         with route_trace.",
+        paths[0].label(),
+    );
+    let body = json!({
+        "message": message,
+        "error": ToolErrorKind::PlanBlocked {
+            operation: "route_pad_to_pad".to_string(),
+            reasons,
+        },
+        "copper_check": checks[0].report(),
+    });
+    CallToolResult {
+        content: vec![crate::mcp::protocol::ToolContent::Text {
+            text: body.to_string(),
+        }],
+        is_error: true,
+    }
 }
 
 pub(super) async fn handle_delete_trace(
@@ -532,3 +754,7 @@ use super::EXPECTED_ROUTING_REFILL_REMEDY;
 #[cfg(test)]
 #[path = "tests/route_pad_to_pad_tests.rs"]
 pub(super) mod route_pad_to_pad_tests;
+
+#[cfg(test)]
+#[path = "tests/route_pad_to_pad_copper_tests.rs"]
+mod route_pad_to_pad_copper_tests;

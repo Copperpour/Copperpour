@@ -19,6 +19,10 @@ type Named = Arc<Mutex<Vec<(&'static str, Option<DocumentSpecifier>)>>>;
 /// The (start, end) of every track KiCad was asked to create.
 type Tracks = Arc<Mutex<Vec<((f64, f64), (f64, f64))>>>;
 
+/// A footprint built by hand, as these doubles hold it: an F.Cu pad per
+/// `(number, x, y)` on net VCC, the net the tests route, with KIIDs made from
+/// its reference. [`hand_built_copper_reads`] answers the copper check for it;
+/// the check itself is tested on KiCad's own capture (`route_pad_to_pad_1711`).
 pub(in crate::tools::pcb_routing) fn footprint(
     reference: &str,
     at: (f64, f64),
@@ -29,8 +33,16 @@ pub(in crate::tools::pcb_routing) fn footprint(
         .map(|(number, x, y)| {
             copperpour_ipc::builders::pack_any(
                 &kiapi::board::types::Pad {
+                    id: Some(kiapi::common::types::Kiid {
+                        value: format!("{reference}-pad-{number}"),
+                    }),
                     number: number.to_string(),
                     position: Some(copperpour_ipc::builders::vec2(*x, *y)),
+                    net: Some(copperpour_ipc::builders::net("VCC", 1)),
+                    pad_stack: Some(kiapi::board::types::PadStack {
+                        layers: vec![kiapi::board::types::BoardLayer::BlFCu as i32],
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 },
                 "kiapi.board.types.Pad",
@@ -39,6 +51,9 @@ pub(in crate::tools::pcb_routing) fn footprint(
         .collect();
     copperpour_ipc::builders::pack_any(
         &kiapi::board::types::FootprintInstance {
+            id: Some(kiapi::common::types::Kiid {
+                value: format!("footprint-{reference}"),
+            }),
             position: Some(copperpour_ipc::builders::vec2(at.0, at.1)),
             reference_field: Some(kiapi::board::types::Field {
                 name: "Reference".to_string(),
@@ -61,6 +76,123 @@ pub(in crate::tools::pcb_routing) fn footprint(
     )
 }
 
+/// The pads of [`footprint`]s: KIID and position in mm.
+fn hand_built_pads(footprints: &[prost_types::Any]) -> Vec<(String, String, (f64, f64))> {
+    let mut pads = Vec::new();
+    for item in footprints {
+        if !copperpour_ipc::builders::any_is(item, "kiapi.board.types.FootprintInstance") {
+            continue;
+        }
+        let footprint =
+            kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).unwrap();
+        let id = footprint.id.unwrap().value;
+        for pad in footprint.definition.unwrap_or_default().items {
+            let pad = kiapi::board::types::Pad::decode(pad.value.as_slice()).unwrap();
+            pads.push((
+                id.clone(),
+                pad.id.unwrap().value,
+                point_mm(pad.position.as_ref().unwrap()),
+            ));
+        }
+    }
+    pads
+}
+
+/// The copper check's reads of [`footprint`]s, answered as KiCad answers an
+/// SMD pad's: each pad a 0.8 mm square on F.Cu only, each footprint's box
+/// around its pads. `None` for any other command.
+pub(in crate::tools::pcb_routing) fn hand_built_copper_reads(
+    command: &prost_types::Any,
+    footprints: &[prost_types::Any],
+) -> Option<prost_types::Any> {
+    use copperpour_ipc::builders::{pack_any, vec2};
+    use kiapi::board::commands as board_commands;
+    use kiapi::common::types::{Kiid, PolyLine, PolyLineNode, PolygonWithHoles};
+    const HALF: f64 = 0.4;
+    let pads = hand_built_pads(footprints);
+    let bytes = command.value.as_slice();
+    if command.type_url.ends_with("GetBoundingBox") {
+        return Some(crate::tools::pcb_board::board_mock::kicad_bounding_boxes(
+            command,
+            |id| {
+                let at: Vec<(f64, f64)> = pads
+                    .iter()
+                    .filter(|(footprint, ..)| footprint == id)
+                    .map(|(.., at)| *at)
+                    .collect();
+                let low = at.iter().fold((f64::MAX, f64::MAX), |low, p| {
+                    (low.0.min(p.0), low.1.min(p.1))
+                });
+                let high = at.iter().fold((f64::MIN, f64::MIN), |high, p| {
+                    (high.0.max(p.0), high.1.max(p.1))
+                });
+                (
+                    low.0 - HALF,
+                    low.1 - HALF,
+                    high.0 - low.0 + 2.0 * HALF,
+                    high.1 - low.1 + 2.0 * HALF,
+                )
+            },
+        ));
+    }
+    if command.type_url.ends_with("CheckPadstackPresenceOnLayers") {
+        let asked = board_commands::CheckPadstackPresenceOnLayers::decode(bytes).unwrap();
+        let mut entries = Vec::new();
+        for item in &asked.items {
+            for &layer in &asked.layers {
+                let present = layer == kiapi::board::types::BoardLayer::BlFCu as i32
+                    && pads.iter().any(|(_, pad, _)| *pad == item.value);
+                entries.push(board_commands::PadstackPresenceEntry {
+                    item: Some(item.clone()),
+                    layer,
+                    presence: if present {
+                        board_commands::PadstackPresence::PspPresent
+                    } else {
+                        board_commands::PadstackPresence::PspNotPresent
+                    } as i32,
+                });
+            }
+        }
+        return Some(pack_any(
+            &board_commands::PadstackPresenceResponse { entries },
+            "kiapi.board.commands.PadstackPresenceResponse",
+        ));
+    }
+    if command.type_url.ends_with("GetPadShapeAsPolygon") {
+        let asked = board_commands::GetPadShapeAsPolygon::decode(bytes).unwrap();
+        let mut answer = board_commands::PadShapeAsPolygonResponse::default();
+        for id in &asked.pads {
+            let (.., (x, y)) = pads.iter().find(|(_, pad, _)| *pad == id.value)?;
+            let corner = |dx: f64, dy: f64| PolyLineNode {
+                geometry: Some(kiapi::common::types::poly_line_node::Geometry::Point(vec2(
+                    x + dx,
+                    y + dy,
+                ))),
+            };
+            answer.pads.push(Kiid {
+                value: id.value.clone(),
+            });
+            answer.polygons.push(PolygonWithHoles {
+                outline: Some(PolyLine {
+                    nodes: vec![
+                        corner(-HALF, -HALF),
+                        corner(HALF, -HALF),
+                        corner(HALF, HALF),
+                        corner(-HALF, HALF),
+                    ],
+                    closed: true,
+                }),
+                holes: Vec::new(),
+            });
+        }
+        return Some(pack_any(
+            &answer,
+            "kiapi.board.commands.PadShapeAsPolygonResponse",
+        ));
+    }
+    None
+}
+
 use copperpour_tool_api::test_support::result_text;
 
 fn point_mm(v: &kiapi::common::types::Vector2) -> (f64, f64) {
@@ -78,17 +210,28 @@ fn spawn_live_board(
 ) -> crate::test_support::MockIpcServer {
     spawn_kicad_holding_board(board_path, move |command| {
         let bytes = command.value.as_slice();
+        if let Some(answer) = hand_built_copper_reads(command, &footprints) {
+            return Some(answer);
+        }
         if command.type_url.ends_with("GetItems") {
             let request = kiapi::common::commands::GetItems::decode(bytes).unwrap();
+            let wants_footprints = request
+                .types
+                .contains(&(kiapi::common::types::KiCadObjectType::KotPcbFootprint as i32));
             named
                 .lock()
                 .unwrap()
                 .push(("GetItems", request.header.and_then(|h| h.document)));
+            // No tracks, arcs or vias: the copper check reads only pads here.
             return Some(copperpour_ipc::builders::pack_any(
                 &kiapi::common::commands::GetItemsResponse {
                     header: None,
                     status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
-                    items: footprints.clone(),
+                    items: if wants_footprints {
+                        footprints.clone()
+                    } else {
+                        Vec::new()
+                    },
                 },
                 "kiapi.common.commands.GetItemsResponse",
             ));
@@ -213,14 +356,21 @@ async fn routes_between_the_live_pads_not_the_saved_ones() {
     assert_eq!(body["to"]["x"], 110.5);
     assert_eq!(body["to"]["y"], 50.0);
 
-    // Both pads are read from, and both tracks written to, the document
-    // KiCad resolved for this board, not a blank or re-selected one.
+    // Both pads are read from, the copper checked on, and both tracks
+    // written to, the document KiCad resolved for this board, not a blank or
+    // re-selected one.
     let resolved = Some(board_document(&board_path.to_string_lossy()));
     assert_eq!(
         *named.lock().unwrap(),
         [
             ("GetBoardEnabledLayers", resolved.clone()),
             ("GetNets", resolved.clone()),
+            ("GetItems", resolved.clone()),
+            ("GetItems", resolved.clone()),
+            // The copper check: layers, then footprints, vias, tracks, arcs.
+            ("GetBoardEnabledLayers", resolved.clone()),
+            ("GetItems", resolved.clone()),
+            ("GetItems", resolved.clone()),
             ("GetItems", resolved.clone()),
             ("GetItems", resolved.clone()),
             ("GetNets", resolved.clone()),
