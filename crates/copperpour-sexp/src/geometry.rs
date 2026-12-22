@@ -374,6 +374,128 @@ pub fn segment_distance(p1: (f64, f64), p2: (f64, f64), q1: (f64, f64), q2: (f64
         .min(point_segment_distance(q2, p1, p2))
 }
 
+/// A 2D line segment in millimetres.
+pub type Segment2 = ((f64, f64), (f64, f64));
+
+/// Chain unordered 2D line segments into closed polygon vertex loops (each
+/// with at least three vertices). Returns `None` if any non-degenerate segment
+/// does not close into a loop within `eps`.
+pub fn chain_segments_into_polygons(
+    segments: &[Segment2],
+    eps: f64,
+) -> Option<Vec<Vec<(f64, f64)>>> {
+    let dist = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+    let active: Vec<Segment2> = segments
+        .iter()
+        .copied()
+        .filter(|&(a, b)| dist(a, b) > eps)
+        .collect();
+    if active.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut used = vec![false; active.len()];
+    let mut loops = Vec::new();
+    while let Some(start_idx) = used.iter().position(|&u| !u) {
+        used[start_idx] = true;
+        let (start, mut current) = active[start_idx];
+        let mut ring = vec![start, current];
+        while dist(current, start) > eps {
+            let next = active.iter().enumerate().find(|&(i, &(a, b))| {
+                !used[i] && (dist(current, a) <= eps || dist(current, b) <= eps)
+            });
+            let (idx, &(a, b)) = next?;
+            used[idx] = true;
+            current = if dist(current, a) <= eps { b } else { a };
+            if dist(current, start) > eps {
+                ring.push(current);
+            }
+        }
+        if ring.len() < 3 {
+            return None;
+        }
+        loops.push(ring);
+    }
+    Some(loops)
+}
+
+/// Whether two simple closed 2D polygons have overlapping interiors.
+///
+/// Touching along a shared edge or at a shared vertex returns `false`.
+pub fn polygons_interiors_intersect(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
+    const BOUNDARY_EPS: f64 = 1e-6;
+    const CROSS_EPS: f64 = 1e-9;
+
+    if a.len() < 3 || b.len() < 3 {
+        return false;
+    }
+    let cross = |o: (f64, f64), p: (f64, f64), q: (f64, f64)| {
+        (p.0 - o.0) * (q.1 - o.1) - (p.1 - o.1) * (q.0 - o.0)
+    };
+    fn edges(poly: &[(f64, f64)]) -> impl Iterator<Item = ((f64, f64), (f64, f64))> + '_ {
+        (0..poly.len()).map(move |i| (poly[i], poly[(i + 1) % poly.len()]))
+    }
+    fn sample_points(poly: &[(f64, f64)]) -> impl Iterator<Item = (f64, f64)> + '_ {
+        edges(poly).flat_map(|(v1, v2)| [v1, ((v1.0 + v2.0) * 0.5, (v1.1 + v2.1) * 0.5)])
+    }
+    let strictly_inside = |p: (f64, f64), poly: &[(f64, f64)]| {
+        if edges(poly).any(|(s1, s2)| point_segment_distance(p, s1, s2) <= BOUNDARY_EPS) {
+            return false;
+        }
+        let mut inside = false;
+        for (v1, v2) in edges(poly) {
+            if ((v1.1 > p.1) != (v2.1 > p.1))
+                && (p.0 < (v2.0 - v1.0) * (p.1 - v1.1) / (v2.1 - v1.1) + v1.0)
+            {
+                inside = !inside;
+            }
+        }
+        inside
+    };
+    let properly_cross = |a1, a2, b1, b2| {
+        let o1 = cross(a1, a2, b1);
+        let o2 = cross(a1, a2, b2);
+        let o3 = cross(b1, b2, a1);
+        let o4 = cross(b1, b2, a2);
+        ((o1 > CROSS_EPS && o2 < -CROSS_EPS) || (o1 < -CROSS_EPS && o2 > CROSS_EPS))
+            && ((o3 > CROSS_EPS && o4 < -CROSS_EPS) || (o3 < -CROSS_EPS && o4 > CROSS_EPS))
+    };
+
+    for (a1, a2) in edges(a) {
+        for (b1, b2) in edges(b) {
+            if properly_cross(a1, a2, b1, b2) {
+                return true;
+            }
+        }
+    }
+    if sample_points(a).any(|p| strictly_inside(p, b))
+        || sample_points(b).any(|p| strictly_inside(p, a))
+    {
+        return true;
+    }
+    // Handle congruent / boundary-aligned polygons where every vertex and edge
+    // midpoint of one lies on the other's boundary.
+    let interior_point = |poly: &[(f64, f64)]| -> Option<(f64, f64)> {
+        let n = poly.len();
+        for i in 0..n {
+            let prev = poly[(i + n - 1) % n];
+            let curr = poly[i];
+            let next = poly[(i + 1) % n];
+            if cross(prev, curr, next).abs() > CROSS_EPS {
+                let mid = (
+                    (prev.0 + curr.0 + next.0) / 3.0,
+                    (prev.1 + curr.1 + next.1) / 3.0,
+                );
+                if strictly_inside(mid, poly) {
+                    return Some(mid);
+                }
+            }
+        }
+        None
+    };
+    interior_point(a).is_some_and(|p| strictly_inside(p, b))
+        || interior_point(b).is_some_and(|p| strictly_inside(p, a))
+}
+
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
