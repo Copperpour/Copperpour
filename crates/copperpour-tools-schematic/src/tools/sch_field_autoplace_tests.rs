@@ -2620,53 +2620,12 @@ async fn a_wire_across_a_visible_power_reference_is_not_clear() {
 /// `would_label_neighbour` and leaving `field_own_body_overlap`.
 #[tokio::test]
 async fn close_neighbours_allow_body_hugging_left_side_without_own_body_overlap() {
+    const FIXTURE: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/autoplace_close_neighbours_kicad10.kicad_sch"
+    );
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("close_neighbours.kicad_sch");
-    // Minimal KiCad 10 sheet embedding Device:R and Device:C so the test needs
-    // no external KiCad symbol library install.
-    fs::write(
-        &path,
-        r#"(kicad_sch
-  (version 20250114)
-  (generator "eeschema")
-  (generator_version "10.0")
-  (uuid "00000000-0000-0000-0000-000000000001")
-  (paper "A4")
-  (lib_symbols
-    (symbol "Device:R"
-      (pin_numbers (hide yes))
-      (pin_names (offset 0))
-      (in_bom yes) (on_board yes)
-      (property "Reference" "R" (at 2.032 0 90) (effects (font (size 1.27 1.27))))
-      (property "Value" "R" (at 0 0 90) (effects (font (size 1.27 1.27))))
-      (symbol "R_0_1"
-        (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none)))
-      )
-      (symbol "R_1_1"
-        (pin passive line (at 0 3.81 270) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
-        (pin passive line (at 0 -3.81 90) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
-      )
-    )
-    (symbol "Device:C"
-      (pin_numbers (hide yes))
-      (pin_names (offset 0.254))
-      (in_bom yes) (on_board yes)
-      (property "Reference" "C" (at 0.635 2.54 0) (effects (font (size 1.27 1.27)) (justify left)))
-      (property "Value" "C" (at 0.635 -2.54 0) (effects (font (size 1.27 1.27)) (justify left)))
-      (symbol "C_0_1"
-        (polyline (pts (xy -2.032 -0.762) (xy 2.032 -0.762)) (stroke (width 0.508) (type default)) (fill (type none)))
-        (polyline (pts (xy -2.032 0.762) (xy 2.032 0.762)) (stroke (width 0.508) (type default)) (fill (type none)))
-      )
-      (symbol "C_1_1"
-        (pin passive line (at 0 3.81 270) (length 3.048) (name "~" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
-        (pin passive line (at 0 -3.81 90) (length 3.048) (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
-      )
-    )
-  )
-)"#,
-    )
-    .unwrap();
-
+    fs::write(&path, FIXTURE).unwrap();
     let sheet = Sheet {
         _dir: dir,
         path,
@@ -2677,19 +2636,43 @@ async fn close_neighbours_allow_body_hugging_left_side_without_own_body_overlap(
         .await
         .unwrap(),
     };
-    let placed = sheet
+    let preview = sheet.call("autoplace_schematic_fields", json!({})).await;
+    let r2_approvals = approvals(&preview, "R2");
+    assert_eq!(
+        r2_approvals.len(),
+        2,
+        "R2 Reference and Value should be proposed: {preview}"
+    );
+    let applied = sheet
         .call(
-            "batch_place_components",
-            json!({
-                "components": [
-                    { "lib_id": "Device:R", "reference": "R1", "value": "10k", "x": 147.32, "y": 274.32, "rotation": 90, "autoplace_fields": true },
-                    { "lib_id": "Device:R", "reference": "R2", "value": "10k 0.1%", "x": 160.02, "y": 278.13, "rotation": 0, "autoplace_fields": true },
-                    { "lib_id": "Device:C", "reference": "C1", "value": "100n", "x": 170.18, "y": 278.13, "rotation": 0, "autoplace_fields": true }
-                ]
-            }),
+            "autoplace_schematic_fields",
+            json!({ "revision": preview["revision"], "approvals": r2_approvals }),
         )
         .await;
-    assert_ne!(placed["is_error"], true, "{placed}");
+    assert_eq!(applied["written"], true, "{applied}");
+
+    // Verify R2's fields moved to its clear left side (x < 160.02) and replaced
+    // the fixture's initial `(justify left)` with `(justify right)`.
+    let written = fs::read_to_string(&sheet.path).unwrap();
+    let tree = parse_sexp(&written).unwrap();
+    let r2 = tree
+        .find_all("symbol")
+        .into_iter()
+        .find(|n| n.find_str("uuid") == Some("33333333-3333-4333-8333-333333333333"))
+        .unwrap();
+    for field_name in ["Reference", "Value"] {
+        let prop = property(r2, field_name).unwrap();
+        let pos = Position::read(prop).unwrap();
+        assert!(
+            pos.x_mm < 160.02,
+            "R2 {field_name} should be placed on the left side: {pos:?}"
+        );
+        assert_eq!(
+            pos.justify,
+            vec!["right".to_string()],
+            "R2 {field_name} should replace existing (justify left) with right: {pos:?}"
+        );
+    }
 
     let overlaps = sheet.call("check_schematic_overlaps", json!({})).await;
     let own_body: Vec<_> = overlaps["overlaps"]
@@ -2700,6 +2683,111 @@ async fn close_neighbours_allow_body_hugging_left_side_without_own_body_overlap(
         .collect();
     assert!(
         own_body.is_empty(),
-        "R2 should autoplace clear of its own body: placed={placed}, overlaps={overlaps}"
+        "R2 should autoplace clear of its own body: applied={applied}, overlaps={overlaps}"
+    );
+}
+
+/// When the symbol itself is rotated 180°, KiCad mirrors horizontal justify
+/// direction in symbol space, so hugging the left side must write `(justify left)`.
+#[tokio::test]
+async fn justified_stack_flips_justify_for_180_degree_rotated_symbol() {
+    const FIXTURE: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/autoplace_close_neighbours_kicad10.kicad_sch"
+    );
+    let rotated = FIXTURE.replacen("(at 160.02 278.13 0)", "(at 160.02 278.13 180)", 1);
+    assert_ne!(rotated, FIXTURE);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("close_neighbours_180.kicad_sch");
+    fs::write(&path, rotated).unwrap();
+    let sheet = Sheet {
+        _dir: dir,
+        path,
+        handler: crate::test_handler(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap(),
+    };
+    let preview = sheet.call("autoplace_schematic_fields", json!({})).await;
+    let r2_approvals = approvals(&preview, "R2");
+    assert_eq!(
+        r2_approvals.len(),
+        2,
+        "180°-rotated R2 fields should be proposed: {preview}"
+    );
+    let applied = sheet
+        .call(
+            "autoplace_schematic_fields",
+            json!({ "revision": preview["revision"], "approvals": r2_approvals }),
+        )
+        .await;
+    assert_eq!(applied["written"], true, "{applied}");
+
+    let written = fs::read_to_string(&sheet.path).unwrap();
+    let tree = parse_sexp(&written).unwrap();
+    let r2 = tree
+        .find_all("symbol")
+        .into_iter()
+        .find(|n| n.find_str("uuid") == Some("33333333-3333-4333-8333-333333333333"))
+        .unwrap();
+    for field_name in ["Reference", "Value"] {
+        let prop = property(r2, field_name).unwrap();
+        let pos = Position::read(prop).unwrap();
+        assert!(
+            pos.x_mm < 160.02,
+            "180°-rotated R2 {field_name} should sit on the left side: {pos:?}"
+        );
+        assert_eq!(
+            pos.justify,
+            vec!["left".to_string()],
+            "180°-rotated R2 {field_name} must flip justify to left: {pos:?}"
+        );
+    }
+}
+
+/// A candidate run whose tip enters a neighbour's body must be rejected even
+/// when the run's centre is closer to its own body than to the neighbour
+/// (for example a long horizontal value above/below a horizontal resistor).
+#[tokio::test]
+async fn candidate_entering_neighbour_body_is_not_proposed() {
+    const FIXTURE: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/autoplace_close_neighbours_kicad10.kicad_sch"
+    );
+    // Give R1 (horizontal at 147.32, 274.32) a wide value (~18 mm) so above and
+    // below candidates extend to x ≈ 156.3, while R2 sits at x = 154.94 (body
+    // x ∈ [153.92, 155.96]) above-right and C1 sits at (154.94, 277.49) below-right.
+    // In both above and below candidates the value's centre stays at x = 147.32
+    // (distance ~2 mm to R1 vs ~6.6 mm to the neighbour), so only the explicit
+    // neighbour-body intersection check blocks placing text across the neighbour.
+    let modified = FIXTURE
+        .replacen("\"Value\" \"10k\"", "\"Value\" \"10k 0.1% thin film\"", 1)
+        .replacen("(at 160.02 278.13 0)", "(at 154.94 271.15 0)", 1)
+        .replacen("(at 170.18 278.13 0)", "(at 154.94 277.49 0)", 1);
+    assert_ne!(modified, FIXTURE);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("neighbour_body_hit.kicad_sch");
+    fs::write(&path, modified).unwrap();
+    let sheet = Sheet {
+        _dir: dir,
+        path,
+        handler: crate::test_handler(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap(),
+    };
+    let preview = sheet.call("autoplace_schematic_fields", json!({})).await;
+    // Above (y < 273.3) and below (y > 275.3) candidates both enter a neighbour
+    // body at x ≈ 154.94 while keeping their centre at x = 147.32 (closer to R1
+    // than to the neighbour), so both must be rejected and R1 must fall back to
+    // its clear left side (x < 144.0).
+    let value = field(&preview, "R1", "Value");
+    let x = value["proposed"]["x_mm"].as_f64().unwrap();
+    assert!(
+        x < 144.0,
+        "R1 Value must not be proposed above/below into neighbour body: {}",
+        symbol(&preview, "R1")
     );
 }
