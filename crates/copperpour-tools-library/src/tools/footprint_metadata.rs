@@ -5,9 +5,8 @@ use crate::tools::footprint_field_placements::FieldPlacement;
 use crate::tools::solder_margins::{self, Margin, Setting};
 use crate::tools::{ToolContext, ToolDef, invalid_arg};
 use copperpour_sexp::writer::{
-    SexpEdit, apply_edits, edits_as_written_into, find_balanced_block,
-    find_block_with_leading_whitespace, find_direct_child_blocks, quote_string,
-    write_atomic_if_unchanged,
+    SexpEdit, apply_edits, edits_as_written_into, find_block_with_leading_whitespace,
+    find_direct_child_blocks, quote_string, write_atomic_if_unchanged,
 };
 use serde_json::json;
 use std::path::Path;
@@ -271,7 +270,7 @@ fn prepare_mutation(
     source: &str,
     update: &MetadataUpdate,
 ) -> Result<PreparedMutation, MetadataError> {
-    let root = copperpour_sexp::parse_sexp(source)
+    let root = crate::tools::parse_footprint(source)
         .map_err(|error| invalid("footprint_path", format!("invalid S-expression: {error}")))?;
     if root.head() != Some("footprint") {
         return Err(invalid(
@@ -376,7 +375,7 @@ fn prepare_mutation(
     }
 
     if !insertions.is_empty() {
-        let root_end = find_balanced_block(source, 0)
+        let root_end = crate::tools::footprint_span(source)
             .map(|range| range.1 - 1)
             .ok_or_else(|| invalid("footprint_path", "unbalanced footprint root"))?;
         let anchor = insertion_anchor.unwrap_or(root_end);
@@ -409,7 +408,7 @@ fn prepare_mutation(
         changed_fields.push("field_placements");
     }
     replacement = placed;
-    let parsed = copperpour_sexp::parse_sexp(&replacement)
+    let parsed = crate::tools::parse_footprint(&replacement)
         .map_err(|error| invalid("metadata", format!("replacement does not parse: {error}")))?;
     if parsed.head() != Some("footprint") {
         return Err(invalid(

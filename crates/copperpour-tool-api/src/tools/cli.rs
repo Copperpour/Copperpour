@@ -2795,7 +2795,8 @@ pub async fn export_ipcd356(cli: &str, pcb: &Path, output: &Path) -> Result<()> 
 }
 
 /// KiCAD 10: `fp upgrade --output <dir> <dir>` on the text of one pre-6.0
-/// `(module …)` footprint, returning the modern `(footprint …)` text.
+/// `(module …)` footprint, returning the file it writes: a `(footprint …)`, which
+/// KiCad 11 nests in a `(kicad_footprint_lib …)`.
 ///
 /// The user's library is never touched: the text is copied into a private
 /// temporary `.pretty` directory and the upgraded copy is read back. A
@@ -2850,7 +2851,7 @@ pub async fn upgrade_legacy_footprint(cli: &str, source: &str, entry_name: &str)
         );
     }
     let text = std::fs::read_to_string(upgraded.remove(0))?;
-    let root = copperpour_sexp::parse_sexp(&text)
+    let root = super::parse_footprint(&text)
         .context("kicad-cli fp upgrade wrote a footprint that does not parse")?;
     if root.head() != Some("footprint") {
         anyhow::bail!("kicad-cli fp upgrade did not produce a (footprint …) root");

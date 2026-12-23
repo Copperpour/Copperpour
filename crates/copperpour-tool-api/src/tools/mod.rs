@@ -2800,6 +2800,56 @@ pub mod write_hook {
     }
 }
 
+/// The byte range of the `(footprint …)` in a `.kicad_mod`: the file's root up
+/// to KiCad 10, and the child of a `(kicad_footprint_lib …)` root from KiCad 11
+/// (`PCB_IO_KICAD_SEXPR::FormatFootprintLibFile`), which KiCad 10 cannot load.
+/// For any other root, that root's own range.
+pub fn footprint_span(source: &str) -> Option<(usize, usize)> {
+    use copperpour_sexp::writer::{find_balanced_block, find_direct_child_blocks};
+    let root = find_balanced_block(source, 0)?;
+    let nested = |&(start, end): &(usize, usize)| {
+        copperpour_sexp::parse_sexp(&source[start..end])
+            .is_ok_and(|child| child.head() == Some("footprint"))
+    };
+    find_direct_child_blocks(&source[root.0..root.1], "kicad_footprint_lib")
+        .into_iter()
+        .map(|(start, end)| (root.0 + start, root.0 + end))
+        .find(nested)
+        .or(Some(root))
+}
+
+/// A `.kicad_mod`'s text with `(footprint …)` as its root, for reading. A
+/// KiCad 11 file has its format version on the root around the footprint, and
+/// KiCad reads the footprint by it, so it is moved in, where older files have
+/// it. Any other text is returned as it is.
+pub fn footprint_text(source: &str) -> std::borrow::Cow<'_, str> {
+    let versioned = || {
+        let root = copperpour_sexp::parse_sexp(source).ok()?;
+        if root.head() != Some("kicad_footprint_lib") {
+            return None;
+        }
+        let version = root.find("version")?.get(1)?.as_str()?;
+        let (start, end) = footprint_span(source)?;
+        let footprint = &source[start..end];
+        let (child, _) =
+            *copperpour_sexp::writer::find_direct_child_blocks(footprint, "footprint").first()?;
+        Some(format!(
+            "{}(version {version}) {}",
+            &footprint[..child],
+            &footprint[child..]
+        ))
+    };
+    versioned().map_or(source.into(), Into::into)
+}
+
+/// Parse a `.kicad_mod` into its `(footprint …)`, whichever root it has
+/// ([`footprint_text`]).
+pub fn parse_footprint(
+    source: &str,
+) -> Result<copperpour_sexp::SexpNode, copperpour_sexp::SexpError> {
+    copperpour_sexp::parse_sexp(&footprint_text(source))
+}
+
 /// The reason string for a footprint file whose root is not `(footprint ...)`.
 ///
 /// A pre-6.0 library file has a `(module ...)` root instead, and those are

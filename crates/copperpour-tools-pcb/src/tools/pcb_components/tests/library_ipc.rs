@@ -1538,6 +1538,59 @@ fn a_pre_6_0_module_footprint_is_recognised() {
     assert!(!is_legacy_module_footprint("not a footprint"));
 }
 
+/// KiCad 11's `fp upgrade` nests the footprint in a `(kicad_footprint_lib …)`.
+/// The board file gets the footprint alone, without the file's version, by
+/// which KiCad would read the rest of the board (#1760).
+#[tokio::test]
+async fn a_legacy_footprint_upgraded_by_kicad_11_is_placed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let upgraded = tmp.path().join("upgraded.kicad_mod");
+    std::fs::write(
+        &upgraded,
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/footprint_lib_root_kicad11.kicad_mod"
+        ),
+    )
+    .unwrap();
+    let fixture = upgraded.display();
+    let board = fallback_fixture(tmp.path());
+    std::fs::write(
+        tmp.path()
+            .join("Resistor_SMD.pretty/R_0805_2012Metric.kicad_mod"),
+        "(module R_0805_2012Metric (layer F.Cu) (tedit 5DC5F6A4))",
+    )
+    .unwrap();
+    let mut ctx = test_ctx();
+    ctx.config.kicad_cli = crate::tools::cli::test_support::write_script(
+        tmp.path(),
+        "kicad-cli",
+        &format!("#!/bin/sh\nmkdir \"$4\" && cp '{fixture}' \"$4/R.kicad_mod\"\n"),
+        &format!("@mkdir \"%~4\" && copy /y \"{fixture}\" \"%~4\\R.kicad_mod\" >nul\r\n"),
+    )
+    .display()
+    .to_string();
+
+    let placed = handle_place_component(
+        &json!({
+            "board": board, "footprint": "Resistor_SMD:R_0805_2012Metric",
+            "reference": "R7", "x": 50.0, "y": 60.0,
+        }),
+        &ctx,
+    )
+    .await
+    .unwrap();
+
+    assert!(!placed.is_error, "{:?}", placed.content);
+    let written = copperpour_sexp::parse_sexp(&std::fs::read_to_string(&board).unwrap()).unwrap();
+    let footprint = written.find("footprint").unwrap();
+    assert_eq!(
+        footprint.get(1).unwrap().as_str(),
+        Some("Resistor_SMD:R_0805_2012Metric")
+    );
+    assert_eq!(footprint.find_all("pad").len(), 2);
+    assert!(footprint.find("version").is_none());
+}
+
 /// Live: needs `kicad-cli` on PATH. Run with
 /// `cargo test -p copperpour-tools-pcb -- --ignored legacy_footprint_is_upgraded_by_kicad_cli`.
 #[tokio::test]
@@ -1557,6 +1610,8 @@ async fn legacy_footprint_is_upgraded_by_kicad_cli() {
     let upgraded = crate::tools::cli::upgrade_legacy_footprint("kicad-cli", legacy, "C0603")
         .await
         .unwrap();
+    // KiCad 11 nests it in a `(kicad_footprint_lib …)` (#1760).
+    let upgraded = crate::tools::footprint_text(&upgraded);
     assert!(upgraded.starts_with("(footprint "), "{upgraded}");
     assert!(
         upgraded.contains("(mid "),

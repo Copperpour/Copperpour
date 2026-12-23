@@ -423,13 +423,12 @@ fn children<'a>(
         .collect()
 }
 
-/// The `(property "NAME" …)` blocks of the footprint at the root, by name.
+/// The `(property "NAME" …)` blocks of the file's footprint, by name.
 fn field_blocks(source: &str) -> Vec<(String, (usize, usize))> {
-    let root = source.len() - source.trim_start().len();
-    let Some(end) = copperpour_sexp::writer::find_balanced_block(source, root) else {
+    let Some(footprint) = super::footprint_span(source) else {
         return Vec::new();
     };
-    children(source, (root, end.1), "footprint")
+    children(source, footprint, "footprint")
         .into_iter()
         .filter(|(head, _)| *head == "property")
         .filter_map(|(_, span)| {

@@ -691,7 +691,7 @@ pub(super) async fn handle_get_footprint_info<F: crate::tools::ContextFlavor>(
     };
 
     let content = tokio::fs::read_to_string(&path).await?;
-    let footprint = parse_sexp(&content)?;
+    let footprint = crate::tools::parse_footprint(&content)?;
 
     // KiCad controls indentation and line endings, so every field here is read
     // from the parsed footprint rather than inferred from source text — a

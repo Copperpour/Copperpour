@@ -417,6 +417,32 @@ pub(super) const ISSUE_254_LIBRARIES: [(&str, &str, &str); 3] = [
     ),
 ];
 
+/// A refresh takes the same footprint from a file KiCad 11 saved, whose
+/// footprint is nested in a `(kicad_footprint_lib …)`, as from the KiCad 10
+/// file (#1760).
+#[test]
+fn a_footprint_in_a_kicad_11_root_is_read_for_the_refresh() {
+    let read = |source: &str| {
+        let library = parse_library_footprint("Capacitor_SMD:C_0603_1608Metric", source).unwrap();
+        (
+            library.pads.len(),
+            library.graphics.len(),
+            library.models,
+            library.definition,
+        )
+    };
+    let nested = read(include_str!(
+        "../../../../copperpour-core/tests/fixtures/footprint_lib_root_kicad11.kicad_mod"
+    ));
+    assert_eq!(nested.0, 2);
+    assert_eq!(
+        nested,
+        read(include_str!(
+            "../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+        ))
+    );
+}
+
 /// `current` and the update built for it from its entry in `libraries`,
 /// given as `(nickname, entry, source)`.
 pub(super) fn refresh_from_library(

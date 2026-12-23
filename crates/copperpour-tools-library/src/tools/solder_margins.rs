@@ -346,8 +346,8 @@ pub(super) fn set_footprint_child(
             } else if let Some(&(start, _, _)) = children.first() {
                 let separator = &source[whitespace_before(start)..start];
                 edits.push(SexpEdit::insert(start, format!("{child}{separator}")));
-            } else if let Some(close) = source.rfind(')') {
-                edits.push(SexpEdit::insert(close, format!(" {child}")));
+            } else if let Some((_, end)) = crate::tools::footprint_span(&source) {
+                edits.push(SexpEdit::insert(end - 1, format!(" {child}")));
             }
         }
         (None, _) => {

@@ -225,6 +225,7 @@ pub(super) fn prepare_footprint_source(
 ) -> std::result::Result<PreparedFootprint, (&'static str, String)> {
     let unsupported =
         |error: anyhow::Error| ("unsupported_library_footprint", format!("{error:#}"));
+    let source = &*crate::tools::footprint_text(source);
     let pads =
         crate::tools::pcb_components::extract_pad_definitions(source).map_err(unsupported)?;
     let fields = crate::tools::pcb_components::extract_field_placement(source);

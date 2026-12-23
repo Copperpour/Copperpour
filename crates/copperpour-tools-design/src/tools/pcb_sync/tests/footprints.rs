@@ -2860,6 +2860,32 @@ async fn the_apply_reports_staging_as_the_dry_run_does() {
     assert_eq!(applied["staging"], expected, "{applied:#}");
 }
 
+/// The sync takes the same part from a file KiCad 11 saved, whose footprint is
+/// nested in a `(kicad_footprint_lib …)`, as from the KiCad 10 file (#1760).
+#[test]
+fn a_footprint_in_a_kicad_11_root_is_read_for_the_sync() {
+    let read = |source: &str| {
+        let part = prepare_footprint_source(source).unwrap();
+        let fields = part.library_fields.unwrap();
+        (
+            part.pads.len(),
+            part.models.len(),
+            fields.custom.len(),
+            part.extent,
+        )
+    };
+    let nested = read(include_str!(
+        "../../../../../copperpour-core/tests/fixtures/footprint_lib_root_kicad11.kicad_mod"
+    ));
+    assert_eq!(nested.0, 2);
+    assert_eq!(
+        nested,
+        read(include_str!(
+            "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+        ))
+    );
+}
+
 /// The schematic decides DNP, over whatever the library footprint says,
 /// as KiCad's own Update PCB from Schematic does. The library data is
 /// applied first and the schematic's fields second, so the order is what

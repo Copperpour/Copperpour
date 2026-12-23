@@ -361,7 +361,7 @@ fn case_only_target_refusal(path: &Path) -> std::io::Result<Option<CallToolResul
 
 /// The name in a footprint file's header, if it reads as one.
 fn footprint_name(source: &str) -> Option<String> {
-    let root = parse_sexp(source).ok()?;
+    let root = super::parse_footprint(source).ok()?;
     if root.head() != Some("footprint") {
         return None;
     }
@@ -378,12 +378,14 @@ struct Renamed {
 /// The footprint file renamed as KiCad writes it: the name in its header, and
 /// the Value when it equals the old name. Or why the file cannot be renamed.
 fn renamed_source(source: &str, old_name: &str, new_name: &str) -> Result<Renamed, String> {
-    let root = parse_sexp(source).map_err(|error| format!("it does not parse: {error}"))?;
+    let root =
+        super::parse_footprint(source).map_err(|error| format!("it does not parse: {error}"))?;
     if root.head() != Some("footprint") {
         return Err(super::footprint_root_reason(root.head()));
     }
+    let (start, _) = super::footprint_span(source).ok_or("it has no footprint")?;
     let (_, head_end) =
-        super::library::skip_sexp_token(source, 1).ok_or("it has no footprint header")?;
+        super::library::skip_sexp_token(source, start + 1).ok_or("it has no footprint header")?;
     let (name_start, name_end) =
         super::library::skip_sexp_token(source, head_end).ok_or("it has no footprint name")?;
     if !matches!(root.get(1), Some(SexpNode::Str(_) | SexpNode::Atom(_))) {

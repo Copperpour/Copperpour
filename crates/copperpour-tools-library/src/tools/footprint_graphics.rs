@@ -792,7 +792,7 @@ pub fn inspect_graphics(
     {
         return Err(invalid("graphics_layer", "not a canonical KiCad layer"));
     }
-    let tree = copperpour_sexp::parse_sexp(source)
+    let tree = crate::tools::parse_footprint(source)
         .map_err(|error| invalid("footprint_path", format!("invalid S-expression: {error}")))?;
     if tree.head() != Some("footprint") {
         return Err(invalid(
@@ -1594,7 +1594,7 @@ fn prepare_mutation(
         // append with either before the file is read.
         GraphicsSelector::ItemId(_) | GraphicsSelector::Text(_) => {}
     }
-    let tree = copperpour_sexp::parse_sexp(source)
+    let tree = crate::tools::parse_footprint(source)
         .map_err(|error| invalid("footprint_path", format!("invalid S-expression: {error}")))?;
     if tree.head() != Some("footprint") {
         return Err(invalid(
@@ -1843,7 +1843,7 @@ fn prepare_mutation(
                         .map(|item| SexpEdit::delete(item.range.0, item.range.1)),
                 );
             } else if !serialized.is_empty() {
-                let root_end = find_balanced_block(source, 0)
+                let root_end = crate::tools::footprint_span(source)
                     .map(|range| range.1 - 1)
                     .ok_or_else(|| invalid("footprint_path", "unbalanced footprint root"))?;
                 edits.push(SexpEdit::insert(
@@ -1854,7 +1854,7 @@ fn prepare_mutation(
         }
         GraphicsMode::Append => {
             if !serialized.is_empty() {
-                let root_end = find_balanced_block(source, 0)
+                let root_end = crate::tools::footprint_span(source)
                     .map(|range| range.1 - 1)
                     .ok_or_else(|| invalid("footprint_path", "unbalanced footprint root"))?;
                 let offset = selected
@@ -1876,7 +1876,7 @@ fn prepare_mutation(
 
     // In the footprint's line ending (#1513).
     let replacement = apply_edits(source.to_string(), edits_as_written_into(edits, source));
-    let parsed = copperpour_sexp::parse_sexp(&replacement)
+    let parsed = crate::tools::parse_footprint(&replacement)
         .map_err(|error| invalid("graphics", format!("replacement does not parse: {error}")))?;
     if parsed.head() != Some("footprint") {
         return Err(FootprintGraphicsError::Conflict(
