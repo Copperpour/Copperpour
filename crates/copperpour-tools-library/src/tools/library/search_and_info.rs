@@ -918,7 +918,7 @@ fn model_3d_format(path: &Path) -> Option<&'static str> {
 }
 
 fn kicad_3dmodel_env_prefix(dir: &Path) -> String {
-    for major in ["10", "9", "8"] {
+    for major in crate::tools::KICAD_VARIABLE_MAJORS {
         let var = format!("KICAD{major}_3DMODEL_DIR");
         if std::env::var_os(&var).is_some_and(|v| v == dir.as_os_str()) {
             return format!("${{{var}}}");

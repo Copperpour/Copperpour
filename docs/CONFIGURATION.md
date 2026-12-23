@@ -41,6 +41,11 @@ tables there, and reads KiCad's path variables. It uses the newest version folde
 only when `kicad_cli` reports no version — also when `kicad_cli` is blank,
 which disables the CLI entirely.
 
+KiCad's stock symbols, footprints and 3D models come from the installation that
+holds `kicad_cli` first, then from the other installations Copperpour finds. A
+library variable exported to the server, such as `KICAD10_SYMBOL_DIR`, still comes
+before both.
+
 The per-user TOML configuration locations are:
 
 | OS | Path |

@@ -136,7 +136,8 @@ fn gui_candidates() -> Vec<PathBuf> {
 }
 
 /// Existing roots that directly contain KiCad's `symbols`, `footprints`, and
-/// `3dmodels` directories, newest supported KiCad first.
+/// `3dmodels` directories: the installation holding the running `kicad-cli`,
+/// then the known ones, newest supported KiCad first.
 pub fn share_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
 
@@ -180,6 +181,10 @@ pub fn share_roots() -> Vec<PathBuf> {
                 ),
             );
         }
+    }
+
+    if let Some(running) = running_share_root() {
+        put_first(&mut roots, running);
     }
 
     if roots.is_empty() {
@@ -257,6 +262,36 @@ fn installation_root_from_binary(binary: &Path) -> Option<PathBuf> {
     bin_dir.parent().map(Path::to_path_buf)
 }
 
+/// The bundled-library root of the installation holding `cli`: `share/kicad`
+/// beside `bin`, or `SharedSupport` beside the macOS bundle's `MacOS`. A linked
+/// `cli`, such as Homebrew's, belongs to the installation it points into.
+fn share_root_from_cli(cli: &Path) -> Option<PathBuf> {
+    // Canonicalizing on Windows would return a `\\?\` path.
+    let cli = if cfg!(target_os = "windows") {
+        cli.to_path_buf()
+    } else {
+        std::fs::canonicalize(cli).ok()?
+    };
+    if let Some(root) = installation_root_from_binary(&cli) {
+        return Some(root.join("share").join("kicad"));
+    }
+    let dir = cli.parent()?;
+    (dir.file_name()? == "MacOS").then(|| dir.with_file_name("SharedSupport"))
+}
+
+/// Put `running` first when it exists. A known root that is the same folder moves
+/// there under its known name: `/snap/kicad/current`, not the revision behind it.
+fn put_first(roots: &mut Vec<PathBuf>, running: PathBuf) {
+    let Ok(folder) = std::fs::canonicalize(&running) else {
+        return;
+    };
+    let known = roots
+        .iter()
+        .position(|root| std::fs::canonicalize(root).is_ok_and(|root| root == folder));
+    let first = known.map_or(running, |index| roots.remove(index));
+    roots.insert(0, first);
+}
+
 fn push_existing_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
     if path.is_dir() && !paths.contains(&path) {
         paths.push(path);
@@ -273,7 +308,8 @@ const VERSION_RETRY: Duration = Duration::from_secs(60);
 /// version is asked for once per library row, too often to search each time.
 const RESOLVE_AGAIN: Duration = Duration::from_secs(1);
 
-/// The `kicad-cli` whose version [`running_version`] reports.
+/// The `kicad-cli` whose version [`running_version`] reports and whose
+/// installation comes first in [`share_roots`].
 static RUNNING: Mutex<Option<RunningCli>> = Mutex::new(None);
 
 struct RunningCli {
@@ -317,18 +353,33 @@ pub fn running_version() -> Option<(u32, u32)> {
         .version()
 }
 
+/// [`share_root_from_cli`] of the `kicad-cli` this server runs, without executing
+/// it. `None` until a server names one, and for a blank one, which has no path.
+fn running_share_root() -> Option<PathBuf> {
+    let cli = RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|running| running.recent_path().unwrap_or_else(|| running.resolve()))?;
+    share_root_from_cli(&cli)
+}
+
 impl RunningCli {
+    /// The executable the version was last asked of, while it still stands.
+    fn recent_path(&self) -> Option<PathBuf> {
+        self.probe
+            .as_ref()
+            .filter(|probe| probe.resolved.elapsed() < RESOLVE_AGAIN)
+            .map(|probe| probe.path.clone())
+    }
+
     fn version(&mut self) -> Option<(u32, u32)> {
         // A blank `kicad_cli` means no CLI: the version stays unknown and the
         // newest settings folder is used, as elsewhere blank disables the CLI.
         if self.configured.trim().is_empty() {
             return None;
         }
-        let recent = self
-            .probe
-            .as_ref()
-            .filter(|probe| probe.resolved.elapsed() < RESOLVE_AGAIN)
-            .map(|probe| probe.path.clone());
+        let recent = self.recent_path();
         let resolved_again = recent.is_none();
         let path = recent.unwrap_or_else(|| self.resolve());
         // Read before the version, so a file replaced meanwhile is asked again.
@@ -670,6 +721,96 @@ mod tests {
         for path in found {
             assert!(path.is_absolute(), "{path:?}");
         }
+    }
+
+    /// With `kicad_cli` in a stable install, a newer install in a known place
+    /// comes after it (#1752). Run in a child process, since the environment and
+    /// the running `kicad-cli` are process-wide.
+    #[test]
+    fn the_running_clis_installation_comes_first() {
+        const CHILD: &str = "COPPERPOUR_TEST_KICAD_INSTALL_ROOTS_CHILD";
+        let listed = if cfg!(target_os = "windows") {
+            "Programs/KiCad/10.99/share/kicad"
+        } else if cfg!(target_os = "macos") {
+            "Applications/KiCad/KiCad.app/Contents/SharedSupport"
+        } else {
+            ".local/share/flatpak/app/org.kicad.KiCad/current/active/files/share/kicad"
+        };
+        let Some(home) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            let temp = tempfile::tempdir().unwrap();
+            // macOS links its temporary folder; Windows would add a `\\?\` prefix.
+            let home = if cfg!(target_os = "windows") {
+                temp.path().to_path_buf()
+            } else {
+                temp.path().canonicalize().unwrap()
+            };
+            let stable = home.join("Programs/KiCad/10.0");
+            std::fs::create_dir_all(home.join(listed)).unwrap();
+            for install in [stable, home.join("custom")] {
+                std::fs::create_dir_all(install.join("share/kicad")).unwrap();
+                std::fs::create_dir(install.join("bin")).unwrap();
+                std::fs::write(install.join("bin").join(cli_filename()), b"").unwrap();
+            }
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "kicad_install::tests::the_running_clis_installation_comes_first",
+                    "--nocapture",
+                ])
+                .env(CHILD, &home)
+                .env(crate::app_dirs::HOME_OVERRIDE, &home)
+                .env("LOCALAPPDATA", &home)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        // `custom` is in no known place on any platform.
+        for install in ["Programs/KiCad/10.0", "custom"].map(|dir| home.join(dir)) {
+            set_running_cli(install.join("bin").join(cli_filename()).to_str().unwrap());
+            let roots = share_roots();
+            assert_eq!(roots[0], install.join("share/kicad"));
+            assert!(roots[1..].contains(&home.join(listed)), "{roots:?}");
+        }
+    }
+
+    /// As snap's `current` links to the installed revision.
+    #[cfg(unix)]
+    #[test]
+    fn a_known_root_moves_first_under_its_known_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let other = temp.path().join("other");
+        let revision = temp.path().join("revision");
+        let current = temp.path().join("current");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::create_dir(&revision).unwrap();
+        std::os::unix::fs::symlink(&revision, &current).unwrap();
+        let mut roots = vec![other.clone(), current.clone()];
+        put_first(&mut roots, revision);
+        assert_eq!(roots, [current, other]);
+    }
+
+    /// As Homebrew links the macOS bundle's `kicad-cli` into its own `bin`.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_cli_belongs_to_the_bundle_it_points_into() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let contents = base.join("KiCad.app/Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        std::fs::create_dir(base.join("bin")).unwrap();
+        std::fs::write(contents.join("MacOS/kicad-cli"), b"").unwrap();
+        let link = base.join("bin/kicad-cli");
+        std::os::unix::fs::symlink(contents.join("MacOS/kicad-cli"), &link).unwrap();
+        assert_eq!(
+            share_root_from_cli(&link),
+            Some(contents.join("SharedSupport"))
+        );
     }
 
     #[test]
