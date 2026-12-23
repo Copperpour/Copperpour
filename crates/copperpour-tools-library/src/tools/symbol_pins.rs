@@ -3400,10 +3400,10 @@ mod tests {
         assert!(reason.contains("pin '1'"), "{reason}");
     }
 
-    /// Through `tools/call`, once `library_maintenance` is loaded, with an
+    /// Through `tools/call`, once `symbol_editing` is loaded, with an
     /// entry the schema refuses named by its path.
     #[tokio::test]
-    async fn edit_symbol_pins_is_called_through_library_maintenance() {
+    async fn edit_symbol_pins_is_called_through_symbol_editing() {
         let (_dir, path) = library_with(PINS_SOURCE);
         let handler = crate::test_handler(ServerConfig {
             eager_toolsets: true,

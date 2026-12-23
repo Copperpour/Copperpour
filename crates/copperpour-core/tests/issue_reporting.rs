@@ -1323,7 +1323,12 @@ async fn create_footprint_unsupported_pad_layer_is_refused_without_a_report() {
     .await;
     let config = handler.issue_reporter().effective_config();
     assert!(config.enabled && config.capture && !config.automatic);
-    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    let (is_error, body) = call_tool(
+        &handler,
+        "load_toolset",
+        json!({"name": "footprint_editing"}),
+    )
+    .await;
     assert!(!is_error, "{body}");
 
     let (is_error, body) = call_tool(
@@ -1380,7 +1385,12 @@ async fn footprint_graphics_access_refusals_leave_the_file_and_add_no_report() {
     .await;
     let config = handler.issue_reporter().effective_config();
     assert!(config.enabled && config.capture && !config.automatic);
-    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    let (is_error, body) = call_tool(
+        &handler,
+        "load_toolset",
+        json!({"name": "footprint_editing"}),
+    )
+    .await;
     assert!(!is_error, "{body}");
     let tool = "set_footprint_graphics";
     let mut args =
@@ -1459,7 +1469,12 @@ async fn footprint_graphics_held_file_refuses_replacement_on_windows_without_a_r
     .await;
     let config = handler.issue_reporter().effective_config();
     assert!(config.enabled && config.capture && !config.automatic);
-    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    let (is_error, body) = call_tool(
+        &handler,
+        "load_toolset",
+        json!({"name": "footprint_editing"}),
+    )
+    .await;
     assert!(!is_error, "{body}");
     let tool = "set_footprint_graphics";
     let args = json!({"footprint_path": path, "mode": "delete", "selector": {"layer": "B.SilkS"}});
@@ -1507,7 +1522,12 @@ async fn set_footprint_metadata_net_tie_missing_pad_is_refused_without_a_report(
     .await;
     let config = handler.issue_reporter().effective_config();
     assert!(config.enabled && config.capture && !config.automatic);
-    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    let (is_error, body) = call_tool(
+        &handler,
+        "load_toolset",
+        json!({"name": "footprint_editing"}),
+    )
+    .await;
     assert!(!is_error, "{body}");
 
     for (groups, field, reason) in [
@@ -1568,7 +1588,12 @@ async fn footprint_chamfer_refusals_do_not_change_the_report_store() {
     .await;
     let config = handler.issue_reporter().effective_config();
     assert!(config.enabled && config.capture && !config.automatic);
-    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    let (is_error, body) = call_tool(
+        &handler,
+        "load_toolset",
+        json!({"name": "footprint_editing"}),
+    )
+    .await;
     assert!(!is_error, "{body}");
     for (tool, args, field, reason) in [
         (
@@ -1617,7 +1642,8 @@ async fn delete_symbol_absent_symbol_or_library_is_refused_without_a_report() {
     .await;
     let config = handler.issue_reporter().effective_config();
     assert!(config.enabled && config.capture && !config.automatic);
-    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    let (is_error, body) =
+        call_tool(&handler, "load_toolset", json!({"name": "symbol_editing"})).await;
     assert!(!is_error, "{body}");
     let delete = json!({"library_path": library, "symbol_name": "R_10k"});
 
@@ -3603,7 +3629,7 @@ async fn set_footprint_rule_areas_refusals_add_no_report() {
     let (is_error, body) = call_tool(
         &handler,
         "load_toolset",
-        json!({"name": "library_maintenance"}),
+        json!({"name": "footprint_editing"}),
     )
     .await;
     assert!(!is_error, "{body}");

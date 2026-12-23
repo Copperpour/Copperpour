@@ -1,4 +1,6 @@
-//! `library` toolset — create and manage footprints, symbols, and KiCAD library tables.
+//! `library` toolset — search, list and register symbol and footprint libraries.
+//! `create_footprint` and `edit_footprint_pad` are served in `footprint_editing`,
+//! `create_symbol` and `delete_symbol` in `symbol_editing`.
 //!
 //! Operations are file-based (S-expression manipulation + directory scanning).
 //! No IPC or kicad-cli is required for most tools.
@@ -374,161 +376,7 @@ fn pin_item_schema(type_desc: &str, require_xy: bool) -> serde_json::Value {
 }
 
 pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
-    let mut tools = vec![
-        tool!(
-            "create_footprint",
-            "Create a new footprint (.kicad_mod) file at `output` using footprint `name` and a `pads` layout. \
-             With pads, centre `${REFERENCE}` on the fabrication outline unless `fab_reference` is false. \
-             With `replace_existing`, an existing output holding non-UTF-8 bytes returns \
-             `malformed_file` and is not replaced.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "output": { "type": "string", "description": "Output .kicad_mod file path" },
-                    "name": { "type": "string", "description": "Footprint name" },
-                    "description": { "type": "string", "description": "Footprint description (optional)" },
-                    "pads": {
-                        "type": "array",
-                        "description": "Pad definitions",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "number": { "type": "string" },
-                                "type": { "type": "string", "description": "'smd', 'thru_hole', 'np_thru_hole'" },
-                                "shape": { "type": "string", "description": "'rect', 'oval', 'circle', 'roundrect', or 'custom' with custom_shape" },
-                                "x": { "type": "number" },
-                                "y": { "type": "number" },
-                                "width": { "type": "number" },
-                                "height": { "type": "number" },
-                                "drill": footprint_drill_schema(),
-                                "drill_offset": footprint_drill_offset_schema(false),
-                                "layers": {
-                                    "type": "array",
-                                    "items": { "type": "string", "enum": PAD_LAYER_NAMES },
-                                    "minItems": 1,
-                                    "description": "Explicit canonical KiCAD pad layers. Defaults to F.Cu/F.Paste/F.Mask for SMD and *.Cu/*.Mask otherwise."
-                                },
-                                "rotation": {
-                                    "type": "number",
-                                    "description": "Pad rotation in degrees (default 0)"
-                                },
-                                "roundrect_rratio": {
-                                    "type": "number",
-                                    "minimum": 0,
-                                    "maximum": 0.5,
-                                    "description": "Rounded-rectangle corner radius ratio (0..0.5)"
-                                },
-                                "chamfer_ratio": chamfer_ratio_schema("Required with chamfered_corners."),
-                                "chamfered_corners": chamfered_corners_schema("Required with chamfer_ratio. Use rect for chamfering without rounding or roundrect for chamfering with rounding. A chamfered rect is saved as roundrect with roundrect_rratio 0; omit roundrect_rratio on input."),
-                                "custom_shape": super::pad_primitives::custom_shape_schema(),
-                                "fabrication_property": {
-                                    "type": "string",
-                                    "enum": PadFabricationProperty::names(),
-                                    "description": "KiCad's pad fabrication property (default 'none'), e.g. 'castellated' for a plated half-hole edge pad. A property KiCad flags for the pad type is still written, with KiCad's warning in 'warnings'."
-                                }
-                            },
-                            "required": ["number", "type", "shape", "x", "y", "width", "height"]
-                        }
-                    },
-                    "silkscreen": {
-                        "type": "string",
-                        "enum": ["outline", "pin1_only", "none"],
-                        "default": "outline",
-                        "description": "Generated silkscreen graphics: outline and pin-1 dot, pin-1 dot only, or neither. With body_width and body_height, the dot is placed outside the body and its silk outline; without them, it requires space inside the pad envelope. In both cases, it is omitted (pin1_marked: false) if no position clears the pads. With pin1_mark false, no dot is drawn and pin1_only is refused. In every mode, a footprint with pads gets a fabrication outline with its corner nearest pin 1 cut unless pin1_mark is false. Reference stays on silkscreen in every mode. Back-only copper uses B.SilkS for both the graphics and mirrored Reference."
-                    },
-                    "fab_reference": {
-                        "type": "boolean",
-                        "default": true,
-                        "description": "Centre a ${REFERENCE} user text on the fabrication outline, on the same layer and mirrored on B.Fab. Fixed 1 mm text with a 0.15 mm stroke. No text is added without pads. Set to false to omit this text. The Reference field stays on silkscreen."
-                    },
-                    "pin1_mark": {
-                        "type": "boolean",
-                        "default": true,
-                        "description": "Mark pin 1 on a footprint with pads: a silkscreen dot (see silkscreen) and a cut corner on the fabrication outline nearest pin 1. false, for parts without polarity such as resistors and capacitors, draws no dot and makes the fabrication outline a plain rectangle, leaves the silkscreen outline as silkscreen sets it, and the result reports pin1_marked: false. false with silkscreen pin1_only is refused before writing."
-                    },
-                    "body_width": { "type": "number", "description": "The component body's size along X in mm (optional, with body_height). With a body, the fabrication outline follows the body (B.Fab for back-only copper, F.Fab otherwise), the courtyard goes around the pads and the body, and the silk outline, if enabled, runs 0.11 mm outside the body, broken near pads. Without one, the outlines follow the pad envelope. With pads, the fabrication outline has its corner nearest pin 1 cut unless pin1_mark is false." },
-                    "body_height": { "type": "number", "description": "The component body's size along Y in mm (optional, with body_width), as seen from above; not the 3D height." },
-                    "package_type": { "type": "string", "description": "'smd' (0.25mm courtyard), 'through_hole' (0.5mm), 'small' (0.15mm, <0603), or 'bga' (1.0mm). Sets courtyard clearance when courtyard_clearance is not given." },
-                    "courtyard_clearance": { "type": "number", "description": "Explicit courtyard clearance in mm (overrides package_type / auto-detection)." },
-                    "model": {
-                        "type": "object",
-                        "description": "Optional 3D model to associate with the footprint.",
-                        "properties": {
-                            "path": { "type": "string", "description": "Path to the 3D model file (.step/.wrl); absolute or a KiCAD env-var path like ${KICAD9_3DMODEL_DIR}/..." },
-                            "offset": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } }, "description": "{x,y,z} in mm (default 0,0,0)" },
-                            "scale": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } }, "description": "{x,y,z} (default 1,1,1)" },
-                            "rotate": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } }, "description": "{x,y,z} in degrees as stored in the .kicad_mod file (default 0,0,0); KiCad's 3D model dialog shows and edits these values with the opposite sign (-value)" }
-                        },
-                        "required": ["path"]
-                    },
-                    "replace_existing": {
-                        "type": "boolean",
-                        "description": "Replace an existing .kicad_mod file at output instead of refusing with conflict",
-                        "default": false
-                    }
-                },
-                "required": ["output", "name", "pads"]
-            }),
-            |args, ctx| async move { handle_create_footprint(args, ctx).await }
-        ),
-        tool!(
-            "edit_footprint_pad",
-            "Edit the size, shape, corner ratio, chamfered corners, custom shape, position, drill, drill offset, layers, zone connection, fabrication property, solder mask and paste margins, copper clearance, or thermal relief width, gap and angle of a pad in an existing .kicad_mod footprint file. Each margin, the clearance, each thermal setting, the corner ratio, the chamfer, the drill offset and the layers are reported with their previous and current value; a custom shape is reported as read back from the pad as written.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "footprint_path": { "type": "string", "description": "Path to .kicad_mod file" },
-                    "pad_number": { "type": "string", "description": "Pad number to edit" },
-                    "new_number": { "type": "string", "description": "New pad number (optional; duplicate destination numbers are allowed)" },
-                    "match_all": { "type": "boolean", "description": "Edit every direct-child pad with pad_number instead of only the first match", "default": false },
-                    "x": { "type": "number", "description": "New X position in mm (optional)" },
-                    "y": { "type": "number", "description": "New Y position in mm (optional)" },
-                    "width": { "type": "number", "description": "New pad width in mm (optional)" },
-                    "height": { "type": "number", "description": "New pad height in mm (optional)" },
-                    "shape": {
-                        "type": "string",
-                        "enum": ["circle", "rect", "oval", "roundrect", "custom"],
-                        "description": "New pad shape (optional). roundrect gets a valid default corner ratio when needed. custom needs custom_shape. Changing a custom pad to another shape removes its primitives."
-                    },
-                    "roundrect_rratio": {
-                        "type": "number",
-                        "minimum": 0,
-                        "maximum": 0.5,
-                        "description": "Corner radius as a fraction of the pad's smaller side (0..0.5), as KiCad's roundrect_rratio (optional). Only for a roundrect pad, or with shape roundrect in the same call. Supply it when chamfering a roundrect whose saved rounding is invalid."
-                    },
-                    "chamfer_ratio": chamfer_ratio_schema("Supply chamfered_corners too unless the pad already has a valid, nonempty corner list."),
-                    "chamfered_corners": chamfered_corners_schema("Supply chamfer_ratio too unless the pad already has a valid ratio. Only for a rect or roundrect pad's base shape; per-layer padstack overrides are unchanged. A chamfered rect is saved as roundrect with roundrect_rratio 0. The response reports the previous and current chamfer values and the saved shape. Setting shape without either chamfer field removes the pad's base chamfer."),
-                    "custom_shape": super::pad_primitives::custom_shape_schema(),
-                    "drill": footprint_drill_schema(),
-                    "drill_offset": footprint_drill_offset_schema(true),
-                    "layers": {
-                        "type": "array",
-                        "items": { "type": "string", "enum": PAD_LAYER_NAMES },
-                        "minItems": 1,
-                        "description": "Replacement pad layers (optional), the names create_footprint accepts, for example [\"F.Cu\", \"F.Mask\", \"F.Paste\"] for an SMD pad with its stencil opening. Written as KiCad writes them: *.Cu for front and back copper, *.Mask for both masks, then the rest in KiCad's layer order."
-                    },
-                    "zone_connect": {
-                        "type": "string",
-                        "enum": ["inherited", "solid", "thermal", "none"],
-                        "description": "How copper zones connect to this pad (optional; omit it to leave the pad as it is). 'solid', 'thermal' and 'none' write the pad's own override; 'inherited' removes it so the pad follows its footprint and zone settings."
-                    },
-                    "fabrication_property": {
-                        "type": "string",
-                        "enum": PadFabricationProperty::names(),
-                        "description": "KiCad's pad fabrication property (optional; omit it to leave the pad as it is). KiCad's DRC skips the copper-to-edge check for a 'castellated' pad; 'none' removes the property. A property KiCad flags for this pad type is still written, with KiCad's warning in 'warnings'."
-                    },
-                    "solder_mask_margin": solder_margins::Margin::Mask.schema("pad"),
-                    "solder_paste_margin": solder_margins::Margin::Paste.schema("pad"),
-                    "solder_paste_margin_ratio": solder_margins::Margin::PasteRatio.schema("pad"),
-                    "clearance": PadLength::Clearance.schema(),
-                    "thermal_bridge_width": PadLength::ThermalBridgeWidth.schema(),
-                    "thermal_gap": PadLength::ThermalGap.schema(),
-                    "thermal_bridge_angle": pad_copper::angle_schema()
-                },
-                "required": ["footprint_path", "pad_number"]
-            }),
-            |args, ctx| async move { handle_edit_footprint_pad(args, ctx).await }
-        ),
+    vec![
         tool!(
             "register_footprint_library",
             "Register a local footprint library directory in the KiCAD global or project library table. \
@@ -572,89 +420,6 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             }),
             |args, ctx| async move { handle_list_footprint_libraries(args, ctx).await }
         ),
-        tool!(
-            "create_symbol",
-            "Create a new KiCAD schematic symbol and append it to a .kicad_sym library file. \
-             Supports single-unit symbols (via `pins`) and multi-unit parts like dual/quad \
-             op-amps or gate banks (via `units` + optional `power_pins`). By default each unit \
-             gets a rectangular body sized to its pins. Omitted edge-axis coordinates are \
-             distributed at 2.54 mm pitch on the angle-selected edge (default left); supplied \
-             coordinates retain the existing body-edge alignment. Pins whose resolved coordinates \
-             fall off the 1.27 mm schematic grid are still written, with a warning in `warnings`. \
-             Set `glyph` (symbol-level and/or per \
-             unit) to draw a conventional op-amp triangle or logic-gate body instead. With a \
-             glyph, pins auto-place by their `type` (inputs left in the order listed top-to- \
-             bottom, output right, power top/bottom) and their x/y are ignored. A `library_path` \
-             that exists but holds non-UTF-8 bytes or does not parse returns `malformed_file` and \
-             nothing is written; an absent path creates a new library.",
-            super::symbol_fields::with_field_schema(json!({
-                "type": "object",
-                "properties": {
-                    "library_path": { "type": "string", "description": "Path to .kicad_sym library file" },
-                    "name": { "type": "string", "description": "Symbol name; refused if the library already defines it, reading '{slash}' as '/' as KiCad does" },
-                    "reference_prefix": { "type": "string", "description": "Default reference prefix (e.g. 'U')" },
-                    "value": { "type": "string", "description": "Default value string" },
-                    "datasheet": { "type": "string", "description": "Datasheet URL or path (default empty). A '~' is written as an empty string — carrying it fails ERC's library-match check." },
-                    "glyph": {
-                        "type": "string",
-                        "enum": ["rectangle", "opamp", "buffer", "inverter", "schmitt", "schmitt_inverter", "and", "nand", "or", "nor", "xor", "xnor"],
-                        "description": "Symbol-level default body shape. 'rectangle' (default) uses the pin x/y you supply; the others draw a fixed conventional shape and auto-place pins by type (x/y ignored). Op-amp/gate inputs are placed in the order listed, top-to-bottom (KiCAD's op-amp convention is + on top, - on bottom). Inverting glyphs (inverter/schmitt_inverter/nand/nor/xnor) draw the same body as their base and put the inversion bubble on the output pin. If a glyph's pins don't fit (wrong input count, not exactly one output), it falls back to a rectangle and reports a warning."
-                    },
-                    "pins": {
-                        "type": "array",
-                        "description": "Pin definitions. x/y size and position the rectangle body rather than fixing the pins: see the per-pin `x`. They are ignored entirely when a `glyph` is set.",
-                        "items": pin_item_schema("Pin electrical type — exactly one of KiCAD's 12 values. Note: NC pins are 'no_connect' (not 'not_connected').", false)
-                    },
-                    "show_pin_names": { "type": "boolean", "description": "Show pin names on the symbol (default true).", "default": true },
-                    "show_pin_numbers": { "type": "boolean", "description": "Show pin numbers on the symbol (default true).", "default": true },
-                    "graphics": symbol_graphics_schema(),
-                    "units": {
-                        "type": "array",
-                        "description": "For MULTI-UNIT parts (dual/quad op-amps, gate banks, multi-bank connectors). Each element is one unit (becomes Unit A, B, C...) with its own pins and body. When given, `units` replaces `pins` (use `pins` for single-unit symbols instead). Each unit may set its own `glyph`, overriding the symbol-level default.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "glyph": {
-                                    "type": "string",
-                                    "enum": ["rectangle", "opamp", "buffer", "inverter", "schmitt", "schmitt_inverter", "and", "nand", "or", "nor", "xor", "xnor"],
-                                    "description": "Body shape for this unit, overriding the symbol-level `glyph`."
-                                },
-                                "pins": {
-                                    "type": "array",
-                                    "description": "Pins for this unit. x/y are ignored when the unit has a `glyph`.",
-                                    "items": pin_item_schema("Pin electrical type — exactly one of KiCAD's 12 values. Note: NC pins are 'no_connect' (not 'not_connected').", false)
-                                },
-                                "graphics": symbol_graphics_schema()
-                            },
-                            "required": ["pins"]
-                        }
-                    },
-                    "power_pins": {
-                        "type": "array",
-                        "description": "Shared power pins (V+/V-, VCC/GND). Only meaningful with `units`: they become a dedicated final 'power unit' (e.g. Unit C of a dual op-amp, Unit E of a quad gate) placed once, following KiCAD's own 74xx convention. This avoids drawing the power pins on every unit (which would each need wiring to pass ERC). The power unit is always a rectangle.",
-                        "items": pin_item_schema("Pin electrical type — exactly one of KiCAD's 12 values (power pins are usually 'power_in'). Note: NC pins are 'no_connect' (not 'not_connected').", true)
-                    }
-                },
-                "required": ["library_path", "name", "reference_prefix"]
-            })),
-            |args, ctx| async move { handle_create_symbol(args, ctx).await }
-        ),
-        tool!(
-            "delete_symbol",
-            "Delete a symbol definition from a .kicad_sym library file. A library holding \
-             non-UTF-8 bytes returns `malformed_file` and nothing is deleted.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "library_path": { "type": "string", "description": "Path to .kicad_sym library file" },
-                    "symbol_name": { "type": "string", "description": "Name of the symbol to delete" }
-                },
-                "required": ["library_path", "symbol_name"]
-            }),
-            |args, ctx| async move { handle_delete_symbol(args, ctx).await }
-        ),
-        super::symbol_fields::tool(),
-        super::symbol_pins::tool(),
         tool!(
             "list_symbols_in_library",
             "List all symbol names defined in a .kicad_sym library file.",
@@ -813,33 +578,258 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             }),
             |args, ctx| async move { handle_get_symbol_info(args, ctx).await }
         ),
-    ];
-    // Grouped after `create_footprint` so the footprint-editing tools read as
-    // one family in `tools/list`. Anchored on that tool's name rather than a
-    // literal index: the list above is edited often, and a positional insert
-    // silently reorders the catalogue the first time a tool moves.
-    let after_create_footprint = tools
-        .iter()
-        .position(|t| t.name == "create_footprint")
-        .map(|i| i + 1)
-        .unwrap_or(tools.len());
-    for (offset, tool) in [
-        super::footprint_graphics::tool(),
-        super::footprint_metadata::tool(),
-        super::footprint_models::tool(),
     ]
-    .into_iter()
-    .enumerate()
-    {
-        tools.insert(after_create_footprint + offset, tool);
-    }
-    tools
 }
 
-/// The two `unregister_*` tools, which live in the `library_maintenance`
-/// toolset, not `library`: that toolset sits at the 20-tool soft cap
-/// (`MAX_TOOLS_PER_TOOLSET`), and retiring a table entry maintains the
-/// library tables as a whole rather than authoring symbols or footprints.
+/// `create_footprint` and `edit_footprint_pad`, served in the `footprint_editing` toolset.
+pub(super) fn footprint_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+    vec![
+        tool!(
+            "create_footprint",
+            "Create a new footprint (.kicad_mod) file at `output` using footprint `name` and a `pads` layout. \
+             With pads, centre `${REFERENCE}` on the fabrication outline unless `fab_reference` is false. \
+             With `replace_existing`, an existing output holding non-UTF-8 bytes returns \
+             `malformed_file` and is not replaced.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "output": { "type": "string", "description": "Output .kicad_mod file path" },
+                    "name": { "type": "string", "description": "Footprint name" },
+                    "description": { "type": "string", "description": "Footprint description (optional)" },
+                    "pads": {
+                        "type": "array",
+                        "description": "Pad definitions",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "number": { "type": "string" },
+                                "type": { "type": "string", "description": "'smd', 'thru_hole', 'np_thru_hole'" },
+                                "shape": { "type": "string", "description": "'rect', 'oval', 'circle', 'roundrect', or 'custom' with custom_shape" },
+                                "x": { "type": "number" },
+                                "y": { "type": "number" },
+                                "width": { "type": "number" },
+                                "height": { "type": "number" },
+                                "drill": footprint_drill_schema(),
+                                "drill_offset": footprint_drill_offset_schema(false),
+                                "layers": {
+                                    "type": "array",
+                                    "items": { "type": "string", "enum": PAD_LAYER_NAMES },
+                                    "minItems": 1,
+                                    "description": "Explicit canonical KiCAD pad layers. Defaults to F.Cu/F.Paste/F.Mask for SMD and *.Cu/*.Mask otherwise."
+                                },
+                                "rotation": {
+                                    "type": "number",
+                                    "description": "Pad rotation in degrees (default 0)"
+                                },
+                                "roundrect_rratio": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 0.5,
+                                    "description": "Rounded-rectangle corner radius ratio (0..0.5)"
+                                },
+                                "chamfer_ratio": chamfer_ratio_schema("Required with chamfered_corners."),
+                                "chamfered_corners": chamfered_corners_schema("Required with chamfer_ratio. Use rect for chamfering without rounding or roundrect for chamfering with rounding. A chamfered rect is saved as roundrect with roundrect_rratio 0; omit roundrect_rratio on input."),
+                                "custom_shape": super::pad_primitives::custom_shape_schema(),
+                                "fabrication_property": {
+                                    "type": "string",
+                                    "enum": PadFabricationProperty::names(),
+                                    "description": "KiCad's pad fabrication property (default 'none'), e.g. 'castellated' for a plated half-hole edge pad. A property KiCad flags for the pad type is still written, with KiCad's warning in 'warnings'."
+                                }
+                            },
+                            "required": ["number", "type", "shape", "x", "y", "width", "height"]
+                        }
+                    },
+                    "silkscreen": {
+                        "type": "string",
+                        "enum": ["outline", "pin1_only", "none"],
+                        "default": "outline",
+                        "description": "Generated silkscreen graphics: outline and pin-1 dot, pin-1 dot only, or neither. With body_width and body_height, the dot is placed outside the body and its silk outline; without them, it requires space inside the pad envelope. In both cases, it is omitted (pin1_marked: false) if no position clears the pads. With pin1_mark false, no dot is drawn and pin1_only is refused. In every mode, a footprint with pads gets a fabrication outline with its corner nearest pin 1 cut unless pin1_mark is false. Reference stays on silkscreen in every mode. Back-only copper uses B.SilkS for both the graphics and mirrored Reference."
+                    },
+                    "fab_reference": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Centre a ${REFERENCE} user text on the fabrication outline, on the same layer and mirrored on B.Fab. Fixed 1 mm text with a 0.15 mm stroke. No text is added without pads. Set to false to omit this text. The Reference field stays on silkscreen."
+                    },
+                    "pin1_mark": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Mark pin 1 on a footprint with pads: a silkscreen dot (see silkscreen) and a cut corner on the fabrication outline nearest pin 1. false, for parts without polarity such as resistors and capacitors, draws no dot and makes the fabrication outline a plain rectangle, leaves the silkscreen outline as silkscreen sets it, and the result reports pin1_marked: false. false with silkscreen pin1_only is refused before writing."
+                    },
+                    "body_width": { "type": "number", "description": "The component body's size along X in mm (optional, with body_height). With a body, the fabrication outline follows the body (B.Fab for back-only copper, F.Fab otherwise), the courtyard goes around the pads and the body, and the silk outline, if enabled, runs 0.11 mm outside the body, broken near pads. Without one, the outlines follow the pad envelope. With pads, the fabrication outline has its corner nearest pin 1 cut unless pin1_mark is false." },
+                    "body_height": { "type": "number", "description": "The component body's size along Y in mm (optional, with body_width), as seen from above; not the 3D height." },
+                    "package_type": { "type": "string", "description": "'smd' (0.25mm courtyard), 'through_hole' (0.5mm), 'small' (0.15mm, <0603), or 'bga' (1.0mm). Sets courtyard clearance when courtyard_clearance is not given." },
+                    "courtyard_clearance": { "type": "number", "description": "Explicit courtyard clearance in mm (overrides package_type / auto-detection)." },
+                    "model": {
+                        "type": "object",
+                        "description": "Optional 3D model to associate with the footprint.",
+                        "properties": {
+                            "path": { "type": "string", "description": "Path to the 3D model file (.step/.wrl); absolute or a KiCAD env-var path like ${KICAD9_3DMODEL_DIR}/..." },
+                            "offset": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } }, "description": "{x,y,z} in mm (default 0,0,0)" },
+                            "scale": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } }, "description": "{x,y,z} (default 1,1,1)" },
+                            "rotate": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } }, "description": "{x,y,z} in degrees as stored in the .kicad_mod file (default 0,0,0); KiCad's 3D model dialog shows and edits these values with the opposite sign (-value)" }
+                        },
+                        "required": ["path"]
+                    },
+                    "replace_existing": {
+                        "type": "boolean",
+                        "description": "Replace an existing .kicad_mod file at output instead of refusing with conflict",
+                        "default": false
+                    }
+                },
+                "required": ["output", "name", "pads"]
+            }),
+            |args, ctx| async move { handle_create_footprint(args, ctx).await }
+        ),
+        tool!(
+            "edit_footprint_pad",
+            "Edit the size, shape, corner ratio, chamfered corners, custom shape, position, drill, drill offset, layers, zone connection, fabrication property, solder mask and paste margins, copper clearance, or thermal relief width, gap and angle of a pad in an existing .kicad_mod footprint file. Each margin, the clearance, each thermal setting, the corner ratio, the chamfer, the drill offset and the layers are reported with their previous and current value; a custom shape is reported as read back from the pad as written.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "footprint_path": { "type": "string", "description": "Path to .kicad_mod file" },
+                    "pad_number": { "type": "string", "description": "Pad number to edit" },
+                    "new_number": { "type": "string", "description": "New pad number (optional; duplicate destination numbers are allowed)" },
+                    "match_all": { "type": "boolean", "description": "Edit every direct-child pad with pad_number instead of only the first match", "default": false },
+                    "x": { "type": "number", "description": "New X position in mm (optional)" },
+                    "y": { "type": "number", "description": "New Y position in mm (optional)" },
+                    "width": { "type": "number", "description": "New pad width in mm (optional)" },
+                    "height": { "type": "number", "description": "New pad height in mm (optional)" },
+                    "shape": {
+                        "type": "string",
+                        "enum": ["circle", "rect", "oval", "roundrect", "custom"],
+                        "description": "New pad shape (optional). roundrect gets a valid default corner ratio when needed. custom needs custom_shape. Changing a custom pad to another shape removes its primitives."
+                    },
+                    "roundrect_rratio": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 0.5,
+                        "description": "Corner radius as a fraction of the pad's smaller side (0..0.5), as KiCad's roundrect_rratio (optional). Only for a roundrect pad, or with shape roundrect in the same call. Supply it when chamfering a roundrect whose saved rounding is invalid."
+                    },
+                    "chamfer_ratio": chamfer_ratio_schema("Supply chamfered_corners too unless the pad already has a valid, nonempty corner list."),
+                    "chamfered_corners": chamfered_corners_schema("Supply chamfer_ratio too unless the pad already has a valid ratio. Only for a rect or roundrect pad's base shape; per-layer padstack overrides are unchanged. A chamfered rect is saved as roundrect with roundrect_rratio 0. The response reports the previous and current chamfer values and the saved shape. Setting shape without either chamfer field removes the pad's base chamfer."),
+                    "custom_shape": super::pad_primitives::custom_shape_schema(),
+                    "drill": footprint_drill_schema(),
+                    "drill_offset": footprint_drill_offset_schema(true),
+                    "layers": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": PAD_LAYER_NAMES },
+                        "minItems": 1,
+                        "description": "Replacement pad layers (optional), the names create_footprint accepts, for example [\"F.Cu\", \"F.Mask\", \"F.Paste\"] for an SMD pad with its stencil opening. Written as KiCad writes them: *.Cu for front and back copper, *.Mask for both masks, then the rest in KiCad's layer order."
+                    },
+                    "zone_connect": {
+                        "type": "string",
+                        "enum": ["inherited", "solid", "thermal", "none"],
+                        "description": "How copper zones connect to this pad (optional; omit it to leave the pad as it is). 'solid', 'thermal' and 'none' write the pad's own override; 'inherited' removes it so the pad follows its footprint and zone settings."
+                    },
+                    "fabrication_property": {
+                        "type": "string",
+                        "enum": PadFabricationProperty::names(),
+                        "description": "KiCad's pad fabrication property (optional; omit it to leave the pad as it is). KiCad's DRC skips the copper-to-edge check for a 'castellated' pad; 'none' removes the property. A property KiCad flags for this pad type is still written, with KiCad's warning in 'warnings'."
+                    },
+                    "solder_mask_margin": solder_margins::Margin::Mask.schema("pad"),
+                    "solder_paste_margin": solder_margins::Margin::Paste.schema("pad"),
+                    "solder_paste_margin_ratio": solder_margins::Margin::PasteRatio.schema("pad"),
+                    "clearance": PadLength::Clearance.schema(),
+                    "thermal_bridge_width": PadLength::ThermalBridgeWidth.schema(),
+                    "thermal_gap": PadLength::ThermalGap.schema(),
+                    "thermal_bridge_angle": pad_copper::angle_schema()
+                },
+                "required": ["footprint_path", "pad_number"]
+            }),
+            |args, ctx| async move { handle_edit_footprint_pad(args, ctx).await }
+        ),
+    ]
+}
+
+/// `create_symbol` and `delete_symbol`, served in the `symbol_editing` toolset.
+pub(super) fn symbol_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+    vec![
+        tool!(
+            "create_symbol",
+            "Create a new KiCAD schematic symbol and append it to a .kicad_sym library file. \
+             Supports single-unit symbols (via `pins`) and multi-unit parts like dual/quad \
+             op-amps or gate banks (via `units` + optional `power_pins`). By default each unit \
+             gets a rectangular body sized to its pins. Omitted edge-axis coordinates are \
+             distributed at 2.54 mm pitch on the angle-selected edge (default left); supplied \
+             coordinates retain the existing body-edge alignment. Pins whose resolved coordinates \
+             fall off the 1.27 mm schematic grid are still written, with a warning in `warnings`. \
+             Set `glyph` (symbol-level and/or per \
+             unit) to draw a conventional op-amp triangle or logic-gate body instead. With a \
+             glyph, pins auto-place by their `type` (inputs left in the order listed top-to- \
+             bottom, output right, power top/bottom) and their x/y are ignored. A `library_path` \
+             that exists but holds non-UTF-8 bytes or does not parse returns `malformed_file` and \
+             nothing is written; an absent path creates a new library.",
+            super::symbol_fields::with_field_schema(json!({
+                "type": "object",
+                "properties": {
+                    "library_path": { "type": "string", "description": "Path to .kicad_sym library file" },
+                    "name": { "type": "string", "description": "Symbol name; refused if the library already defines it, reading '{slash}' as '/' as KiCad does" },
+                    "reference_prefix": { "type": "string", "description": "Default reference prefix (e.g. 'U')" },
+                    "value": { "type": "string", "description": "Default value string" },
+                    "datasheet": { "type": "string", "description": "Datasheet URL or path (default empty). A '~' is written as an empty string — carrying it fails ERC's library-match check." },
+                    "glyph": {
+                        "type": "string",
+                        "enum": ["rectangle", "opamp", "buffer", "inverter", "schmitt", "schmitt_inverter", "and", "nand", "or", "nor", "xor", "xnor"],
+                        "description": "Symbol-level default body shape. 'rectangle' (default) uses the pin x/y you supply; the others draw a fixed conventional shape and auto-place pins by type (x/y ignored). Op-amp/gate inputs are placed in the order listed, top-to-bottom (KiCAD's op-amp convention is + on top, - on bottom). Inverting glyphs (inverter/schmitt_inverter/nand/nor/xnor) draw the same body as their base and put the inversion bubble on the output pin. If a glyph's pins don't fit (wrong input count, not exactly one output), it falls back to a rectangle and reports a warning."
+                    },
+                    "pins": {
+                        "type": "array",
+                        "description": "Pin definitions. x/y size and position the rectangle body rather than fixing the pins: see the per-pin `x`. They are ignored entirely when a `glyph` is set.",
+                        "items": pin_item_schema("Pin electrical type — exactly one of KiCAD's 12 values. Note: NC pins are 'no_connect' (not 'not_connected').", false)
+                    },
+                    "show_pin_names": { "type": "boolean", "description": "Show pin names on the symbol (default true).", "default": true },
+                    "show_pin_numbers": { "type": "boolean", "description": "Show pin numbers on the symbol (default true).", "default": true },
+                    "graphics": symbol_graphics_schema(),
+                    "units": {
+                        "type": "array",
+                        "description": "For MULTI-UNIT parts (dual/quad op-amps, gate banks, multi-bank connectors). Each element is one unit (becomes Unit A, B, C...) with its own pins and body. When given, `units` replaces `pins` (use `pins` for single-unit symbols instead). Each unit may set its own `glyph`, overriding the symbol-level default.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "glyph": {
+                                    "type": "string",
+                                    "enum": ["rectangle", "opamp", "buffer", "inverter", "schmitt", "schmitt_inverter", "and", "nand", "or", "nor", "xor", "xnor"],
+                                    "description": "Body shape for this unit, overriding the symbol-level `glyph`."
+                                },
+                                "pins": {
+                                    "type": "array",
+                                    "description": "Pins for this unit. x/y are ignored when the unit has a `glyph`.",
+                                    "items": pin_item_schema("Pin electrical type — exactly one of KiCAD's 12 values. Note: NC pins are 'no_connect' (not 'not_connected').", false)
+                                },
+                                "graphics": symbol_graphics_schema()
+                            },
+                            "required": ["pins"]
+                        }
+                    },
+                    "power_pins": {
+                        "type": "array",
+                        "description": "Shared power pins (V+/V-, VCC/GND). Only meaningful with `units`: they become a dedicated final 'power unit' (e.g. Unit C of a dual op-amp, Unit E of a quad gate) placed once, following KiCAD's own 74xx convention. This avoids drawing the power pins on every unit (which would each need wiring to pass ERC). The power unit is always a rectangle.",
+                        "items": pin_item_schema("Pin electrical type — exactly one of KiCAD's 12 values (power pins are usually 'power_in'). Note: NC pins are 'no_connect' (not 'not_connected').", true)
+                    }
+                },
+                "required": ["library_path", "name", "reference_prefix"]
+            })),
+            |args, ctx| async move { handle_create_symbol(args, ctx).await }
+        ),
+        tool!(
+            "delete_symbol",
+            "Delete a symbol definition from a .kicad_sym library file. A library holding \
+             non-UTF-8 bytes returns `malformed_file` and nothing is deleted.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "library_path": { "type": "string", "description": "Path to .kicad_sym library file" },
+                    "symbol_name": { "type": "string", "description": "Name of the symbol to delete" }
+                },
+                "required": ["library_path", "symbol_name"]
+            }),
+            |args, ctx| async move { handle_delete_symbol(args, ctx).await }
+        ),
+    ]
+}
+
+/// The two `unregister_*` tools, served in the `library_maintenance` toolset:
+/// retiring a table entry maintains the library tables as a whole.
 pub fn unregister_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     vec![
         tool!(
@@ -897,7 +887,7 @@ mod rotate_schema_tests {
 
     #[test]
     fn create_footprint_model_rotate_clarifies_kicad_dialog_sign() {
-        let def = tools::<crate::tools::Standalone>()
+        let def = footprint_tools::<crate::tools::Standalone>()
             .into_iter()
             .find(|t| t.name == "create_footprint")
             .unwrap();

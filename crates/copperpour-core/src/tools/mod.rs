@@ -66,6 +66,11 @@ pub mod editor_navigation {
         copperpour_tools_design::tools::editor_navigation::tools()
     }
 }
+pub mod footprint_editing {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_library::tools::footprint_editing::tools()
+    }
+}
 #[cfg(feature = "jlcpcb")]
 pub mod integration {
     pub fn tools() -> Vec<crate::tools::ToolDef> {
@@ -241,6 +246,11 @@ mod stub_obstacle_tests;
 pub use copperpour_tools_pcb::tools::svg_import;
 #[cfg(test)]
 mod svg_import_served_tests;
+pub mod symbol_editing {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_library::tools::symbol_editing::tools()
+    }
+}
 pub mod templates {
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_design::tools::templates::tools()

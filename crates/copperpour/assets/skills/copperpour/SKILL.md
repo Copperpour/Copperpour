@@ -145,7 +145,7 @@ server configuration.
 | Project | project, editor_navigation |
 | Schematic | sch_components, sch_wiring, sch_bus, sch_analysis, sch_readability, sch_batch, sch_tables, sch_export, sch_hierarchy |
 | PCB | pcb_board, pcb_text, pcb_rule_areas, pcb_components, pcb_routing, pcb_copper, pcb_zones, pcb_rules, autorouting, pcb_export, placement |
-| Library | library, library_maintenance, model_3d |
+| Library | library, symbol_editing, footprint_editing, library_maintenance, model_3d |
 | Integration | integration (JLCPCB parts, datasheets) |
 | Verification & Review | verification, design_review |
 | Config | config |

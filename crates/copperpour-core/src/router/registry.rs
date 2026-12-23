@@ -160,12 +160,22 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "library",
-        description: "Search, register, and author symbol and footprint libraries — create symbols and footprints, edit pads, graphics, metadata and 3D models",
+        description: "Search, list, inspect and register symbol and footprint libraries, and search 3D models (symbols are authored in symbol_editing, footprints in footprint_editing)",
+        category: "library",
+    },
+    ToolsetMeta {
+        name: "symbol_editing",
+        description: "Author library symbols: create, derive, copy, rename and delete them, and edit their properties, pins and graphics",
+        category: "library",
+    },
+    ToolsetMeta {
+        name: "footprint_editing",
+        description: "Author library footprints: create, rename and delete them, and edit their pads, graphics, metadata, 3D models and rule areas",
         category: "library",
     },
     ToolsetMeta {
         name: "library_maintenance",
-        description: "Maintain symbol and footprint libraries as a whole: upgrade a library's file format with kicad-cli, replacing files only when their content is kept, rename library symbols and footprints, delete a library footprint, edit a library footprint's rule areas, derive a symbol from another, copy a symbol into a library, change several pins of a library symbol in one write, remove one pin, edit a library symbol's graphics, and remove symbol or footprint library table entries",
+        description: "Maintain symbol and footprint libraries as a whole: upgrade a library's file format with kicad-cli, replacing files only when their content is kept, and remove symbol or footprint library table entries",
         category: "library",
     },
     ToolsetMeta {
@@ -274,6 +284,8 @@ fn build_tools_for(name: &str) -> Option<Vec<ToolDef>> {
         "placement" => Some(placement::tools()),
         "pcb_export" => Some(pcb_export::tools()),
         "library" => Some(library::tools()),
+        "symbol_editing" => Some(symbol_editing::tools()),
+        "footprint_editing" => Some(footprint_editing::tools()),
         "library_maintenance" => Some(copperpour_tools_library::library_maintenance_tools()),
         "model_3d" => Some(model_3d::tools()),
         #[cfg(feature = "jlcpcb")]
