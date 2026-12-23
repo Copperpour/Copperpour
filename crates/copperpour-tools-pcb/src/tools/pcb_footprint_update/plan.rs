@@ -723,9 +723,9 @@ pub(super) fn plan_updates(
     // and their layer not compared, #1180; v5: child lock flags ignored when
     // comparing library definitions, #1569; v6: custom pads of older files
     // compared at 90° spokes, #1764; v7: rectangle corners compared in either
-    // order and texts within KiCad 11's rounding, #1755). A revision from one
-    // cannot authorize this one.
-    hasher.update(b"footprint-refresh-plan-v7\0");
+    // order and texts within KiCad 11's rounding, #1755; v8: `-0` in a 3D
+    // model is `0`, #1812). A revision from one cannot authorize this one.
+    hasher.update(b"footprint-refresh-plan-v8\0");
     hasher.update(serde_json::to_vec(filters).expect("filters serialize"));
     hasher.update(stack.count().to_le_bytes());
     let mut changes = Vec::new();
