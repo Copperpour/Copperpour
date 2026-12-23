@@ -435,6 +435,15 @@ pub fn place_one_component(
             lib_id, src, operation,
         ));
     }
+    for (name, _) in &custom_fields {
+        if let Some(refusal) = super::properties::quoted_name_refusal(name)
+            && !cse::library::symbol_custom_properties(sch, lib_id)
+                .iter()
+                .any(|property| property.name == *name)
+        {
+            return Err(invalid_arg("fields", refusal));
+        }
+    }
     let metadata = cse::library::symbol_metadata(sch, lib_id);
     let fields = PlacementFields::resolve(lib_id, &metadata, value, footprint);
     // Unannotated, but keeping the library prefix: annotation numbers `R?`

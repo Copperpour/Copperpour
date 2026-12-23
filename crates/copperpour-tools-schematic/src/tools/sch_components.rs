@@ -22,6 +22,8 @@ mod multi_unit_component_tests;
 #[cfg(test)]
 mod native_dnp_tests;
 #[cfg(test)]
+mod quoted_field_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod transform_tests;
@@ -41,8 +43,9 @@ pub use placement::{
 pub(crate) use placement::{PlacementFields, mirror_arg};
 use properties::handle_edit_schematic_component;
 pub(crate) use properties::{
-    dnp_property_refusal, field_placement_unit, is_dnp_property, plan_batch_field_placements,
-    set_dnp_attribute, set_property_value, validate_field_placement_unit_scope,
+    component_blocks, dnp_property_refusal, field_placement_unit, is_dnp_property,
+    new_quoted_field_refusal, plan_batch_field_placements, set_dnp_attribute, set_property_value,
+    validate_field_placement_unit_scope,
 };
 use query::{
     handle_annotate_schematic, handle_batch_get_pin_locations, handle_get_schematic_component,
@@ -227,7 +230,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     "footprint": { "type": "string", "description": "Optional override for the library symbol's Footprint" },
                     "unit": { "type": "integer", "minimum": 1, "description": "Unit number for multi-unit symbols (gate/part selection). Default 1.", "default": 1 },
                     "lcsc_id": { "type": "string", "description": "Optional LCSC part number (e.g. 'C2856837'). Fills MPN, Manufacturer, Datasheet and Description from the local JLCPCB catalog (the jlcpcb_db_path setting, else its default path) at placement time; the response's lcsc_catalog says what the catalog gave." },
-                    "fields": { "type": "object", "additionalProperties": true, "description": "String-valued properties (e.g. {\"LCSC\": \"C123\", \"MPN\": \"...\"}). Reference, Value, Footprint and DNP are reserved and refused in any case. Datasheet or Description in any case overrides that field." }
+                    "fields": { "type": "object", "additionalProperties": true, "description": "String-valued properties (e.g. {\"LCSC\": \"C123\", \"MPN\": \"...\"}). Reference, Value, Footprint and DNP are reserved and refused in any case. A new name wrapped in double quotes is refused. Datasheet or Description in any case overrides that field." }
                 },
                 "required": ["schematic", "lib_id", "x", "y"]
             })),

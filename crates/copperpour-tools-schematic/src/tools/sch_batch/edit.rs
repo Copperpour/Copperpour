@@ -8,9 +8,11 @@ use crate::tools::get_path;
 use crate::tools::invalid_arg;
 use crate::tools::require_array;
 use crate::tools::sch_components::ComponentMutationIntent;
+use crate::tools::sch_components::component_blocks;
 use crate::tools::sch_components::dnp_property_refusal;
 use crate::tools::sch_components::field_placement_unit;
 use crate::tools::sch_components::is_dnp_property;
+use crate::tools::sch_components::new_quoted_field_refusal;
 use crate::tools::sch_components::plan_batch_field_placements;
 use crate::tools::sch_components::set_dnp_attribute;
 use crate::tools::sch_components::set_property_value;
@@ -57,6 +59,19 @@ pub(super) async fn handle_batch_edit(
     }
 
     let expected = read_consistent(&sch_path)?;
+    // Without `create_missing` no field is created.
+    for (index, edit_spec) in edits_arr.iter().enumerate().filter(|_| create_missing) {
+        let Some(reference) = edit_spec["reference"].as_str() else {
+            continue;
+        };
+        if let Some(refusal) =
+            new_quoted_field_refusal(&expected, edit_spec["fields"].as_object(), || {
+                component_blocks(&expected, reference)
+            })
+        {
+            return Ok(invalid_arg(&format!("edits[{index}].fields"), refusal));
+        }
+    }
     let mut content = expected.clone();
     let mut changed: Vec<serde_json::Value> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
