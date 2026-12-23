@@ -1,11 +1,12 @@
 //! Component placement and library symbol resolution/embedding.
 
 use super::readback::{
-    ComponentTargetUnit, compact_placement, load_committed_component_snapshot,
-    placed_component_readback, tool_error_summary, wants_verbose,
+    ComponentTargetUnit, compact_placement, load_committed_placement, placed_component_readback,
+    tool_error_summary, wants_verbose,
 };
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::lcsc_catalog::{CatalogLookup, LcscCatalogProvider, LcscPartInfo};
+use crate::tools::sch_connectivity::{newly_merged_nets, report_joined_pins};
 use crate::tools::{
     ToolContext, get_path, invalid_arg, opt_bool_flag, opt_str, opt_u32, require_f64, require_str,
 };
@@ -45,7 +46,7 @@ pub async fn handle_add_schematic_component(
         Ok(unit) => unit.unwrap_or(1),
         Err(error) => return Ok(failed_component_placement(error, &sch_path)),
     };
-    let (before, _tree, mut sch) = match crate::tools::load_schematic_or_refusal(&sch_path)? {
+    let (before, tree, mut sch) = match crate::tools::load_schematic_or_refusal(&sch_path)? {
         Ok(loaded) => loaded,
         Err(refusal) => return Ok(failed_component_placement(refusal, &sch_path)),
     };
@@ -213,7 +214,7 @@ pub async fn handle_add_schematic_component(
             ));
         }
     };
-    let (saved, committed) = match load_committed_component_snapshot(&sch_path) {
+    let (saved, saved_tree, committed) = match load_committed_placement(&sch_path) {
         Ok(committed) => committed,
         Err(error) => {
             let uncertain = crate::tools::mutation_outcome_uncertain(
@@ -275,6 +276,11 @@ pub async fn handle_add_schematic_component(
         result["lcsc_catalog"] = report.clone();
     }
     in_use.disclose(&mut result);
+    report_joined_pins(&saved_tree, &sch_path, std::slice::from_mut(&mut result));
+    let merged_nets = newly_merged_nets(&tree, &saved_tree);
+    if !merged_nets.is_empty() {
+        result["merged_nets"] = json!(merged_nets);
+    }
     if let Some((fields, candidate)) = field_readback {
         match fields.observe(&saved, &sch_path, &candidate, "add_schematic_component") {
             Ok(fields) => result["autoplaced_fields"] = fields,

@@ -24,13 +24,14 @@
 
 use copperpour_sexp::{
     SexpNode,
-    geometry::{PinTransform, point_on_segment, points_coincident},
+    geometry::{PinTransform, point_on_segment, points_coincident, round6},
     schematic::{
-        Label, LabelKind, LibPin, SymbolInstance, Wire, extract_bus_entries, extract_junctions,
-        extract_no_connects, extract_sheet_pins, extract_symbol_instances, find_lib_symbol,
-        pin_endpoint, wire_end_needs_junction,
+        Label, LabelKind, LibPin, SymbolInstance, Wire, extract_bus_entries, extract_buses,
+        extract_junctions, extract_no_connects, extract_sheet_pins, extract_symbol_instances,
+        extract_wires, find_lib_symbol, pin_endpoint, wire_end_needs_junction,
     },
 };
+use serde_json::json;
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -784,6 +785,64 @@ pub(crate) fn newly_merged_nets(before: &SexpNode, after: &SexpNode) -> Vec<Vec<
                 .any(|before_group| after_group.iter().all(|name| before_group.contains(name)))
         })
         .collect()
+}
+
+/// Add `joined_pins` to each placement in `entries`, found in the saved `tree`
+/// by its `uuid`: the pins that landed on something already there, each with
+/// the net it is now on, as `get_component_nets` lists a pin. A placement that
+/// joined nothing gets no key.
+pub(crate) fn report_joined_pins(
+    tree: &SexpNode,
+    sch_path: &std::path::Path,
+    entries: &mut [serde_json::Value],
+) {
+    let wires = extract_wires(tree);
+    let buses = extract_buses(tree);
+    let labels = saved_net_labels(tree);
+    let mut placed: super::PlacedPinsByReference = super::drawn_pins_for_power_drivers(tree)
+        .into_iter()
+        .flatten()
+        .collect();
+    for (_, pins) in &mut placed {
+        // `SCH_PIN::ConnectionPropagatesTo`: such a pin connects to nothing.
+        pins.retain(|(pin, _)| pin.electrical_type != "no_connect");
+    }
+    let index = ConnectivityIndex::with_placed_pins(
+        tree,
+        &wires,
+        &buses,
+        &labels,
+        COINCIDENT_TOLERANCE,
+        placed.clone(),
+    );
+    let mut graph = net_graph_for(tree, &wires, &labels);
+    let pin_nets = PinNetNames::build(tree, &mut graph, UnitNotation::for_schematic(sch_path));
+    for entry in entries {
+        let Some((uuid, pins)) = placed.iter().find_map(|(instance, pins)| {
+            let uuid = instance.uuid.as_deref()?;
+            (entry["uuid"] == uuid).then_some((uuid, pins))
+        }) else {
+            continue;
+        };
+        let joined: Vec<_> = pins
+            .iter()
+            .filter_map(|(pin, transform)| {
+                let (px, py) = pin_endpoint(pin, *transform);
+                if !index.attaches_beyond_symbol(uuid, px, py) {
+                    return None;
+                }
+                let (x, y) = graph.pin_position(pin, *transform);
+                let net = pin_nets.net_of_pin(&mut graph, pin, x, y);
+                Some(json!({
+                    "pin": pin.number, "name": pin.name,
+                    "x": round6(px), "y": round6(py), "net": net
+                }))
+            })
+            .collect();
+        if !joined.is_empty() {
+            entry["joined_pins"] = json!(joined);
+        }
+    }
 }
 
 pub(super) fn kicad_schematic_mm(mm: f64) -> f64 {
@@ -1808,10 +1867,24 @@ impl<'a> ConnectivityIndex<'a> {
     /// a junction dot: KiCAD's netlister registers the unsplit wire at a
     /// junction point, so the dot alone is enough (#104).
     pub(crate) fn attaches_pin(&self, x: f64, y: f64) -> bool {
+        self.attaches_drawn_item(x, y) || self.pins_at(x, y) >= 2
+    }
+
+    /// [`attaches_pin`](Self::attaches_pin) for a pin of the symbol `uuid`,
+    /// not counting that symbol's own pins stacked on it.
+    fn attaches_beyond_symbol(&self, uuid: &str, x: f64, y: f64) -> bool {
+        self.attaches_drawn_item(x, y)
+            || self
+                .pin_indices_at(x, y)
+                .into_iter()
+                .any(|index| self.placed_pins[index].symbol_uuid.as_deref() != Some(uuid))
+    }
+
+    /// The part of [`attaches_pin`](Self::attaches_pin) that is not another pin.
+    fn attaches_drawn_item(&self, x: f64, y: f64) -> bool {
         self.has_wire_end(x, y)
             || self.has_label(x, y)
             || self.has_sheet_pin(x, y)
-            || self.pins_at(x, y) >= 2
             || (self.has_junction(x, y) && self.on_wire(x, y))
     }
 

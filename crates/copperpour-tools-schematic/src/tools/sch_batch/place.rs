@@ -10,6 +10,7 @@ use crate::tools::require_array;
 use crate::tools::sch_annotate::{format_designator, parse_designator};
 use crate::tools::sch_components::place_one_component;
 use crate::tools::sch_components::placed_component_readback;
+use crate::tools::sch_connectivity::{newly_merged_nets, report_joined_pins};
 use copperpour_sexp::SexpNode;
 use copperpour_sexp::geometry::{points_coincident, round6, snap_point};
 use copperpour_sexp::parse_sexp;
@@ -151,8 +152,7 @@ pub async fn handle_batch_place_components(
         Err(error) => return Ok(error),
     };
 
-    let (before_source, _tree, mut sch) = match crate::tools::load_schematic_or_refusal(&sch_path)?
-    {
+    let (before_source, tree, mut sch) = match crate::tools::load_schematic_or_refusal(&sch_path)? {
         Ok(loaded) => loaded,
         Err(refusal) => return Ok(refusal),
     };
@@ -367,6 +367,7 @@ pub async fn handle_batch_place_components(
     let mut placed = Vec::new();
     let mut junctions_added = 0;
     let mut junctions_pruned = 0;
+    let mut merged_nets = Vec::new();
     let mut field_readback = None;
     if !placements.is_empty() {
         let candidate = sch.to_source();
@@ -407,8 +408,8 @@ pub async fn handle_batch_place_components(
                 ),
             ));
         }
-        let (saved, committed) =
-            match crate::tools::sch_components::load_committed_component_snapshot(&sch_path) {
+        let (saved, saved_tree, committed) =
+            match crate::tools::sch_components::load_committed_placement(&sch_path) {
                 Ok(committed) => committed,
                 Err(error) => {
                     let result = crate::tools::mutation_outcome_uncertain(
@@ -430,7 +431,6 @@ pub async fn handle_batch_place_components(
                     ));
                 }
             };
-        let saved_tree = parse_sexp(&saved);
         for ((placement, lcsc_catalog), anchor_pin) in
             placements.iter().zip(&lcsc_catalogs).zip(&anchors)
         {
@@ -439,10 +439,7 @@ pub async fn handle_batch_place_components(
                     let anchor = anchor_pin
                         .map(|pin| {
                             let uuid = result["uuid"].as_str().unwrap_or_default();
-                            let tree = saved_tree
-                                .as_ref()
-                                .map_err(|error| unreadable_pins(error.to_string()))?;
-                            placed_pin_tip(tree, uuid, pin)
+                            placed_pin_tip(&saved_tree, uuid, pin)
                                 .map(|(x, y)| json!({"pin_number": pin, "x": x, "y": y}))
                         })
                         .transpose()?;
@@ -483,6 +480,8 @@ pub async fn handle_batch_place_components(
                 }
             }
         }
+        report_joined_pins(&saved_tree, &sch_path, &mut placed);
+        merged_nets = newly_merged_nets(&tree, &saved_tree);
         if !autoplace_uuids.is_empty() {
             field_readback =
                 Some(fields.observe(&saved, &sch_path, &candidate, "batch_place_components"));
@@ -516,6 +515,9 @@ pub async fn handle_batch_place_components(
         "failures": failures
     });
     in_use.disclose(&mut reply);
+    if !merged_nets.is_empty() {
+        reply["merged_nets"] = json!(merged_nets);
+    }
     match field_readback {
         Some(Ok(fields)) => reply["autoplaced_fields"] = fields,
         // The file was written and these placements were read back; keep them

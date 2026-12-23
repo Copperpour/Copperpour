@@ -931,6 +931,16 @@ pub(crate) fn load_committed_component_snapshot(
     Ok((source, schematic))
 }
 
+/// [`load_committed_component_snapshot`] with the source parsed too, for the
+/// nets a placement reports.
+pub(crate) fn load_committed_placement(
+    path: &std::path::Path,
+) -> anyhow::Result<(String, copperpour_sexp::SexpNode, cse::Schematic)> {
+    let (source, schematic) = load_committed_component_snapshot(path)?;
+    let tree = parse_sexp(&source)?;
+    Ok((source, tree, schematic))
+}
+
 fn check_committed_load() -> anyhow::Result<()> {
     #[cfg(test)]
     if let Some(reason) = COMPONENT_COMMITTED_LOAD_FAULT.with(|fault| fault.borrow_mut().take()) {

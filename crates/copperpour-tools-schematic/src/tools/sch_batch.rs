@@ -273,6 +273,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              where wire ends meet, gain the required junction in the same atomic write; \
              the response reports \
              junctions_added_count and junctions_pruned_count. \
+             Reports joined_pins per placed part and merged_nets, as add_schematic_component does. \
              There is no auto-numbering: an omitted reference becomes the library prefix \
              plus '?' (e.g. 'R?', '#FLG?'), like an eeschema-unannotated symbol, same as \
              add_schematic_component; annotate_schematic numbers it. An entry under a \
