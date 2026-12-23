@@ -62,7 +62,9 @@ pub(super) fn quoted_name_refusal(name: &str) -> Option<String> {
         return None;
     }
     let mut message = format!("the double quotes around '{name}' would become part of the name");
-    if !unquoted.is_empty() {
+    if is_dnp_property(unquoted) || mandatory_field_name(unquoted).is_some() {
+        message.push_str(&format!(", and '{unquoted}' is not a custom field"));
+    } else if !unquoted.is_empty() {
         message.push_str(&format!("; pass '{unquoted}' instead"));
     }
     Some(message)

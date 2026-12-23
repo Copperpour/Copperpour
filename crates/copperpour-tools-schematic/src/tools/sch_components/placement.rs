@@ -429,18 +429,27 @@ pub fn place_one_component(
     // Snap to 1.27mm grid
     let (x, y) = snap_point(x, y, 1.27);
 
+    // A quoted name is allowed when the library symbol brings the field, which
+    // is known only once its definition is embedded. A refusal takes it out.
+    let quoted: Vec<_> = custom_fields
+        .iter()
+        .filter_map(|(name, _)| Some((*name, super::properties::quoted_name_refusal(name)?)))
+        .collect();
+    let before_embedding = (!quoted.is_empty()).then(|| sch.raw_other.clone());
+
     // Embed the library symbol definition
     if !cse::library::ensure_lib_symbol(sch, lib_id, src) {
         return Err(crate::tools::lib_symbol_not_found_error(
             lib_id, src, operation,
         ));
     }
-    for (name, _) in &custom_fields {
-        if let Some(refusal) = super::properties::quoted_name_refusal(name)
-            && !cse::library::symbol_custom_properties(sch, lib_id)
-                .iter()
-                .any(|property| property.name == *name)
-        {
+    if let Some(before_embedding) = before_embedding {
+        let brought = cse::library::symbol_custom_properties(sch, lib_id);
+        let refusal = quoted
+            .into_iter()
+            .find(|(name, _)| !brought.iter().any(|property| property.name == *name));
+        if let Some((_, refusal)) = refusal {
+            sch.raw_other = before_embedding;
             return Err(invalid_arg("fields", refusal));
         }
     }
