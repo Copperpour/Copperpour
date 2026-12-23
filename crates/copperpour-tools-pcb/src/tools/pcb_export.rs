@@ -1647,8 +1647,9 @@ async fn handle_export_specctra_dsn(
             "custom_rules_for_router": custom_rules_listed("custom_rules_for_router"),
             "capabilities": {
                 "dsn_export_available": true,
-                "ses_import_available": false,
-                "freerouting_bridge_available": false,
+                "ses_import_available": true,
+                // The feature that serves `route_specctra_dsn`; `check_freerouting` probes the JAR.
+                "freerouting_bridge_available": cfg!(feature = "freerouting"),
                 "source_revision_bound": true,
                 "supported_profile": "even_layer_both_sides_circle_rect_roundrect_oval_no_existing_routing_zones_as_planes_rule_areas_as_keepouts",
                 "copper_layers": export.copper_layer_count,
@@ -2708,6 +2709,25 @@ mod specctra_roundrect_served_tests {
             .map(|padstack| padstack["corner_radius_um"].as_i64().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(radii, [135, 200, 225]);
+    }
+
+    /// `capabilities` names the later steps of the round trip this build serves.
+    #[tokio::test]
+    async fn served_export_reports_the_round_trip_tools_of_this_build() {
+        let (_dir, body, _dsn) = served_export(
+            "specctra_stock_roundrect.kicad_pcb",
+            STOCK_ROUNDRECT,
+            &["GND", "SIG", "VCC"],
+        )
+        .await;
+        let tools: Vec<crate::tools::ToolDef> = crate::tools::autorouting::tools();
+        for (key, tool) in [
+            ("ses_import_available", "apply_specctra_ses"),
+            ("freerouting_bridge_available", "route_specctra_dsn"),
+        ] {
+            let served = tools.iter().any(|def| def.name == tool);
+            assert_eq!(body["capabilities"][key], served, "{key}: {body}");
+        }
     }
 
     /// The response's copper layer count is the board's (#430).
