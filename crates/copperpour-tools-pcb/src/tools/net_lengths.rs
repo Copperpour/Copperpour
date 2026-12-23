@@ -16,6 +16,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source;
 use crate::tools::cli::DrcReport;
+use crate::tools::cli_refusal::CliInput;
 use crate::tools::pcb_components::escape_sexp_string;
 use crate::tools::pcb_routing::wildcard_matches;
 use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, opt_str_list};
@@ -91,9 +92,15 @@ async fn handle_list_net_lengths(
         Err(refusal) => return Ok(refusal),
     };
 
-    let text = match super::read_file_or_refusal(&board_path, "Board file", "Cannot read board")? {
-        Ok(text) => text,
-        Err(refusal) => return Ok(refusal),
+    let board = CliInput {
+        path: &board_path,
+        field: "board",
+        operation: "list_net_lengths",
+    };
+    let text = match super::read_file_or_refusal(&board_path, "Board file", "Cannot read board") {
+        Ok(Ok(text)) => text,
+        Ok(Err(refusal)) => return Ok(refusal),
+        Err(error) => return board.open_refusal().ok().flatten().ok_or(error),
     };
     let tree = match copperpour_sexp::parse_sexp(&text) {
         Ok(tree) => tree,
@@ -141,14 +148,14 @@ async fn handle_list_net_lengths(
             Err(refusal) => return Ok(refusal),
         };
 
-    let report = run_lengths(
-        &ctx.config.kicad_cli,
-        &board_path,
-        &text,
-        project.as_deref(),
-        &nets,
-    )
-    .await?;
+    let kicad_cli = &ctx.config.kicad_cli;
+    let run = run_lengths(kicad_cli, &board_path, &text, project.as_deref(), &nets).await;
+    let report = match run {
+        Ok(report) => report,
+        Err(error) => {
+            return board.cli_refusal(error.as_ref(), kicad_cli).ok_or(error);
+        }
+    };
     let lengths = figures(&report, nets.len())?;
     let missing: Vec<&str> = nets
         .iter()
@@ -322,8 +329,9 @@ fn length_rules(nets: &[String]) -> String {
 /// Each net's length, in the order of [`length_rules`], from the report of a
 /// run under them. A `length_out_of_range` violation names the rule it broke;
 /// its length is the one number after that name below the rule's minimum, in
-/// mm, kicad-cli's default unit. A violation that names a rule and holds no
-/// such number is an error.
+/// mm, kicad-cli's default unit. KiCad translates the text and writes numbers
+/// as its language does, some with a decimal comma. A violation that names a
+/// rule and holds no such number is an error.
 fn figures(report: &DrcReport, count: usize) -> anyhow::Result<Vec<Option<f64>>> {
     let mut lengths = vec![None; count];
     for violation in &report.violations {
@@ -334,8 +342,8 @@ fn figures(report: &DrcReport, count: usize) -> anyhow::Result<Vec<Option<f64>>>
             continue;
         };
         let below: Vec<f64> = rest
-            .split(|c: char| !(c.is_ascii_digit() || c == '.'))
-            .filter_map(|token| token.parse::<f64>().ok())
+            .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
+            .filter_map(|token| token.replace(',', ".").parse::<f64>().ok())
             .filter(|mm| *mm < UNREACHABLE_MM)
             .collect();
         let [mm] = below.as_slice() else {
@@ -455,7 +463,12 @@ mod tests {
     /// `net_lengths_kicad10.kicad_dru` to its `--output` path, `$4` in
     /// `drc_args`.
     fn fake_kicad_cli(dir: &Path, seen: &Path) -> std::path::PathBuf {
-        let report = fixture("net_lengths_kicad10.drc.json");
+        fake_kicad_cli_writing("net_lengths_kicad10.drc.json", dir, seen)
+    }
+
+    /// [`fake_kicad_cli`], writing the fixture `report`.
+    fn fake_kicad_cli_writing(report: &str, dir: &Path, seen: &Path) -> std::path::PathBuf {
+        let report = fixture(report);
         let (rules, project) = (seen.join("rules"), seen.join("project"));
         crate::tools::cli::test_support::write_script(
             dir,
@@ -536,6 +549,29 @@ mod tests {
                 .unwrap()
                 .starts_with(&rules),
             "{rules}"
+        );
+    }
+
+    /// kicad-cli's own report in German: `tatsächlich: 17,9333 mm`.
+    #[tokio::test]
+    async fn a_length_with_a_decimal_comma_is_read() {
+        let (dir, board) = board();
+        let seen = tempfile::tempdir().unwrap();
+        let cli =
+            fake_kicad_cli_writing("net_lengths_kicad10_de.drc.json", dir.path(), seen.path());
+        let body = call(
+            &cli.display().to_string(),
+            json!({"board": board, "nets": ["ARCS", "R1_PAD1", "THREE"]}),
+        )
+        .await;
+        assert_ne!(body["is_error"], true, "{body}");
+        assert_eq!(
+            body["nets"],
+            json!([
+                {"net": "ARCS", "length_mm": 17.9333},
+                {"net": "R1_PAD1", "length_mm": 1.5},
+                {"net": "THREE", "length_mm": 7.0}
+            ])
         );
     }
 
@@ -629,6 +665,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!((lengths[1], lengths[12]), (None, Some(3.25)));
+    }
+
+    /// The detail text of some of KiCad 10.0.9's translations
+    /// (`translation/pofiles/*.po`), with the number format of each language:
+    /// commas of the text itself are not part of a number.
+    #[test]
+    fn a_length_is_read_in_each_language() {
+        for description in [
+            "(rule 'copperpour_net_length_0' min length 2000.0000 mm; actual 3.0500 mm)",
+            "(Regel \"copperpour_net_length_0\" Mindestlänge: 2000,0000 mm; tatsächlich: 3,0500 mm)",
+            "(règle 'copperpour_net_length_0' longueur min: 2000,0000 mm; réelle: 3,0500 mm)",
+            "(reguła 'copperpour_net_length_0' minimalna długość 2000,0000 mm; obecnie 3,0500 mm)",
+            "(约束条件 规则 'copperpour_net_length_0' 中, 最小长度 2000.0000 mm; 实际 3.0500 mm)",
+        ] {
+            let lengths = figures(&report(description), 1).unwrap();
+            assert_eq!(lengths, [Some(3.05)], "{description}");
+        }
     }
 
     /// A description KiCad never writes: the minimum alone.
