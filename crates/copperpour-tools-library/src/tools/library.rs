@@ -37,10 +37,10 @@ pub use footprint_ops::{
 };
 use footprint_ops::{PAD_LAYER_NAMES, handle_edit_footprint_pad};
 pub use lib_tables::{
-    KiCadSymbolSource, expand_lib_uri, footprint_lib_nickname_for_dir,
-    handle_register_footprint_library, handle_register_symbol_library,
-    handle_unregister_footprint_library, handle_unregister_symbol_library, is_lib_id,
-    resolve_footprint_path,
+    KiCadSymbolSource, create_design_block_library, design_block_library, expand_lib_uri,
+    footprint_lib_nickname_for_dir, handle_register_footprint_library,
+    handle_register_symbol_library, handle_unregister_footprint_library,
+    handle_unregister_symbol_library, is_lib_id, new_design_block_library, resolve_footprint_path,
 };
 use lib_tables::{handle_list_footprint_libraries, handle_list_symbol_libraries};
 #[cfg(any(test, feature = "test-support"))]

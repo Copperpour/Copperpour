@@ -440,6 +440,17 @@ pub(super) fn update_footprint_placement(
     Ok(update_footprint_placement_parsed(footprint, update, FootprintZoneFrame::Board)?.0)
 }
 
+/// `footprint`, a block of `board`'s or of a board with its file version, at
+/// `x`, `y` and `rotation`, with everything in it carried along.
+pub(crate) fn carried_footprint(
+    board: &str,
+    footprint: &str,
+    (x, y, rotation): (f64, f64, f64),
+) -> anyhow::Result<String> {
+    let update = FootprintPlacementUpdate::Set { x, y, rotation };
+    Ok(update_footprint_placement_parsed(footprint, update, board_zone_frame(board))?.0)
+}
+
 /// The frame `board`, a `.kicad_pcb`'s text, writes the outline of a zone a
 /// footprint owns, and a footprint's `(point …)`, in. It goes by the file's
 /// version, since no KiCad has the board open.
