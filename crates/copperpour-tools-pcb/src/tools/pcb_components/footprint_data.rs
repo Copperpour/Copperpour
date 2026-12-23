@@ -114,7 +114,7 @@ fn replace_quoted_after(source: &mut String, marker: &str, value: &str) -> anyho
     Ok(())
 }
 
-pub(super) fn replace_reference(source: &mut String, reference: &str) -> anyhow::Result<()> {
+pub(crate) fn replace_reference(source: &mut String, reference: &str) -> anyhow::Result<()> {
     for marker in ["(property \"Reference\" \"", "(fp_text reference \""] {
         if source.contains(marker) {
             return replace_quoted_after(source, marker, reference);

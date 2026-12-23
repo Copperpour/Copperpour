@@ -127,19 +127,19 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 /// A footprint as the plan reads it, from KiCad or from the saved file.
 #[derive(Debug, Clone)]
-struct Footprint {
+pub(super) struct Footprint {
     /// Its KIID, the saved board's `(uuid …)`.
-    id: String,
-    reference: String,
+    pub(super) id: String,
+    pub(super) reference: String,
     /// The symbol's instance path, sheet UUIDs then the symbol's own; empty
     /// for a footprint with no symbol.
-    path: Vec<String>,
-    library_id: String,
-    pads: Vec<Pad>,
-    x_nm: i64,
-    y_nm: i64,
-    rotation: f64,
-    back: bool,
+    pub(super) path: Vec<String>,
+    pub(super) library_id: String,
+    pub(super) pads: Vec<Pad>,
+    pub(super) x_nm: i64,
+    pub(super) y_nm: i64,
+    pub(super) rotation: f64,
+    pub(super) back: bool,
 }
 
 impl Footprint {
@@ -147,16 +147,16 @@ impl Footprint {
         &self.path[..self.path.len().saturating_sub(1)]
     }
 
-    fn side(&self) -> &'static str {
+    pub(super) fn side(&self) -> &'static str {
         if self.back { "B.Cu" } else { "F.Cu" }
     }
 }
 
 /// A pad's number and net, `""` for no net.
 #[derive(Debug, Clone)]
-struct Pad {
-    number: String,
-    net: String,
+pub(super) struct Pad {
+    pub(super) number: String,
+    pub(super) net: String,
 }
 
 /// A track, arc or via as the plan reads it: its KIID, its net, `""` for no
@@ -171,10 +171,10 @@ struct Wire {
 /// Copper as a segment swept by a disk: a track one, an arc one per chord, a
 /// via one of no length.
 #[derive(Debug, Clone, Copy)]
-struct Swept {
-    a: Point,
-    b: Point,
-    radius: f64,
+pub(super) struct Swept {
+    pub(super) a: Point,
+    pub(super) b: Point,
+    pub(super) radius: f64,
 }
 
 /// A group's KIID, name and members' KIIDs, a member group among them.
@@ -232,7 +232,7 @@ impl TargetRouting {
 
 /// `(x, y)` turned about the origin and moved, as `copyRuleAreaContents`
 /// turns and moves a copy.
-fn carry(x: i64, y: i64, rotation: f64, (dx, dy): (i64, i64)) -> (i64, i64) {
+pub(super) fn carry(x: i64, y: i64, rotation: f64, (dx, dy): (i64, i64)) -> (i64, i64) {
     let (x, y) = rotate_point(x, y, rotation);
     (x + dx, y + dy)
 }
@@ -990,7 +990,7 @@ fn live_footprints(
 }
 
 /// The footprints of a saved board, or why one cannot be read.
-fn file_footprints(content: &str) -> Result<Vec<Footprint>, String> {
+pub(super) fn file_footprints(content: &str) -> Result<Vec<Footprint>, String> {
     let root = copperpour_sexp::parse_sexp(content)
         .map_err(|error| format!("the board does not parse: {error}"))?;
     root.find_all("footprint")
@@ -1303,7 +1303,7 @@ fn file_routing(content: &str) -> Result<Vec<FileWire>, String> {
 /// A saved routing item's copper on F.Cu, as [`LiveWire::planned`] reads
 /// KiCad's: a via's `(size …)` is its F.Cu diameter, which KiCad writes
 /// there (`pcb_io_kicad_sexpr.cpp` 2647-2649 at 10.0.8).
-fn file_copper(
+pub(super) fn file_copper(
     node: &copperpour_sexp::SexpNode,
     kind: &str,
     id: &str,
