@@ -5,7 +5,7 @@ use super::*;
 /// A pad of the clauses `clauses`, read as typed refresh reads one.
 fn pad_zone(clauses: &str) -> Result<PadZoneSettings> {
     let source = format!("(pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") {clauses})");
-    PadZoneSettings::of_pad(&copperpour_sexp::parse_sexp(&source).unwrap())
+    PadZoneSettings::of_pad(&copperpour_sexp::parse_sexp(&source).unwrap(), 20260206)
 }
 
 #[test]
@@ -228,6 +228,37 @@ fn a_built_pad_always_carries_its_spoke_angle() {
     );
 }
 
+/// Up to format 20211014 KiCad gives every custom pad without an angle 90°
+/// (`pad_clearance_thermal_kicad10.README.md`), so that is what is sent.
+#[test]
+fn a_custom_pads_default_spoke_angle_follows_its_file_version() {
+    use kiapi::board::types::PadStackShape;
+    let sent = |shape: &str, clauses: &str, version: u32| {
+        let source =
+            format!("(pad \"1\" smd {shape} (at 0 0) (size 1 1) (layers \"F.Cu\") {clauses})");
+        let pad = copperpour_sexp::parse_sexp(&source).unwrap();
+        let stack_shape = match shape {
+            "custom" => PadStackShape::PssCustom,
+            _ => PadStackShape::PssCircle,
+        };
+        PadZoneSettings::of_pad(&pad, version)
+            .unwrap()
+            .zone_connection_settings(stack_shape as i32, PadStackShape::PssCircle as i32)
+            .thermal_spokes
+            .unwrap()
+            .angle
+            .unwrap()
+            .value_degrees
+    };
+    for clauses in ["", "(options (clearance outline) (anchor circle))"] {
+        assert_eq!(sent("custom", clauses, 20211014), 90.0, "{clauses}");
+        assert_eq!(sent("custom", clauses, 20211015), 45.0, "{clauses}");
+    }
+    // A stated angle, and any other shape's default, hold in every format.
+    assert_eq!(sent("custom", "(thermal_bridge_angle 45)", 20211014), 45.0);
+    assert_eq!(sent("circle", "", 20211014), 45.0);
+}
+
 const ISSUE_300_MOUNTING_HOLE_ID: &str = "MountingHole:MountingHole_2.2mm_M2_DIN965_Pad";
 
 /// KiCad's report of `reference`, the update `source` builds for it, and
@@ -292,7 +323,7 @@ fn kicad_reports_each_pads_zone_settings_as_refresh_builds_them() {
                     pad.get(1)
                         .and_then(copperpour_sexp::SexpNode::as_str)
                         .unwrap(),
-                    PadZoneSettings::of_pad(pad).unwrap(),
+                    PadZoneSettings::of_pad(pad, 20260206).unwrap(),
                 )
             })
             .collect::<Vec<_>>();
@@ -374,7 +405,7 @@ fn a_pad_reported_without_zone_settings_compares_as_kicad_reads_one() {
         let mut library = root
             .find_all("pad")
             .into_iter()
-            .map(|pad| PadZoneSettings::of_pad(pad).unwrap());
+            .map(|pad| PadZoneSettings::of_pad(pad, 20260206).unwrap());
         let mut removed = 0;
         for item in &mut current.definition.as_mut().unwrap().items {
             if item.type_url.ends_with("kiapi.board.types.Pad") {

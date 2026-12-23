@@ -122,6 +122,78 @@ fn kicad_placed_custom_pads_match_their_library() {
     }
 }
 
+/// In a file of format 20211014 KiCad gives the VQFN-20's custom pads 90°
+/// (`custom_pads_vqfn20_kicad6.README.md`): a board that holds 45° is
+/// refreshed to it, and one that holds 90° has nothing to refresh. KiCad 6's
+/// own file has a `tedit`, which the refresh does not take, so this is
+/// KiCad 10's resave with the older version.
+#[test]
+fn an_older_custom_pad_is_compared_at_its_file_versions_spoke_angle() {
+    let (capture, source) = CUSTOM_PAD_CAPTURES[0];
+    let older = source.replace("(version 20260206)", "(version 20211014)");
+    assert_ne!(older, source);
+    let (_, updated, changed) = custom_pads_refresh(capture, &older).unwrap();
+    assert_eq!(changed, BTreeSet::from([ChangedDomain::Pads]));
+
+    let mut angles = Vec::new();
+    for item in &updated.definition.as_ref().unwrap().items {
+        if item.type_url.ends_with("kiapi.board.types.Pad") {
+            let pad = kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap();
+            let stack = pad.pad_stack.unwrap();
+            if stack.copper_layers[0].shape == kiapi::board::types::PadStackShape::PssCustom as i32
+            {
+                let spokes = stack.zone_settings.unwrap().thermal_spokes.unwrap();
+                angles.push(spokes.angle.unwrap().value_degrees);
+            }
+        }
+    }
+    assert_eq!(angles, [90.0; 8]);
+    let (_, _, changed) = custom_pads_refresh(&updated.encode_to_vec(), &older).unwrap();
+    assert_eq!(changed, BTreeSet::new());
+}
+
+/// The planner before #1764 compared an older file's custom pads at 45°, so a
+/// revision from it cannot authorize the change to 90°.
+#[tokio::test]
+async fn a_refresh_refuses_a_plan_revision_from_before_the_older_spoke_angle() {
+    // `footprint-refresh-plan-v5` returned this revision for these inputs.
+    let v5_revision = "5f867f15ec0a721aee51c82c6c7d1a4f7e3cb7d9ad89c25d8e3c40a53ef99128";
+    let (capture, source) = CUSTOM_PAD_CAPTURES[0];
+    let older = source.replace("(version 20260206)", "(version 20211014)");
+    let current = kiapi::board::types::FootprintInstance::decode(capture).unwrap();
+    let id = current.definition.as_ref().unwrap().id.as_ref().unwrap();
+    let (_temp, board) = library_project(&id.library_nickname, &id.entry_name, &older);
+    let mock = spawn_planner_mock_keeping(
+        &board,
+        vec![prost_types::Any {
+            type_url: "type.googleapis.com/kiapi.board.types.FootprintInstance".to_string(),
+            value: capture.to_vec(),
+        }],
+        false,
+        true,
+    );
+    let handler = served(mock.kicad.address()).await;
+    let fresh = result_json(&served_call(&handler, serde_json::json!({ "board": board })).await);
+    assert_eq!(fresh["status"], "ready", "{fresh}");
+    assert_ne!(fresh["plan_revision"], v5_revision);
+    let refused = served_call(
+        &handler,
+        serde_json::json!({
+            "board": board,
+            "dry_run": false,
+            "expected_plan_revision": v5_revision,
+        }),
+    )
+    .await;
+    let refused = result_json(&refused);
+    assert_eq!(refused["status"], "conflict", "{refused}");
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "stale_plan_revision",
+        "{refused}"
+    );
+    assert_eq!(mock.capture.lock().unwrap().begin_count, 0);
+}
+
 /// A library pad whose primitives or anchor changed plans `pads`, and the
 /// update carries the library's new shape.
 #[test]

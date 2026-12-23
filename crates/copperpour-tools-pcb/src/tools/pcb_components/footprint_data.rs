@@ -1100,7 +1100,7 @@ impl PreparedFootprintPlacement {
                 &pad_nodes,
                 pads.len(),
             )?,
-            pad_zones: crate::tools::library_footprint::pad_zones(&pad_nodes)?,
+            pad_zones: crate::tools::library_footprint::pad_zones(&root, &pad_nodes)?,
             pad_margins: crate::tools::library_footprint::pad_margins(&root, &pad_nodes)?,
             margins: crate::tools::library_footprint::SolderMargins::of_footprint(&root)?,
             copper_clearance: crate::tools::library_footprint::footprint_clearance(&root)?,

@@ -71,7 +71,7 @@ pub(super) fn parse_library_footprint(library_id: &str, source: &str) -> Result<
     let pad_nodes = root.find_all("pad");
     let pad_properties = crate::tools::library_footprint::pad_properties(&pad_nodes, pads.len())?;
     // Read from the same nodes, so there is one per pad.
-    let pad_zones = pad_zones(&pad_nodes)?;
+    let pad_zones = pad_zones(&root, &pad_nodes)?;
     let pad_margins = pad_margins(&root, &pad_nodes)?;
     let margins = SolderMargins::of_footprint(&root)?;
     let copper_clearance = footprint_clearance(&root)?;
