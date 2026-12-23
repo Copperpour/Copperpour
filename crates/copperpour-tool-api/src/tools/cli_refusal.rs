@@ -1,4 +1,4 @@
-//! Typed refusals for the expected failures of a `kicad-cli` export: an input
+//! Typed refusals for the expected failures of a `kicad-cli` run: an input
 //! file that cannot be opened or loaded, an output path that cannot be
 //! written, and a missing `kicad-cli`. Every function returns `None` for a
 //! failure it does not explain, so that one stays reportable.
@@ -82,7 +82,7 @@ impl CliInput<'_> {
             && error.source.kind() == ErrorKind::NotFound
         {
             return Some(self.plan_blocked(format!(
-                "kicad-cli was not found (configured as '{kicad_cli}'). Nothing was exported. \
+                "kicad-cli was not found (configured as '{kicad_cli}'). No output was written. \
                  Install KiCad 10, or set kicad_cli in the Copperpour configuration to the \
                  full path of kicad-cli, then retry."
             )));
@@ -95,7 +95,7 @@ impl CliInput<'_> {
         let path = copperpour_sexp::paths::display_path(self.path);
         let reason = exit_error.to_string();
         let message = format!(
-            "kicad-cli could not load {field} '{path}' ({reason}). Nothing was exported. \
+            "kicad-cli could not load {field} '{path}' ({reason}). No output was written. \
              Open the {field} in KiCad 10 to see why it does not load, then retry."
         );
         Some(CallToolResult::error_kind(
@@ -127,23 +127,51 @@ pub fn output_name_refusal(output: &Path, format: &str) -> Option<CallToolResult
     )
 }
 
+const WRITABLE: &str = "Choose an output path in a writable directory.";
+
+/// Whether `error` says that the caller's path cannot be written as given.
+fn is_path_fault(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::PermissionDenied
+            | ErrorKind::NotADirectory
+            | ErrorKind::AlreadyExists
+            | ErrorKind::ReadOnlyFilesystem
+            | ErrorKind::NotFound
+            | ErrorKind::InvalidFilename
+    )
+}
+
+/// The reason to refuse an `output` that the system would not open or replace.
+/// Only the system's own error counts: one that Copperpour put together, as
+/// for its lock files, is about another path.
+pub fn output_io_reason(output: &Path, error: &std::io::Error) -> Option<String> {
+    error.raw_os_error()?;
+    let advice = if cli::is_held(error) {
+        "Close the program that has the file open, or choose another output path."
+    } else if error.kind() == ErrorKind::PermissionDenied {
+        "Close any program that has the file open, or choose an output path in a writable directory."
+    } else if error.kind() == ErrorKind::InvalidFilename {
+        "Choose a shorter, valid filename and retry."
+    } else if is_path_fault(error) {
+        WRITABLE
+    } else {
+        return None;
+    };
+    Some(format!(
+        "cannot write '{}': {error}. {advice}",
+        output.display()
+    ))
+}
+
 /// The refusal for a staged export whose `output` could not be written. A file
 /// already there is unchanged. `extension` completes the example path.
 pub fn output_refusal(error: &anyhow::Error, extension: &str) -> Option<CallToolResult> {
-    const WRITABLE: &str = "Choose an output path in a writable directory.";
     let reason = if let Some(error) = error.downcast_ref::<cli::OutputNotAFileError>() {
         format!("{error}. Pass a file path such as <directory>/<name>.{extension}.")
     } else if let Some(stage) = error.downcast_ref::<cli::OutputPreparationError>()
         && let Some(io) = error.downcast_ref::<std::io::Error>()
-        && matches!(
-            io.kind(),
-            ErrorKind::PermissionDenied
-                | ErrorKind::NotADirectory
-                | ErrorKind::AlreadyExists
-                | ErrorKind::ReadOnlyFilesystem
-                | ErrorKind::NotFound
-                | ErrorKind::InvalidFilename
-        )
+        && is_path_fault(io)
     {
         format!("{stage}. {WRITABLE}")
     } else if let Some(blocked) = error.downcast_ref::<cli::OutputReplaceError>()
@@ -160,4 +188,23 @@ pub fn output_refusal(error: &anyhow::Error, extension: &str) -> Option<CallTool
         return None;
     };
     Some(invalid_arg("output", reason))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Error;
+
+    #[test]
+    fn only_a_system_error_about_the_path_blames_the_output() {
+        let output = Path::new("report.json");
+        let denied = if cfg!(windows) { 5 } else { 13 };
+        let disk_full = if cfg!(windows) { 112 } else { 28 };
+        let reason = output_io_reason(output, &Error::from_raw_os_error(denied)).unwrap();
+        assert!(reason.contains("cannot write 'report.json'"), "{reason}");
+        assert!(output_io_reason(output, &Error::from_raw_os_error(disk_full)).is_none());
+        // `open_lock_file` rewords its error like this.
+        let lock_file = Error::new(ErrorKind::PermissionDenied, "cannot open a lock file");
+        assert!(output_io_reason(output, &lock_file).is_none());
+    }
 }

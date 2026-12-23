@@ -2530,14 +2530,14 @@ async fn footprint_mismatch_drc_arguments_pass_served_schema_gate() {
     let body: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(
         body["error"]["kind"],
-        json!("handler_error"),
+        json!("plan_blocked"),
         "expected run_drc to pass schema and argument validation and reach kicad-cli spawn: {body}"
     );
     assert!(
-        body["error"]["reason"]
+        body["error"]["reasons"][0]
             .as_str()
             .unwrap_or_default()
-            .contains("Failed to spawn kicad-cli"),
+            .contains("kicad-cli was not found"),
         "expected run_drc to reach kicad-cli spawn after validating arguments: {body}"
     );
     assert_eq!(

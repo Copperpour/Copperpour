@@ -1225,8 +1225,9 @@ async fn served_drc_does_not_accept_changed_source_or_cli_failure_after_save() {
                 cli::test_support::write_script(
                     dir.path(),
                     "failing-drc",
-                    "#!/bin/sh\nexit 1\n",
-                    "@exit /b 1\r\n",
+                    // The exit code that is `malformed_file` without a save.
+                    "#!/bin/sh\nexit 3\n",
+                    "@exit /b 3\r\n",
                 )
             } else {
                 cli_that_replaces_board(dir.path())
@@ -1497,7 +1498,7 @@ async fn served_drc_refusals_do_not_capture_reports_and_unexpected_failures_do()
             refused["message"]
                 .as_str()
                 .unwrap()
-                .contains("DRC board not found")
+                .contains("Board not found")
         );
         assert!(!missing.exists());
         assert_eq!(reporter.list_pending(), captured);
@@ -1510,7 +1511,7 @@ async fn served_drc_refusals_do_not_capture_reports_and_unexpected_failures_do()
             refused["message"]
                 .as_str()
                 .unwrap()
-                .contains("requires a regular board file")
+                .contains("must name a regular file")
         );
         assert_eq!(reporter.list_pending(), captured);
 
@@ -1834,50 +1835,338 @@ async fn report_output_does_not_populate_a_dangling_drc_input() {
     }
 }
 
-#[cfg(all(unix, feature = "issue-reporting"))]
-#[tokio::test]
-async fn report_path_inspection_error_remains_reportable() {
-    use std::{io::ErrorKind, os::unix::fs::PermissionsExt};
+/// A kicad-cli that prints `diagnostic`, writes nothing and exits with `code`.
+#[cfg(feature = "issue-reporting")]
+fn cli_that_fails(dir: &Path, code: i32, diagnostic: &str) -> std::path::PathBuf {
+    cli::test_support::write_script(
+        dir,
+        &format!("failing-drc-{code}"),
+        &format!("#!/bin/sh\nprintf '%s\\n' '{diagnostic}' >&2\nexit {code}\n"),
+        &format!("@echo off\r\necho {diagnostic} 1>&2\r\nexit /b {code}\r\n"),
+    )
+}
 
+/// A name no file can have, on this system.
+#[cfg(feature = "issue-reporting")]
+fn impossible_name(extension: &str) -> String {
+    if cfg!(windows) {
+        format!("a?b.{extension}")
+    } else {
+        format!("{}.{extension}", "a".repeat(300))
+    }
+}
+
+#[cfg(feature = "issue-reporting")]
+#[tokio::test]
+async fn saved_drc_blames_the_board_it_cannot_open() {
+    for tool in ["run_drc", "get_drc_violations"] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("clock.kicad_pcb");
+        std::fs::write(&file, OLD).unwrap();
+        let executable = cli_fixture(dir.path(), &file);
+        let handler = handler("", &executable).await;
+        let reporter = isolated_reporter(&handler, dir.path());
+        let output = dir.path().join("report.json");
+        for (board, kind, diagnostic) in [
+            (
+                dir.path().join("no.kicad_pcb"),
+                "file_not_found",
+                "Board not found",
+            ),
+            (
+                file.join("no.kicad_pcb"),
+                "file_not_found",
+                "Board not found",
+            ),
+            (
+                dir.path().to_path_buf(),
+                "invalid_argument",
+                "must name a regular file",
+            ),
+            (
+                "bad\0name.kicad_pcb".into(),
+                "invalid_argument",
+                "cannot open",
+            ),
+            (
+                dir.path().join(impossible_name("kicad_pcb")),
+                "invalid_argument",
+                "Choose a shorter, valid filename",
+            ),
+        ] {
+            // The report path is checked against the board's files first.
+            for extra in [json!({}), json!({ "output": output })] {
+                let result = call_served(&handler, tool, &board, extra).await;
+                assert_eq!(result["isError"], true, "{result}");
+                assert_eq!(result["error"]["kind"], kind, "{result}");
+                if kind == "invalid_argument" {
+                    assert_eq!(result["error"]["field"], "board", "{result}");
+                }
+                let message = result["message"].as_str().unwrap();
+                assert!(message.contains(diagnostic), "{message}");
+                assert_eq!(result["outcome"]["status"], "failed", "{result}");
+            }
+        }
+        assert!(reporter.list_pending().is_empty());
+        assert!(!output.exists());
+        assert!(!file.with_extension("kicad_pcb.observed").exists());
+    }
+}
+
+#[cfg(feature = "issue-reporting")]
+#[tokio::test]
+async fn saved_drc_types_a_missing_cli_and_an_unloadable_board_and_reports_the_rest() {
+    for tool in ["run_drc", "get_drc_violations", "list_drc_exclusions"] {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("clock.kicad_pcb");
+        std::fs::write(&board, OLD).unwrap();
+        std::fs::write(
+            board.with_extension("kicad_pro"),
+            r#"{"board":{"design_settings":{"drc_exclusions":[]}}}"#,
+        )
+        .unwrap();
+
+        let absent = dir.path().join("no-such-kicad-cli");
+        let load = "Failed to load board: Expecting";
+        for (executable, kind, diagnostic) in [
+            (absent, "plan_blocked", "Install KiCad 10"),
+            (cli_that_fails(dir.path(), 3, load), "malformed_file", load),
+        ] {
+            let handler = handler("", &executable).await;
+            let reporter = isolated_reporter(&handler, dir.path());
+            let result = call_served(&handler, tool, &board, json!({})).await;
+            assert_eq!(result["isError"], true, "{tool}: {result}");
+            assert_eq!(result["error"]["kind"], kind, "{tool}: {result}");
+            let message = result["message"].as_str().unwrap();
+            assert!(message.contains(diagnostic), "{message}");
+            if kind == "malformed_file" {
+                assert_eq!(
+                    result["error"]["path"],
+                    copperpour_sexp::paths::display_path(&board)
+                );
+            }
+            assert!(reporter.list_pending().is_empty(), "{tool}: {result}");
+        }
+
+        // 4 is about the temporary report, not the caller's `output`.
+        for code in [1, 2, 4] {
+            let executable = cli_that_fails(dir.path(), code, "Something else");
+            let handler = handler("", &executable).await;
+            let store = tempfile::tempdir().unwrap();
+            let reporter = isolated_reporter(&handler, store.path());
+            let result = call_served(&handler, tool, &board, json!({})).await;
+            assert_eq!(result["error"]["kind"], "handler_error", "{result}");
+            let message = result["message"].as_str().unwrap();
+            assert!(message.contains("Something else"), "{message}");
+            let pending = reporter.list_pending();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].payload.tool.as_deref(), Some(tool));
+        }
+    }
+}
+
+#[cfg(feature = "issue-reporting")]
+#[tokio::test]
+async fn a_report_name_the_system_refuses_is_an_output_refusal_before_cli() {
     for tool in ["run_drc", "get_drc_violations"] {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("clock.kicad_pcb");
         std::fs::write(&board, OLD).unwrap();
         let executable = cli_fixture(dir.path(), &board);
+        let handler = handler("", &executable).await;
+        let reporter = isolated_reporter(&handler, dir.path());
+        let output = dir.path().join(impossible_name("json"));
+        let result = call_served(&handler, tool, &board, json!({ "output": output })).await;
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(result["error"]["kind"], "invalid_argument", "{result}");
+        assert_eq!(result["error"]["field"], "output");
+        let message = result["message"].as_str().unwrap();
+        for part in [
+            "cannot write",
+            "Choose a shorter, valid filename",
+            "No refill, save or CLI DRC was started",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+        assert_eq!(result["outcome"]["status"], "failed", "{result}");
+        assert!(reporter.list_pending().is_empty());
+        assert!(!board.with_extension("kicad_pcb.observed").exists());
+    }
+}
+
+/// The served result when DRC ran and only its report could not be written.
+#[cfg(feature = "issue-reporting")]
+async fn assert_unwritable_report(tool: &str, dir: &Path, output: &Path, advice: &str) {
+    let board = dir.join("clock.kicad_pcb");
+    for sync in [false, true] {
+        std::fs::write(&board, OLD).unwrap();
+        let executable = cli_fixture(dir, &board);
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let server = mock(&board, commands.clone(), "ok");
+        let handler = handler(server.address(), &executable).await;
+        let reporter = isolated_reporter(&handler, dir);
+        let result = call_served(
+            &handler,
+            tool,
+            &board,
+            json!({"output": output, "sync_live_board": sync}),
+        )
+        .await;
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(result["error"]["kind"], "invalid_argument", "{result}");
+        assert_eq!(result["error"]["field"], "output");
+        let message = result["message"].as_str().unwrap();
+        assert!(message.contains(advice), "{message}");
+        assert!(message.contains("CLI DRC completed"), "{message}");
+        assert_eq!(message.contains("Board synchronization"), sync, "{message}");
+        assert_eq!(result["report_publication"], "refused", "{result}");
+        assert_eq!(result["outcome"]["status"], "partial", "{result}");
+        assert_eq!(result["outcome"]["retry"]["safe"], !sync, "{result}");
+        assert_eq!(result["source_evidence"]["live_board_synced"], sync);
+        assert_snapshot_hash_matches_cli_input(&result, &board);
+        assert!(reporter.list_pending().is_empty());
+    }
+}
+
+#[cfg(all(windows, feature = "issue-reporting"))]
+#[tokio::test]
+async fn a_report_another_program_holds_is_an_output_refusal() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+
+    for tool in ["run_drc", "get_drc_violations"] {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("report.json");
+        std::fs::write(&output, "old report").unwrap();
+        let hold = |share| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(share)
+                .open(&output)
+                .unwrap()
+        };
+
+        let held = hold(FILE_SHARE_READ);
+        assert_unwritable_report(tool, dir.path(), &output, "that has the file open").await;
+        drop(held);
+
+        // Not even readable: refused before DRC starts.
+        let held = hold(0);
+        let board = dir.path().join("clock.kicad_pcb");
+        let _ = std::fs::remove_file(board.with_extension("kicad_pcb.observed"));
+        let executable = cli_fixture(dir.path(), &board);
+        let result = call(tool, &board, "", &executable, json!({ "output": output })).await;
+        assert_eq!(result["error"]["kind"], "invalid_argument", "{result}");
+        assert_eq!(result["error"]["field"], "output");
+        let message = result["message"].as_str().unwrap();
+        assert!(message.contains("Close the program"), "{message}");
+        assert!(!board.with_extension("kicad_pcb.observed").exists());
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "old report");
+    }
+}
+
+#[cfg(all(unix, feature = "issue-reporting"))]
+#[tokio::test]
+async fn permissions_on_the_board_and_the_report_path_are_refusals() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    for tool in ["run_drc", "get_drc_violations"] {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("clock.kicad_pcb");
+        std::fs::write(&board, OLD).unwrap();
+        mode(&board, 0o000);
+        // Privileged runners bypass mode bits. Credit only an actual OS refusal.
+        if std::fs::read(&board).is_ok() {
+            eprintln!("permission witness unavailable: mode bits did not prevent reading");
+            return;
+        }
+        let executable = cli_fixture(dir.path(), &board);
+        let handler = handler("", &executable).await;
+        let reporter = isolated_reporter(&handler, dir.path());
+        let result = call_served(&handler, tool, &board, json!({})).await;
+        mode(&board, 0o644);
+        assert_eq!(result["error"]["kind"], "plan_blocked", "{result}");
+        let message = result["message"].as_str().unwrap();
+        assert!(message.contains("Grant read access"), "{message}");
+
         let parent = dir.path().join("unsearchable");
         std::fs::create_dir(&parent).unwrap();
         let output = parent.join("report.json");
-        let handler = handler("", &executable).await;
-        let reporter = isolated_reporter(&handler, dir.path());
-        let original = std::fs::metadata(&parent).unwrap().permissions();
-        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let error = output.canonicalize().unwrap_err();
-        // Privileged runners bypass mode bits. Credit only an actual OS refusal.
-        if error.kind() != ErrorKind::PermissionDenied {
-            std::fs::set_permissions(&parent, original).unwrap();
-            eprintln!("report-path I/O witness unavailable: {error}");
-            return;
-        }
-        let result = call_served(&handler, tool, &board, json!({"output":output})).await;
-        std::fs::set_permissions(&parent, original).unwrap();
+        mode(&parent, 0o000);
+        let result = call_served(&handler, tool, &board, json!({ "output": output })).await;
         assert_eq!(result["isError"], true, "{result}");
-        assert_eq!(result["error"]["kind"], "handler_error");
+        assert_eq!(result["error"]["kind"], "invalid_argument", "{result}");
+        assert_eq!(result["error"]["field"], "output");
         let message = result["message"].as_str().unwrap();
-        assert!(
-            message.contains("could not resolve DRC report destination"),
-            "{message}"
-        );
-        assert!(message.contains(&error.to_string()), "{message}");
-        let pending = reporter.list_pending();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].count, 1);
-        assert_eq!(pending[0].payload.tool.as_deref(), Some(tool));
-        assert_eq!(
-            pending[0].payload.error_kind.as_deref(),
-            Some("handler_error")
-        );
-        assert!(!output.exists());
+        for part in [
+            "writable directory",
+            "No refill, save or CLI DRC was started",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+        assert!(reporter.list_pending().is_empty());
         assert!(!board.with_extension("kicad_pcb.observed").exists());
+
+        mode(&parent, 0o555);
+        assert_unwritable_report(tool, dir.path(), &output, "writable directory").await;
+        mode(&parent, 0o755);
+        assert!(!output.exists());
+    }
+}
+
+/// An error that does not say `output` is at fault: a link loop, and one of
+/// the board's own files that cannot be resolved.
+#[cfg(all(unix, feature = "issue-reporting"))]
+#[tokio::test]
+async fn report_path_inspection_error_remains_reportable() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    for tool in ["run_drc", "get_drc_violations"] {
+        for input_fault in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = dir.path().join("clock.kicad_pcb");
+            std::fs::write(&board, OLD).unwrap();
+            let executable = cli_fixture(dir.path(), &board);
+            let parent = dir.path().join("unsearchable");
+            std::fs::create_dir(&parent).unwrap();
+            let (output, expected) = if input_fault {
+                symlink(parent.join("rules"), board.with_extension("kicad_dru")).unwrap();
+                std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+                if std::fs::read_dir(&parent).is_ok() {
+                    eprintln!("input witness unavailable: mode bits did not prevent reading");
+                    continue;
+                }
+                (
+                    dir.path().join("report.json"),
+                    "could not resolve DRC input",
+                )
+            } else {
+                let output = dir.path().join("loop.json");
+                symlink(&output, &output).unwrap();
+                (output, "could not resolve DRC report destination")
+            };
+            let handler = handler("", &executable).await;
+            let reporter = isolated_reporter(&handler, dir.path());
+            let result = call_served(&handler, tool, &board, json!({ "output": output })).await;
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(result["isError"], true, "{result}");
+            assert_eq!(result["error"]["kind"], "handler_error", "{result}");
+            let message = result["message"].as_str().unwrap();
+            assert!(message.contains(expected), "{message}");
+            let pending = reporter.list_pending();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].count, 1);
+            assert_eq!(pending[0].payload.tool.as_deref(), Some(tool));
+            assert_eq!(
+                pending[0].payload.error_kind.as_deref(),
+                Some("handler_error")
+            );
+            assert!(!board.with_extension("kicad_pcb.observed").exists());
+        }
     }
 }
 

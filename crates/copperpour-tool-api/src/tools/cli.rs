@@ -630,12 +630,17 @@ pub struct OutputReplaceError {
 
 impl OutputReplaceError {
     /// Whether another program holds the file, or its permissions forbid the
-    /// move. Rust has no `ErrorKind` for a Windows sharing violation.
+    /// move.
     pub fn is_held_or_denied(&self) -> bool {
-        const ERROR_SHARING_VIOLATION: i32 = 32;
-        self.cause.kind() == std::io::ErrorKind::PermissionDenied
-            || (cfg!(windows) && self.cause.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+        self.cause.kind() == std::io::ErrorKind::PermissionDenied || is_held(&self.cause)
     }
+}
+
+/// Whether another program holds the file open, on Windows. Rust has no
+/// `ErrorKind` for a sharing violation.
+pub(super) fn is_held(error: &std::io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    cfg!(windows) && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
 }
 
 fn ensure_file_destination(destination: &Path, artifact: &str) -> Result<()> {

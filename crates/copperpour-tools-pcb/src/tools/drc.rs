@@ -7,6 +7,7 @@ use super::{
 use crate::hex::sha256_hex;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::outcome::{self, OutcomeStatus};
+use crate::tools::cli_refusal::{CliInput, output_io_reason};
 use anyhow::Context;
 use copperpour_ipc::{
     IpcFailure, client::KiCadIpcClient, proto::kiapi::common::types::DocumentSpecifier,
@@ -213,9 +214,16 @@ impl ReportDestination {
         for input in &self.inputs {
             // An unresolvable input (for example a dangling link) cannot
             // prove that publication would leave it untouched.
+            // An error here is about the input: it must not read as one about
+            // `output`.
+            let resolved = resolve_report_path(input).map_err(|error| {
+                std::io::Error::other(format!(
+                    "could not resolve DRC input {}: {error}",
+                    input.display()
+                ))
+            })?;
             if intersects_input(&self.path, input)
-                || resolve_report_path(input)?
-                    .is_none_or(|resolved| intersects_input(&self.resolved, &resolved))
+                || resolved.is_none_or(|resolved| intersects_input(&self.resolved, &resolved))
             {
                 return Ok(false);
             }
@@ -385,6 +393,31 @@ fn handler_error(error: &anyhow::Error) -> CallToolResult {
     )
 }
 
+/// The saved board as kicad-cli's input.
+fn saved_board(board: &Path) -> CliInput<'_> {
+    CliInput {
+        path: board,
+        field: "board",
+        operation: "saved_file_drc",
+    }
+}
+
+/// The refusal for a `board` that cannot be opened, when that is why a step
+/// failed.
+fn board_refusal(board: &Path) -> Option<CallToolResult> {
+    saved_board(board).open_refusal().ok().flatten()
+}
+
+fn unsafe_destination() -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::InvalidArgument {
+            field: "output".into(),
+            reason: "destination overlaps a DRC input, is a directory, or the destination or an input cannot be resolved safely".into(),
+        },
+        "Choose a writable report file path. No refill, save or CLI DRC was started.",
+    )
+}
+
 fn report_write_failure(
     body: &Value,
     board: &Path,
@@ -420,6 +453,25 @@ fn report_write_failure(
                 paths: vec![output.into()],
             },
             "The DRC report destination changed or overlaps a DRC input. No report was published. Choose a safe output path; do not repeat live refill or save to recover the report.",
+        )
+    } else if let Some(reason) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .and_then(|io| output_io_reason(Path::new(output), io))
+    {
+        let completed = if body["live_board_synced"] == true {
+            "Board synchronization and CLI DRC completed"
+        } else {
+            "CLI DRC completed"
+        };
+        CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: "output".into(),
+                reason: reason.clone(),
+            },
+            format!(
+                "{completed}, but the report was not published: {reason} Do not repeat live refill or save to recover the report."
+            ),
         )
     } else if body["live_board_synced"] == true {
         CallToolResult::error_kind(
@@ -593,16 +645,29 @@ pub(crate) async fn serve(
     let destination = if let Some(output) = output {
         match ReportDestination::new(Path::new(output), &board) {
             Ok(Some(destination)) => Some(destination),
-            Ok(None) => return Ok(failed(CallToolResult::error_kind(
-                ToolErrorKind::InvalidArgument {
-                    field: "output".into(),
-                    reason: "destination overlaps a DRC input, is a directory, or the destination or an input cannot be resolved safely".into(),
-                },
-                "Choose a writable report file path. No refill, save or CLI DRC was started.",
-            ))),
-            Err(error) => return Ok(failed(handler_error(
-                &anyhow::Error::new(error).context(format!("could not resolve DRC report destination {output}")),
-            ))),
+            Ok(None) => {
+                let refusal = board_refusal(&board);
+                return Ok(failed(refusal.unwrap_or_else(unsafe_destination)));
+            }
+            Err(error) => {
+                let refusal = board_refusal(&board).or_else(|| {
+                    let reason = output_io_reason(Path::new(output), &error)?;
+                    let message = format!("{reason} No refill, save or CLI DRC was started.");
+                    Some(CallToolResult::error_kind(
+                        ToolErrorKind::InvalidArgument {
+                            field: "output".into(),
+                            reason,
+                        },
+                        message,
+                    ))
+                });
+                return Ok(failed(refusal.unwrap_or_else(|| {
+                    handler_error(
+                        &anyhow::Error::new(error)
+                            .context(format!("could not resolve DRC report destination {output}")),
+                    )
+                })));
+            }
         }
     } else {
         None
@@ -852,18 +917,11 @@ pub(crate) async fn run_check(
     } else {
         match read_snapshot(board).await {
             Ok(snapshot) => snapshot,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Err(CallToolResult::error_kind(
-                    ToolErrorKind::file_not_found(board),
-                    format!("DRC board not found: '{}'", board.display()),
-                )));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
-                return Ok(Err(invalid_arg("board", error.to_string())));
-            }
             Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("could not read DRC board {}", board.display()));
+                return board_refusal(board).map(Err).ok_or_else(|| {
+                    anyhow::Error::new(error)
+                        .context(format!("could not read DRC board {}", board.display()))
+                });
             }
         }
     };
@@ -888,7 +946,12 @@ pub(crate) async fn run_check(
                 refill,
             )));
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            return saved_board(board)
+                .cli_refusal(error.as_ref(), &ctx.config.kicad_cli)
+                .map(Err)
+                .ok_or(error);
+        }
     };
     let source_problem = match read_snapshot(board).await {
         Ok(current) if current == saved_snapshot => None,
