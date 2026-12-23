@@ -3,9 +3,12 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::board_source::{self, BoardSource};
+use crate::tools::pcb_board::{BoardWrite, attempt_ipc_write_in};
 use crate::tools::{
     ToolContext, get_path, invalid_arg, opt_f64, opt_positive_f64, opt_str, require_str,
 };
+use copperpour_ipc::builders::{mm_to_nm, nm_to_mm, vec2};
+use copperpour_ipc::proto::kiapi::common::project::{NetClass, NetClassBoardSettings};
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::Path;
@@ -28,6 +31,18 @@ fn project_settings_path(board_path: &std::path::Path) -> std::path::PathBuf {
     board_path.with_extension("kicad_pro")
 }
 
+fn missing_project_file(pro: &Path) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::file_not_found(pro),
+        format!(
+            "No project file at {} — net classes live in the .kicad_pro since KiCad 7, \
+             and a class written anywhere else is never read. Create the project \
+             (KiCad: File > Save a Copy, or place the board inside a project) and retry.",
+            pro.display()
+        ),
+    )
+}
+
 /// Load the project JSON, refusing (rather than inventing a file KiCad never
 /// reads) when it is absent.
 ///
@@ -37,15 +52,7 @@ fn load_project_settings(
 ) -> anyhow::Result<Result<(std::path::PathBuf, String, serde_json::Value), CallToolResult>> {
     let pro = project_settings_path(board_path);
     if !pro.exists() {
-        return Ok(Err(CallToolResult::error_kind(
-            ToolErrorKind::file_not_found(&pro),
-            format!(
-                "No project file at {} — net classes live in the .kicad_pro since KiCad 7, \
-             and a class written anywhere else is never read. Create the project \
-             (KiCad: File > Save a Copy, or place the board inside a project) and retry.",
-                pro.display()
-            ),
-        )));
+        return Ok(Err(missing_project_file(&pro)));
     }
     let text = std::fs::read_to_string(&pro)?;
     let settings: serde_json::Value = serde_json::from_str(&text)
@@ -110,6 +117,209 @@ fn kicad_default_class() -> serde_json::Value {
     })
 }
 
+/// A class as KiCad's API holds it, in the project file's keys and
+/// millimetres: its name, its priority and those of [`NETCLASS_FIELDS`] it
+/// sets. KiCad keeps a via's size on its first copper layer and its drill on
+/// the stack (`NETCLASS::Deserialize`, `common/netclass.cpp` in 10.0.8).
+fn class_from_kicad(class: &NetClass) -> serde_json::Value {
+    let mut stored = json!({ "name": class.name });
+    if let Some(priority) = class.priority {
+        stored["priority"] = json!(priority);
+    }
+    let Some(board) = class.board.as_ref() else {
+        return stored;
+    };
+    for (key, distance) in [
+        ("clearance", &board.clearance),
+        ("track_width", &board.track_width),
+        ("diff_pair_width", &board.diff_pair_track_width),
+        ("diff_pair_gap", &board.diff_pair_gap),
+        ("diff_pair_via_gap", &board.diff_pair_via_gap),
+    ] {
+        if let Some(distance) = distance {
+            stored[key] = json!(nm_to_mm(distance.value_nm));
+        }
+    }
+    if let Some(stack) = &board.via_stack {
+        if let Some(size) = stack.copper_layers.first().and_then(|layer| layer.size) {
+            stored["via_diameter"] = json!(nm_to_mm(size.x_nm));
+        }
+        if let Some(drill) = stack.drill.as_ref().and_then(|drill| drill.diameter) {
+            stored["via_drill"] = json!(nm_to_mm(drill.x_nm));
+        }
+    }
+    stored
+}
+
+/// [`class_from_kicad`] reversed, for `SetNetClasses`. It carries the
+/// priority, which KiCad replaces even when it is absent.
+fn class_to_kicad(class: &serde_json::Value) -> NetClass {
+    use copperpour_ipc::proto::kiapi::board::types as board;
+    let distance = |key: &str| {
+        class[key]
+            .as_f64()
+            .map(|mm| copperpour_ipc::proto::kiapi::common::types::Distance {
+                value_nm: mm_to_nm(mm),
+            })
+    };
+    let (diameter, drill) = (class["via_diameter"].as_f64(), class["via_drill"].as_f64());
+    let via_stack = (diameter.is_some() || drill.is_some()).then(|| board::PadStack {
+        copper_layers: diameter
+            .map(|mm| board::PadStackLayer {
+                layer: board::BoardLayer::BlFCu as i32,
+                shape: board::PadStackShape::PssCircle as i32,
+                size: Some(vec2(mm, mm)),
+                ..Default::default()
+            })
+            .into_iter()
+            .collect(),
+        drill: drill.map(|mm| board::DrillProperties {
+            diameter: Some(vec2(mm, mm)),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    NetClass {
+        name: class["name"].as_str().unwrap_or_default().to_string(),
+        priority: class["priority"]
+            .as_i64()
+            .and_then(|priority| i32::try_from(priority).ok()),
+        board: Some(NetClassBoardSettings {
+            clearance: distance("clearance"),
+            track_width: distance("track_width"),
+            diff_pair_track_width: distance("diff_pair_width"),
+            diff_pair_gap: distance("diff_pair_gap"),
+            diff_pair_via_gap: distance("diff_pair_via_gap"),
+            via_stack,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// What KiCad did with a netclass change on a board it holds.
+enum NetclassIpcOutcome {
+    /// A fresh read returned the class as intended; `changed` is false when
+    /// it already held it and nothing was sent.
+    Applied {
+        stored: serde_json::Value,
+        updated: bool,
+        changed: bool,
+    },
+    /// Copperpour refused before sending anything.
+    Refused(CallToolResult),
+    /// KiCad accepted the change, but a fresh read did not return it, or failed.
+    Uncertain { reason: String },
+}
+
+/// The change [`handle_create_netclass`] makes in the project file, made in
+/// the project KiCad holds: the same class, the same defaults on creation,
+/// the same refusals, with KiCad's classes in place of the file's.
+fn set_netclass_over_ipc(
+    client: &copperpour_ipc::client::KiCadIpcClient,
+    board_path: &Path,
+    name: &str,
+    args: &serde_json::Value,
+) -> anyhow::Result<NetclassIpcOutcome> {
+    // The file write completes a Default left incomplete, and KiCad 10 reads
+    // neither its microvia sizes nor its line style from `SetNetClasses`
+    // (`NETCLASS::Deserialize`), so that repair cannot be made here.
+    if name == DEFAULT_CLASS_NAME {
+        return Ok(NetclassIpcOutcome::Refused(CallToolResult::error_kind(
+            ToolErrorKind::Conflict {
+                paths: vec![board_path.display().to_string()],
+            },
+            "KiCad currently holds this board open, and this tool changes the Default netclass \
+             only in the project file, which KiCad would overwrite on its next save: that write \
+             completes a Default left incomplete, and KiCad 10 reads neither its microvia sizes \
+             nor its line style from its API. Close the board in KiCad and retry, or change the \
+             Default in Board Setup.",
+        )));
+    }
+    let classes: Vec<serde_json::Value> = client
+        .get_net_classes()?
+        .iter()
+        .map(class_from_kicad)
+        .collect();
+    let existing = classes.iter().find(|c| c["name"] == json!(name)).cloned();
+    let mut intended = existing
+        .clone()
+        .unwrap_or_else(|| json!({ "name": name, "priority": -1 }));
+    for (key, arg, default) in NETCLASS_FIELDS {
+        let value = match existing {
+            Some(_) => opt_f64(args, arg),
+            None => opt_f64(args, arg).or(default),
+        };
+        if let Some(value) = value {
+            // KiCad keeps whole nanometres.
+            intended[key] = json!(nm_to_mm(mm_to_nm(value)));
+        }
+    }
+    if let Some(refusal) = refuse_impossible_dimensions(&intended, &effective_default(&classes)) {
+        return Ok(NetclassIpcOutcome::Refused(refusal));
+    }
+    if existing.as_ref() == Some(&intended) {
+        return Ok(NetclassIpcOutcome::Applied {
+            stored: intended,
+            updated: true,
+            changed: false,
+        });
+    }
+    client.merge_net_classes(vec![class_to_kicad(&intended)])?;
+    Ok(match client.get_net_classes() {
+        Ok(after) => match after
+            .iter()
+            .map(class_from_kicad)
+            .find(|c| c["name"] == json!(name))
+        {
+            Some(stored) if stored == intended => NetclassIpcOutcome::Applied {
+                stored,
+                updated: existing.is_some(),
+                changed: true,
+            },
+            Some(stored) => NetclassIpcOutcome::Uncertain {
+                reason: format!("KiCad's class reads back as {stored}, not {intended}"),
+            },
+            None => NetclassIpcOutcome::Uncertain {
+                reason: format!("KiCad's classes read back without '{name}'"),
+            },
+        },
+        Err(error) => NetclassIpcOutcome::Uncertain {
+            reason: format!("the classes could not be read back: {error:#}"),
+        },
+    })
+}
+
+/// The answer to a class KiCad holds as intended, in the file road's keys.
+fn applied_in_kicad(
+    name: &str,
+    pro: &Path,
+    stored: &serde_json::Value,
+    updated: bool,
+    changed: bool,
+) -> CallToolResult {
+    let note = if changed {
+        "KiCad holds the class and writes it to the project file when it saves the board or \
+         the PCB Editor closes; until then get_netclasses, which reads that file, does not \
+         show the change. assign_net_to_class needs the board closed."
+    } else {
+        "KiCad already holds the class with these values; nothing was sent."
+    };
+    CallToolResult::json(&json!({
+        "created_netclass": name,
+        "updated_existing": updated,
+        "is_default": false,
+        "clearance": stored["clearance"], "trace_width": stored["track_width"],
+        "via_drill": stored["via_drill"], "via_diameter": stored["via_diameter"],
+        "diff_pair_width": stored["diff_pair_width"], "diff_pair_gap": stored["diff_pair_gap"],
+        "diff_pair_via_gap": stored["diff_pair_via_gap"],
+        "file": pro.display().to_string(),
+        "source": "ipc",
+        "saved": false,
+        "note": note
+    }))
+}
+
 pub(super) async fn handle_create_netclass(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
@@ -127,7 +337,46 @@ pub(super) async fn handle_create_netclass(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    if let Some(refusal) = refuse_while_kicad_holds_the_project(ctx, &board_path).await? {
+    // On both roads: pcbnew writes the classes it holds into the project file
+    // on closing only when that file exists (`pcbnew_config.cpp:191`, 10.0.8).
+    let pro = project_settings_path(&board_path);
+    if !pro.exists() {
+        return Ok(missing_project_file(&pro));
+    }
+    let live = (board_path.clone(), name.clone(), args.clone());
+    let write = attempt_ipc_write_in(ctx, &board_path, "netclass change", move |client, _| {
+        set_netclass_over_ipc(client, &live.0, &live.1, &live.2)
+    });
+    let fallback = match write.await? {
+        BoardWrite::Ipc(NetclassIpcOutcome::Applied {
+            stored,
+            updated,
+            changed,
+        }) => return Ok(applied_in_kicad(&name, &pro, &stored, updated, changed)),
+        BoardWrite::Ipc(NetclassIpcOutcome::Refused(refusal)) | BoardWrite::Refused(refusal) => {
+            return Ok(refusal);
+        }
+        BoardWrite::Ipc(NetclassIpcOutcome::Uncertain { reason }) => {
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::MutationOutcomeUncertain {
+                    operation: "create_netclass".to_string(),
+                    path: pro.display().to_string(),
+                    reason: reason.clone(),
+                },
+                format!(
+                    "KiCad accepted the change to netclass '{name}', but {reason}. Inspect the \
+                     class in KiCad's Board Setup before retrying."
+                ),
+            ));
+        }
+        BoardWrite::File(reason) => reason,
+    };
+    // KiCad is unreachable here, or its PCB Editor holds another board, and
+    // an Eeschema may still hold this project: it rewrites the project file
+    // from its own copy when it saves (mixelpixx/Konnect#804).
+    if let Some(refusal) =
+        crate::tools::pcb_board::refuse_if_project_locked_by_kicad(&pro, "netclass change")
+    {
         return Ok(refusal);
     }
     // Only the Default must be complete. Every other class may stay sparse.
@@ -257,6 +506,9 @@ pub(super) async fn handle_create_netclass(
         "diff_pair_width": stored["diff_pair_width"], "diff_pair_gap": stored["diff_pair_gap"],
         "diff_pair_via_gap": stored["diff_pair_via_gap"],
         "file": pro.display().to_string(),
+        "source": "file",
+        "saved": true,
+        "fallback_reason": fallback.evidence(),
         "note": note
     })))
 }

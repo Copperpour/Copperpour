@@ -2,8 +2,8 @@
 //! copper pour and netclass tools here are served in `autorouting`, `pcb_zones`
 //! and `pcb_rules`.
 //!
-//! Routing operations use the KiCAD IPC API; `add_net`, `create_netclass`, and
-//! `add_copper_pour` use S-expression file manipulation.
+//! Routing operations use the KiCAD IPC API; `add_net` and `add_copper_pour`
+//! use S-expression file manipulation.
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
@@ -384,12 +384,15 @@ pub(super) fn netclass_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>
     vec![
         tool!(
             "create_netclass",
-            "Create or update a netclass in the project's design rules. Writes \
-             net_settings in the sibling .kicad_pro (where KiCad keeps netclasses \
-             since v7); the board file is never touched. Requires the project file \
-             to exist. Refuses while KiCad holds the board or the project (its \
-             ~<project>.kicad_pro.lck), because pcbnew and Eeschema rewrite the project \
-             file from their own copy when they save. An update changes only \
+            "Create or update a netclass in the project's design rules. Sets it in \
+             the project KiCad holds open with this board, unsaved ('source': 'ipc'); \
+             KiCad writes it to the .kicad_pro when it saves the board or the PCB \
+             Editor closes. Otherwise writes net_settings in the sibling .kicad_pro \
+             (where KiCad keeps netclasses since v7). The board file is never touched. \
+             Requires the project file to exist. Refuses that write while a KiCad \
+             program holds the project (its ~<project>.kicad_pro.lck), because Eeschema \
+             rewrites the project file from its own copy when it saves, and refuses \
+             'Default' while KiCad holds the board. An update changes only \
              the settings you name. Writes nothing when the class would end up \
              with a track width of zero or less, a negative clearance, or a via \
              drill not smaller than its via diameter, counting the values it \
@@ -421,7 +424,7 @@ pub(super) fn netclass_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>
             }),
             |args, ctx| async move { handle_create_netclass(args, ctx).await }
         )
-        .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly),
+        .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
         tool!(
             "get_netclasses",
             "Read every netclass in the project's design rules, with its settings, \

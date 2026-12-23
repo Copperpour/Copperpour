@@ -7,6 +7,8 @@ use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
 use crate::tools::pcb_board::board_mock::spawn_kicad_holding_boards;
+use copperpour_ipc::proto::kiapi::common::commands::{NetClassesResponse, SetNetClasses};
+use copperpour_ipc::proto::kiapi::common::project::{NetClass, NetClassBoardSettings};
 
 use copperpour_tool_api::test_support::{ctx_talking_to, test_ctx};
 
@@ -377,6 +379,30 @@ async fn a_call_that_changes_nothing_leaves_the_project_file_untouched() {
     assert_ne!(std::fs::read_to_string(&pro).unwrap(), compact);
 }
 
+/// While a KiCad program holds the project, the file may be older than what
+/// KiCad holds, so even a call that would change nothing is refused before
+/// it answers from the file.
+#[tokio::test]
+async fn a_call_that_changes_nothing_is_refused_while_kicad_holds_the_project() {
+    let (dir, board) = fixture(true);
+    let made = create(&board, json!({ "name": "HV", "trace_width": 0.5 })).await;
+    assert!(!made.is_error, "{}", text_of(&made));
+    std::fs::write(
+        dir.path().join("~demo.kicad_pro.lck"),
+        r#"{"hostname":"HOST","username":"user"}"#,
+    )
+    .unwrap();
+
+    let result = create(&board, json!({ "name": "HV", "trace_width": 0.5 })).await;
+
+    let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+    assert_eq!(body["error"]["kind"], "unsafe_file_fallback", "{body}");
+    assert_eq!(
+        body["error"]["reason"], "kicad_project_lock_present",
+        "{body}"
+    );
+}
+
 /// A new class still gets the documented defaults for whatever the caller
 /// leaves out — the fix above must not turn creation into a partial class.
 #[tokio::test]
@@ -501,30 +527,24 @@ async fn differential_pair_settings_out_of_bounds_are_refused_by_name() {
             let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
             assert_eq!(body["error"]["field"], json!(field), "{field} / {value}");
         }
-        let kicad = spawn_kicad_holding_boards(&[&board], |_| None);
-        let held = ctx_talking_to(kicad.address());
-        let guarded = handle_create_netclass(
-            &json!({ "board": board.to_str().unwrap(), "name": "USB", field: 0.2 }),
-            &held,
-        )
-        .await
-        .unwrap();
-        assert!(
-            text_of(&guarded).contains("holds this board open"),
-            "the mock KiCad holds the board: {}",
-            text_of(&guarded)
-        );
-        let direct = handle_create_netclass(
-            &json!({ "board": board.to_str().unwrap(), "name": "USB", field: 0 }),
-            &held,
-        )
-        .await
-        .unwrap();
+        let kicad = kicad_holding_classes(&board, vec![kicad_default()], true);
+        let direct = create_live(&kicad, &board, json!({ "name": "USB", field: 0 })).await;
         assert_eq!(
             crate::mcp::error::extract_error_kind(&direct).as_deref(),
             Some("invalid_argument"),
             "a direct call with {field} 0, KiCad holding the board: {}",
             text_of(&direct)
+        );
+        assert!(
+            kicad.sets.lock().unwrap().is_empty(),
+            "{field} 0 reached KiCad"
+        );
+        let held = create_live(&kicad, &board, json!({ "name": "USB", field: 0.2 })).await;
+        assert!(!held.is_error, "{}", text_of(&held));
+        assert_eq!(
+            kicad.sets.lock().unwrap().len(),
+            1,
+            "{field} 0.2 reached KiCad"
         );
     }
     assert_eq!(std::fs::read_to_string(&pro).unwrap(), before);
@@ -757,6 +777,510 @@ async fn updating_a_kicad_written_project_changes_only_the_value_named() {
     usb["diff_pair_gap"] = json!(0.15);
     assert_eq!(after, before);
     assert_eq!(std::fs::read(&board).unwrap(), board_bytes);
+}
+
+fn distance(mm: f64) -> Option<copperpour_ipc::proto::kiapi::common::types::Distance> {
+    Some(copperpour_ipc::proto::kiapi::common::types::Distance {
+        value_nm: (mm * 1e6).round() as i64,
+    })
+}
+
+/// A class as KiCad 10.0.8 serializes it (`NETCLASS::Serialize`): the via's
+/// size on one copper layer, its drill on the stack.
+fn kicad_class(name: &str, priority: i32, board: NetClassBoardSettings) -> NetClass {
+    NetClass {
+        name: name.into(),
+        priority: Some(priority),
+        board: Some(board),
+        ..Default::default()
+    }
+}
+
+fn kicad_via(
+    diameter: f64,
+    drill: f64,
+) -> Option<copperpour_ipc::proto::kiapi::board::types::PadStack> {
+    use copperpour_ipc::proto::kiapi::board::types as board;
+    let vector = |mm: f64| {
+        let nm = (mm * 1e6).round() as i64;
+        Some(copperpour_ipc::proto::kiapi::common::types::Vector2 { x_nm: nm, y_nm: nm })
+    };
+    Some(board::PadStack {
+        copper_layers: vec![board::PadStackLayer {
+            layer: board::BoardLayer::BlFCu as i32,
+            shape: board::PadStackShape::PssCircle as i32,
+            size: vector(diameter),
+            ..Default::default()
+        }],
+        drill: Some(board::DrillProperties {
+            diameter: vector(drill),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
+/// KiCad's own Default, as `GetNetClasses` answers it.
+fn kicad_default() -> NetClass {
+    kicad_class(
+        "Default",
+        i32::MAX,
+        NetClassBoardSettings {
+            clearance: distance(0.2),
+            track_width: distance(0.2),
+            diff_pair_track_width: distance(0.2),
+            diff_pair_gap: distance(0.25),
+            diff_pair_via_gap: distance(0.25),
+            via_stack: kicad_via(0.6, 0.3),
+            ..Default::default()
+        },
+    )
+}
+
+/// `USB` holding its own differential-pair values, at priority 3.
+fn kicad_usb() -> NetClass {
+    kicad_class(
+        "USB",
+        3,
+        NetClassBoardSettings {
+            clearance: distance(0.2),
+            diff_pair_track_width: distance(0.18),
+            diff_pair_gap: distance(0.15),
+            diff_pair_via_gap: distance(0.3),
+            ..Default::default()
+        },
+    )
+}
+
+/// A KiCad holding the board, whose project holds some classes, and every
+/// `SetNetClasses` it was sent.
+struct LiveProject {
+    server: crate::test_support::MockIpcServer,
+    classes: std::sync::Arc<std::sync::Mutex<Vec<NetClass>>>,
+    sets: std::sync::Arc<std::sync::Mutex<Vec<SetNetClasses>>>,
+}
+
+/// As KiCad 10.0.8 merges a class it is sent into one it holds
+/// (`NETCLASS::Deserialize`, `common/netclass.cpp:214-273`): each value sent
+/// replaces the one held, a value not sent is kept, and the priority is
+/// replaced even when none is sent, by 0.
+fn kicad_merge(held: &mut NetClass, sent: &NetClass) {
+    held.priority = Some(sent.priority.unwrap_or(0));
+    let (Some(sent), held) = (
+        sent.board.as_ref(),
+        held.board.get_or_insert_with(Default::default),
+    ) else {
+        return;
+    };
+    for (held, sent) in [
+        (&mut held.clearance, &sent.clearance),
+        (&mut held.track_width, &sent.track_width),
+        (&mut held.diff_pair_track_width, &sent.diff_pair_track_width),
+        (&mut held.diff_pair_gap, &sent.diff_pair_gap),
+        (&mut held.diff_pair_via_gap, &sent.diff_pair_via_gap),
+    ] {
+        if sent.is_some() {
+            *held = *sent;
+        }
+    }
+    if let Some(stack) = &sent.via_stack {
+        let held = held.via_stack.get_or_insert_with(Default::default);
+        if !stack.copper_layers.is_empty() {
+            held.copper_layers = stack.copper_layers.clone();
+        }
+        if stack.drill.is_some() {
+            held.drill = stack.drill;
+        }
+    }
+}
+
+/// [`LiveProject`] holding `board`. It answers `GetNetClasses` with the
+/// classes it holds and merges each `SetNetClasses` into them by name, as
+/// `handleSetNetClasses` does; with `keep` false it takes the request and
+/// keeps nothing of it.
+fn kicad_holding_classes(board: &Path, classes: Vec<NetClass>, keep: bool) -> LiveProject {
+    use copperpour_ipc::builders::pack_any;
+    use prost::Message;
+    let classes = std::sync::Arc::new(std::sync::Mutex::new(classes));
+    let sets = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (held, log) = (classes.clone(), sets.clone());
+    let server = spawn_kicad_holding_boards(&[board], move |command| {
+        match command.type_url.rsplit('.').next().unwrap_or_default() {
+            "GetNetClasses" => Some(pack_any(
+                &NetClassesResponse {
+                    net_classes: held.lock().unwrap().clone(),
+                },
+                "kiapi.common.commands.NetClassesResponse",
+            )),
+            "SetNetClasses" => {
+                let request = SetNetClasses::decode(command.value.as_slice()).unwrap();
+                if keep {
+                    let mut held = held.lock().unwrap();
+                    for sent in &request.net_classes {
+                        match held.iter_mut().find(|class| class.name == sent.name) {
+                            Some(class) => kicad_merge(class, sent),
+                            None => {
+                                let mut class = NetClass {
+                                    name: sent.name.clone(),
+                                    ..Default::default()
+                                };
+                                kicad_merge(&mut class, sent);
+                                held.push(class);
+                            }
+                        }
+                    }
+                }
+                log.lock().unwrap().push(request);
+                None
+            }
+            _ => None,
+        }
+    });
+    LiveProject {
+        server,
+        classes,
+        sets,
+    }
+}
+
+async fn create_live(kicad: &LiveProject, board: &Path, args: serde_json::Value) -> CallToolResult {
+    let mut args = args;
+    args["board"] = json!(board.to_str().unwrap());
+    handle_create_netclass(&args, &ctx_talking_to(kicad.server.address()))
+        .await
+        .unwrap()
+}
+
+/// A new class on a board KiCad holds is set in KiCad's project with the
+/// creation defaults and read back; neither file changes.
+#[tokio::test]
+async fn a_new_class_is_set_in_the_project_kicad_holds_and_neither_file_changes() {
+    let (_dir, board) = kicad_fixture();
+    let pro = std::fs::read(board.with_extension("kicad_pro")).unwrap();
+    let pcb = std::fs::read(&board).unwrap();
+    let kicad = kicad_holding_classes(&board, vec![kicad_default()], true);
+
+    let result = create_live(&kicad, &board, json!({ "name": "HV", "trace_width": 0.5 })).await;
+
+    assert!(!result.is_error, "{}", text_of(&result));
+    let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+    assert_eq!(
+        (&body["source"], &body["saved"]),
+        (&json!("ipc"), &json!(false))
+    );
+    assert_eq!(body["updated_existing"], json!(false));
+    assert_eq!(
+        [
+            &body["trace_width"],
+            &body["clearance"],
+            &body["via_diameter"],
+            &body["via_drill"]
+        ],
+        [&json!(0.5), &json!(0.2), &json!(0.8), &json!(0.4)]
+    );
+    assert!(body["diff_pair_width"].is_null(), "{body}");
+    let sets = kicad.sets.lock().unwrap();
+    assert_eq!(sets.len(), 1, "one SetNetClasses");
+    assert_eq!(
+        sets[0].merge_mode,
+        copperpour_ipc::proto::kiapi::common::types::MapMergeMode::MmmMerge as i32
+    );
+    assert_eq!(
+        sets[0].net_classes,
+        vec![kicad_class(
+            "HV",
+            -1,
+            NetClassBoardSettings {
+                clearance: distance(0.2),
+                track_width: distance(0.5),
+                via_stack: kicad_via(0.8, 0.4),
+                ..Default::default()
+            },
+        )]
+    );
+    assert_eq!(
+        std::fs::read(board.with_extension("kicad_pro")).unwrap(),
+        pro
+    );
+    assert_eq!(std::fs::read(&board).unwrap(), pcb);
+}
+
+/// An update of a class KiCad holds sends its priority back, which KiCad
+/// would otherwise reset to 0, and keeps every value not named.
+#[tokio::test]
+async fn an_update_in_kicad_keeps_the_priority_and_the_values_not_named() {
+    let (_dir, board) = kicad_fixture();
+    let kicad = kicad_holding_classes(&board, vec![kicad_default(), kicad_usb()], true);
+
+    let result = create_live(&kicad, &board, json!({ "name": "USB", "clearance": 0.15 })).await;
+
+    assert!(!result.is_error, "{}", text_of(&result));
+    let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+    assert_eq!(body["updated_existing"], json!(true));
+    assert_eq!(
+        [
+            &body["clearance"],
+            &body["diff_pair_gap"],
+            &body["diff_pair_via_gap"]
+        ],
+        [&json!(0.15), &json!(0.15), &json!(0.3)]
+    );
+    let mut expected = kicad_usb();
+    expected.board.as_mut().unwrap().clearance = distance(0.15);
+    let held = kicad.classes.lock().unwrap();
+    assert_eq!(held.iter().find(|c| c.name == "USB"), Some(&expected));
+}
+
+/// KiCad keeps whole nanometres, so a finer value is sent and reported as
+/// KiCad holds it, not taken for a read-back that differs.
+#[tokio::test]
+async fn a_value_finer_than_a_nanometre_is_set_as_kicad_keeps_it() {
+    let (_dir, board) = kicad_fixture();
+    let kicad = kicad_holding_classes(&board, vec![kicad_default()], true);
+
+    let result = create_live(
+        &kicad,
+        &board,
+        json!({ "name": "HV", "clearance": 0.1234567 }),
+    )
+    .await;
+
+    assert!(!result.is_error, "{}", text_of(&result));
+    let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+    assert_eq!(body["clearance"], json!(0.123457));
+    let sets = kicad.sets.lock().unwrap();
+    let sent = sets[0].net_classes[0].board.as_ref().unwrap();
+    assert_eq!(sent.clearance, distance(0.123457));
+}
+
+/// Values KiCad already holds send nothing.
+#[tokio::test]
+async fn values_kicad_already_holds_send_nothing() {
+    let (_dir, board) = kicad_fixture();
+    let kicad = kicad_holding_classes(&board, vec![kicad_default(), kicad_usb()], true);
+
+    let result = create_live(&kicad, &board, json!({ "name": "USB", "clearance": 0.2 })).await;
+
+    assert!(!result.is_error, "{}", text_of(&result));
+    assert!(
+        text_of(&result).contains("nothing was sent"),
+        "{}",
+        text_of(&result)
+    );
+    assert!(kicad.sets.lock().unwrap().is_empty());
+}
+
+/// A class that cannot be built is refused by name before KiCad is sent it.
+#[tokio::test]
+async fn an_impossible_class_is_refused_before_kicad_is_sent_it() {
+    let (_dir, board) = kicad_fixture();
+    let kicad = kicad_holding_classes(&board, vec![kicad_default()], true);
+
+    let result = create_live(&kicad, &board, json!({ "name": "HV", "via_drill": 0.9 })).await;
+
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&result).as_deref(),
+        Some("invalid_argument"),
+        "{}",
+        text_of(&result)
+    );
+    let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+    assert_eq!(body["error"]["field"], json!("via_drill"));
+    assert!(kicad.sets.lock().unwrap().is_empty());
+}
+
+/// The Default is written complete, which KiCad's API cannot do, so it is
+/// refused while KiCad holds the board, and nothing is sent or written.
+#[tokio::test]
+async fn the_default_is_refused_while_kicad_holds_the_board() {
+    let (_dir, board) = kicad_fixture();
+    let pro = std::fs::read(board.with_extension("kicad_pro")).unwrap();
+    let kicad = kicad_holding_classes(&board, vec![kicad_default()], true);
+
+    let result = create_live(
+        &kicad,
+        &board,
+        json!({ "name": "Default", "clearance": 0.15 }),
+    )
+    .await;
+
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&result).as_deref(),
+        Some("conflict"),
+        "{}",
+        text_of(&result)
+    );
+    assert!(kicad.sets.lock().unwrap().is_empty());
+    assert_eq!(
+        std::fs::read(board.with_extension("kicad_pro")).unwrap(),
+        pro
+    );
+}
+
+/// A class KiCad takes but does not hold when read back is an uncertain
+/// outcome, not a success.
+#[tokio::test]
+async fn a_class_kicad_does_not_hold_after_the_set_is_uncertain() {
+    let (_dir, board) = kicad_fixture();
+    let pro = std::fs::read(board.with_extension("kicad_pro")).unwrap();
+    let kicad = kicad_holding_classes(&board, vec![kicad_default()], false);
+
+    let result = create_live(&kicad, &board, json!({ "name": "HV" })).await;
+
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&result).as_deref(),
+        Some("mutation_outcome_uncertain"),
+        "{}",
+        text_of(&result)
+    );
+    assert_eq!(kicad.sets.lock().unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read(board.with_extension("kicad_pro")).unwrap(),
+        pro
+    );
+}
+
+/// An update KiCad takes but still holds with its old values when read back
+/// is an uncertain outcome too.
+#[tokio::test]
+async fn an_update_kicad_does_not_hold_after_the_set_is_uncertain() {
+    let (_dir, board) = kicad_fixture();
+    let pro = std::fs::read(board.with_extension("kicad_pro")).unwrap();
+    let kicad = kicad_holding_classes(&board, vec![kicad_default(), kicad_usb()], false);
+
+    let result = create_live(&kicad, &board, json!({ "name": "USB", "clearance": 0.15 })).await;
+
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&result).as_deref(),
+        Some("mutation_outcome_uncertain"),
+        "{}",
+        text_of(&result)
+    );
+    assert_eq!(kicad.sets.lock().unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read(board.with_extension("kicad_pro")).unwrap(),
+        pro
+    );
+}
+
+/// A read-back KiCad does not answer (an empty reply), after it took the
+/// set, leaves the outcome uncertain as well.
+#[tokio::test]
+async fn a_read_back_kicad_does_not_answer_is_uncertain() {
+    use copperpour_ipc::builders::pack_any;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_dir, board) = kicad_fixture();
+    let pro = std::fs::read(board.with_extension("kicad_pro")).unwrap();
+    let reads = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = reads.clone();
+    // The first GetNetClasses is answered; the read-back gets an empty reply.
+    let server = spawn_kicad_holding_boards(&[&board], move |command| {
+        let first = command.type_url.ends_with(".GetNetClasses")
+            && counted.fetch_add(1, Ordering::SeqCst) == 0;
+        first.then(|| {
+            pack_any(
+                &NetClassesResponse {
+                    net_classes: vec![kicad_default()],
+                },
+                "kiapi.common.commands.NetClassesResponse",
+            )
+        })
+    });
+    let args = json!({ "board": board.to_str().unwrap(), "name": "HV" });
+
+    let result = handle_create_netclass(&args, &ctx_talking_to(server.address()))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&result).as_deref(),
+        Some("mutation_outcome_uncertain"),
+        "{}",
+        text_of(&result)
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        std::fs::read(board.with_extension("kicad_pro")).unwrap(),
+        pro
+    );
+}
+
+/// A KiCad that serves no PCB Editor refuses, as other live writes do, and
+/// the project file is kept; the closed-board guard let it through.
+#[tokio::test]
+async fn a_kicad_serving_no_pcb_editor_refuses_and_the_file_is_kept() {
+    use copperpour_ipc::proto::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
+    let (_dir, board) = kicad_fixture();
+    let pro = std::fs::read(board.with_extension("kicad_pro")).unwrap();
+    let server = crate::test_support::MockIpcServer::spawn("no-pcb-editor", |_| ApiResponse {
+        status: Some(ApiResponseStatus {
+            status: ApiStatusCode::AsUnhandled as i32,
+            error_message: "no handler".to_string(),
+        }),
+        header: None,
+        message: None,
+    });
+    let args = json!({ "board": board.to_str().unwrap(), "name": "HV" });
+
+    let result = handle_create_netclass(&args, &ctx_talking_to(server.address()))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&result).as_deref(),
+        Some("editor_unavailable"),
+        "{}",
+        text_of(&result)
+    );
+    assert_eq!(
+        std::fs::read(board.with_extension("kicad_pro")).unwrap(),
+        pro
+    );
+}
+
+/// The file write says why KiCad did not take the class: KiCad unreachable,
+/// or holding another board.
+#[tokio::test]
+async fn the_file_write_says_why_kicad_did_not_take_the_class() {
+    let (_dir, board) = kicad_fixture();
+    let (_other_dir, other) = kicad_fixture();
+    let kicad = kicad_holding_classes(&other, vec![kicad_default()], true);
+
+    let unreachable = create(&board, json!({ "name": "HV", "trace_width": 0.5 })).await;
+    let elsewhere = create_live(&kicad, &board, json!({ "name": "LV", "clearance": 0.3 })).await;
+
+    for (result, kind) in [
+        (unreachable, "transport_unreachable"),
+        (elsewhere, "board_not_open"),
+    ] {
+        assert!(!result.is_error, "{}", text_of(&result));
+        let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+        assert_eq!(
+            (&body["source"], &body["saved"]),
+            (&json!("file"), &json!(true))
+        );
+        assert_eq!(body["fallback_reason"]["kind"], json!(kind), "{body}");
+    }
+    assert!(kicad.sets.lock().unwrap().is_empty());
+}
+
+/// Without a project file KiCad has nowhere to keep the class on closing,
+/// so a held board is refused as a closed one is, and nothing is sent.
+#[tokio::test]
+async fn a_held_board_without_a_project_file_is_refused_and_nothing_is_sent() {
+    let (dir, board) = fixture(false);
+    let kicad = kicad_holding_classes(&board, vec![kicad_default()], true);
+
+    let result = create_live(&kicad, &board, json!({ "name": "HV" })).await;
+
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&result).as_deref(),
+        Some("file_not_found"),
+        "{}",
+        text_of(&result)
+    );
+    assert!(kicad.sets.lock().unwrap().is_empty());
+    assert!(!dir.path().join("demo.kicad_pro").exists());
 }
 
 /// Membership is a netclass_patterns entry keyed by the exact net name.
