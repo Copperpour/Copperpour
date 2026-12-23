@@ -3,7 +3,7 @@
 //! and a locked ROW1 via).
 use super::super::pcb_routing_items::Item;
 use super::super::pcb_routing_items::tests::*;
-use copperpour_ipc::proto::kiapi::common::types::LockedState;
+use copperpour_ipc::proto::kiapi::common::types::{Kiid, LockedState};
 use serde_json::{Value, json};
 
 const TOOL: &str = "set_routing_lock";
@@ -114,6 +114,72 @@ async fn a_net_without_routing_is_named() {
     assert!(!error, "{plan}");
     assert_eq!(plan["nets_without_routing"], json!(["ROW9"]));
     assert_eq!(plan["changed_count"], 0);
+}
+
+/// `limit` bounds only the listed UUIDs: `changed_count` and `changed` count
+/// every changed item, and the plan applies, every item changed, under
+/// another limit.
+#[tokio::test]
+async fn limit_bounds_only_the_listed_uuids() {
+    let scene = Scene::new(fixture()).await;
+    let (error, plan) = scene.call(TOOL, json!({"locked": true, "all": true})).await;
+    assert!(!error, "{plan}");
+    assert_eq!(
+        plan["changed_uuids"],
+        json!([GND_TRACK_1, GND_TRACK_2, ROW1_TRACK, ROW1_ARC, GND_VIA])
+    );
+    assert_eq!(plan["changed_shown"], 5, "{plan}");
+    assert_eq!(plan["changed_truncated"], false);
+
+    let (error, plan) = scene
+        .call(TOOL, json!({"locked": true, "all": true, "limit": 1}))
+        .await;
+    assert!(!error, "{plan}");
+    assert_eq!(plan["changed_count"], 5, "{plan}");
+    assert_eq!(plan["changed"], json!({"arc": 1, "track": 3, "via": 1}));
+    assert_eq!(plan["changed_uuids"], json!([GND_TRACK_1]));
+    assert_eq!(plan["changed_shown"], 1);
+    assert_eq!(plan["changed_truncated"], true);
+
+    let (error, done) = scene
+        .call(
+            TOOL,
+            json!({"locked": true, "all": true, "limit": 0, "dry_run": false,
+                "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+    assert!(!error, "{done}");
+    assert_eq!(done["changed_count"], 5, "{done}");
+    assert_eq!(done["changed_uuids"], json!([]));
+    assert_eq!(done["changed_truncated"], true);
+    assert_eq!(scene.writes(), (1, 0));
+    for id in scene.items().keys() {
+        assert!(scene.locked(id), "{id}");
+    }
+}
+
+/// With no `limit`, 50 changed UUIDs are listed and `changed_count` counts
+/// every changed item.
+#[tokio::test]
+async fn fifty_changed_uuids_are_listed_when_no_limit_is_named() {
+    let mut state = fixture();
+    for n in 1..=50 {
+        let uuid = format!("c0000000-0000-4000-8000-{n:012}");
+        let mut track = state.items[GND_TRACK_1].clone();
+        if let Item::Track(copy) = &mut track {
+            copy.id = Some(Kiid {
+                value: uuid.clone(),
+            });
+        }
+        state.items.insert(uuid, track);
+    }
+    let scene = Scene::new(state).await;
+    let (error, plan) = scene.call(TOOL, json!({"locked": true, "all": true})).await;
+    assert!(!error, "{plan}");
+    assert_eq!(plan["changed_count"], 55, "{plan}");
+    assert_eq!(plan["changed_shown"], 50);
+    assert_eq!(plan["changed_truncated"], true);
+    assert_eq!(plan["changed_uuids"].as_array().map(Vec::len), Some(50));
 }
 
 /// Apply needs the dry run's revision; a revision from another board state,
