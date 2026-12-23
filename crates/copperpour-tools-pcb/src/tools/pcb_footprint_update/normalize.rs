@@ -44,6 +44,7 @@ fn compare_domains(
         .definition
         .as_ref()
         .context("missing updated definition")?;
+    let updated_definition = &with_drifted_texts(current_definition, updated_definition)?;
 
     let current_pads = normalized_items(current_definition, "Pad")?;
     let updated_pads = normalized_items(updated_definition, "Pad")?;
@@ -280,6 +281,86 @@ pub(super) fn normalized_items(
     Ok(items)
 }
 
+/// The farthest, on each axis, that KiCad 11 puts a footprint text from its
+/// saved place when it loads a KiCad 10 board. It holds the text in the
+/// footprint's frame and rounds it there after each step of
+/// `PCB_IO_KICAD_SEXPR_PARSER::parsePCB_TEXT_effects` (11.0.0-rc1): a million
+/// random placements put through that arithmetic moved by 3 nm at most. The
+/// shift depends on where the footprint was at the time and stays when it is
+/// moved, so it cannot be worked out from the board. Turning the footprint
+/// afterwards made it 4 nm in 6 of two million, which are still planned.
+const TEXT_LOAD_DRIFT_NM: u64 = 3;
+
+/// `updated` with each text and custom field within [`TEXT_LOAD_DRIFT_NM`] of
+/// the same one in `current` put at that one's position.
+fn with_drifted_texts(
+    current: &kiapi::board::types::Footprint,
+    updated: &kiapi::board::types::Footprint,
+) -> Result<kiapi::board::types::Footprint> {
+    let mut placed = Vec::new();
+    let mut current = current.clone();
+    for item in &mut current.items {
+        edit_text_position(item, |key, position| placed.push((key, *position)))?;
+    }
+    let mut updated = updated.clone();
+    for item in &mut updated.items {
+        edit_text_position(item, |key, position| {
+            if let Some((_, held)) = placed.iter().find(|(held_key, held)| {
+                *held_key == key
+                    && held.x_nm.abs_diff(position.x_nm) <= TEXT_LOAD_DRIFT_NM
+                    && held.y_nm.abs_diff(position.y_nm) <= TEXT_LOAD_DRIFT_NM
+            }) {
+                *position = *held;
+            }
+        })?;
+    }
+    Ok(updated)
+}
+
+/// What tells a footprint's texts apart, as several often share the origin:
+/// a custom field's name, or a text's content and layer.
+type TextKey = (String, Option<i32>);
+
+/// Run `edit` on the position of a `BoardText` or `Field` item; other items
+/// are left alone.
+fn edit_text_position(
+    item: &mut prost_types::Any,
+    edit: impl FnOnce(TextKey, &mut Vector2),
+) -> Result<()> {
+    use kiapi::board::types::{BoardText, Field};
+
+    if item.type_url.ends_with("BoardText") {
+        let mut board_text = BoardText::decode(item.value.as_slice())?;
+        let layer = board_text.layer;
+        if let Some(text) = board_text.text.as_mut()
+            && let Some(position) = text.position.as_mut()
+        {
+            edit((text.text.clone(), Some(layer)), position);
+        }
+        item.value = board_text.encode_to_vec();
+    } else if item.type_url.ends_with("Field") {
+        let mut field = Field::decode(item.value.as_slice())?;
+        if let Some(text) = field.text.as_mut().and_then(|text| text.text.as_mut())
+            && let Some(position) = text.position.as_mut()
+        {
+            edit((field.name.clone(), None), position);
+        }
+        item.value = field.encode_to_vec();
+    }
+    Ok(())
+}
+
+/// A rectangle's corners, smallest coordinates first. KiCad 11 reports a
+/// footprint's upright rectangle that way however it is turned or flipped
+/// (`PCB_SHAPE::rebakeFromTransform`), KiCad 10 the corners it was drawn from,
+/// and KiCad's library check ignores the order (`shapeNeedsUpdate`).
+fn sort_corners(rectangle: &mut kiapi::common::types::GraphicRectangleAttributes) {
+    if let (Some(first), Some(last)) = (&mut rectangle.top_left, &mut rectangle.bottom_right) {
+        (first.x_nm, last.x_nm) = (first.x_nm.min(last.x_nm), first.x_nm.max(last.x_nm));
+        (first.y_nm, last.y_nm) = (first.y_nm.min(last.y_nm), first.y_nm.max(last.y_nm));
+    }
+}
+
 /// The PCB writer saves integer points in the footprint frame. The parser
 /// turns them back into board points. Each rotation rounds to nanometres.
 /// Work within KiCad's native integer coordinate range on both frames.
@@ -488,12 +569,15 @@ fn normalized_graphics(
                                         rectangle,
                                     ),
                                 ) = graphic.geometry.as_mut()
-                                    && rectangle
+                                {
+                                    if rectangle
                                         .corner_radius
                                         .as_ref()
                                         .is_some_and(|radius| radius.value_nm == 0)
-                                {
-                                    rectangle.corner_radius = None;
+                                    {
+                                        rectangle.corner_radius = None;
+                                    }
+                                    sort_corners(rectangle);
                                 }
                             }
                             shape.encode_to_vec()
