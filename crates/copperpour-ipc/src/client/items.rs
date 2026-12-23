@@ -210,6 +210,31 @@ impl KiCadIpcClient {
         Ok(rules)
     }
 
+    /// The net classes of the project KiCad holds open, the Default first.
+    pub fn get_net_classes(&self) -> Result<Vec<kiapi::common::project::NetClass>> {
+        let response = unpack_required::<kiapi::common::commands::NetClassesResponse>(
+            self.send_command(
+                &kiapi::common::commands::GetNetClasses {},
+                "kiapi.common.commands.GetNetClasses",
+            )?,
+            "GetNetClasses",
+        )?;
+        Ok(response.net_classes)
+    }
+
+    /// Merge `classes` by name into the net classes of the project KiCad
+    /// holds open. A class KiCad lacks is added; one it has takes every value
+    /// sent and keeps the rest, but its priority is always replaced. KiCad
+    /// neither saves the project nor marks it modified.
+    pub fn merge_net_classes(&self, classes: Vec<kiapi::common::project::NetClass>) -> Result<()> {
+        let command = kiapi::common::commands::SetNetClasses {
+            net_classes: classes,
+            merge_mode: kiapi::common::types::MapMergeMode::MmmMerge as i32,
+        };
+        self.send_command(&command, "kiapi.common.commands.SetNetClasses")?;
+        Ok(())
+    }
+
     /// Get board items by type.
     pub fn get_items(
         &self,
