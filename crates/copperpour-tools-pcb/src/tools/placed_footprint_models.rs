@@ -79,7 +79,8 @@ enum LiveResult {
     Conflict(IpcFootprint3DModelSnapshot),
     Edited(Result<IpcFootprint3DModelEditOutcome, Error>),
     /// Refused before any edit: the footprint owns groups, which the edit
-    /// would drop (#701), or `model_index` names no entry.
+    /// would drop (#701), or a locked zone, which it would unlock (#1792), or
+    /// `model_index` names no entry.
     Refused(CallToolResult),
 }
 
@@ -125,8 +126,9 @@ async fn handle_set_placed_footprint_models(
                 &live_reference,
             )));
         };
-        // A footprint that owns groups is never edited here (#701), whatever
-        // its models revision, so this comes before the snapshot.
+        // A footprint that owns groups (#701) or a locked zone (#1792) is
+        // never edited here, whatever its models revision, so this comes
+        // before the snapshot.
         match super::pcb_footprint_update::refuse_owned_groups(
             client,
             &document,

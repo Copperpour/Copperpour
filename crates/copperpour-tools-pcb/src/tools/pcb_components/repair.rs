@@ -663,9 +663,10 @@ pub(super) async fn handle_repair_corrupted_footprints(
                 false
             });
             // A repair sends the whole footprint back, which drops its groups
-            // (#701). Read at the dry run and again at apply, by KIID: a
-            // footprint that shares its reference with one that owns a group
-            // is repaired, and only the owner is refused (#1663).
+            // (#701) and unlocks its zones (#1792). Read at the dry run and
+            // again at apply, by KIID: a footprint that shares its reference
+            // with one that owns either is repaired, and only the owner is
+            // refused (#1663).
             if let Some(board_text) = &board_text {
                 let targets: Vec<(&str, &str)> = repairs
                     .iter()

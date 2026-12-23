@@ -420,17 +420,18 @@ pub(crate) enum Checked<T> {
     Blocked(PlacementCheck),
     /// A dry run: nothing was moved.
     DryRun(PlacementCheck),
-    /// A footprint to move owns groups, which the move would drop (#701):
-    /// `tool`'s `plan_blocked` refusal naming each one. Nothing was moved,
-    /// and the copper check did not run.
+    /// A footprint to move owns groups, which the move would drop (#701), or
+    /// a locked zone, which it would unlock (#1792): `tool`'s `plan_blocked`
+    /// refusal naming each one. Nothing was moved, and the copper check did
+    /// not run.
     Refused(CallToolResult),
 }
 
-/// Refuse `requests` when a footprint they move owns groups, then check them
-/// against the live board, then run `apply` only when the check passed, or
-/// found conflicts the caller allowed, and this is not a dry run. A check that
-/// cannot complete is an error, so nothing is applied on evidence that was
-/// never gathered. `tool` names the refusal.
+/// Refuse `requests` when a footprint they move owns groups or a locked zone,
+/// then check them against the live board, then run `apply` only when the
+/// check passed, or found conflicts the caller allowed, and this is not a dry
+/// run. A check that cannot complete is an error, so nothing is applied on
+/// evidence that was never gathered. `tool` names the refusal.
 pub(crate) fn check_then_apply<T>(
     client: &KiCadIpcClient,
     document: DocumentSpecifier,

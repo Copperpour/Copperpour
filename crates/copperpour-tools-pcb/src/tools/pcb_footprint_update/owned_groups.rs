@@ -1,25 +1,31 @@
 use crate::mcp::protocol::CallToolResult;
 use anyhow::Result;
 use copperpour_ipc::proto::kiapi;
+use copperpour_sexp::SexpNode;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A footprint a live edit would strip of its own groups, and why.
+/// A footprint a live edit would strip of its own groups or of a zone's lock,
+/// and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OwnedGroupReason {
     /// The footprint's reference; `None` when the board text could not tell
-    /// which footprints own groups.
+    /// which footprints own groups or locked zones.
     pub(crate) reference: Option<String>,
     pub(crate) reason: String,
 }
 
-/// Each footprint among `references` that owns a group, read from KiCad's own
-/// serialization of the live board (#701).
+/// Each footprint among `references` that owns a group (#701) or a locked
+/// zone (#1792), read from KiCad's own serialization of the live board.
 ///
 /// Every tool that changes a placed footprint on a live board sends the whole
 /// footprint back with `UpdateItems`, and KiCad 10.0.8 rebuilds it from that
 /// message: `FOOTPRINT::Deserialize` clears its groups and
 /// `FOOTPRINT::Serialize` never writes them, so the edit drops every group the
-/// footprint owns. No item read lists them, so this reads the board once.
+/// footprint owns. It also clears its zones and makes each anew from the
+/// message (`pcbnew/footprint.cpp:633,674-677`), and `ZONE::Serialize` and
+/// `ZONE::Deserialize` neither write nor read the message's `locked`
+/// (`pcbnew/zone.cpp:249-358,361-471`), so each locked zone comes back
+/// unlocked. No item read lists either, so this reads the board once.
 ///
 /// `references` are the footprints the tool edits, `None` for every footprint
 /// on the board. A reference no footprint carries is left to the tool, which
@@ -40,7 +46,8 @@ pub(crate) fn owned_group_reasons(
 
 /// [`owned_group_reasons`] as the refusal of a tool that edits footprints in
 /// one step: `plan_blocked` for `tool`, naming every footprint that owns a
-/// group, before anything is written. `None` when no target owns one.
+/// group or a locked zone, before anything is written. `None` when no target
+/// owns one.
 pub(crate) fn refuse_owned_groups(
     client: &copperpour_ipc::KiCadIpcClient,
     document: &kiapi::common::types::DocumentSpecifier,
@@ -72,15 +79,15 @@ pub(super) fn owned_groups_refusal(
     ))
 }
 
-/// The reasons of [`owned_group_reasons`] in `board_text`, once per
-/// reference, in the order asked, or in reference order for every footprint.
-/// A reference several footprints carry owns what they all own.
+/// The reasons of [`owned_group_reasons`] in `board_text`, by reference, in
+/// the order asked, or in reference order for every footprint. A reference
+/// several footprints carry owns what they all own.
 pub(super) fn owned_group_reasons_in(
     board_text: &str,
     action: &str,
     references: Option<&[&str]>,
 ) -> Vec<OwnedGroupReason> {
-    let owned = match owned_groups_by_reference(board_text) {
+    let owned = match owned_by_reference(board_text) {
         Ok(owned) => owned,
         Err(error) => {
             let targets = references.map_or("the footprints".to_string(), |references| {
@@ -104,12 +111,15 @@ pub(super) fn owned_group_reasons_in(
     references
         .iter()
         .filter(|reference| seen.insert(**reference))
-        .filter_map(|reference| {
-            let count = owned.get(*reference).copied().filter(|count| *count > 0)?;
-            Some(OwnedGroupReason {
-                reference: Some(reference.to_string()),
-                reason: owned_groups_reason(reference, count, action),
-            })
+        .flat_map(|reference| {
+            let owned = owned.get(*reference).copied().unwrap_or_default();
+            owned
+                .reasons(reference, action)
+                .into_iter()
+                .map(|reason| OwnedGroupReason {
+                    reference: Some(reference.to_string()),
+                    reason,
+                })
         })
         .collect()
 }
@@ -117,12 +127,13 @@ pub(super) fn owned_group_reasons_in(
 /// [`owned_group_reasons`] for footprints named by KIID, in `board_text`
 /// (KiCad's serialization of the live board, read once by the caller):
 /// `targets` are `(reference, kiid)` pairs in the order to report, and a
-/// footprint is named only when it owns a group itself, not when another
-/// footprint with its reference does (#1663). A KIID the text does not hold
-/// owns nothing to drop: KiCad cannot resolve it either
+/// footprint is named only when it owns a group or a locked zone itself, not
+/// when another footprint with its reference does (#1663). A KIID the text
+/// does not hold owns nothing to drop: KiCad cannot resolve it either
 /// (`BOARD::ResolveItem`), so its update changes nothing, and the repair's
 /// read-back reports it. Each reason comes with the footprint's KIID, `None`
-/// when the board text could not tell which footprints own groups.
+/// when the board text could not tell which footprints own groups or locked
+/// zones.
 pub(crate) fn owned_group_reasons_by_kiid_in(
     board_text: &str,
     action: &str,
@@ -131,7 +142,7 @@ pub(crate) fn owned_group_reasons_by_kiid_in(
     if targets.is_empty() {
         return Vec::new();
     }
-    let owned = match owned_groups_by_kiid(board_text) {
+    let owned = match owned_by_kiid(board_text) {
         Ok(owned) => owned,
         Err(error) => {
             let mut references: Vec<&str> = Vec::new();
@@ -151,64 +162,113 @@ pub(crate) fn owned_group_reasons_by_kiid_in(
     };
     targets
         .iter()
-        .filter_map(|(reference, kiid)| {
-            let count = owned.get(*kiid).copied().filter(|count| *count > 0)?;
-            Some((
-                Some((*kiid).to_string()),
-                OwnedGroupReason {
-                    reference: Some((*reference).to_string()),
-                    reason: owned_groups_reason(reference, count, action),
-                },
-            ))
+        .flat_map(|(reference, kiid)| {
+            let owned = owned.get(*kiid).copied().unwrap_or_default();
+            owned.reasons(reference, action).into_iter().map(|reason| {
+                (
+                    Some((*kiid).to_string()),
+                    OwnedGroupReason {
+                        reference: Some((*reference).to_string()),
+                        reason,
+                    },
+                )
+            })
         })
         .collect()
 }
 
-fn owned_groups_reason(reference: &str, count: usize, action: &str) -> String {
-    let groups = if count == 1 {
-        "1 group".to_string()
-    } else {
-        format!("{count} groups")
-    };
-    format!(
-        "{reference} owns {groups}, which KiCad drops when its API updates a footprint; \
-         {action} {reference} in KiCad's PCB editor instead"
-    )
+/// What a footprint owns that a live edit would lose.
+#[derive(Debug, Clone, Copy, Default)]
+struct Owned {
+    groups: usize,
+    /// Its zones written `(locked yes)`, as KiCad writes a locked zone of a
+    /// footprint (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp`,
+    /// lines 1458-1460 and 2878-2879).
+    locked_zones: usize,
+}
+
+impl Owned {
+    fn reasons(self, reference: &str, action: &str) -> Vec<String> {
+        let counted = |count: usize, noun: &str| match count {
+            1 => format!("1 {noun}"),
+            n => format!("{n} {noun}s"),
+        };
+        let mut reasons = Vec::new();
+        if self.groups > 0 {
+            reasons.push(format!(
+                "{reference} owns {}, which KiCad drops when its API updates a footprint; \
+                 {action} {reference} in KiCad's PCB editor instead",
+                counted(self.groups, "group")
+            ));
+        }
+        if self.locked_zones > 0 {
+            reasons.push(format!(
+                "{reference} owns {}, which KiCad unlocks when its API updates a footprint; \
+                 {action} {reference} in KiCad's PCB editor instead",
+                counted(self.locked_zones, "locked zone")
+            ));
+        }
+        reasons
+    }
 }
 
 fn unknown_owned_groups_reason(targets: &str, error: &anyhow::Error) -> String {
     format!(
         "could not determine whether {targets} own groups, which KiCad drops when its API \
-         updates a footprint: {error}"
+         updates a footprint, or locked zones, which it unlocks: {error}"
     )
 }
 
-/// The groups each footprint owns in `board_text`, by its KIID (the
-/// footprint's `uuid`).
-fn owned_groups_by_kiid(board_text: &str) -> Result<BTreeMap<String, usize>> {
+/// What each footprint owns in `board`, by its KIID (the footprint's `uuid`).
+fn owned_in(board: &SexpNode) -> Result<BTreeMap<&str, Owned>> {
+    let groups = copperpour_sexp::board::footprint_owned_group_counts(board)?;
+    let mut owned = BTreeMap::new();
+    for footprint in copperpour_sexp::board::footprints(board) {
+        let Some(kiid) = footprint.find_str("uuid") else {
+            continue;
+        };
+        let zones = footprint.find_all("zone").into_iter();
+        let locked_zones = zones
+            .filter(|zone| zone.find_str("locked") == Some("yes"))
+            .count();
+        let groups = groups.get(kiid).copied().unwrap_or_default();
+        owned.insert(
+            kiid,
+            Owned {
+                groups,
+                locked_zones,
+            },
+        );
+    }
+    Ok(owned)
+}
+
+/// What each footprint owns in `board_text`, by its KIID.
+fn owned_by_kiid(board_text: &str) -> Result<BTreeMap<String, Owned>> {
     let board = copperpour_sexp::parse_sexp(board_text)?;
-    let counts = copperpour_sexp::board::footprint_owned_group_counts(&board)?;
-    Ok(counts
+    Ok(owned_in(&board)?
         .into_iter()
-        .map(|(kiid, count)| (kiid.to_string(), count))
+        .map(|(kiid, owned)| (kiid.to_string(), owned))
         .collect())
 }
 
-/// The groups each reference's footprints own in `board_text`.
-pub(super) fn owned_groups_by_reference(board_text: &str) -> Result<BTreeMap<String, usize>> {
+/// What each reference's footprints own in `board_text`.
+fn owned_by_reference(board_text: &str) -> Result<BTreeMap<String, Owned>> {
     let board = copperpour_sexp::parse_sexp(board_text)?;
-    let counts = copperpour_sexp::board::footprint_owned_group_counts(&board)?;
-    let mut owned = BTreeMap::new();
+    let by_kiid = owned_in(&board)?;
+    let mut owned = BTreeMap::<String, Owned>::new();
     for footprint in copperpour_sexp::board::footprints(&board) {
         let Some(reference) = copperpour_sexp::board::footprint_reference(footprint) else {
             continue;
         };
-        let count = footprint
+        let found = footprint
             .find_str("uuid")
-            .and_then(|id| counts.get(id))
+            .and_then(|id| by_kiid.get(id))
             .copied()
             .unwrap_or_default();
-        *owned.entry(reference).or_default() += count;
+        let entry: &mut Owned = owned.entry(reference).or_default();
+        entry.groups += found.groups;
+        entry.locked_zones += found.locked_zones;
     }
     Ok(owned)
 }
