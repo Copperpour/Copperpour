@@ -2,8 +2,6 @@
 #[cfg(feature = "jlcpcb")]
 mod sourcing;
 pub mod tools;
-#[cfg(feature = "freerouting")]
-use copperpour_routing::autorouting;
 use copperpour_tool_api::{app_dirs, hex, kicad_install, mcp, outcome};
 #[cfg(test)]
 use copperpour_tool_api::{router, test_support};
@@ -41,7 +39,7 @@ pub(crate) async fn test_handler(
         ("editor_navigation", tools::editor_navigation::tools()),
         ("project", tools::project::tools()),
         ("templates", tools::templates::tools()),
-        #[cfg(any(feature = "jlcpcb", feature = "freerouting"))]
+        #[cfg(feature = "jlcpcb")]
         ("integration", tools::integration::tools()),
         ("sch_export", sync),
         ("pcb_board", tools::pcb_board::tools()),

@@ -1,5 +1,7 @@
-//! `pcb_export` toolset — Gerber, PDF, SVG, 3D, BOM, netlist, position file, DRC,
-//! zone refill, and DXF/GenCAD/IPC-2581/ODB++ interchange formats.
+//! `pcb_export` toolset — Gerber, PDF, SVG, 3D, BOM, netlist, position file and
+//! DXF/GenCAD/IPC-2581/ODB++ interchange formats. The Specctra DSN, zone refill
+//! and DRC violation tools here are served in `autorouting`, `pcb_zones` and
+//! `verification`.
 //!
 //! Most operations delegate to `kicad-cli` via the `cli` module. `refill_zones`
 //! and revision-bound Specctra export use the KiCad IPC API.
@@ -356,102 +358,6 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         )
         .with_board_access(crate::tools::BoardAccess::CliSaved),
         tool!(
-            "export_specctra_dsn",
-            "Export a revision-bound Specctra DSN plus reverse manifest from the exact live \
-             KiCad PCB editor revision. Requires the named board open with IPC enabled. Shared \
-             import-safety checks run first in every mode (`plan_blocked` on unsupported \
-             boards or rules): an even 2-32-layer copper stack, \
-             representable SMD and all-copper through-hole pads on either side (non-plated \
-             holes become image keep-outs), complete \
-             effective routing rules, a custom rules file (.kicad_dru) that parses (the DSN \
-             carries none of its rules: a file whose every rule has only annular_width, \
-             hole_size or silk_clearance constraints, no layer clause and a condition of only \
-             A.Type == 'Pad' / A.Pad_Type == '<type>' tests joined by && binds nothing a route \
-             creates, and its rules are listed in `custom_rules_not_carried`; any other file's \
-             rules are listed in `custom_rules_for_router`, and route_specctra_dsn hands the \
-             file to Freerouting; either file is bound to the manifest by its SHA-256, the SES \
-             import refuses once it changes, and its candidate DRC checks every rule), \
-             only representable routing rule \
-             areas (straight, whole-micrometre vertices, no placement or cutouts), and no unlocked \
-             tracks/vias or routed arcs. Supported netted copper zones become planes, and \
-             supported rule areas become keep-outs (`keepout`, `wire_keepout`, `via_keepout`). \
-             A rule area that allows both tracks and vias (only copper fills, pads or footprints \
-             restricted) puts no constraint on routing: it is recorded in the manifest as \
-             `fill_only`, listed in `rule_areas_not_exported` and not written to the DSN; refill \
-             and DRC enforce it after apply. A full keep-out that KiCad's native exporter writes for \
-             such an area is removed and counted in `native_keepouts_dropped`. Locked \
-             straight tracks and through vias are preserved. The default 'disable' uses only the \
-             Rust writer, requiring one closed Edge.Cuts loop, chained as KiCad chains the shapes \
-             the board and its footprints draw (lines, arcs, rectangles, circles, polygons and \
-             curves, flattened within board max_error, a polygon's own arcs at 1 um); a loop \
-             inside it, and a footprint's closed loop with a pad outside it, is written as a \
-             keep-out. What it refuses follows what KiCad's export writes. Where KiCad writes only \
-             the bounding box of the Edge.Cuts shapes in place of the board (an outline that is \
-             open or crosses itself, a loop of fewer than three points or of no area), the \
-             refusal is `plan_blocked`: fix the outline, as the native exporter would write \
-             that box and not the board. Where KiCad builds the outline and Rust cannot match it \
-             (more than one outline, loops that cross or touch, an outline through one vertex \
-             twice, an edge shorter than the DSN's micrometre, and a trapezoid or \
-             non-normal-padstack pad in a footprint's loop), the refusal is `plan_blocked`. \
-             Native export can help only after the shared checks pass. A custom-shape pad \
-             is also `plan_blocked` in Rust; \
-             the native exporter writes custom pads, and adoption checks that each is one \
-             polygon on each of its layers. A non-plated slot is a keep-out of the Rust writer's \
-             DSN only: adoption does not read the keep-outs KiCad writes for holes, so it \
-             refuses such a board (`plan_blocked` under 'require'; 'prefer' falls back). The Rust \
-             writer reads max_error and the minimum hole clearance from the saved .kicad_pro, so \
-             save the project after a Board Setup change. On KiCad 10, 'prefer'/'require' first \
-             try the \
-             authenticated ActionPlugin native exporter and validate its identities against the \
-             snapshot model, without running Rust outline checks. Native boundaries may carry \
-             what Rust refuses. 'prefer' falls back to Rust only if native is unavailable or fails \
-             semantic validation; Rust writer limits then apply. 'require' never falls back. \
-             Source revision and manifest validation remain mandatory for either writer. \
-             `nets_to_route` or `nets_not_to_route` (Rust writer only) leaves the other nets in \
-             the DSN with their pins, planes and locked copper, in `copperpour_unrouted_*` \
-             classes with their rule group's rules, which route_specctra_dsn tells Freerouting \
-             to ignore; the response and manifest list them as `unrouted_nets`, and the SES \
-             import refuses a session that routes one.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "board": {
-                        "type": "string",
-                        "description": "Path to the .kicad_pcb file currently open in KiCad PCB Editor"
-                    },
-                    "output": {
-                        "type": "string",
-                        "description": "New .dsn file path. Existing files are never replaced."
-                    },
-                    "manifest_output_path": {
-                        "type": "string",
-                        "description": "Optional new reverse-manifest JSON path. Defaults to <output>.copperpour.json. Existing files are never replaced."
-                    },
-                    "native_bridge_mode": {
-                        "type": "string",
-                        "enum": ["prefer", "require", "disable"],
-                        "default": "disable",
-                        "description": "KiCad 10 native-export policy after shared import-safety checks: default 'disable' uses Rust only; 'prefer' tries the authenticated native bridge first, then Rust if native is unavailable/invalid; 'require' tries native and never falls back. Rust-only limits (outline geometry and custom-shape pads) apply only when Rust is used."
-                    },
-                    "nets_to_route": {
-                        "type": "array",
-                        "minItems": 1,
-                        "items": { "type": "string", "minLength": 1 },
-                        "description": "Route only these nets. Every other net stays in the DSN with its pins, planes and locked copper, in a copperpour_unrouted_* class that route_specctra_dsn tells Freerouting to ignore. Each must be a net a pad is on, and not with nets_not_to_route. Rust writer only: refused unless native_bridge_mode is 'disable'."
-                    },
-                    "nets_not_to_route": {
-                        "type": "array",
-                        "minItems": 1,
-                        "items": { "type": "string", "minLength": 1 },
-                        "description": "Route every net except these, for example GND when copper pours already connect it. At least one net must be left to route. Rust writer only: refused unless native_bridge_mode is 'disable'."
-                    }
-                },
-                "required": ["board", "output"]
-            }),
-            |args, ctx| async move { handle_export_specctra_dsn(args, ctx).await }
-        )
-        .with_board_access(crate::tools::BoardAccess::LiveOnly),
-        tool!(
             "export_position_file",
             "Generate a component placement (pick-and-place) position file for SMT assembly from \
              the saved .kicad_pcb file on disk (unsaved KiCad editor changes are excluded) and \
@@ -562,46 +468,154 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             |args, ctx| async move { handle_export_odb(args, ctx).await }
         )
         .with_board_access(crate::tools::BoardAccess::CliSaved),
-        tool!(
-            "refill_zones",
-            "Refill all copper pour zones on the board. KiCad IPC refills the complete board; per-zone selection is not available. Requires a running KiCad instance with IPC enabled.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "board": { "type": "string", "description": "Path to .kicad_pcb file" }
-                },
-                "required": ["board"]
-            }),
-            |args, ctx| async move { handle_refill_zones(args, ctx).await }
-        )
-        .with_board_access(crate::tools::BoardAccess::LiveOnly),
-        tool!(
-            "get_drc_violations",
-            "Run the Design Rule Check (DRC) on the PCB and return a list of violations. \
-             Provided in `pcb_export` because the output is handy to bundle alongside \
-             Gerbers when preparing a build package. For interactive / iterative DRC \
-             work, prefer `run_drc` (verification toolset) for error/warning counts. \
-             Both report the saved board snapshot checked and whether coverage was complete.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "board": { "type": "string", "description": "Path to .kicad_pcb file" },
-                    "output": { "type": "string", "description": "Optional path to write DRC report JSON" },
-                    "sync_live_board": { "type": "boolean", "default": false, "description": "Bind the requested open board, optionally refill, save and verify its persisted snapshot before CLI DRC. Finish other mutations first." },
-                    "refill_zones": { "type": "boolean", "default": false, "description": "Refill before checking: persisted IPC fill with sync_live_board, analysis-only CLI fill otherwise." },
-                    "limit": { "type": "integer", "minimum": 0, "default": 50, "description": "Maximum violations to display (0 for counts only). Full DRC and output report are unaffected; shown/truncated describe the displayed list." },
-                    "severity": {
-                        "type": "string",
-                        "description": "Minimum severity to include: 'error', 'warning' (default), 'info'",
-                        "default": "warning"
-                    }
-                },
-                "required": ["board"]
-            }),
-            |args, ctx| async move { handle_get_drc_violations(args, ctx).await }
-        )
-        .with_board_access(crate::tools::BoardAccess::CliSaved),
     ]
+}
+
+/// `export_specctra_dsn`, served in the `autorouting` toolset.
+pub(super) fn specctra_dsn_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+    tool!(
+        "export_specctra_dsn",
+        "Export a revision-bound Specctra DSN plus reverse manifest from the exact live \
+         KiCad PCB editor revision. Requires the named board open with IPC enabled. Shared \
+         import-safety checks run first in every mode (`plan_blocked` on unsupported \
+         boards or rules): an even 2-32-layer copper stack, \
+         representable SMD and all-copper through-hole pads on either side (non-plated \
+         holes become image keep-outs), complete \
+         effective routing rules, a custom rules file (.kicad_dru) that parses (the DSN \
+         carries none of its rules: a file whose every rule has only annular_width, \
+         hole_size or silk_clearance constraints, no layer clause and a condition of only \
+         A.Type == 'Pad' / A.Pad_Type == '<type>' tests joined by && binds nothing a route \
+         creates, and its rules are listed in `custom_rules_not_carried`; any other file's \
+         rules are listed in `custom_rules_for_router`, and route_specctra_dsn hands the \
+         file to Freerouting; either file is bound to the manifest by its SHA-256, the SES \
+         import refuses once it changes, and its candidate DRC checks every rule), \
+         only representable routing rule \
+         areas (straight, whole-micrometre vertices, no placement or cutouts), and no unlocked \
+         tracks/vias or routed arcs. Supported netted copper zones become planes, and \
+         supported rule areas become keep-outs (`keepout`, `wire_keepout`, `via_keepout`). \
+         A rule area that allows both tracks and vias (only copper fills, pads or footprints \
+         restricted) puts no constraint on routing: it is recorded in the manifest as \
+         `fill_only`, listed in `rule_areas_not_exported` and not written to the DSN; refill \
+         and DRC enforce it after apply. A full keep-out that KiCad's native exporter writes for \
+         such an area is removed and counted in `native_keepouts_dropped`. Locked \
+         straight tracks and through vias are preserved. The default 'disable' uses only the \
+         Rust writer, requiring one closed Edge.Cuts loop, chained as KiCad chains the shapes \
+         the board and its footprints draw (lines, arcs, rectangles, circles, polygons and \
+         curves, flattened within board max_error, a polygon's own arcs at 1 um); a loop \
+         inside it, and a footprint's closed loop with a pad outside it, is written as a \
+         keep-out. What it refuses follows what KiCad's export writes. Where KiCad writes only \
+         the bounding box of the Edge.Cuts shapes in place of the board (an outline that is \
+         open or crosses itself, a loop of fewer than three points or of no area), the \
+         refusal is `plan_blocked`: fix the outline, as the native exporter would write \
+         that box and not the board. Where KiCad builds the outline and Rust cannot match it \
+         (more than one outline, loops that cross or touch, an outline through one vertex \
+         twice, an edge shorter than the DSN's micrometre, and a trapezoid or \
+         non-normal-padstack pad in a footprint's loop), the refusal is `plan_blocked`. \
+         Native export can help only after the shared checks pass. A custom-shape pad \
+         is also `plan_blocked` in Rust; \
+         the native exporter writes custom pads, and adoption checks that each is one \
+         polygon on each of its layers. A non-plated slot is a keep-out of the Rust writer's \
+         DSN only: adoption does not read the keep-outs KiCad writes for holes, so it \
+         refuses such a board (`plan_blocked` under 'require'; 'prefer' falls back). The Rust \
+         writer reads max_error and the minimum hole clearance from the saved .kicad_pro, so \
+         save the project after a Board Setup change. On KiCad 10, 'prefer'/'require' first \
+         try the \
+         authenticated ActionPlugin native exporter and validate its identities against the \
+         snapshot model, without running Rust outline checks. Native boundaries may carry \
+         what Rust refuses. 'prefer' falls back to Rust only if native is unavailable or fails \
+         semantic validation; Rust writer limits then apply. 'require' never falls back. \
+         Source revision and manifest validation remain mandatory for either writer. \
+         `nets_to_route` or `nets_not_to_route` (Rust writer only) leaves the other nets in \
+         the DSN with their pins, planes and locked copper, in `copperpour_unrouted_*` \
+         classes with their rule group's rules, which route_specctra_dsn tells Freerouting \
+         to ignore; the response and manifest list them as `unrouted_nets`, and the SES \
+         import refuses a session that routes one.",
+        json!({
+            "type": "object",
+            "properties": {
+                "board": {
+                    "type": "string",
+                    "description": "Path to the .kicad_pcb file currently open in KiCad PCB Editor"
+                },
+                "output": {
+                    "type": "string",
+                    "description": "New .dsn file path. Existing files are never replaced."
+                },
+                "manifest_output_path": {
+                    "type": "string",
+                    "description": "Optional new reverse-manifest JSON path. Defaults to <output>.copperpour.json. Existing files are never replaced."
+                },
+                "native_bridge_mode": {
+                    "type": "string",
+                    "enum": ["prefer", "require", "disable"],
+                    "default": "disable",
+                    "description": "KiCad 10 native-export policy after shared import-safety checks: default 'disable' uses Rust only; 'prefer' tries the authenticated native bridge first, then Rust if native is unavailable/invalid; 'require' tries native and never falls back. Rust-only limits (outline geometry and custom-shape pads) apply only when Rust is used."
+                },
+                "nets_to_route": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string", "minLength": 1 },
+                    "description": "Route only these nets. Every other net stays in the DSN with its pins, planes and locked copper, in a copperpour_unrouted_* class that route_specctra_dsn tells Freerouting to ignore. Each must be a net a pad is on, and not with nets_not_to_route. Rust writer only: refused unless native_bridge_mode is 'disable'."
+                },
+                "nets_not_to_route": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string", "minLength": 1 },
+                    "description": "Route every net except these, for example GND when copper pours already connect it. At least one net must be left to route. Rust writer only: refused unless native_bridge_mode is 'disable'."
+                }
+            },
+            "required": ["board", "output"]
+        }),
+        |args, ctx| async move { handle_export_specctra_dsn(args, ctx).await }
+    )
+    .with_board_access(crate::tools::BoardAccess::LiveOnly)
+}
+
+/// `refill_zones`, served in the `pcb_zones` toolset.
+pub(super) fn refill_zones_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+    tool!(
+        "refill_zones",
+        "Refill all copper pour zones on the board. KiCad IPC refills the complete board; per-zone selection is not available. Requires a running KiCad instance with IPC enabled.",
+        json!({
+            "type": "object",
+            "properties": {
+                "board": { "type": "string", "description": "Path to .kicad_pcb file" }
+            },
+            "required": ["board"]
+        }),
+        |args, ctx| async move { handle_refill_zones(args, ctx).await }
+    )
+    .with_board_access(crate::tools::BoardAccess::LiveOnly)
+}
+
+/// `get_drc_violations`, served in the `verification` toolset.
+pub(super) fn drc_violations_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+    tool!(
+        "get_drc_violations",
+        "Run the Design Rule Check (DRC) on the PCB and return a list of violations. \
+         The output is handy to bundle alongside Gerbers when preparing a build \
+         package. For interactive / iterative DRC work, prefer `run_drc` for \
+         error/warning counts. \
+         Both report the saved board snapshot checked and whether coverage was complete.",
+        json!({
+            "type": "object",
+            "properties": {
+                "board": { "type": "string", "description": "Path to .kicad_pcb file" },
+                "output": { "type": "string", "description": "Optional path to write DRC report JSON" },
+                "sync_live_board": { "type": "boolean", "default": false, "description": "Bind the requested open board, optionally refill, save and verify its persisted snapshot before CLI DRC. Finish other mutations first." },
+                "refill_zones": { "type": "boolean", "default": false, "description": "Refill before checking: persisted IPC fill with sync_live_board, analysis-only CLI fill otherwise." },
+                "limit": { "type": "integer", "minimum": 0, "default": 50, "description": "Maximum violations to display (0 for counts only). Full DRC and output report are unaffected; shown/truncated describe the displayed list." },
+                "severity": {
+                    "type": "string",
+                    "description": "Minimum severity to include: 'error', 'warning' (default), 'info'",
+                    "default": "warning"
+                }
+            },
+            "required": ["board"]
+        }),
+        |args, ctx| async move { handle_get_drc_violations(args, ctx).await }
+    )
+    .with_board_access(crate::tools::BoardAccess::CliSaved)
 }
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────

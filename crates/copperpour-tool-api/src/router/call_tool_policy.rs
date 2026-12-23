@@ -56,6 +56,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "get_project_info",
     "open_project",
     // editor_navigation
+    "check_kicad_ui",
     "get_editor_selection",
     "get_editor_state",
     "resolve_cross_probe_target",
@@ -88,18 +89,19 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "get_net_connectivity",
     "get_pin_connections",
     "get_pin_net_name",
+    "get_schematic_layout",
     "list_schematic_junctions",
     "list_schematic_labels",
     "list_schematic_nets",
     "list_schematic_wires",
     "trace_from_point",
-    // sch_batch
-    "get_schematic_layout",
-    "list_schematic_shapes",
-    "list_schematic_tables",
-    "list_schematic_texts",
     "validate_component_connections",
     "validate_wire_connections",
+    // sch_batch
+    "list_schematic_shapes",
+    "list_schematic_texts",
+    // sch_tables
+    "list_schematic_tables",
     // sch_export
     "export_netlist_summary",
     // sch_hierarchy
@@ -110,7 +112,6 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "get_board_info",
     "get_board_stackup",
     "get_layer_list",
-    "list_zones",
     // pcb_text
     "list_board_texts",
     "list_footprint_fields",
@@ -121,16 +122,24 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "get_pad_position",
     "list_board_footprint_graphics",
     // pcb_routing
-    "get_netclasses",
     "get_nets_list",
-    "plan_specctra_ses_import",
     "query_traces",
     "query_vias",
     // pcb_copper
     "get_teardrop_settings",
+    "query_pcb_items",
+    // pcb_zones
+    "list_zones",
     "plan_edge_stitching",
     "plan_zone_stitching",
-    "query_pcb_items",
+    // pcb_rules
+    "get_design_rules",
+    "get_netclasses",
+    "get_predefined_sizes",
+    "get_solder_mask_settings",
+    "list_custom_rules",
+    // autorouting
+    "plan_specctra_ses_import",
     // placement
     "get_placement_overview",
     "list_footprint_courtyards",
@@ -158,11 +167,6 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "suggest_jlcpcb_alternatives",
     // verification
     "check_clearance",
-    "check_kicad_ui",
-    "get_design_rules",
-    "get_predefined_sizes",
-    "get_solder_mask_settings",
-    "list_custom_rules",
     // design_review
     "audit_connections",
     "audit_decoupling",

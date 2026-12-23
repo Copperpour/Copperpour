@@ -1,4 +1,5 @@
 //! `sch_batch` toolset — bulk/batch operations on schematic elements.
+//! The layout summary and connection checks here are served in `sch_analysis`.
 //!
 //! **Critical invariant**: plan mutations in memory against one document
 //! revision, then commit exactly once. Saved-file readbacks verify the write.
@@ -519,6 +520,12 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         super::sch_texts::delete_tool(),
         super::sch_shapes::add_tool(),
         super::sch_shapes::list_tool(),
+    ]
+}
+
+/// Read-only layout and connection checks, served in the `sch_analysis` toolset.
+pub(super) fn layout_check_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+    vec![
         tool!(
             "get_schematic_layout",
             "Return a compact spatial summary of the saved schematic: component positions, \

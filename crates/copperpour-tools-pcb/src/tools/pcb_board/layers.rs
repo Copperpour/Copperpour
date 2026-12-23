@@ -877,7 +877,6 @@ fn copper_run_edit(
 
 const SET_LAYER_NAME: &str = "set_board_layer_name";
 
-/// In `verification`, beside Board Setup's other pages, as `pcb_board` is full.
 pub(in crate::tools) fn set_board_layer_name_tool<F: ContextFlavor>() -> ToolDef<F> {
     tool!(
         "set_board_layer_name",

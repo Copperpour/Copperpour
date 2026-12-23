@@ -325,6 +325,77 @@ mod tests {
         assert_eq!(router.find_toolset_for_tool("nonexistent_tool"), None);
     }
 
+    /// The workflow grouping of #1765, restated from the issue: a client that
+    /// loads one of these toolsets gets the whole workflow.
+    #[test]
+    fn workflow_toolsets_hold_their_tools() {
+        let groups: &[(&str, &[&str])] = &[
+            (
+                "autorouting",
+                &[
+                    "export_specctra_dsn",
+                    "plan_specctra_ses_import",
+                    "apply_specctra_ses",
+                ],
+            ),
+            #[cfg(feature = "freerouting")]
+            ("autorouting", &["route_specctra_dsn", "check_freerouting"]),
+            (
+                "pcb_zones",
+                &[
+                    "add_zone",
+                    "list_zones",
+                    "delete_zone",
+                    "add_copper_pour",
+                    "refill_zones",
+                    "plan_zone_stitching",
+                    "plan_edge_stitching",
+                ],
+            ),
+            (
+                "pcb_rules",
+                &[
+                    "set_design_rules",
+                    "get_design_rules",
+                    "get_solder_mask_settings",
+                    "set_solder_mask_settings",
+                    "set_predefined_sizes",
+                    "get_predefined_sizes",
+                    "set_layer_constraints",
+                    "set_custom_rule",
+                    "delete_custom_rule",
+                    "list_custom_rules",
+                    "create_netclass",
+                    "get_netclasses",
+                    "assign_net_to_class",
+                    "delete_netclass",
+                ],
+            ),
+            ("verification", &["run_drc", "get_drc_violations"]),
+            (
+                "editor_navigation",
+                &["check_kicad_ui", "launch_kicad_ui", "open_board"],
+            ),
+            ("pcb_routing", &["copy_routing_pattern"]),
+            ("pcb_board", &["set_board_layer_name"]),
+            ("pcb_text", &["add_board_text", "set_footprint_field"]),
+            (
+                "sch_analysis",
+                &[
+                    "get_schematic_layout",
+                    "validate_wire_connections",
+                    "validate_component_connections",
+                ],
+            ),
+        ];
+        let router = ToolRouter::new();
+        for (toolset, tools) in groups {
+            for tool in *tools {
+                assert_eq!(router.find_toolset_for_tool(tool), Some(*toolset), "{tool}");
+            }
+        }
+    }
+
     // ─── Registry invariants ─────────────────────────────────────────────────
     //
     // These are the guardrails that protect future work:

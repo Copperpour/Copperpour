@@ -4,7 +4,7 @@ pub mod design_review;
 #[cfg(feature = "jlcpcb")]
 pub mod easyeda;
 pub mod editor_navigation;
-#[cfg(any(feature = "jlcpcb", feature = "freerouting"))]
+#[cfg(feature = "jlcpcb")]
 pub mod integration;
 mod navigation_target;
 pub mod pcb_sync;

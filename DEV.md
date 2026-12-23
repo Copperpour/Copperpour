@@ -255,7 +255,7 @@ Run workspace unit and integration tests with
 
 ## Current Stats
 
-- **28 toolsets, 327 tools** + 12 meta-tools (6 routing + 2 observability + 1 guidance + 1 runtime
+- **31 toolsets, 327 tools** + 12 meta-tools (6 routing + 2 observability + 1 guidance + 1 runtime
   diagnostic + 2 issue reporting — see `tool-directory.md`). The standalone Unix executable adds
   `reload_server` over stdio only — not embedded, HTTP, mixed transport or Windows.
 - Baseline `tools/list`: 26 tools / ~4,600 tokens (~18 KB). Full catalogue: 339 tools (327 registered + 12 meta) / ~127,000 tokens (~506 KB).

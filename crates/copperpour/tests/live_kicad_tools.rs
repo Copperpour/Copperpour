@@ -761,7 +761,7 @@ fn schematic_sync_refuses_staging_past_the_coordinate_limit() {
         std::thread::sleep(Duration::from_millis(250));
     };
     let mut mcp = McpProcess::spawn(&socket);
-    for toolset in ["pcb_board", "sch_export"] {
+    for toolset in ["pcb_text", "sch_export"] {
         mcp.tool("load_toolset", json!({"name": toolset}));
     }
     // The board's measured extent now ends past x = 2140 mm, so the first
@@ -1970,7 +1970,7 @@ fn pcb_text_edits_round_trip_through_live_kicad() {
     }
 
     let mut mcp = McpProcess::spawn(&socket);
-    for toolset in ["pcb_components", "pcb_board", "pcb_text"] {
+    for toolset in ["pcb_components", "pcb_text"] {
         mcp.tool("load_toolset", json!({"name": toolset}));
     }
     let placed = tool_body(&mcp.tool(

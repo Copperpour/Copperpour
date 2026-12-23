@@ -22,9 +22,8 @@
 /docs/JLCPCB_CPL_CORRECTIONS.md                    @pauliuszaleckas @mn89h
 
 # Mixed files, with the same ownership and review policy as above.
-# Most of their code is JLCPCB and LCSC, but they also hold
-# the Freerouting tool handlers (integration.rs; the code is in autorouting/freerouting)
-# and fab-neutral export and checks (manufacturing.rs).
+# Most of their code is JLCPCB and LCSC, but manufacturing.rs also holds
+# fab-neutral export and checks.
 /crates/copperpour-tools-design/src/tools/integration.rs @pauliuszaleckas @mn89h
 /crates/copperpour-tools-fab/src/tools/manufacturing.rs @pauliuszaleckas @mn89h
 /crates/copperpour-tools-fab/src/order_test_support.rs @pauliuszaleckas @mn89h

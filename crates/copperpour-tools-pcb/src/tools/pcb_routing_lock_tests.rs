@@ -567,27 +567,12 @@ async fn live_routing_lock_round_trip() {
         std::env::var("COPPERPOUR_LIVE_ROUTING_BOARD")
             .expect("name a disposable open board, never a user's design"),
     );
-    // The route step calls Freerouting through its registered tool.
-    #[cfg(feature = "freerouting")]
-    let extra = vec![(
-        copperpour_tool_api::router::ToolsetMeta {
-            name: "integration",
-            description: "integration",
-            category: "integration",
-        },
-        copperpour_routing::autorouting::freerouting::tools(),
-    )];
-    #[cfg(not(feature = "freerouting"))]
-    let extra = Vec::new();
-    let handler = crate::test_handler_with(
-        crate::tools::ServerConfig {
-            ipc_address: std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET"),
-            kicad_cli: std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".into()),
-            eager_toolsets: true,
-            ..Default::default()
-        },
-        extra,
-    )
+    let handler = crate::test_handler(crate::tools::ServerConfig {
+        ipc_address: std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET"),
+        kicad_cli: std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".into()),
+        eager_toolsets: true,
+        ..Default::default()
+    })
     .await
     .unwrap();
     let out = tempfile::tempdir().unwrap().keep();

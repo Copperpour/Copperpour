@@ -1,4 +1,5 @@
-//! `sch_analysis` toolset — net connectivity, pin queries, trace paths and orphan detection.
+//! `sch_analysis` toolset — net connectivity, pin queries, trace paths and orphan detection,
+//! and the layout summary and connection checks defined in `sch_batch`.
 //!
 //! Sheet queries use `sch_connectivity`. Project queries read KiCad's netlist.
 
@@ -33,7 +34,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
-    vec![
+    let mut tools = vec![
         tool!(
             "list_schematic_wires",
             "List all wire segments in a schematic with start/end coordinates and UUIDs.",
@@ -226,7 +227,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             }),
             |args, ctx| async move { handle_get_connected_items(args, ctx).await }
         ),
-    ]
+    ];
+    tools.extend(super::sch_batch::layout_check_tools());
+    tools
 }
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────

@@ -29,9 +29,9 @@ pub(crate) async fn test_handler(
         config,
         vec![(
             ToolsetMeta {
-                name: "integration",
-                description: "integration",
-                category: "integration",
+                name: "autorouting",
+                description: "autorouting",
+                category: "pcb",
             },
             autorouting::freerouting::tools(),
         )],

@@ -32,7 +32,6 @@ Load the required toolsets immediately:
 load_toolset("sch_analysis")
 load_toolset("sch_export")
 load_toolset("verification")
-load_toolset("pcb_export")
 load_toolset("design_review")
 ```
 

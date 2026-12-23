@@ -26,32 +26,38 @@ const NOT_TOOLS: &[&str] = &[
     "item_id",
 ];
 
-fn source_files() -> Vec<PathBuf> {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+/// Every file with extension `ext` under `dirs`, sorted.
+fn files_under(dirs: Vec<PathBuf>, ext: &str) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    let mut stack = vec![
-        crates.join("copperpour-core/src"),
-        crates.join("copperpour-tool-api/src"),
-        crates.join("copperpour-tools-library/src"),
-        crates.join("copperpour-routing/src"),
-        crates.join("copperpour-tools-schematic/src"),
-        crates.join("copperpour-tools-pcb/src"),
-        crates.join("copperpour-tools-fab/src"),
-        crates.join("copperpour-tools-design/src"),
-    ];
+    let mut stack = dirs;
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).unwrap().flatten() {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
+            } else if path.extension().is_some_and(|found| found == ext) {
                 files.push(path);
             }
         }
     }
     files.sort();
-    assert!(!files.is_empty(), "no tool sources found to check");
+    assert!(!files.is_empty(), "no .{ext} files found to check");
     files
+}
+
+fn source_files() -> Vec<PathBuf> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dirs = [
+        "copperpour-core/src",
+        "copperpour-tool-api/src",
+        "copperpour-tools-library/src",
+        "copperpour-routing/src",
+        "copperpour-tools-schematic/src",
+        "copperpour-tools-pcb/src",
+        "copperpour-tools-fab/src",
+        "copperpour-tools-design/src",
+    ];
+    files_under(dirs.map(|dir| crates.join(dir)).into(), "rs")
 }
 
 /// The contents of the string literals on a line, split at unescaped quotes.
@@ -208,6 +214,123 @@ fn tool_text_names_only_tools_that_exist() {
          word is not a tool, add it to NOT_TOOLS.",
         phantom.join("\n  ")
     );
+}
+
+/// `(tool, toolset)` pairs written as "`tool` (`toolset`)", "tool (in the
+/// toolset ...)" or "`tool` (from `toolset`)", which tell the caller what to
+/// load. `text` is one string, so a pair may wrap over lines.
+fn tools_with_a_toolset_in_parentheses(
+    text: &str,
+    is_toolset: impl Fn(&str) -> bool,
+) -> Vec<(String, String)> {
+    fn name(word: &str) -> &str {
+        word.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| {
+            // `"tool"), ("toolset"` in a list of tuples is not such a pair.
+            let tool = pair[0].trim_end_matches('`');
+            pair[1].starts_with('(') && tool.ends_with(|c: char| c.is_ascii_alphanumeric())
+        })
+        .filter_map(|(i, pair)| {
+            let toolset = words[i + 1..]
+                .iter()
+                .map(|word| name(word))
+                .find(|word| !["in", "from", "the", "toolset"].contains(word))?;
+            is_toolset(toolset).then(|| (name(pair[0]).to_string(), toolset.to_string()))
+        })
+        .collect()
+}
+
+/// The scanned lines of a source as one text, without the `\` that continues a
+/// string literal on the next line, so a pair may wrap there.
+fn scanned_text(source: &str) -> String {
+    let lines: Vec<&str> = scanned_lines(source)
+        .into_iter()
+        .map(|(_, line)| line.trim_end().trim_end_matches('\\'))
+        .collect();
+    lines.join("\n")
+}
+
+/// A toolset named in parentheses after a tool owns that tool. Otherwise the
+/// caller loads the named toolset and still gets `toolset_not_loaded`, as the
+/// `plan_zone_stitching` row did when `refill_zones` moved (#1765).
+#[test]
+#[cfg_attr(
+    not(all(feature = "jlcpcb", feature = "freerouting")),
+    ignore = "the tool text names the default build's tools (#210)"
+)]
+fn a_toolset_in_parentheses_after_a_tool_owns_it() {
+    let router = ToolRouter::new();
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut docs = files_under(vec![crates.join("copperpour/assets")], "md");
+    docs.push(crates.parent().unwrap().join("tool-directory.md"));
+    let mut texts: Vec<(PathBuf, String)> = docs
+        .into_iter()
+        .map(|path| {
+            let text = std::fs::read_to_string(&path).unwrap();
+            (path, text)
+        })
+        .collect();
+    for path in source_files() {
+        let source = std::fs::read_to_string(&path).unwrap();
+        texts.push((path, scanned_text(&source)));
+    }
+
+    let is_toolset = |word: &str| registry::ALL_TOOLSETS.iter().any(|ts| ts.name == word);
+    let mut checked = BTreeSet::new();
+    let mut wrong = Vec::new();
+    for (path, text) in &texts {
+        for (tool, toolset) in tools_with_a_toolset_in_parentheses(text, is_toolset) {
+            let Some(owner) = router.find_toolset_for_tool(&tool) else {
+                continue; // prose, not a tool name
+            };
+            checked.insert(path.extension().unwrap().to_owned());
+            if owner != toolset {
+                wrong.push(format!(
+                    "{}: `{tool}` ({toolset}) lives in `{owner}`",
+                    path.strip_prefix(crates).unwrap_or(path).display()
+                ));
+            }
+        }
+    }
+
+    assert_eq!(checked.len(), 2, "no pair found in the docs or the sources");
+    assert!(
+        wrong.is_empty(),
+        "text names the wrong toolset for a tool:\n  {}",
+        wrong.join("\n  ")
+    );
+}
+
+#[test]
+fn the_scan_finds_a_toolset_in_parentheses() {
+    let is_toolset = |word: &str| ["pcb_zones", "verification"].contains(&word);
+    let pairs = |text| tools_with_a_toolset_in_parentheses(text, is_toolset);
+    let expected = [("refill_zones".to_string(), "pcb_zones".to_string())];
+    for text in [
+        "then `refill_zones` (`pcb_zones`) and `run_drc`",
+        "call refill_zones (in the pcb_zones toolset) first",
+        "call `refill_zones` (from\n  `pcb_zones`)",
+        "refill_zones (toolset pcb_zones)",
+    ] {
+        assert_eq!(pairs(text), expected, "{text}");
+    }
+    for text in [
+        "`refill_zones` (needs `pcb_zones`)",
+        r#"("pcb_zones", "refill_zones"), ("verification", "run_drc")"#,
+    ] {
+        assert!(pairs(text).is_empty(), "{text}");
+    }
+
+    let continued = r#"
+        "call `refill_zones` \
+         (`pcb_zones`) first",
+"#;
+    assert_eq!(pairs(&scanned_text(continued)), expected);
 }
 
 #[test]

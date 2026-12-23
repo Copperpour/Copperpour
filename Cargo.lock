@@ -565,7 +565,6 @@ version = "0.21.1"
 dependencies = [
  "anyhow",
  "copperpour-ipc",
- "copperpour-routing",
  "copperpour-schematic-editor",
  "copperpour-sexp",
  "copperpour-tool-api",

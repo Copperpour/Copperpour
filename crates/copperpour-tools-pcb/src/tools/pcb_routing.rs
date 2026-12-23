@@ -1,4 +1,6 @@
-//! `pcb_routing` toolset — traces, vias, copper pours, nets, netclasses, and diff pairs.
+//! `pcb_routing` toolset — traces, vias, nets and diff pairs. The Specctra SES,
+//! copper pour and netclass tools here are served in `autorouting`, `pcb_zones`
+//! and `pcb_rules`.
 //!
 //! Routing operations use the KiCAD IPC API; `add_net`, `create_netclass`, and
 //! `add_copper_pour` use S-expression file manipulation.
@@ -170,48 +172,6 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         )
         .with_board_access(crate::tools::BoardAccess::LiveOnly),
         tool!(
-            "plan_specctra_ses_import",
-            "Validate a Freerouting Specctra SES against its revision-bound Copperpour manifest and the exact live KiCad board. Returns every track and via that would be created; never mutates or saves the board.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "board": { "type": "string", "description": "Open source .kicad_pcb used for the DSN export" },
-                    "ses_path": { "type": "string", "description": "Freerouting .ses result" },
-                    "manifest_path": { "type": "string", "description": "Copperpour reverse manifest written with the DSN" }
-                },
-                "required": ["board", "ses_path", "manifest_path"]
-            }),
-            |args, ctx| async move { handle_plan_specctra_ses_import(args, ctx).await }
-        )
-        .with_board_access(crate::tools::BoardAccess::LiveOnly),
-        tool!(
-            "apply_specctra_ses",
-            "Apply a fully validated Freerouting SES to the exact live KiCad board as one undo transaction, without saving over the source. Creates a new candidate .kicad_pcb, proves IPC read-back counts, and runs KiCad DRC on it under the source project's netclasses and custom rules before committing. When the candidate DRC reports that schematic parity did not run, drc.schematic_parity_violations is null, drc.schematic_parity_diagnostic says why when known, and drc.clean is false. It never creates, changes, deletes or refills a copper zone: when the board has zones, zone_refill.required is true, and the DRC ran on the fills as exported; refill them afterwards (refill_zones, or run_drc with refill_zones and sync_live_board).",
-            json!({
-                "type": "object",
-                "properties": {
-                    "board": { "type": "string", "description": "Open source .kicad_pcb used for the DSN export" },
-                    "ses_path": { "type": "string", "description": "Freerouting .ses result" },
-                    "manifest_path": { "type": "string", "description": "Copperpour reverse manifest written with the DSN" },
-                    "candidate_output_path": { "type": "string", "description": "New .kicad_pcb path. Existing files are never replaced." },
-                    "skip_creepage": { "type": "boolean", "default": false, "description": "Run the candidate DRC without the project's creepage constraints (KiCad checks creepage single-threaded over every net pair: minutes to hours on a large board). Every other rule still applies; drc.creepage_skipped says whether constraints were left out. For iterations only: run the full DRC before manufacturing." }
-                },
-                "required": ["board", "ses_path", "manifest_path", "candidate_output_path"]
-            }),
-            |args, ctx| async move { handle_apply_specctra_ses(args, ctx).await }
-        )
-        .with_board_access(crate::tools::BoardAccess::LiveOnly),
-        tool!(
-            "add_copper_pour",
-            "Alias of pcb_board's add_zone, kept for compatibility: identical arguments, \
-             defaults and behaviour. Adds a copper fill zone polygon on a layer/net, trying \
-             KiCAD IPC first and falling back to an S-expression file insert (with a warning) \
-             only when no live KiCAD answers.",
-            crate::tools::pcb_board::zone_schema(),
-            |args, ctx| async move { handle_add_copper_pour(args, ctx).await }
-        )
-        .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
-        tool!(
             "delete_trace",
             zone_refill_remedy!(routing
                 "Delete a trace segment identified by its UUID via KiCad IPC. Refuses UUIDs \
@@ -341,6 +301,88 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         )
         .with_board_access(crate::tools::BoardAccess::LiveOnly),
         tool!(
+            "route_differential_pair",
+            zone_refill_remedy!(routing
+                "Route a differential pair (two parallel traces with a specified gap)."
+            ),
+            json!({
+                "type": "object",
+                "properties": {
+                    "board":    { "type": "string" },
+                    "net_pos":  { "type": "string", "description": "Positive net name" },
+                    "net_neg":  { "type": "string", "description": "Negative net name" },
+                    "layer":    { "type": "string", "description": "Copper layer: F.Cu, B.Cu or In1.Cu..In30.Cu", "default": "F.Cu" },
+                    "x1": { "type": "number" }, "y1": { "type": "number" },
+                    "x2": { "type": "number" }, "y2": { "type": "number" },
+                    "width": { "type": "number", "exclusiveMinimum": 0, "default": 0.1 },
+                    "gap":   { "type": "number", "exclusiveMinimum": 0, "description": "Gap between pair traces in mm", "default": 0.1 }
+                },
+                "required": ["board", "net_pos", "net_neg", "x1", "y1", "x2", "y2"]
+            }),
+            |args, ctx| async move { handle_route_diff_pair(args, ctx).await }
+        )
+        .with_board_access(crate::tools::BoardAccess::LiveOnly),
+        super::pad_nets::tool(),
+        super::verification::copy_routing_pattern_tool(),
+    ]
+}
+
+/// The Specctra SES import, served in the `autorouting` toolset.
+pub(super) fn specctra_ses_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+    vec![
+        tool!(
+            "plan_specctra_ses_import",
+            "Validate a Freerouting Specctra SES against its revision-bound Copperpour manifest and the exact live KiCad board. Returns every track and via that would be created; never mutates or saves the board.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "board": { "type": "string", "description": "Open source .kicad_pcb used for the DSN export" },
+                    "ses_path": { "type": "string", "description": "Freerouting .ses result" },
+                    "manifest_path": { "type": "string", "description": "Copperpour reverse manifest written with the DSN" }
+                },
+                "required": ["board", "ses_path", "manifest_path"]
+            }),
+            |args, ctx| async move { handle_plan_specctra_ses_import(args, ctx).await }
+        )
+        .with_board_access(crate::tools::BoardAccess::LiveOnly),
+        tool!(
+            "apply_specctra_ses",
+            "Apply a fully validated Freerouting SES to the exact live KiCad board as one undo transaction, without saving over the source. Creates a new candidate .kicad_pcb, proves IPC read-back counts, and runs KiCad DRC on it under the source project's netclasses and custom rules before committing. When the candidate DRC reports that schematic parity did not run, drc.schematic_parity_violations is null, drc.schematic_parity_diagnostic says why when known, and drc.clean is false. It never creates, changes, deletes or refills a copper zone: when the board has zones, zone_refill.required is true, and the DRC ran on the fills as exported; refill them afterwards (refill_zones, or run_drc with refill_zones and sync_live_board).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "board": { "type": "string", "description": "Open source .kicad_pcb used for the DSN export" },
+                    "ses_path": { "type": "string", "description": "Freerouting .ses result" },
+                    "manifest_path": { "type": "string", "description": "Copperpour reverse manifest written with the DSN" },
+                    "candidate_output_path": { "type": "string", "description": "New .kicad_pcb path. Existing files are never replaced." },
+                    "skip_creepage": { "type": "boolean", "default": false, "description": "Run the candidate DRC without the project's creepage constraints (KiCad checks creepage single-threaded over every net pair: minutes to hours on a large board). Every other rule still applies; drc.creepage_skipped says whether constraints were left out. For iterations only: run the full DRC before manufacturing." }
+                },
+                "required": ["board", "ses_path", "manifest_path", "candidate_output_path"]
+            }),
+            |args, ctx| async move { handle_apply_specctra_ses(args, ctx).await }
+        )
+        .with_board_access(crate::tools::BoardAccess::LiveOnly),
+    ]
+}
+
+/// `add_copper_pour`, served in the `pcb_zones` toolset.
+pub(super) fn copper_pour_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+    tool!(
+        "add_copper_pour",
+        "Alias of add_zone, kept for compatibility: identical arguments, \
+         defaults and behaviour. Adds a copper fill zone polygon on a layer/net, trying \
+         KiCAD IPC first and falling back to an S-expression file insert (with a warning) \
+         only when no live KiCAD answers.",
+        crate::tools::pcb_board::zone_schema(),
+        |args, ctx| async move { handle_add_copper_pour(args, ctx).await }
+    )
+    .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback)
+}
+
+/// The netclass tools, served in the `pcb_rules` toolset.
+pub(super) fn netclass_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+    vec![
+        tool!(
             "create_netclass",
             "Create or update a netclass in the project's design rules. Writes \
              net_settings in the sibling .kicad_pro (where KiCad keeps netclasses \
@@ -457,29 +499,6 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             |args, ctx| async move { handle_delete_netclass(args, ctx).await }
         )
         .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly),
-        tool!(
-            "route_differential_pair",
-            zone_refill_remedy!(routing
-                "Route a differential pair (two parallel traces with a specified gap)."
-            ),
-            json!({
-                "type": "object",
-                "properties": {
-                    "board":    { "type": "string" },
-                    "net_pos":  { "type": "string", "description": "Positive net name" },
-                    "net_neg":  { "type": "string", "description": "Negative net name" },
-                    "layer":    { "type": "string", "description": "Copper layer: F.Cu, B.Cu or In1.Cu..In30.Cu", "default": "F.Cu" },
-                    "x1": { "type": "number" }, "y1": { "type": "number" },
-                    "x2": { "type": "number" }, "y2": { "type": "number" },
-                    "width": { "type": "number", "exclusiveMinimum": 0, "default": 0.1 },
-                    "gap":   { "type": "number", "exclusiveMinimum": 0, "description": "Gap between pair traces in mm", "default": 0.1 }
-                },
-                "required": ["board", "net_pos", "net_neg", "x1", "y1", "x2", "y2"]
-            }),
-            |args, ctx| async move { handle_route_diff_pair(args, ctx).await }
-        )
-        .with_board_access(crate::tools::BoardAccess::LiveOnly),
-        super::pad_nets::tool(),
     ]
 }
 

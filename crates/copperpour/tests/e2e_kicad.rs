@@ -594,7 +594,7 @@ fn a_written_default_netclass_still_plots_wires() {
     );
 
     // The reported repro, exactly: name the Default and change nothing else.
-    p.load("pcb_routing");
+    p.load("pcb_rules");
     p.tool(
         "create_netclass",
         json!({"board": pcb.to_string_lossy(), "name": "Default"}),
@@ -1047,7 +1047,7 @@ while ($true) {
 
     // 1. Nothing running → open_board launches pcbnew.exe and binds the board.
     let mut mcp = Mcp::spawn_with_env(&kicad_cli, &kicad_env);
-    mcp.load("verification");
+    mcp.load("editor_navigation");
     mcp.load("pcb_board");
     let opened = body(&mcp.tool(
         "open_board",
@@ -1083,7 +1083,7 @@ while ($true) {
     let lock_path = spaced_dir.join("~test board.kicad_pcb.lck");
     std::fs::write(&lock_path, "stale-lock").unwrap();
     let mut mcp_lock = Mcp::spawn_with_env(&kicad_cli, &kicad_env);
-    mcp_lock.load("verification");
+    mcp_lock.load("editor_navigation");
     let lock_resp = mcp_lock.request(
         "tools/call",
         json!({
@@ -1138,7 +1138,7 @@ while ($true) {
     // startup rewrote kicad_common.json.
     ensure_api_server_enabled();
     let mut mcp_pm = Mcp::spawn_with_env(&kicad_cli, &kicad_env);
-    mcp_pm.load("verification");
+    mcp_pm.load("editor_navigation");
     mcp_pm.load("pcb_board");
     let opened_beside_pm = body(&mcp_pm.tool(
         "open_board",
@@ -1350,7 +1350,7 @@ fn e2e_macos_open_board_live_kicad() {
 
     // 1. Nothing running → open_board launches pcbnew.app and binds the board.
     let mut mcp = Mcp::spawn_with_env(&kicad_cli, &kicad_env);
-    mcp.load("verification");
+    mcp.load("editor_navigation");
     mcp.load("pcb_board");
     let opened = body(&mcp.tool(
         "open_board",
@@ -1382,7 +1382,7 @@ fn e2e_macos_open_board_live_kicad() {
     let lock_path = spaced_dir.join("~test board.kicad_pcb.lck");
     std::fs::write(&lock_path, "stale-lock").unwrap();
     let mut mcp_lock = Mcp::spawn_with_env(&kicad_cli, &kicad_env);
-    mcp_lock.load("verification");
+    mcp_lock.load("editor_navigation");
     let lock_resp = mcp_lock.request(
         "tools/call",
         json!({
@@ -1434,7 +1434,7 @@ fn e2e_macos_open_board_live_kicad() {
 
     ensure_api_server_enabled();
     let mut mcp_pm = Mcp::spawn_with_env(&kicad_cli, &kicad_env);
-    mcp_pm.load("verification");
+    mcp_pm.load("editor_navigation");
     mcp_pm.load("pcb_board");
     let opened_beside_pm = body(&mcp_pm.tool(
         "open_board",

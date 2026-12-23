@@ -1756,7 +1756,7 @@ async fn route_specctra_dsn_path_refusals_add_no_report() {
     let config = handler.issue_reporter().effective_config();
     assert!(config.enabled && config.capture && !config.automatic);
     let (is_error, body) =
-        call_tool(&handler, "load_toolset", json!({"name": "integration"})).await;
+        call_tool(&handler, "load_toolset", json!({"name": "autorouting"})).await;
     assert!(!is_error, "{body}");
     let route =
         |dsn: &std::path::Path| json!({"dsn_path": dsn, "ses_output_path": ses, "jar_path": jar});
@@ -2087,8 +2087,7 @@ async fn set_custom_rule_disallow_refusals_add_no_report() {
     .await;
     let config = handler.issue_reporter().effective_config();
     assert!(config.enabled && config.capture && !config.automatic);
-    let (is_error, body) =
-        call_tool(&handler, "load_toolset", json!({"name": "verification"})).await;
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "pcb_rules"})).await;
     assert!(!is_error, "{body}");
 
     for (constraints, field, reason) in [

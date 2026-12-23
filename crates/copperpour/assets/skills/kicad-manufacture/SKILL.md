@@ -19,7 +19,8 @@ be established makes the manufacturing verdict `INCOMPLETE`.
 Load the required toolsets:
 
 ```
-load_toolset('pcb_export')       # Gerber, drill, BOM, position, 3D, and direct DRC evidence
+load_toolset('pcb_export')       # Gerber, drill, BOM, position, 3D
+load_toolset('verification')     # direct DRC evidence
 load_toolset('manufacturing')    # Package export, manufacturing preflight, and rough cost estimate
 ```
 

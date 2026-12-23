@@ -331,7 +331,7 @@ async fn served_layout_refuses_string_and_null_include_notes() {
 
 #[test]
 fn layout_schema_refuses_string_and_null_include_notes() {
-    let tool = tools::<crate::tools::Standalone>()
+    let tool = layout_check_tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|tool| tool.name == "get_schematic_layout")
         .unwrap();

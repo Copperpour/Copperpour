@@ -126,7 +126,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          'plan' has apply_copper's exact 'tracks' and 'vias' shape. When it holds any (plan again \
          live first if the layout changed since), dry-run it with apply_copper, apply it with \
          dry_run false and that dry run's plan_revision as expected_plan_revision, then \
-         refill_zones (pcb_export), and run_drc with sync_live_board true (verification; it saves \
+         refill_zones (pcb_zones), and run_drc with sync_live_board true (verification; it saves \
          the live board first) verifies that the islands joined. An empty plan (a connected net, \
          or every island unresolved) has nothing to apply: apply_copper refuses it; read \
          coverage and each island's reason instead.",

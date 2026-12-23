@@ -1761,7 +1761,7 @@ fn launch_kicad_ui_over_ssh_names_the_missing_display_and_takes_one() {
         &[("WAYLAND_DISPLAY", ""), ("GDK_BACKEND", "wayland")],
         &["DISPLAY"],
     );
-    McpProcess::tool_body(&p.call_tool("load_toolset", json!({"name": "verification"})));
+    McpProcess::tool_body(&p.call_tool("load_toolset", json!({"name": "editor_navigation"})));
     let project = kicad.to_str().unwrap();
 
     let bare = p.call_tool(
@@ -1810,9 +1810,10 @@ fn ipc_failure_kind_and_message_reach_the_client_over_stdio() {
         true,
         &[("KICAD_API_SOCKET", address.as_str())],
     );
-    McpProcess::tool_body(
-        &p.call_tool("load_toolset", json!({"name": ["project", "verification"]})),
-    );
+    McpProcess::tool_body(&p.call_tool(
+        "load_toolset",
+        json!({"name": ["project", "editor_navigation"]}),
+    ));
 
     for (tool, args) in [
         ("check_kicad_ui", json!({"timeout_seconds": 60})),
@@ -2830,7 +2831,7 @@ fn check_freerouting_reports_every_location_it_searched_over_stdio() {
         ],
         &["COPPERPOUR_ISSUE_REPORTING"],
     );
-    McpProcess::tool_body(&p.call_tool("load_toolset", json!({"name": "integration"})));
+    McpProcess::tool_body(&p.call_tool("load_toolset", json!({"name": "autorouting"})));
 
     let result = p.call_tool("check_freerouting", json!({}));
     assert_ne!(result["isError"], json!(true), "{result}");
@@ -3069,7 +3070,10 @@ fn a_relative_home_never_reaches_the_working_directory() {
         );
     }
 
-    p.call_tool("load_toolset", json!({"name": "integration"}));
+    p.call_tool(
+        "load_toolset",
+        json!({"name": ["integration", "autorouting"]}),
+    );
     assert_unresolved_user_path(
         &p.call_tool("download_jlcpcb_database", json!({})),
         "download_jlcpcb_database",
