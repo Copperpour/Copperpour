@@ -291,9 +291,9 @@ async fn native_library_value_and_footprint_reach_the_placed_instance() {
 /// a non-empty library Footprint. This live check proves KiCad's own netlister
 /// consumes the placed instance field rather than merely trusting our readback.
 #[tokio::test]
-#[ignore = "needs an installed KiCad 10 kicad-cli"]
+#[ignore = "needs an installed kicad-cli"]
 async fn kicad_netlist_contains_the_library_footprint_after_placement() {
-    let (_directory, _root, child) = fixture(false);
+    let (_directory, root, child) = fixture(false);
     let result = add_native_component(
         &child,
         json!({
@@ -308,7 +308,8 @@ async fn kicad_netlist_contains_the_library_footprint_after_placement() {
 
     let output = child.with_extension("net");
     let cli = crate::kicad_install::find_cli("").expect("installed kicad-cli");
-    crate::tools::cli::export_netlist(&cli.display().to_string(), &child, &output, "kicadsexpr")
+    // From the root: KiCad 11 takes no child sheet.
+    crate::tools::cli::export_netlist(&cli.display().to_string(), &root, &output, "kicadsexpr")
         .await
         .unwrap();
     let netlist = std::fs::read_to_string(output).unwrap();

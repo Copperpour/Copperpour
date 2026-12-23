@@ -12,6 +12,7 @@ pub mod lcsc_catalog;
 pub mod live_board;
 pub mod netclass_pattern;
 pub mod saved_hierarchy;
+pub mod subsheet;
 pub mod title_block_args;
 
 pub use title_block_args::{PAPER_SIZES, paper_dimensions};

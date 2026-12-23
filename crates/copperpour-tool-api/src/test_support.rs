@@ -160,6 +160,61 @@ pub fn native_deep_project(directory: &Path) -> (PathBuf, PathBuf) {
     (root, nested)
 }
 
+/// Copy the KiCad `annotate_nested_hierarchy` fixture into `directory` and
+/// return it. Its root places `bank` on page 2 and again on page 10, each with
+/// two `cell` sheets below.
+pub fn nested_pages_project(directory: &Path) -> PathBuf {
+    for name in [
+        "nested_pages.kicad_pro",
+        "nested_pages.kicad_sch",
+        "bank.kicad_sch",
+        "cell.kicad_sch",
+    ] {
+        let source = core_fixture(Path::new("annotate_nested_hierarchy").join(name));
+        std::fs::write(directory.join(name), std::fs::read(source).unwrap()).unwrap();
+    }
+    directory.to_path_buf()
+}
+
+/// A fake kicad-cli that treats [`nested_pages_project`] as 11.0.0-rc1 was
+/// measured to: a sheet is refused with exit 3 and a message naming it (here
+/// the German one), a file it cannot load (here one holding `unloadable`) with
+/// the second line alone, and `--pages` picks the root's pages. An SVG or PDF
+/// holds the pages plotted. `<cli>.calls` lists each input and its pages.
+#[cfg(unix)]
+pub fn kicad_11_cli(directory: &Path) -> PathBuf {
+    let script = r##"#!/bin/sh
+prev=; out=; pages=all
+for arg in "$@"; do
+  case "$prev" in --output) out=$arg ;; --pages) pages=$arg ;; esac
+  prev=$arg
+done
+echo "$(basename "$prev") $pages" >> "$0.calls"
+if [ "$(basename "$prev")" != nested_pages.kicad_sch ]; then
+  grep -q unloadable "$prev" || echo "Stromlaufplan \"$prev\" ist ein hierarchisch untergeordnetes Schaltplanblatt; Laden Sie seinen Stammschaltplan." >&2
+  echo "Konnte Schaltplan nicht laden" >&2
+  exit 3
+fi
+[ "$3" = svg ] || { echo "pages $pages" > "$out"; exit 0; }
+for sheet in 1: 2:-south 3:-south-east 4:-south-west 10:-north 11:-north-west 12:-north-east; do
+  page=${sheet%%:*}
+  case ",$pages," in *,all,*|*,$page,*) ;; *) continue ;; esac
+  echo "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 80\"><text opacity=\"0\">page $page</text></svg>" > "$out/nested_pages${sheet#*:}.svg"
+done
+"##;
+    crate::tools::cli::test_support::write_script(directory, "kicad-11-cli", script, "")
+}
+
+/// The calls [`kicad_11_cli`] has taken.
+#[cfg(unix)]
+pub fn kicad_11_calls(cli: &Path) -> Vec<String> {
+    std::fs::read_to_string(cli.with_extension("calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
 /// `dir` as Copperpour spells a path it derived from a file under it: resolved,
 /// so a symlink or an 8.3 short name such as `RUNNER~1` in `%TEMP%` is expanded,
 /// and without Windows' `\\?\` prefix (#598).
