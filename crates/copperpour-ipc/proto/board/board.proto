@@ -14,8 +14,8 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
  * General Public License for more details.
  *
- * You should have received a copy of the GNU General Public License along
- * with this program.  If not, see <http://www.gnu.org/licenses/>.
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
 syntax = "proto3";
@@ -139,7 +139,16 @@ message BoardStackupLayer
     BoardStackupSilkscreenLayer silkscreen = 10;
   }
 
-  kiapi.common.types.Color color = 6;
+  oneof color_spec
+  {
+    // Deprecated.  Use layer_color instead.
+    kiapi.common.types.Color color = 6;
+
+    // Since: 11.0.  layer_color is either a name (ie: "Green" or "FR4 natural"), or a CSS hexidecimal
+    // format custom color value (ie: "#FF0000" or "#808080C0")
+    string layer_color = 11;
+  }
+
   string material_name = 7;
 
   // The name of the layer shown in the KiCad GUI, which may be a default value like "F.Cu" or may
@@ -185,8 +194,4 @@ message BoardSettings
 {
   GraphicsDefaults graphics_defaults = 1;
   // Dimension default settings
-}
-
-message BoardDesignRules
-{
 }

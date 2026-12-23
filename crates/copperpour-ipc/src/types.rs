@@ -1022,8 +1022,12 @@ pub struct IpcStackupLayer {
     /// Empty when KiCad reports none. A dielectric's materials are per
     /// sub-layer, in `dielectric`.
     pub material: String,
-    /// `#RRGGBBAA`, only when the board specifies a color.
+    /// KiCad 10's `#RRGGBBAA` for the color the board specifies. It does not
+    /// say which color the board names.
     pub color: Option<String>,
+    /// The color as the board names it, "Green" or a custom "#1A5C2ECC", from
+    /// KiCad 11 and later.
+    pub color_name: Option<String>,
     /// "core", "prepreg", "none", or "unknown" for a value this crate does not
     /// know, for a dielectric.
     pub dielectric_type: Option<String>,

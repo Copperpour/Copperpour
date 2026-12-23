@@ -615,7 +615,7 @@ impl Entry {
     }
 
     /// The entry as `get_board_stackup` gives a layer, with the `color` the
-    /// file names, which KiCad's API does not serve.
+    /// file names, which KiCad 10's API does not serve.
     fn json(&self) -> Value {
         let sub = &self.sublayers[0];
         let text = |value: &Option<String>| value.as_ref().map_or(Value::Null, |v| json!(v));
