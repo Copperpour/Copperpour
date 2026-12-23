@@ -977,6 +977,7 @@ impl Plan {
                     .context("Symbol lacks library identity")?;
                 let lib = library_definition(source, name)?
                     .context("Source symbol has no embedded library definition")?;
+                let lib = definition_for_sheet(lib, source, destination)?;
                 ensure!(
                     parse_sexp(&lib)?.find("extends").is_none(),
                     "Derived library definitions require flattening before transfer"
@@ -1598,6 +1599,26 @@ fn library_definition(source: &str, name: &str) -> Result<Option<String>> {
         }
     }
     Ok(found)
+}
+
+/// `definition` from the sheet `source`, for the sheet `destination`: a De
+/// Morgan body KiCad infers in the one and not in the other is stated, as
+/// `resolve_lib_symbol_for_sheet` states one from a library.
+fn definition_for_sheet(mut definition: String, source: &str, destination: &str) -> Result<String> {
+    use copperpour_schematic_editor::library::{
+        format_version, has_unstated_body_style, infers_de_morgan,
+    };
+    if infers_de_morgan(format_version(source))
+        && !infers_de_morgan(format_version(destination))
+        && has_unstated_body_style(&copperpour_schematic_editor::sexp::parser::parse(
+            &definition,
+        )?)
+    {
+        let name = super::skip_sexp_token(&definition, "(symbol".len());
+        let (_, name_end) = name.context("Library definition has no name")?;
+        definition.insert_str(name_end, "\n\t\t\t(body_styles demorgan)");
+    }
+    Ok(definition)
 }
 
 fn root_relative_symbol_path(path: &str) -> Result<&str> {
@@ -3982,6 +4003,58 @@ mod tests {
         );
     }
 
+    /// A De Morgan body KiCad infers in a KiCad 9 sheet is stated in a new
+    /// child sheet, in the bytes KiCad saves it in. Nothing is stated in
+    /// another KiCad 9 sheet, from a sheet whose format infers none, or for a
+    /// symbol with one body or one that states its styles.
+    #[test]
+    fn transfer_states_a_de_morgan_body_the_source_format_only_implies() {
+        const SAVED: &str = include_str!(
+            "../../../copperpour-core/tests/fixtures/de_morgan_old_library_kicad10.kicad_sch"
+        );
+        let (_dir, mut request) = fixture();
+        let root = std::fs::read_to_string(&request.schematic).unwrap();
+        let (start, end) = object_blocks(&root).unwrap()[SHEET_UUID];
+        let saved = parse_sexp(SAVED).unwrap();
+        let project = "component_fields_kicad10";
+        let kicad_9 = SAVED
+            .replace("(version 20260306)", "(version 20250114)")
+            .replace("\n\t\t\t(body_styles demorgan)", "")
+            .replace(saved.find_str("uuid").unwrap(), ROOT_UUID)
+            .replace("de_morgan_old_library_kicad10", project);
+        let close = kicad_9.rfind(')').unwrap();
+        let sheet = format!("{}\n", &root[start..end]);
+        std::fs::write(
+            &request.schematic,
+            apply_edits(kicad_9.clone(), vec![SexpEdit::insert(close, sheet)]),
+        )
+        .unwrap();
+        let gate = saved.find("symbol").unwrap().find_str("uuid").unwrap();
+        request.object_uuids = vec![gate.into()];
+
+        let plan = Plan::prepare(&request).unwrap();
+        let (_, child) = plan
+            .documents
+            .iter()
+            .find(|(path, _)| path.ends_with("logic.kicad_sch"))
+            .unwrap();
+        let definition = |sheet| library_definition(sheet, "old:GATE").unwrap().unwrap();
+        assert_eq!(definition(&child.after), definition(SAVED));
+
+        let unstated = definition(&kicad_9);
+        let one_body = unstated.replace("GATE_1_2", "GATE_3_1");
+        assert_ne!(one_body, unstated);
+        for (definition, source, destination) in [
+            (&unstated, kicad_9.as_str(), kicad_9.as_str()),
+            (&unstated, SAVED, SAVED),
+            (&one_body, kicad_9.as_str(), SAVED),
+            (&definition(SAVED), kicad_9.as_str(), SAVED),
+        ] {
+            let kept = definition_for_sheet(definition.clone(), source, destination).unwrap();
+            assert_eq!(&kept, definition);
+        }
+    }
+
     #[test]
     fn transfer_boundary_guards_cover_midwire_pins_local_labels_ports_and_destination_overlap() {
         let selected = BTreeSet::from(["selected".into()]);
@@ -5596,6 +5669,24 @@ fi
         let destination = "nested/logic.kicad_sch";
         let (dir, request) = fixture_with_destination(destination);
         assert_native_served_transfer(dir.path(), &request, destination, RESISTOR).await;
+    }
+
+    /// KiCad reads a variant's `in_bom` inverted in a file older than 20260306.
+    /// In a new child sheet it keeps the meaning it has in a sheet KiCad saved.
+    #[tokio::test]
+    #[ignore = "requires KiCad 10 kicad-cli; run with COPPERPOUR_TEST_KICAD_CLI configured"]
+    async fn transfer_native_keeps_a_variants_bom_exclusion() {
+        let (_dir, request) = fixture();
+        let root = std::fs::read_to_string(&request.schematic).unwrap();
+        let unit = "(reference \"R1\")\n\t\t\t\t\t(unit 1)";
+        let variant = "(variant\n\t\t\t\t\t\t(name \"Lite\")\n\t\t\t\t\t\t(in_bom no)\n\t\t\t\t\t)";
+        assert_eq!(root.matches(unit).count(), 1);
+        let varied = root.replace(unit, &format!("{unit}\n\t\t\t\t\t{variant}"));
+        std::fs::write(&request.schematic, varied).unwrap();
+        let cli = std::env::var("COPPERPOUR_TEST_KICAD_CLI")
+            .expect("COPPERPOUR_TEST_KICAD_CLI is required");
+        let plan = Plan::prepare(&request).unwrap();
+        assert!(verify_with_kicad(&plan, &cli).await.unwrap().is_some());
     }
 
     #[tokio::test]
