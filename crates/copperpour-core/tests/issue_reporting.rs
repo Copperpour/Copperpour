@@ -2398,8 +2398,99 @@ async fn net_lengths_refusals_add_no_report() {
     assert!(is_error, "{body}");
     assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
     assert!(handler.issue_reporter().list_pending().is_empty());
+    let unnamable = if cfg!(windows) {
+        "a?b.kicad_pcb".to_string()
+    } else {
+        format!("{}.kicad_pcb", "a".repeat(300))
+    };
+    for (path, reason) in [
+        (dir.path().to_path_buf(), "must name a regular file"),
+        (dir.path().join(unnamable), "shorter, valid filename"),
+        (PathBuf::new(), "must name a board file"),
+    ] {
+        let (is_error, body) = call_tool(
+            &handler,
+            "list_net_lengths",
+            json!({"board": path, "nets": ["ARCS"]}),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "board", "{body}");
+        let given = body["error"]["reason"].as_str().unwrap();
+        assert!(given.contains(reason), "{body}");
+        assert!(handler.issue_reporter().list_pending().is_empty());
+    }
 
     assert!(events.lock().unwrap().is_empty());
+}
+
+/// #1774: a missing kicad-cli and a board it cannot load are refusals that file
+/// no report; any other failure of the run still files one.
+#[tokio::test]
+async fn net_lengths_types_a_missing_cli_and_an_unloadable_board_and_reports_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+    let failing = |code: i32| {
+        copperpour_tool_api::tools::cli::test_support::write_script(
+            dir.path(),
+            &format!("kicad-cli-{code}"),
+            &format!("#!/bin/sh\necho 'Some reason' >&2\nexit {code}\n"),
+            &format!("@echo off\r\necho Some reason 1>&2\r\nexit /b {code}\r\n"),
+        )
+    };
+    for (kicad_cli, kind, part) in [
+        (
+            dir.path().join("no-such-kicad-cli"),
+            "plan_blocked",
+            "Install KiCad 10",
+        ),
+        (failing(3), "malformed_file", "Some reason"),
+        (failing(1), "handler_error", "Some reason"),
+        (failing(4), "handler_error", "Some reason"),
+    ] {
+        let store = tempfile::tempdir().unwrap();
+        let (handler, _events) = make_handler_with_server_config(
+            IssueReportingConfig::default(),
+            store.path().join("reports"),
+            None,
+            ServerConfig {
+                eager_toolsets: true,
+                kicad_cli: kicad_cli.display().to_string(),
+                ..Default::default()
+            },
+        )
+        .await;
+        let (is_error, body) = call_tool(
+            &handler,
+            "list_net_lengths",
+            json!({"board": board, "nets": ["ARCS"]}),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], kind, "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains(part), "{body}");
+        if kind == "malformed_file" {
+            assert_eq!(
+                body["error"]["path"],
+                copperpour_sexp::paths::display_path(&board),
+                "{body}"
+            );
+        }
+        let pending = handler.issue_reporter().list_pending();
+        assert_eq!(
+            pending.len(),
+            usize::from(kind == "handler_error"),
+            "{body}"
+        );
+    }
 }
 
 /// #1575: a saved board path `delete_graphics` cannot read as a board, and a

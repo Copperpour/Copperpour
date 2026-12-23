@@ -15,5 +15,9 @@ The report is KiCad's, with its `date` key removed. Its `length_out_of_range` vi
 give `ARCS` 17.9333 mm, `R1_PAD1` 1.5000 mm and `THREE` 7.0000 mm. `COPPER_GRAPHIC`, a
 net of copper graphics alone, has none.
 
-`net_lengths::tests` hands this report to the tool through a fake kicad-cli, and checks
+`net_lengths_kicad10_de.drc.json` is the report kicad-cli 10.0.9 on Windows wrote for the
+same files with KiCad's language set to `Deutsch`, also without its `date`. It writes the
+same lengths with a decimal comma: `17,9333 mm`.
+
+`net_lengths::tests` hands each report to the tool through a fake kicad-cli, and checks
 that the rules the tool writes for the first three nets begin this rules file.
