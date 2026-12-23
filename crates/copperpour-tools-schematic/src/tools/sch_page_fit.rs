@@ -29,8 +29,9 @@ pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "check_schematic_page_fit",
         "Check one saved schematic against its inner frame and title block without changing it. \
-         Includes pin graphic styles and visible no-connect pins at the default pin symbol size \
-         and line width, and single-line quarter-turn library-symbol graphic text. \
+         Includes pin graphic styles, visible no-connect pins and selected pin alternates at \
+         the default pin symbol size and line width, and single-line quarter-turn library-symbol \
+         graphic text. \
          Reports per-item overflow and intrusion in millimetres. fits is null when there is \
          no known conflict but the drawing area or some item bounds could not be checked.",
         json!({
@@ -568,12 +569,33 @@ fn measure_symbol(
         instance.unit = 0;
     }
     if let Some(lib) = lib {
-        let alternates: std::collections::HashSet<&str> = node
-            .find_all("pin")
-            .into_iter()
-            .filter(|pin| pin.find("alternate").is_some())
-            .filter_map(|pin| pin.get(1).and_then(SexpNode::as_str))
-            .collect();
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum PlacedAlternate<'a> {
+            Selected(&'a str),
+            Ambiguous,
+            Invalid,
+        }
+        let mut alternates = std::collections::HashMap::<&str, PlacedAlternate<'_>>::new();
+        for pin in node.find_all("pin") {
+            let Some(alt_node) = pin.find("alternate") else {
+                continue;
+            };
+            let Some(number) = pin.get(1).and_then(SexpNode::as_str) else {
+                continue;
+            };
+            let entry = match alt_node.get(1).and_then(SexpNode::as_str) {
+                Some(name) if !name.is_empty() => PlacedAlternate::Selected(name),
+                _ => PlacedAlternate::Invalid,
+            };
+            alternates
+                .entry(number)
+                .and_modify(|existing| {
+                    if *existing != entry {
+                        *existing = PlacedAlternate::Ambiguous;
+                    }
+                })
+                .or_insert(entry);
+        }
         let style = node
             .find_f64("body_style")
             .or_else(|| node.find_f64("convert"))
@@ -620,14 +642,39 @@ fn measure_symbol(
                         })(),
                         Some("text_box") => Err("library_symbol_graphic_text_not_measured"),
                         Some("pin") => (|| {
-                            let pin = parse_lib_pin(child).ok_or("invalid_pin_geometry")?;
+                            let mut pin = parse_lib_pin(child).ok_or("invalid_pin_geometry")?;
                             if pin.hidden {
                                 return Ok(());
                             }
-                            if alternates.contains(pin.number.as_str()) {
-                                return Err("pin_alternate_not_measured");
+                            let mut shape = child.get(2).and_then(SexpNode::as_str);
+                            if let Some(&placed) = alternates.get(pin.number.as_str()) {
+                                let wanted = match placed {
+                                    PlacedAlternate::Selected(name) => name,
+                                    PlacedAlternate::Ambiguous => {
+                                        return Err("ambiguous_pin_alternate");
+                                    }
+                                    PlacedAlternate::Invalid => {
+                                        return Err("pin_alternate_not_measured");
+                                    }
+                                };
+                                let alt = child
+                                    .find_all("alternate")
+                                    .into_iter()
+                                    .find(|alt| {
+                                        alt.get(1).and_then(SexpNode::as_str) == Some(wanted)
+                                    })
+                                    .ok_or("undefined_pin_alternate")?;
+                                let alt_electrical = alt
+                                    .get(2)
+                                    .and_then(SexpNode::as_str)
+                                    .ok_or("invalid_pin_geometry")?;
+                                let alt_shape = alt
+                                    .get(3)
+                                    .and_then(SexpNode::as_str)
+                                    .ok_or("invalid_pin_geometry")?;
+                                pin.electrical_type = alt_electrical.to_string();
+                                shape = Some(alt_shape);
                             }
-                            let shape = child.get(2).and_then(SexpNode::as_str);
                             measured.include_pin(&pin, shape, transform, plot, title)
                         })(),
                         _ => continue,
@@ -641,7 +688,11 @@ fn measure_symbol(
                 style,
                 plot.pen,
                 plot.text_offset_ratio,
-                move |number| (!alternates.contains(number)).then_some(PinNameChoice::Base),
+                |number| match alternates.get(number) {
+                    None => Some(PinNameChoice::Base),
+                    Some(PlacedAlternate::Selected(name)) => Some(PinNameChoice::Alternate(name)),
+                    Some(PlacedAlternate::Ambiguous | PlacedAlternate::Invalid) => None,
+                },
                 plot.overbar_ratio == 1.23,
             ) {
                 let result = text.and_then(|text| measured.include_box(text.run, title));

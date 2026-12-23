@@ -1093,3 +1093,234 @@ async fn library_symbol_graphic_text_is_measured_in_page_fit() {
         "{body}"
     );
 }
+
+#[tokio::test]
+async fn pin_alternates_measure_shown_name_and_decorated_style_and_refuse_invalid() {
+    let sheet = Sheet::new("pin_alternates_kicad10.kicad_sch").await;
+    let fixture =
+        include_str!("../../../../copperpour-core/tests/fixtures/pin_alternates_kicad10.kicad_sch");
+
+    // 1. Default placement: all 3 selected alternates (inverted, no_connect, clock)
+    //    measure cleanly and match KiCad 10.0.8 SVG bounds.
+    let ok_path = sheet.dir.path().join("pin_alt_ok.kicad_sch");
+    fs::write(&ok_path, fixture).unwrap();
+    let body = body_of(&sheet.call(&ok_path).await);
+    assert_eq!(body["fits"], true, "{body}");
+    assert_eq!(body["coverage_complete"], true, "{body}");
+    assert_eq!(body["unmeasured"], json!([]), "{body}");
+    assert_eq!(body["measured_count"], 1, "{body}");
+    // Pin 1 alternate name LONG_ALT_INVERTED extends to ~65.48 mm (symbol body stops at 55.88);
+    // Pin 2 alternate ALT_NC no_connect tip X reaches ~42.72 mm (plain line stops at 43.10).
+    let tree = parse_sexp(fixture).unwrap();
+    let lib = tree
+        .find("lib_symbols")
+        .map(|n| n.find_all("symbol"))
+        .unwrap_or_default();
+    let sym = tree.find_all("symbol").into_iter().next().unwrap();
+    let measured = measure_layout_item(
+        sym,
+        "symbol",
+        &lib,
+        (10.0, 10.0, 287.0, 200.0),
+        SymbolBounds::spanning((177.0, 166.0), (287.0, 200.0)),
+        &PlotSettings::default(),
+    );
+    assert!(measured.missing.is_empty(), "{:?}", measured.missing);
+    let bounds = measured.bounds.unwrap();
+    let (min_x, max_x) = (bounds.min_x, bounds.max_x);
+    assert!(
+        (min_x - 42.7228).abs() < 0.05,
+        "expected ALT_NC tip X ~42.72, got {min_x}: {body}"
+    );
+    assert!(
+        (max_x - 65.4785).abs() < 0.15,
+        "expected LONG_ALT_INVERTED ~65.48, got {max_x}: {body}"
+    );
+
+    // Helper to shift U1 and its properties by (dx, dy) from (50.8, 50.8).
+    let shifted = |dx: f64, dy: f64| {
+        let mut s = fixture.to_string();
+        for (old, new) in [
+            (
+                "(at 50.8 50.8 0)",
+                format!("(at {} {} 0)", 50.8 + dx, 50.8 + dy),
+            ),
+            (
+                "(at 50.8 43.18 0)",
+                format!("(at {} {} 0)", 50.8 + dx, 43.18 + dy),
+            ),
+            (
+                "(at 50.8 58.42 0)",
+                format!("(at {} {} 0)", 50.8 + dx, 58.42 + dy),
+            ),
+        ] {
+            s = s.replace(old, &new);
+        }
+        s
+    };
+
+    // 2. Alternate name alone overflows the right A4 inner frame (x = 287.0) when the
+    //    symbol body (max_x = 283.08) and base name "PA0" stay inside.
+    let name_overflow = sheet.dir.path().join("pin_alt_name_overflow.kicad_sch");
+    fs::write(&name_overflow, shifted(227.2, 0.0)).unwrap();
+    let body = body_of(&sheet.call(&name_overflow).await);
+    assert_eq!(body["fits"], false, "{body}");
+    assert_eq!(body["coverage_complete"], true, "{body}");
+
+    // 3. ALT_NC no_connect tip X alone overflows the left A4 inner frame (x = 12.0) when
+    //    placed at U1.x = 19.8 (plain line tip 12.18 - 0.076 = 12.104 fits; X reaches 11.723).
+    let nc_overflow = sheet.dir.path().join("pin_alt_nc_overflow.kicad_sch");
+    let nc_src = shifted(-31.0, 0.0);
+    fs::write(&nc_overflow, &nc_src).unwrap();
+    let body = body_of(&sheet.call(&nc_overflow).await);
+    assert_eq!(body["fits"], false, "{body}");
+    assert_eq!(body["coverage_complete"], true, "{body}");
+    // Negative control: dropping ALT_NC reverts pin 2 to a plain line -> fits: true.
+    let nc_plain = sheet.dir.path().join("pin_alt_nc_plain.kicad_sch");
+    fs::write(&nc_plain, nc_src.replace(r#"(alternate "ALT_NC")"#, "")).unwrap();
+    let nc_plain_body = body_of(&sheet.call(&nc_plain).await);
+    assert_eq!(
+        nc_plain_body["fits"], true,
+        "plain line must fit: {nc_plain_body}"
+    );
+
+    // 4. Inverted pin alternate circle alone enters the A4 title block (min_x = 177, min_y = 166)
+    //    when U1 sits at (185.0, 168.0): pin 1 tip is at (177.38, 165.46) above the title block,
+    //    so a plain horizontal stem at y = 165.46 clears y = 166.0, while the 0.635 mm radius
+    //    inversion circle centered at (179.285, 165.46) dips to y = 166.171 inside the title block.
+    let circle_only = fixture
+        .replace(r#"(alternate "ALT_NC")"#, "")
+        .replace(r#"(alternate "ALT_CLK")"#, "")
+        // Keep only pin 1 so pins 2/3 and body sit above the title block (y < 166).
+        .replace("(offset 1.016)", "(offset 1.016) (hide yes)")
+        .replace("(start -5.08 -5.08)", "(start -5.08 3.5)")
+        .replace("(at -7.62 0 0)", "(at -7.62 4 0)")
+        .replace("(at -7.62 -2.54 0)", "(at -7.62 5 0)")
+        .replace("(at 50.8 50.8 0)", "(at 185 168 0)")
+        .replace("(at 50.8 43.18 0)", "(at 185 155 0)")
+        .replace("(at 50.8 58.42 0)", "(at 185 158 0)");
+    let inv_intrusion = sheet.dir.path().join("pin_alt_inv_intrusion.kicad_sch");
+    fs::write(&inv_intrusion, &circle_only).unwrap();
+    let body = body_of(&sheet.call(&inv_intrusion).await);
+    assert_eq!(
+        body["fits"], false,
+        "inverted alternate circle must intrude title block: {body}"
+    );
+    assert_eq!(body["coverage_complete"], true, "{body}");
+    // Sanity negative control: removing the alternate reverts pin 1 to a plain line -> fits: true.
+    let plain_path = sheet.dir.path().join("pin_alt_plain_fits.kicad_sch");
+    fs::write(
+        &plain_path,
+        circle_only.replace(r#"(alternate "LONG_ALT_INVERTED")"#, ""),
+    )
+    .unwrap();
+    let plain_body = body_of(&sheet.call(&plain_path).await);
+    assert_eq!(
+        plain_body["fits"], true,
+        "without inverted alternate, plain line must fit: {plain_body}"
+    );
+
+    // 5. Undefined alternate name -> fits: null with undefined_pin_alternate.
+    let undef_path = sheet.dir.path().join("pin_alt_undef.kicad_sch");
+    fs::write(
+        &undef_path,
+        fixture.replace(r#"(alternate "ALT_CLK")"#, r#"(alternate "NO_SUCH_ALT")"#),
+    )
+    .unwrap();
+    let body = body_of(&sheet.call(&undef_path).await);
+    assert_eq!(body["fits"], Value::Null, "{body}");
+    assert!(
+        body["unmeasured"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["reason"] == "undefined_pin_alternate"),
+        "{body}"
+    );
+
+    // 6. Ambiguous alternate: duplicate drawn pin number "3" in library unit.
+    //    `pin_text_bounds` refuses the name.
+    let dup_pin_path = sheet.dir.path().join("pin_alt_dup_pin.kicad_sch");
+    let extra_pin = r#"(pin bidirectional line (at 7.62 -2.54 180) (length 2.54)
+          (name "PA2" (effects (font (size 1.27 1.27))))
+          (number "3" (effects (font (size 1.27 1.27))))
+          (alternate "ALT_CLK" input clock)
+        )"#;
+    fs::write(
+        &dup_pin_path,
+        fixture.replacen(
+            "(symbol \"AltChip_1_1\"",
+            &format!("(symbol \"AltChip_1_1\"\n{extra_pin}"),
+            1,
+        ),
+    )
+    .unwrap();
+    let body = body_of(&sheet.call(&dup_pin_path).await);
+    assert_eq!(body["fits"], Value::Null, "{body}");
+    assert!(
+        body["unmeasured"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["reason"] == "ambiguous_pin_alternate"),
+        "{body}"
+    );
+
+    // 7. Ambiguous alternate: two conflicting placed (pin "3" (alternate ...)) entries.
+    let conflict_path = sheet.dir.path().join("pin_alt_conflict.kicad_sch");
+    let conflict_src = fixture.replacen(
+        "(instances",
+        "(pin \"3\" (uuid \"33333333-3333-4333-8333-333333333334\") (alternate \"OTHER_ALT\"))\n\t\t(instances",
+        1,
+    );
+    assert_ne!(conflict_src, fixture);
+    fs::write(&conflict_path, &conflict_src).unwrap();
+    let body = body_of(&sheet.call(&conflict_path).await);
+    assert_eq!(body["fits"], Value::Null, "{body}");
+    assert!(
+        body["unmeasured"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["reason"] == "ambiguous_pin_alternate"),
+        "{body}"
+    );
+
+    // 8. Malformed empty (alternate "") -> fits: null with pin_alternate_not_measured.
+    let empty_alt_path = sheet.dir.path().join("pin_alt_empty.kicad_sch");
+    fs::write(
+        &empty_alt_path,
+        fixture.replace(r#"(alternate "ALT_CLK")"#, r#"(alternate "")"#),
+    )
+    .unwrap();
+    let body = body_of(&sheet.call(&empty_alt_path).await);
+    assert_eq!(body["fits"], Value::Null, "{body}");
+    assert!(
+        body["unmeasured"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["reason"] == "pin_alternate_not_measured"),
+        "{body}"
+    );
+
+    // 9. Non-default pin_symbol_size still gates decorated alternates as pin_decoration_not_measured.
+    let custom_dir = tempfile::tempdir().unwrap();
+    let custom_sheet = custom_dir.path().join("pin_alt_custom.kicad_sch");
+    fs::write(&custom_sheet, fixture).unwrap();
+    fs::write(
+        custom_dir.path().join("pin_alt_custom.kicad_pro"),
+        r#"{"schematic":{"drawing":{"pin_symbol_size":1.0}}}"#,
+    )
+    .unwrap();
+    let body = body_of(&sheet.call(&custom_sheet).await);
+    assert_eq!(body["fits"], Value::Null, "{body}");
+    assert!(
+        body["unmeasured"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["reason"] == "pin_decoration_not_measured"),
+        "{body}"
+    );
+}
