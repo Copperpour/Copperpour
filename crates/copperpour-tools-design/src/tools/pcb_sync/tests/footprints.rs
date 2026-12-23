@@ -3014,6 +3014,7 @@ fn what_a_footprint_owns_is_read_from_the_board_kicad_wrote() {
             groups: 1,
             points: 1,
             variants: vec!["NoTimer".to_string()],
+            locked_zones: 0,
         }
     );
     assert_eq!(owned[OWNS_NONE], NotCarried::default());
@@ -3024,7 +3025,8 @@ fn what_a_footprint_owns_is_read_from_the_board_kicad_wrote() {
 fn a_kiid_written_twice_owns_what_both_footprints_own() {
     let owned = not_carried_by_kiid(
         "(kicad_pcb\n\
-             (footprint \"A\" (uuid \"twice\") (group \"\" (uuid \"g\") (members \"m\")))\n\
+             (footprint \"A\" (uuid \"twice\") (group \"\" (uuid \"g\") (members \"m\"))\n\
+             (zone (locked yes) (uuid \"z\")))\n\
              (footprint \"B\" (uuid \"twice\") (point (at 0 0) (uuid \"p\"))))",
     )
     .unwrap();
@@ -3035,6 +3037,7 @@ fn a_kiid_written_twice_owns_what_both_footprints_own() {
             groups: 1,
             points: 1,
             variants: Vec::new(),
+            locked_zones: 1,
         }
     );
 }
@@ -3069,6 +3072,83 @@ async fn a_footprint_that_owns_none_of_them_is_still_updated() {
         kiapi::board::types::FootprintInstance::decode(held[0].value.as_slice()).unwrap();
     let r1 = board_footprint_from_instance(&instance).unwrap();
     assert_eq!((r1.kiid.as_str(), r1.value.as_str()), (OWNS_NONE, "10k"));
+}
+
+/// #1832: KiCad's API update unlocks a zone the footprint owns, so the
+/// update is refused before the commit. The same update of the same
+/// footprint with its zone unlocked is applied.
+#[tokio::test]
+async fn an_update_that_would_unlock_a_footprints_zone_is_refused_before_the_commit() {
+    let served = served_r1(OWNS_A_ZONE, "1k").await;
+    served.hold_board_text(LOCKED_ZONE_BOARD);
+
+    let (plan, applied) = dry_run_then_apply(&served).await;
+
+    let refused_for = "R1 owns 1 locked zone, which KiCad unlocks when its API updates a \
+                       footprint; update R1 with KiCad's Update PCB from Schematic, which edits \
+                       it in place";
+    assert_refused(&plan, refused_for);
+    assert_refused(&applied, refused_for);
+    assert_eq!(served.sent("BeginCommit"), 0, "refused before the commit");
+    assert_eq!(served.sent("UpdateItems"), 0);
+
+    let served = served_r1(OWNS_A_ZONE, "1k").await;
+    served.hold_board_text(UNLOCKED_ZONE_BOARD);
+
+    let (plan, applied) = dry_run_then_apply(&served).await;
+
+    assert_eq!(plan["status"], "ready", "{plan:#}");
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+}
+
+/// A footprint that owns a locked zone and lacks only its sheet is left
+/// out, as one that owns a group is (#237).
+#[tokio::test]
+async fn a_footprint_that_owns_a_locked_zone_and_lacks_only_its_sheet_is_left_out() {
+    let served = served_children(vec![captured_resistor(
+        OWNS_A_ZONE,
+        "R1",
+        "symbol-uuid",
+        "10k",
+        "",
+    )])
+    .await;
+    served.hold_board_text(LOCKED_ZONE_BOARD);
+
+    let plan = served.dry_run(&r1_at_10k()).await;
+
+    assert_eq!(plan["status"], "noop", "{plan:#}");
+    let diagnostic = &plan["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "footprint_sheet_not_updated");
+    assert_eq!(diagnostic["reference"], "R1");
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "and owns 1 locked zone, which KiCad unlocks when its API updates a footprint; it is \
+             left out of this sync"
+        ),
+        "{message}"
+    );
+}
+
+/// What KiCad drops and what it unlocks are told apart.
+#[tokio::test]
+async fn a_footprint_that_owns_a_group_and_a_locked_zone_is_refused_for_both() {
+    let served = served_r1(OWNS_A_ZONE, "1k").await;
+    let reference = "(property \"Reference\" \"MK1\"";
+    served.hold_board_text(&LOCKED_ZONE_BOARD.replacen(
+        reference,
+        &format!("(group \"\" (uuid \"g\") (members \"m\"))\n\t\t{reference}"),
+        1,
+    ));
+
+    let plan = served.dry_run(&r1_at_10k()).await;
+
+    assert_refused(
+        &plan,
+        "R1 owns 1 group, which KiCad drops, and 1 locked zone, which KiCad unlocks when its API \
+         updates a footprint",
+    );
 }
 
 /// The apply reads the board again: a footprint that gains a group, a

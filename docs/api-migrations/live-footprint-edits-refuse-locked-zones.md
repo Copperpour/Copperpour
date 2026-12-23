@@ -17,5 +17,5 @@ zones it owns, and the KiCad PCB editor action that keeps them locked.
 `repair_corrupted_footprints` reports such a footprint with a
 `footprint_children_not_carried` diagnostic, so its plan is a `conflict`. Make such edits
 in KiCad's PCB editor, or unlock the zone first. Arguments and response fields do not
-change. `update_pcb_from_schematic`, `update_footprints_from_library`,
-`transform_pcb_items` and `set_teardrop_settings` are unchanged.
+change. `update_footprints_from_library`, `transform_pcb_items` and
+`set_teardrop_settings` are unchanged; `update_pcb_from_schematic` has a note of its own.

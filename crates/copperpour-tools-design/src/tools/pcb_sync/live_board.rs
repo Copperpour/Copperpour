@@ -1426,6 +1426,8 @@ pub(super) struct NotCarried {
     pub(super) groups: usize,
     pub(super) points: usize,
     pub(super) variants: Vec<String>,
+    /// Its zones written `(locked yes)`, which an update unlocks (#1832).
+    pub(super) locked_zones: usize,
 }
 
 impl NotCarried {
@@ -1439,10 +1441,17 @@ impl NotCarried {
                 // KiCad always writes a variant's name.
                 .map(|variant| variant.find_str("name").unwrap_or_default().to_string())
                 .collect(),
+            locked_zones: footprint
+                .find_all("zone")
+                .into_iter()
+                .filter(|zone| zone.find_str("locked") == Some("yes"))
+                .count(),
         }
     }
 
-    fn described(&self) -> String {
+    /// What it owns, each with what KiCad does to it. `why` says why its
+    /// points are not carried.
+    fn described(&self, why: Option<String>) -> String {
         fn counted(count: usize, noun: &str) -> Option<String> {
             match count {
                 0 => None,
@@ -1470,17 +1479,28 @@ impl NotCarried {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
-        let last = parts.pop().unwrap_or_default();
-        if parts.is_empty() {
-            last
-        } else {
-            format!("{} and {last}", parts.join(", "))
-        }
+        let dropped = parts.pop().map(|last| {
+            let all = if parts.is_empty() {
+                last
+            } else {
+                format!("{} and {last}", parts.join(", "))
+            };
+            let why = why.map_or(String::new(), |why| format!(" ({why})"));
+            format!("{all}{why}, which KiCad drops")
+        });
+        let unlocked = counted(self.locked_zones, "locked zone")
+            .map(|zones| format!("{zones}, which KiCad unlocks"));
+        [dropped, unlocked]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", and ")
     }
 }
 
 /// Every footprint in a board KiCad wrote, by KIID, with what it owns that an
-/// update would drop. A KIID written twice owns what both footprints own.
+/// update would drop or unlock. A KIID written twice owns what both
+/// footprints own.
 pub(super) fn not_carried_by_kiid(board_text: &str) -> Result<BTreeMap<String, NotCarried>> {
     let tree =
         copperpour_sexp::parse_sexp(board_text).context("the board KiCad wrote did not parse")?;
@@ -1494,18 +1514,21 @@ pub(super) fn not_carried_by_kiid(board_text: &str) -> Result<BTreeMap<String, N
         entry.groups += found.groups;
         entry.points += found.points;
         entry.variants.extend(found.variants);
+        entry.locked_zones += found.locked_zones;
     }
     Ok(owned)
 }
 
-/// Each updated footprint that owns groups, points or variants (#836): the
-/// conflicts, and the updates that would set only a footprint's sheet, to be
-/// left out with a diagnostic that refuses nothing (#237), by KIID.
+/// Each updated footprint that owns groups, points or variants (#836) or a
+/// locked zone (#1832): the conflicts, and the updates that would set only a
+/// footprint's sheet, to be left out with a diagnostic that refuses nothing
+/// (#237), by KIID.
 ///
 /// KiCad's API updates a footprint by replacing it with a new one built from
 /// the `FootprintInstance` sent (`handleCreateUpdateItemsInternal`), and that
-/// message carries no groups or variants (`FOOTPRINT::Serialize`). No item
-/// read lists them, so `board_text` is the board as KiCad writes it. From
+/// message carries no groups or variants (`FOOTPRINT::Serialize`), nor a
+/// zone's lock, which `ZONE::Serialize` leaves out (#1792). No item read
+/// lists them, so `board_text` is the board as KiCad writes it. From
 /// KiCad 10.0.7 it carries points, and the item read in `items` lists them,
 /// so an update that re-sends a footprint's own definition keeps them
 /// (#1195); a replacement takes the new footprint's instead. `version` is
@@ -1570,10 +1593,7 @@ pub(super) fn updates_not_carried(
                 if found == NotCarried::default() {
                     continue;
                 }
-                let owns = match why {
-                    Some(why) => format!("{} ({why})", found.described()),
-                    None => found.described(),
-                };
+                let owns = found.described(why);
                 if *sheet_only {
                     left_out.push((
                         kiid.clone(),
@@ -1582,9 +1602,9 @@ pub(super) fn updates_not_carried(
                             format!(
                                 "{reference} differs from the schematic only in its sheet name, \
                                  sheet file, footprint filters, symbol-unit mapping or pad pins, \
-                                 and owns {owns}, which KiCad drops when its API updates a \
-                                 footprint; it is left out of this sync, and KiCad's Update PCB \
-                                 from Schematic sets them in place"
+                                 and owns {owns} when its API updates a footprint; it is left \
+                                 out of this sync, and KiCad's Update PCB from Schematic sets \
+                                 them in place"
                             ),
                             footprint_id(kiid),
                             vec![reference.clone()],
@@ -1593,9 +1613,9 @@ pub(super) fn updates_not_carried(
                     continue;
                 }
                 format!(
-                    "{reference} owns {owns}, which KiCad drops when its API updates a \
-                     footprint; update {reference} with KiCad's Update PCB from Schematic, \
-                     which edits it in place"
+                    "{reference} owns {owns} when its API updates a footprint; update \
+                     {reference} with KiCad's Update PCB from Schematic, which edits it in \
+                     place"
                 )
             }
             Ok(None) => format!(
