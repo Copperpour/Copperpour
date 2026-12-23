@@ -302,6 +302,12 @@ Load `sch_batch` toolset when placing 3 or more components or making bulk connec
 
 Place multiple components in one call. Provide `schematic` and a `components` array of `{lib_id, x, y, rotation?, reference?, value?, unit?}` objects. Pass `reference` explicitly for each component -- it is not auto-assigned.
 
+To line pins up, give each entry an `anchor_pin`: its x/y then place that pin's tip
+instead of the symbol origin, so entries with the same y form a row. For equal parts
+at a fixed pitch, use one entry with `repeat: {count, dx, dy}`; a numbered reference
+counts up. For example, four pull-ups with pin 1 on one rail:
+`{"lib_id": "Device:R", "reference": "R1", "anchor_pin": "1", "x": 101.6, "y": 50.8, "repeat": {"count": 4, "dx": 10.16}}`.
+
 The batch commits all symbols once, then reconciles every new pin endpoint in
 that same atomic write. Check the "junctions_added_count" and
 "junctions_pruned_count" response fields; a pin placed mid-segment on an
