@@ -4,15 +4,37 @@
 
 use super::footprint_ops::set_pad_child;
 use crate::tools::library_footprint::{
-    CUSTOM_PAD_DEFAULTS_TO_90, custom_pad_defaults_to_90, default_thermal_spoke_angle,
+    CUSTOM_PAD_DEFAULTS_TO_90, PadZoneSettings, custom_pad_defaults_to_90,
+    default_thermal_spoke_angle,
 };
 use crate::tools::solder_margins::{self, Refusal, Setting, ZERO_IS_INHERITED};
 use copperpour_ipc::proto::kiapi::board::types::PadStackShape;
-use copperpour_sexp::{SexpNode, parse_sexp};
+use copperpour_sexp::writer::{apply_edits, find_direct_child_blocks};
+use copperpour_sexp::{SexpEdit, SexpNode, parse_sexp};
 use serde_json::json;
 use std::collections::BTreeMap;
 
 const ANGLE: &str = "thermal_bridge_angle";
+
+/// Write the spoke angle in `zones`, from
+/// [`pad_zones`](crate::tools::library_footprint::pad_zones), on each pad of
+/// `footprint` that has one there: the pad's own, or the 90° an older file
+/// gives its custom pads, which KiCad doesn't give them in a newer board.
+pub fn state_spoke_angles(footprint: String, zones: &[PadZoneSettings]) -> String {
+    let edits = find_direct_child_blocks(&footprint, "footprint")
+        .into_iter()
+        .filter(|&(start, end)| {
+            parse_sexp(&footprint[start..end]).is_ok_and(|child| child.head() == Some("pad"))
+        })
+        .zip(zones)
+        .filter_map(|((start, end), zone)| {
+            let child = format!("({ANGLE} {})", zone.spoke_angle?);
+            let pad = set_pad_child(footprint[start..end].to_string(), ANGLE, Some(child));
+            Some(SexpEdit::replace(start, end, pad))
+        })
+        .collect();
+    apply_edits(footprint, edits)
+}
 
 /// The settings that are lengths and can be inherited.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
