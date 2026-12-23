@@ -286,7 +286,7 @@ import/add/edit/delete sheet pins, net label renames and moves, pin/label sync v
 
 | Tool | Description |
 |------|-------------|
-| `create_schematic` | Create a new blank `.kicad_sch` schematic file, on A4 unless another paper size is given. Use `set_schematic_page` to change it later. |
+| `create_schematic` | Create a new blank `.kicad_sch` schematic file, on A4 unless another paper size is given. Use `set_schematic_page` to change it later. Never replaces a file: an existing `path` returns `conflict`. A `path` that is a folder, names no file or cannot be created, for example in a missing or read-only folder, returns `invalid_argument`. |
 | `set_schematic_page` | Set the sheet's paper size (A0–A5, A–E, US Letter/Legal/Ledger) and orientation. Returns the size in mm — content outside the frame still exports and still nets up, so a too-small page is a silent defect. |
 | `set_schematic_title_block` | Set any of a sheet's title-block fields (`title`, `date`, `revision`, `company`, `comment_1`..`comment_9`), which that sheet's `${REVISION}`, `${COMMENT1}` and the like resolve from. `scope: "hierarchy"` also sets every sheet file below it, each shared file once, in one journaled transaction. An omitted field is kept and an empty string clears it. Refused while KiCad holds a target or the project's root schematic. Returns each sheet's block read back and `changed`. |
 | `add_hierarchical_sheet` | Insert a hierarchical sheet into a parent schematic, linking it to a child `.kicad_sch` file. Creates the child file if it doesn't exist, or links to an existing one (multi-instance reuse). Patches existing symbols' instance paths if the linked file already has components. |
