@@ -50,6 +50,8 @@ mod multi_unit_pin_tests;
 #[cfg(test)]
 mod note_bounds_tests;
 #[cfg(test)]
+mod place_anchor_repeat_tests;
+#[cfg(test)]
 mod power_symbol_connection_tests;
 #[cfg(test)]
 mod structured_refusal_tests;
@@ -275,7 +277,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              plus '?' (e.g. 'R?', '#FLG?'), like an eeschema-unannotated symbol, same as \
              add_schematic_component; annotate_schematic numbers it. An entry under a \
              numbered reference already held, by an earlier entry too, is refused as \
-             add_schematic_component refuses it. An entry whose fields object holds a reserved \
+             add_schematic_component refuses it. Line pins up in a row or column by giving \
+             entries the same y or x with anchor_pin, and place an array of one part with \
+             repeat. An entry whose fields object holds a reserved \
              name or a non-string value is refused too; valid entries can still be placed. \
              If every entry is refused as an invalid argument, the call returns invalid_argument.",
             super::placement_schema::<F>(json!({
@@ -290,6 +294,17 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                             "properties": {
                                 "lib_id": { "type": "string" },
                                 "x": { "type": "number" }, "y": { "type": "number" },
+                                "anchor_pin": { "type": "string", "minLength": 1, "description": "Pin number, on this entry's unit, whose tip goes at x/y (snapped to the 1.27 mm grid) instead of the symbol origin. Entries with the same y put their anchor pins in one row, the same x in one column, whatever each symbol's size, rotation or mirror. The reply's anchor_pin is the tip's position read back from the saved file." },
+                                "repeat": {
+                                    "type": "object",
+                                    "description": "Place count copies of this entry, each dx/dy mm from the one before. A numbered reference counts up (R1, R2, R3); any other is used for every copy as given. If one copy is refused, none of the entry's copies is placed.",
+                                    "properties": {
+                                        "count": { "type": "integer", "minimum": 2, "maximum": 100, "description": "Copies in total, the first at x/y" },
+                                        "dx": { "type": "number", "default": 0, "description": "Step in mm, snapped once to a multiple of 1.27 so the pitch is even" },
+                                        "dy": { "type": "number", "default": 0, "description": "Step in mm, snapped as dx is. dx and dy cannot both snap to 0" }
+                                    },
+                                    "required": ["count"]
+                                },
                                 "rotation": { "type": "number", "description": "Symbol rotation in degrees, an exact multiple of 90. An invalid angle refuses only this entry.", "default": 0 },
                                 "autoplace_fields": super::sch_field_autoplace::opt_in_schema(),
                                 "mirror": { "type": "string", "enum": ["x", "y", "none"], "description": "Reflect the placed symbol about an axis, using eeschema's own vocabulary: 'x' negates screen-Y, 'y' negates screen-X. Omit (or 'none') for an unmirrored symbol. Mirroring is applied after rotation, and is not interchangeable with rotation 180 for a symbol whose pins are not symmetric. The stored orientation is normalized to the rotation and mirror pair eeschema writes (for example, 180° with 'x' is stored and reported as 0° with 'y')." },

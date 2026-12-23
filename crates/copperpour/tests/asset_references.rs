@@ -1055,6 +1055,8 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         // `add_zone`'s response field for a zone KiCad would not yet refill,
         // as `run_drc` and `export_odb` name it; not a callable tool (#1225).
         "zones_refilled",
+        // Nested `batch_place_components` entry argument, not a callable tool (#1789).
+        "anchor_pin",
     ];
 
     let mut phantom = Vec::new();

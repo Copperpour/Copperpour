@@ -101,7 +101,7 @@ async fn served_text_style_refusals_name_the_invalid_field_without_writing() {
 }
 
 /// Serve one tool call and return `(isError, parsed body)`.
-async fn serve_tool(
+pub(super) async fn serve_tool(
     handler: &McpHandler,
     tool: &str,
     schematic: &std::path::Path,
@@ -133,7 +133,7 @@ async fn serve_batch_connect(
     body
 }
 
-async fn served_handler() -> McpHandler {
+pub(super) async fn served_handler() -> McpHandler {
     crate::test_handler(ServerConfig {
         eager_toolsets: true,
         ..ServerConfig::default()
