@@ -777,7 +777,10 @@ mod required_count_tests {
 
 #[cfg(test)]
 mod off_axis_rotation_tests {
-    use crate::tools::pcb_board::board_mock::{ItemStore, spawn_kicad_holding_items};
+    use crate::tools::pcb_board::board_mock::{
+        ItemStore, item_responder, spawn_kicad_holding_board_with_reply_override,
+        spawn_kicad_holding_items,
+    };
     use copperpour_ipc::builders::{self, pack_any};
     use copperpour_ipc::proto::kiapi;
     use kiapi::common::types::graphic_shape::Geometry;
@@ -838,43 +841,55 @@ mod off_axis_rotation_tests {
         let original = b"(kicad_pcb (version 20260206))";
         std::fs::write(&board, original).unwrap();
         let target = footprint("target-kiid", "R1", vec![]);
-        for (items, wrong_board, status, reason) in [
-            (vec![], false, types::ItemRequestStatus::IrsOk, "not found"),
+        for (items, wrong_board, status, reason, kind) in [
+            (
+                vec![],
+                false,
+                types::ItemRequestStatus::IrsOk,
+                "not found",
+                "invalid_argument",
+            ),
             (
                 vec![target.clone(), footprint("other-kiid", "R1", vec![])],
                 false,
                 types::ItemRequestStatus::IrsOk,
                 "ambiguous",
+                "invalid_argument",
             ),
             (
                 vec![target.clone(), footprint("other-kiid", "", vec![])],
                 false,
                 types::ItemRequestStatus::IrsOk,
                 "unreadable reference",
+                "plan_blocked",
             ),
             (
                 vec![target.clone(), footprint("", "R2", vec![])],
                 false,
                 types::ItemRequestStatus::IrsOk,
                 "no readable KIID",
+                "plan_blocked",
             ),
             (
                 vec![target.clone(), footprint("target-kiid", "R2", vec![])],
                 false,
                 types::ItemRequestStatus::IrsOk,
                 "duplicate KIID",
+                "plan_blocked",
             ),
             (
                 vec![target.clone()],
                 true,
                 types::ItemRequestStatus::IrsOk,
                 "different board",
+                "plan_blocked",
             ),
             (
                 vec![target.clone()],
                 false,
                 types::ItemRequestStatus::IrsDocumentNotFound,
                 "IRS_DOCUMENT_NOT_FOUND",
+                "plan_blocked",
             ),
         ] {
             let store = Arc::new(Mutex::new(ItemStore {
@@ -926,12 +941,158 @@ mod off_axis_rotation_tests {
                 serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
             assert_eq!(store.lock().unwrap().deletes, 0, "{reason}: {body}");
             assert_eq!(result["isError"], true, "{reason}: {body}");
+            assert_eq!(body["error"]["kind"], kind, "{reason}: {body}");
+            match kind {
+                "invalid_argument" => assert_eq!(body["error"]["field"], "reference", "{body}"),
+                _ => assert_eq!(body["error"]["operation"], "delete_component", "{body}"),
+            }
             assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
             assert!(body["message"].as_str().unwrap().contains(reason), "{body}");
             if status != types::ItemRequestStatus::IrsOk {
                 assert_eq!(body["recovery"]["evidence"]["status"], reason, "{body}");
             }
             assert_eq!(std::fs::read(&board).unwrap(), original);
+        }
+    }
+
+    /// The served tool's reply when KiCad answers the delete of the one `R1` it
+    /// holds with `answer`, or refuses the command with a status, and keeps R1.
+    async fn served_delete_answered_with(
+        answer: Result<kiapi::common::commands::DeleteItemsResponse, kiapi::common::ApiStatusCode>,
+    ) -> serde_json::Value {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("target.kicad_pcb");
+        std::fs::write(&board, "(kicad_pcb (version 20260206))").unwrap();
+        let store = Arc::new(Mutex::new(ItemStore {
+            items: vec![footprint("target-kiid", "R1", vec![])],
+            ..Default::default()
+        }));
+        let held = store.clone();
+        let server = spawn_kicad_holding_board_with_reply_override(
+            &board,
+            vec![],
+            move |command| {
+                command.type_url.ends_with("DeleteItems").then(|| {
+                    held.lock().unwrap().deletes += 1;
+                    let status = answer.as_ref().err().copied();
+                    kiapi::common::ApiResponse {
+                        header: None,
+                        status: Some(kiapi::common::ApiResponseStatus {
+                            status: status.unwrap_or(kiapi::common::ApiStatusCode::AsOk) as i32,
+                            error_message: String::new(),
+                        }),
+                        message: answer.as_ref().ok().map(|answer| {
+                            pack_any(answer, "kiapi.common.commands.DeleteItemsResponse")
+                        }),
+                    }
+                })
+            },
+            item_responder(vec![], store.clone(), |_| {}, |_, _| None),
+        );
+        let handler = crate::test_handler(crate::tools::ServerConfig {
+            ipc_address: server.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let result = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1779, "method": "tools/call",
+                "params": { "name": "delete_component", "arguments": {
+                    "board": board, "reference": "R1"
+                }}
+            }))
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(store.lock().unwrap().deletes, 1);
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    /// #1779: an answer that names the footprint as not deleted is a typed
+    /// refusal, and one that does not say what happened is an unknown outcome.
+    #[tokio::test]
+    async fn served_delete_types_what_kicad_answered() {
+        use kiapi::common::{ApiStatusCode, commands, types};
+        use types::ItemRequestStatus::{IrsDocumentNotFound, IrsOk, IrsUnknown};
+
+        let answer = |request: types::ItemRequestStatus,
+                      item: Option<(&str, commands::ItemDeletionStatus)>| {
+            Ok(commands::DeleteItemsResponse {
+                header: None,
+                status: request as i32,
+                deleted_items: item
+                    .map(|(id, status)| commands::ItemDeletionResult {
+                        id: Some(types::Kiid { value: id.into() }),
+                        status: status as i32,
+                    })
+                    .into_iter()
+                    .collect(),
+            })
+        };
+        use commands::ItemDeletionStatus::{IdsImmutable, IdsNonexistent, IdsOk, IdsUnknown};
+        for (answer, kind, outcome, reason) in [
+            (
+                answer(IrsOk, Some(("target-kiid", IdsNonexistent))),
+                "stale_target",
+                "none",
+                "IDS_NONEXISTENT",
+            ),
+            (
+                answer(IrsOk, Some(("target-kiid", IdsImmutable))),
+                "plan_blocked",
+                "none",
+                "IDS_IMMUTABLE",
+            ),
+            (
+                answer(IrsDocumentNotFound, None),
+                "plan_blocked",
+                "none",
+                "IRS_DOCUMENT_NOT_FOUND",
+            ),
+            (
+                answer(IrsUnknown, None),
+                "ipc_outcome_unknown",
+                "unknown",
+                "IRS_UNKNOWN",
+            ),
+            (
+                answer(IrsOk, Some(("target-kiid", IdsUnknown))),
+                "ipc_outcome_unknown",
+                "unknown",
+                "IDS_UNKNOWN",
+            ),
+            (
+                answer(IrsOk, Some(("other-kiid", IdsOk))),
+                "ipc_outcome_unknown",
+                "unknown",
+                "unexpected item",
+            ),
+            (
+                Err(ApiStatusCode::AsUnhandled),
+                "plan_blocked",
+                "none",
+                "AS_UNHANDLED",
+            ),
+            // KiCad may have deleted it before it timed out.
+            (
+                Err(ApiStatusCode::AsTimeout),
+                "handler_error",
+                "unknown",
+                "AS_TIMEOUT",
+            ),
+        ] {
+            let body = served_delete_answered_with(answer).await;
+            assert_eq!(body["error"]["kind"], kind, "{reason}: {body}");
+            assert_eq!(
+                body["recovery"]["mutation_outcome"], outcome,
+                "{reason}: {body}"
+            );
+            assert_eq!(body["recovery"]["retry_safe"], false, "{reason}: {body}");
+            assert!(body["message"].as_str().unwrap().contains(reason), "{body}");
         }
     }
 
