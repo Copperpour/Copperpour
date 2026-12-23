@@ -103,7 +103,7 @@ Pick **one** path so you don't install two separate Copperpour binaries by accid
 | --- | --- | --- |
 | **Claude Desktop** | Download the OS `.mcpb` extension bundle | Install in Claude Desktop (Step 2 not needed) |
 | **KiCad-first / GUI users** (Claude Code, Codex, Cursor, Antigravity, others) | Install the OS KiCad PCM `.zip` plugin | Open **Copperpour Settings** from PCB Editor → **Install Copperpour MCP** |
-| **Terminal / AI-CLI users** (Claude Code, Codex, Cursor, Antigravity, Gemini CLI) | `brew install copperpour/tap/copperpour` (macOS/Linux), `cargo-binstall`, or the KiCad PCM `.zip` | Run `copperpour settings` → **Install Copperpour MCP** (manual snippet for Gemini CLI) |
+| **Terminal / AI-CLI users** (Claude Code, Codex, Cursor, Antigravity, Gemini CLI) | `brew install copperpour/tap/copperpour` (macOS/Linux), `cargo-binstall`, or the KiCad PCM `.zip` | Run `copperpour settings` (on `PATH`) or open **Copperpour Settings** in PCB Editor (PCM) → **Install Copperpour MCP** (manual snippet for Gemini CLI) |
 
 **What the KiCad PCM plugin adds** over a `.mcpb` or standalone binary install:
 the **Copperpour Settings** toolbar button in PCB Editor and the opt-in
@@ -163,10 +163,10 @@ including the macOS app bundle. Normal installations need no manual path setting
 Claude Desktop `.mcpb` users can skip straight to [Step 4](#step-4-verify).
 
 For all other supported clients, open **Copperpour Settings** from KiCad's PCB
-Editor toolbar or run `copperpour settings`. Under **AI client setup**, select
-**Install Copperpour MCP** for your client, then restart the client to load the
-registration. Close the client or finish saving its settings first so a client
-save cannot race the profile update.
+Editor toolbar (PCM) or run `copperpour settings` (for installs on `PATH`).
+Under **AI client setup**, select **Install Copperpour MCP** for your client,
+then restart the client to load the registration. Close the client or finish
+saving its settings first so a client save cannot race the profile update.
 
 | Client | Platforms | User-level MCP profile |
 | --- | --- | --- |
@@ -274,7 +274,7 @@ agy mcp add copperpour -- "/path/to/copperpour" --stdio
 ```
 
 **Gemini CLI**: add a `copperpour` entry to `~/.gemini/settings.json` (or run
-`gemini mcp add copperpour "/path/to/copperpour" --stdio`):
+`gemini mcp add --scope user copperpour "/path/to/copperpour" -- --stdio`):
 
 ```json
 {

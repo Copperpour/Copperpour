@@ -274,7 +274,7 @@
           <div data-client-only="gemini">
             <p class="panel-label">Gemini CLI</p>
             <p>Add to <code>~/.gemini/settings.json</code> (or run
-              <code>gemini mcp add copperpour "<span data-server-path data-shell>/path/to/copperpour</span>" --stdio</code>):</p>
+              <code>gemini mcp add --scope user copperpour "<span data-server-path data-shell>/path/to/copperpour</span>" -- --stdio</code>):</p>
             <pre><code>{
   "mcpServers": {
     "copperpour": {
@@ -283,7 +283,9 @@
     }
   }
 }</code></pre>
-            <p class="note">Optional native skills: run <code>copperpour init --client gemini</code>.</p>
+            <p class="note">Optional native skills: run
+              <code>"<span data-server-path data-shell>/path/to/copperpour</span>" init --client gemini</code>
+              (or <code>copperpour init --client gemini</code> if installed on <code>PATH</code>).</p>
           </div>
 
           <div data-client-only="other">
@@ -305,7 +307,10 @@
               <code>~/.local/share/kicad/10.0/3rdparty/plugins/com_github_copperpour_copperpour/bin/copperpour</code>
               on Linux</span>.
             <span data-os-only="macos linux">If your client doesn't expand <code>~</code>, write
-              out your home folder instead.</span></p>
+              out your home folder instead.</span>
+            For a binary installed on <code>PATH</code> (Homebrew or <code>cargo-binstall</code>),
+            use the path from <span data-os-only="macos linux"><code>which copperpour</code></span><span data-os-only="windows" data-sep><code>where copperpour</code> on Windows</span>
+            instead of the PCM path above.</p>
         </li>
 
         <li>
