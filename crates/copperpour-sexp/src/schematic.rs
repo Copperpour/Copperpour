@@ -10,6 +10,11 @@ use std::path::Path;
 
 // ─── Schematic file I/O ───────────────────────────────────────────────────────
 
+/// The schematic format KiCad 10 writes (`SEXPR_SCHEMATIC_FILE_VERSION`, the
+/// same in every 10.0 release). A file below it opens as one from an older
+/// KiCad.
+pub const SCHEMATIC_VERSION: u32 = 20260306;
+
 /// Create a minimal standalone schematic with a fresh root UUID, on A4.
 #[must_use]
 pub fn format_blank_schematic() -> String {
@@ -22,7 +27,7 @@ pub fn format_blank_schematic() -> String {
 pub fn format_blank_schematic_with_paper(size: &str, portrait: bool) -> String {
     let orientation = if portrait { " portrait" } else { "" };
     format!(
-        "(kicad_sch\n\t(version 20250610)\n\t(generator \"copperpour\")\n\t(generator_version \"10.0\")\n\t(uuid \"{}\")\n\t(paper \"{size}\"{orientation})\n\t(lib_symbols\n\t)\n)\n",
+        "(kicad_sch\n\t(version {SCHEMATIC_VERSION})\n\t(generator \"copperpour\")\n\t(generator_version \"10.0\")\n\t(uuid \"{}\")\n\t(paper \"{size}\"{orientation})\n\t(lib_symbols\n\t)\n)\n",
         crate::writer::new_uuid()
     )
 }
@@ -895,6 +900,25 @@ fn place_geometry(local: SymbolGeometry, instance: &SymbolInstance) -> Option<Sy
             .map(|pin| pin.placed(transform))
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod blank_schematic_tests {
+    use super::*;
+
+    /// A sheet of a lower format opens as one from an older KiCad.
+    #[test]
+    fn a_blank_schematic_states_the_format_kicad_10_saves() {
+        let saved = parse_sexp(include_str!(
+            "../../copperpour-core/tests/fixtures/de_morgan_old_library_kicad10.kicad_sch"
+        ))
+        .unwrap();
+        let blank = parse_sexp(&format_blank_schematic()).unwrap();
+        for item in ["version", "generator_version"] {
+            assert!(saved.find_str(item).is_some());
+            assert_eq!(blank.find_str(item), saved.find_str(item), "{item}");
+        }
+    }
 }
 
 #[cfg(test)]

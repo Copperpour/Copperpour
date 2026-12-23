@@ -15,6 +15,7 @@
 
 use copperpour_sexp::{
     SexpError, parse_sexp,
+    schematic::SCHEMATIC_VERSION,
     writer::{
         find_balanced_block, find_block_starts, find_direct_child_blocks, read_consistent,
         write_atomic_if_unchanged, write_new_atomic,
@@ -67,7 +68,7 @@ impl SchematicBuilder {
             preserved_before_symbols: Vec::new(),
             preserved_after_symbols: Vec::new(),
             header: format!(
-                "(kicad_sch\n\t(version 20250610)\n\t(generator \"copperpour\")\n\t(generator_version \"10.0\")\n\t(uuid \"{}\")\n\t(paper \"A4\")",
+                "(kicad_sch\n\t(version {SCHEMATIC_VERSION})\n\t(generator \"copperpour\")\n\t(generator_version \"10.0\")\n\t(uuid \"{}\")\n\t(paper \"A4\")",
                 uuid
             ),
             lib_symbols: Vec::new(),
@@ -460,7 +461,7 @@ mod tests {
         let builder = SchematicBuilder::new();
         let output = builder.to_string();
         assert!(output.starts_with("(kicad_sch"));
-        assert!(output.contains("(version 20250610)"));
+        assert!(output.contains(&format!("(version {SCHEMATIC_VERSION})")));
         assert!(output.contains("(generator \"copperpour\")"), "{output}");
         assert!(output.contains("(lib_symbols"));
         assert!(output.ends_with(")\n"));

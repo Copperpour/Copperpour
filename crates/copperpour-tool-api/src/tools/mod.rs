@@ -4428,7 +4428,8 @@ pub fn ensure_lib_symbol_in_schematic(
     // Flattened: a derived symbol must be embedded with its parent's units
     // copied in, not as a stub kicad-cli can't netlist (#35).
     let indent = copperpour_schematic_editor::sexp::writer::detect_indent(content);
-    let Some(sym_def) = format_embedded_lib_symbol(lib_id, src, &indent) else {
+    let version = copperpour_schematic_editor::library::format_version(content);
+    let Some(sym_def) = format_embedded_lib_symbol(lib_id, src, version, &indent) else {
         return false;
     };
 
@@ -4492,17 +4493,19 @@ pub fn ensure_lib_symbol_in_schematic(
     embedded
 }
 
-/// Serialize a flattened library definition as a child of `lib_symbols`,
-/// using the same writer and depth as the schematic model.
+/// Serialize a flattened library definition as a child of `lib_symbols` in a
+/// sheet of format `sheet_version`, using the same writer and depth as the
+/// schematic model.
 fn format_embedded_lib_symbol(
     lib_id: &str,
     src: &dyn copperpour_schematic_editor::library::SymbolLibrarySource,
+    sheet_version: Option<u32>,
     indent: &str,
 ) -> Option<String> {
+    use copperpour_schematic_editor::library::resolve_lib_symbol_for_sheet;
     use copperpour_schematic_editor::sexp::writer::write_at_depth;
 
-    let definition =
-        copperpour_schematic_editor::library::resolve_lib_symbol_flattened_node(lib_id, src)?;
+    let definition = resolve_lib_symbol_for_sheet(lib_id, src, sheet_version)?;
     Some(write_at_depth(&definition, indent, 2))
 }
 
@@ -4544,6 +4547,7 @@ pub fn reembed_lib_symbols(
     // Written from the library's parsed symbol in LF, as in
     // `ensure_lib_symbol_in_schematic`; read the sheet's line ending once.
     let eol = copperpour_sexp::writer::line_ending(content);
+    let version = copperpour_schematic_editor::library::format_version(content);
     let mut outcomes = Vec::with_capacity(lib_ids.len());
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
 
@@ -4557,7 +4561,7 @@ pub fn reembed_lib_symbols(
         };
         // Flattened, same as the embed path: a derived symbol's copy must
         // carry its parent's units, not an (extends …) stub (#35).
-        let Some(sym_def) = format_embedded_lib_symbol(lib_id, src, &indent) else {
+        let Some(sym_def) = format_embedded_lib_symbol(lib_id, src, version, &indent) else {
             outcomes.push(ReembedOutcome::Unresolved);
             continue;
         };

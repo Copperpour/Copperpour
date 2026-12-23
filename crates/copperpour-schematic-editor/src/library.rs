@@ -82,6 +82,11 @@ fn prefix_symbol_block(block: &str, library_name: &str, symbol_name: &str) -> St
 /// The returned string is the raw content of the `(symbol "R" ...)` block,
 /// with the name prefixed as `"Device:R"`.
 pub fn resolve_lib_symbol(lib_id: &str, src: &dyn SymbolLibrarySource) -> Option<String> {
+    read_lib_symbol(lib_id, src).map(|(_, block)| block)
+}
+
+/// [`resolve_lib_symbol`], with the format version of the file it came from.
+fn read_lib_symbol(lib_id: &str, src: &dyn SymbolLibrarySource) -> Option<(Option<u32>, String)> {
     let (library_name, symbol_name) = lib_id.split_once(':')?;
 
     for candidate in src.candidates(library_name) {
@@ -92,16 +97,58 @@ pub fn resolve_lib_symbol(lib_id: &str, src: &dyn SymbolLibrarySource) -> Option
             continue;
         };
         if let Some(block) = extract_symbol_block(&content, symbol_name) {
-            return Some(prefix_symbol_block(&block, library_name, symbol_name));
+            return Some((
+                format_version(&content),
+                prefix_symbol_block(&block, library_name, symbol_name),
+            ));
         }
     }
     None
 }
 
+/// The format version a KiCad file states, `(version N)`, which KiCad reads
+/// only as the root's first item (`parseHeader`).
+pub fn format_version(source: &str) -> Option<u32> {
+    let (_root, items) = source.trim_start().split_once(char::is_whitespace)?;
+    let (version, _) = items
+        .trim_start()
+        .strip_prefix("(version")?
+        .split_once(')')?;
+    version.trim().parse().ok()
+}
+
+/// The first format version that declares a symbol's body styles; KiCad infers
+/// De Morgan styles from the drawings of an older file's root symbol that
+/// declares none (`SCH_IO_KICAD_SEXPR_PARSER::parseLibSymbol`).
+pub const DECLARED_BODY_STYLES: u32 = 20250827;
+
+/// Whether KiCad infers De Morgan styles in a file of format `version`.
+pub fn infers_de_morgan(version: Option<u32>) -> bool {
+    version.is_some_and(|version| version < DECLARED_BODY_STYLES)
+}
+
+/// Whether `symbol` draws a second body style without a `(body_styles …)`.
+pub fn has_unstated_body_style(symbol: &SexpNode) -> bool {
+    symbol.find("body_styles").is_none()
+        && symbol.find_all("symbol").iter().any(|unit| {
+            unit.value()
+                .and_then(|name| name.rsplit('_').next()?.parse::<u32>().ok())
+                .is_some_and(|body_style| body_style > 1)
+        })
+}
+
 /// Resolve a lib_id to a parsed SexpNode tree.
 pub fn resolve_lib_symbol_node(lib_id: &str, src: &dyn SymbolLibrarySource) -> Option<SexpNode> {
-    let raw = resolve_lib_symbol(lib_id, src)?;
-    parser::parse(&raw).ok()
+    read_lib_symbol_node(lib_id, src).map(|(_, node)| node)
+}
+
+/// [`resolve_lib_symbol_node`], with the format version of the file it came from.
+fn read_lib_symbol_node(
+    lib_id: &str,
+    src: &dyn SymbolLibrarySource,
+) -> Option<(Option<u32>, SexpNode)> {
+    let (version, raw) = read_lib_symbol(lib_id, src)?;
+    Some((version, parser::parse(&raw).ok()?))
 }
 
 /// Resolve a lib_id to a parsed tree with any `(extends "Parent")` chain
@@ -123,12 +170,22 @@ pub fn resolve_lib_symbol_flattened_node(
     lib_id: &str,
     src: &dyn SymbolLibrarySource,
 ) -> Option<SexpNode> {
-    let mut node = resolve_lib_symbol_node(lib_id, src)?;
+    flatten_lib_symbol(lib_id, src).map(|(_, node)| node)
+}
+
+/// [`resolve_lib_symbol_flattened_node`], with the format version of the file
+/// its root symbol came from: KiCad takes a derived symbol's body styles from
+/// its root (`LIB_SYMBOL::HasDeMorganBodyStyles`).
+fn flatten_lib_symbol(
+    lib_id: &str,
+    src: &dyn SymbolLibrarySource,
+) -> Option<(Option<u32>, SexpNode)> {
+    let (mut version, mut node) = read_lib_symbol_node(lib_id, src)?;
     let child_base = lib_id.split_once(':')?.1.to_string();
 
     let mut parent_id = node.get_value("extends").map(str::to_string);
     if parent_id.is_none() {
-        return Some(node); // not derived: nothing to flatten
+        return Some((version, node)); // not derived: nothing to flatten
     }
     if let SexpNode::List(children) = &mut node {
         children.retain(|c| c.tag() != Some("extends"));
@@ -142,9 +199,10 @@ pub fn resolve_lib_symbol_flattened_node(
         if !visited.insert(pid.clone()) {
             break; // cyclic extends: stop, keep what we have
         }
-        let Some(parent) = resolve_lib_symbol_node(&pid, src) else {
+        let Some((parent_version, parent)) = read_lib_symbol_node(&pid, src) else {
             break; // broken library (dangling parent): keep what we have
         };
+        version = parent_version;
         let parent_base = pid
             .split_once(':')
             .map_or(pid.as_str(), |x| x.1)
@@ -156,6 +214,27 @@ pub fn resolve_lib_symbol_flattened_node(
         }
     }
     set_flags_from_immediate_parent(&mut node, immediate_parent.as_ref());
+    Some((version, node))
+}
+
+/// [`resolve_lib_symbol_flattened_node`], for a sheet of format
+/// `sheet_version`. A De Morgan body KiCad infers in the library but would not
+/// in the sheet is stated, as eeschema states it: unstated, KiCad drops that
+/// body's drawings from the sheet.
+pub fn resolve_lib_symbol_for_sheet(
+    lib_id: &str,
+    src: &dyn SymbolLibrarySource,
+    sheet_version: Option<u32>,
+) -> Option<SexpNode> {
+    let (library_version, mut node) = flatten_lib_symbol(lib_id, src)?;
+    if infers_de_morgan(library_version)
+        && !infers_de_morgan(sheet_version)
+        && has_unstated_body_style(&node)
+        && let SexpNode::List(children) = &mut node
+    {
+        let stated = crate::sexp::tagged("body_styles", vec![crate::sexp::atom("demorgan")]);
+        children.insert(2, stated);
+    }
     Some(node)
 }
 
@@ -341,7 +420,7 @@ pub fn ensure_lib_symbol(
     }
 
     // Resolve and embed the symbol, flattening any extends chain.
-    let sym_node = match resolve_lib_symbol_flattened_node(lib_id, src) {
+    let sym_node = match resolve_lib_symbol_for_sheet(lib_id, src, schematic.version) {
         Some(n) => n,
         None => return false,
     };
@@ -973,6 +1052,31 @@ mod suggestion_tests {
             assert_eq!(node.find_all(flag).len(), 1, "{flag}");
             assert_eq!(node.get_bool(flag), Some(default), "{flag}");
         }
+    }
+
+    /// KiCad reads a derived symbol's body styles from its root, under the
+    /// format of the root's own file.
+    #[test]
+    fn a_derived_symbol_states_the_de_morgan_body_its_root_implies() {
+        let libdir = tempfile::tempdir().unwrap();
+        for (name, version, body) in [
+            (
+                "GATE",
+                20241209,
+                "(symbol \"GATE_1_1\")\n(symbol \"GATE_1_2\")",
+            ),
+            ("NAND", 20251024, "(extends \"GATE\")"),
+        ] {
+            std::fs::write(
+                libdir.path().join(format!("{name}.kicad_sym")),
+                format!("(kicad_symbol_lib\n(version {version})\n(symbol \"{name}\"\n{body}))"),
+            )
+            .unwrap();
+        }
+        let root = libdir.path().to_path_buf();
+        let src = move |_: &str| vec![root.clone()];
+        let node = resolve_lib_symbol_for_sheet("Logic:NAND", &src, Some(20260306)).unwrap();
+        assert_eq!(node.get_value("body_styles"), Some("demorgan"));
     }
 
     #[test]

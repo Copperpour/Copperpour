@@ -3598,3 +3598,105 @@ async fn a_field_sharing_its_line_gets_a_block_indented_from_the_line() {
         "{written}"
     );
 }
+
+/// A new project's sheet with `GATE` placed from a library in KiCad 9's
+/// format, as KiCad 10 saved it (see its README).
+const SAVED_GATE: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/de_morgan_old_library_kicad10.kicad_sch"
+);
+
+/// The one symbol definition a sheet embeds, as written.
+fn embedded_definition(sheet: &str) -> &str {
+    let blocks = copperpour_sexp::writer::find_direct_child_blocks(sheet, "lib_symbols");
+    assert_eq!(blocks.len(), 1);
+    &sheet[blocks[0].0..blocks[0].1]
+}
+
+/// [`stub_symbol_dir`] with the library `old`: `symbol_pins_kicad10.kicad_sym`
+/// in KiCad 9's format, which has no `(body_styles …)`; and the library `new`,
+/// the same without that declaration but in KiCad 10's format.
+fn gate_libraries() -> (tempfile::TempDir, std::sync::MutexGuard<'static, ()>) {
+    let (dir, guard) = stub_symbol_dir();
+    let library =
+        include_str!("../../../../copperpour-core/tests/fixtures/symbol_pins_kicad10.kicad_sym")
+            .replace("\t\t(body_styles demorgan)\n", "");
+    let older = library.replace("(version 20251024)", "(version 20241209)");
+    assert!(older != library && !library.contains("body_styles"));
+    let table = dir.path().join("sym-lib-table");
+    let mut rows = String::new();
+    for (name, text) in [("old", older), ("new", library)] {
+        std::fs::write(dir.path().join(format!("{name}.kicad_sym")), text).unwrap();
+        rows += &format!(
+            "\n  (lib (name \"{name}\") (type \"KiCad\") (uri \"${{KIPRJMOD}}/{name}.kicad_sym\") (options \"\") (descr \"\"))"
+        );
+    }
+    let registered = std::fs::read_to_string(&table).unwrap();
+    std::fs::write(&table, registered.replace("\n)\n", &format!("{rows}\n)\n"))).unwrap();
+    (dir, guard)
+}
+
+/// KiCad infers a De Morgan body in a file older than 20250827 and drops an
+/// unstated one from a newer file. A symbol of an older library therefore
+/// states it in a sheet of KiCad 10's format, in the bytes KiCad keeps when it
+/// saves that sheet; and not in a KiCad 9 sheet, which KiCad 9 could then not
+/// read. A library in the newer format is embedded as KiCad reads it.
+#[tokio::test]
+async fn an_older_librarys_de_morgan_body_is_stated_in_a_kicad_10_sheet() {
+    let (dir, _env) = gate_libraries();
+    let ctx = test_ctx();
+    let blank = crate::tools::blank_schematic_template();
+    let kicad_9 = blank.replace("(version 20260306)", "(version 20250114)");
+    assert_ne!(kicad_9, blank);
+    let mut placed = Vec::new();
+    for (name, sheet, lib_id) in [
+        ("ten", &blank, "old:GATE"),
+        ("nine", &kicad_9, "old:GATE"),
+        ("one_body", &blank, "old:PLAIN"),
+        ("new_library", &blank, "new:GATE"),
+    ] {
+        let path = dir.path().join(format!("{name}.kicad_sch"));
+        std::fs::write(&path, sheet).unwrap();
+        let result = handle_add_schematic_component(
+            &json!({ "schematic": path.display().to_string(), "lib_id": lib_id,
+                     "reference": "U1", "x": 101.6, "y": 101.6 }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert!(!result.is_error, "{name}: {result:?}");
+        placed.push(std::fs::read_to_string(&path).unwrap());
+    }
+    assert_eq!(
+        embedded_definition(&placed[0]),
+        embedded_definition(SAVED_GATE)
+    );
+    for sheet in &placed[1..] {
+        assert!(!sheet.contains("body_styles"), "{sheet}");
+    }
+}
+
+/// `update_symbols_from_library` embeds the same definition in a sheet that
+/// lacks it, stated or not by that sheet's format, and leaves KiCad's own copy
+/// of it alone.
+#[tokio::test]
+async fn updating_from_an_older_library_keeps_the_de_morgan_body() {
+    let (dir, _env) = gate_libraries();
+    let ctx = test_ctx();
+    let path = dir.path().join("gate.kicad_sch");
+    let args = json!({ "schematic": path.display().to_string() });
+    let kicad_9 = SAVED_GATE
+        .replace("(version 20260306)", "(version 20250114)")
+        .replace("\n\t\t\t(body_styles demorgan)", "");
+    for sheet in [SAVED_GATE, &kicad_9] {
+        let definition = format!("\n\t\t{}", embedded_definition(sheet));
+        std::fs::write(&path, sheet.replace(&definition, "")).unwrap();
+        for key in ["added", "unchanged"] {
+            let result = handle_update_symbols_from_library(&args, &ctx)
+                .await
+                .unwrap();
+            let body = update_body(&result);
+            assert_eq!(body[key], json!(["old:GATE"]), "{body}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), sheet, "{key}");
+        }
+    }
+}

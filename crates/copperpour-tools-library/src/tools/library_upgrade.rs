@@ -13,6 +13,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::tool;
 use crate::tools::{ToolContext, ToolDef, invalid_arg};
+use copperpour_schematic_editor::library::DECLARED_BODY_STYLES;
 use copperpour_sexp::{FileTransition, SexpError, SexpNode, try_commit_file_transaction};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,11 +47,6 @@ const SHOWN_DIFFERENCES: usize = 20;
 
 /// KiCad's default pin name offset, 20 mils (`DEFAULT_PIN_NAME_OFFSET`).
 const DEFAULT_PIN_NAME_OFFSET: i64 = 5080;
-
-/// The first symbol file version that declares its body styles; KiCad infers
-/// De Morgan styles from the drawings of an older root symbol that declares
-/// none (`SCH_IO_KICAD_SEXPR_PARSER::parseLibSymbol`).
-const DECLARED_BODY_STYLES: u32 = 20250827;
 
 pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     vec![tool()]
