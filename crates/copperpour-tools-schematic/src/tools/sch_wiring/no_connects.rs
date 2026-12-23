@@ -2,6 +2,8 @@
 
 use super::common::invalid_field;
 use super::common::stale_item;
+use super::pin_contact::truncate_symbol_angles;
+use super::routing::unreadable_placement;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::sch_analysis::ORPHAN_TOLERANCE;
@@ -86,13 +88,20 @@ fn flag_positions(
     (added, errors)
 }
 
+const OPERATION: &str = "batch_add_no_connect";
+
+fn no_pin_flagged(reasons: Vec<String>) -> CallToolResult {
+    let message = format!("{OPERATION} flagged no pin: {}", reasons.join("; "));
+    let operation = OPERATION.into();
+    CallToolResult::error_kind(ToolErrorKind::PlanBlocked { operation, reasons }, message)
+}
+
 /// `batch_add_no_connect` with `pins`: flag the named pins, or every pin of a
 /// part that nothing is attached to.
 fn flag_pins(
     args: &serde_json::Value,
     sch_path: &std::path::Path,
 ) -> anyhow::Result<CallToolResult> {
-    const OPERATION: &str = "batch_add_no_connect";
     let entries = match require_array(args, "pins") {
         Ok(a) => a,
         Err(e) => return Ok(e),
@@ -104,7 +113,7 @@ fn flag_pins(
             Err(e) => return Ok(e),
         },
     };
-    let (source, tree, mut sch) = match load_schematic_or_refusal(sch_path)? {
+    let (source, mut tree, mut sch) = match load_schematic_or_refusal(sch_path)? {
         Ok(loaded) => loaded,
         Err(refusal) => return Ok(refusal),
     };
@@ -115,6 +124,10 @@ fn flag_pins(
             unresolved_symbols_reason("tell which pins are unconnected", &unresolved),
         ));
     }
+    if let Some(refusal) = unreadable_placement(&tree) {
+        return Ok(no_pin_flagged(refusal.reasons()));
+    }
+    truncate_symbol_angles(&mut tree);
     let (wires, buses) = (extract_wires(&tree), extract_buses(&tree));
     let labels = extract_all_net_labels(&tree);
     let index = ConnectivityIndex::build(&tree, &wires, &buses, &labels, ORPHAN_TOLERANCE);
@@ -210,14 +223,7 @@ fn flag_pins(
 
     let nothing_done = added.is_empty() && already_present == 0 && skipped.is_empty();
     if nothing_done && !errors.is_empty() {
-        let message = format!("{OPERATION} flagged no pin: {}", errors.join("; "));
-        return Ok(CallToolResult::error_kind(
-            ToolErrorKind::PlanBlocked {
-                operation: OPERATION.into(),
-                reasons: errors,
-            },
-            message,
-        ));
+        return Ok(no_pin_flagged(errors));
     }
     if !added.is_empty() {
         let refusal =

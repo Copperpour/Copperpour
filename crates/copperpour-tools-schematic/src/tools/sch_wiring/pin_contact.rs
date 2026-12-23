@@ -17,6 +17,24 @@ pub(super) fn kicad_reads_symbol_angle(position: Option<&copperpour_sexp::SexpNo
     matches!(read_angle(), Some(0.0 | 90.0 | 180.0 | 270.0))
 }
 
+/// Cut the fraction off each placed symbol's angle, as KiCad does on load, so
+/// pins are found where KiCad puts them.
+pub(super) fn truncate_symbol_angles(tree: &mut copperpour_sexp::SexpNode) {
+    use copperpour_sexp::SexpNode::{Atom, List};
+    let List(items) = tree else { return };
+    for symbol in items.iter_mut().filter(|n| n.head() == Some("symbol")) {
+        let List(fields) = symbol else { continue };
+        for at in fields.iter_mut().filter(|n| n.head() == Some("at")) {
+            if let List(at) = at
+                && let [_, _, _, Atom(angle)] = &mut at[..]
+                && let Ok(degrees) = angle.parse::<f64>()
+            {
+                *angle = degrees.trunc().to_string();
+            }
+        }
+    }
+}
+
 pub(super) struct PlacedPinDefinition<'a> {
     placed: &'a copperpour_sexp::SexpNode,
     instance: copperpour_sexp::schematic::SymbolInstance,

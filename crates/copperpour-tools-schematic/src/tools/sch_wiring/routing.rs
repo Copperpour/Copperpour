@@ -95,6 +95,30 @@ pub(crate) enum PinRoute {
     AlreadyConnected { x: f64, y: f64 },
 }
 
+/// The first placed symbol whose saved position or angle KiCad would not load as
+/// our pin lookups read it.
+pub(super) fn unreadable_placement(tree: &copperpour_sexp::SexpNode) -> Option<ConnectionRefusal> {
+    for symbol in tree.find_all("symbol") {
+        let positions = symbol.find_all("at");
+        // KiCad reads every record and uses the last; our pin lookups use the first.
+        if positions.len() > 1 {
+            // The position can be unreadable even when the reference is intact.
+            let reference = symbol
+                .property_value("Reference")
+                .filter(|reference| !reference.is_empty())
+                .or_else(|| symbol.find_str("uuid"))
+                .unwrap_or("A placed symbol");
+            return Some(ConnectionRefusal::RepeatedSavedPosition(reference.into()));
+        }
+        if !kicad_reads_symbol_angle(positions.first().copied()) {
+            let reference = copperpour_sexp::schematic::symbol_instance(symbol)
+                .map_or_else(|| "A placed symbol".into(), |instance| instance.reference);
+            return Some(ConnectionRefusal::UnsupportedSavedOrientation(reference));
+        }
+    }
+    None
+}
+
 pub(crate) fn route_between_pins<'a>(
     content: &str,
     tree: &copperpour_sexp::SexpNode,
@@ -123,27 +147,8 @@ pub(crate) fn route_between_pins<'a>(
     }
     // Preserve unverified-contact refusals, but check the whole sheet before
     // reporting verified contact or drawing a route.
-    for symbol in tree.find_all("symbol") {
-        let positions = symbol.find_all("at");
-        // KiCad reads every record and uses the last; our pin lookups use the first.
-        if positions.len() > 1 {
-            // The position can be unreadable even when the reference is intact.
-            let reference = symbol
-                .property_value("Reference")
-                .filter(|reference| !reference.is_empty())
-                .or_else(|| symbol.find_str("uuid"))
-                .unwrap_or("A placed symbol");
-            return Ok(Err(ConnectionRefusal::RepeatedSavedPosition(
-                reference.into(),
-            )));
-        }
-        if !kicad_reads_symbol_angle(positions.first().copied()) {
-            let reference = copperpour_sexp::schematic::symbol_instance(symbol)
-                .map_or_else(|| "A placed symbol".into(), |instance| instance.reference);
-            return Ok(Err(ConnectionRefusal::UnsupportedSavedOrientation(
-                reference,
-            )));
-        }
+    if let Some(refusal) = unreadable_placement(tree) {
+        return Ok(Err(refusal));
     }
     if touching {
         let (x, y) = from_tip;
