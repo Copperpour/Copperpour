@@ -1,6 +1,7 @@
 //! Library, symbol, footprint, pad, solder-margin, and 3D model tool modules.
 
 pub(crate) mod footprint_delete;
+pub mod footprint_editing;
 pub mod footprint_field_placements;
 pub mod footprint_graphics;
 pub mod footprint_kicad10;
@@ -18,6 +19,7 @@ pub mod pad_primitives;
 pub mod solder_margins;
 pub mod symbol_copy;
 pub mod symbol_derive;
+pub mod symbol_editing;
 pub mod symbol_fields;
 pub mod symbol_graphics;
 pub mod symbol_pins;

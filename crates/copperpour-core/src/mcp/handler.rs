@@ -2580,7 +2580,7 @@ mod schema_validation_dispatch_tests {
         let load = handler
             .handle_message(json!({
                 "jsonrpc": "2.0", "id": 1150, "method": "tools/call",
-                "params": {"name": "load_toolset", "arguments": {"name": ["library"]}}
+                "params": {"name": "load_toolset", "arguments": {"name": ["footprint_editing"]}}
             }))
             .await
             .unwrap();
@@ -2803,7 +2803,7 @@ mod schema_validation_dispatch_tests {
         let load = handler
             .handle_message(json!({
                 "jsonrpc": "2.0", "id": 3770, "method": "tools/call",
-                "params": {"name": "load_toolset", "arguments": {"name": ["library"]}}
+                "params": {"name": "load_toolset", "arguments": {"name": ["footprint_editing"]}}
             }))
             .await
             .unwrap();

@@ -2366,11 +2366,11 @@ mod tests {
     }
 
     #[test]
-    fn library_exposes_the_atomic_graphics_schema() {
-        let tool = crate::tools::library::tools::<crate::tools::Standalone>()
+    fn footprint_editing_exposes_the_atomic_graphics_schema() {
+        let tool = crate::tools::footprint_editing::tools::<crate::tools::Standalone>()
             .into_iter()
             .find(|tool| tool.name == "set_footprint_graphics")
-            .expect("library must expose set_footprint_graphics");
+            .expect("footprint_editing must expose set_footprint_graphics");
         let schema = tool.input_schema;
 
         assert_eq!(
@@ -2826,10 +2826,10 @@ mod tests {
     /// symbol shapes share the variants without them.
     #[test]
     fn only_footprint_shapes_take_the_mask_keys() {
-        let tool = crate::tools::library::tools::<crate::tools::Standalone>()
+        let tool = crate::tools::footprint_editing::tools::<crate::tools::Standalone>()
             .into_iter()
             .find(|tool| tool.name == "set_footprint_graphics")
-            .expect("library must expose set_footprint_graphics");
+            .expect("footprint_editing must expose set_footprint_graphics");
         let schema = &tool.input_schema;
         let variants = schema["properties"]["graphics"]["items"]["oneOf"]
             .as_array()

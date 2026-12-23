@@ -628,7 +628,7 @@ fn a_rotated_pad_counts_with_its_rotated_extent() {
 
 #[test]
 fn body_height_is_described_as_the_bodys_y_size() {
-    let tool = tools::<crate::tools::Standalone>()
+    let tool = footprint_tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|tool| tool.name == "create_footprint")
         .unwrap();

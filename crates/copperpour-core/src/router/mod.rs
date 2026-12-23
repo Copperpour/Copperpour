@@ -389,6 +389,35 @@ mod tests {
                     "validate_component_connections",
                 ],
             ),
+            (
+                "symbol_editing",
+                &[
+                    "create_symbol",
+                    "derive_symbol",
+                    "copy_symbol",
+                    "rename_symbol",
+                    "delete_symbol",
+                    "set_symbol_properties",
+                    "set_symbol_graphics",
+                    "edit_symbol_pin",
+                    "edit_symbol_pins",
+                    "add_symbol_pin",
+                    "delete_symbol_pin",
+                ],
+            ),
+            (
+                "footprint_editing",
+                &[
+                    "create_footprint",
+                    "edit_footprint_pad",
+                    "set_footprint_graphics",
+                    "set_footprint_metadata",
+                    "set_footprint_models",
+                    "set_footprint_rule_areas",
+                    "rename_footprint",
+                    "delete_footprint",
+                ],
+            ),
         ];
         let router = ToolRouter::new();
         for (toolset, tools) in groups {

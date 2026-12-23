@@ -19,16 +19,19 @@ using Copperpour MCP tools. ALL modifications go through MCP tools — never edi
 ## Toolset Loading
 
 ```
-load_toolset('library')    # search_symbols, search_footprints, create_symbol, create_footprint,
-                           # edit_footprint_pad, set_footprint_graphics, set_footprint_metadata,
-                           # set_footprint_models, get_footprint_info, register_symbol_library,
-                           # register_footprint_library, get_symbol_info,
-                           # set_symbol_properties
-load_toolset('library_maintenance') # upgrade_library, rename_footprint, delete_footprint,
-                                    # rename_symbol, set_footprint_rule_areas, edit_symbol_pins,
-                                    # delete_symbol_pin, set_symbol_graphics,
-                                    # derive_symbol, copy_symbol
-load_toolset('pcb_components') # update_footprints_from_library for placed instances
+load_toolset('library')             # search_symbols, search_footprints, get_symbol_info,
+                                    # get_footprint_info, register_symbol_library,
+                                    # register_footprint_library
+load_toolset('symbol_editing')      # create_symbol, derive_symbol, copy_symbol, rename_symbol,
+                                    # delete_symbol, set_symbol_properties, set_symbol_graphics,
+                                    # edit_symbol_pin, edit_symbol_pins, add_symbol_pin,
+                                    # delete_symbol_pin
+load_toolset('footprint_editing')   # create_footprint, edit_footprint_pad, set_footprint_graphics,
+                                    # set_footprint_metadata, set_footprint_models,
+                                    # set_footprint_rule_areas, rename_footprint, delete_footprint
+load_toolset('library_maintenance') # upgrade_library, unregister_symbol_library,
+                                    # unregister_footprint_library
+load_toolset('pcb_components')      # update_footprints_from_library for placed instances
 ```
 
 If your tool list has `load_toolset`, call `get_active_toolsets()` first to see
@@ -304,7 +307,7 @@ symbol's own, as `create_symbol` takes them: millimetres from its origin, y up.
 
 ### Change Several Pins at Once
 
-`edit_symbol_pins` (toolset `library_maintenance`) changes several pins of one
+`edit_symbol_pins` (toolset `symbol_editing`) changes several pins of one
 symbol in one write: each entry of `pins` chooses a pin and sets its parts as
 `edit_symbol_pin` does. Every entry is checked first, and one refused entry
 writes nothing. Entries choose pins as the library reads before the call, so
@@ -316,7 +319,7 @@ every pin an entry with `length` and `keep: "body"`.
 
 ### Remove a Symbol Pin
 
-`delete_symbol_pin` (toolset `library_maintenance`) removes one pin of a library symbol, such as the second of
+`delete_symbol_pin` (toolset `symbol_editing`) removes one pin of a library symbol, such as the second of
 two pins with one number that KiCad's symbol checker reports. It chooses the pin
 as `edit_symbol_pin` does: `pin_number`, then `unit` or `body_style` where the
 number is in several, then `pin_name` or `pin_x` and `pin_y` where pins share a
@@ -327,7 +330,7 @@ the symbol, which lose the pin too.
 
 ### Add a Symbol Pin
 
-`add_symbol_pin` (toolset `library_maintenance`) adds one pin to a library symbol,
+`add_symbol_pin` (toolset `symbol_editing`) adds one pin to a library symbol,
 with the properties `create_symbol` takes for a pin: number, name, type, style,
 x, y, angle, length and hide, into a unit and body style the symbol already
 draws (unit 1, body style 1 unless given). A number another pin already has is
@@ -338,7 +341,7 @@ it, with the name and number size of the symbol's other pins.
 
 ### Edit a Symbol's Graphics
 
-`set_symbol_graphics` (toolset `library_maintenance`) changes the drawing of an
+`set_symbol_graphics` (toolset `symbol_editing`) changes the drawing of an
 existing symbol, for example a body rectangle that has to grow with its pins:
 
 1. `get_symbol_info` lists each graphic with its `unit`, `body_style` and
@@ -362,7 +365,7 @@ and Value with `set_symbol_properties`' `field_placements` after the body grows.
 
 A new part that looks exactly like one the library has (another MOSFET, another
 Schottky diode) is a derived symbol: `derive_symbol(library_path, parent, name)`
-(toolset `library_maintenance`) adds a symbol that extends `parent`, as KiCad's
+(toolset `symbol_editing`) adds a symbol that extends `parent`, as KiCad's
 New Symbol dialog does with "Derive from existing symbol". It has the parent's
 drawing, units and pins, and its own fields: copies of the parent's mandatory
 fields, the Footprint and Datasheet empty unless `keep_footprint` /
@@ -377,7 +380,7 @@ The answer is the new symbol as `get_symbol_info` reports it, with the root's pi
 
 When the drawing a new part needs is in another library, most often a stock one
 (`Device:D_Schottky`, `Transistor_FET:Q_NMOS_GSD`), `copy_symbol` (toolset
-`library_maintenance`) copies it into your library under a new name, as KiCad's
+`symbol_editing`) copies it into your library under a new name, as KiCad's
 symbol editor Save As does: `copy_symbol(lib_id: "Transistor_FET:Q_NMOS_GSD",
 target_library_path, name: "BSS123", footprint, fields)`. The unit blocks take the new
 name, and the Value too when it was the source's name. A derived source brings its
@@ -679,7 +682,7 @@ set_footprint_models(
 
 ### Existing Footprint Rule Areas (Keepouts)
 
-Use `set_footprint_rule_areas` (in `library_maintenance`) to append, replace, or delete
+Use `set_footprint_rule_areas` (in `footprint_editing`) to append, replace, or delete
 rule areas (keepout zones) in a `.kicad_mod` footprint without modifying pads, graphics,
 copper zones, groups, or 3D models. Un-targeted `replace`/`delete` operates on all rule
 areas returned by `get_footprint_info`; newly written rule areas use KiCad 10's keepout
@@ -767,7 +770,7 @@ KiCad.
 ### Rename a Library Footprint
 
 `rename_footprint(library_path, footprint_name, new_name)`, in the
-`library_maintenance` toolset, renames a footprint in its `.pretty` library as KiCad's
+`footprint_editing` toolset, renames a footprint in its `.pretty` library as KiCad's
 footprint editor does: the file and the name inside it change, and the Value too when
 it equals the old name. It refuses a name already in the library, including one that
 differs only in case. Symbols whose Footprint field names the old footprint keep it, as
@@ -776,7 +779,7 @@ boards keep the old library id until they are changed from the library.
 
 ### Delete a Library Footprint
 
-`delete_footprint(library_path, footprint_name)`, in the `library_maintenance` toolset,
+`delete_footprint(library_path, footprint_name)`, in the `footprint_editing` toolset,
 removes a footprint's `.kicad_mod` file from its `.pretty` library, as KiCad's footprint
 editor does. The name must match exactly, case included. Like KiCad, it does not look for
 users: symbols whose Footprint field names the footprint, and footprints placed on boards,
@@ -785,7 +788,7 @@ replacement with `set_symbol_properties(footprint=…)` first.
 
 ### Rename a Library Symbol
 
-`rename_symbol(library_path, symbol_name, new_name)`, in the `library_maintenance`
+`rename_symbol(library_path, symbol_name, new_name)`, in the `symbol_editing`
 toolset, renames a symbol in its `.kicad_sym` library as KiCad's symbol editor does:
 its unit blocks follow, symbols derived from it extend the new name, and its Value
 changes when it equals the old name. KiCad stores `\ < > : "` escaped (`{colon}` for
@@ -854,6 +857,7 @@ Dimension format: `LxW` in mm (body dimensions, not pad-to-pad).
 8. **Use project scope by default** — avoid polluting global libraries
 9. **Name footprints per IPC** — consistent naming helps future reuse
 10. **Load toolsets first** — if your tool list has `load_toolset`, check
-    `get_active_toolsets()` and load `library` before starting
+    `get_active_toolsets()`, then load `library` to search and `symbol_editing` or
+    `footprint_editing` to author
 11. **Use layer-scoped graphic edits deliberately** — `replace` and `delete` affect every
     supported primitive on the selected layer

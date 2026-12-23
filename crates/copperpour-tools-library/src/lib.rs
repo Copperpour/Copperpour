@@ -28,18 +28,6 @@ pub fn library_maintenance_tools<F: copperpour_tool_api::tools::ContextFlavor>()
     tools::library_upgrade::tools()
         .into_iter()
         .chain(tools::library::unregister_tools())
-        .chain([
-            tools::footprint_rename::tool(),
-            tools::footprint_delete::tool(),
-            tools::footprint_rule_areas::tool(),
-            tools::symbol_rename::tool(),
-            tools::symbol_pins::batch_tool(),
-            tools::symbol_pins::delete_tool(),
-            tools::symbol_pins::add_tool(),
-            tools::symbol_graphics::tool(),
-            tools::symbol_derive::tool(),
-            tools::symbol_copy::tool(),
-        ])
         .collect()
 }
 
@@ -61,6 +49,22 @@ pub(crate) async fn test_handler(
                     category: "library",
                 },
                 tools::library::tools(),
+            ),
+            (
+                ToolsetMeta {
+                    name: "symbol_editing",
+                    description: "symbol_editing",
+                    category: "library",
+                },
+                tools::symbol_editing::tools(),
+            ),
+            (
+                ToolsetMeta {
+                    name: "footprint_editing",
+                    description: "footprint_editing",
+                    category: "library",
+                },
+                tools::footprint_editing::tools(),
             ),
             (
                 ToolsetMeta {
