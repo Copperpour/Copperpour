@@ -8,6 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "../../test-support/refusing_proxy.rs"]
+mod refusing_proxy;
+
 struct Page {
     child: Child,
     endpoint: SocketAddr,
@@ -556,6 +559,61 @@ fn settings_page_refuses_wrong_host_and_missing_token() {
         assert_eq!(page.request_with("GET", "/events", "", &host, token).0, 403);
         assert!(!path.exists());
     }
+}
+
+#[test]
+fn settings_page_checks_for_updates_only_when_asked() {
+    let temp = tempfile::tempdir().unwrap();
+    let proxy = refusing_proxy::RefusingProxy::start();
+    let env = proxy.env();
+    let mut env: Vec<_> = env
+        .iter()
+        .map(|(name, value)| (*name, Path::new(value)))
+        .collect();
+    // Keep the client status away from the developer's profiles.
+    for name in [
+        "COPPERPOUR_HOME",
+        "XDG_CONFIG_HOME",
+        "KICAD_CONFIG_HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ] {
+        env.push((name, temp.path()));
+    }
+    let page = Page::launch_with(&temp.path().join("settings.json"), &env);
+
+    let host = page.endpoint.to_string();
+    // Everything the page requests as it opens.
+    for path in [
+        "/",
+        "/settings.js",
+        "/icon.png",
+        "/settings",
+        "/client-setup",
+    ] {
+        assert_eq!(
+            page.request_raw("GET", path, "", &host, &page.token).0,
+            200,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        page.request_with("POST", "/update-check", "", &host, "").0,
+        403
+    );
+    assert_eq!(proxy.requests(), [""; 0]);
+
+    let (status, body) = page.request("POST", "/update-check", "");
+    if cfg!(feature = "update-check") {
+        assert_eq!(status, 503, "{body}");
+        assert!(body.contains("GitHub could not be reached"), "{body}");
+        assert_eq!(proxy.requests(), ["CONNECT api.github.com:443 HTTP/1.1"]);
+    } else {
+        assert_eq!(status, 503, "{body}");
+        assert!(body.contains("no online update check"), "{body}");
+        assert_eq!(proxy.requests(), [""; 0]);
+    }
+    page.load();
 }
 
 #[test]

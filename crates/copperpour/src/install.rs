@@ -307,14 +307,14 @@ pub(crate) fn registered_executable() -> Result<PathBuf> {
 /// On Linux `current_exe()` resolves that link to the versioned keg, which
 /// `brew upgrade` removes (#18). `None` unless the link runs this very keg, so an
 /// unlinked keg run directly keeps its own path.
-fn homebrew_stable_exe(exe: &Path) -> Option<PathBuf> {
+pub(crate) fn homebrew_stable_exe(exe: &Path) -> Option<PathBuf> {
     let link = homebrew_link_path(exe)?;
     (fs::canonicalize(&link).ok()? == fs::canonicalize(exe).ok()?).then_some(link)
 }
 
 /// `<prefix>/bin/copperpour` for `<prefix>/Cellar/copperpour/<version>/bin/copperpour`,
 /// whether or not it exists.
-fn homebrew_link_path(exe: &Path) -> Option<PathBuf> {
+pub(crate) fn homebrew_link_path(exe: &Path) -> Option<PathBuf> {
     let bin_dir = exe.parent()?;
     if exe.file_name()? != "copperpour" || bin_dir.file_name()? != "bin" {
         return None;

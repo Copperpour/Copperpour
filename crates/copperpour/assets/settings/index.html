@@ -111,11 +111,12 @@
   button[type=submit] { background: var(--copper-deep); border-color: var(--copper-deep); color: var(--code-bg); }
   button[type=submit]:not(:disabled):hover { background: var(--copper); }
   button:disabled { opacity: .55; cursor: default; }
-  #client-setup { margin-top: 20px; }
-  #client-setup > p { margin: 0 0 8px; }
-  #setup-status[data-error] { color: var(--error); }
-  #setup-status:empty { display: none; }
-  #client-setup a { color: var(--copper); }
+  #client-setup, #updates { margin-top: 20px; }
+  #client-setup > p, #updates > p { margin: 0 0 8px; }
+  #setup-status[data-error], #update-status[data-error] { color: var(--error); }
+  #update-status { overflow-wrap: anywhere; }
+  #setup-status:empty, #update-status:empty, #update-instructions:empty { display: none; }
+  #client-setup a, #updates a { color: var(--copper); }
   #setup-executable { overflow-wrap: anywhere; }
   #setup-clients { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; }
   .client { overflow-wrap: anywhere; padding: 14px; border: 1px solid var(--line); border-radius: 8px; }
@@ -203,6 +204,14 @@
     <small id="setup-executable" hidden></small>
     <small><a href="https://github.com/Copperpour/Copperpour#step-2-register-the-mcp-server" target="_blank" rel="noopener">Manual MCP setup</a>
       · <a href="https://github.com/Copperpour/Copperpour#step-3-install-the-skills-optional" target="_blank" rel="noopener">Optional native guidance</a></small>
+  </fieldset>
+  <fieldset id="updates">
+    <legend>Updates</legend>
+    <p id="update-status" role="status"></p>
+    <p id="update-instructions"></p>
+    <p id="update-release" hidden><a target="_blank" rel="noopener">Release notes</a></p>
+    <button type="button" id="check-update">Check for updates</button>
+    <small>Copperpour asks GitHub for the latest release only when you select this button.</small>
   </fieldset>
 </main>
 </body>

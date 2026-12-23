@@ -114,7 +114,7 @@ jobs:
   # The offline build (#210). `--no-default-features` leaves out the JLCPCB
   # catalog, Freerouting and the native Specctra bridge. Cargo features only
   # add code, so this job is what keeps that build free of an outbound HTTP
-  # client and of vendor hosts, and each integration buildable on its own.
+  # client and of vendor and update-check hosts, and each integration buildable on its own.
   # Release, PCM and Nix builds keep the default features.
   offline:
     name: Offline build (no default features)
@@ -142,14 +142,14 @@ jobs:
           found=$(cargo tree -p copperpour --locked --no-default-features -e normal --prefix none --format '{p}' \
             | grep -E '^(sentry|reqwest|rusqlite|libsqlite3-sys|zip|rustls|hyper-rustls|hyper-tls|native-tls|openssl) ' | sort -u || true)
           if [ -n "$found" ]; then echo "$found"; exit 1; fi
-      - name: No vendor hosts in the binaries
+      - name: No vendor or update-check hosts in the binaries
         run: |
-          found=$(grep -a -o -i -h -E '[a-z0-9.-]*(lcsc|jlcpcb|easyeda|lceda)\.(com|cn)|[a-z0-9.-]*sentry\.io' \
+          found=$(grep -a -o -i -h -E '[a-z0-9.-]*(lcsc|jlcpcb|easyeda|lceda)\.(com|cn)|[a-z0-9.-]*sentry\.io|api\.github\.com' \
             target/debug/copperpour target/debug/libcopperpour_plugin.so | sort -u || true)
           if [ -n "$found" ]; then echo "$found"; exit 1; fi
       - name: Each integration builds on its own
         run: |
-          for feature in jlcpcb freerouting native-bridge issue-reporting; do
+          for feature in jlcpcb freerouting native-bridge issue-reporting update-check; do
             cargo check -p copperpour --locked --no-default-features --features "$feature"
           done
 
