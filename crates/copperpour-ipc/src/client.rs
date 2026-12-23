@@ -30,6 +30,7 @@ pub use teardrops::{
     IpcTeardropRefusal, IpcTeardropSettings, IpcTeardropTarget, IpcTeardropTargetKind,
     IpcTeardropZone, TEARDROP_SETTINGS_MIN_KICAD_VERSION, TeardropReadError, diff_nodes,
     legacy_teardrops_in_board_text, supports_teardrop_settings, teardrop_targets_from_items,
+    without_unused_rule_area_settings,
 };
 pub use text_edit::TextTargetError;
 

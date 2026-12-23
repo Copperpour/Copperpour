@@ -27,8 +27,8 @@
 //! problem, but it drops a footprint-owned group, which KiCad 10 does not
 //! serialize in the footprint. Such footprints are refused, and the board's
 //! own serialization is compared before and after every commit: anything
-//! besides teardrop settings and generated teardrop zones that changed makes
-//! the outcome uncertain.
+//! besides teardrop settings, generated teardrop zones and the settings a rule
+//! area does not use that changed makes the outcome uncertain.
 //!
 //! Every read here enumerates with `GetItems`, never `GetItemsById`, for the
 //! same cache reason.
@@ -847,7 +847,38 @@ fn without_teardrops(node: &copperpour_sexp::SexpNode) -> copperpour_sexp::SexpN
     }
 }
 
-/// What differs between two serializations of one board besides teardrops,
+/// The settings KiCad writes for every zone and does not use on a rule area.
+const COPPER_ZONE_SETTINGS: [&str; 3] = ["connect_pads", "min_thickness", "fill"];
+
+/// `node` without the copper zone settings of its rule areas (the zones with
+/// a `keepout`), at any depth. KiCad's API does not carry them
+/// (`ZONE::Serialize`), so KiCad resets them to its defaults in every rule
+/// area an update sends back, a footprint's included (#1775). Nothing else is
+/// left out: the lock, which the API does not carry either, is a real loss.
+pub fn without_unused_rule_area_settings(
+    node: &copperpour_sexp::SexpNode,
+) -> copperpour_sexp::SexpNode {
+    use copperpour_sexp::SexpNode;
+    let SexpNode::List(children) = node else {
+        return node.clone();
+    };
+    let rule_area = node.head() == Some("zone") && node.find("keepout").is_some();
+    let unused = |child: &SexpNode| {
+        child
+            .head()
+            .is_some_and(|head| COPPER_ZONE_SETTINGS.contains(&head))
+    };
+    SexpNode::List(
+        children
+            .iter()
+            .filter(|child| !(rule_area && unused(child)))
+            .map(without_unused_rule_area_settings)
+            .collect(),
+    )
+}
+
+/// What differs between two serializations of one board besides teardrops
+/// and what a rule area does not use ([`without_unused_rule_area_settings`]),
 /// as readable paths; and any pad or via not among `edits` whose
 /// `(teardrops …)` settings changed. Empty when the change was teardrops
 /// only.
@@ -860,10 +891,11 @@ fn changes_besides_teardrops(
     let before = copperpour_sexp::parse_sexp(before).context("board text before did not parse")?;
     let after = copperpour_sexp::parse_sexp(after).context("board text after did not parse")?;
     let mut changes = Vec::new();
+    let compared = |tree| without_unused_rule_area_settings(&without_teardrops(tree));
     diff_nodes(
         "kicad_pcb",
-        &without_teardrops(&before),
-        &without_teardrops(&after),
+        &compared(&before),
+        &compared(&after),
         &mut changes,
     );
     let settings_of = |tree: &SexpNode| -> BTreeMap<String, Option<SexpNode>> {
@@ -1297,6 +1329,35 @@ mod tests {
         let removed = board_text("", VIA_A_ON);
         let changes = changes_besides_teardrops(&before, &removed, &[edit("va")]).unwrap();
         assert!(!changes.is_empty());
+    }
+
+    /// #1775: KiCad 11.0.0-rc1's own text before and after a teardrop edit of
+    /// a footprint that owns a rule area
+    /// (`rule_area_settings_kicad11/README.md`). The settings KiCad resets in
+    /// the rule area are no change; the text it turns is.
+    #[test]
+    fn a_rule_areas_unused_settings_are_no_difference() {
+        const Y1: &str = "b0bc25ff-c870-4e03-bd02-8dd90d20ce69";
+        const Y1_TEXT: &str = "5d7e76e5-a2b2-4dba-9a00-27f3cd4608e8";
+        let before = include_str!(
+            "../../../copperpour-core/tests/fixtures/rule_area_settings_kicad11/before.kicad_pcb"
+        );
+        let after = include_str!(
+            "../../../copperpour-core/tests/fixtures/rule_area_settings_kicad11/after_teardrops.kicad_pcb"
+        );
+        let pads = [
+            "23fad668-5ec5-432e-89d7-0c1edf4ba6b0",
+            "b260a158-040d-430d-a4fd-bc26205c5d71",
+            "d563ebff-f387-4ea5-82ac-2aa9339d538c",
+            "692bef18-75a5-4926-b2e2-5719a071cadc",
+        ];
+        let changes = changes_besides_teardrops(before, after, &pads.map(edit)).unwrap();
+        assert_eq!(
+            changes,
+            [format!(
+                "kicad_pcb/kicad_pcb/footprint[{Y1}]/fp_text[{Y1_TEXT}]/at: value changed"
+            )]
+        );
     }
 
     #[test]

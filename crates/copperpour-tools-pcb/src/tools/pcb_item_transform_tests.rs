@@ -2934,6 +2934,94 @@ fn kicad10_post_rotation_reordered_fixture_has_no_board_text_diff() {
     assert!(paths.is_empty(), "unexpected diff paths: {paths:?}");
 }
 
+/// #1775: KiCad 11.0.0-rc1's own text before and after a 45-degree turn of
+/// two footprints that own a rule area and of a rule area of the board
+/// (`rule_area_settings_kicad11/README.md`). KiCad resets the copper zone
+/// settings of all three, which a rule area does not use; the lock that
+/// `Y2`'s rule area loses is a loss and stays reported.
+#[test]
+fn a_moved_rule_area_differs_only_by_what_it_uses() {
+    const Y1: &str = "b0bc25ff-c870-4e03-bd02-8dd90d20ce69";
+    const Y2: &str = "7c3400db-1910-4088-9bec-2ec037551c86";
+    const Y2_AREA: &str = "ae156f4e-82a1-4dd3-98b8-6865cdf94f82";
+    const BOARD_AREA: &str = "5ea120d7-f4ae-4a7a-8311-cee17a5c6d2f";
+    let before = include_str!(
+        "../../../copperpour-core/tests/fixtures/rule_area_settings_kicad11/before.kicad_pcb"
+    );
+    let after = include_str!(
+        "../../../copperpour-core/tests/fixtures/rule_area_settings_kicad11/after_transform_45.kicad_pcb"
+    );
+    let moved: BTreeSet<String> = [Y1, Y2, BOARD_AREA].map(str::to_string).into();
+    let (ids, paths) = board_text_changes(before, after, &moved).unwrap();
+    assert_eq!(ids, [Y2]);
+    assert_eq!(
+        paths,
+        [format!(
+            "kicad_pcb/footprint[{Y2}]/zone[{Y2_AREA}] changed shape"
+        )]
+    );
+
+    // KiCad had no reason to touch an item that was not moved.
+    let unmoved: BTreeSet<String> = [Y1, Y2].map(str::to_string).into();
+    let (_, paths) = board_text_changes(before, after, &unmoved).unwrap();
+    let thickness = format!("kicad_pcb/zone[{BOARD_AREA}]/min_thickness: value changed");
+    assert!(paths.contains(&thickness), "{paths:?}");
+}
+
+/// #1775, served: a moved rule area whose unused copper zone settings KiCad
+/// resets is a complete move; one whose keepout changed, and a copper zone
+/// whose thickness did, are not.
+#[tokio::test]
+async fn a_moved_rule_areas_unused_settings_are_no_change() {
+    for (name, id, (from, to), named) in [
+        (
+            "rule area",
+            K_RULE_AREA,
+            ("(min_thickness 0.25)", "(min_thickness 0.3)"),
+            None,
+        ),
+        (
+            "rule area pad connection",
+            K_RULE_AREA,
+            ("(connect_pads", "(connect_pads yes"),
+            None,
+        ),
+        (
+            "rule area keepout",
+            K_RULE_AREA,
+            ("(tracks not_allowed)", "(tracks allowed)"),
+            Some("/keepout/tracks"),
+        ),
+        (
+            "copper zone",
+            K_ZONE_GND,
+            ("(min_thickness 0.3)", "(min_thickness 0.25)"),
+            Some("/min_thickness"),
+        ),
+    ] {
+        let mut state = State::of(&KINDS);
+        state.faults.text_changes = vec![(id, from, to)];
+        let scene = Scene::new(state).await;
+        let (error, result) = scene
+            .apply(json!({"uuids": [id], "offset": {"x": 0.1, "y": 0}}))
+            .await;
+        match named {
+            None => assert!(!error, "{name}: {result}"),
+            Some(path) => {
+                assert_eq!(
+                    result["error"]["kind"], "mutation_outcome_uncertain",
+                    "{name}: {result}"
+                );
+                let message = result["message"].as_str().unwrap();
+                assert!(
+                    message.contains(&format!("zone[{id}]{path}")),
+                    "{name}: {result}"
+                );
+            }
+        }
+    }
+}
+
 /// When a moved footprint carries an `fp_rect` and an `fp_poly` sharing a
 /// duplicate child UUID, `shape_heads_as` pairs them in order rather than
 /// reusing the first child's head for both.
