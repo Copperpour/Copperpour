@@ -9,7 +9,7 @@
 //! fails loudly instead of rendering differently on every machine.
 
 use anyhow::{Context, Result, bail};
-use resvg::{tiny_skia, usvg};
+use resvg::{tiny_skia, usvg, usvg::roxmltree};
 
 /// Identity of the rendering stack, stored in every visual baseline and
 /// compared before a baseline diff is trusted. The version half MUST move
@@ -24,7 +24,81 @@ pub struct Rendered {
     pub png: Vec<u8>,
     pub width_px: u32,
     pub height_px: u32,
+    /// The rectangle drawn, when a region was asked for.
+    pub region: Option<Region>,
 }
+
+/// The widest render, and the tallest of a region, in pixels.
+const MAX_SIDE_PX: u32 = 8192;
+
+/// usvg resolves the millimetres kicad-cli gives a sheet's size in at 96 dpi.
+const PX_PER_MM: f64 = 96.0 / 25.4;
+
+/// Room around a string's strokes, in mm: half the pen, and a little paper.
+const STRING_MARGIN_MM: f64 = 0.2;
+
+/// A rectangle of a sheet, in the sheet's millimetres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Region {
+    pub x_min: f64,
+    pub y_min: f64,
+    pub x_max: f64,
+    pub y_max: f64,
+}
+
+impl Region {
+    fn intersection(self, other: Self) -> Option<Self> {
+        let shared = Self {
+            x_min: self.x_min.max(other.x_min),
+            y_min: self.y_min.max(other.y_min),
+            x_max: self.x_max.min(other.x_max),
+            y_max: self.y_max.min(other.y_max),
+        };
+        (shared.x_min < shared.x_max && shared.y_min < shared.y_max).then_some(shared)
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            x_min: self.x_min.min(other.x_min),
+            y_min: self.y_min.min(other.y_min),
+            x_max: self.x_max.max(other.x_max),
+            y_max: self.y_max.max(other.y_max),
+        }
+    }
+
+    fn area(self) -> f64 {
+        (self.x_max - self.x_min) * (self.y_max - self.y_min)
+    }
+}
+
+/// Why a sheet cannot give the region asked for. It is the caller's to
+/// correct, unlike an SVG that does not render.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RegionRefusal {
+    OffSheet { width_mm: f64, height_mm: f64 },
+    TooTall { height_px: f64 },
+}
+
+impl std::fmt::Display for RegionRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OffSheet {
+                width_mm,
+                height_mm,
+            } => write!(
+                formatter,
+                "lies outside the {width_mm:.1} x {height_mm:.1} mm sheet"
+            ),
+            Self::TooTall { height_px } => write!(
+                formatter,
+                "would be {height_px:.0} px tall, over the {MAX_SIDE_PX} px limit; lower \
+                 width_px or widen the region"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RegionRefusal {}
 
 /// Rasterize SVG bytes to a PNG at the given pixel width (height follows the
 /// SVG's aspect ratio).
@@ -36,8 +110,101 @@ pub struct Rendered {
 /// construction and are allowed (verified against real 10.0.5 exports:
 /// every text element carries opacity="0" stroke-opacity="0").
 pub fn svg_to_png(svg: &[u8], width_px: u32) -> Result<Rendered> {
-    if width_px == 0 || width_px > 8192 {
-        bail!("width_px must be 1..=8192, got {width_px}");
+    let tree = parse_svg(svg, width_px)?;
+    let size = tree.size();
+    let scale = width_px as f32 / size.width();
+    let height_px = (size.height() * scale).round().max(1.0) as u32;
+    let transform = tiny_skia::Transform::from_scale(scale, scale);
+    paint(&tree, transform, width_px, height_px)
+}
+
+/// Rasterize one region of a kicad-cli schematic export at the given pixel
+/// width, as [`svg_to_png`] does the whole sheet.
+///
+/// The region is cut to the sheet, then grown to hold whole every string that
+/// was at least half inside it: a string the edge cuts reads as a shorter
+/// word. Any other string is still cut there. [`Rendered::region`] is the
+/// result. A region the sheet cannot give fails
+/// with a downcastable [`RegionRefusal`].
+pub fn svg_region_to_png(svg: &[u8], width_px: u32, region: Region) -> Result<Rendered> {
+    let tree = parse_svg(svg, width_px)?;
+    let sheet = Region {
+        x_min: 0.0,
+        y_min: 0.0,
+        x_max: f64::from(tree.size().width()) / PX_PER_MM,
+        y_max: f64::from(tree.size().height()) / PX_PER_MM,
+    };
+    let asked = sheet.intersection(region).ok_or(RegionRefusal::OffSheet {
+        width_mm: sheet.x_max,
+        height_mm: sheet.y_max,
+    })?;
+    let drawn = string_boxes(svg)?
+        .into_iter()
+        .filter(|string| {
+            string
+                .intersection(asked)
+                .is_some_and(|inside| 2.0 * inside.area() >= string.area())
+        })
+        .fold(asked, Region::union);
+
+    let px_per_mm = f64::from(width_px) / (drawn.x_max - drawn.x_min);
+    let height_px = ((drawn.y_max - drawn.y_min) * px_per_mm).round().max(1.0);
+    if height_px > f64::from(MAX_SIDE_PX) {
+        bail!(RegionRefusal::TooTall { height_px });
+    }
+    let scale = (px_per_mm / PX_PER_MM) as f32;
+    let transform = tiny_skia::Transform::from_scale(scale, scale).pre_translate(
+        (-drawn.x_min * PX_PER_MM) as f32,
+        (-drawn.y_min * PX_PER_MM) as f32,
+    );
+    let mut rendered = paint(&tree, transform, width_px, height_px as u32)?;
+    rendered.region = Some(drawn);
+    Ok(rendered)
+}
+
+/// The box of each string on the sheet, from its strokes: kicad-cli draws a
+/// string as paths in absolute coordinates inside `<g class="stroked-text">`.
+/// An overbar in an outline font ends that group early, and with it the
+/// string's box.
+fn string_boxes(svg: &[u8]) -> Result<Vec<Region>> {
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let document = roxmltree::Document::parse_with_options(std::str::from_utf8(svg)?, options)?;
+    let strings = document
+        .descendants()
+        .filter(|node| node.attribute("class") == Some("stroked-text"));
+    Ok(strings
+        .filter_map(|string| {
+            string
+                .children()
+                .filter_map(|path| path.attribute("d"))
+                .flat_map(path_points)
+                .map(|(x, y)| Region {
+                    x_min: x - STRING_MARGIN_MM,
+                    y_min: y - STRING_MARGIN_MM,
+                    x_max: x + STRING_MARGIN_MM,
+                    y_max: y + STRING_MARGIN_MM,
+                })
+                .reduce(Region::union)
+        })
+        .collect())
+}
+
+/// The points of a path of absolute `M` and `L` commands.
+fn path_points(d: &str) -> Vec<(f64, f64)> {
+    let numbers: Vec<f64> = d
+        .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+        .filter_map(|number| number.parse().ok())
+        .collect();
+    let (points, _) = numbers.as_chunks();
+    points.iter().map(|&[x, y]| (x, y)).collect()
+}
+
+fn parse_svg(svg: &[u8], width_px: u32) -> Result<usvg::Tree> {
+    if width_px == 0 || width_px > MAX_SIDE_PX {
+        bail!("width_px must be 1..={MAX_SIDE_PX}, got {width_px}");
     }
 
     let options = usvg::Options::default();
@@ -58,25 +225,28 @@ pub fn svg_to_png(svg: &[u8], width_px: u32) -> Result<Rendered> {
     if size.width() <= 0.0 || size.height() <= 0.0 {
         bail!("SVG has no drawable area");
     }
-    let scale = width_px as f32 / size.width();
-    let height_px = (size.height() * scale).round().max(1.0) as u32;
+    Ok(tree)
+}
 
+fn paint(
+    tree: &usvg::Tree,
+    transform: tiny_skia::Transform,
+    width_px: u32,
+    height_px: u32,
+) -> Result<Rendered> {
     let mut pixmap =
         tiny_skia::Pixmap::new(width_px, height_px).context("could not allocate pixmap")?;
     // White ground: schematic renders are compared as opaque images so alpha
     // differences cannot masquerade as "no change".
     pixmap.fill(tiny_skia::Color::WHITE);
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
+    resvg::render(tree, transform, &mut pixmap.as_mut());
 
     let png = pixmap.encode_png().context("PNG encoding failed")?;
     Ok(Rendered {
         png,
         width_px,
         height_px,
+        region: None,
     })
 }
 

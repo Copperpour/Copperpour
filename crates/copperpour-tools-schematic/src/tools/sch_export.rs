@@ -64,8 +64,11 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              PNG path and its actual pixel dimensions; with 'inline' true the response also \
              carries the image as an image content block so the caller can look at its own \
              output. Width is \
-             capped at 4096 px. A child sheet that kicad-cli refuses (KiCad 11) is rendered from \
-             the project's root, at its first placement, reported as `plotted_from_root`.",
+             capped at 4096 px. 'region' draws one rectangle of the sheet at that width, so \
+             its small text can be read: it grows to hold whole any text at least half inside \
+             it, cuts other text at its edge, and is returned as drawn. A child sheet that \
+             kicad-cli refuses (KiCad 11) is rendered from the project's root, at its first \
+             placement, reported as `plotted_from_root`.",
             json!({
                 "type": "object",
                 "properties": {
@@ -73,7 +76,18 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     "output":    { "type": "string", "description": "Output PNG path (default: alongside the schematic)" },
                     "width_px":  { "type": "integer", "description": "Output width in pixels", "default": 1600, "maximum": MAX_VISUAL_WIDTH },
                     "inline":    { "type": "boolean", "description": "Also return the PNG as an image content block", "default": false },
-                    "monochrome": { "type": "boolean", "description": "Render in black and white", "default": false }
+                    "monochrome": { "type": "boolean", "description": "Render in black and white", "default": false },
+                    "region": {
+                        "type": "object",
+                        "description": "The rectangle to draw, in sheet mm, at least 1 mm each way (default: the whole sheet)",
+                        "properties": {
+                            "x_min": { "type": "number" },
+                            "y_min": { "type": "number" },
+                            "x_max": { "type": "number" },
+                            "y_max": { "type": "number" }
+                        },
+                        "required": ["x_min", "y_min", "x_max", "y_max"]
+                    }
                 },
                 "required": ["schematic"]
             }),
@@ -270,6 +284,10 @@ async fn handle_render_png(
     };
     let inline = args["inline"].as_bool().unwrap_or(false);
     let monochrome = args["monochrome"].as_bool().unwrap_or(false);
+    let region = match opt_region(args) {
+        Ok(region) => region,
+        Err(refusal) => return Ok(refusal),
+    };
 
     let output_path = match args.get("output").and_then(|v| v.as_str()) {
         Some(p) => std::path::PathBuf::from(p),
@@ -286,11 +304,19 @@ async fn handle_render_png(
         black_and_white: monochrome,
         theme: None,
     };
-    let (rendered, from_root) =
-        match render_sheet_png(ctx, &sch_path, width_px, &options, "render_schematic_png").await? {
-            Ok(rendered) => rendered,
-            Err(refusal) => return Ok(refusal),
-        };
+    let (rendered, from_root) = match render_sheet_png(
+        ctx,
+        &sch_path,
+        width_px,
+        region,
+        &options,
+        "render_schematic_png",
+    )
+    .await?
+    {
+        Ok(rendered) => rendered,
+        Err(refusal) => return Ok(refusal),
+    };
 
     if let Err(error) = write_png(&output_path, &rendered.png) {
         return png_write_refusal(&output_path, error);
@@ -304,11 +330,48 @@ async fn handle_render_png(
         "png_bytes": rendered.png.len(),
         "monochrome": monochrome
     });
+    if let Some(region) = rendered.region {
+        // KiCad writes the sheet's millimetres to four decimals.
+        let mm = |value: f64| (value * 1e4).round() / 1e4;
+        response["region"] = json!({
+            "x_min": mm(region.x_min), "y_min": mm(region.y_min),
+            "x_max": mm(region.x_max), "y_max": mm(region.y_max)
+        });
+    }
     report_root_plot(&mut response, from_root.as_ref());
     Ok(json_with_png(
         &response,
         inline.then_some(&rendered.png[..]),
     ))
+}
+
+/// The `region` argument, or `None` for the whole sheet.
+fn opt_region(
+    args: &serde_json::Value,
+) -> Result<Option<copperpour_render::Region>, CallToolResult> {
+    let region = &args["region"];
+    if region.is_null() {
+        return Ok(None);
+    }
+    let mm = |key: &str| {
+        region[key]
+            .as_f64()
+            .ok_or_else(|| invalid_arg(&format!("region.{key}"), "must be a number of mm"))
+    };
+    let region = copperpour_render::Region {
+        x_min: mm("x_min")?,
+        y_min: mm("y_min")?,
+        x_max: mm("x_max")?,
+        y_max: mm("y_max")?,
+    };
+    // A region near zero size would come out as a blank image.
+    if region.x_max - region.x_min < 1.0 || region.y_max - region.y_min < 1.0 {
+        return Err(invalid_arg(
+            "region",
+            "x_max must be at least 1 mm more than x_min, and y_max than y_min",
+        ));
+    }
+    Ok(Some(region))
 }
 
 /// Check the requested PNG path before starting kicad-cli.
@@ -397,6 +460,7 @@ async fn render_sheet_png(
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
     sch_path: &std::path::Path,
     width_px: u32,
+    region: Option<copperpour_render::Region>,
     options: &cli::SchematicSvgOptions<'_>,
     operation: &str,
 ) -> anyhow::Result<Result<(copperpour_render::Rendered, Option<RootPlot>), CallToolResult>> {
@@ -413,9 +477,16 @@ async fn render_sheet_png(
             }
         };
     let svg_bytes = std::fs::read(&svg_path)?;
-    Ok(copperpour_render::svg_to_png(&svg_bytes, width_px)
+    let rendered = match region {
+        None => copperpour_render::svg_to_png(&svg_bytes, width_px),
+        Some(region) => copperpour_render::svg_region_to_png(&svg_bytes, width_px, region),
+    };
+    Ok(rendered
         .map(|rendered| (rendered, from_root))
         .map_err(|error| {
+            if let Some(refusal) = error.downcast_ref::<copperpour_render::RegionRefusal>() {
+                return invalid_arg("region", refusal.to_string());
+            }
             visual_plan_blocked(
                 operation,
                 format!(
@@ -452,6 +523,7 @@ async fn handle_baseline_set(
         ctx,
         &sch_path,
         width_px,
+        None,
         &cli::SchematicSvgOptions::default(),
         "set_visual_baseline",
     )
@@ -546,6 +618,7 @@ async fn handle_baseline_compare(
         ctx,
         &sch_path,
         baseline_width as u32,
+        None,
         &cli::SchematicSvgOptions::default(),
         "compare_visual_baseline",
     )
@@ -2543,8 +2616,8 @@ mod svg_output_filename_tests {
         assert_eq!(std::fs::read_to_string(schematic).unwrap(), ROOT_SCH);
     }
 
-    async fn set_baseline(dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
-        let cli = svg_cli(dir, false);
+    /// The text overlap sheet, and a kicad-cli that exports KiCad's plot of it.
+    fn text_overlap_sheet(dir: &Path) -> (PathBuf, PathBuf) {
         let schematic = dir.join("text_overlap_kicad10.kicad_sch");
         std::fs::write(
             &schematic,
@@ -2558,6 +2631,70 @@ mod svg_output_filename_tests {
             include_bytes!("../../../copperpour-core/tests/fixtures/text_overlap_kicad10.svg"),
         )
         .unwrap();
+        (svg_cli(dir, false), schematic)
+    }
+
+    /// `VBUS_SENSE` is drawn from x 85.31 to 96.86, so most of it is inside a
+    /// region ending at 95, and `NRST_CH347` from 51.20 to 62.69, mostly outside
+    /// one starting at 60. The region also starts above the sheet.
+    #[tokio::test]
+    async fn render_png_region_keeps_the_text_mostly_inside_it_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cli, schematic) = text_overlap_sheet(dir.path());
+        let output = dir.path().join("region.png");
+        let (is_error, body) = served_visual_tool(
+            &cli,
+            "render_schematic_png",
+            json!({
+                "schematic": schematic, "output": output, "width_px": 1000,
+                "region": {"x_min": 60, "y_min": -5, "x_max": 95, "y_max": 60}
+            }),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        assert_eq!(
+            body["region"],
+            json!({"x_min": 60.0, "y_min": 0.0, "x_max": 97.062, "y_max": 60.0}),
+            "{body}"
+        );
+        // 60 mm of height at 1000 px for 37.062 mm.
+        assert_eq!(
+            (&body["width_px"], &body["height_px"]),
+            (&json!(1000), &json!(1619))
+        );
+        assert!(std::fs::read(output).unwrap().starts_with(b"\x89PNG"));
+    }
+
+    #[tokio::test]
+    async fn render_png_refuses_a_region_the_sheet_cannot_give() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cli, schematic) = text_overlap_sheet(dir.path());
+        let output = dir.path().join("region.png");
+        for (region, reason) in [
+            ([10.0, 10.0, 10.5, 20.0], "x_max must be at least 1 mm more"),
+            ([400.0, 10.0, 410.0, 20.0], "outside the 297.0 x 210.0 mm"),
+            ([10.0, 0.0, 11.0, 200.0], "would be 320000 px tall"),
+        ] {
+            let [x_min, y_min, x_max, y_max] = region;
+            let (is_error, body) = served_visual_tool(
+                &cli,
+                "render_schematic_png",
+                json!({
+                    "schematic": schematic, "output": output,
+                    "region": {"x_min": x_min, "y_min": y_min, "x_max": x_max, "y_max": y_max}
+                }),
+            )
+            .await;
+            assert!(is_error, "{body}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+            assert_eq!(body["error"]["field"], "region", "{body}");
+            assert!(body["message"].as_str().unwrap().contains(reason), "{body}");
+            assert!(!output.exists());
+        }
+    }
+
+    async fn set_baseline(dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let (cli, schematic) = text_overlap_sheet(dir);
         let (is_error, body) = served_visual_tool(
             &cli,
             "set_visual_baseline",
