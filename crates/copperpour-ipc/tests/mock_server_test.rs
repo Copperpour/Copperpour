@@ -5103,3 +5103,43 @@ fn a_save_waits_longer_for_its_reply_than_other_commands() {
         .expect("the save's late reply arrives within its wait");
     assert_eq!(*saves.lock().unwrap(), 1, "the save is sent once");
 }
+
+/// Every page size KiCad 11 can name, by the name it writes in `(paper …)`
+/// (`PAGE_SIZE_TYPE`, `include/page_info.h`), and a value it cannot.
+#[test]
+fn page_settings_name_the_paper_as_the_board_file_does() {
+    let names = [
+        "A5", "A4", "A3", "A2", "A1", "A0", "A", "B", "C", "D", "E", "GERBER", "USLetter",
+        "USLegal", "USLedger", "User",
+    ];
+    let page = |page_size: i32, orientation: i32| {
+        let mock = spawn_mock(move |request| {
+            assert!(
+                request
+                    .message
+                    .unwrap()
+                    .type_url
+                    .ends_with("GetPageSettings")
+            );
+            Some(reply_with(builders::pack_any(
+                &kiapi::common::types::PageSettings {
+                    page_size,
+                    orientation,
+                    ..Default::default()
+                },
+                "kiapi.common.types.PageSettings",
+            )))
+        });
+        KiCadIpcClient::new(&mock.url).get_page_settings_in(doc_for("test.kicad_pcb"))
+    };
+    for (value, name) in (1..).zip(names) {
+        let settings = page(value, 1 + value % 2).unwrap();
+        assert_eq!((settings.paper, settings.portrait), (name, value % 2 == 1));
+    }
+    for unknown in [0, 17] {
+        let error = page(unknown, 1).unwrap_err().to_string();
+        assert!(error.contains("names no known page size"), "{error}");
+        let error = page(2, 3 * unknown).unwrap_err().to_string();
+        assert!(error.contains("names no known orientation"), "{error}");
+    }
+}
