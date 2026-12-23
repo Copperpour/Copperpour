@@ -54,6 +54,7 @@ const CALLER_TYPES: &[&str] = &[
     "hole_size",
     "hole_to_hole",
     "length",
+    "line_width",
     "physical_clearance",
     "physical_hole_clearance",
     "silk_clearance",
@@ -118,8 +119,10 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          The rest of the file is left as written. kicad-cli drops a rules file it cannot \
          parse, so the whole file is first checked as KiCad 10 reads it, then loaded by \
          kicad-cli on a copy of the board; a fault, or kicad-cli not loading it, refuses the \
-         write. On a board with no item yet kicad-cli has nothing to test, so the first check \
-         alone decides, and the reply names the property names it left unchecked.",
+         write. A line_width constraint, which KiCad 11 reads and KiCad 10 does not, is no \
+         fault in that first check, though KiCad 10's kicad-cli still refuses it on a board \
+         with items. On a board with no item yet kicad-cli has nothing to test, so the first \
+         check alone decides, and the reply names the property names it left unchecked.",
         json!({
             "type": "object",
             "properties": {
@@ -128,7 +131,7 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 "constraints": {
                     "type": "array",
                     "minItems": 1,
-                    "description": "The rule's constraints. Values are in mm, except track_angle in degrees and via_count as a count. bridged_mask and via_dangling take no value, and one given a value is refused: KiCad's DRC reads only the rule's severity. disallow takes no value but items, the item types it disallows; items on any other type is refused. zone_connection, min_resolved_spokes and assertion take other arguments, and solder_paste_rel_margin is not a length, so this tool does not write them",
+                    "description": "The rule's constraints. Values are in mm, except track_angle in degrees and via_count as a count. bridged_mask and via_dangling take no value, and one given a value is refused: KiCad's DRC reads only the rule's severity. disallow takes no value but items, the item types it disallows; items on any other type is refused. line_width is KiCad 11's name for text_thickness, which on KiCad 11 also checks graphics; the rule is written as text_thickness, which KiCad 10 and 11 both read. zone_connection, min_resolved_spokes and assertion take other arguments, and solder_paste_rel_margin is not a length, so this tool does not write them",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -165,8 +168,11 @@ pub(super) fn delete_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          the blank space before it; the rest of the file is left as written. kicad-cli drops \
          a rules file it cannot parse, so, as for set_custom_rule, the file left is first \
          checked as KiCad 10 reads it, then loaded by kicad-cli on a copy of the board; a \
-         fault, or kicad-cli not loading it, refuses the delete. On a board with no item yet \
-         the first check alone decides. A name no rule has, or one two rules have, is refused.",
+         fault, or kicad-cli not loading it, refuses the delete. A line_width constraint, \
+         which KiCad 11 reads and KiCad 10 does not, is no fault in that first check, though \
+         KiCad 10's kicad-cli still refuses it on a board with items. On a board with no item \
+         yet the first check alone decides. A name no rule has, or one two rules have, is \
+         refused.",
         json!({
             "type": "object",
             "properties": {
@@ -188,8 +194,9 @@ pub(super) fn list_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          each with its name, line and text as written, and the faults set_custom_rule's check \
          of the file finds. A fault the check cannot read past, such as a rule never closed, \
          hides the rules after it; a string left open, or a text variable, which KiCad expands \
-         from the board and the check does not, hides them all. A rule with no name is not \
-         listed. kicad-cli is not run, so property names come back unchecked. A board with no \
+         from the board and the check does not, hides them all. A line_width \
+         constraint, which KiCad 11 reads and KiCad 10 does not, is no fault. A rule with no \
+         name is not listed. kicad-cli is not run, so property names come back unchecked. A board with no \
          rules file has none. Reads the saved .kicad_pcb and sibling .kicad_dru files on disk \
          (unsaved editor changes are excluded) and reports provenance.",
         json!({
@@ -234,7 +241,12 @@ impl Request {
             .flatten()
             .enumerate()
         {
-            let kind = require_str(item, "type")?;
+            let kind = match require_str(item, "type")? {
+                // KiCad 10 drops a rules file that says `line_width`; KiCad 11
+                // reads either name.
+                "line_width" => "text_thickness",
+                kind => kind,
+            };
             let values: Vec<_> = ["min", "opt", "max"]
                 .into_iter()
                 .filter_map(|key| item[key].as_f64().map(|value| (key, value)))
@@ -1137,6 +1149,32 @@ mod tests {
         assert_eq!(
             (&body["created"], &body["changed"]),
             (&json!(true), &json!(true))
+        );
+    }
+
+    /// `line_width` is KiCad 11's name for `text_thickness`. Only KiCad 11
+    /// reads it, so a rule is written with the older one (#1553).
+    #[tokio::test]
+    async fn line_width_is_written_as_text_thickness_and_read_as_no_fault() {
+        let (_dir, board) = board_with(None);
+        let body = call(json!({
+            "board": board, "name": "silk", "constraints": [{"type": "line_width", "min": 0.1}]
+        }))
+        .await;
+        assert_ne!(body["is_error"], true, "{body}");
+        assert_eq!(
+            rules_of(&board).unwrap(),
+            "(version 1)\n\n(rule \"silk\"\n  (constraint text_thickness (min 0.1mm)))\n"
+        );
+
+        let (_dir, board) = board_with(Some(
+            "(version 1)\n(rule \"silk\" (constraint line_width (min 0.1mm)))\n",
+        ));
+        let body = list(&board).await;
+        assert_eq!(
+            (&body["count"], &body["faults"]),
+            (&json!(1), &json!([])),
+            "{body}"
         );
     }
 

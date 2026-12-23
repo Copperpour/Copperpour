@@ -57,7 +57,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     "rules": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Include only exact, case-sensitive rule names in the returned results and by_rule summary. Omit for all rules; [] selects none; duplicate names are coalesced. Does not limit KiCad checks or the complete output report."
+                        "description": "Include only exact, case-sensitive rule names in the returned results and by_rule summary. Omit for all rules; [] selects none; duplicate names are coalesced. KiCad 11 reports text_thickness as line_width. Does not limit KiCad checks or the complete output report."
                     },
                     "limit": {
                         "type": "integer",
@@ -227,9 +227,11 @@ pub(super) fn design_rule_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef
             "set_design_rules",
             "Set board-level design rules (clearance, trace width, via size, via annular width, \
              hole clearance, copper-to-edge clearance, silkscreen text minima) in the sibling \
-             KiCAD project file. Refuses while KiCad holds the board or the project (its \
-             ~<project>.kicad_pro.lck), because pcbnew and Eeschema rewrite the project file \
-             from their own copy when they save.",
+             KiCAD project file. Setting min_text_thickness in a section without meta records \
+             meta.version 2 (reported in changed as meta.version = 2) even when the value is \
+             already there, so KiCad 11 migrates it. Refuses while KiCad holds the board or \
+             the project (its ~<project>.kicad_pro.lck), because pcbnew and Eeschema rewrite \
+             the project file from their own copy when they save.",
             json!({
                 "type": "object",
                 "properties": {
@@ -243,7 +245,7 @@ pub(super) fn design_rule_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef
                     "min_hole_clearance": { "type": "number", "minimum": 0, "maximum": 100, "description": "Board-wide minimum hole-to-copper clearance in mm (0 to 100, the range KiCad loads). A DRC limit only: it moves no item and does not prove a fab accepts the board." },
                     "min_copper_edge_clearance": { "type": "number", "minimum": -0.01, "maximum": 25, "description": "Board-wide minimum copper-to-board-edge clearance in mm (-0.01 to 25, the range KiCad loads)" },
                     "min_text_height": { "type": "number", "minimum": 0, "maximum": 100, "description": "Board-wide minimum silkscreen text height in mm (0 to 100, the range KiCad loads)" },
-                    "min_text_thickness": { "type": "number", "minimum": 0, "maximum": 25, "description": "Board-wide minimum silkscreen text stroke thickness in mm (0 to 25, the range KiCad loads). These minima are DRC limits only: they change no item on the board and do not prove a fab accepts it." }
+                    "min_text_thickness": { "type": "number", "minimum": 0, "maximum": 25, "description": "Board-wide minimum silkscreen text stroke thickness in mm (0 to 25, the range KiCad loads). KiCad 11 calls it min_silk_line_width and checks silkscreen graphics against it too. These minima are DRC limits only: they change no item on the board and do not prove a fab accepts it." }
                 },
                 "required": ["board"]
             }),
@@ -329,7 +331,8 @@ pub(super) fn design_rule_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef
              unclosed string or unbalanced parentheses (malformed_file), if the built-in KiCad 10 \
              rule check reports any fault in the resulting file (plan_blocked; kicad-cli is not \
              run, so text variables are refused and runtime property names are not checked), or if \
-             an existing .kicad_pcb cannot be read or parsed for layer names.",
+             an existing .kicad_pcb cannot be read or parsed for layer names. A line_width \
+             constraint, which KiCad 11 reads and KiCad 10 does not, is no fault.",
             json!({
                 "type": "object",
                 "properties": {
@@ -417,11 +420,23 @@ pub fn project_min_track_width(board: &Path) -> Result<f64, String> {
 struct DesignRule {
     /// The tool argument and response key.
     arg: &'static str,
-    /// The `.kicad_pro` key.
+    /// The `.kicad_pro` key in KiCad 10; [`DesignRule::key_in`] gives a
+    /// project's own.
     key: &'static str,
     /// The range KiCad 10.0.6 loads, in mm. KiCad replaces a value outside
     /// it with its default when it opens the project.
     range_mm: Option<(f64, f64)>,
+}
+
+impl DesignRule {
+    /// The key the KiCad that wrote `project` reads this rule from.
+    fn key_in(&self, project: &Value) -> &'static str {
+        if self.key == "min_text_thickness" && super::drc_severity::has_line_width_names(project) {
+            "min_silk_line_width"
+        } else {
+            self.key
+        }
+    }
 }
 
 /// A function rather than a `const`, so the schema-usage test sees the
@@ -506,7 +521,7 @@ fn design_rule_arg(args: &Value, rule: &DesignRule) -> Result<Option<f64>, CallT
 /// stores it, so a float that does not round-trip through JSON still matches.
 fn rule_holds(project: &Value, rule: &DesignRule, value: f64) -> bool {
     let nm = |mm: f64| (mm * 1e6).round();
-    project_rule_value(project, rule.key).is_some_and(|stored| nm(stored) == nm(value))
+    project_rule_value(project, rule.key_in(project)).is_some_and(|stored| nm(stored) == nm(value))
 }
 
 /// A malformed `.kicad_dru` refuses the edit before anything is written.
@@ -650,9 +665,17 @@ async fn handle_set_design_rules(
 
     let mut changed = Vec::new();
     for &(rule, value) in &requested {
+        let key = rule.key_in(&project);
         if !rule_holds(&project, rule, value) {
-            project_rules_mut(&mut project)?.insert(rule.key.to_string(), json!(value));
-            changed.push(format!("{} = {}", rule.key, value));
+            project_rules_mut(&mut project)?.insert(key.to_string(), json!(value));
+            changed.push(format!("{key} = {value}"));
+        }
+        // Also for a value the file already holds: without a version KiCad 11
+        // does not read it.
+        if key == "min_text_thickness"
+            && super::drc_severity::record_schema_for_old_names(&mut project)
+        {
+            changed.push("meta.version = 2".to_string());
         }
     }
 
@@ -706,7 +729,7 @@ fn rules_not_holding(project: &Value, requested: &[(&DesignRule, f64)]) -> Vec<&
     requested
         .iter()
         .filter(|(rule, value)| !rule_holds(project, rule, *value))
-        .map(|(rule, _)| rule.key)
+        .map(|(rule, _)| rule.key_in(project))
         .collect()
 }
 
@@ -716,7 +739,7 @@ fn design_rules_json(project: &Value) -> Value {
         .map(|rule| {
             (
                 rule.arg.to_string(),
-                json!(project_rule_value(project, rule.key)),
+                json!(project_rule_value(project, rule.key_in(project))),
             )
         })
         .collect::<serde_json::Map<_, _>>()
