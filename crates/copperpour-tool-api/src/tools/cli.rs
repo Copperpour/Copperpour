@@ -619,13 +619,10 @@ pub struct OutputNotAFileError {
     destination: PathBuf,
 }
 
-/// The file already at an export's output path could not be moved aside, so it
-/// is unchanged and the new export was not published.
+/// The finished export could not be moved to its output path. A file already
+/// there is unchanged.
 #[derive(Debug, thiserror::Error)]
-#[error(
-    "cannot preserve the previous artifact at {} before publishing: {cause}",
-    .destination.display()
-)]
+#[error("cannot write the finished export to {}: {cause}", .destination.display())]
 pub struct OutputReplaceError {
     destination: PathBuf,
     cause: std::io::Error,
@@ -657,9 +654,37 @@ fn ensure_file_destination(destination: &Path, artifact: &str) -> Result<()> {
     Ok(())
 }
 
+/// Rename `staged` over `destination`. Windows refuses to replace a read-only
+/// file, so clear that attribute first, as deleting it would, and set it again
+/// if the rename still fails.
+async fn replace_file(staged: &Path, destination: &Path) -> std::io::Result<()> {
+    let renamed = tokio::fs::rename(staged, destination).await;
+    #[cfg(windows)]
+    if let Err(error) = &renamed
+        && error.kind() == std::io::ErrorKind::PermissionDenied
+        && let Ok(metadata) = tokio::fs::metadata(destination).await
+        && metadata.is_file()
+        && metadata.permissions().readonly()
+    {
+        let read_only = metadata.permissions();
+        let mut writable = read_only.clone();
+        #[allow(clippy::permissions_set_readonly_false)] // Windows only
+        writable.set_readonly(false);
+        tokio::fs::set_permissions(destination, writable).await?;
+        let retried = tokio::fs::rename(staged, destination).await;
+        if retried.is_err() {
+            let _ = tokio::fs::set_permissions(destination, read_only).await;
+        }
+        return retried;
+    }
+    renamed
+}
+
 /// Publish a verified artifact without letting a stale destination stand in
 /// for output from the current command. The staging directory is a sibling of
-/// the destination, so every rename remains on the same filesystem.
+/// the destination, so the rename stays on the same filesystem and replaces a
+/// previous file in one step: until then that file is untouched, and there is
+/// no backup to lose.
 async fn publish_verified_file(staged: &Path, destination: &Path, artifact: &str) -> Result<u64> {
     ensure_file_destination(destination, artifact)?;
     let size = verify_nonempty_file(staged, artifact).await?;
@@ -667,37 +692,12 @@ async fn publish_verified_file(staged: &Path, destination: &Path, artifact: &str
         tokio::fs::create_dir_all(parent).await?;
     }
 
-    if !destination.exists() {
-        tokio::fs::rename(staged, destination).await?;
-        return Ok(size);
-    }
-
-    let file_name = destination
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("artifact");
-    let backup = staged.with_file_name(format!(".copperpour-previous-{file_name}"));
-    tokio::fs::rename(destination, &backup)
+    replace_file(staged, destination)
         .await
         .map_err(|cause| OutputReplaceError {
             destination: destination.to_owned(),
             cause,
         })?;
-    if let Err(install_error) = tokio::fs::rename(staged, destination).await {
-        if let Err(restore_error) = tokio::fs::rename(&backup, destination).await {
-            anyhow::bail!(
-                "failed to publish {} ({install_error}) and restore its previous contents ({restore_error})",
-                destination.display()
-            );
-        }
-        return Err(install_error).with_context(|| {
-            format!(
-                "failed to publish verified artifact {}",
-                destination.display()
-            )
-        });
-    }
-    tokio::fs::remove_file(backup).await?;
     Ok(size)
 }
 
@@ -728,14 +728,20 @@ impl<'a> StagedSingleFile<'a> {
 
     /// [`Self::new`] for an `output` the caller chose: a directory is an
     /// [`OutputNotAFileError`], and a staging directory that cannot be created
-    /// beside it has an [`OutputPreparationError`].
+    /// beside it, or a file name the filesystem refuses there, has an
+    /// [`OutputPreparationError`].
     fn prepare(
         output: &'a Path,
         artifact: &'a str,
         missing_name_context: &'static str,
     ) -> Result<Self> {
         ensure_file_destination(output, artifact)?;
-        Self::new(output, artifact, missing_name_context).map_err(|error| {
+        let prepared = Self::new(output, artifact, missing_name_context).and_then(|staged| {
+            std::fs::File::create(&staged.path)?;
+            std::fs::remove_file(&staged.path)?;
+            Ok(staged)
+        });
+        prepared.map_err(|error| {
             let context = OutputPreparationError {
                 output: output.to_owned(),
                 cause: format!("{error:#}"),
@@ -4359,6 +4365,53 @@ mod artifact_verification_tests {
             "stale-but-nonempty",
             "a failed export must preserve the previous artifact"
         );
+    }
+
+    #[tokio::test]
+    async fn publishing_replaces_a_file_with_the_longest_name_and_leaves_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        // 255 bytes, the longest name common filesystems take.
+        let destination = dir.path().join(format!("{}.svg", "a".repeat(251)));
+        for content in ["first", "second"] {
+            publish_verified_bytes(&destination, content.as_bytes(), "test")
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(&destination).unwrap(), content);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_read_only_file_is_replaced_unless_another_program_holds_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("board.svg");
+        std::fs::write(&destination, "previous").unwrap();
+        let mut permissions = std::fs::metadata(&destination).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&destination, permissions).unwrap();
+
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&destination)
+            .unwrap();
+        let error = publish_verified_bytes(&destination, b"new", "test")
+            .await
+            .unwrap_err();
+        assert!(error.is::<OutputReplaceError>(), "{error:#}");
+        assert_eq!(std::fs::read_to_string(&destination).unwrap(), "previous");
+        let read_only = std::fs::metadata(&destination).unwrap().permissions();
+        assert!(read_only.readonly(), "a failed export must change nothing");
+        drop(held);
+
+        publish_verified_bytes(&destination, b"new", "test")
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&destination).unwrap(), "new");
     }
 
     #[tokio::test]

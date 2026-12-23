@@ -275,9 +275,7 @@ async fn handle_render_png(
         Some(p) => std::path::PathBuf::from(p),
         None => sch_path.with_extension("png"),
     };
-    if let Some(refusal) = schematic_source_refusal(&sch_path, "render_schematic_png")
-        .or_else(|error| erc_filename_error("schematic", error))?
-    {
+    if let Some(refusal) = schematic_source_refusal(&sch_path, "render_schematic_png")? {
         return Ok(refusal);
     }
     if let Some(refusal) = png_output_refusal(&output_path) {
@@ -917,9 +915,7 @@ async fn handle_run_erc(
         Some(_) => return Ok(invalid_arg("output", "expected a string")),
     };
 
-    if let Some(refusal) = schematic_source_refusal(&sch_path, "run_erc")
-        .or_else(|error| erc_filename_error("schematic", error))?
-    {
+    if let Some(refusal) = schematic_source_refusal(&sch_path, "run_erc")? {
         return Ok(refusal);
     }
     if let Some(refusal) = under_another_top_level_sheet(&sch_path) {
@@ -954,8 +950,7 @@ async fn handle_run_erc(
     }
 
     if let Some(output) = output
-        && let Some(refusal) =
-            erc_output_refusal(output).or_else(|error| erc_filename_error("output", error))?
+        && let Some(refusal) = erc_output_refusal(output).or_else(erc_filename_error)?
     {
         return Ok(refusal);
     }
@@ -981,13 +976,10 @@ async fn handle_run_erc(
     Ok(CallToolResult::json(&response))
 }
 
-fn erc_filename_error(
-    field: &str,
-    error: std::io::Error,
-) -> std::io::Result<Option<CallToolResult>> {
+fn erc_filename_error(error: std::io::Error) -> std::io::Result<Option<CallToolResult>> {
     if error.kind() == std::io::ErrorKind::InvalidFilename {
         return Ok(Some(invalid_arg(
-            field,
+            "output",
             format!("{error}. Choose a shorter, valid filename and retry."),
         )));
     }

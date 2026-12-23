@@ -19,7 +19,10 @@ A `kicad-cli` failure that none of these explain is still a `handler_error`.
 into place, as `export_pdf` already did. A failed export leaves the previous SVG unchanged,
 and a run in which `kicad-cli` reports success but writes no SVG is an error.
 
-`export_gerber` returns the same `board` refusals, except when only `kicad-cli` finds the
-fault. `export_schematic_pdf` also returns `invalid_argument` for `output` when another
-program holds the previous PDF. Callers that matched `handler_error` for these causes
+Without `layers`, `export_pdf`, `export_svg` and `export_gerber` now also accept the board
+KiCad writes for a new project, which has no `(layers)` table, and use KiCad's default
+layers. `export_gerber` returns the same `board` refusals, except when only `kicad-cli`
+finds the fault. `export_schematic_pdf` also returns `invalid_argument` for `output` when another
+program holds the previous PDF, and for a `schematic` or `output` file name the system
+does not allow. Callers that matched `handler_error` for these causes
 should branch on `error.kind`.

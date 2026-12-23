@@ -42,17 +42,30 @@ pub fn optional_string_array(
         .collect()
 }
 
-/// The board's declared layers that `keep` selects, in layer-table order.
+/// The board's layers, in layer-table order. The stub KiCad writes for a new
+/// project (`KICAD_MANAGER_FRAME::CreateNewProject`) has no table and loads
+/// with KiCad's default one.
+fn saved_layers(board_source: &str) -> anyhow::Result<Vec<copperpour_sexp::layers::Layer>> {
+    let board = copperpour_sexp::parser::parse_sexp(board_source)?;
+    if board.head() != Some("kicad_pcb") {
+        anyhow::bail!("not a (kicad_pcb ...) file");
+    }
+    if board.find("layers").is_none() {
+        return Ok(copperpour_sexp::layers::default_layers());
+    }
+    let layers = copperpour_sexp::layers::layers(&board);
+    if layers.is_empty() {
+        anyhow::bail!("the board's (layers) table is empty");
+    }
+    Ok(layers)
+}
+
+/// The board's layers that `keep` selects, in layer-table order.
 fn declared_layers(
     board_source: &str,
     keep: fn(&copperpour_sexp::layers::Layer) -> bool,
 ) -> anyhow::Result<Vec<String>> {
-    let board = copperpour_sexp::parser::parse_sexp(board_source)?;
-    let declared = copperpour_sexp::layers::layers(&board);
-    if declared.is_empty() {
-        anyhow::bail!("board has no (layers) table");
-    }
-    Ok(declared
+    Ok(saved_layers(board_source)?
         .into_iter()
         .filter(keep)
         .map(|layer| layer.name)
@@ -129,27 +142,25 @@ enum SinglePagePlot {
     Svg,
 }
 
-/// The first copper layer in `layers` that the saved board lacks.
+/// The first layer in `layers`, if it is a copper layer the saved board lacks.
 ///
 /// kicad-cli knows the name of every copper layer, but `PCB_PLOTTER::Plot`
 /// skips one the board does not have. When that is the first layer of a
-/// single-page plot, it writes no file and still exits with 0. `*In.Cu` starts
-/// with `In1.Cu`.
+/// single-page plot, it writes no file and still exits with 0; a later one
+/// does not stop the plot. `*In.Cu` starts with `In1.Cu`.
 async fn absent_copper_layer(board: &Path, layers: &[&str]) -> Option<String> {
-    let source = tokio::fs::read_to_string(board).await.ok()?;
-    let tree = copperpour_sexp::parser::parse_sexp(&source).ok()?;
-    let declared = copperpour_sexp::layers::layers(&tree);
-    layers
+    let name = layers
         .iter()
         .flat_map(|layer| layer.split(','))
         .map(str::trim)
-        .map(|name| if name == "*In.Cu" { "In1.Cu" } else { name })
-        .find(|name| {
-            copperpour_sexp::layers::is_copper_name(name)
-                && copperpour_sexp::layers::is_canonical_name(name)
-                && !declared.iter().any(|layer| layer.name == *name)
-        })
-        .map(String::from)
+        .find(|name| !name.is_empty())?;
+    let name = if name == "*In.Cu" { "In1.Cu" } else { name };
+    let source = tokio::fs::read_to_string(board).await.ok()?;
+    let saved = saved_layers(&source).ok()?;
+    let absent = copperpour_sexp::layers::is_copper_name(name)
+        && copperpour_sexp::layers::is_canonical_name(name)
+        && !saved.iter().any(|layer| layer.name == name);
+    absent.then(|| name.to_owned())
 }
 
 /// The typed refusal for a PDF or SVG plot that failed because of its request

@@ -187,7 +187,11 @@ async fn a_board_the_default_layers_cannot_be_read_from_is_malformed() {
         let bad = case.dir.path().join("bad.kicad_pcb");
         for (content, diagnostic) in [
             (&b"(kicad_pcb (version 20260206"[..], "Parse error"),
-            (&b"(kicad_pcb (version 20260206))"[..], "no (layers) table"),
+            (&b"(kicad_pcb (layers))"[..], "(layers) table is empty"),
+            (
+                &b"(kicad_sch (version 20260306))"[..],
+                "not a (kicad_pcb ...)",
+            ),
             (&b"(kicad_pcb \xff)"[..], "UTF-8"),
         ] {
             fs::write(&bad, content).unwrap();
@@ -225,6 +229,55 @@ async fn export_gerber_refuses_an_unusable_board_before_cli() {
     }
     assert!(!case.ran());
     assert!(!output_dir.exists());
+}
+
+/// KiCad 10 writes this board for a new project and plots it.
+#[tokio::test]
+async fn the_board_of_a_new_project_is_plotted_with_the_default_layers() {
+    for tool in TOOLS {
+        let case = Case::new(tool);
+        fs::write(
+            &case.board,
+            "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")\n)",
+        )
+        .unwrap();
+        let cli = case.cli(0, "Done");
+        let (body, _) = case.served(&cli, case.args(), false).await;
+        assert_eq!(
+            body["layers"],
+            json!(["F.Cu", "F.Mask", "F.SilkS", "Edge.Cuts"]),
+            "{body}"
+        );
+    }
+}
+
+/// A name no file can have, on this system.
+fn impossible_name() -> String {
+    if cfg!(windows) {
+        "a?b".to_owned()
+    } else {
+        "a".repeat(300)
+    }
+}
+
+#[tokio::test]
+async fn a_file_name_the_system_refuses_is_an_argument_refusal() {
+    for tool in TOOLS {
+        let case = Case::new(tool);
+        let cli = case.cli(3, "Failed to load board");
+        for (field, diagnostic) in [
+            ("board", "Choose a shorter, valid filename"),
+            ("output", "cannot prepare the output directory"),
+        ] {
+            let path = case.dir.path().join(impossible_name());
+            let args = case.args_with(field, json!(path));
+            let body = case
+                .refusal(&cli, args, "invalid_argument", diagnostic)
+                .await;
+            assert_eq!(body["error"]["field"], field);
+        }
+        assert!(!case.ran());
+    }
 }
 
 #[tokio::test]
@@ -327,9 +380,11 @@ async fn a_copper_layer_the_board_lacks_is_a_layers_refusal() {
         case.refusal(&cli, args, "invalid_argument", "no copper layer 'In1.Cu'")
             .await;
 
-        // No file although the board has every layer: not explained.
-        let args = case.args_with("layers", json!(["F.Cu", "In1.Cu"]));
-        case.reported(&cli, args, "did not create").await;
+        // The board has the first layer, so the missing file is not explained.
+        for layers in [json!(["F.Cu", "In1.Cu"]), json!(["F.Cu", "In20.Cu"])] {
+            let args = case.args_with("layers", layers);
+            case.reported(&cli, args, "did not create").await;
+        }
     }
 }
 

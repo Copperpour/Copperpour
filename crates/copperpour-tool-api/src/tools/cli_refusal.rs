@@ -56,6 +56,10 @@ impl CliInput<'_> {
                 field,
                 format!("cannot open '{shown}': {error}. Check the path and retry."),
             ))),
+            Err(error) if error.kind() == ErrorKind::InvalidFilename => Ok(Some(invalid_arg(
+                field,
+                format!("{error}. Choose a shorter, valid filename and retry."),
+            ))),
             Err(error) if error.kind() == ErrorKind::PermissionDenied => {
                 Ok(Some(self.plan_blocked(format!(
                     "Cannot read {field} '{shown}': {error}. Grant read access or choose a \
@@ -138,6 +142,7 @@ pub fn output_refusal(error: &anyhow::Error, extension: &str) -> Option<CallTool
                 | ErrorKind::AlreadyExists
                 | ErrorKind::ReadOnlyFilesystem
                 | ErrorKind::NotFound
+                | ErrorKind::InvalidFilename
         )
     {
         format!("{stage}. {WRITABLE}")
