@@ -431,7 +431,7 @@ fn unpack_any<M: Message + Default>(any: &prost_types::Any) -> Result<M> {
 /// loss tangents are per sub-layer; a solder mask carries its own εr and loss
 /// tangent; a color is present only when the board specifies one.
 fn stackup_from_proto(stackup: &kiapi::board::BoardStackup) -> IpcBoardStackup {
-    use kiapi::board::board_stackup_layer::Details;
+    use kiapi::board::board_stackup_layer::{ColorSpec, Details};
     use kiapi::board::{BoardEdgeConnectorType, BoardStackupDielectricType, BoardStackupLayerType};
 
     let nm = |d: &Option<kiapi::common::types::Distance>| d.as_ref().map_or(0, |d| d.value_nm);
@@ -470,7 +470,14 @@ fn stackup_from_proto(stackup: &kiapi::board::BoardStackup) -> IpcBoardStackup {
                 enabled: layer.enabled,
                 thickness_nm: nm(&layer.thickness),
                 material: layer.material_name.clone(),
-                color: layer.color.as_ref().map(hex),
+                color: match &layer.color_spec {
+                    Some(ColorSpec::Color(color)) => Some(hex(color)),
+                    _ => None,
+                },
+                color_name: match &layer.color_spec {
+                    Some(ColorSpec::LayerColor(name)) => Some(name.clone()),
+                    _ => None,
+                },
                 dielectric_type: None,
                 dielectric: Vec::new(),
                 epsilon_r: None,
@@ -663,7 +670,7 @@ fn header_for(
 #[cfg(test)]
 mod stackup_tests {
     use super::*;
-    use kiapi::board::board_stackup_layer::Details;
+    use kiapi::board::board_stackup_layer::{ColorSpec, Details};
     use kiapi::board::types::BoardLayer;
     use kiapi::board::{
         BoardEdgeConnector, BoardEdgeConnectorType, BoardEdgeSettings, BoardFinish,
@@ -704,12 +711,12 @@ mod stackup_tests {
             BoardStackupLayerType::BsltSoldermask,
             10_000,
         );
-        mask.color = Some(Color {
+        mask.color_spec = Some(ColorSpec::Color(Color {
             r: 0.0,
             g: 0.5,
             b: 0.0,
             a: 1.0,
-        });
+        }));
         mask.details = Some(Details::Soldermask(BoardStackupSoldermaskLayer {
             epsilon_r: 3.3,
             loss_tangent: 0.0,
@@ -798,6 +805,7 @@ mod stackup_tests {
         assert_eq!(mask.epsilon_r, Some(3.3));
         assert_eq!(mask.loss_tangent, Some(0.0));
         assert_eq!(mask.color.as_deref(), Some("#008000FF"));
+        assert_eq!(mask.color_name, None, "KiCad 10 names no color");
 
         assert_eq!(copper.layer.as_deref(), Some("F.Cu"));
         assert_eq!(copper.material, "copper");

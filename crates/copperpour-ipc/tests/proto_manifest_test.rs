@@ -1,7 +1,8 @@
 //! `proto-manifest.toml` records which KiCad tag the vendored protocol in
-//! `proto/` was copied from (#67). These tests check offline that the two
-//! still agree: `proto/` holds exactly the files the manifest lists, each with
-//! the SHA-256 it records. A hand edit, a stray file or a partial sync fails.
+//! `proto/` was copied from (#67), and under `[newer]` the files copied from a
+//! later one. These tests check offline that the two still agree: `proto/`
+//! holds exactly the files the manifest lists, each with the SHA-256 it
+//! records. A hand edit, a stray file or a partial sync fails.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -79,24 +80,30 @@ fn differences(listed: &BTreeMap<String, String>, found: &BTreeMap<String, Strin
     out
 }
 
-#[test]
-fn the_vendored_proto_tree_is_the_one_the_manifest_records() {
-    let manifest = manifest();
-    for key in ["upstream", "tag", "commit_date", "synced", "source_root"] {
+/// `source` names the KiCad tag it was copied from, `keys` and a full commit.
+fn assert_names_its_source(source: &toml::Table, keys: &[&str]) {
+    for key in keys {
         assert!(
-            manifest[key]
-                .as_str()
-                .is_some_and(|value| !value.is_empty()),
+            source[*key].as_str().is_some_and(|value| !value.is_empty()),
             "manifest names its {key}"
         );
     }
-    let commit = manifest["commit"].as_str().expect("commit is a string");
+    let commit = source["commit"].as_str().expect("commit is a string");
     assert!(
         commit.len() == 40
             && commit
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
         "commit is a full lower-case SHA-1, not {commit:?}"
+    );
+}
+
+#[test]
+fn the_vendored_proto_tree_is_the_one_the_manifest_records() {
+    let manifest = manifest();
+    assert_names_its_source(
+        &manifest,
+        &["upstream", "tag", "commit_date", "synced", "source_root"],
     );
     let supported = manifest["supported"]
         .as_table()
@@ -110,6 +117,11 @@ fn the_vendored_proto_tree_is_the_one_the_manifest_records() {
 
     let listed = listed_files(&manifest);
     assert!(!listed.is_empty(), "the manifest lists the vendored files");
+    for (path, source) in manifest["newer"].as_table().expect("[newer] is a table") {
+        assert!(listed.contains_key(path), "[newer] {path} is not listed");
+        let source = source.as_table().expect("each [newer] file is a table");
+        assert_names_its_source(source, &["tag", "commit_date", "synced"]);
+    }
     let found = hash_tree(&crate_dir().join("proto"));
     assert_eq!(differences(&listed, &found), Vec::<String>::new());
 }

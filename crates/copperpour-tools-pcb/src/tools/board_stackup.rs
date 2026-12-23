@@ -49,6 +49,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "Read the physical stackup of the board KiCad holds open: each layer's type, \
          thickness and material, dielectric εr and loss tangent, the copper finish, impedance \
          control, edge settings, and the board thickness KiCad computes from the stack. \
+         On KiCad 11, also each specified color: its name, or #RRGGBBAA for a custom one. \
          'findings' lists unspecified fabrication values and, given 'expected', every value \
          that differs from it. Live only, with no file fallback; read-only, so changes are \
          made in Board Setup, or by set_board_stackup on a closed board.",
@@ -232,10 +233,13 @@ fn layer_json(id: &str, layer: &IpcStackupLayer) -> Value {
         "enabled": layer.enabled,
         "user_name": layer.user_name,
     });
-    // Color is left out. KiCad's API sends a stackup color as wxWidgets' RGBA
-    // for its name (`COLOR4D( const wxString& )`), and #00000000 for a name
-    // wxWidgets does not know, such as "FR4 natural"; the name itself is never
-    // sent, so the value cannot say which color the board names.
+    // KiCad 11 sends the color's name. KiCad 10 sends only wxWidgets' RGBA for
+    // it (`COLOR4D( const wxString& )`), and #00000000 for a name wxWidgets
+    // does not know, such as "FR4 natural"; that value cannot say which color
+    // the board names, so it is left out.
+    if let Some(color) = &layer.color_name {
+        out["color"] = json!(color);
+    }
     match layer.kind.as_str() {
         "dielectric" => {
             out["dielectric_type"] = json!(layer.dielectric_type);
@@ -675,6 +679,7 @@ mod tests {
             thickness_nm,
             material: String::new(),
             color: None,
+            color_name: None,
             dielectric_type: None,
             dielectric: Vec::new(),
             epsilon_r: None,
@@ -691,6 +696,7 @@ mod tests {
             thickness_nm: sublayers.first().map_or(0, |s| s.0),
             material: String::new(),
             color: None,
+            color_name: None,
             dielectric_type: Some(kind.to_string()),
             dielectric: sublayers
                 .iter()
@@ -825,7 +831,7 @@ mod tests {
         assert_eq!(body["layers"][4]["thickness_mm"], 0.2104);
         assert_eq!(body["layers"][4]["sublayers"][0]["epsilon_r"], 4.5);
 
-        // A color KiCad sends is left out of the answer; see `layer_json`.
+        // KiCad 10's RGBA is left out of the answer; see `layer_json`.
         let mut stackup = four_layer();
         stackup.layers[2].color = Some("#008000FF".to_string());
         stackup.layers[4].color = Some("#00000000".to_string());
@@ -1190,6 +1196,48 @@ mod tests {
         assert!(
             !board.exists(),
             "the saved file is neither read nor written"
+        );
+    }
+
+    /// KiCad 11.0.0-rc1's own answer for `board_stackup_kicad10.kicad_pcb`
+    /// (`board_stackup_kicad11.README.md`): each color is the one that board's
+    /// file names.
+    #[tokio::test]
+    async fn kicad_11_color_names_are_reported() {
+        let (_dir, board) = absent_board();
+        let server = spawn_kicad_holding_board(&board, |_| {
+            Some(prost_types::Any {
+                type_url: "type.googleapis.com/kiapi.board.commands.BoardStackupResponse"
+                    .to_string(),
+                value: include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/board_stackup_kicad11.ipc.bin"
+                )
+                .to_vec(),
+            })
+        });
+        let ctx = ctx_talking_to(server.address().to_string());
+
+        let result = handle_get_board_stackup(&json!({ "board": board }), &ctx)
+            .await
+            .unwrap();
+
+        assert!(!result.is_error, "{:?}", result.content);
+        let body: Value = serde_json::from_str(&text_of(&result)).unwrap();
+        let colors: Vec<_> = body["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|layer| Some((layer["name"].as_str()?, layer.get("color")?.as_str()?)))
+            .collect();
+        assert_eq!(
+            colors,
+            [
+                ("F.SilkS", "White"),
+                ("F.Mask", "Green"),
+                ("dielectric 1", "FR4 natural"),
+                ("B.Mask", "Green"),
+                ("B.SilkS", "White"),
+            ]
         );
     }
 
