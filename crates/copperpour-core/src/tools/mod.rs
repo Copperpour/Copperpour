@@ -39,6 +39,8 @@ pub mod design_review {
         copperpour_tools_design::tools::design_review::tools()
     }
 }
+#[cfg(all(test, feature = "issue-reporting"))]
+mod create_schematic_refusal_tests;
 #[cfg(test)]
 mod design_rules_tests;
 #[cfg(test)]
