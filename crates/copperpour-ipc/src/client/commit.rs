@@ -527,6 +527,25 @@ impl KiCadIpcClient {
         )
     }
 
+    /// Hold the endpoint for a read, a standalone write and its readback, so no
+    /// other call in this process changes the board between them. For commands
+    /// KiCad runs outside a commit; `command` names the write in a refusal.
+    ///
+    /// Requests made here pass the gate as its owner, which skips the
+    /// unresolved-commit check, so it is made first.
+    pub fn run_exclusive<T>(
+        &self,
+        command: &str,
+        operation: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        let guard = gate::EndpointGate::for_endpoint(&self.dial_url()).acquire_commit();
+        if let Some(pending) = guard.pending() {
+            return Err(anyhow::Error::new(CommitBlocked).context(pending.blocked(command)));
+        }
+        self.check_staged_read(command)?;
+        operation(self)
+    }
+
     /// Run a multi-step mutation as one KiCad undo transaction.
     ///
     /// Confirmed failures trigger a best-effort drop. An unknown delivered
@@ -1722,6 +1741,12 @@ mod concurrency_tests {
             .update_items_in(dummy_doc(), vec![track_any("blocked")])
             .unwrap_err();
         assert!(error.is::<IpcOutcomeUnknown>(), "{error:#}");
+        let error = client
+            .run_exclusive("UpdateItems", |c| {
+                c.update_items_in(dummy_doc(), vec![track_any("blocked")])
+            })
+            .unwrap_err();
+        assert!(error.is::<CommitBlocked>(), "{error:#}");
         assert_eq!(
             mock.state.lock().unwrap().events,
             ["busy:BeginCommit", "update:before", "begin:c1"]

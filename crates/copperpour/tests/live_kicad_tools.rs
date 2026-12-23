@@ -3355,3 +3355,162 @@ fn set_routing_net_round_trips_through_live_kicad() {
         );
     }
 }
+
+/// `expand_copper_layers` (#80) against a running KiCad PCB Editor: two copper
+/// layers become four with everything on the board unchanged, a GND zone fills
+/// on `In1.Cu`, and the saved board passes DRC and reloads with both.
+#[test]
+#[ignore = "requires a running KiCad GUI with a disposable live_ipc.kicad_pcb open"]
+fn expand_copper_layers_keeps_content_and_survives_a_reload() {
+    use kiapi::board::types::{BoardLayer, Zone};
+    use nng::options::Options;
+    let board = test_env("LIVE_KICAD_BOARD")
+        .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board");
+    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let ipc = KiCadIpcClient::new(&socket);
+    let open_document = || {
+        for _ in 0..100 {
+            if let Ok(document) = ipc.find_open_board(std::path::Path::new(&board)) {
+                return document;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("KiCad did not open {board}");
+    };
+    let document = open_document();
+    println!("KiCad {}", ipc.get_kicad_version().unwrap().full_version);
+
+    // Everything but the layer table, as KiCad writes it: the stackup in `setup` included.
+    let content = || -> Vec<SexpNode> {
+        let text = ipc.save_document_to_string_in(document.clone()).unwrap();
+        parse_sexp(&text)
+            .unwrap()
+            .children()
+            .unwrap()
+            .iter()
+            .filter(|node| node.head() != Some("layers"))
+            .cloned()
+            .collect()
+    };
+    let in1_fill_points = || -> usize {
+        ipc.get_items_in(
+            document.clone(),
+            kiapi::common::types::KiCadObjectType::KotPcbZone,
+        )
+        .unwrap()
+        .iter()
+        .filter_map(|item| Zone::decode(item.value.as_slice()).ok())
+        .flat_map(|zone| zone.filled_polygons)
+        .filter(|fill| fill.layer == BoardLayer::BlIn1Cu as i32)
+        .flat_map(|fill| fill.shapes.unwrap_or_default().polygons)
+        .map(|polygon| polygon.outline.unwrap_or_default().nodes.len())
+        .sum()
+    };
+
+    let mut mcp = McpProcess::spawn(&socket);
+    for toolset in ["pcb_zones", "pcb_routing", "pcb_copper", "verification"] {
+        mcp.tool("load_toolset", json!({"name": toolset}));
+    }
+    // A through via on the GND track, for the inner zone to connect to.
+    mcp.tool(
+        "add_via",
+        json!({"board": board, "net_name": "GND", "x": 145.0, "y": 105.0}),
+    );
+    let before = content();
+    let enabled = ipc.get_enabled_layers_in(document.clone()).unwrap();
+    assert_eq!(enabled.copper_layer_count, 2);
+
+    let request = |expected: u32, dry_run: bool| {
+        json!({"board": board, "copper_layer_count": 4,
+            "expected_copper_layer_count": expected, "dry_run": dry_run})
+    };
+    let plan = tool_body(&mcp.tool("expand_copper_layers", request(2, true)));
+    assert_eq!(plan["added_layers"], json!(["In1.Cu", "In2.Cu"]), "{plan}");
+    let unchanged = ipc.get_enabled_layers_in(document.clone()).unwrap();
+    assert_eq!(unchanged.copper_layer_count, 2, "the dry run added layers");
+
+    let done = tool_body(&mcp.tool("expand_copper_layers", request(2, false)));
+    assert_eq!(done["copper_layer_count"], 4, "{done}");
+    assert_eq!(done["added_layers"], json!(["In1.Cu", "In2.Cu"]), "{done}");
+    let expanded = ipc.get_enabled_layers_in(document.clone()).unwrap();
+    assert_eq!(expanded.copper_layer_count, 4);
+    for layer in &enabled.layers {
+        assert!(
+            expanded.layers.iter().any(|kept| kept.id == layer.id),
+            "{} was disabled",
+            layer.name
+        );
+    }
+    assert_eq!(content(), before, "the expansion changed board content");
+
+    let stale = mcp.request(
+        "tools/call",
+        json!({"name": "expand_copper_layers", "arguments": request(2, false)}),
+    );
+    assert_eq!(
+        tool_body(&stale["result"])["error"]["kind"],
+        "stale_target",
+        "{stale}"
+    );
+
+    let zone = tool_body(&mcp.tool(
+        "add_zone",
+        json!({"board": board, "net_name": "GND", "layer": "In1.Cu", "points": [
+            {"x": 130.0, "y": 95.0}, {"x": 160.0, "y": 95.0},
+            {"x": 160.0, "y": 115.0}, {"x": 130.0, "y": 115.0}]}),
+    ));
+    assert_eq!(zone["source"], "ipc", "{zone}");
+    // Refills, saves and checks the saved file with kicad-cli.
+    let drc = tool_body(&mcp.tool(
+        "run_drc",
+        json!({"board": board, "sync_live_board": true, "refill_zones": true}),
+    ));
+    println!("DRC: {drc}");
+    assert_eq!(drc["errors"], 0, "{drc}");
+    assert!(in1_fill_points() > 4, "the In1.Cu zone has no fill");
+
+    let saved = std::fs::read_to_string(&board).unwrap();
+    assert!(
+        saved.contains("\"In2.Cu\" signal"),
+        "the layers were not saved"
+    );
+
+    // Discard the editor's board and load the saved file.
+    let revert = kiapi::common::ApiRequest {
+        header: Some(kiapi::common::ApiRequestHeader {
+            client_name: "copperpour-live-test".into(),
+            ..Default::default()
+        }),
+        message: Some(copperpour_ipc::builders::pack_any(
+            &kiapi::common::commands::RevertDocument {
+                document: Some(document.clone()),
+            },
+            "kiapi.common.commands.RevertDocument",
+        )),
+    };
+    let raw = nng::Socket::new(nng::Protocol::Req0).unwrap();
+    let limit = Some(Duration::from_secs(60));
+    raw.set_opt::<nng::options::SendTimeout>(limit).unwrap();
+    raw.set_opt::<nng::options::RecvTimeout>(limit).unwrap();
+    // One request: NNG would otherwise send it again after its resend time.
+    raw.set_opt::<nng::options::protocol::reqrep::ResendTime>(None)
+        .unwrap();
+    raw.dial(&socket).unwrap();
+    raw.send(nng::Message::from(revert.encode_to_vec().as_slice()))
+        .unwrap();
+    let reply = kiapi::common::ApiResponse::decode(raw.recv().unwrap().as_slice()).unwrap();
+    assert_eq!(
+        reply.status.as_ref().unwrap().status,
+        kiapi::common::ApiStatusCode::AsOk as i32,
+        "{reply:?}"
+    );
+
+    open_document();
+    let reloaded = ipc.get_enabled_layers_in(document.clone()).unwrap();
+    assert_eq!(reloaded.copper_layer_count, 4);
+    assert!(in1_fill_points() > 4, "the reloaded zone has no fill");
+    let kept = content();
+    for node in &before {
+        assert!(kept.contains(node), "lost after save and reload: {node:?}");
+    }
+}

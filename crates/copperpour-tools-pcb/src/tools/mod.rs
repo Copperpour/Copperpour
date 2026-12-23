@@ -26,6 +26,7 @@ pub mod pcb_components;
 pub mod pcb_copper;
 mod pcb_copper_apply;
 mod pcb_copper_check;
+mod pcb_copper_layers;
 pub mod pcb_export;
 mod pcb_fastener_keepouts;
 pub mod pcb_footprint_update;
