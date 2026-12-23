@@ -1388,6 +1388,27 @@ impl KiCadIpcClient {
         })
     }
 
+    /// Set the enabled layers of an open board through `SetBoardEnabledLayers`:
+    /// `copper_layer_count` copper layers and the non-copper ones in `layers`
+    /// (KiCad ignores copper in that list).
+    ///
+    /// KiCad deletes the items on every layer this leaves out, with no undo
+    /// step, so a caller that only adds layers passes every enabled one.
+    pub fn set_enabled_layers_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        copper_layer_count: u32,
+        layers: &[i32],
+    ) -> Result<()> {
+        let cmd = kiapi::board::commands::SetBoardEnabledLayers {
+            board: Some(document),
+            copper_layer_count,
+            layers: layers.to_vec(),
+        };
+        self.send_command(&cmd, "kiapi.board.commands.SetBoardEnabledLayers")?;
+        Ok(())
+    }
+
     /// As [`Self::get_enabled_layers_in`], also resolving the name KiCad shows
     /// for each layer, within [`LAYER_NAME_BUDGET`].
     ///

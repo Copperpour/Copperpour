@@ -10,6 +10,8 @@
 //! Each normalized endpoint dial URL gets one [`EndpointGate`]:
 //! - `run_commit*` holds an exclusive [`CommitGuard`] from pre-commit snapshot
 //!   / `BeginCommit` until publish, drop, or late-reply recovery completes.
+//! - `run_exclusive` holds the same guard around a read, a standalone write and
+//!   its readback.
 //! - Outside-commit requests (`send_command_impl`) hold a shared
 //!   [`RequestGuard`] for the round trip, waiting while any commit is active or
 //!   queued (writer preference prevents starvation).

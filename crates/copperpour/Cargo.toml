@@ -55,6 +55,7 @@ update-check = ["dep:reqwest", "dep:semver"]
 
 [dev-dependencies]
 copperpour-sexp = { workspace = true, features = ["test-hooks"] }
+nng.workspace = true
 prost.workspace = true
 serde_yaml_ng = "0.10"
 tempfile = "3"
