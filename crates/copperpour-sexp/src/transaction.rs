@@ -312,7 +312,8 @@ mod journal_path_serde {
 
 /// Commit exact file transitions under one durable write-ahead journal.
 ///
-/// Target paths must live inside `journal_directory`. Existing project-local
+/// Target paths must live inside `journal_directory`; a relative one resolves
+/// against the working directory, as every read of it does. Existing project-local
 /// transaction journals are recovered before an unguarded transaction starts.
 /// A transaction with read-set guards instead refuses until any older journal
 /// is resolved explicitly: recovery could otherwise invalidate its read set.
@@ -758,7 +759,7 @@ fn normalize_target(root: &Path, path: &Path) -> Result<PathBuf, SexpError> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        root.join(path)
+        std::path::absolute(path)?
     };
     let file_name = absolute.file_name().ok_or_else(|| {
         SexpError::InvalidValue(format!(

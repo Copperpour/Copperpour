@@ -117,6 +117,25 @@ fn commit_file_transaction_accepts_a_bare_target_filename() {
 }
 
 #[test]
+fn commit_file_transaction_resolves_a_relative_target_from_the_working_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let _cwd = CwdGuard::enter(dir.path());
+
+    let sheet = Path::new("project/sheet.kicad_sch");
+    let before = "(kicad_sch (version 1))\n";
+    let after = "(kicad_sch (version 2))\n";
+    std::fs::create_dir("project").unwrap();
+    std::fs::write(sheet, before).unwrap();
+
+    commit_file_transaction(
+        Path::new("project"),
+        vec![FileTransition::replace(sheet, before, after)],
+    )
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(sheet).unwrap(), after);
+}
+
+#[test]
 fn remove_if_unchanged_accepts_a_bare_filename() {
     let dir = tempfile::tempdir().unwrap();
     let _cwd = CwdGuard::enter(dir.path());
