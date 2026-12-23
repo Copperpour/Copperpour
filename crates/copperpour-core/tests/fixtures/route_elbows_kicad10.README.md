@@ -62,3 +62,15 @@ ERC drops the ten `pin_not_connected` for those pins and adds nothing.
 ```text
 R16.2 -> R17.1: the horizontal-first route would join R18 pin 1 at (114.3, 143.51); the vertical-first route would join R19 pin 1 at (120.65, 152.4)
 ```
+
+## Detours (`detour: true`)
+
+`connect_pins` on a fresh copy each time, compared with the fixture by KiCad 10.0.9:
+
+| Pair | In the way | Path | Netlist |
+|---|---|---|---|
+| R1.1 -> R7.1 | R1.2, on the straight line | (50.8, 46.99) -> (49.53, 46.99) -> (49.53, 97.79) -> (50.8, 97.79) | adds `Net-(R1-Pad1)` R1.1 R7.1 |
+| R16.2 -> R17.1 | R18.1 and R19.1, on the elbows | (101.6, 143.51) -> (101.6, 144.78) -> (127, 144.78) -> (127, 152.4) | adds `Net-(R16-Pad2)` R16.2 R17.1 |
+
+No other net changes. ERC drops the two `pin_not_connected` of the pair and adds nothing.
+KiCad 11.0.0-rc1 shows the same changes.

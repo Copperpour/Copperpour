@@ -62,3 +62,12 @@ Its ERC reports `pin_not_connected` and `power_pin_not_driven` for U1 pins 1 and
 those nets), `ground_pin_not_ground` for U1 pin 8 `VSS`, `pin_to_pin` for U1
 pin 3 against `#PWR04`, and `isolated_pin_label` for `EN` and `3V3_OUT`. It
 names nothing on U2, and nothing for either flagged pin.
+
+## No-connect flags, checked with KiCad 10.0.9
+
+- A flag on U1.1 with `batch_add_no_connect` removes both its `pin_not_connected` and its
+  `power_pin_not_driven`. Flagging the whole part therefore skips U1.1 and U1.8.
+- A flag drawn on the hidden U2.3 leaves it on `+3V3` and adds `no_connect_connected`, so
+  the tool refuses that pin as already connected.
+
+KiCad 11.0.0-rc1 gives the same result for U1.1. U2.3 was not tried on it.

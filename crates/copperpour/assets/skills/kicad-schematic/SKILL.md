@@ -186,6 +186,20 @@ connect_pins(schematic, ref1, pin1, ref2, pin2)
 
 - Specify pins by pin number (from get_schematic_pin_locations)
 - Works best when pins are nearby and facing each other
+- If the straight wire or both elbows would join another net, the call is refused.
+  Pass `detour: true` to also try three-leg routes close to the pins, or use a label
+- `wires` gives the UUID of each new wire
+
+### batch_add_no_connect
+
+Flag unused pins once the wiring is done.
+
+```
+batch_add_no_connect(schematic, pins: [{reference: "U1"}, {reference: "J2", pin_number: "4"}])
+```
+
+- An entry without `pin_number` flags every unconnected pin of the part. Check
+  `skipped`: unwired power pins are left alone, since a flag would hide a missing supply
 
 ### connect_to_net
 

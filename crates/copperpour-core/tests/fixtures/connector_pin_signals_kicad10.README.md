@@ -62,3 +62,12 @@ the bare J1.6 the same `unconnected-(…)` form.
 `kicad-cli sch erc --severity-all` (10.0.8) finds 2 violations: `pin_not_connected` on J1
 pin 6 (error) and `isolated_pin_label` on `SIG_A` (warning), since that net reaches one
 pin. The flagged J1.3 is not reported.
+
+## Flags and a detour, checked with KiCad 10.0.9 and 11.0.0-rc1
+
+`batch_add_no_connect` with `pins: [{"reference": "J1"}]` adds one flag, on J1.6. The
+netlist is unchanged and ERC drops J1.6's `pin_not_connected`, keeping `isolated_pin_label`.
+
+`connect_pins` J2.3 -> J2.6 with `detour: true` goes round J2.4 and J2.2 on x = 110.49,
+crossing their wires. The netlist joins J2.3 and J2.6 and changes no other net. ERC adds
+`no_connect_connected`, since both pins carry a flag.

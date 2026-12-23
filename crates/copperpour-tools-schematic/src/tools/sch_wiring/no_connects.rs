@@ -2,11 +2,19 @@
 
 use super::common::invalid_field;
 use super::common::stale_item;
+use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::{ToolContext, get_path, require_array, require_f64};
+use crate::tools::sch_analysis::ORPHAN_TOLERANCE;
+use crate::tools::sch_components::malformed_schematic_error;
+use crate::tools::sch_connectivity::{ConnectivityIndex, PlacedPin, coincident};
+use crate::tools::{
+    PlacedPins, ToolContext, get_path, load_schematic_or_refusal, placed_pins_or_unresolved,
+    replace_if_unchanged, require_array, require_f64, unresolved_symbols_reason,
+};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     parser::parse_sexp,
+    schematic::{extract_all_net_labels, extract_buses, extract_wires},
     writer::{
         SexpEdit, apply_edits, find_balanced_block, find_block_starts,
         find_block_with_leading_whitespace, read_consistent, write_atomic_if_unchanged,
@@ -41,15 +49,31 @@ pub(super) async fn handle_batch_add_no_connect(
     _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
+    if !args["pins"].is_null() {
+        return flag_pins(args, &sch_path);
+    }
     let positions = match require_array(args, "positions") {
-        Ok(a) => a.clone(),
+        Ok(a) => a,
         Err(e) => return Ok(e),
     };
 
     let mut sch = cse::Schematic::load(&sch_path)?;
-    let mut added: Vec<serde_json::Value> = Vec::new();
-    let mut errors: Vec<String> = Vec::new();
+    let (added, errors) = flag_positions(&mut sch, positions);
+    sch.overwrite()?;
 
+    Ok(CallToolResult::json(&json!({
+        "added_count": added.len(),
+        "added": added,
+        "errors": errors
+    })))
+}
+
+fn flag_positions(
+    sch: &mut cse::Schematic,
+    positions: &[serde_json::Value],
+) -> (Vec<serde_json::Value>, Vec<String>) {
+    let mut added = Vec::new();
+    let mut errors = Vec::new();
     for (i, p) in positions.iter().enumerate() {
         match (p["x"].as_f64(), p["y"].as_f64()) {
             (Some(x), Some(y)) => {
@@ -59,13 +83,176 @@ pub(super) async fn handle_batch_add_no_connect(
             _ => errors.push(format!("Position {i}: needs numeric x and y")),
         }
     }
-    sch.overwrite()?;
+    (added, errors)
+}
 
+/// `batch_add_no_connect` with `pins`: flag the named pins, or every pin of a
+/// part that nothing is attached to.
+fn flag_pins(
+    args: &serde_json::Value,
+    sch_path: &std::path::Path,
+) -> anyhow::Result<CallToolResult> {
+    const OPERATION: &str = "batch_add_no_connect";
+    let entries = match require_array(args, "pins") {
+        Ok(a) => a,
+        Err(e) => return Ok(e),
+    };
+    let positions = match &args["positions"] {
+        serde_json::Value::Null => &[][..],
+        _ => match require_array(args, "positions") {
+            Ok(a) => a,
+            Err(e) => return Ok(e),
+        },
+    };
+    let (source, tree, mut sch) = match load_schematic_or_refusal(sch_path)? {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
+    // A symbol whose pins are unknown could be what a bare pin touches.
+    if let Err(unresolved) = placed_pins_or_unresolved(&tree) {
+        return Ok(malformed_schematic_error(
+            sch_path,
+            unresolved_symbols_reason("tell which pins are unconnected", &unresolved),
+        ));
+    }
+    let (wires, buses) = (extract_wires(&tree), extract_buses(&tree));
+    let labels = extract_all_net_labels(&tree);
+    let index = ConnectivityIndex::build(&tree, &wires, &buses, &labels, ORPHAN_TOLERANCE);
+    // KiCad joins a hidden power input to the net of its name with nothing drawn.
+    let connected = |placed: &PlacedPin| {
+        index.attaches_pin(placed.at.0, placed.at.1)
+            || (placed.pin.hidden && placed.pin.electrical_type == "power_in")
+    };
+
+    let (mut added, mut errors) = flag_positions(&mut sch, positions);
+    let (mut skipped, mut already_present) = (Vec::new(), 0);
+    let named = PlacedPins::new(&tree);
+    for (i, entry) in entries.iter().enumerate() {
+        let (reference, number) = match pin_entry(entry) {
+            Ok(entry) => entry,
+            Err(reason) => {
+                errors.push(format!("pins[{i}]: {reason}"));
+                continue;
+            }
+        };
+        let targets: Vec<&PlacedPin> = match number {
+            Some(number) => {
+                if let Err(refusal) = named.resolve(reference, number) {
+                    errors.push(refusal.describe());
+                    continue;
+                }
+                let pin = index
+                    .placed_pins()
+                    .iter()
+                    .find(|placed| placed.reference == reference && placed.pin.number == number);
+                if pin.is_some_and(connected) {
+                    errors.push(format!("{reference} pin {number}: already connected"));
+                    continue;
+                }
+                pin.into_iter().collect()
+            }
+            None => {
+                let part: Vec<_> = index
+                    .placed_pins()
+                    .iter()
+                    .filter(|placed| placed.reference == reference)
+                    .collect();
+                if part.is_empty() {
+                    errors.push(format!("{reference}: no placed pin has this reference"));
+                    continue;
+                }
+                if part.iter().any(|a| {
+                    part.iter()
+                        .any(|b| a.symbol_index != b.symbol_index && a.unit == b.unit)
+                }) {
+                    errors.push(format!(
+                        "{reference}: more than one placed part has this reference"
+                    ));
+                    continue;
+                }
+                part.into_iter()
+                    .filter(|placed| placed.pin.electrical_type != "no_connect")
+                    .filter(|placed| !connected(placed))
+                    .collect()
+            }
+        };
+        for placed in targets {
+            let (x, y) = placed.at;
+            let mut item = json!({
+                "reference": reference, "pin_number": placed.pin.number, "x": x, "y": y
+            });
+            if sch
+                .no_connects
+                .iter()
+                .any(|flag| coincident((flag.x, flag.y), (x, y)))
+            {
+                already_present += 1;
+                continue;
+            }
+            // A flag on an unwired power pin silences the ERC errors for a missing
+            // supply. A pin on a wire with no dot is unconnected to KiCad 10, where
+            // a flag silences that error, and connected to KiCad 11.
+            let reason = match placed.pin.electrical_type.as_str() {
+                _ if number.is_some() => None,
+                "power_in" | "power_out" => Some("unwired power pin"),
+                _ if index.on_wire(x, y) => Some("on a wire with no junction dot"),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                item["reason"] = json!(reason);
+                skipped.push(item);
+                continue;
+            }
+            sch.add_no_connect(x, y);
+            added.push(item);
+        }
+    }
+
+    let nothing_done = added.is_empty() && already_present == 0 && skipped.is_empty();
+    if nothing_done && !errors.is_empty() {
+        let message = format!("{OPERATION} flagged no pin: {}", errors.join("; "));
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::PlanBlocked {
+                operation: OPERATION.into(),
+                reasons: errors,
+            },
+            message,
+        ));
+    }
+    if !added.is_empty() {
+        let refusal =
+            replace_if_unchanged(sch_path, "schematic", OPERATION, &source, sch.to_source())?;
+        if let Some(refusal) = refusal {
+            return Ok(refusal);
+        }
+    }
     Ok(CallToolResult::json(&json!({
         "added_count": added.len(),
         "added": added,
+        "already_present": already_present,
+        "skipped": skipped,
         "errors": errors
     })))
+}
+
+/// The reference and pin number a `pins` entry gives. A misspelled or non-string
+/// `pin_number` is refused: read as left out, it would flag the whole part.
+fn pin_entry(entry: &serde_json::Value) -> Result<(&str, Option<&str>), String> {
+    let known = |key: &String| ["reference", "pin_number"].contains(&key.as_str());
+    if let Some(key) = entry
+        .as_object()
+        .and_then(|fields| fields.keys().find(|key| !known(key)))
+    {
+        return Err(format!("unknown field '{key}'"));
+    }
+    let reference = entry["reference"].as_str().ok_or("needs a reference")?;
+    match entry.get("pin_number") {
+        None => Ok((reference, None)),
+        Some(number) => match number.as_str() {
+            Some(number) => Ok((reference, Some(number))),
+            None => Err("pin_number must be a string".into()),
+        },
+    }
 }
 
 pub(super) async fn handle_delete_no_connect(
@@ -184,5 +371,7 @@ pub(super) async fn handle_batch_delete_no_connect(
 
 #[cfg(test)]
 mod batch_no_connect_tests;
+#[cfg(test)]
+mod flag_pins_tests;
 #[cfg(test)]
 mod no_connect_delete_tests;

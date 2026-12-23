@@ -28,6 +28,10 @@ pub(super) async fn handle_batch_connect_pins(
         Ok(values) => values.clone(),
         Err(error) => return Ok(error),
     };
+    let detour = match crate::tools::opt_bool(args, "detour") {
+        Ok(value) => value,
+        Err(error) => return Ok(error),
+    };
 
     // An unreadable sheet is a typed refusal naming it, not the dispatch
     // fallback `handler_error` an unclassified `?` gets (#1459), through
@@ -69,27 +73,34 @@ pub(super) async fn handle_batch_connect_pins(
     // still land, as an unresolved pin's do.
     let mut new_content = content;
     let mut staged = tree;
-    let mut connected = 0;
+    let mut routes = Vec::new();
+    let mut hint = None;
     let mut already_connected = Vec::new();
     let instance_paths = std::cell::OnceCell::new();
     for (pair, from, to) in &resolved {
-        match route_between_pins(&new_content, &staged, from, to, || {
+        match route_between_pins(&new_content, &staged, from, to, detour, || {
             instance_paths
                 .get_or_init(|| contact_instance_paths(&sch_path, &staged))
                 .as_deref()
         })? {
             Ok(PinRoute::Drawn(routed)) => {
                 staged = parse_sexp(&routed.content)?;
+                let mut route = routed.report();
+                route["pair"] = json!(pair);
+                routes.push(route);
                 new_content = routed.content;
-                connected += 1;
             }
             Ok(PinRoute::AlreadyConnected { x, y }) => {
                 already_connected.push(json!({"pair": pair, "x": x, "y": y}));
             }
-            Err(refusal) => errors.push(format!("{pair}: {}", refusal.reasons().join("; "))),
+            Err(refusal) => {
+                hint = hint.or(refusal.detour_hint());
+                errors.push(format!("{pair}: {}", refusal.reasons().join("; ")));
+            }
         }
     }
 
+    let connected = routes.len();
     if connected > 0 {
         write_atomic_if_unchanged(&sch_path, &expected, &new_content)?;
     }
@@ -105,6 +116,12 @@ pub(super) async fn handle_batch_connect_pins(
         "already_connected": already_connected,
         "errors": errors
     });
+    if connected > 0 {
+        body["routes"] = json!(routes);
+    }
+    if let Some(hint) = hint {
+        body["hint"] = json!(hint);
+    }
     if is_error {
         body["message"] = json!("batch_connect_pins connected no pin");
         body["error"] = json!(ToolErrorKind::PlanBlocked {

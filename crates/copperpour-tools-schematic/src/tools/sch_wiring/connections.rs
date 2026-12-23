@@ -16,8 +16,8 @@ use crate::mcp::protocol::CallToolResult;
 use crate::outcome::{self, OutcomeStatus};
 use crate::tools::sch_connectivity::schematic_pin_endpoint;
 use crate::tools::{
-    NamedPin, PlacedPins, StubDirection, ToolContext, get_path, opt_f64, opt_str, require_f64,
-    require_str,
+    NamedPin, PlacedPins, StubDirection, ToolContext, get_path, opt_bool, opt_f64, opt_str,
+    require_f64, require_str,
 };
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
@@ -357,6 +357,10 @@ pub(super) async fn handle_connect_pins(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
+    let detour = match opt_bool(args, "detour") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
 
     let target = sch_path.display().to_string();
     let refused = |result| outcome::refused_before_write(result, &target, 1);
@@ -403,7 +407,7 @@ pub(super) async fn handle_connect_pins(
     };
     // Route wire(s) between the two pin endpoints
     let instance_paths = std::cell::OnceCell::new();
-    let routed = match route_between_pins(&content, &tree, &from, &to, || {
+    let routed = match route_between_pins(&content, &tree, &from, &to, detour, || {
         instance_paths
             .get_or_init(|| contact_instance_paths(&sch_path, &tree))
             .as_deref()
@@ -415,7 +419,10 @@ pub(super) async fn handle_connect_pins(
                 "saved_file",
             ));
         }
-        Ok(Err(refusal)) => return Ok(refused(refusal.result(OPERATION))),
+        Ok(Err(refusal)) => {
+            let hint = refusal.detour_hint();
+            return Ok(refused(refusal.result(OPERATION, hint)));
+        }
         Err(error) => return Ok(refused(connect_pins_legacy_error(error))),
     };
 
@@ -447,16 +454,12 @@ pub(super) async fn handle_connect_pins(
 
     let (x1, y1) = routed.path[0];
     let (x2, y2) = *routed.path.last().expect("a drawn route has an endpoint");
-    Ok(complete(
-        json!({
-            "connected": {
-                "from": { "ref": ref1, "pin": pin1, "x": x1, "y": y1 },
-                "to":   { "ref": ref2, "pin": pin2, "x": x2, "y": y2 }
-            },
-            "path": routed.path
-        }),
-        "saved_file_readback",
-    ))
+    let mut body = routed.report();
+    body["connected"] = json!({
+        "from": { "ref": ref1, "pin": pin1, "x": x1, "y": y1 },
+        "to":   { "ref": ref2, "pin": pin2, "x": x2, "y": y2 }
+    });
+    Ok(complete(body, "saved_file_readback"))
 }
 
 // Keep the served error for failures that previously reached dispatch unclassified.
@@ -498,7 +501,7 @@ pub(super) async fn handle_add_schematic_connection(
     };
     let routed = match route_between(&content, x1, y1, x2, y2)? {
         Ok(routed) => routed,
-        Err(refusal) => return Ok(refusal.result("add_schematic_connection")),
+        Err(refusal) => return Ok(refusal.result("add_schematic_connection", None)),
     };
 
     write_atomic_if_unchanged(&sch_path, &content, &routed.content)?;
