@@ -11,7 +11,7 @@ use super::pcb_routing_items::{
 use super::pcb_via_positions::uncertain;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{BoardAccess, ToolContext, ToolDef, invalid_arg};
+use crate::tools::{BoardAccess, BoundedList, ToolContext, ToolDef, invalid_arg, response_limit};
 use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi::common::types::{DocumentSpecifier, LockedState};
 use serde_json::{Value, json};
@@ -25,13 +25,16 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     properties["board"] = json!({"type": "string",
         "description": "Path of the .kicad_pcb KiCad holds open"});
     properties["locked"] = json!({"type": "boolean", "description": "true locks, false unlocks"});
+    properties["limit"] = json!({"type": "integer", "minimum": 0, "default": 50,
+        "description": "Most changed UUIDs listed; the plan and its revision stay whole"});
     tool!(
         "set_routing_lock",
         "Lock or unlock existing tracks, arcs and vias on the board open in KiCad, in one live \
          commit and undo step. Select them by `uuids`, by `nets` (every routing item on those \
          nets), or with `all: true`; `item_types` narrows the selection to track, arc and/or \
          via. `locked` is the state to set. Items already in that state are left alone and \
-         counted; requested nets with no routing are named. A UUID that is not a track, arc or \
+         counted; requested nets with no routing are named. `changed_uuids` lists the first \
+         `limit` changed items, `changed_count` all of them. A UUID that is not a track, arc or \
          via of the requested kinds refuses the request (plan_blocked). Dry run by default; \
          apply requires its expected_plan_revision, and a board changed since the dry run is \
          stale_target, as is one whose selector, item_types or locked differs. Every changed \
@@ -62,6 +65,7 @@ struct Request {
     picked: Picked,
     dry: bool,
     expected: Option<String>,
+    limit: usize,
 }
 
 fn parse(args: &Value) -> Refusal<Request> {
@@ -70,11 +74,13 @@ fn parse(args: &Value) -> Refusal<Request> {
         .ok_or_else(|| invalid_arg("locked", "must be true or false"))?;
     let picked = parse_picked(args)?;
     let (dry, expected) = parse_mode(args)?;
+    let limit = response_limit(args, 50)?;
     Ok(Request {
         locked,
         picked,
         dry,
         expected,
+        limit,
     })
 }
 
@@ -120,6 +126,10 @@ fn apply(
         .iter()
         .map(|(id, item)| (id.clone(), item.with_locked(target)))
         .collect();
+    // Only the list is bounded: the revision above and the commit below take
+    // every selected item.
+    let changed_ids: Vec<_> = after.keys().collect();
+    let listed = BoundedList::new(&changed_ids, request.limit);
     let summary = |dry_run: bool, source: &str| {
         json!({
             "dry_run": dry_run,
@@ -127,7 +137,9 @@ fn apply(
             "plan_revision": rev,
             "changed_count": after.len(),
             "changed": counts(&after),
-            "changed_uuids": after.keys().collect::<Vec<_>>(),
+            "changed_shown": listed.shown,
+            "changed_truncated": listed.truncated,
+            "changed_uuids": listed.items,
             "already_in_state_count": unchanged.len(),
             "nets_without_routing": nets_without_routing,
             "source": source,
