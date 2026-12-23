@@ -2,7 +2,8 @@
 
 The `zone_stitching_footprint_keepout_kicad10` board (see its README) with the rule area
 that footprint MK1 owns locked. `footprint_groups_tests.rs` uses it to require that the
-check the live footprint edits run names MK1, as KiCad's API update unlocks the zone.
+check the live footprint edits run names MK1, as KiCad's API update unlocks the zone, and
+`pcb_sync/tests/footprints.rs` that `update_pcb_from_schematic` refuses to update it.
 
 ## What is on it
 

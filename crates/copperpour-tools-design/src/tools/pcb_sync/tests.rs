@@ -3251,6 +3251,17 @@ const POINT_OWNER_BOARD: &str =
     include_str!("../../../../copperpour-core/tests/fixtures/issue_240.kicad_pcb");
 const OWNS_A_POINT: &str = "83a1c1ab-7932-487b-8ebc-9a7a98d9cd20";
 
+/// Two boards KiCad 10.0.8 wrote, alike but for the lock on the rule area
+/// that MK1 owns (#1832). MK1 owns no group, point or variant.
+/// Provenance in `tests/fixtures/footprint_locked_rule_area_kicad10.README.md`.
+const LOCKED_ZONE_BOARD: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/footprint_locked_rule_area_kicad10.kicad_pcb"
+);
+const UNLOCKED_ZONE_BOARD: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb"
+);
+const OWNS_A_ZONE: &str = "b1c73677-f1cc-49f8-bfbb-13cd35e22c99";
+
 /// U2's point, as KiCad 10.0.8's item read of the same board lists it.
 fn owned_point() -> prost_types::Any {
     use copperpour_ipc::proto::kiapi;
