@@ -239,6 +239,88 @@ mod tests {
         );
     }
 
+    /// KiCad 11.0.0-rc1's own save of a project
+    /// (`silk_line_width_kicad11.README.md`).
+    const KICAD_11_PROJECT: &str =
+        include_str!("../../tests/fixtures/silk_line_width_kicad11.kicad_pro");
+
+    /// Either name of the renamed check is written under the one the file's
+    /// KiCad reads, and nothing else changes (#1553).
+    #[tokio::test]
+    async fn the_text_thickness_check_is_written_under_the_files_own_name() {
+        for (text, key, previous) in [
+            (KICAD_PROJECT, "text_thickness", "warning"),
+            (KICAD_11_PROJECT, "line_width", "error"),
+        ] {
+            for name in ["text_thickness", "line_width"] {
+                let (_dir, pro) = project(true).await;
+                std::fs::write(&pro, text).unwrap();
+                let mut expected = read_json(&pro);
+                let body = call(json!({ "project": pro, "severities": { name: "ignore" } })).await;
+                assert_ne!(body["is_error"], true, "{body}");
+                let mut reply = json!({ "previous": previous, "current": "ignore" });
+                if name != key {
+                    reply["key"] = json!(key);
+                }
+                assert_eq!(body["severities"], json!({ name: reply }));
+                expected["board"]["design_settings"]["rule_severities"][key] = json!("ignore");
+                assert_eq!(read_json(&pro), expected, "{name} in a file with {key}");
+            }
+        }
+    }
+
+    /// KiCad 11 migrates the old name only in a section with a version (#1553).
+    #[tokio::test]
+    async fn the_old_name_in_an_empty_section_gets_kicad_10s_version() {
+        let (_dir, pro) = project(false).await;
+        let mut settings = read_json(&pro);
+        let severities = json!({ "text_thickness": "error" });
+        let versioned = json!({ "meta": { "version": 2 }, "rule_severities": severities });
+        for (before, changed) in [
+            (json!({}), true),
+            // The severity is already there, and KiCad 11 does not read it.
+            (json!({ "rule_severities": severities }), true),
+            (versioned.clone(), false),
+        ] {
+            settings["board"]["design_settings"] = before;
+            std::fs::write(&pro, settings.to_string()).unwrap();
+            let body =
+                call(json!({ "project": pro, "severities": { "line_width": "error" } })).await;
+            assert_eq!(body["changed"], changed, "{body}");
+            assert_eq!(read_json(&pro)["board"]["design_settings"], versioned);
+        }
+    }
+
+    /// A KiCad 11 file has the check even where it names no severity for it.
+    #[tokio::test]
+    async fn the_new_name_is_known_in_a_kicad_11_file_that_does_not_list_it() {
+        for name in ["text_thickness", "line_width"] {
+            let (_dir, pro) = project(false).await;
+            let mut settings = read_json(&pro);
+            settings["board"]["design_settings"] = json!({ "meta": { "version": 4 } });
+            std::fs::write(&pro, settings.to_string()).unwrap();
+            let body = call(json!({ "project": pro, "severities": { name: "error" } })).await;
+            assert_eq!(body["changed"], true, "{body}");
+            assert_eq!(
+                read_json(&pro)["board"]["design_settings"],
+                json!({ "meta": { "version": 4 }, "rule_severities": { "line_width": "error" } })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn both_names_of_one_check_are_refused() {
+        let (_dir, pro) = project(true).await;
+        let body = call(json!({
+            "project": pro,
+            "severities": { "text_thickness": "ignore", "line_width": "error" }
+        }))
+        .await;
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "severities", "{body}");
+        assert_eq!(std::fs::read_to_string(&pro).unwrap(), KICAD_PROJECT);
+    }
+
     #[tokio::test]
     async fn a_project_file_of_another_shape_is_refused_and_left_alone() {
         let (_dir, pro) = project(true).await;

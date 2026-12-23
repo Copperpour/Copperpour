@@ -722,9 +722,10 @@ pub(super) fn plan_updates(
     // closing point counts, #1288; v4: custom primitives mirrored on the back
     // and their layer not compared, #1180; v5: child lock flags ignored when
     // comparing library definitions, #1569; v6: custom pads of older files
-    // compared at 90° spokes, #1764). A revision from one cannot authorize
-    // this one.
-    hasher.update(b"footprint-refresh-plan-v6\0");
+    // compared at 90° spokes, #1764; v7: rectangle corners compared in either
+    // order and texts within KiCad 11's rounding, #1755). A revision from one
+    // cannot authorize this one.
+    hasher.update(b"footprint-refresh-plan-v7\0");
     hasher.update(serde_json::to_vec(filters).expect("filters serialize"));
     hasher.update(stack.count().to_le_bytes());
     let mut changes = Vec::new();

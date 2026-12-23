@@ -2,9 +2,9 @@
 //! flipping, deleting, arraying, aligning, and duplicating PCB footprints.
 
 use super::closed_board::{
-    ClosedBoardError, FootprintPlacementUpdate, board_contains_reference, board_zone_frame,
-    closed_board_dry_run, closed_board_flip_dry_run, read_closed_board,
-    set_closed_board_footprint_side, update_closed_board_footprint, update_closed_board_footprints,
+    ClosedBoardError, FootprintPlacementUpdate, board_contains_reference, closed_board_dry_run,
+    closed_board_flip_dry_run, read_closed_board, set_closed_board_footprint_side,
+    update_closed_board_footprint, update_closed_board_footprints,
 };
 use super::edit::{ambiguous_footprint_result, optional_kiid};
 use super::footprint_data::{
@@ -310,11 +310,11 @@ pub(super) async fn handle_place_component(
                 Ok(false) => {}
                 Err(error) => return error.into_result(&board),
             }
-            let frame = match read_closed_board(&board) {
-                Ok(content) => board_zone_frame(&content),
+            let content = match read_closed_board(&board) {
+                Ok(content) => content,
                 Err(error) => return error.into_result(&board),
             };
-            if let Err(error) = prepared.file_block(frame) {
+            if let Err(error) = prepared.file_block(&content) {
                 let reason = format!("{error:#}");
                 return Ok(CallToolResult::error_kind(
                     crate::mcp::error::ToolErrorKind::PlanBlocked {
@@ -1005,10 +1005,98 @@ pub(super) async fn handle_delete_component(
         return Ok(crate::tools::invalid_arg("reference", "must not be empty"));
     }
 
+    let board = get_path(args, "board")?;
     let ref_ipc = reference.clone();
-    ipc!(ctx, args, |c, document| c
-        .delete_footprint_in(document, &ref_ipc));
-    Ok(CallToolResult::json(&json!({ "deleted": reference })))
+    Ok(
+        match with_bound_board_ipc_classified(ctx, &board, move |c, document| {
+            c.delete_footprint_in(document, &ref_ipc)
+        })
+        .await?
+        {
+            Ok(BoardBinding::Bound(())) => CallToolResult::json(&json!({ "deleted": reference })),
+            Ok(BoardBinding::Unserved { absence, message }) => {
+                crate::tools::ipc_unserved_result(absence, &message)
+            }
+            Err(failure) => delete_failure_result(&reference, failure),
+        },
+    )
+}
+
+/// The result for a failed `delete_component`. A refusal Copperpour made, or
+/// one KiCad stated for this footprint, is typed as such, with nothing
+/// applied: the call sends one delete of one item. Every other failure keeps
+/// the shared classification.
+fn delete_failure_result(reference: &str, failure: copperpour_ipc::IpcFailure) -> CallToolResult {
+    use crate::mcp::error::ToolErrorKind;
+    use copperpour_ipc::IpcFailure;
+    use copperpour_ipc::client::{ItemRejection, ItemRejectionRollback};
+    use copperpour_ipc::proto::kiapi::common::commands::ItemDeletionStatus;
+
+    const TOOL: &str = "delete_component";
+    if crate::tools::unready_status(&failure).is_some() {
+        return crate::tools::ipc_failure_result(failure);
+    }
+    let message = failure.message().to_string();
+    let mut recovery = crate::tools::ipc_recovery::for_ipc_failure(&failure);
+    let blocked = || ToolErrorKind::PlanBlocked {
+        operation: TOOL.to_string(),
+        reasons: vec![message.clone()],
+    };
+    let kind = match &failure {
+        IpcFailure::Preflight(refusal) => {
+            let kind =
+                crate::tools::pcb_board::preflight_refusal_kind(TOOL, refusal, |_, field| {
+                    field.to_string()
+                });
+            return CallToolResult::error_kind_with_recovery(kind, message, recovery);
+        }
+        IpcFailure::ItemRejected {
+            rejection,
+            rollback: ItemRejectionRollback::NotEstablished,
+            ..
+        } => match rejection.as_ref() {
+            ItemRejection::Delete { rejected_items, .. }
+                if rejected_items
+                    .iter()
+                    .any(|item| item.status == ItemDeletionStatus::IdsNonexistent) =>
+            {
+                ToolErrorKind::StaleTarget {
+                    target: reference.to_string(),
+                    reason: message.clone(),
+                }
+            }
+            _ => blocked(),
+        },
+        // Statuses KiCad gives instead of handling the request. `AS_TIMEOUT`
+        // and `AS_UNKNOWN` do not say that.
+        IpcFailure::Rejected {
+            status: Some(status),
+            ..
+        } if matches!(
+            status.as_str(),
+            "AS_BAD_REQUEST"
+                | "AS_UNHANDLED"
+                | "AS_UNIMPLEMENTED"
+                | "AS_TOKEN_MISMATCH"
+                | "IRS_DOCUMENT_NOT_FOUND"
+        ) =>
+        {
+            blocked()
+        }
+        _ => return crate::tools::ipc_failure_result(failure),
+    };
+    recovery.observed = format!("KiCad refused to delete footprint '{reference}'.");
+    recovery.mutation_outcome = "none".to_string();
+    recovery.retry_prerequisites =
+        vec!["Address KiCad's reason, or list the board's footprints again.".to_string()];
+    recovery.next_steps = vec![crate::mcp::error::RecoveryStep {
+        actor: "agent".to_string(),
+        action: "List the live board's footprints to see whether this one is still there. \
+                 Nothing was applied by this call."
+            .to_string(),
+        tool: Some("get_component_list".to_string()),
+    }];
+    CallToolResult::error_kind_with_recovery(kind, message, recovery)
 }
 
 pub(super) async fn handle_place_array(

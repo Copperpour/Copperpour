@@ -3,10 +3,12 @@
 //! never replaced with saved state, and the file is the last save, so it can
 //! disagree with an open editor's unsaved edits.
 
+use super::page::paper_is_portrait;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::board_source::{self, BoardSource};
 use crate::tools::{ToolContext, get_path};
+use copperpour_ipc::client::ApiStatusError;
 use copperpour_sexp::parser::{SexpNode, parse_sexp};
 use serde_json::json;
 
@@ -46,6 +48,56 @@ pub(super) fn paper_size_mm(tree: &SexpNode) -> Option<(f64, f64)> {
     Some((paper.get_f64(2)?, paper.get_f64(3)?))
 }
 
+/// The page a board is drawn on, read the same way whichever source gave it.
+struct BoardPage {
+    paper: String,
+    /// Width and height in millimetres of a custom `User` size.
+    size_mm: Option<(f64, f64)>,
+    portrait: bool,
+}
+
+impl BoardPage {
+    fn saved(tree: &SexpNode) -> Self {
+        Self {
+            paper: paper_name(tree),
+            size_mm: paper_size_mm(tree),
+            portrait: paper_is_portrait(tree),
+        }
+    }
+
+    /// The page KiCad holds, or `None` from a KiCad without the command
+    /// (KiCad 10). Any other failure is the caller's to report (#468).
+    fn live(
+        client: &copperpour_ipc::client::KiCadIpcClient,
+        document: copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
+    ) -> anyhow::Result<Option<Self>> {
+        match client.get_page_settings_in(document) {
+            Ok(page) => Ok(Some(Self {
+                paper: page.paper.to_string(),
+                size_mm: page.user_size.map(|size| (size.x, size.y)),
+                portrait: page.portrait,
+            })),
+            Err(error)
+                if ApiStatusError::from_error(&error)
+                    .is_some_and(ApiStatusError::is_unsupported) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Report `page` in `body`: every field is null when no source could give it.
+fn insert_page(body: &mut serde_json::Value, page: Option<&BoardPage>) {
+    body["paper"] = json!(page.map(|page| &page.paper));
+    body["paper_size_mm"] = json!(
+        page.and_then(|page| page.size_mm)
+            .map(|(width, height)| json!({"width": width, "height": height}))
+    );
+    body["portrait"] = json!(page.map(|page| page.portrait));
+}
+
 pub(super) async fn handle_get_board_info(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
@@ -72,10 +124,11 @@ pub(super) async fn handle_get_board_info(
                 // The tool description promises a count without it and the file
                 // path already excludes it (copperpour_sexp::net::count_distinct_nets),
                 // so a board with nothing wired must not read as one net.
-                c.get_nets_in(document)?
+                c.get_nets_in(document.clone())?
                     .iter()
                     .filter(|net| net.netcode != 0)
                     .count(),
+                BoardPage::live(c, document)?,
             ))
         },
     )
@@ -83,36 +136,35 @@ pub(super) async fn handle_get_board_info(
     let saved = match observation {
         board_source::BoardRead::Refused(refusal) => return Ok(refusal),
         board_source::BoardRead::Saved(why) => why,
-        board_source::BoardRead::Live((title_block, enabled, nets)) => {
-            // Paper always comes from the file — KiCad's API exposes no page
-            // settings — through the same parsed-tree helpers the file path uses,
-            // so a custom User size reports its dimensions on both paths (#219).
-            let paper_tree = parsed_board(&board_path);
+        board_source::BoardRead::Live((title_block, enabled, nets, live_page)) => {
+            let (page, page_source) = match live_page {
+                Some(page) => (Some(page), board_source::FROM_IPC),
+                // KiCad 10's API has no page settings, so the file answers.
+                None => match parsed_board(&board_path) {
+                    Some(tree) => (
+                        Some(BoardPage::saved(&tree)),
+                        board_source::FROM_SAVED_BOARD,
+                    ),
+                    None => (None, board_source::FROM_UNAVAILABLE),
+                },
+            };
             let mut body = json!({
                 "file": board_path.display().to_string(),
                 "title": title_block.title,
                 "date": title_block.date,
                 "revision": title_block.revision,
                 "company": title_block.company,
-                "paper": paper_tree.as_ref().map(paper_name),
-                "paper_size_mm": paper_tree
-                    .as_ref()
-                    .and_then(paper_size_mm)
-                    .map(|(w, h)| json!({"width": w, "height": h})),
                 "layer_count": enabled.layers.len(),
                 "copper_layer_count": enabled.copper_layer_count,
                 "net_count": nets,
                 "source": "ipc"
             });
+            insert_page(&mut body, page.as_ref());
             board_source::provenance(
                 &mut body,
                 json!({
                     "metadata": board_source::FROM_IPC,
-                    "paper": if paper_tree.is_some() {
-                        board_source::FROM_SAVED_BOARD
-                    } else {
-                        board_source::FROM_UNAVAILABLE
-                    },
+                    "paper": page_source,
                 }),
                 board_source::live_evidence(),
             );
@@ -161,7 +213,6 @@ pub(super) async fn handle_get_board_info(
     let layer_count = copperpour_sexp::layers::layers(&tree).len();
     // Shared with validate_for_manufacturing and estimate_cost (#461).
     let copper_layer_count = copperpour_sexp::layers::copper_layer_count(&tree);
-    let paper = paper_name(&tree);
 
     // Not find_all("net"): that counts only direct children of (kicad_pcb …),
     // i.e. the top-level net table — which KiCad 10 does not write at all, so
@@ -172,14 +223,12 @@ pub(super) async fn handle_get_board_info(
     let mut body = json!({
         "file": board_path.display().to_string(),
         "title": title, "date": date, "revision": rev, "company": company,
-        "paper": paper,
-        "paper_size_mm": paper_size_mm(&tree)
-            .map(|(w, h)| json!({"width": w, "height": h})),
         "layer_count": layer_count,
         "copper_layer_count": copper_layer_count,
         "net_count": net_count,
         "source": "file"
     });
+    insert_page(&mut body, Some(&BoardPage::saved(&tree)));
     board_source::provenance(
         &mut body,
         json!({

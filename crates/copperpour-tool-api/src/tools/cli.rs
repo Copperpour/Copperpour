@@ -453,6 +453,27 @@ pub struct CliExitError {
     diagnostics: String,
 }
 
+impl CliExitError {
+    /// Whether a plot failed because kicad-cli knows none of `layers`.
+    ///
+    /// `PCBNEW_JOBS_HANDLER::convertLayerArg` names each unknown layer, and the
+    /// job then returns `ERR_ARGS` when no layer is left. KiCad translates
+    /// those messages, so this looks for the names. A command line that
+    /// kicad-cli's argument parser refuses also exits with 1, but prints its
+    /// usage, which is not translated.
+    pub fn knows_none_of(&self, layers: &[&str]) -> bool {
+        self.code == Some(EXIT_INVALID_ARGUMENTS)
+            && !self.diagnostics.contains("Usage: ")
+            && layers
+                .iter()
+                .flat_map(|layer| layer.split(','))
+                .all(|name| self.diagnostics.contains(name.trim()))
+    }
+}
+
+/// kicad-cli's `ERR_ARGS`: it could not use its arguments.
+pub const EXIT_INVALID_ARGUMENTS: i32 = 1;
+
 /// kicad-cli's `ERR_INVALID_INPUT_FILE`: it could not load the input file.
 pub const EXIT_INVALID_INPUT_FILE: i32 = 3;
 
@@ -541,16 +562,24 @@ pub async fn upgrade_library_into(
     Ok(output.exists())
 }
 
+/// kicad-cli reported success but left no file.
+#[derive(Debug, thiserror::Error)]
+#[error("{artifact} export reported success but did not create {}", .path.display())]
+pub struct OutputNotCreatedError {
+    artifact: String,
+    path: PathBuf,
+}
+
 /// An export command returning success is necessary but not sufficient: KiCad
 /// can exit successfully without creating the path a caller asked for. Every
 /// path Copperpour reports as an artifact passes this check first (#252).
 async fn verify_nonempty_file(path: &Path, artifact: &str) -> Result<u64> {
-    let metadata = tokio::fs::metadata(path).await.with_context(|| {
-        format!(
-            "{artifact} export reported success but did not create {}",
-            path.display()
-        )
-    })?;
+    let metadata = tokio::fs::metadata(path)
+        .await
+        .with_context(|| OutputNotCreatedError {
+            artifact: artifact.to_owned(),
+            path: path.to_owned(),
+        })?;
     if !metadata.is_file() {
         anyhow::bail!(
             "{artifact} export reported success but {} is not a file",
@@ -590,6 +619,30 @@ pub struct OutputNotAFileError {
     destination: PathBuf,
 }
 
+/// The finished export could not be moved to its output path. A file already
+/// there is unchanged.
+#[derive(Debug, thiserror::Error)]
+#[error("cannot write the finished export to {}: {cause}", .destination.display())]
+pub struct OutputReplaceError {
+    destination: PathBuf,
+    cause: std::io::Error,
+}
+
+impl OutputReplaceError {
+    /// Whether another program holds the file, or its permissions forbid the
+    /// move.
+    pub fn is_held_or_denied(&self) -> bool {
+        self.cause.kind() == std::io::ErrorKind::PermissionDenied || is_held(&self.cause)
+    }
+}
+
+/// Whether another program holds the file open, on Windows. Rust has no
+/// `ErrorKind` for a sharing violation.
+pub(super) fn is_held(error: &std::io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    cfg!(windows) && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+}
+
 fn ensure_file_destination(destination: &Path, artifact: &str) -> Result<()> {
     if destination.is_dir()
         || destination
@@ -606,9 +659,38 @@ fn ensure_file_destination(destination: &Path, artifact: &str) -> Result<()> {
     Ok(())
 }
 
+/// Rename `staged` over `destination`. Windows refuses to replace a read-only
+/// file, so clear that attribute first, as deleting it would, and set it again
+/// if the rename still fails. This blocks: a cancelled call must not stop
+/// between those steps.
+fn replace_file(staged: &Path, destination: &Path) -> std::io::Result<()> {
+    let renamed = std::fs::rename(staged, destination);
+    #[cfg(windows)]
+    if let Err(error) = &renamed
+        && error.kind() == std::io::ErrorKind::PermissionDenied
+        && let Ok(metadata) = std::fs::metadata(destination)
+        && metadata.is_file()
+        && metadata.permissions().readonly()
+    {
+        let read_only = metadata.permissions();
+        let mut writable = read_only.clone();
+        #[allow(clippy::permissions_set_readonly_false)] // Windows only
+        writable.set_readonly(false);
+        std::fs::set_permissions(destination, writable)?;
+        let retried = std::fs::rename(staged, destination);
+        if retried.is_err() {
+            let _ = std::fs::set_permissions(destination, read_only);
+        }
+        return retried;
+    }
+    renamed
+}
+
 /// Publish a verified artifact without letting a stale destination stand in
 /// for output from the current command. The staging directory is a sibling of
-/// the destination, so every rename remains on the same filesystem.
+/// the destination, so the rename stays on the same filesystem and replaces a
+/// previous file in one step: until then that file is untouched, and there is
+/// no backup to lose.
 async fn publish_verified_file(staged: &Path, destination: &Path, artifact: &str) -> Result<u64> {
     ensure_file_destination(destination, artifact)?;
     let size = verify_nonempty_file(staged, artifact).await?;
@@ -616,39 +698,13 @@ async fn publish_verified_file(staged: &Path, destination: &Path, artifact: &str
         tokio::fs::create_dir_all(parent).await?;
     }
 
-    if !destination.exists() {
-        tokio::fs::rename(staged, destination).await?;
-        return Ok(size);
-    }
-
-    let file_name = destination
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("artifact");
-    let backup = staged.with_file_name(format!(".copperpour-previous-{file_name}"));
-    tokio::fs::rename(destination, &backup)
-        .await
-        .with_context(|| {
-            format!(
-                "cannot preserve the previous artifact at {} before publishing",
-                destination.display()
-            )
+    let (from, to) = (staged.to_owned(), destination.to_owned());
+    tokio::task::spawn_blocking(move || replace_file(&from, &to))
+        .await?
+        .map_err(|cause| OutputReplaceError {
+            destination: destination.to_owned(),
+            cause,
         })?;
-    if let Err(install_error) = tokio::fs::rename(staged, destination).await {
-        if let Err(restore_error) = tokio::fs::rename(&backup, destination).await {
-            anyhow::bail!(
-                "failed to publish {} ({install_error}) and restore its previous contents ({restore_error})",
-                destination.display()
-            );
-        }
-        return Err(install_error).with_context(|| {
-            format!(
-                "failed to publish verified artifact {}",
-                destination.display()
-            )
-        });
-    }
-    tokio::fs::remove_file(backup).await?;
     Ok(size)
 }
 
@@ -674,6 +730,30 @@ impl<'a> StagedSingleFile<'a> {
             path,
             destination,
             artifact,
+        })
+    }
+
+    /// [`Self::new`] for an `output` the caller chose: a directory is an
+    /// [`OutputNotAFileError`], and a staging directory that cannot be created
+    /// beside it, or a file name the filesystem refuses there, has an
+    /// [`OutputPreparationError`].
+    fn prepare(
+        output: &'a Path,
+        artifact: &'a str,
+        missing_name_context: &'static str,
+    ) -> Result<Self> {
+        ensure_file_destination(output, artifact)?;
+        let prepared = Self::new(output, artifact, missing_name_context).and_then(|staged| {
+            std::fs::File::create(&staged.path)?;
+            std::fs::remove_file(&staged.path)?;
+            Ok(staged)
+        });
+        prepared.map_err(|error| {
+            let context = OutputPreparationError {
+                output: output.to_owned(),
+                cause: format!("{error:#}"),
+            };
+            error.context(context)
         })
     }
 
@@ -2234,10 +2314,10 @@ fn schematic_pdf_args<'a>(
     args
 }
 
-/// Context attached only to failures preparing the PDF's staging directory.
+/// Context attached only to failures preparing an export's staging directory.
 #[derive(Debug, thiserror::Error)]
 #[error("cannot prepare the output directory for {}: {cause}", .output.display())]
-pub struct PdfOutputPreparationError {
+pub struct OutputPreparationError {
     output: PathBuf,
     cause: String,
 }
@@ -2253,19 +2333,11 @@ pub async fn export_schematic_pdf(
     output: &Path,
     options: &SchematicPdfOptions,
 ) -> Result<Option<RootPlot>> {
-    ensure_file_destination(output, "schematic PDF")?;
-    let staged = StagedSingleFile::new(
+    let staged = StagedSingleFile::prepare(
         output,
         "schematic PDF",
         "schematic PDF output has no file name",
-    )
-    .map_err(|error| {
-        let context = PdfOutputPreparationError {
-            output: output.to_owned(),
-            cause: format!("{error:#}"),
-        };
-        error.context(context)
-    })?;
+    )?;
     let args = schematic_pdf_args(
         staged.path.to_str().unwrap(),
         schematic.to_str().unwrap(),
@@ -2619,7 +2691,7 @@ pub async fn export_pdf(
     layers: &[&str],
     black_and_white: bool,
 ) -> Result<()> {
-    let staged = StagedSingleFile::new(output, "PCB PDF", "PCB PDF output has no file name")?;
+    let staged = StagedSingleFile::prepare(output, "PCB PDF", "PCB PDF output has no file name")?;
     let args = single_file_pcb_export_args(
         "pdf",
         staged.path.to_str().unwrap(),
@@ -2640,16 +2712,16 @@ pub async fn export_svg_pcb(
     layers: &[&str],
     black_and_white: bool,
 ) -> Result<()> {
+    let staged = StagedSingleFile::prepare(output, "PCB SVG", "PCB SVG output has no file name")?;
     let args = single_file_pcb_export_args(
         "svg",
-        output.to_str().unwrap(),
+        staged.path.to_str().unwrap(),
         layers,
         black_and_white,
         pcb.to_str().unwrap(),
     )?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_cli(cli, &args, long_timeout()).await?;
-    Ok(())
+    staged.run_and_publish(cli, &args).await
 }
 
 /// KiCAD 10: `pcb export <format> --output <path> [--no-unspecified] <input>`
@@ -4300,6 +4372,111 @@ mod artifact_verification_tests {
             "stale-but-nonempty",
             "a failed export must preserve the previous artifact"
         );
+    }
+
+    #[tokio::test]
+    async fn publishing_replaces_a_file_with_the_longest_name_and_leaves_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        // 255 bytes, the longest name common filesystems take.
+        let destination = dir.path().join(format!("{}.svg", "a".repeat(251)));
+        for content in ["first", "second"] {
+            publish_verified_bytes(&destination, content.as_bytes(), "test")
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(&destination).unwrap(), content);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_read_only_file_is_replaced_unless_another_program_holds_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("board.svg");
+        std::fs::write(&destination, "previous").unwrap();
+        let mut permissions = std::fs::metadata(&destination).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&destination, permissions).unwrap();
+
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&destination)
+            .unwrap();
+        let error = publish_verified_bytes(&destination, b"new", "test")
+            .await
+            .unwrap_err();
+        assert!(error.is::<OutputReplaceError>(), "{error:#}");
+        assert_eq!(std::fs::read_to_string(&destination).unwrap(), "previous");
+        let read_only = std::fs::metadata(&destination).unwrap().permissions();
+        assert!(read_only.readonly(), "a failed export must change nothing");
+        drop(held);
+
+        publish_verified_bytes(&destination, b"new", "test")
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&destination).unwrap(), "new");
+    }
+
+    /// A client that disconnects drops the export at whatever step it waits on.
+    #[cfg(windows)]
+    #[test]
+    fn a_cancelled_export_leaves_a_read_only_file_read_only() {
+        use std::future::Future;
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::task::Poll;
+        const FILE_SHARE_READ: u32 = 1;
+
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("staged.svg");
+        let destination = dir.path().join("board.svg");
+        std::fs::write(&staged, "new").unwrap();
+        std::fs::write(&destination, "previous").unwrap();
+        let mut permissions = std::fs::metadata(&destination).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&destination, permissions.clone()).unwrap();
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&destination)
+            .unwrap();
+
+        let mut finished = false;
+        for polls_allowed in 1..=20 {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            finished = runtime.block_on(async {
+                let mut publish =
+                    std::pin::pin!(publish_verified_file(&staged, &destination, "test"));
+                let mut polls = 0;
+                std::future::poll_fn(|context| {
+                    polls += 1;
+                    match publish.as_mut().poll(context) {
+                        Poll::Ready(result) => {
+                            assert!(result.unwrap_err().is::<OutputReplaceError>());
+                            Poll::Ready(true)
+                        }
+                        Poll::Pending if polls == polls_allowed => Poll::Ready(false),
+                        Poll::Pending => Poll::Pending,
+                    }
+                })
+                .await
+            });
+            // Waits for a blocking step that already started.
+            drop(runtime);
+            let left = std::fs::metadata(&destination).unwrap().permissions();
+            let still_read_only = left.readonly();
+            std::fs::set_permissions(&destination, permissions.clone()).unwrap();
+            assert!(still_read_only, "cancelled after {polls_allowed} polls");
+            if finished {
+                break;
+            }
+        }
+        assert!(finished, "the export never ran to its end");
     }
 
     #[tokio::test]

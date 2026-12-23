@@ -14,6 +14,7 @@ use crate::tools::{
 use copperpour_ipc::builders::{any_is, any_type_name, nm_to_mm, pack_any};
 use copperpour_ipc::client::{
     DIFF_NODES_LIMIT, IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient, diff_nodes,
+    without_unused_rule_area_settings,
 };
 use copperpour_ipc::proto::kiapi::{
     board::types::{
@@ -1881,7 +1882,8 @@ fn shape_heads_as(was: &SexpNode, now: &SexpNode) -> SexpNode {
 /// - a moved item's block must be unchanged once its geometry ([`GEOMETRY`],
 ///   at any depth) is left out and a polygon's head where a rectangle's was
 ///   is read as the rectangle's, a turn off the axes writing a rectangle as
-///   a polygon;
+///   a polygon, and the settings a rule area does not use are left out
+///   ([`without_unused_rule_area_settings`]), which KiCad resets;
 /// - any other block must be unchanged but for a zone's fill
 ///   (`filled_polygon`), which KiCad may rebuild on the push; a group's
 ///   block among them, which KiCad writes with its members sorted.
@@ -1916,8 +1918,9 @@ fn board_text_changes(
     for id in ids_seen {
         let (was, now) = match (blocks.get(id), blocks_after.get(id)) {
             (Some(was), Some(now)) if moved.contains(id) => {
-                let was = stripped(was, &GEOMETRY);
-                let now = shape_heads_as(&was, &stripped(now, &GEOMETRY));
+                let kept = |block| without_unused_rule_area_settings(&stripped(block, &GEOMETRY));
+                let was = kept(was);
+                let now = shape_heads_as(&was, &kept(now));
                 (was, now)
             }
             (Some(was), Some(now)) => (

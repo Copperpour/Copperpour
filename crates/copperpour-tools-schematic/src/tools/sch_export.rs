@@ -7,6 +7,7 @@
 use crate::hex::sha256_hex;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
+use crate::tools::cli_refusal::{CliInput, output_name_refusal, output_refusal};
 use crate::tools::subsheet::{RootPlot, SubsheetError, subsheet_refusal};
 use crate::tools::{
     ToolContext, ToolDef, get_path, invalid_arg, placed_pins, placed_pins_by_reference,
@@ -274,9 +275,7 @@ async fn handle_render_png(
         Some(p) => std::path::PathBuf::from(p),
         None => sch_path.with_extension("png"),
     };
-    if let Some(refusal) = schematic_source_refusal(&sch_path, "render_schematic_png")
-        .or_else(|error| erc_filename_error("schematic", error))?
-    {
+    if let Some(refusal) = schematic_source_refusal(&sch_path, "render_schematic_png")? {
         return Ok(refusal);
     }
     if let Some(refusal) = png_output_refusal(&output_path) {
@@ -633,12 +632,8 @@ async fn handle_export_pdf(
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let output_path = get_path(args, "output")?;
-    if output_path.file_name().is_none() || output_path.as_os_str().as_encoded_bytes().contains(&0)
-    {
-        return Ok(invalid_arg(
-            "output",
-            "must name a PDF file and must not contain NUL",
-        ));
+    if let Some(refusal) = output_name_refusal(&output_path, "PDF") {
+        return Ok(refusal);
     }
     if let Some(refusal) = schematic_source_refusal(&sch_path, "export_schematic_pdf")? {
         return Ok(refusal);
@@ -670,47 +665,14 @@ fn schematic_source_refusal(
     path: &Path,
     operation: &str,
 ) -> std::io::Result<Option<CallToolResult>> {
-    use std::io::ErrorKind;
+    schematic_input(path, operation).open_refusal()
+}
 
-    if path.as_os_str().is_empty() {
-        return Ok(Some(invalid_arg("schematic", "must name a schematic file")));
-    }
-    let check = match std::fs::metadata(path) {
-        Ok(metadata) if !metadata.is_file() => {
-            return Ok(Some(invalid_arg(
-                "schematic",
-                format!("'{}' must name a regular file", path.display()),
-            )));
-        }
-        Ok(_) => std::fs::File::open(path).map(drop),
-        Err(error) => Err(error),
-    };
-    match check {
-        Ok(()) => Ok(None),
-        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            Ok(Some(CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(path),
-                format!(
-                    "Schematic not found: '{}': {error}. Check the path and retry.",
-                    path.display()
-                ),
-            )))
-        }
-        Err(error) if error.kind() == ErrorKind::InvalidInput => Ok(Some(invalid_arg(
-            "schematic",
-            format!(
-                "cannot open '{}': {error}. Check the path and retry.",
-                path.display()
-            ),
-        ))),
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => Ok(Some(visual_plan_blocked(
-            operation,
-            format!(
-                "Cannot read schematic '{}': {error}. Grant read access or choose a readable copy.",
-                path.display()
-            ),
-        ))),
-        Err(error) => Err(error),
+fn schematic_input<'a>(path: &'a Path, operation: &'a str) -> CliInput<'a> {
+    CliInput {
+        path,
+        field: "schematic",
+        operation,
     }
 }
 
@@ -722,38 +684,9 @@ fn pdf_export_refusal(
     schematic: &Path,
     kicad_cli: &str,
 ) -> Option<CallToolResult> {
-    use std::io::ErrorKind;
-    if let Some(error) = error.downcast_ref::<cli::OutputNotAFileError>() {
-        return Some(invalid_arg(
-            "output",
-            format!("{error}. Pass a file path such as <directory>/<name>.pdf."),
-        ));
-    }
-    if let Some(stage) = error.downcast_ref::<cli::PdfOutputPreparationError>()
-        && let Some(io) = error.downcast_ref::<std::io::Error>()
-        && matches!(
-            io.kind(),
-            ErrorKind::PermissionDenied
-                | ErrorKind::NotADirectory
-                | ErrorKind::AlreadyExists
-                | ErrorKind::ReadOnlyFilesystem
-                | ErrorKind::NotFound
-        )
-    {
-        return Some(invalid_arg(
-            "output",
-            format!("{stage}. Choose an output path in a writable directory."),
-        ));
-    }
-    if let Some(exit_error) = error.downcast_ref::<cli::CliExitError>()
-        && exit_error.code == Some(cli::EXIT_INVALID_OUTPUT_CONFLICT)
-    {
-        return Some(invalid_arg(
-            "output",
-            format!("{exit_error}. Choose an output path in a writable directory."),
-        ));
-    }
-    schematic_cli_refusal(error.as_ref(), schematic, kicad_cli, "export_schematic_pdf")
+    output_refusal(error, "pdf").or_else(|| {
+        schematic_cli_refusal(error.as_ref(), schematic, kicad_cli, "export_schematic_pdf")
+    })
 }
 
 // Match only the top-level CLI failure. ERC can wrap it in a reportable
@@ -767,34 +700,7 @@ fn schematic_cli_refusal(
     if let Some(error) = error.downcast_ref::<SubsheetError>() {
         return Some(error.to_tool_result("schematic"));
     }
-    if let Some(error) = error.downcast_ref::<cli::CliSpawnError>()
-        && error.source.kind() == std::io::ErrorKind::NotFound
-    {
-        return Some(visual_plan_blocked(
-            operation,
-            format!(
-                "kicad-cli was not found (configured as '{kicad_cli}'). Nothing was exported. \
-                 Install KiCad 10, or set kicad_cli in the Copperpour configuration to the \
-                 full path of kicad-cli, then retry."
-            ),
-        ));
-    }
-    let exit_error = error.downcast_ref::<cli::CliExitError>()?;
-    if exit_error.code == Some(cli::EXIT_INVALID_INPUT_FILE) {
-        let path = copperpour_sexp::paths::display_path(schematic);
-        let reason = exit_error.to_string();
-        return Some(CallToolResult::error_kind(
-            ToolErrorKind::MalformedFile {
-                path: path.clone(),
-                reason: reason.clone(),
-            },
-            format!(
-                "kicad-cli could not load schematic '{path}' ({reason}). Nothing was exported. \
-                 Open the schematic in KiCad 10 to see why it does not load, then retry."
-            ),
-        ));
-    }
-    None
+    schematic_input(schematic, operation).cli_refusal(error, kicad_cli)
 }
 
 async fn handle_generate_netlist(
@@ -1009,9 +915,7 @@ async fn handle_run_erc(
         Some(_) => return Ok(invalid_arg("output", "expected a string")),
     };
 
-    if let Some(refusal) = schematic_source_refusal(&sch_path, "run_erc")
-        .or_else(|error| erc_filename_error("schematic", error))?
-    {
+    if let Some(refusal) = schematic_source_refusal(&sch_path, "run_erc")? {
         return Ok(refusal);
     }
     if let Some(refusal) = under_another_top_level_sheet(&sch_path) {
@@ -1046,8 +950,7 @@ async fn handle_run_erc(
     }
 
     if let Some(output) = output
-        && let Some(refusal) =
-            erc_output_refusal(output).or_else(|error| erc_filename_error("output", error))?
+        && let Some(refusal) = erc_output_refusal(output).or_else(erc_filename_error)?
     {
         return Ok(refusal);
     }
@@ -1073,13 +976,10 @@ async fn handle_run_erc(
     Ok(CallToolResult::json(&response))
 }
 
-fn erc_filename_error(
-    field: &str,
-    error: std::io::Error,
-) -> std::io::Result<Option<CallToolResult>> {
+fn erc_filename_error(error: std::io::Error) -> std::io::Result<Option<CallToolResult>> {
     if error.kind() == std::io::ErrorKind::InvalidFilename {
         return Ok(Some(invalid_arg(
-            field,
+            "output",
             format!("{error}. Choose a shorter, valid filename and retry."),
         )));
     }

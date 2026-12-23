@@ -52,6 +52,9 @@
 //! the request (the recurring defect class this repo pins tests against).
 
 mod courtyards;
+mod design_blocks;
+#[cfg(test)]
+mod design_blocks_tests;
 mod overview;
 mod plan_status;
 mod repeat_layout;
@@ -188,6 +191,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         )
         .with_board_access(crate::tools::BoardAccess::ApplyModeDependent),
         repeat_layout::tool(),
+        design_blocks::save_tool(),
+        design_blocks::apply_tool(),
         tool!(
             "plan_bga_fanout",
             "Plan a BGA fanout: outer-ring pads escape directly; each inner pad gets a via \

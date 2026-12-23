@@ -200,6 +200,8 @@ mod tests {
                         "set_symbol_properties/properties/field_placements" |
                         "set_footprint_metadata/properties/field_placements" |
                         "copy_routing_pattern/properties/net_map" |
+                        "apply_pcb_design_block/properties/net_map" |
+                        "apply_pcb_design_block/properties/footprint_map" |
                         "apply_template/properties/net_mappings" |
                         "set_erc_severity/properties/severities" |
                         "set_drc_severity/properties/severities" |

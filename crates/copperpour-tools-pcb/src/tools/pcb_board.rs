@@ -95,9 +95,11 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              Prefers the exact board open in KiCad; a failed live query is returned, \
              never replaced with saved state. board_source selects auto, live or saved. \
              'source', 'sources' and 'source_evidence' disclose the observation. \
-             Paper size always comes from the file, and is null \
-             when the file cannot be read. A custom (User) size also reports its \
-             dimensions in millimetres under 'paper_size_mm' on both paths.",
+             On an open board the page ('paper', 'paper_size_mm', 'portrait') comes from \
+             KiCad 11, and from the saved file on KiCad 10, whose API has no page \
+             settings; 'sources.paper' says which, and all three are null when that \
+             file cannot be read. 'paper_size_mm' gives a custom (User) size's \
+             dimensions in millimetres and is null for a named one.",
             json!({
                 "type": "object",
                 "properties": {

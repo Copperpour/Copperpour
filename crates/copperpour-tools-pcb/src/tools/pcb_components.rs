@@ -45,13 +45,13 @@ mod structured_error_kind_tests;
 #[cfg(test)]
 mod tests;
 
-pub(super) use closed_board::place_closed_board_footprints;
 pub(crate) use closed_board::{
     ClosedBoardError, board_read_refusal, check_single_board_form, persist_board_replacement,
     read_closed_board, update_closed_board_footprints,
 };
+pub(super) use closed_board::{carried_footprint, place_closed_board_footprints};
 pub(crate) use footprint_data::{
-    PreparedFootprintPlacement, escape_sexp_string, normalize_root_angle,
+    PreparedFootprintPlacement, escape_sexp_string, normalize_root_angle, replace_reference,
 };
 pub use footprint_data::{
     extract_field_placement, extract_graphic_definitions,
@@ -88,7 +88,7 @@ use copperpour_sexp::layers::CopperStack;
 use footprint_data::{
     apply_rotation_to_children, board_lib_id, footprint_name_span, format_at,
     is_legacy_module_footprint, prepare_footprint_source, pretty_dir_nickname, quote_sexp_string,
-    read_footprint_source_or_error, replace_reference, rotate_at_block,
+    read_footprint_source_or_error, rotate_at_block,
 };
 #[cfg(test)]
 use placement::{flip_outcome_result, parse_points};

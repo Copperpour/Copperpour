@@ -440,21 +440,39 @@ pub(super) fn update_footprint_placement(
     Ok(update_footprint_placement_parsed(footprint, update, FootprintZoneFrame::Board)?.0)
 }
 
+/// `footprint`, a block of `board`'s or of a board with its file version, at
+/// `x`, `y` and `rotation`, with everything in it carried along.
+pub(crate) fn carried_footprint(
+    board: &str,
+    footprint: &str,
+    (x, y, rotation): (f64, f64, f64),
+) -> anyhow::Result<String> {
+    let update = FootprintPlacementUpdate::Set { x, y, rotation };
+    Ok(update_footprint_placement_parsed(footprint, update, board_zone_frame(board))?.0)
+}
+
 /// The frame `board`, a `.kicad_pcb`'s text, writes the outline of a zone a
 /// footprint owns, and a footprint's `(point …)`, in. It goes by the file's
 /// version, since no KiCad has the board open.
 pub(super) fn board_zone_frame(board: &str) -> FootprintZoneFrame {
-    let in_footprint_frame = direct_children_with_tag(board, "kicad_pcb", "version")
-        .first()
-        .and_then(|&(start, end)| {
-            copperpour_sexp::parse_sexp(&format!("(kicad_pcb {})", &board[start..end])).ok()
-        })
+    let in_footprint_frame = board_header(board)
         .is_some_and(|root| copperpour_sexp::board::footprint_zones_in_footprint_frame(&root));
     if in_footprint_frame {
         FootprintZoneFrame::Footprint
     } else {
         FootprintZoneFrame::Board
     }
+}
+
+/// `board`, a `.kicad_pcb`'s text, parsed with its `(version …)` alone.
+fn board_header(board: &str) -> Option<copperpour_sexp::SexpNode> {
+    let &(start, end) = direct_children_with_tag(board, "kicad_pcb", "version").first()?;
+    copperpour_sexp::parse_sexp(&format!("(kicad_pcb {})", &board[start..end])).ok()
+}
+
+/// The format version of `board`, a `.kicad_pcb`'s text, or 0 without one.
+pub(super) fn board_version(board: &str) -> u32 {
+    board_header(board).map_or(0, |root| crate::tools::solder_margins::file_version(&root))
 }
 
 /// `block`, a `(tag x y)` of a footprint's zone or point, at the place `map`

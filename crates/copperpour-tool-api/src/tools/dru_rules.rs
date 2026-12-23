@@ -44,8 +44,10 @@ pub const FILE_TYPES: &[&str] = &[
     "zone_connection",
 ];
 
-/// Old names the parser still reads as their replacements.
+/// Old names the parser still reads as their replacements, and KiCad 11's
+/// name for `text_thickness`, which only KiCad 11 reads.
 pub const RENAMED_TYPES: &[(&str, &str)] = &[
+    ("line_width", "text_thickness"),
     ("mechanical_clearance", "physical_clearance"),
     ("mechanical_hole_clearance", "physical_hole_clearance"),
     ("hole", "hole_size"),

@@ -169,6 +169,71 @@ async fn unreachable_ipc_falls_back_to_writing_the_board_file() {
     );
 }
 
+/// KiCad gives a custom pad without a spoke angle 90° in a file of format
+/// 20211014 or older, and 45° for a circle anchor in a newer one
+/// (`custom_pads_vqfn20_kicad6.README.md`). A KiCad 6 footprint keeps its 90°
+/// in a newer board, and KiCad 6, which has no such token, can still read the
+/// board it saved.
+#[tokio::test]
+async fn a_closed_board_keeps_a_kicad_6_custom_pads_spoke_angle() {
+    let kicad_6 = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_kicad6.kicad_mod"
+    );
+    let kicad_10 = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_kicad10.kicad_mod"
+    );
+    // Its one custom pad has a rect anchor, so KiCad wrote the 45° it isn't
+    // given by default.
+    let stated = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod"
+    );
+    let ninety = Some("90".to_string());
+    for (footprint, board_version, expected) in [
+        (kicad_6, "20260206", vec![ninety; 8]),
+        (stated, "20260206", vec![Some("45".to_string())]),
+        (kicad_10, "20260206", vec![None; 8]),
+        (kicad_6, "20211014", vec![None; 8]),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let board = fallback_fixture(tmp.path());
+        std::fs::write(&board, EMPTY_BOARD.replace("20260206", board_version)).unwrap();
+        std::fs::write(
+            tmp.path()
+                .join("Resistor_SMD.pretty/R_0805_2012Metric.kicad_mod"),
+            footprint,
+        )
+        .unwrap();
+        let placed = handle_place_component(
+            &json!({
+                "board": board, "footprint": "Resistor_SMD:R_0805_2012Metric",
+                "reference": "U1", "x": 50.0, "y": 60.0,
+            }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(!placed.is_error, "{:?}", placed.content);
+
+        let written = std::fs::read_to_string(&board).unwrap();
+        let root = copperpour_sexp::parse_sexp(&written).unwrap();
+        let (custom, other): (Vec<_>, Vec<_>) = root
+            .find("footprint")
+            .unwrap()
+            .find_all("pad")
+            .into_iter()
+            .partition(|pad| pad.get(3).and_then(|shape| shape.as_str()) == Some("custom"));
+        let angle = |pad: &&copperpour_sexp::SexpNode| {
+            pad.find_str("thermal_bridge_angle").map(str::to_string)
+        };
+        assert_eq!(
+            custom.iter().map(angle).collect::<Vec<_>>(),
+            expected,
+            "{written}"
+        );
+        assert!(other.iter().all(|pad| angle(pad).is_none()), "{written}");
+    }
+}
+
 #[tokio::test]
 async fn a_previously_live_board_blocks_place_components_file_fallback() {
     let tmp = tempfile::tempdir().unwrap();

@@ -57,3 +57,27 @@ async fn a_named_paper_size_reports_no_dimensions() {
     assert_eq!(info["paper"], json!("A3"));
     assert_eq!(info["paper_size_mm"], serde_json::Value::Null);
 }
+
+/// KiCad writes `portrait` after a named size only; a custom page is portrait
+/// when it is taller than it is wide.
+#[tokio::test]
+async fn the_saved_page_reports_its_orientation() {
+    for (paper, portrait) in [
+        ("\"A3\"", false),
+        ("\"A3\" portrait", true),
+        ("\"User\" 431.8 279.4", false),
+        ("\"User\" 279.4 431.8", true),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::write(
+            &board,
+            format!("(kicad_pcb\n\t(version 20260206)\n\t(paper {paper})\n)\n"),
+        )
+        .unwrap();
+
+        let info = board_info(&board, &test_ctx()).await;
+
+        assert_eq!(info["portrait"], json!(portrait), "{paper}");
+    }
+}

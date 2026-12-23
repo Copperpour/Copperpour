@@ -22,6 +22,33 @@ pub(super) fn board_document_path(
         .or(Some(path))
 }
 
+/// The name KiCad writes in a board's `(paper …)` for a page size: the
+/// `PAGE_SIZE_TYPE` its API converts from (`common/api/api_enums.cpp` and
+/// `include/page_info.h` at 11.0.0-rc1).
+fn paper_token(size: kiapi::common::types::PageSize) -> Option<&'static str> {
+    use kiapi::common::types::PageSize;
+
+    Some(match size {
+        PageSize::PsUnknown => return None,
+        PageSize::PsA5 => "A5",
+        PageSize::PsA4 => "A4",
+        PageSize::PsA3 => "A3",
+        PageSize::PsA2 => "A2",
+        PageSize::PsA1 => "A1",
+        PageSize::PsA0 => "A0",
+        PageSize::PsAnsiA => "A",
+        PageSize::PsAnsiB => "B",
+        PageSize::PsAnsiC => "C",
+        PageSize::PsAnsiD => "D",
+        PageSize::PsAnsiE => "E",
+        PageSize::PsGerber => "GERBER",
+        PageSize::PsUsLetter => "USLetter",
+        PageSize::PsUsLegal => "USLegal",
+        PageSize::PsUsLedger => "USLedger",
+        PageSize::PsUser => "User",
+    })
+}
+
 fn editor_document_from_specifier(
     expected: IpcEditorKind,
     document: kiapi::common::types::DocumentSpecifier,
@@ -1288,6 +1315,43 @@ impl KiCadIpcClient {
                 info.comment8,
                 info.comment9,
             ],
+        })
+    }
+
+    /// Read the page settings of a specific open document.
+    ///
+    /// KiCad answers `GetPageSettings` from KiCad 11 on, and `AS_UNHANDLED`
+    /// before that.
+    pub fn get_page_settings_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+    ) -> Result<IpcPageSettings> {
+        use kiapi::common::types::PageOrientation;
+
+        let cmd = kiapi::common::commands::GetPageSettings {
+            document: Some(document),
+        };
+        let response = self.send_command(&cmd, "kiapi.common.commands.GetPageSettings")?;
+        let settings: kiapi::common::types::PageSettings =
+            unpack_required(response, "GetPageSettings")?;
+        let paper = paper_token(settings.page_size()).with_context(|| {
+            format!(
+                "KiCad's GetPageSettings reply names no known page size ({})",
+                settings.page_size
+            )
+        })?;
+        let portrait = match settings.orientation() {
+            PageOrientation::PoPortrait => true,
+            PageOrientation::PoLandscape => false,
+            PageOrientation::PoUnknown => anyhow::bail!(
+                "KiCad's GetPageSettings reply names no known orientation ({})",
+                settings.orientation
+            ),
+        };
+        Ok(IpcPageSettings {
+            paper,
+            user_size: settings.user_page_size.map(point_in_mm),
+            portrait,
         })
     }
 
