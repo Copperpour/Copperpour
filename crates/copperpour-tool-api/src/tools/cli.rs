@@ -568,6 +568,9 @@ pub async fn upgrade_library_into(
 pub struct OutputNotCreatedError {
     artifact: String,
     path: PathBuf,
+    /// What kicad-cli printed on stdout, where a plot names the layers it
+    /// does not know. Empty when the check has no single run to quote.
+    pub printed: String,
 }
 
 /// An export command returning success is necessary but not sufficient: KiCad
@@ -579,6 +582,7 @@ async fn verify_nonempty_file(path: &Path, artifact: &str) -> Result<u64> {
         .with_context(|| OutputNotCreatedError {
             artifact: artifact.to_owned(),
             path: path.to_owned(),
+            printed: String::new(),
         })?;
     if !metadata.is_file() {
         anyhow::bail!(
@@ -758,8 +762,15 @@ impl<'a> StagedSingleFile<'a> {
     }
 
     async fn run_and_publish(&self, cli: &str, args: &[&str]) -> Result<()> {
-        run_cli(cli, args, long_timeout()).await?;
-        publish_verified_file(&self.path, self.destination, self.artifact).await?;
+        let printed = run_cli(cli, args, long_timeout()).await?;
+        publish_verified_file(&self.path, self.destination, self.artifact)
+            .await
+            .map_err(|mut error| {
+                if let Some(missing) = error.downcast_mut::<OutputNotCreatedError>() {
+                    missing.printed = printed;
+                }
+                error
+            })?;
         Ok(())
     }
 }

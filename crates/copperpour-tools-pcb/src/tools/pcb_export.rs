@@ -144,19 +144,24 @@ enum SinglePagePlot {
     Svg,
 }
 
-/// The first layer in `layers`, if it is a copper layer the saved board lacks.
+/// The first layer kicad-cli plots of `layers`, if it is a copper layer the
+/// saved board lacks. `printed` is what kicad-cli wrote on stdout.
 ///
 /// kicad-cli knows the name of every copper layer, but `PCB_PLOTTER::Plot`
 /// skips one the board does not have. When that is the first layer of a
 /// single-page plot, it writes no file and still exits with 0; a later one
-/// does not stop the plot. `*In.Cu` starts with `In1.Cu`.
-async fn absent_copper_layer(board: &Path, layers: &[&str]) -> Option<String> {
+/// does not stop the plot. `*In.Cu` starts with `In1.Cu`. Before that,
+/// `PCBNEW_JOBS_HANDLER::convertLayerArg` drops each name it does not know and
+/// prints it; it knows every canonical name.
+async fn absent_copper_layer(board: &Path, layers: &[&str], printed: &str) -> Option<String> {
+    let dropped =
+        |name: &str| !copperpour_sexp::layers::is_canonical_name(name) && printed.contains(name);
     let name = layers
         .iter()
         .flat_map(|layer| layer.split(','))
         .map(str::trim)
-        .find(|name| !name.is_empty())?;
-    let name = if name == "*In.Cu" { "In1.Cu" } else { name };
+        .map(|name| if name == "*In.Cu" { "In1.Cu" } else { name })
+        .find(|name| !name.is_empty() && !dropped(name))?;
     let source = tokio::fs::read_to_string(board).await.ok()?;
     let saved = saved_layers(&source).ok()?;
     let absent = copperpour_sexp::layers::is_copper_name(name)
@@ -186,8 +191,8 @@ async fn single_page_refusal(
             ),
         ));
     }
-    if error.is::<cli::OutputNotCreatedError>()
-        && let Some(layer) = absent_copper_layer(input.path, layers).await
+    if let Some(missing) = error.downcast_ref::<cli::OutputNotCreatedError>()
+        && let Some(layer) = absent_copper_layer(input.path, layers, &missing.printed).await
     {
         return Some(invalid_arg(
             "layers",

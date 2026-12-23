@@ -383,6 +383,45 @@ async fn a_copper_layer_the_board_lacks_is_a_layers_refusal() {
             let args = case.args_with("layers", layers);
             case.reported(&cli, args, "did not create").await;
         }
+
+        // kicad-cli 10.0.9 drops the names it does not know, says so on
+        // stdout, and then plots from the first layer that is left.
+        let cli = write_script(
+            case.dir.path(),
+            "fake-kicad-cli-unknown",
+            "#!/bin/sh\necho \"Invalid layer name 'In20.Cux'\"\necho Done.\n",
+            "@echo off\r\necho Invalid layer name 'In20.Cux'\r\necho Done.\r\n",
+        );
+        for layers in [
+            json!(["In20.Cux", "In20.Cu"]),
+            json!(["In20.Cux,In20.Cu,F.Cu"]),
+        ] {
+            let args = case.args_with("layers", layers);
+            let body = case
+                .refusal(&cli, args, "invalid_argument", "no copper layer 'In20.Cu'")
+                .await;
+            assert_eq!(body["error"]["field"], "layers");
+        }
+        // F.Silkscreen is a name kicad-cli knows, so it is not dropped.
+        for layers in [
+            json!(["In20.Cux", "F.Cu", "In20.Cu"]),
+            json!(["In20.Cux", "F.Silkscreen", "In20.Cu"]),
+        ] {
+            let args = case.args_with("layers", layers);
+            case.reported(&cli, args, "did not create").await;
+        }
+
+        // `*In.Cu` is a name kicad-cli knows, also when it prints one like it.
+        let cli = write_script(
+            case.dir.path(),
+            "fake-kicad-cli-wildcard",
+            "#!/bin/sh\necho \"Invalid layer name 'x*In.Cu'\"\necho Done.\n",
+            "@echo off\r\necho Invalid layer name 'x*In.Cu'\r\necho Done.\r\n",
+        );
+        let mut args = case.args_with("layers", json!(["x*In.Cu", "*In.Cu", "F.Cu"]));
+        args["board"] = json!(two_layers);
+        case.refusal(&cli, args, "invalid_argument", "no copper layer 'In1.Cu'")
+            .await;
     }
 }
 
