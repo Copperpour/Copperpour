@@ -320,6 +320,103 @@ async fn locked_items_need_include_locked_and_arcs_are_not_restorable() {
     assert!(scene.items().values().all(|item| item.net() == "GND"));
 }
 
+/// `limit` bounds only the two UUID lists: `changed_count` and
+/// `not_restorable_count` count every item, the restore plan stays whole,
+/// and the plan applies, every item deleted, under another limit.
+#[tokio::test]
+async fn limit_bounds_only_the_listed_uuids() {
+    let scene = Scene::new(fixture()).await;
+    let args = json!({"all": true, "include_locked": true});
+    let (error, whole) = scene.call(TOOL, args.clone()).await;
+    assert!(!error, "{whole}");
+    assert_eq!(
+        whole["deleted_uuids"],
+        json!([
+            GND_TRACK_1,
+            GND_TRACK_2,
+            ROW1_TRACK,
+            ROW1_ARC,
+            GND_VIA,
+            ROW1_VIA
+        ])
+    );
+    assert_eq!(whole["changed_shown"], 6, "{whole}");
+    assert_eq!(whole["changed_truncated"], false);
+    assert_eq!(whole["not_restorable"], json!([ROW1_ARC, ROW1_VIA]));
+    assert_eq!(whole["not_restorable_count"], 2);
+    assert_eq!(whole["not_restorable_shown"], 2);
+    assert_eq!(whole["not_restorable_truncated"], false);
+    assert_eq!(
+        whole["restore_plan"]["tracks"].as_array().map(Vec::len),
+        Some(3)
+    );
+    assert_eq!(
+        whole["restore_plan"]["vias"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    let mut bounded = args.clone();
+    bounded["limit"] = json!(1);
+    let (error, plan) = scene.call(TOOL, bounded).await;
+    assert!(!error, "{plan}");
+    assert_eq!(plan["changed_count"], 6, "{plan}");
+    assert_eq!(plan["deleted_uuids"], json!([GND_TRACK_1]));
+    assert_eq!(plan["changed_shown"], 1);
+    assert_eq!(plan["changed_truncated"], true);
+    assert_eq!(plan["not_restorable"], json!([ROW1_ARC]));
+    assert_eq!(plan["not_restorable_count"], 2);
+    assert_eq!(plan["not_restorable_shown"], 1);
+    assert_eq!(plan["not_restorable_truncated"], true);
+    assert_eq!(plan["restore_plan"], whole["restore_plan"]);
+    assert_eq!(plan["nets"], whole["nets"]);
+
+    let mut apply = args;
+    apply["limit"] = json!(0);
+    apply["dry_run"] = json!(false);
+    apply["expected_plan_revision"] = plan["plan_revision"].clone();
+    let (error, done) = scene.call(TOOL, apply).await;
+    assert!(!error, "{done}");
+    assert_eq!(done["changed_count"], 6, "{done}");
+    assert_eq!(done["deleted_uuids"], json!([]));
+    assert_eq!(done["changed_truncated"], true);
+    assert_eq!(done["not_restorable"], json!([]));
+    assert_eq!(done["not_restorable_count"], 2);
+    assert_eq!(done["not_restorable_truncated"], true);
+    assert_eq!(done["restore_plan"], whole["restore_plan"]);
+    assert_eq!(scene.writes(), (0, 1));
+    assert!(scene.items().is_empty(), "{:?}", scene.items());
+}
+
+/// With no `limit`, 50 UUIDs are listed in each list, and the counts count
+/// every item.
+#[tokio::test]
+async fn fifty_uuids_are_listed_when_no_limit_is_named() {
+    let mut state = fixture();
+    for n in 1..=50 {
+        let uuid = format!("c0000000-0000-4000-8000-{n:012}");
+        let mut arc = state.items[ROW1_ARC].clone();
+        if let Item::Arc(copy) = &mut arc {
+            copy.id = Some(Kiid {
+                value: uuid.clone(),
+            });
+        }
+        state.items.insert(uuid, arc);
+    }
+    let scene = Scene::new(state).await;
+    let (error, plan) = scene
+        .call(TOOL, json!({"nets": ["ROW1"], "include_locked": true}))
+        .await;
+    assert!(!error, "{plan}");
+    assert_eq!(plan["changed_count"], 53, "{plan}");
+    assert_eq!(plan["changed_shown"], 50);
+    assert_eq!(plan["changed_truncated"], true);
+    assert_eq!(plan["deleted_uuids"].as_array().map(Vec::len), Some(50));
+    assert_eq!(plan["not_restorable_count"], 52);
+    assert_eq!(plan["not_restorable_shown"], 50);
+    assert_eq!(plan["not_restorable_truncated"], true);
+    assert_eq!(plan["not_restorable"].as_array().map(Vec::len), Some(50));
+}
+
 /// A net with no routing is named, and an apply with nothing selected opens
 /// no commit.
 #[tokio::test]
