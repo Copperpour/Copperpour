@@ -124,6 +124,17 @@ passes, it creates a draft release with all the assets. A failure in any job
 means no draft, so no partial set of assets is published. A maintainer replaces
 the generated notes with written ones and publishes the draft.
 
+Include a short **"Which asset should I download?"** table near the top of the
+written GitHub Release notes so first-time users pick one artifact instead of
+installing duplicates:
+
+| If you use… | Download |
+|---|---|
+| **Claude Desktop** | `copperpour-v<version>-<os>-<arch>.mcpb` (self-contained; KiCad PCM is optional) |
+| **KiCad 10 with Claude Code, Codex, Cursor, Antigravity, or other MCP clients** | `copperpour-pcm-v<version>-<os>.zip` (Linux bundles `x86_64` + `aarch64`; macOS is universal) |
+| **Standalone CLI binary (without the KiCad toolbar button or native Specctra bridge)** | `copperpour-v<version>-<target>.{tar.gz,zip}` (or Homebrew / `cargo-binstall`) |
+| **KiCad addon repository submission (maintainers)** | `copperpour-pcm-v<version>-metadata.json` |
+
 In the PR description, list every command run and explicitly name checks skipped
 because they require KiCad, another operating system, credentials, or release
 infrastructure.

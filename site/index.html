@@ -78,6 +78,10 @@
   .panel-label { font-weight: 600; margin: 14px 0 0; }
   .nojs-only { color: var(--muted); font-weight: 400; }
   .note { color: var(--muted); font-size: .92em; }
+  details.manual { margin-top: 12px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+  details.manual summary { cursor: pointer; font-weight: 600; color: var(--copper); }
+  details.manual[open] summary { margin-bottom: 10px; }
+  details.manual p { margin: .5em 0; }
 
   .next { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
   .next a.card { display: block; text-decoration: none; color: var(--text); background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; }
@@ -144,7 +148,8 @@
     <div class="wrap">
       <h2>Install</h2>
       <p class="intro">You need <strong>KiCad 10</strong> on Windows, macOS or Linux, and an MCP
-        client such as Claude Desktop, Claude Code or Codex.</p>
+        client such as Claude Desktop, Claude Code, Codex, Cursor, Antigravity or Gemini CLI. Pick
+        your system and client for one direct path with no duplicate installs.</p>
 
       <div class="pickers">
         <div class="picker">
@@ -161,6 +166,9 @@
             <button role="tab" id="tab-client-desktop" aria-controls="install-steps" data-key="desktop">Claude Desktop</button>
             <button role="tab" id="tab-client-code" aria-controls="install-steps" data-key="code">Claude Code</button>
             <button role="tab" id="tab-client-codex" aria-controls="install-steps" data-key="codex">Codex</button>
+            <button role="tab" id="tab-client-cursor" aria-controls="install-steps" data-key="cursor">Cursor</button>
+            <button role="tab" id="tab-client-antigravity" aria-controls="install-steps" data-key="antigravity">Antigravity</button>
+            <button role="tab" id="tab-client-gemini" aria-controls="install-steps" data-key="gemini">Gemini CLI</button>
             <button role="tab" id="tab-client-other" aria-controls="install-steps" data-key="other">Other clients</button>
           </div>
         </div>
@@ -172,7 +180,10 @@
           <p data-os-only="windows"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-windows-x86_64.mcpb">Download the Windows extension (.mcpb)</a></p>
           <p data-os-only="macos"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-macos-universal.mcpb">Download the macOS extension (.mcpb)</a>
             for Apple Silicon and Intel Macs.</p>
-          <p data-os-only="linux"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-linux-x86_64.mcpb">Download the Linux extension (.mcpb)</a> for x86_64.
+          <p data-os-only="linux">Download the Linux extension (.mcpb) for
+            <a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-linux-x86_64.mcpb">x86_64</a>
+            or
+            <a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-linux-aarch64.mcpb">aarch64 (Arm64)</a>.
             Claude Desktop for Linux is a beta or community build; see the
             <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/CLAUDE_DESKTOP_EXTENSION.md#linux-notes">Linux
             notes</a>.</p>
@@ -180,8 +191,9 @@
             Extension…</strong> and choose the file<span data-os-only="windows macos">, or
             double-click it</span>. There are no configuration files to edit.</p>
           <p class="note">The extension carries its own Copperpour server, so you don't need the KiCad
-            plugin. Install the plugin for the Copperpour Settings action or the native Specctra
-            export bridge. See the
+            plugin. The KiCad PCM plugin is optional and only adds the <strong>Copperpour
+            Settings</strong> toolbar action in PCB Editor and the opt-in native Specctra export
+            bridge. See the
             <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/CLAUDE_DESKTOP_EXTENSION.md">Claude
             Desktop extension guide</a>.</p>
         </li>
@@ -193,32 +205,85 @@
             work without the KiCad window.</p>
         </li>
 
-        <li data-client-only="code codex other">
-          <h3>Install the plugin into KiCad<span class="nojs-only"> (other clients)</span></h3>
+        <li data-client-only="code codex cursor antigravity gemini other">
+          <h3>Install Copperpour<span class="nojs-only"> (KiCad plugin or CLI binary)</span></h3>
           <p data-os-only="windows"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-windows.zip">Download the Windows KiCad package (.zip)</a></p>
           <p data-os-only="macos"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-macos.zip">Download the macOS KiCad package (.zip)</a>
             for Apple Silicon and Intel Macs.</p>
-          <p data-os-only="linux"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-linux.zip">Download the Linux KiCad package (.zip)</a>.</p>
+          <p data-os-only="linux"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-linux.zip">Download the Linux KiCad package (.zip)</a>
+            (bundles both x86_64 and aarch64).</p>
           <p>In KiCad, open <strong>Plugin and Content Manager → Install from File</strong>, choose
             the zip and restart KiCad. Then turn on <strong>Preferences → Plugins → Enable KiCad
             API</strong>, which the PCB tools need.</p>
+          <p class="note" data-os-only="macos linux"><span class="nojs-only">macOS / Linux: </span>Prefer a binary on <code>PATH</code>? Install
+            with <code>brew install copperpour/tap/copperpour</code> instead of the PCM zip
+            (installing only one avoids duplicate copies). The KiCad PCM plugin adds the
+            <strong>Copperpour Settings</strong> toolbar button in PCB Editor and the opt-in native
+            Specctra export bridge.</p>
+          <p class="note" data-os-only="windows"><span class="nojs-only">Windows: </span>Prefer a standalone binary on <code>PATH</code>?
+            Use <code>cargo binstall --git https://github.com/Copperpour/Copperpour copperpour</code>
+            instead of the PCM zip (installing only one avoids duplicate copies). The KiCad PCM
+            plugin adds the <strong>Copperpour Settings</strong> toolbar button in PCB Editor and
+            the opt-in native Specctra export bridge.</p>
         </li>
 
-        <li data-client-only="code codex other">
+        <li data-client-only="code codex cursor antigravity gemini other">
           <h3>Connect your AI client<span class="nojs-only"> (other clients)</span></h3>
-          <div data-client-only="code">
-            <p class="panel-label">Claude Code</p>
-            <p>Add the server to <code>.mcp.json</code> in your project's root:</p>
-            <pre><code>{
+          <div data-client-only="code codex cursor antigravity">
+            <p class="panel-label">Claude Code, Codex, Cursor and Antigravity</p>
+            <p>Open <strong>Copperpour Settings</strong> from KiCad's PCB Editor toolbar (or run
+              <code>copperpour settings</code> if installed on <code>PATH</code>). Under
+              <strong>AI client setup</strong>, click <strong>Install Copperpour MCP</strong> for
+              your client, then restart the client.</p>
+            <details class="manual">
+              <summary>Manual configuration or conflict resolution</summary>
+              <div data-client-only="code">
+                <p class="panel-label">Claude Code</p>
+                <p>Register in your user profile via the CLI:</p>
+                <pre><code>claude mcp add --transport stdio --scope user copperpour -- "<span data-server-path data-shell>/path/to/copperpour</span>" --client claude --stdio</code></pre>
+                <p>Or add to <code>.mcp.json</code> in your project's root:</p>
+                <pre><code>{
   "mcpServers": {
     "copperpour": { "command": "<span data-server-path>/path/to/copperpour</span>" }
   }
 }</code></pre>
+              </div>
+              <div data-client-only="codex">
+                <p class="panel-label">Codex</p>
+                <pre><code>codex mcp add copperpour -- "<span data-server-path data-shell>/path/to/copperpour</span>" --client codex --stdio</code></pre>
+              </div>
+              <div data-client-only="cursor">
+                <p class="panel-label">Cursor</p>
+                <p>Add to <code>~/.cursor/mcp.json</code>:</p>
+                <pre><code>{
+  "mcpServers": {
+    "copperpour": {
+      "command": "<span data-server-path>/path/to/copperpour</span>",
+      "args": ["--stdio"]
+    }
+  }
+}</code></pre>
+              </div>
+              <div data-client-only="antigravity">
+                <p class="panel-label">Antigravity</p>
+                <pre><code>agy mcp add copperpour -- "<span data-server-path data-shell>/path/to/copperpour</span>" --stdio</code></pre>
+              </div>
+            </details>
           </div>
 
-          <div data-client-only="codex">
-            <p class="panel-label">Codex</p>
-            <pre><code>codex mcp add copperpour -- "<span data-server-path data-shell>/path/to/copperpour</span>" --client codex</code></pre>
+          <div data-client-only="gemini">
+            <p class="panel-label">Gemini CLI</p>
+            <p>Add to <code>~/.gemini/settings.json</code> (or run
+              <code>gemini mcp add copperpour "<span data-server-path data-shell>/path/to/copperpour</span>" --stdio</code>):</p>
+            <pre><code>{
+  "mcpServers": {
+    "copperpour": {
+      "command": "<span data-server-path>/path/to/copperpour</span>",
+      "args": ["--stdio"]
+    }
+  }
+}</code></pre>
+            <p class="note">Optional native skills: run <code>copperpour init --client gemini</code>.</p>
           </div>
 
           <div data-client-only="other">
@@ -253,8 +318,8 @@
             <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/TROUBLESHOOTING.md">Troubleshooting</a>.</p>
         </li>
       </ol>
-      <p class="note">Standalone server binaries, optional skills for Claude Code, Codex, Gemini CLI
-        and Cursor, and other setups are in the full
+      <p class="note">Standalone server binaries, <code>cargo-binstall</code>, optional skills for
+        Claude Code, Codex, Gemini CLI, Cursor and Antigravity, and other setups are in the full
         <a href="https://github.com/Copperpour/Copperpour#installation">installation guide</a>.</p>
     </div>
   </section>

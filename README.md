@@ -95,21 +95,58 @@ Explore the request path and safety boundaries in the
 
 Requires **KiCad 10** on Windows, macOS or Linux.
 
-### Step 1: Install the plugin into KiCad
+### Choose your install method
 
-1. Download the PCM package for your OS from
-   [Releases](https://github.com/Copperpour/Copperpour/releases):
-   `copperpour-pcm-v<version>-windows.zip`, `copperpour-pcm-v<version>-macos.zip`,
-   or `copperpour-pcm-v<version>-linux.zip`. The Linux zip bundles both x86_64
-   and 64-bit Arm (aarch64), and the macOS build is universal (Apple Silicon and
-   Intel). KiCad PCM shows per-OS encoded versions (`patch * 10 + os`: `1` =
-   Linux, `2` = macOS, `3` = Windows, e.g. `0.22.1`/`0.22.2`/`0.22.3` for
-   `0.22.0`). The other release archives are standalone server binaries; see
-   [Advanced installation](#advanced-installation).
-2. In KiCad: **Plugin and Content Manager → Install from File**, select the zip,
-   restart KiCad.
-3. Enable the IPC API: **Preferences → Plugins → Enable KiCad API**. Most PCB tools
-   need KiCad running with the board open.
+Pick **one** path so you don't install two separate Copperpour binaries by accident:
+
+| Your setup | Recommended install | Then connect your AI client |
+| --- | --- | --- |
+| **Claude Desktop** | Download the OS `.mcpb` extension bundle | Install in Claude Desktop (Step 2 not needed) |
+| **KiCad-first / GUI users** (Claude Code, Codex, Cursor, Antigravity, others) | Install the OS KiCad PCM `.zip` plugin | Open **Copperpour Settings** from PCB Editor → **Install Copperpour MCP** |
+| **Terminal / AI-CLI users** (Claude Code, Codex, Cursor, Antigravity, Gemini CLI) | `brew install copperpour/tap/copperpour` (macOS/Linux), `cargo-binstall`, or the KiCad PCM `.zip` | Run `copperpour settings` → **Install Copperpour MCP** (manual snippet for Gemini CLI) |
+
+**What the KiCad PCM plugin adds** over a `.mcpb` or standalone binary install:
+the **Copperpour Settings** toolbar button in PCB Editor and the opt-in
+[native Specctra export bridge](docs/KICAD_INTEGRATION.md). Every MCP tool and the
+embedded schematic viewer live inside the single Copperpour binary.
+
+<a id="step-1-install-the-plugin-into-kicad"></a>
+### Step 1: Install Copperpour
+
+<a id="setup-with-claude-desktop"></a>
+- **Claude Desktop (`.mcpb` extension — recommended):** download the `.mcpb`
+  bundle for your OS from
+  [Releases](https://github.com/Copperpour/Copperpour/releases)
+  (`copperpour-v<version>-windows-x86_64.mcpb`,
+  `copperpour-v<version>-macos-universal.mcpb`,
+  `copperpour-v<version>-linux-x86_64.mcpb`, or
+  `copperpour-v<version>-linux-aarch64.mcpb`), then install it via
+  **Settings → Extensions → Advanced settings → Install Extension…** (or
+  double-click on Windows/macOS). The `.mcpb` bundle is self-contained — you do
+  not need the KiCad PCM plugin unless you also want the toolbar button or
+  opt-in native Specctra export bridge. Operating guidance is served via MCP
+  instructions/resources and `get_guidance` (Claude Desktop skill ZIP uploads
+  remain separate). See the
+  [Claude Desktop extension guide](docs/CLAUDE_DESKTOP_EXTENSION.md) for upgrade,
+  uninstall, and Linux notes.
+- **KiCad PCM plugin (KiCad-first / GUI users):** download the PCM zip for your
+  OS from [Releases](https://github.com/Copperpour/Copperpour/releases):
+  `copperpour-pcm-v<version>-windows.zip`, `copperpour-pcm-v<version>-macos.zip`,
+  or `copperpour-pcm-v<version>-linux.zip` (Linux bundles both `x86_64` and
+  `aarch64`; macOS is universal for Apple Silicon and Intel). In KiCad, open
+  **Plugin and Content Manager → Install from File**, choose the zip, and
+  restart KiCad. KiCad PCM shows per-OS encoded versions (`patch * 10 + os`:
+  `1` = Linux, `2` = macOS, `3` = Windows, e.g. `0.22.1`/`0.22.2`/`0.22.3` for
+  `0.22.0`).
+- **Terminal / CLI binary (optional alternative to PCM):** install with
+  `brew install copperpour/tap/copperpour` (macOS/Linux) or
+  `cargo binstall --git https://github.com/Copperpour/Copperpour copperpour`, or
+  unpack a standalone archive under
+  [Advanced installation](#advanced-installation).
+
+**Turn on the KiCad API (all users):** in KiCad 10, enable
+**Preferences → Plugins → Enable KiCad API**. Most PCB tools need KiCad running
+with the board open; schematic editing, exports, ERC, and DRC work headless.
 
 In PCB Editor, find **Copperpour Settings** on the toolbar. With Debian's system
 Python, install `python3-venv` (`sudo apt install python3-venv`) so KiCad can
@@ -123,14 +160,13 @@ including the macOS app bundle. Normal installations need no manual path setting
 
 ### Step 2: Register the MCP server
 
-For stdio setup, your AI client starts and manages Copperpour automatically.
-Open **Copperpour Settings** in PCB Editor or run `copperpour settings`. Under
-**AI client setup**, select **Install Copperpour MCP** for a detected client with
-no registration. The page uses the current Copperpour executable's absolute path.
-The generated command uses `--stdio` to select standard input/output for that
-launch. Close the client or finish saving its settings before installing.
-A client save can race the final profile replacement. Restart the client to
-load the registration.
+Claude Desktop `.mcpb` users can skip straight to [Step 4](#step-4-verify).
+
+For all other supported clients, open **Copperpour Settings** from KiCad's PCB
+Editor toolbar or run `copperpour settings`. Under **AI client setup**, select
+**Install Copperpour MCP** for your client, then restart the client to load the
+registration. Close the client or finish saving its settings first so a client
+save cannot race the profile update.
 
 | Client | Platforms | User-level MCP profile |
 | --- | --- | --- |
@@ -140,18 +176,20 @@ load the registration.
 | [Cursor](https://cursor.com/docs/mcp) | Linux, macOS, Windows | `~/.cursor/mcp.json` |
 | [Antigravity](https://antigravity.google/docs/mcp) | Linux, macOS, Windows | `~/.gemini/config/mcp_config.json` |
 
-Settings detects the profile file, the client CLI on `PATH`, or the profile's
-folder for Claude Desktop, Cursor and Antigravity. It checks the
-user-level profile only. Workspace, project and managed registrations are
-configured in the client. If a profile is unavailable or has a conflicting
-Copperpour entry, review it in your client and use the manual instructions below.
-Opening or refreshing Settings only checks status.
+Settings uses the running Copperpour executable's absolute path with `--stdio`,
+checks user-level profiles only, and refuses to register a second copy when
+Claude Desktop already has the Copperpour `.mcpb` extension enabled. When an
+existing entry points to another Copperpour binary (such as an older PCM
+install), Settings shows both commands side by side so you can resolve the
+conflict cleanly.
 
-When the conflicting entry starts another Copperpour, for example an older PCM
-install, Settings shows that command next to its own executable. If Claude Desktop
-already has the Copperpour extension, Settings doesn't offer to register a second copy.
+For **Gemini CLI** or other MCP clients not listed above, expand the manual
+instructions below.
 
-The PCM install puts the server binary at:
+<details>
+<summary><b>Manual registration and conflict resolution</b>: PCM binary paths, CLI commands, and JSON snippets</summary>
+
+**PCM server binary paths**
 
 | OS | Server binary |
 | --- | --- |
@@ -163,22 +201,6 @@ In the dual-arch Linux package, `bin/copperpour` is a small `sh` launcher that
 runs the `x86_64` or `aarch64` server beside it, so the path is identical on
 both architectures. macOS places its universal binary directly at
 `bin/copperpour`.
-
-<a id="setup-with-claude-desktop"></a>
-**Claude Desktop (recommended — `.mcpb` extension)**: download the `.mcpb`
-package for your OS from [Releases](https://github.com/Copperpour/Copperpour/releases)
-(`copperpour-v<version>-windows-x86_64.mcpb`,
-`copperpour-v<version>-macos-universal.mcpb`,
-`copperpour-v<version>-linux-x86_64.mcpb`, or
-`copperpour-v<version>-linux-aarch64.mcpb`), then install it via
-**Settings → Extensions → Advanced settings → Install Extension…** (or
-double-click on Windows/macOS). The `.mcpb` bundle is self-contained — no manual
-JSON editing or PCM binary path lookup is needed. KiCad 10 (with **Enable KiCad
-API** for PCB tools) is still required; operating guidance is served
-automatically via MCP instructions/resources and `get_guidance` (Claude Desktop
-skill ZIP uploads remain separate). See the
-[Claude Desktop extension guide](docs/CLAUDE_DESKTOP_EXTENSION.md) for upgrade,
-uninstall, and Linux notes.
 
 **Claude Desktop (manual fallback)**: if you prefer manual registration or your
 Linux Claude Desktop build does not support `.mcpb` installs, add the entry below to
@@ -251,6 +273,20 @@ shown in Settings:
 agy mcp add copperpour -- "/path/to/copperpour" --stdio
 ```
 
+**Gemini CLI**: add a `copperpour` entry to `~/.gemini/settings.json` (or run
+`gemini mcp add copperpour "/path/to/copperpour" --stdio`):
+
+```json
+{
+  "mcpServers": {
+    "copperpour": {
+      "command": "/path/to/copperpour",
+      "args": ["--stdio"]
+    }
+  }
+}
+```
+
 **Other MCP clients**: register a stdio server with the binary as the command and
 no arguments. Most clients take the same shape as Claude Desktop:
 
@@ -261,6 +297,8 @@ no arguments. Most clients take the same shape as Claude Desktop:
   }
 }
 ```
+
+</details>
 
 ### Step 3: Install the skills (optional)
 
