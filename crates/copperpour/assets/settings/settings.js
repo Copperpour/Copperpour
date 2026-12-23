@@ -16,6 +16,11 @@ const setupStatus = document.querySelector("#setup-status");
 const setupClients = document.querySelector("#setup-clients");
 const setupExe = document.querySelector("#setup-executable");
 let settingUpClient = false;
+const updates = document.querySelector("#updates");
+const checkUpdate = document.querySelector("#check-update");
+const updateStatus = document.querySelector("#update-status");
+const updateInstructions = document.querySelector("#update-instructions");
+const updateRelease = document.querySelector("#update-release");
 
 async function watchSession() {
   try {
@@ -33,9 +38,13 @@ async function watchSession() {
 
 window.addEventListener("pagehide", () => events.abort());
 
+function show(element, text, error) {
+  element.textContent = text;
+  element.toggleAttribute("data-error", error);
+}
+
 function message(text, error = false) {
-  status.textContent = text;
-  status.toggleAttribute("data-error", error);
+  show(status, text, error);
 }
 
 async function request(method, body, path = "/settings") {
@@ -116,6 +125,7 @@ close.addEventListener("click", async () => {
     events.abort();
     form.hidden = true;
     setup.hidden = true;
+    updates.hidden = true;
     message("Settings session ended. You can close this tab.");
   } catch (error) {
     message(error.message, true);
@@ -142,8 +152,7 @@ const registrationStatus = {
 };
 
 function setupMessage(text, error = false) {
-  setupStatus.textContent = text;
-  setupStatus.toggleAttribute("data-error", error);
+  show(setupStatus, text, error);
 }
 
 function appendText(parent, tag, text) {
@@ -226,6 +235,28 @@ function setupButton(card, client, action, label) {
     }
   });
 }
+
+function updateMessage(text, error = false) {
+  show(updateStatus, text, error);
+}
+
+checkUpdate.addEventListener("click", async () => {
+  checkUpdate.disabled = true;
+  updateInstructions.textContent = "";
+  updateRelease.hidden = true;
+  updateMessage("Checking for updates…");
+  try {
+    const report = await request("POST", undefined, "/update-check");
+    updateMessage(report.message);
+    updateInstructions.textContent = report.instructions ?? "";
+    updateRelease.querySelector("a").href = report.release_url;
+    updateRelease.hidden = false;
+  } catch (error) {
+    updateMessage(error.message, true);
+  } finally {
+    checkUpdate.disabled = false;
+  }
+});
 
 loadClientSetup().then(() => setupMessage("")).catch(error => setupMessage(error.message, true));
 watchSession();

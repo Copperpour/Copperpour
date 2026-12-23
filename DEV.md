@@ -231,11 +231,12 @@ and release, PCM and Nix builds use the defaults:
 | `jlcpcb` | JLCPCB parts catalog, its download, LCSC and EasyEDA lookups, the order upload | `rusqlite`, `reqwest`, `zip` |
 | `freerouting` | Freerouting discovery and headless routing (a Java subprocess) | `zip` (JAR manifest checks) |
 | `native-bridge` | KiCad plugin's Specctra export bridge (HTTP to localhost) | `reqwest` |
+| `update-check` | On-demand GitHub release check in Settings and `status --check-update`; in `copperpour` only | `reqwest`, `semver` |
 
 Cargo features only add code, so the offline build is `--no-default-features`, not
 a feature of its own. CI's `offline` job builds, lints and tests it, fails if its
 dependency tree has an HTTP client, SQLite or `zip`, or its binaries name an LCSC,
-JLCPCB or EasyEDA host, and checks each feature alone. `xtask` keeps the default
+JLCPCB, EasyEDA or GitHub API host, and checks each feature alone. `xtask` keeps the default
 features: the documented tool counts are for the default build, and the tests that
 check prose against the registry are ignored in other builds.
 

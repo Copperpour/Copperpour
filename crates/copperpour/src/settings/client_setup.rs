@@ -205,17 +205,18 @@ fn claude_desktop_dir(home: &Path) -> Option<PathBuf> {
     Some(config.join("Claude"))
 }
 
+/// Claude Desktop names a sideloaded bundle after its manifest's author and name.
+pub(crate) const EXTENSION_ID: &str = "local.mcpb.copperpour.copperpour";
+
 /// Whether the Copperpour `.mcpb` extension is enabled, or `None` if Claude Desktop
 /// doesn't have it.
 fn claude_desktop_extension_enabled(dir: &Path) -> Option<bool> {
-    // Claude Desktop names a sideloaded bundle after its manifest's author and name.
-    const ID: &str = "local.mcpb.copperpour.copperpour";
-    if !dir.join("Claude Extensions").join(ID).is_dir() {
+    if !dir.join("Claude Extensions").join(EXTENSION_ID).is_dir() {
         return None;
     }
     let settings = dir
         .join("Claude Extensions Settings")
-        .join(format!("{ID}.json"));
+        .join(format!("{EXTENSION_ID}.json"));
     // Without readable settings, assume that the client starts the extension.
     let enabled = fs::read(settings)
         .ok()

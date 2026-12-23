@@ -1,4 +1,4 @@
-mod client_setup;
+pub(crate) mod client_setup;
 
 use anyhow::{Context, Result, bail};
 use axum::{
@@ -245,6 +245,7 @@ fn router(session: Session) -> Router {
             "/client-setup/{client}/guidance",
             post(update_client_guidance),
         )
+        .route("/update-check", post(check_update))
         .route("/settings", get(load).put(save).delete(close))
         .layer(axum::middleware::from_fn_with_state(
             session.clone(),
@@ -495,6 +496,13 @@ async fn update_client_guidance(
         .await
         .map_err(file_error)?
         .map(Json)
+}
+
+async fn check_update() -> SettingsResult<Json<crate::update_check::Report>> {
+    crate::update_check::check()
+        .await
+        .map(Json)
+        .map_err(|error| (StatusCode::SERVICE_UNAVAILABLE, error.to_string()))
 }
 
 async fn events(

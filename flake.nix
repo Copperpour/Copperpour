@@ -82,9 +82,12 @@
           # Protocol tests spawn the packaged server. Give that child an
           # explicit writable state directory instead of Nix's read-only
           # sandbox home.
+          # The update-check tests start its HTTPS client, which needs CA
+          # certificates even though a local proxy refuses its requests.
           preCheck = ''
             export COPPERPOUR_STATE_DIR="$TMPDIR/copperpour-state"
             mkdir -p "$COPPERPOUR_STATE_DIR"
+            export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
           '';
 
           meta.mainProgram = "copperpour";

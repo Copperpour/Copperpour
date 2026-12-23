@@ -8,6 +8,9 @@ pub use copperpour_tool_api::design_hash;
 pub mod guidance;
 #[cfg(test)]
 pub(crate) use copperpour_tool_api::hex;
+pub mod installation {
+    pub use crate::runtime_info::{installed_executable_path, is_kicad_pcm_install};
+}
 pub mod issue_reporting;
 pub mod kicad_install {
     pub use copperpour_tool_api::kicad_install::{

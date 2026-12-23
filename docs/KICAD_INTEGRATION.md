@@ -406,6 +406,9 @@ Under **AI client setup**, check user-level MCP registration and optionally upda
 native guidance. See the supported profiles and manual steps in
 [Register the MCP server](../README.md#step-2-register-the-mcp-server).
 
+Under **Updates**, select **Check for updates** to compare this build with the latest
+GitHub release. See [Update check](CONFIGURATION.md#update-check).
+
 The KiCad 10 SWIG plugin starts the optional native Specctra bridge from the
 saved PCM setting at startup. After changing the setting, quit KiCad and reopen
 PCB Editor to apply it. MCP server settings take effect at the next server start,

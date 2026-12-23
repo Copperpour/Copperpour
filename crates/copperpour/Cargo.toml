@@ -38,14 +38,18 @@ dirs.workspace = true
 fs4.workspace = true
 sha2.workspace = true
 same-file = "1"
+reqwest = { workspace = true, optional = true }
+semver = { workspace = true, optional = true }
 
 [features]
 # Forwards copperpour-core's integrations; see its Cargo.toml (#210).
-default = ["jlcpcb", "freerouting", "native-bridge", "issue-reporting"]
+default = ["jlcpcb", "freerouting", "native-bridge", "issue-reporting", "update-check"]
 jlcpcb = ["copperpour-core/jlcpcb"]
 freerouting = ["copperpour-core/freerouting"]
 native-bridge = ["copperpour-core/native-bridge"]
 issue-reporting = ["copperpour-core/issue-reporting"]
+# The on-demand GitHub release check in Settings and `status --check-update` (#1706).
+update-check = ["dep:reqwest", "dep:semver"]
 
 [build-dependencies]
 

@@ -166,3 +166,24 @@ Environment overrides:
 - `COPPERPOUR_ISSUE_REPORTING=0` disables issue reporting completely (no local capture, `report_issue` refuses and sends nothing).
 - `DO_NOT_TRACK=1` forces `automatic = false`.
 - Offline builds (`cargo build --no-default-features`) omit the `issue-reporting` feature, Sentry, and all outbound HTTP client code.
+
+## Update check
+
+Copperpour looks for a newer release only when you ask: select **Check for updates**
+in Copperpour Settings, or run `copperpour status --check-update`. Starting the MCP
+server, calling tools and opening Settings never check.
+
+The check sends one request to GitHub's public API for the latest release of
+`Copperpour/Copperpour`. The request names the program, `Copperpour`, but not your
+version, system or any identifier. GitHub sees your IP address, as with any request.
+Drafts and prereleases are ignored. The answer is compared on your machine, and
+nothing is downloaded, installed or stored.
+
+When a newer release exists, the result links its release notes and says how to upgrade
+the installation you ran it from: KiCad's Plugin and Content Manager, the Claude
+Desktop `.mcpb` extension, Homebrew, WinGet, or a release archive.
+
+The request takes at most 10 seconds and uses the system or `HTTPS_PROXY` proxy. If
+the check fails, `copperpour status --check-update` still prints the status, then exits
+with code 1. Offline builds (`cargo build --no-default-features`) contain no check and
+say so.

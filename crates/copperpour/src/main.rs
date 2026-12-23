@@ -10,6 +10,7 @@ mod run_registry;
 mod settings;
 mod transaction_cli;
 mod transport;
+mod update_check;
 
 use anyhow::{Result, bail};
 use config::{Config, TransportMode};
@@ -93,7 +94,16 @@ async fn main() -> Result<()> {
             return portable_skills::run("uninstall", &args[2..]);
         }
         Cli::Subcommand("status") => {
-            return portable_skills::run("status", &args[2..]);
+            let mut args = args[2..].to_vec();
+            let check_update = args.iter().position(|arg| arg == "--check-update");
+            if let Some(index) = check_update {
+                args.remove(index);
+            }
+            portable_skills::run("status", &args)?;
+            if check_update.is_some() {
+                println!("\n{}", update_check::check().await?);
+            }
+            return Ok(());
         }
         Cli::Subcommand("skill") => {
             let name = args.get(2).map(String::as_str).unwrap_or("");
@@ -271,8 +281,11 @@ fn print_help_for(subcommand: Option<&str>) {
             println!("Defaults to COPPERPOUR_SKILLS_DIR when set; explicit flag takes precedence.");
         }
         Some("status") => {
-            println!("copperpour status [--client <client>] [--skills-dir <path>]\n");
+            println!(
+                "copperpour status [--client <client>] [--skills-dir <path>] [--check-update]\n"
+            );
             println!("Report what is installed for a client. Writes nothing.");
+            println!("--check-update: also ask GitHub for the latest Copperpour release.");
             clients();
             println!(
                 "\n--skills-dir <absolute path>: portable skills only; no client profile writes."
@@ -317,7 +330,7 @@ fn print_help() {
     println!("  copperpour [--client <client>] [--config <path>] [--stdio]");
     println!("  copperpour init [--client <client>] [--skills-dir <path>]");
     println!("  copperpour uninstall [--client <client>] [--skills-dir <path>]");
-    println!("  copperpour status [--client <client>] [--skills-dir <path>]");
+    println!("  copperpour status [--client <client>] [--skills-dir <path>] [--check-update]");
     println!(
         "Installer --skills-dir <absolute path> (or COPPERPOUR_SKILLS_DIR) selects portable skills only."
     );

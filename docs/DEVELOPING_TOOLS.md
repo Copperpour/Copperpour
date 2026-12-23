@@ -107,6 +107,7 @@ dependencies as `optional` and enable them from that feature.
 `crates/copperpour-core/Cargo.toml` declares `issue-reporting` and forwards the
 features owned by other crates. `crates/copperpour/Cargo.toml` forwards both kinds
 of features from core. Enable integration features by default in core and the binary.
+An integration that only the binary uses, such as `update-check`, is declared there alone.
 
 Use `#[cfg(feature = "...")]` to gate integration-only modules, tools, and tests.
 When a tool also works without the integration, keep it registered and gate only

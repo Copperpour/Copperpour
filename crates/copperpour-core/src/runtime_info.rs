@@ -155,6 +155,11 @@ impl InstallSource {
     }
 }
 
+/// Whether KiCad's Plugin and Content Manager installed the executable.
+pub fn is_kicad_pcm_install(executable_path: &Path) -> bool {
+    classify_installation(executable_path).name == "kicad_pcm"
+}
+
 fn classify_installation(executable_path: &Path) -> InstallSource {
     let manifest_path = executable_path
         .parent()
@@ -278,7 +283,7 @@ async fn probe_command_version(path: &Path, command_kind: VersionCommand) -> Ver
 /// The path the serving binary is installed at. On Linux `current_exe()` reads
 /// `/proc/self/exe`, which gains a ` (deleted)` suffix once an update replaces
 /// the file; the installed path, now holding the update, is the link without it.
-pub(crate) fn installed_executable_path() -> std::io::Result<PathBuf> {
+pub fn installed_executable_path() -> std::io::Result<PathBuf> {
     let path = std::env::current_exe()?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let path = without_deleted_suffix(path);
