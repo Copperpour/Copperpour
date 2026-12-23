@@ -453,6 +453,27 @@ pub struct CliExitError {
     diagnostics: String,
 }
 
+impl CliExitError {
+    /// Whether a plot failed because kicad-cli knows none of `layers`.
+    ///
+    /// `PCBNEW_JOBS_HANDLER::convertLayerArg` names each unknown layer, and the
+    /// job then returns `ERR_ARGS` when no layer is left. KiCad translates
+    /// those messages, so this looks for the names. A command line that
+    /// kicad-cli's argument parser refuses also exits with 1, but prints its
+    /// usage, which is not translated.
+    pub fn knows_none_of(&self, layers: &[&str]) -> bool {
+        self.code == Some(EXIT_INVALID_ARGUMENTS)
+            && !self.diagnostics.contains("Usage: ")
+            && layers
+                .iter()
+                .flat_map(|layer| layer.split(','))
+                .all(|name| self.diagnostics.contains(name.trim()))
+    }
+}
+
+/// kicad-cli's `ERR_ARGS`: it could not use its arguments.
+pub const EXIT_INVALID_ARGUMENTS: i32 = 1;
+
 /// kicad-cli's `ERR_INVALID_INPUT_FILE`: it could not load the input file.
 pub const EXIT_INVALID_INPUT_FILE: i32 = 3;
 
@@ -541,16 +562,24 @@ pub async fn upgrade_library_into(
     Ok(output.exists())
 }
 
+/// kicad-cli reported success but left no file.
+#[derive(Debug, thiserror::Error)]
+#[error("{artifact} export reported success but did not create {}", .path.display())]
+pub struct OutputNotCreatedError {
+    artifact: String,
+    path: PathBuf,
+}
+
 /// An export command returning success is necessary but not sufficient: KiCad
 /// can exit successfully without creating the path a caller asked for. Every
 /// path Copperpour reports as an artifact passes this check first (#252).
 async fn verify_nonempty_file(path: &Path, artifact: &str) -> Result<u64> {
-    let metadata = tokio::fs::metadata(path).await.with_context(|| {
-        format!(
-            "{artifact} export reported success but did not create {}",
-            path.display()
-        )
-    })?;
+    let metadata = tokio::fs::metadata(path)
+        .await
+        .with_context(|| OutputNotCreatedError {
+            artifact: artifact.to_owned(),
+            path: path.to_owned(),
+        })?;
     if !metadata.is_file() {
         anyhow::bail!(
             "{artifact} export reported success but {} is not a file",
@@ -588,6 +617,28 @@ fn staging_dir_in(parent: &Path) -> Result<tempfile::TempDir> {
 pub struct OutputNotAFileError {
     artifact: String,
     destination: PathBuf,
+}
+
+/// The file already at an export's output path could not be moved aside, so it
+/// is unchanged and the new export was not published.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "cannot preserve the previous artifact at {} before publishing: {cause}",
+    .destination.display()
+)]
+pub struct OutputReplaceError {
+    destination: PathBuf,
+    cause: std::io::Error,
+}
+
+impl OutputReplaceError {
+    /// Whether another program holds the file, or its permissions forbid the
+    /// move. Rust has no `ErrorKind` for a Windows sharing violation.
+    pub fn is_held_or_denied(&self) -> bool {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        self.cause.kind() == std::io::ErrorKind::PermissionDenied
+            || (cfg!(windows) && self.cause.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+    }
 }
 
 fn ensure_file_destination(destination: &Path, artifact: &str) -> Result<()> {
@@ -628,11 +679,9 @@ async fn publish_verified_file(staged: &Path, destination: &Path, artifact: &str
     let backup = staged.with_file_name(format!(".copperpour-previous-{file_name}"));
     tokio::fs::rename(destination, &backup)
         .await
-        .with_context(|| {
-            format!(
-                "cannot preserve the previous artifact at {} before publishing",
-                destination.display()
-            )
+        .map_err(|cause| OutputReplaceError {
+            destination: destination.to_owned(),
+            cause,
         })?;
     if let Err(install_error) = tokio::fs::rename(staged, destination).await {
         if let Err(restore_error) = tokio::fs::rename(&backup, destination).await {
@@ -674,6 +723,24 @@ impl<'a> StagedSingleFile<'a> {
             path,
             destination,
             artifact,
+        })
+    }
+
+    /// [`Self::new`] for an `output` the caller chose: a directory is an
+    /// [`OutputNotAFileError`], and a staging directory that cannot be created
+    /// beside it has an [`OutputPreparationError`].
+    fn prepare(
+        output: &'a Path,
+        artifact: &'a str,
+        missing_name_context: &'static str,
+    ) -> Result<Self> {
+        ensure_file_destination(output, artifact)?;
+        Self::new(output, artifact, missing_name_context).map_err(|error| {
+            let context = OutputPreparationError {
+                output: output.to_owned(),
+                cause: format!("{error:#}"),
+            };
+            error.context(context)
         })
     }
 
@@ -2234,10 +2301,10 @@ fn schematic_pdf_args<'a>(
     args
 }
 
-/// Context attached only to failures preparing the PDF's staging directory.
+/// Context attached only to failures preparing an export's staging directory.
 #[derive(Debug, thiserror::Error)]
 #[error("cannot prepare the output directory for {}: {cause}", .output.display())]
-pub struct PdfOutputPreparationError {
+pub struct OutputPreparationError {
     output: PathBuf,
     cause: String,
 }
@@ -2253,19 +2320,11 @@ pub async fn export_schematic_pdf(
     output: &Path,
     options: &SchematicPdfOptions,
 ) -> Result<Option<RootPlot>> {
-    ensure_file_destination(output, "schematic PDF")?;
-    let staged = StagedSingleFile::new(
+    let staged = StagedSingleFile::prepare(
         output,
         "schematic PDF",
         "schematic PDF output has no file name",
-    )
-    .map_err(|error| {
-        let context = PdfOutputPreparationError {
-            output: output.to_owned(),
-            cause: format!("{error:#}"),
-        };
-        error.context(context)
-    })?;
+    )?;
     let args = schematic_pdf_args(
         staged.path.to_str().unwrap(),
         schematic.to_str().unwrap(),
@@ -2619,7 +2678,7 @@ pub async fn export_pdf(
     layers: &[&str],
     black_and_white: bool,
 ) -> Result<()> {
-    let staged = StagedSingleFile::new(output, "PCB PDF", "PCB PDF output has no file name")?;
+    let staged = StagedSingleFile::prepare(output, "PCB PDF", "PCB PDF output has no file name")?;
     let args = single_file_pcb_export_args(
         "pdf",
         staged.path.to_str().unwrap(),
@@ -2640,16 +2699,16 @@ pub async fn export_svg_pcb(
     layers: &[&str],
     black_and_white: bool,
 ) -> Result<()> {
+    let staged = StagedSingleFile::prepare(output, "PCB SVG", "PCB SVG output has no file name")?;
     let args = single_file_pcb_export_args(
         "svg",
-        output.to_str().unwrap(),
+        staged.path.to_str().unwrap(),
         layers,
         black_and_white,
         pcb.to_str().unwrap(),
     )?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_cli(cli, &args, long_timeout()).await?;
-    Ok(())
+    staged.run_and_publish(cli, &args).await
 }
 
 /// KiCAD 10: `pcb export <format> --output <path> [--no-unspecified] <input>`
