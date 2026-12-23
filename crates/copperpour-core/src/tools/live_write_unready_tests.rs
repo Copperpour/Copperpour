@@ -1,7 +1,7 @@
 //! #1282: KiCad answering `AS_BUSY` before a live board write took any change
 //! is `plan_blocked` and not reported, through the `ipc!` path (`move_via`,
-//! and `delete_via`, whose busy inventory read is wrapped as Copperpour's own
-//! check). After KiCad took a change, the failure stays reported: on
+//! and `delete_via` and `delete_component`, whose busy inventory read is
+//! wrapped as Copperpour's own check). After KiCad took a change, the failure stays reported: on
 //! `move_via`'s readback, and after `set_component_placements` published its
 //! commit, through the board write gate.
 
@@ -145,6 +145,13 @@ async fn a_busy_kicad_blocks_via_writes_before_any_change_and_is_reported_after(
             1,
             ApiStatusCode::AsBusy,
         ),
+        // #1779's reported failure.
+        (
+            "delete before the delete",
+            "delete_component",
+            1,
+            ApiStatusCode::AsBusy,
+        ),
         ("move on the readback", "move_via", 2, ApiStatusCode::AsBusy),
         (
             "move on the readback",
@@ -161,10 +168,10 @@ async fn a_busy_kicad_blocks_via_writes_before_any_change_and_is_reported_after(
         std::fs::write(&board, "(kicad_pcb (version 20250610))\n").unwrap();
         let updates = Arc::new(Mutex::new(0));
         let server = kicad(&board, refused_read, refusal, updates.clone());
-        let arguments = if tool == "move_via" {
-            json!({"uuid": VIA, "x": 5, "y": 5})
-        } else {
-            json!({"uuid": VIA})
+        let arguments = match tool {
+            "move_via" => json!({"uuid": VIA, "x": 5, "y": 5}),
+            "delete_component" => json!({"reference": "R1"}),
+            _ => json!({"uuid": VIA}),
         };
         let (body, reports) = served(server.address(), &board, tool, arguments).await;
         match case {

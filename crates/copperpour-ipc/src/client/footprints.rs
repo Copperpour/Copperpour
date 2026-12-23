@@ -577,18 +577,45 @@ impl KiCadIpcClient {
             )
             .into());
         }
-        self.delete_items_in(document.clone(), vec![id.clone()])?;
+        let target = format!("footprint '{reference}', KIID '{id}'");
+        self.delete_items_in(document.clone(), vec![id.clone()])
+            .map_err(|error| self.unread_delete_reply(error, &document, &target))?;
         let readback = inventory().and_then(|after| {
             anyhow::ensure!(!after.contains_key(id), "footprint is still present");
             Ok(())
         });
-        verify_after_write(
-            "DeleteItems",
-            &document,
-            &format!("footprint '{reference}', KIID '{id}'"),
-            readback,
-        )
+        verify_after_write("DeleteItems", &document, &target, readback)
     }
+
+    /// `error` from a `DeleteItems` of one item, as an unknown outcome when
+    /// KiCad accepted the command but its reply does not say what became of
+    /// the item. An explicit status or per-item refusal is kept: it says so.
+    fn unread_delete_reply(
+        &self,
+        error: anyhow::Error,
+        document: &kiapi::common::types::DocumentSpecifier,
+        target: &str,
+    ) -> anyhow::Error {
+        let explained = error.is::<ItemRejection>()
+            || error
+                .downcast_ref::<ItemStatusError>()
+                .is_some_and(|status| status.code_name.is_some())
+            || error.is::<IpcOutcomeUnknown>()
+            || ApiStatusError::from_error(&error).is_some();
+        if explained || self.accepted_change.get().is_none() {
+            return error;
+        }
+        IpcOutcomeUnknown {
+            command: "DeleteItems".into(),
+            reason: format!(
+                "{target} on {:?}: KiCad accepted the delete, but its reply does not say \
+                 whether the item was deleted: {error:#}",
+                board_document_path(document)
+            ),
+        }
+        .into()
+    }
+
     /// Place and verify a footprint instance through the typed KiCad API.
     #[allow(clippy::too_many_arguments)]
     pub fn place_footprint(
