@@ -1,6 +1,7 @@
 //! #701: a tool that sends a whole placed footprint back to a live KiCad
 //! refuses, with nothing written, when the footprint owns a group, which
-//! KiCad 10.0.8 drops on every footprint update over its API.
+//! KiCad 10.0.8 drops on every footprint update over its API, or a locked
+//! zone, which it unlocks (#1792).
 
 use super::{OwnedGroupReason, owned_group_reasons_by_kiid_in, owned_group_reasons_in};
 use crate::mcp::handler::McpHandler;
@@ -170,6 +171,64 @@ fn an_unreadable_board_refuses_rather_than_passes() {
     let found = owned_group_reasons_in(&doubled, "move", None);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].reference, None);
+}
+
+/// #1792: the board KiCad 10.0.8 wrote after locking MK1's rule area, which
+/// it unlocks on every footprint update over its API, and the board it was
+/// made from.
+#[test]
+fn a_footprint_that_owns_a_locked_zone_is_named() {
+    let locked = include_str!(
+        "../../../copperpour-core/tests/fixtures/footprint_locked_rule_area_kicad10.kicad_pcb"
+    );
+    let unlocked = include_str!(
+        "../../../copperpour-core/tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb"
+    );
+    assert_eq!(locked.replacen("\t\t\t(locked yes)\n", "", 1), unlocked);
+    let named = "MK1 owns 1 locked zone, which KiCad unlocks when its API updates a footprint; \
+                 move MK1 in KiCad's PCB editor instead";
+    let mk1 = "b1c73677-f1cc-49f8-bfbb-13cd35e22c99";
+    for references in [Some(&["J1", "MK1"][..]), None] {
+        let found = owned_group_reasons_in(locked, "move", references);
+        assert_eq!(reasons(&found), [(Some("MK1"), named)]);
+        assert!(owned_group_reasons_in(unlocked, "move", references).is_empty());
+    }
+    let by_kiid = owned_group_reasons_by_kiid_in(locked, "move", &[("MK1", mk1)]);
+    assert_eq!(by_kiid.len(), 1, "{by_kiid:?}");
+    assert_eq!(by_kiid[0].0.as_deref(), Some(mk1));
+    assert_eq!(by_kiid[0].1.reason, named);
+    assert!(owned_group_reasons_by_kiid_in(unlocked, "move", &[("MK1", mk1)]).is_empty());
+
+    // J1, which owns nothing, renamed to MK1 after the original: the reference
+    // owns what both footprints own, as for groups.
+    let mk1_reference = "(property \"Reference\" \"MK1\"";
+    let j1_reference = "(property \"Reference\" \"J1\"";
+    assert!(locked.find(mk1_reference) < locked.find(j1_reference));
+    let two_mk1 = locked.replacen(j1_reference, mk1_reference, 1);
+    let found = owned_group_reasons_in(&two_mk1, "move", Some(&["MK1"]));
+    assert_eq!(reasons(&found), [(Some("MK1"), named)]);
+
+    // MK1 owning a group as well is named for each.
+    let grouped = locked.replacen(
+        mk1_reference,
+        &format!(
+            "(group \"\" (uuid \"00000000-0000-0000-0000-000000001792\") (members))\n\t\t\
+             {mk1_reference}"
+        ),
+        1,
+    );
+    let found = owned_group_reasons_in(&grouped, "move", Some(&["MK1"]));
+    assert_eq!(
+        reasons(&found),
+        [
+            (
+                Some("MK1"),
+                "MK1 owns 1 group, which KiCad drops when its API updates a footprint; move \
+                 MK1 in KiCad's PCB editor instead"
+            ),
+            (Some("MK1"), named),
+        ]
+    );
 }
 
 /// A KiCad holding [`BOARD`] open, answering `SaveDocumentToString` with

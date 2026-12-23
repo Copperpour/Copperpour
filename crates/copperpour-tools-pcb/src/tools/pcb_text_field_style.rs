@@ -731,7 +731,8 @@ fn edit_file(board: &Path, request: &Request) -> anyhow::Result<Result<Value, Ca
 
 /// The live edit. A named layer is flipped for back-side footprints through
 /// the board's own copper stack, which KiCad reports beside its layers.
-/// Refused with nothing written when a footprint to edit owns groups (#701).
+/// Refused with nothing written when a footprint to edit owns groups (#701)
+/// or a locked zone (#1792).
 fn edit_live(
     client: &KiCadIpcClient,
     document: DocumentSpecifier,
