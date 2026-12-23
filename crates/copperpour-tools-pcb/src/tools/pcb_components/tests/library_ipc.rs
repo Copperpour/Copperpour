@@ -283,9 +283,7 @@ fn a_back_side_part_is_built_on_the_front_at_the_negated_rotation() {
     assert_eq!(footprint.layer, board::BoardLayer::BlFCu as i32);
     assert_eq!(footprint.orientation.unwrap().value_degrees, -30.0);
     // The closed-board copy is mirrored by the flip_component code path.
-    let block = prepared
-        .file_block(copperpour_ipc::transform::FootprintZoneFrame::Board)
-        .unwrap();
+    let block = prepared.file_block(EMPTY_BOARD).unwrap();
     assert!(block.contains("(layer \"B.Cu\")"), "{block}");
     assert!(block.contains("(at 10 20 30)"), "{block}");
 }

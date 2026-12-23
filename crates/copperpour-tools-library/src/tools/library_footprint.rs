@@ -1221,7 +1221,7 @@ pub fn apply_pad_margins(stack: &mut kiapi::board::types::PadStack, margins: &So
 
 /// The last format in which KiCad gives every custom pad a default spoke
 /// angle of 90, whatever its anchor.
-pub(crate) const CUSTOM_PAD_DEFAULTS_TO_90: u32 = 20211014;
+pub const CUSTOM_PAD_DEFAULTS_TO_90: u32 = 20211014;
 
 /// Whether `pad` is a custom pad whose default spoke angle is 90° because its
 /// file is of format [`CUSTOM_PAD_DEFAULTS_TO_90`] or older.

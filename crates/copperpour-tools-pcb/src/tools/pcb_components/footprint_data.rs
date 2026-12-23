@@ -1,14 +1,17 @@
 //! Footprint library resolution and S-expression / IPC data extraction.
 
 use super::closed_board::{
-    board_zone_frame, check_single_board_form, flip_footprint_block, footprint_references,
-    indent_block, move_board_frame_children, persist_board_replacement,
+    board_version, board_zone_frame, check_single_board_form, flip_footprint_block,
+    footprint_references, indent_block, move_board_frame_children, persist_board_replacement,
 };
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::library::{footprint_lib_nickname_for_dir, is_lib_id, resolve_footprint_path};
+use crate::tools::library::{
+    footprint_lib_nickname_for_dir, is_lib_id, resolve_footprint_path, state_spoke_angles,
+};
+use crate::tools::library_footprint::CUSTOM_PAD_DEFAULTS_TO_90;
 use anyhow::Context;
 use copperpour_ipc::client::KiCadIpcClient;
-use copperpour_ipc::transform::{FootprintZoneFrame, readable_text_angle};
+use copperpour_ipc::transform::readable_text_angle;
 use copperpour_sexp::SexpEdit;
 use copperpour_sexp::layers::CopperStack;
 use copperpour_sexp::writer::read_consistent_with_stage;
@@ -935,14 +938,13 @@ pub(super) fn replace_footprint_layer(content: &str, layer: &str) -> String {
 /// `.kicad_pcb`, and no reader in this workspace understands them either, so
 /// the assumption is at least consistent.
 ///
-/// `blocks` makes the footprints for the frame this board writes their zone
-/// outlines and points in.
+/// `blocks` makes the footprints for this board, given its text.
 pub(super) fn insert_into_board(
     board_path: &Path,
-    blocks: impl FnOnce(FootprintZoneFrame) -> anyhow::Result<Vec<String>>,
+    blocks: impl FnOnce(&str) -> anyhow::Result<Vec<String>>,
 ) -> anyhow::Result<()> {
     let content = read_consistent_with_stage(board_path)?;
-    let blocks = blocks(board_zone_frame(&content))?;
+    let blocks = blocks(&content)?;
     let existing_references = footprint_references(&content)?;
     let mut inserted_references = HashSet::new();
     for block in &blocks {
@@ -1418,8 +1420,12 @@ impl PreparedFootprintPlacement {
 
     /// The block the closed-board path inserts: the prepared F.Cu block, or
     /// that block mirrored to B.Cu by the closed-board flip. The library's
-    /// rule areas and points are written in `frame`, the board's.
-    pub(super) fn file_block(&self, frame: FootprintZoneFrame) -> anyhow::Result<String> {
+    /// rule areas and points are written in the frame of `board`, the board
+    /// file's text, and a custom pad's older default spoke angle is stated
+    /// where that board's version would give another. KiCad 6 cannot read a
+    /// stated one.
+    pub(super) fn file_block(&self, board: &str) -> anyhow::Result<String> {
+        let frame = board_zone_frame(board);
         let board_sexp = self
             .board_sexp
             .as_deref()
@@ -1427,8 +1433,13 @@ impl PreparedFootprintPlacement {
         // The library draws the footprint at 0/0, not turned.
         let (x, y, rotation) =
             copperpour_sexp::board::footprint_placement(&copperpour_sexp::parse_sexp(board_sexp)?)?;
-        let board_sexp =
+        let mut board_sexp =
             move_board_frame_children(board_sexp, (0.0, 0.0), (x, y), rotation, frame)?;
+        if let Some(library) = &self.library
+            && board_version(board) > CUSTOM_PAD_DEFAULTS_TO_90
+        {
+            board_sexp = state_spoke_angles(board_sexp, &library.pad_zones);
+        }
         if !self.on_back {
             return Ok(board_sexp);
         }
@@ -1441,7 +1452,7 @@ impl PreparedFootprintPlacement {
     /// Insert exactly this footprint through the same atomic, duplicate-safe
     /// path used by ordinary library placement.
     pub(crate) fn insert_into_board(&self, board_path: &Path) -> anyhow::Result<()> {
-        insert_into_board(board_path, |frame| Ok(vec![self.file_block(frame)?]))
+        insert_into_board(board_path, |board| Ok(vec![self.file_block(board)?]))
     }
 }
 

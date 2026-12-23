@@ -2,9 +2,9 @@
 //! flipping, deleting, arraying, aligning, and duplicating PCB footprints.
 
 use super::closed_board::{
-    ClosedBoardError, FootprintPlacementUpdate, board_contains_reference, board_zone_frame,
-    closed_board_dry_run, closed_board_flip_dry_run, read_closed_board,
-    set_closed_board_footprint_side, update_closed_board_footprint, update_closed_board_footprints,
+    ClosedBoardError, FootprintPlacementUpdate, board_contains_reference, closed_board_dry_run,
+    closed_board_flip_dry_run, read_closed_board, set_closed_board_footprint_side,
+    update_closed_board_footprint, update_closed_board_footprints,
 };
 use super::edit::{ambiguous_footprint_result, optional_kiid};
 use super::footprint_data::{
@@ -310,11 +310,11 @@ pub(super) async fn handle_place_component(
                 Ok(false) => {}
                 Err(error) => return error.into_result(&board),
             }
-            let frame = match read_closed_board(&board) {
-                Ok(content) => board_zone_frame(&content),
+            let content = match read_closed_board(&board) {
+                Ok(content) => content,
                 Err(error) => return error.into_result(&board),
             };
-            if let Err(error) = prepared.file_block(frame) {
+            if let Err(error) = prepared.file_block(&content) {
                 let reason = format!("{error:#}");
                 return Ok(CallToolResult::error_kind(
                     crate::mcp::error::ToolErrorKind::PlanBlocked {
