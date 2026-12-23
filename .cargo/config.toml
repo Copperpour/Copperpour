@@ -1,2 +1,8 @@
 [alias]
 xtask = "run --package xtask --"
+
+# Tests lock documents in temporary folders, and every new path leaves a lock
+# file behind. Keep those out of the user's own state directory (#1770). An
+# exported COPPERPOUR_STATE_DIR wins; an installed Copperpour never reads this.
+[env]
+COPPERPOUR_STATE_DIR = { value = "target/copperpour-state", relative = true }

@@ -54,6 +54,11 @@ jobs:
       # once (PR #49) because they were never run in CI.
       - name: Doctests
         run: cargo test --workspace --locked --doc
+      # .cargo/config.toml points tests at a state directory under target/ (#1770).
+      - name: Tests left the user's lock directory alone
+        run: |
+          test -d target/copperpour-state/locks
+          test ! -e "${XDG_DATA_HOME:-$HOME/.local/share}/copperpour/locks"
 
   # The KiCAD action plugin is Python, so cargo never sees it. Its only real
   # logic is the server-PID bookkeeping (#103), where an unconditional

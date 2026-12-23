@@ -64,7 +64,13 @@ KiCad edits remain external and are caught by per-tool revision checks where sup
   cooperative lock, stage and sync a unique sibling scratch file, then recheck target type
   and exact bytes before rename. Unlocked writers can still save between check and rename.
 - Locks live in `COPPERPOUR_STATE_DIR/locks` (absolute override) or platform local-data
-  `copperpour/locks`. Reads never create files in the project.
+  `copperpour/locks`. Reads never create files in the project. Lock files are never
+  removed; [clearing them](docs/TROUBLESHOOTING.md#the-lock-directory-keeps-growing) needs
+  every Copperpour process stopped. `.cargo/config.toml` points `cargo test` and
+  `cargo run` at `target/copperpour-state` instead, unless `COPPERPOUR_STATE_DIR` is set.
+  A server started with `cargo run` therefore shares no locks, pending reports or call
+  log with an installed one; export the same `COPPERPOUR_STATE_DIR` for both if they
+  edit the same files.
 - Writes refuse while KiCad's `~<name>.kicad_sch.lck` exists (user/host only, so
   staleness is unprovable; valid, foreign, empty, and malformed locks fail closed).
   Checked before journal creation and again at the final write.

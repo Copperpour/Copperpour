@@ -835,7 +835,18 @@ fn open_lock_file(lock_path: &Path) -> Result<std::fs::File, SexpError> {
         .read(true)
         .write(true)
         .truncate(false)
-        .open(lock_path)?;
+        .open(lock_path)
+        .map_err(|error| {
+            // Bare, "No space left on device" reads as a full disk when it is
+            // the lock directory's index that is full (#1770).
+            let directory = crate::paths::display_path(parent_directory(lock_path));
+            std::io::Error::new(
+                error.kind(),
+                format!(
+                    "cannot open a lock file in Copperpour's lock directory {directory}: {error}"
+                ),
+            )
+        })?;
     reject_non_file_lock_path(lock_path)?;
     if !lock.metadata()?.is_file() {
         return Err(SexpError::InvalidValue(format!(
@@ -2951,6 +2962,21 @@ mod atomic_write_tests {
             ),
             "expected a lock-directory failure, got {error:?}"
         );
+    }
+
+    #[test]
+    fn a_lock_file_that_cannot_be_created_names_the_lock_directory() {
+        let state = tempfile::tempdir().unwrap();
+        let locks = state.path().join("locks");
+
+        let error = open_lock_file(&locks.join("document.lock")).unwrap_err();
+
+        assert!(
+            matches!(&error, SexpError::Io(io) if io.kind() == std::io::ErrorKind::NotFound),
+            "{error:?}"
+        );
+        let shown = crate::paths::display_path(&locks);
+        assert!(error.to_string().contains(&shown), "{error}");
     }
 
     /// The precondition for the collision, stated without threads.
