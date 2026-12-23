@@ -3,8 +3,8 @@ use crate::tools::library_footprint::default_thermal_spoke_angle;
 use anyhow::{Context, Result};
 use copperpour_ipc::builders::field_text;
 use copperpour_ipc::proto::kiapi;
-use copperpour_ipc::transform::{rotate_point, within_a_turn};
-use kiapi::common::types::{Angle, Vector2, graphic_shape::Geometry, poly_line_node};
+use copperpour_ipc::transform::{FootprintZoneFrame, rotate_point, within_a_turn};
+use kiapi::common::types::{Angle, PolySet, Vector2, graphic_shape::Geometry, poly_line_node};
 use prost::Message;
 use std::collections::BTreeSet;
 
@@ -18,11 +18,9 @@ pub(super) fn changed_domains(
 pub(super) fn planned_changed_domains(
     current: &kiapi::board::types::FootprintInstance,
     updated: &kiapi::board::types::FootprintInstance,
+    zone_frame: FootprintZoneFrame,
 ) -> Result<(BTreeSet<ChangedDomain>, bool)> {
-    let reload = updated
-        .position
-        .zip(updated.orientation)
-        .filter(|(_, angle)| angle.value_degrees.is_finite() && angle.value_degrees % 90.0 != 0.0);
+    let reload = off_axis_pose(updated).map(|(origin, angle)| (origin, angle, zone_frame));
     let (mut domains, graphics_match_after_reload) = compare_domains(current, updated, reload)?;
     if graphics_match_after_reload {
         domains.remove(&ChangedDomain::Graphics);
@@ -30,10 +28,19 @@ pub(super) fn planned_changed_domains(
     Ok((domains, graphics_match_after_reload))
 }
 
+/// Where a footprint sits and how far it is turned, off the right angles. At
+/// a right angle KiCad's turns are exact.
+fn off_axis_pose(footprint: &kiapi::board::types::FootprintInstance) -> Option<(Vector2, Angle)> {
+    footprint
+        .position
+        .zip(footprint.orientation)
+        .filter(|(_, angle)| angle.value_degrees.is_finite() && angle.value_degrees % 90.0 != 0.0)
+}
+
 fn compare_domains(
     current: &kiapi::board::types::FootprintInstance,
     updated: &kiapi::board::types::FootprintInstance,
-    reload: Option<(Vector2, Angle)>,
+    reload: Option<(Vector2, Angle, FootprintZoneFrame)>,
 ) -> Result<(BTreeSet<ChangedDomain>, bool)> {
     let mut changed = BTreeSet::new();
     let current_definition = current
@@ -46,9 +53,7 @@ fn compare_domains(
         .context("missing updated definition")?;
     let updated_definition = &with_drifted_texts(current_definition, updated_definition)?;
 
-    let current_pads = normalized_items(current_definition, "Pad")?;
-    let updated_pads = normalized_items(updated_definition, "Pad")?;
-    if current_pads != updated_pads {
+    if !pads_as_saved(updated)?.contains(&normalized_items(current_definition, "Pad")?) {
         changed.insert(ChangedDomain::Pads);
     }
     let current_graphics = normalized_graphics(current_definition, None)?;
@@ -56,8 +61,8 @@ fn compare_domains(
     let graphics_match_after_reload = if current_graphics != updated_graphics {
         changed.insert(ChangedDomain::Graphics);
         match reload {
-            Some(reload) => {
-                normalized_graphics(updated_definition, Some(reload))? == current_graphics
+            Some((origin, angle, _)) => {
+                normalized_graphics(updated_definition, Some((origin, angle)))? == current_graphics
             }
             None => false,
         }
@@ -104,10 +109,17 @@ fn compare_domains(
     if current_definition.net_ties != updated_definition.net_ties {
         changed.insert(ChangedDomain::NetTies);
     }
-    if normalized_items(current_definition, "Zone")?
-        != normalized_items(updated_definition, "Zone")?
-    {
-        changed.insert(ChangedDomain::RuleAreas);
+    let current_areas = normalized_items(current_definition, "Zone")?;
+    if current_areas != normalized_items(updated_definition, "Zone")? {
+        let match_after_reload = match reload {
+            Some((_, angle, FootprintZoneFrame::Footprint)) => {
+                reloaded_rule_areas(updated_definition, angle)? == current_areas
+            }
+            _ => false,
+        };
+        if !match_after_reload {
+            changed.insert(ChangedDomain::RuleAreas);
+        }
     }
     Ok((changed, graphics_match_after_reload))
 }
@@ -287,6 +299,74 @@ pub(super) fn normalized_items(
     Ok(items)
 }
 
+/// How many of KiCad's roundings [`pads_as_saved`] follows a pad through. Each
+/// moves it by 1 nm on an axis at most, and KiCad's library check allows 10 nm
+/// (`EPSILON`, `drc_test_provider_library_parity.cpp`).
+const PAD_ROUNDS: usize = 10;
+
+/// The footprint's pads as [`normalized_items`] gives them, first as they are
+/// and then as each further rounding by KiCad leaves them, until they stay put.
+/// KiCad saves a pad's place in whole nanometres in the footprint's frame, and
+/// KiCad 11 holds it so (`PAD::SetPosition`), so off the right angles a pad can
+/// come back 1 nm from where it was sent. Saving and reopening a board rounds
+/// once on KiCad 10 and twice on KiCad 11.
+pub(super) fn pads_as_saved(
+    footprint: &kiapi::board::types::FootprintInstance,
+) -> Result<Vec<Vec<Vec<u8>>>> {
+    let mut definition = footprint
+        .definition
+        .clone()
+        .context("footprint has no definition")?;
+    let mut saves = vec![normalized_items(&definition, "Pad")?];
+    let Some((origin, angle)) = off_axis_pose(footprint) else {
+        return Ok(saves);
+    };
+    for _ in 0..PAD_ROUNDS {
+        for item in &mut definition.items {
+            if !item.type_url.ends_with("Pad") {
+                continue;
+            }
+            let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice())?;
+            if let Some(position) = pad.position.as_mut()
+                && let Some(rounded) = reloaded_point(*position, origin, angle)
+            {
+                *position = rounded;
+            }
+            item.value = pad.encode_to_vec();
+        }
+        let pads = normalized_items(&definition, "Pad")?;
+        if saves.last() == Some(&pads) {
+            break;
+        }
+        saves.push(pads);
+    }
+    Ok(saves)
+}
+
+/// The definition's rule areas as [`normalized_items`] gives them, where KiCad
+/// 11 puts them when it loads a KiCad 10 board. That file has the corners in
+/// whole nanometres on the board, and KiCad 11 turns them back into the
+/// footprint's frame, where it reports them.
+fn reloaded_rule_areas(
+    definition: &kiapi::board::types::Footprint,
+    angle: Angle,
+) -> Result<Vec<Vec<u8>>> {
+    let back = Angle {
+        value_degrees: -angle.value_degrees,
+    };
+    let mut definition = definition.clone();
+    for item in &mut definition.items {
+        if item.type_url.ends_with("Zone") {
+            let mut zone = kiapi::board::types::Zone::decode(item.value.as_slice())?;
+            if let Some(outline) = zone.outline.as_mut() {
+                reload_polyset(outline, Vector2::default(), back);
+            }
+            item.value = zone.encode_to_vec();
+        }
+    }
+    normalized_items(&definition, "Zone")
+}
+
 /// The farthest, on each axis, that KiCad 11 puts a footprint text from its
 /// saved place when it loads a KiCad 10 board. It holds the text in the
 /// footprint's frame and rounds it there after each step of
@@ -426,21 +506,25 @@ fn reload_graphic_points(geometry: &mut Geometry, origin: Vector2, angle: Angle)
             reload_points(&mut [&mut circle.center, &mut circle.radius_point])
         }
         Geometry::Arc(arc) => reload_points(&mut [&mut arc.start, &mut arc.mid, &mut arc.end]),
-        Geometry::Polygon(polyset) => {
-            // The library builder emits a single outline of plain vertices.
-            for node in polyset
-                .polygons
-                .iter_mut()
-                .filter_map(|polygon| polygon.outline.as_mut())
-                .flat_map(|outline| &mut outline.nodes)
-            {
-                if let Some(poly_line_node::Geometry::Point(point)) = node.geometry.as_mut() {
-                    reload(point);
-                }
-            }
-        }
+        Geometry::Polygon(polyset) => reload_polyset(polyset, origin, angle),
         // The builder represents off-axis rectangles as polygons.
         Geometry::Rectangle(_) | Geometry::Bezier(_) => {}
+    }
+}
+
+/// The library builder emits outlines of plain vertices, without holes.
+fn reload_polyset(polyset: &mut PolySet, origin: Vector2, angle: Angle) {
+    for node in polyset
+        .polygons
+        .iter_mut()
+        .filter_map(|polygon| polygon.outline.as_mut())
+        .flat_map(|outline| &mut outline.nodes)
+    {
+        if let Some(poly_line_node::Geometry::Point(point)) = node.geometry.as_mut()
+            && let Some(reloaded) = reloaded_point(*point, origin, angle)
+        {
+            *point = reloaded;
+        }
     }
 }
 
@@ -487,7 +571,7 @@ fn only_rule_areas_are_compared() {
 #[test]
 fn a_rule_area_outline_kicad_closed_matches_the_one_sent() {
     use kiapi::board::types::{Footprint, Zone, ZoneType};
-    use kiapi::common::types::{PolyLine, PolyLineNode, PolySet, PolygonWithHoles};
+    use kiapi::common::types::{PolyLine, PolyLineNode, PolygonWithHoles};
     let footprint = |points: &[(f64, f64)]| Footprint {
         items: vec![copperpour_ipc::builders::pack_any(
             &Zone {

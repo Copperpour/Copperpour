@@ -1,5 +1,7 @@
 use super::library_footprint::{LibraryFootprint, ReplacementFootprint};
-use super::normalize::{normalized_field_for_compare, normalized_items, planned_changed_domains};
+use super::normalize::{
+    normalized_field_for_compare, normalized_items, pads_as_saved, planned_changed_domains,
+};
 use super::plan::{ChangedDomain, PreservedState};
 use crate::tools::library_footprint::{
     PadZoneSettings, apply_pad_margins, apply_reference_points, apply_rule_areas, fab_property,
@@ -16,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug)]
 pub(super) struct PreparedUpdate {
     pub(super) item: prost_types::Any,
-    pub(super) expected_pads: Option<Vec<Vec<u8>>>,
+    pub(super) expected_pads: Option<Vec<Vec<Vec<u8>>>>,
     /// Normalized rule areas to confirm after the update, when either side
     /// has any.
     pub(super) expected_rule_areas: Option<Vec<Vec<u8>>>,
@@ -556,11 +558,7 @@ pub(super) fn build_updated_instance(
     }
 
     let expected_pads = if verify_pads {
-        let definition = updated
-            .definition
-            .as_ref()
-            .context("updated footprint has no definition")?;
-        Some(normalized_items(definition, "Pad")?)
+        Some(pads_as_saved(&updated)?)
     } else {
         None
     };
@@ -598,7 +596,8 @@ pub(super) fn build_updated_instance(
             }
         }
     }
-    let (changed_domains, verify_reloaded_graphics) = planned_changed_domains(&compared, &updated)?;
+    let (changed_domains, verify_reloaded_graphics) =
+        planned_changed_domains(&compared, &updated, zone_frame)?;
     let preserved = PreservedState::derive(current, &updated, &old_nets);
     Ok(PreparedUpdate {
         item: copperpour_ipc::builders::pack_any(&updated, "kiapi.board.types.FootprintInstance"),

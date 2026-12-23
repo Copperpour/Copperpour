@@ -183,7 +183,7 @@ pub(super) struct PlannedUpdate {
     pub(super) before: kiapi::board::types::FootprintInstance,
     /// Not reported; normalized pad definitions to confirm after a pad metadata update.
     #[serde(skip)]
-    pub(super) expected_pads: Option<Vec<Vec<u8>>>,
+    pub(super) expected_pads: Option<Vec<Vec<Vec<u8>>>>,
     /// Not reported; normalized rule areas to confirm after the update.
     #[serde(skip)]
     pub(super) expected_rule_areas: Option<Vec<Vec<u8>>>,
@@ -724,8 +724,9 @@ pub(super) fn plan_updates(
     // comparing library definitions, #1569; v6: custom pads of older files
     // compared at 90° spokes, #1764; v7: rectangle corners compared in either
     // order and texts within KiCad 11's rounding, #1755; v8: `-0` in a 3D
-    // model is `0`, #1812). A revision from one cannot authorize this one.
-    hasher.update(b"footprint-refresh-plan-v8\0");
+    // model is `0`, #1812; v9: pads and rule areas compared as KiCad rounds
+    // them, #1811). A revision from one cannot authorize this one.
+    hasher.update(b"footprint-refresh-plan-v9\0");
     hasher.update(serde_json::to_vec(filters).expect("filters serialize"));
     hasher.update(stack.count().to_le_bytes());
     let mut changes = Vec::new();

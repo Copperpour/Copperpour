@@ -212,7 +212,7 @@ fn pad_lock_is_normalized_on_locked_footprint() {
     );
     assert_eq!(
         prepared.expected_pads.unwrap(),
-        normalized_items(current.definition.as_ref().unwrap(), "Pad").unwrap(),
+        [normalized_items(current.definition.as_ref().unwrap(), "Pad").unwrap()],
         "expected_pads must match locked pad readback"
     );
 }
