@@ -5,6 +5,7 @@
 pub mod board_session;
 pub mod board_source;
 pub mod cli;
+pub mod cli_refusal;
 pub mod dru_rules;
 pub mod geometry;
 pub mod ipc_recovery;

@@ -46,6 +46,8 @@ mod drc_host_tests;
 #[cfg(test)]
 mod drc_severity;
 #[cfg(all(test, feature = "issue-reporting"))]
+mod export_board_plot_tests;
+#[cfg(all(test, feature = "issue-reporting"))]
 mod export_schematic_pdf_tests;
 #[cfg(all(test, feature = "issue-reporting"))]
 mod live_write_unready_tests;

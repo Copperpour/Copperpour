@@ -9,10 +9,11 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
+use crate::tools::cli_refusal::{CliInput, output_name_refusal, output_refusal};
 use crate::tools::subsheet::subsheet_refusal;
 use crate::tools::{
-    BoardBinding, ToolContext, ToolDef, extension_is, get_path, invalid_arg, require_array,
-    with_bound_board_ipc_classified,
+    BoardBinding, ToolContext, ToolDef, extension_is, get_path, invalid_arg,
+    malformed_file_refusal, require_array, with_bound_board_ipc_classified,
 };
 use anyhow::Context;
 use serde_json::json;
@@ -43,17 +44,30 @@ pub fn optional_string_array(
         .collect()
 }
 
-/// The board's declared layers that `keep` selects, in layer-table order.
+/// The board's layers, in layer-table order. The stub KiCad writes for a new
+/// project (`KICAD_MANAGER_FRAME::CreateNewProject`) has no table and loads
+/// with KiCad's default one.
+fn saved_layers(board_source: &str) -> anyhow::Result<Vec<copperpour_sexp::layers::Layer>> {
+    let board = copperpour_sexp::parser::parse_sexp(board_source)?;
+    if board.head() != Some("kicad_pcb") {
+        anyhow::bail!("not a (kicad_pcb ...) file");
+    }
+    if board.find("layers").is_none() {
+        return Ok(copperpour_sexp::layers::default_layers());
+    }
+    let layers = copperpour_sexp::layers::layers(&board);
+    if layers.is_empty() {
+        anyhow::bail!("the board's (layers) table is empty");
+    }
+    Ok(layers)
+}
+
+/// The board's layers that `keep` selects, in layer-table order.
 fn declared_layers(
     board_source: &str,
     keep: fn(&copperpour_sexp::layers::Layer) -> bool,
 ) -> anyhow::Result<Vec<String>> {
-    let board = copperpour_sexp::parser::parse_sexp(board_source)?;
-    let declared = copperpour_sexp::layers::layers(&board);
-    if declared.is_empty() {
-        anyhow::bail!("board has no (layers) table");
-    }
-    Ok(declared
+    Ok(saved_layers(board_source)?
         .into_iter()
         .filter(keep)
         .map(|layer| layer.name)
@@ -66,22 +80,39 @@ struct ResolvedLayers {
 }
 
 /// Resolve `layers` from `args`, falling back to `default` on the saved board
-/// when omitted or empty.
+/// when omitted or empty. Refuses a board that cannot be opened, or that the
+/// default cannot be read from.
 async fn resolve_export_layers(
     args: &serde_json::Value,
-    board: &Path,
+    input: &CliInput<'_>,
     default: fn(&str) -> anyhow::Result<Vec<String>>,
 ) -> anyhow::Result<Result<ResolvedLayers, CallToolResult>> {
     let layers = match optional_string_array(args, "layers") {
         Ok(layers) => layers,
         Err(error) => return Ok(Err(error)),
     };
+    if let Some(refusal) = input.open_refusal()? {
+        return Ok(Err(refusal));
+    }
     if layers.is_empty() {
-        let source = tokio::fs::read_to_string(board)
-            .await
-            .with_context(|| format!("cannot read board {}", board.display()))?;
+        let board = input.path;
+        let unreadable = |reason| malformed_file_refusal(board, "Cannot read board", reason);
+        let source = match tokio::fs::read_to_string(board).await {
+            Ok(source) => source,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Ok(Err(unreadable(error.to_string())));
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("cannot read board {}", board.display()));
+            }
+        };
+        let names = match default(&source) {
+            Ok(names) => names,
+            Err(error) => return Ok(Err(unreadable(format!("{error:#}")))),
+        };
         return Ok(Ok(ResolvedLayers {
-            names: default(&source)?,
+            names,
             source: super::board_source::FROM_SAVED_BOARD,
         }));
     }
@@ -111,6 +142,62 @@ fn attach_saved_cli_provenance(
 enum SinglePagePlot {
     Pdf,
     Svg,
+}
+
+/// The first layer in `layers`, if it is a copper layer the saved board lacks.
+///
+/// kicad-cli knows the name of every copper layer, but `PCB_PLOTTER::Plot`
+/// skips one the board does not have. When that is the first layer of a
+/// single-page plot, it writes no file and still exits with 0; a later one
+/// does not stop the plot. `*In.Cu` starts with `In1.Cu`.
+async fn absent_copper_layer(board: &Path, layers: &[&str]) -> Option<String> {
+    let name = layers
+        .iter()
+        .flat_map(|layer| layer.split(','))
+        .map(str::trim)
+        .find(|name| !name.is_empty())?;
+    let name = if name == "*In.Cu" { "In1.Cu" } else { name };
+    let source = tokio::fs::read_to_string(board).await.ok()?;
+    let saved = saved_layers(&source).ok()?;
+    let absent = copperpour_sexp::layers::is_copper_name(name)
+        && copperpour_sexp::layers::is_canonical_name(name)
+        && !saved.iter().any(|layer| layer.name == name);
+    absent.then(|| name.to_owned())
+}
+
+/// The typed refusal for a PDF or SVG plot that failed because of its request
+/// or the setup, before anything was written to `output`; `None` for a failure
+/// that stays reportable.
+async fn single_page_refusal(
+    error: &anyhow::Error,
+    input: &CliInput<'_>,
+    layers: &[&str],
+    extension: &str,
+    kicad_cli: &str,
+) -> Option<CallToolResult> {
+    if let Some(exit_error) = error.downcast_ref::<cli::CliExitError>()
+        && exit_error.knows_none_of(layers)
+    {
+        return Some(invalid_arg(
+            "layers",
+            format!(
+                "{exit_error}. Nothing was exported. Pass layer names of the board, for \
+                 example F.Cu."
+            ),
+        ));
+    }
+    if error.is::<cli::OutputNotCreatedError>()
+        && let Some(layer) = absent_copper_layer(input.path, layers).await
+    {
+        return Some(invalid_arg(
+            "layers",
+            format!(
+                "the board has no copper layer '{layer}', so kicad-cli plotted nothing. Nothing \
+                 was exported. Pass layers of the board."
+            ),
+        ));
+    }
+    output_refusal(error, extension).or_else(|| input.cli_refusal(error.as_ref(), kicad_cli))
 }
 
 /// Default Gerber selection for a fabrication package: every enabled copper
@@ -628,7 +715,12 @@ async fn handle_export_gerber(
     let output_dir = get_path(args, "output_dir")?;
     let drill = args["drill_file"].as_bool().unwrap_or(true);
 
-    let layers = match resolve_export_layers(args, &board, standard_gerber_layers).await? {
+    let input = CliInput {
+        path: &board,
+        field: "board",
+        operation: "export_gerber",
+    };
+    let layers = match resolve_export_layers(args, &input, standard_gerber_layers).await? {
         Ok(layers) => layers,
         Err(error) => return Ok(error),
     };
@@ -689,7 +781,19 @@ async fn handle_export_single_page(
     let board = get_path(args, "board")?;
     let output = get_path(args, "output")?;
 
-    let layers = match resolve_export_layers(args, &board, front_view_layers).await? {
+    let (artifact_key, format, operation) = match plot {
+        SinglePagePlot::Pdf => ("pdf", "PDF", "export_pdf"),
+        SinglePagePlot::Svg => ("svg", "SVG", "export_svg"),
+    };
+    if let Some(refusal) = output_name_refusal(&output, format) {
+        return Ok(refusal);
+    }
+    let input = CliInput {
+        path: &board,
+        field: "board",
+        operation,
+    };
+    let layers = match resolve_export_layers(args, &input, front_view_layers).await? {
         Ok(layers) => layers,
         Err(error) => return Ok(error),
     };
@@ -697,16 +801,19 @@ async fn handle_export_single_page(
     let black_and_white = args["black_and_white"].as_bool().unwrap_or(false);
 
     let cli = &ctx.config.kicad_cli;
-    let artifact_key = match plot {
+    let exported = match plot {
         SinglePagePlot::Pdf => {
-            cli::export_pdf(cli, &board, &output, &layer_refs, black_and_white).await?;
-            "pdf"
+            cli::export_pdf(cli, &board, &output, &layer_refs, black_and_white).await
         }
         SinglePagePlot::Svg => {
-            cli::export_svg_pcb(cli, &board, &output, &layer_refs, black_and_white).await?;
-            "svg"
+            cli::export_svg_pcb(cli, &board, &output, &layer_refs, black_and_white).await
         }
     };
+    if let Err(error) = exported {
+        return single_page_refusal(&error, &input, &layer_refs, artifact_key, cli)
+            .await
+            .ok_or(error);
+    }
 
     let mut body = json!({
         "success": true,
@@ -2411,7 +2518,7 @@ mod default_plot_layers_tests {
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
-        let error = handle_export_single_page(
+        let result = handle_export_single_page(
             &json!({
                 "board": board.display().to_string(),
                 "output": dir.path().join("out.svg").display().to_string(),
@@ -2420,11 +2527,11 @@ mod default_plot_layers_tests {
             SinglePagePlot::Svg,
         )
         .await
-        .expect_err("an unreadable board fails before kicad-cli runs");
-        assert!(
-            format!("{error:#}").contains(&board.display().to_string()),
-            "{error:#}"
-        );
+        .expect("a missing board is a refusal");
+        assert!(result.is_error);
+        let body = copperpour_tool_api::test_support::result_json(&result);
+        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+        assert_eq!(body["error"]["path"], board.display().to_string(), "{body}");
     }
 }
 
