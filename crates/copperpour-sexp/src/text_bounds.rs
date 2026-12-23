@@ -796,6 +796,12 @@ enum Spin {
 /// The ink bounds in mm of a top-level KiCad stroke-font note. `Ok(None)`
 /// means the note draws no ink; `Err` means this model cannot measure it.
 pub fn free_note_bounds(node: &SexpNode) -> Result<Option<SymbolBounds>, &'static str> {
+    Ok(free_note_lines(node)?.into_iter().reduce(joined))
+}
+
+/// The ink bounds of each line of a note, blank lines left out, measured as
+/// [`free_note_bounds`] says. Empty means the note draws no ink.
+pub fn free_note_lines(node: &SexpNode) -> Result<Vec<SymbolBounds>, &'static str> {
     if node.head() != Some("text") {
         return Err("unsupported_note_type");
     }
@@ -805,7 +811,7 @@ pub fn free_note_bounds(node: &SexpNode) -> Result<Option<SymbolBounds>, &'stati
     };
     let text = unescape(text);
     if text.trim_matches([' ', '\n']).is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let at = node.find("at").ok_or("invalid_position")?;
     let coord = |index| {
@@ -878,7 +884,7 @@ pub fn free_note_bounds(node: &SexpNode) -> Result<Option<SymbolBounds>, &'stati
         Justify::Center => (last_line * interline / 2.0).trunc(),
         Justify::End => last_line * interline,
     };
-    let bounds = lines
+    Ok(lines
         .enumerate()
         .filter_map(|(index, line)| {
             if line.trim_matches(' ').is_empty() {
@@ -891,11 +897,9 @@ pub fn free_note_bounds(node: &SexpNode) -> Result<Option<SymbolBounds>, &'stati
                 (index as f64 * interline - shift) / SCHEMATIC_IU_PER_MM,
                 0.0,
             );
-            Some(moved(turned(local, angle), x, y - 0.25, 0.0))
+            Some(rounded(moved(turned(local, angle), x, y - 0.25, 0.0)))
         })
-        .reduce(joined)
-        .map(rounded);
-    Ok(bounds)
+        .collect())
 }
 
 /// Every label's and every visible field's extent on the sheet: the labels

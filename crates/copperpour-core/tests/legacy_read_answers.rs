@@ -240,6 +240,7 @@ async fn fallback_and_label_overlap_answers_are_unchanged() {
             "bounds_resolved": 0,
             "bounds_unresolved": ["U1", "U2"],
             "field_own_overlap_unresolved": [],
+            "notes_unresolved": [],
             "overlap_count": 2,
             "overlaps": [
                 {"type": "component_overlap", "a": "U1", "unit_a": 1, "b": "U2", "unit_b": 1,

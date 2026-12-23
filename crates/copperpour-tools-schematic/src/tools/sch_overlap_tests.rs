@@ -55,6 +55,9 @@ async fn call_saved_sheet_tool(
 #[path = "sch_own_field_overlap_tests.rs"]
 mod own_field_overlaps;
 
+#[path = "sch_note_overlap_tests.rs"]
+mod note_overlaps;
+
 #[cfg(test)]
 mod placement_overlap_tests {
     use super::*;

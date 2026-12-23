@@ -1,8 +1,8 @@
 //! `check_placement`: a static placement check of one saved schematic sheet.
 //!
-//! Overlaps come from [`overlap_findings`], the same code behind
-//! `check_schematic_overlaps`, at its default tolerance. Pin positions
-//! come from [`drawn_symbol_pins`], the selected unit and body style KiCad draws.
+//! Overlaps come from the code behind `check_schematic_overlaps`, at its
+//! default tolerance. Pin positions come from [`drawn_symbol_pins`], the
+//! selected unit and body style KiCad draws.
 
 use super::sch_analysis::{OVERLAP_TOLERANCE, overlap_findings};
 use super::sch_layout_score::read_saved_sheet;
@@ -300,6 +300,8 @@ fn check_placement(path: &Path, pairs: &[AlignmentPair]) -> Result<Value, CallTo
         overlap_findings(&tree, &wires, OVERLAP_TOLERANCE);
     let own_fields = super::sch_analysis::own_field_findings(&tree);
     overlaps.extend(own_fields.findings);
+    let notes = super::sch_analysis::note_findings(&tree, &wires);
+    overlaps.extend(notes.findings);
     Ok(json!({
         "schematic": path,
         "source": "saved",
@@ -314,6 +316,7 @@ fn check_placement(path: &Path, pairs: &[AlignmentPair]) -> Result<Value, CallTo
         "bounds_resolved": bounds_resolved,
         "bounds_unresolved": bounds_unresolved,
         "field_own_overlap_unresolved": own_fields.unresolved,
+        "notes_unresolved": notes.unresolved,
     }))
 }
 

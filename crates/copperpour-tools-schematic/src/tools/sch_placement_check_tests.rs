@@ -17,6 +17,10 @@ const PIN_CONTACT: &str =
     include_str!("../../../copperpour-core/tests/fixtures/symbol_pin_contact_kicad10.kicad_sch");
 const PIN_UNITS: &str =
     include_str!("../../../copperpour-core/tests/fixtures/power_on_pin_kicad10.kicad_sch");
+const NOTES: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/note_overlap_kicad10.kicad_sch");
+const NOTE_BOUNDS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/schematic_note_bounds_kicad10.kicad_sch");
 const R1: &str = "0e4b969c-bf56-4471-a20e-1f3b408347b2";
 const R3: &str = "31f08b8b-942d-4758-9b9b-d451a347415c";
 const R4_FIRST: &str = "0a77040c-0ea5-41d4-abeb-7d443553e1ac";
@@ -413,6 +417,11 @@ async fn overlaps_match_check_schematic_overlaps() {
         ("crowded.kicad_sch", CROWDED.to_owned()),
         ("crowded.kicad_sch", shifted_u1("127.635")),
         ("hv_converter.kicad_sch", OFF_GRID_DEMO.to_owned()),
+        ("note_overlap_kicad10.kicad_sch", NOTES.to_owned()),
+        (
+            "schematic_note_bounds_kicad10.kicad_sch",
+            NOTE_BOUNDS.to_owned(),
+        ),
     ] {
         let sheet = Sheet::new(name, &source).await;
         let placement = sheet.ok(TOOL).await;
@@ -422,6 +431,7 @@ async fn overlaps_match_check_schematic_overlaps() {
             "overlaps",
             "bounds_resolved",
             "bounds_unresolved",
+            "notes_unresolved",
         ] {
             assert_eq!(placement[key], overlaps[key], "{name} {key}");
         }

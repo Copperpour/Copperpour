@@ -1379,6 +1379,8 @@ pub(super) async fn handle_check_overlaps(
     all.extend(pin_text.findings);
     let own_fields = own_field_findings(&tree);
     all.extend(own_fields.findings);
+    let notes = note_findings(&tree, &wires);
+    all.extend(notes.findings);
     Ok(CallToolResult::json(&json!({
         "overlap_count": all.len(),
         "overlaps": all,
@@ -1386,6 +1388,7 @@ pub(super) async fn handle_check_overlaps(
         "bounds_unresolved": bounds_unresolved,
         "pin_text_unresolved": pin_text.unresolved,
         "field_own_overlap_unresolved": own_fields.unresolved,
+        "notes_unresolved": notes.unresolved,
     })))
 }
 
@@ -1572,6 +1575,127 @@ pub(super) fn own_field_findings(tree: &copperpour_sexp::SexpNode) -> OwnFieldFi
         }
     }
     result
+}
+
+/// Overlaps of a sheet's free-text notes, and the notes and text boxes that
+/// could not be measured, with why.
+pub(super) struct NoteFindings {
+    pub findings: Vec<serde_json::Value>,
+    pub unresolved: Vec<serde_json::Value>,
+}
+
+/// A note over another note, a label's or a visible field's text or a symbol's
+/// body (`text_overlap`), and a wire whose interior enters a note
+/// (`wire_note_overlap`). Notes are compared line by line, as the blank beside
+/// a short line is not text, and reported with the box of the lines that meet
+/// the other item. Drawing diagnostics only, as [`own_field_findings`].
+pub(super) fn note_findings(tree: &copperpour_sexp::SexpNode, wires: &[Wire]) -> NoteFindings {
+    use copperpour_sexp::text_bounds::free_note_lines;
+
+    let mut result = NoteFindings {
+        findings: Vec::new(),
+        unresolved: Vec::new(),
+    };
+    let mut notes = Vec::new();
+    for node in tree.children().into_iter().flatten() {
+        let Some(kind @ ("text" | "text_box")) = node.head() else {
+            continue;
+        };
+        let uuid = node.find_str("uuid");
+        match free_note_lines(node) {
+            Ok(lines) => {
+                let text = node.get(1).and_then(|text| text.as_str());
+                notes.push((json!({"kind": "note", "uuid": uuid, "text": text}), lines));
+            }
+            Err(reason) => result
+                .unresolved
+                .push(json!({"uuid": uuid, "kind": kind, "reason": reason})),
+        }
+    }
+    if notes.is_empty() {
+        return result;
+    }
+
+    // What a note is compared with, and the box reported for it.
+    let mut others = text_extents(tree)
+        .iter()
+        .map(|text| (text_json(text), text.compared, text.bounds))
+        .collect::<Vec<_>>();
+    let lib_symbols = tree
+        .find("lib_symbols")
+        .map(|node| node.find_all("symbol"))
+        .unwrap_or_default();
+    others.extend(tree.find_all("symbol").into_iter().filter_map(|node| {
+        let instance = copperpour_sexp::schematic::symbol_instance(node)?;
+        let library = find_lib_symbol(&lib_symbols, &instance)?;
+        let body = symbol_geometry_for_instance(library, &instance)?.body?;
+        let symbol = json!({
+            "kind": "symbol_body",
+            "reference": instance.reference,
+            "unit": instance.unit,
+            "symbol_uuid": instance.uuid
+        });
+        Some((symbol, body, body))
+    }));
+
+    let mut push = |a: &serde_json::Value, a_box: SymbolBounds, b: &serde_json::Value, b_box| {
+        let (overlap_x, overlap_y) = a_box.overlap_depth(b_box);
+        result.findings.push(json!({
+            "type": "text_overlap",
+            "a": a,
+            "b": b,
+            "overlap_x_mm": overlap_x,
+            "overlap_y_mm": overlap_y,
+            "bounds_a": bounds_json(a_box),
+            "bounds_b": bounds_json(b_box)
+        }));
+    };
+    for (index, (note, lines)) in notes.iter().enumerate() {
+        for (other, other_lines) in &notes[index + 1..] {
+            let meets = |line: SymbolBounds, lines: &[SymbolBounds]| {
+                lines.iter().any(|other| line.interiors_intersect(*other))
+            };
+            if let (Some(a_box), Some(b_box)) = (
+                lines_box(lines, |line| meets(line, other_lines)),
+                lines_box(other_lines, |line| meets(line, lines)),
+            ) {
+                push(note, a_box, other, b_box);
+            }
+        }
+        for (other, compared, bounds) in &others {
+            if let Some(a_box) = lines_box(lines, |line| line.interiors_intersect(*compared)) {
+                push(note, a_box, other, *bounds);
+            }
+        }
+    }
+    for wire in wires {
+        let [from, to] = wire.ends();
+        for (note, lines) in &notes {
+            let crossed = lines_box(lines, |line| from != to && line.segment_enters(from, to));
+            if let Some(bounds) = crossed {
+                result.findings.push(json!({
+                    "type": "wire_note_overlap",
+                    "a": wire_json(wire),
+                    "b": note,
+                    "bounds_b": bounds_json(bounds)
+                }));
+            }
+        }
+    }
+    result
+}
+
+/// The box of a note's lines that `meet` another item, if any does.
+fn lines_box(lines: &[SymbolBounds], meet: impl Fn(SymbolBounds) -> bool) -> Option<SymbolBounds> {
+    lines
+        .iter()
+        .copied()
+        .filter(|line| meet(*line))
+        .reduce(|mut merged, line| {
+            merged.include(line.min_x, line.min_y);
+            merged.include(line.max_x, line.max_y);
+            merged
+        })
 }
 
 fn quarter_turn_at(node: &copperpour_sexp::SexpNode) -> Option<()> {

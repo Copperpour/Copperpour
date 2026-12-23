@@ -31,12 +31,13 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 fn overlap_tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "check_schematic_overlaps",
-        "Find overlapping symbols from their transformed drawings and pins (excluding free \
-             text): shared body area, a pin running into another symbol's body, or pins \
+        "Find overlapping symbols from their transformed drawings and pins: shared body \
+             area, a pin running into another symbol's body, or pins \
              meeting anywhere but tip to tip. Pin-tip contact and touching edges are not \
              reported. Also finds \
-             conflicting labels at the same location, colliding label and field text \
-             (`text_overlap`), wires drawn through a symbol's body (`wire_overlap`), \
+             conflicting labels at the same location, colliding label, field and free-text \
+             note text (`text_overlap`), wires crossing a note (`wire_note_overlap`), \
+             wires drawn through a symbol's body (`wire_overlap`), \
              wires crossing label text or visible power symbol Value text (`wire_label_overlap`), \
              wires crossing visible Reference or Value text on ordinary symbols \
              (`wire_field_overlap`), wires crossing a drawn pin name or number \
@@ -45,7 +46,8 @@ fn overlap_tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
              Reports any symbol whose embedded \
              geometry could not be resolved and used the origin fallback instead, and in \
              `pin_text_unresolved` any symbol whose pin text could not be measured. \
-             `field_own_overlap_unresolved` identifies incomplete own-field checks.",
+             `field_own_overlap_unresolved` identifies incomplete own-field checks, and \
+             `notes_unresolved` the notes and text boxes that could not be measured.",
         json!({ "type": "object",
                 "properties": {
                     "schematic": { "type": "string" },
