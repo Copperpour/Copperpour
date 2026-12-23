@@ -137,6 +137,96 @@ async fn sets_annular_width_and_hole_clearance_and_reads_them_back() {
     assert_eq!(rules["min_via_annular_width"], json!(0.13));
 }
 
+/// The fixture project's board beside a project file KiCad 11.0.0-rc1 saved
+/// (`silk_line_width_kicad11.README.md`).
+fn kicad_11_project() -> Project {
+    let project = project();
+    std::fs::write(
+        &project.project_file,
+        include_str!("../../tests/fixtures/silk_line_width_kicad11.kicad_pro"),
+    )
+    .unwrap();
+    project
+}
+
+/// KiCad 11 keeps the silkscreen minimum in `min_silk_line_width` (#1553).
+#[tokio::test]
+async fn a_kicad_11_project_keeps_the_text_thickness_in_its_own_key() {
+    let project = kicad_11_project();
+    let before = read_json(&project.project_file);
+    let handler = handler_talking_to("").await;
+
+    let read = call(&handler, "get_design_rules", &project.board, &json!({})).await;
+    assert_eq!(body(&read)["rules"]["min_text_thickness"], json!(0.11));
+    assert_eq!(body(&read)["rules"]["min_text_height"], json!(0.8));
+
+    let result = call(
+        &handler,
+        "set_design_rules",
+        &project.board,
+        &json!({ "min_text_thickness": 0.15 }),
+    )
+    .await;
+    assert!(!result.is_error, "{}", text_of(&result));
+    assert_eq!(
+        body(&result)["changed"],
+        json!(["min_silk_line_width = 0.15"])
+    );
+    assert_eq!(body(&result)["rules"]["min_text_thickness"], json!(0.15));
+    let mut expected = before;
+    expected["board"]["design_settings"]["rules"]["min_silk_line_width"] = json!(0.15);
+    assert_eq!(read_json(&project.project_file), expected);
+}
+
+/// KiCad 11 migrates the old key only in a section with a version, and
+/// `create_project` writes an empty section (#1553).
+#[tokio::test]
+async fn a_text_thickness_in_an_empty_section_gets_kicad_10s_version() {
+    let project = project();
+    let mut settings = read_json(&project.project_file);
+    let handler = handler_talking_to("").await;
+
+    let versioned = json!({ "meta": { "version": 2 }, "rules": { "min_text_thickness": 0.15 } });
+    for (before, arguments, changed, expected) in [
+        // A rule KiCad 11 did not rename needs no version.
+        (
+            json!({}),
+            json!({ "min_text_height": 1.0 }),
+            json!(["min_text_height = 1"]),
+            json!({ "rules": { "min_text_height": 1.0 } }),
+        ),
+        (
+            json!({}),
+            json!({ "min_text_thickness": 0.15 }),
+            json!(["min_text_thickness = 0.15", "meta.version = 2"]),
+            versioned.clone(),
+        ),
+        // The value is already there, and KiCad 11 does not read it.
+        (
+            json!({ "rules": { "min_text_thickness": 0.15 } }),
+            json!({ "min_text_thickness": 0.15 }),
+            json!(["meta.version = 2"]),
+            versioned.clone(),
+        ),
+        (
+            versioned.clone(),
+            json!({ "min_text_thickness": 0.15 }),
+            json!([]),
+            versioned,
+        ),
+    ] {
+        settings["board"]["design_settings"] = before;
+        std::fs::write(&project.project_file, settings.to_string()).unwrap();
+        let result = call(&handler, "set_design_rules", &project.board, &arguments).await;
+        assert!(!result.is_error, "{}", text_of(&result));
+        assert_eq!(body(&result)["changed"], changed);
+        assert_eq!(
+            read_json(&project.project_file)["board"]["design_settings"],
+            expected
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_omitted_minimum_keeps_its_saved_value() {
     let project = project();
