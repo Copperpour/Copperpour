@@ -1641,3 +1641,13 @@ pub enum IpcFootprintEditOutcome {
         reason: String,
     },
 }
+
+/// The page settings of an open document, named as its file names them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IpcPageSettings {
+    /// The paper name, such as `A4`, `USLetter` or `User`.
+    pub paper: &'static str,
+    /// Width and height in millimetres, which KiCad gives for `User` only.
+    pub user_size: Option<IpcVector2>,
+    pub portrait: bool,
+}

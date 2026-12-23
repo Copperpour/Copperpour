@@ -76,6 +76,17 @@ fn spawn_kicad_counting_lookups(
                 },
                 "kiapi.board.commands.NetsResponse",
             ))
+        } else if command.type_url.ends_with("GetPageSettings") {
+            let request = kiapi::common::commands::GetPageSettings::decode(bytes).unwrap();
+            name("GetPageSettings", request.document);
+            Some(copperpour_ipc::builders::pack_any(
+                &kiapi::common::types::PageSettings {
+                    page_size: kiapi::common::types::PageSize::PsA4 as i32,
+                    orientation: kiapi::common::types::PageOrientation::PoLandscape as i32,
+                    ..Default::default()
+                },
+                "kiapi.common.types.PageSettings",
+            ))
         } else {
             None
         };
@@ -133,7 +144,8 @@ async fn get_board_info_asks_which_board_once() {
         [
             ("GetTitleBlockInfo", Some(resolved.clone())),
             ("GetBoardEnabledLayers", Some(resolved.clone())),
-            ("GetNets", Some(resolved)),
+            ("GetNets", Some(resolved.clone())),
+            ("GetPageSettings", Some(resolved)),
         ],
         "every board command names the document GetOpenDocuments returned"
     );

@@ -198,9 +198,13 @@ fn paper_token(size: &str, portrait: bool) -> String {
     }
 }
 
-/// Whether a parsed board's `(paper …)` says `portrait`, which KiCad writes
-/// after a named size and never after a `User` one's dimensions.
-fn paper_is_portrait(tree: &SexpNode) -> bool {
+/// Whether a parsed board's page is portrait. KiCad writes `portrait` after a
+/// named size; a `User` one is portrait when it is taller than it is wide
+/// (`PAGE_INFO::updatePortrait`).
+pub(super) fn paper_is_portrait(tree: &SexpNode) -> bool {
+    if let Some((width, height)) = paper_size_mm(tree) {
+        return height > width;
+    }
     tree.find("paper")
         .and_then(SexpNode::children)
         .is_some_and(|items| {
