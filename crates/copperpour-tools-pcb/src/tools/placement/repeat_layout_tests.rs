@@ -742,6 +742,41 @@ async fn a_live_dry_run_only_reads() {
 }
 
 #[tokio::test]
+async fn every_reply_names_what_each_footprint_was_matched_to() {
+    let expected = BTreeMap::from([
+        ("R6", ("R2", "R5")),
+        ("R7", ("R3", "R5")),
+        ("R8", ("R4", "R5")),
+        ("R10", ("R2", "R9")),
+        ("R11", ("R3", "R9")),
+        ("R12", ("R4", "R9")),
+    ]);
+    for dry_run in [false, true] {
+        let arguments = json!({ "anchor_reference": "R1", "dry_run": dry_run });
+        let closed = call(&Board::new(BOARD), arguments.clone()).await;
+        let kicad = Kicad::holding(BOARD).await;
+        let live = call_with(&kicad.handler, &kicad.board, arguments).await;
+        for (source, (is_error, body)) in [("file", closed), ("ipc", live)] {
+            assert!(!is_error, "{body:#}");
+            assert_eq!(body["source"], source, "{body:#}");
+            let named: BTreeMap<_, _> = body["placements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|placement| {
+                    let name = |key: &str| placement[key].as_str().unwrap_or("missing");
+                    (
+                        name("reference"),
+                        (name("counterpart_reference"), name("target_reference")),
+                    )
+                })
+                .collect();
+            assert_eq!(named, expected, "{body:#}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_live_mismatch_is_refused_before_anything_is_sent() {
     let kicad = Kicad::holding(MISMATCH).await;
     let before = kicad.held();

@@ -76,8 +76,10 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          footprint on the placement laid out; every other footprint of its symbol anchors a \
          target. Footprints are matched by symbol instance path over the anchor's sheet and the \
          sheets below it, and each target takes its counterpart's pose turned by the anchors' \
-         rotation difference and moved onto its anchor. A target whose footprints differ in \
-         number, library footprint, pad count or side is refused, moving nothing. Unless \
+         rotation difference and moved onto its anchor. Each entry of the reply's placements \
+         names the footprint it was matched to, counterpart_reference, and its target's anchor, \
+         target_reference. A target whose footprints differ in number, library footprint, pad \
+         count or side is refused, moving nothing. Unless \
          copy_routing is false, the reference's tracks, arcs and vias inside the area KiCad's \
          Generate Placement Rule Areas would draw around it are copied the same way onto each \
          target, on the nets the matched pads give them there, replacing the routing inside the \
@@ -204,7 +206,34 @@ struct Routing<'a> {
 /// copied, each target placement's routing.
 struct Layout {
     placements: Vec<IpcFootprintPlacement>,
+    /// What each placed footprint was matched to, by its reference.
+    matches: HashMap<String, Match>,
     routing: Vec<TargetRouting>,
+}
+
+impl Layout {
+    /// Add to a reply's `body` what each of its placements was matched to and,
+    /// when routing is copied, `routing`.
+    fn report_in(&self, body: &mut Value) {
+        for placement in body["placements"].as_array_mut().into_iter().flatten() {
+            let reference = placement["reference"].as_str();
+            if let Some(matched) = reference.and_then(|name| self.matches.get(name)) {
+                placement["counterpart_reference"] = json!(matched.counterpart);
+                placement["target_reference"] = json!(matched.target);
+            }
+        }
+        // With routing copied every target has an entry, one with no copies too.
+        if !self.routing.is_empty() {
+            body["routing"] = routing_report(&self.routing);
+        }
+    }
+}
+
+/// The reference footprint a target footprint takes its pose from, and the
+/// anchor of its own placement, each by reference.
+struct Match {
+    counterpart: String,
+    target: String,
 }
 
 /// One target placement's routing. `copies` are the reference items copied
@@ -868,6 +897,7 @@ fn plan(
     }
 
     let mut placements = Vec::new();
+    let mut matches = HashMap::new();
     let mut targets_moved = Vec::new();
     for ((target_anchor, _, matched), &(rotation, (dx, dy))) in paired.into_iter().zip(&transforms)
     {
@@ -882,6 +912,13 @@ fn plan(
                 y: nm_to_mm(y + dy),
                 rotation: normalize_root_angle(from.rotation + rotation),
             });
+            matches.insert(
+                to.reference.clone(),
+                Match {
+                    counterpart: from.reference.clone(),
+                    target: target_anchor.reference.clone(),
+                },
+            );
         }
         targets_moved.push((target_anchor.reference.clone(), rotation, (dx, dy)));
     }
@@ -901,6 +938,7 @@ fn plan(
         .collect();
     Ok(Layout {
         placements,
+        matches,
         routing,
     })
 }
@@ -1504,11 +1542,11 @@ fn parse_targets(args: &Value) -> Result<Option<Vec<String>>, CallToolResult> {
 }
 
 /// What the live write hands back: the check's outcome, with the placements
-/// and the copies as KiCad holds them once applied, and the planned routing.
+/// and the copies as KiCad holds them once applied, and the plan.
 enum Live {
     Planned(
         Checked<(Vec<IpcFootprintPlacement>, Vec<Value>)>,
-        Option<Value>,
+        Box<Layout>,
     ),
     Refused(CallToolResult),
 }
@@ -1686,7 +1724,6 @@ async fn handle_repeat_layout(
                     })
                 })
                 .collect();
-            let report = copy_routing.then(|| routing_report(&layout.routing));
             let ignored = removed.iter().cloned().collect();
             let requests: Vec<_> = layout
                 .placements
@@ -1703,7 +1740,7 @@ async fn handle_repeat_layout(
                 options,
                 |client| apply_live(client, &document, &layout.placements, removed, copies),
             )
-            .map(|checked| Live::Planned(checked, report))
+            .map(|checked| Live::Planned(checked, Box::new(layout)))
         },
     )
     .await?
@@ -1714,7 +1751,7 @@ async fn handle_repeat_layout(
                 applied: (applied, unconfirmed),
                 check,
             },
-            report,
+            layout,
         )) => {
             let mut body = json!({
                 "count": applied.len(),
@@ -1722,9 +1759,7 @@ async fn handle_repeat_layout(
                 "source": "ipc",
                 "undo": "One KiCad undo step reverses the whole layout."
             });
-            if let Some(report) = report {
-                body["routing"] = report;
-            }
+            layout.report_in(&mut body);
             if !unconfirmed.is_empty() {
                 body["warning"] = json!(format!(
                     "{} of the copied tracks, arcs and vias are not confirmed on their planned \
@@ -1741,11 +1776,9 @@ async fn handle_repeat_layout(
             Ok(check.blocked_result(OPERATION))
         }
         BoardWrite::Ipc(Live::Planned(Checked::Refused(refused), _)) => Ok(refused),
-        BoardWrite::Ipc(Live::Planned(Checked::DryRun(check), report)) => {
+        BoardWrite::Ipc(Live::Planned(Checked::DryRun(check), layout)) => {
             let mut body = check.dry_run_body();
-            if let Some(report) = report {
-                body["routing"] = report;
-            }
+            layout.report_in(&mut body);
             Ok(CallToolResult::json(&body))
         }
         BoardWrite::Refused(result) => Ok(result),
@@ -1819,7 +1852,6 @@ fn repeat_in_file(
         Ok(placed) => placed,
         Err(error) => return refuse(error),
     };
-    let report = copy_routing.then(|| routing_report(&layout.routing));
     if dry_run {
         let current: HashMap<&str, &Footprint> = footprints
             .iter()
@@ -1847,9 +1879,7 @@ fn repeat_in_file(
             "source": "file",
             "copper_check": pcb_copper_check::not_run_on_closed_board()
         });
-        if let Some(report) = report {
-            body["routing"] = report;
-        }
+        layout.report_in(&mut body);
         return Ok(body);
     }
     if let Err(error) = persist_board_replacement(board, &content, &updated) {
@@ -1861,8 +1891,6 @@ fn repeat_in_file(
         "source": "file",
         "copper_check": pcb_copper_check::not_run_on_closed_board()
     });
-    if let Some(report) = report {
-        body["routing"] = report;
-    }
+    layout.report_in(&mut body);
     Ok(body)
 }
