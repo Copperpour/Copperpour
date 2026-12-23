@@ -8,6 +8,7 @@ mod kicad_11_graphics;
 mod kicad_version_clauses;
 mod locked_children;
 mod masked_copper;
+mod model_zero;
 mod net_ties;
 mod owned_groups;
 mod pad_metadata;

@@ -272,6 +272,12 @@ pub(super) fn normalized_items(
                     normalize_board_text_angle(text);
                 }
                 Ok(field.encode_to_vec())
+            } else if suffix == "Footprint3DModel" {
+                // Stock libraries hold `-0` in a model's vectors, and KiCad
+                // sends it on. It is the same number as `0`, and re-encoding
+                // leaves out both.
+                let model = kiapi::board::types::Footprint3DModel::decode(item.value.as_slice())?;
+                Ok(model.encode_to_vec())
             } else {
                 Ok(item.value.clone())
             }
