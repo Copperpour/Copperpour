@@ -51,6 +51,52 @@ pub(crate) fn dnp_property_refusal(name: &str) -> String {
     )
 }
 
+/// The refusal for a new field whose whole name is wrapped in double quotes.
+/// The file format quotes every name itself, so these would become part of
+/// the name, and a BOM column for the unquoted name stays empty (#1780). A
+/// name with quotes elsewhere is left alone.
+pub(super) fn quoted_name_refusal(name: &str) -> Option<String> {
+    let unquoted = name.trim_matches('"');
+    let wrapped = name.len() > 1 && name.starts_with('"') && name.ends_with('"');
+    if !wrapped || unquoted.contains('"') {
+        return None;
+    }
+    let mut message = format!("the double quotes around '{name}' would become part of the name");
+    if is_dnp_property(unquoted) || mandatory_field_name(unquoted).is_some() {
+        message.push_str(&format!(", and '{unquoted}' is not a custom field"));
+    } else if !unquoted.is_empty() {
+        message.push_str(&format!("; pass '{unquoted}' instead"));
+    }
+    Some(message)
+}
+
+/// [`quoted_name_refusal`] for the first of `fields` that no unit in `blocks`
+/// has yet. A field that already has such a name can still be edited.
+pub(crate) fn new_quoted_field_refusal(
+    content: &str,
+    fields: Option<&serde_json::Map<String, serde_json::Value>>,
+    blocks: impl FnOnce() -> Vec<(usize, usize)>,
+) -> Option<String> {
+    let quoted: Vec<_> = fields?
+        .keys()
+        .filter_map(|name| Some((name, quoted_name_refusal(name)?)))
+        .collect();
+    if quoted.is_empty() {
+        return None;
+    }
+    let mut present = Vec::new();
+    for (start, end) in blocks() {
+        // The edit itself reports a symbol it cannot read.
+        present.extend(symbol_fields::symbol_properties(content, start, end).ok()?);
+    }
+    if present.is_empty() {
+        return None;
+    }
+    quoted.into_iter().find_map(|(name, refusal)| {
+        (!present.iter().any(|property| property.name == *name)).then_some(refusal)
+    })
+}
+
 /// The symbol header tokens eeschema writes, in its order, up to `(dnp …)`.
 /// A flag a file does not carry, such as `(dnp …)` in one from before KiCad 7,
 /// goes after the last token before it here that the symbol has.
@@ -347,7 +393,13 @@ pub(crate) fn set_property_value(
     new_value: &str,
     add_missing: bool,
 ) -> Result<(String, PropertyWriteCounts), PropertyWriteError> {
-    let blocks: Vec<_> = find_direct_child_blocks(content, "kicad_sch")
+    let blocks = component_blocks(content, reference);
+    set_property_value_in_blocks(content, &blocks, reference, field, new_value, add_missing)
+}
+
+/// Every placed unit's block whose Reference property is `reference`.
+pub(crate) fn component_blocks(content: &str, reference: &str) -> Vec<(usize, usize)> {
+    find_direct_child_blocks(content, "kicad_sch")
         .into_iter()
         .filter(|&(start, end)| {
             let block = &content[start..end];
@@ -361,8 +413,7 @@ pub(crate) fn set_property_value(
                         })
                 })
         })
-        .collect();
-    set_property_value_in_blocks(content, &blocks, reference, field, new_value, add_missing)
+        .collect()
 }
 
 fn set_property_value_in_blocks(
@@ -1437,6 +1488,12 @@ pub(super) async fn handle_edit_schematic_component(
     let (mut applied_sim, mut applied_pos_files) = (None, None);
     let mut edit_reference = reference.as_str();
     let uuids = target.uuids();
+    // Like a property named DNP, this refuses the whole request.
+    if let Some(refusal) = new_quoted_field_refusal(&content, args["fields"].as_object(), || {
+        symbol_blocks_by_uuid(&content, &uuids)
+    }) {
+        return Ok(crate::tools::invalid_arg("fields", refusal));
+    }
 
     let mut errors: Vec<String> = Vec::new();
     let mut error_kinds: Vec<EditErrorKind> = Vec::new();

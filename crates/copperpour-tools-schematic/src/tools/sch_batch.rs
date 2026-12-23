@@ -313,7 +313,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                                 "footprint": { "type": "string" },
                                 "unit": { "type": "integer", "minimum": 1, "default": 1 },
                                 "lcsc_id": { "type": "string", "description": "Optional LCSC part number (e.g. 'C2856837'). Fills MPN, Manufacturer, Datasheet and Description from the local JLCPCB catalog (the jlcpcb_db_path setting, else its default path) at placement time; the response's lcsc_catalog says what the catalog gave." },
-                                "fields": { "type": "object", "additionalProperties": true, "description": "String-valued properties (e.g. {\"LCSC\": \"C123\", \"MPN\": \"...\"}). Reference, Value, Footprint and DNP are reserved and refused for this entry in any case. Datasheet or Description in any case overrides that field." }
+                                "fields": { "type": "object", "additionalProperties": true, "description": "String-valued properties (e.g. {\"LCSC\": \"C123\", \"MPN\": \"...\"}). Reference, Value, Footprint and DNP are reserved and refused for this entry in any case. A new name wrapped in double quotes is refused. Datasheet or Description in any case overrides that field." }
                             },
                             "required": ["lib_id", "x", "y"]
                         }
