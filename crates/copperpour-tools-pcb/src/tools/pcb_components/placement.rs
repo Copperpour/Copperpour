@@ -442,8 +442,11 @@ pub(super) async fn handle_list_board_footprint_graphics(
     };
 
     let ref_ipc = reference.clone();
-    let graphics: Vec<copperpour_ipc::types::IpcFootprintGraphic> = ipc!(ctx, args, |c| c
-        .list_footprint_graphics(&ref_ipc, board_coordinates));
+    let failed =
+        |failure| typed_failure_result("list_board_footprint_graphics", "reference", failure);
+    let graphics: Vec<copperpour_ipc::types::IpcFootprintGraphic> =
+        ipc!(ctx, args, failed, |c, _| c
+            .list_footprint_graphics(&ref_ipc, board_coordinates));
 
     let graphics: Vec<_> = graphics
         .into_iter()
@@ -486,7 +489,9 @@ pub(super) async fn handle_edit_board_footprint_graphic(
     };
 
     let (ref_ipc, uuid_ipc, pts) = (reference.clone(), uuid.clone(), points.clone());
-    let edited = ipc!(ctx, args, |c, document| {
+    let failed =
+        |failure| typed_failure_result("edit_board_footprint_graphic", "reference", failure);
+    let edited = ipc!(ctx, args, failed, |c, document| {
         if let Some(refused) = crate::tools::pcb_footprint_update::refuse_owned_groups(
             c,
             &document,
@@ -1022,6 +1027,29 @@ pub(super) async fn handle_delete_component(
     )
 }
 
+/// The result for a failed live call of `tool`. A refusal Copperpour made is
+/// typed, naming `argument` when it is about a footprint; every other failure
+/// keeps the shared classification.
+fn typed_failure_result(
+    tool: &str,
+    argument: &str,
+    failure: copperpour_ipc::IpcFailure,
+) -> CallToolResult {
+    let refusal = match &failure {
+        copperpour_ipc::IpcFailure::Preflight(refusal)
+            if crate::tools::unready_status(&failure).is_none() =>
+        {
+            refusal
+        }
+        _ => return crate::tools::ipc_failure_result(failure),
+    };
+    CallToolResult::error_kind_with_recovery(
+        crate::tools::pcb_board::preflight_refusal_kind(tool, refusal, |_, _| argument.to_string()),
+        refusal.reason.clone(),
+        crate::tools::ipc_recovery::for_preflight_refusal(refusal),
+    )
+}
+
 /// The result for a failed `delete_component`. A refusal Copperpour made, or
 /// one KiCad stated for this footprint, is typed as such, with nothing
 /// applied: the call sends one delete of one item. Every other failure keeps
@@ -1033,9 +1061,6 @@ fn delete_failure_result(reference: &str, failure: copperpour_ipc::IpcFailure) -
     use copperpour_ipc::proto::kiapi::common::commands::ItemDeletionStatus;
 
     const TOOL: &str = "delete_component";
-    if crate::tools::unready_status(&failure).is_some() {
-        return crate::tools::ipc_failure_result(failure);
-    }
     let message = failure.message().to_string();
     let mut recovery = crate::tools::ipc_recovery::for_ipc_failure(&failure);
     let blocked = || ToolErrorKind::PlanBlocked {
@@ -1043,13 +1068,7 @@ fn delete_failure_result(reference: &str, failure: copperpour_ipc::IpcFailure) -
         reasons: vec![message.clone()],
     };
     let kind = match &failure {
-        IpcFailure::Preflight(refusal) => {
-            let kind =
-                crate::tools::pcb_board::preflight_refusal_kind(TOOL, refusal, |_, field| {
-                    field.to_string()
-                });
-            return CallToolResult::error_kind_with_recovery(kind, message, recovery);
-        }
+        IpcFailure::Preflight(_) => return typed_failure_result(TOOL, "reference", failure),
         IpcFailure::ItemRejected {
             rejection,
             rollback: ItemRejectionRollback::NotEstablished,
@@ -1431,7 +1450,8 @@ pub(super) async fn handle_duplicate_component(
     };
 
     let ref_ipc = reference.clone();
-    let src = ipc!(ctx, args, |c| {
+    let failed = |failure| typed_failure_result("duplicate_component", "reference", failure);
+    let src = ipc!(ctx, args, failed, |c, _| {
         let source = c.get_footprint(&ref_ipc)?;
         // The placement below uses a new client without this read's staged state.
         c.check_staged_read("duplicate_component")?;
@@ -1461,7 +1481,9 @@ pub(super) async fn handle_duplicate_component(
     let ipc_reference = new_reference.clone();
     let fp_id = src.footprint.clone();
     let dup_board = board.clone();
-    let (fp, not_carried, open_polygon) = ipc!(ctx, args, |c| {
+    // The refusal here is that the copy's own reference is taken.
+    let failed = |failure| typed_failure_result("duplicate_component", "new_reference", failure);
+    let (fp, not_carried, open_polygon) = ipc!(ctx, args, failed, |c, _| {
         let (carried, older_kicad) = prepared.resolve_kicad_carried(c)?;
         let item = prepared.ipc_item(&fp_id, &ipc_reference, x, y, carried)?;
         let open_polygon = crate::tools::pcb_footprint_update::sends_open_polygon(&item);

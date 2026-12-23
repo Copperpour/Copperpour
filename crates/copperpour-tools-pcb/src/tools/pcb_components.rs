@@ -14,7 +14,13 @@ macro_rules! ipc {
         ipc!($ctx, $args, |$c, _| $body)
     };
     // The closure also receives the document KiCad resolved for the board.
-    ($ctx:expr, $args:expr, |$c:ident, $doc:pat_param| $body:expr) => {{
+    ($ctx:expr, $args:expr, |$c:ident, $doc:pat_param| $body:expr) => {
+        ipc!($ctx, $args, crate::tools::ipc_failure_result, |$c, $doc| {
+            $body
+        })
+    };
+    // `$failed` makes the result of a failed call.
+    ($ctx:expr, $args:expr, $failed:expr, |$c:ident, $doc:pat_param| $body:expr) => {{
         let requested_board = get_path($args, "board")?;
         match with_bound_board_ipc_classified($ctx, &requested_board, move |$c, $doc| $body).await?
         {
@@ -22,7 +28,7 @@ macro_rules! ipc {
             Ok(BoardBinding::Unserved { absence, message }) => {
                 return Ok(crate::tools::ipc_unserved_result(absence, &message));
             }
-            Err(failure) => return Ok(crate::tools::ipc_failure_result(failure)),
+            Err(failure) => return Ok($failed(failure)),
         }
     }};
 }
