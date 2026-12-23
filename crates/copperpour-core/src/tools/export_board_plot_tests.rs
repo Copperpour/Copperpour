@@ -13,6 +13,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 const BOARD: &[u8] = include_bytes!("../../tests/fixtures/add_layer_kicad10.kicad_pcb");
+const NEW_PROJECT_BOARD: &[u8] =
+    include_bytes!("../../tests/fixtures/new_project_kicad10.kicad_pcb");
 const PREVIOUS: &[u8] = b"previous export";
 const TOOLS: [(&str, &str); 2] = [("export_pdf", "pdf"), ("export_svg", "svg")];
 
@@ -236,11 +238,7 @@ async fn export_gerber_refuses_an_unusable_board_before_cli() {
 async fn the_board_of_a_new_project_is_plotted_with_the_default_layers() {
     for tool in TOOLS {
         let case = Case::new(tool);
-        fs::write(
-            &case.board,
-            "(kicad_pcb (version 20260206) (generator \"pcbnew\") (generator_version \"10.0\")\n)",
-        )
-        .unwrap();
+        fs::write(&case.board, NEW_PROJECT_BOARD).unwrap();
         let cli = case.cli(0, "Done");
         let (body, _) = case.served(&cli, case.args(), false).await;
         assert_eq!(

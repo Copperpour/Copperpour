@@ -656,13 +656,14 @@ fn ensure_file_destination(destination: &Path, artifact: &str) -> Result<()> {
 
 /// Rename `staged` over `destination`. Windows refuses to replace a read-only
 /// file, so clear that attribute first, as deleting it would, and set it again
-/// if the rename still fails.
-async fn replace_file(staged: &Path, destination: &Path) -> std::io::Result<()> {
-    let renamed = tokio::fs::rename(staged, destination).await;
+/// if the rename still fails. This blocks: a cancelled call must not stop
+/// between those steps.
+fn replace_file(staged: &Path, destination: &Path) -> std::io::Result<()> {
+    let renamed = std::fs::rename(staged, destination);
     #[cfg(windows)]
     if let Err(error) = &renamed
         && error.kind() == std::io::ErrorKind::PermissionDenied
-        && let Ok(metadata) = tokio::fs::metadata(destination).await
+        && let Ok(metadata) = std::fs::metadata(destination)
         && metadata.is_file()
         && metadata.permissions().readonly()
     {
@@ -670,10 +671,10 @@ async fn replace_file(staged: &Path, destination: &Path) -> std::io::Result<()> 
         let mut writable = read_only.clone();
         #[allow(clippy::permissions_set_readonly_false)] // Windows only
         writable.set_readonly(false);
-        tokio::fs::set_permissions(destination, writable).await?;
-        let retried = tokio::fs::rename(staged, destination).await;
+        std::fs::set_permissions(destination, writable)?;
+        let retried = std::fs::rename(staged, destination);
         if retried.is_err() {
-            let _ = tokio::fs::set_permissions(destination, read_only).await;
+            let _ = std::fs::set_permissions(destination, read_only);
         }
         return retried;
     }
@@ -692,8 +693,9 @@ async fn publish_verified_file(staged: &Path, destination: &Path, artifact: &str
         tokio::fs::create_dir_all(parent).await?;
     }
 
-    replace_file(staged, destination)
-        .await
+    let (from, to) = (staged.to_owned(), destination.to_owned());
+    tokio::task::spawn_blocking(move || replace_file(&from, &to))
+        .await?
         .map_err(|cause| OutputReplaceError {
             destination: destination.to_owned(),
             cause,
@@ -4412,6 +4414,64 @@ mod artifact_verification_tests {
             .await
             .unwrap();
         assert_eq!(std::fs::read_to_string(&destination).unwrap(), "new");
+    }
+
+    /// A client that disconnects drops the export at whatever step it waits on.
+    #[cfg(windows)]
+    #[test]
+    fn a_cancelled_export_leaves_a_read_only_file_read_only() {
+        use std::future::Future;
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::task::Poll;
+        const FILE_SHARE_READ: u32 = 1;
+
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("staged.svg");
+        let destination = dir.path().join("board.svg");
+        std::fs::write(&staged, "new").unwrap();
+        std::fs::write(&destination, "previous").unwrap();
+        let mut permissions = std::fs::metadata(&destination).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&destination, permissions.clone()).unwrap();
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&destination)
+            .unwrap();
+
+        let mut finished = false;
+        for polls_allowed in 1..=20 {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            finished = runtime.block_on(async {
+                let mut publish =
+                    std::pin::pin!(publish_verified_file(&staged, &destination, "test"));
+                let mut polls = 0;
+                std::future::poll_fn(|context| {
+                    polls += 1;
+                    match publish.as_mut().poll(context) {
+                        Poll::Ready(result) => {
+                            assert!(result.unwrap_err().is::<OutputReplaceError>());
+                            Poll::Ready(true)
+                        }
+                        Poll::Pending if polls == polls_allowed => Poll::Ready(false),
+                        Poll::Pending => Poll::Pending,
+                    }
+                })
+                .await
+            });
+            // Waits for a blocking step that already started.
+            drop(runtime);
+            let left = std::fs::metadata(&destination).unwrap().permissions();
+            let still_read_only = left.readonly();
+            std::fs::set_permissions(&destination, permissions.clone()).unwrap();
+            assert!(still_read_only, "cancelled after {polls_allowed} polls");
+            if finished {
+                break;
+            }
+        }
+        assert!(finished, "the export never ran to its end");
     }
 
     #[tokio::test]
