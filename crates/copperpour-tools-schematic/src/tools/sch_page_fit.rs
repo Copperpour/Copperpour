@@ -1,7 +1,8 @@
 use super::sch_analysis::{PIN_SYMBOL_DIAMETER_MM, pin_symbol_shortens_stem};
 use super::{
-    ToolDef, get_path, invalid_arg, resolve_schematic_ownership, sch_hierarchy::paper_dimensions,
-    sch_shapes::saved_shape_bounds,
+    ToolDef, get_path, invalid_arg, resolve_schematic_ownership,
+    sch_hierarchy::paper_dimensions,
+    sch_shapes::{saved_arc_center, saved_shape_bounds},
 };
 use crate::{mcp::protocol::CallToolResult, tool};
 use copperpour_sexp::{
@@ -30,8 +31,9 @@ pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "check_schematic_page_fit",
         "Check one saved schematic against its inner frame and title block without changing it. \
          Includes pin graphic styles, visible no-connect pins and selected pin alternates at \
-         the default pin symbol size and line width, and single-line quarter-turn library-symbol \
-         graphic text. \
+         the default pin symbol size and line width, single-line quarter-turn library-symbol \
+         graphic text, and the X over a do-not-populate symbol whose visible pins are plain \
+         lines and whose body has no text. \
          Reports per-item overflow and intrusion in millimetres. fits is null when there is \
          no known conflict but the drawing area or some item bounds could not be checked.",
         json!({
@@ -215,9 +217,14 @@ fn unresolved(
 }
 
 type Point = (f64, f64);
+/// The two strokes of an X.
+type Cross = [(Point, Point); 2];
 const DEFAULT_PLOT_PEN_MM: f64 = 0.1524;
-/// KiCad's fixed `TARGET_PIN_RADIUS` (15 mil).
-const NO_CONNECT_PIN_RADIUS_MM: f64 = 0.381;
+/// KiCad's fixed `TARGET_PIN_RADIUS` (15 mil), the reach of a no-connect pin's
+/// X and the radius of the circle around a dangling tip.
+const TARGET_PIN_RADIUS_MM: f64 = 0.381;
+/// Half the 18 mil line of `SCH_SYMBOL::PlotDNP`, whatever the project's line width.
+const DNP_PEN_RADIUS_MM: f64 = 0.2286;
 
 struct PlotSettings {
     pen: f64,
@@ -344,12 +351,7 @@ impl Measurement {
     }
 
     fn include(&mut self, bounds: SymbolBounds, intrudes: bool) {
-        if let Some(previous) = &mut self.bounds {
-            previous.include(bounds.min_x, bounds.min_y);
-            previous.include(bounds.max_x, bounds.max_y);
-        } else {
-            self.bounds = Some(bounds);
-        }
+        merge(&mut self.bounds, bounds);
         self.intrudes |= intrudes;
     }
 
@@ -477,7 +479,7 @@ impl Measurement {
             );
         }
         if no_connect {
-            strokes.extend(cross(tip, NO_CONNECT_PIN_RADIUS_MM));
+            strokes.extend(cross(tip, TARGET_PIN_RADIUS_MM));
         }
         let shortened = shape.is_some_and(pin_symbol_shortens_stem);
         strokes.push((tip, if shortened { outer } else { root }));
@@ -532,6 +534,82 @@ fn corners(b: SymbolBounds) -> [Point; 4] {
     ]
 }
 
+fn merge(into: &mut Option<SymbolBounds>, bounds: SymbolBounds) {
+    let all = into.get_or_insert(bounds);
+    all.include(bounds.min_x, bounds.min_y);
+    all.include(bounds.max_x, bounds.max_y);
+}
+
+/// The two strokes of the X that `SCH_SYMBOL::PlotDNP` draws over a symbol
+/// marked do-not-populate, or `None` when its body box cannot be measured.
+fn dnp_marker(parts: &[&SexpNode], transform: PinTransform) -> Option<Cross> {
+    // `GetBodyBoundingBox` takes the drawings and the pin roots;
+    // `GetBodyAndPinsBoundingBox` adds the pins without their text.
+    let (mut body, mut pins) = (None, None);
+    for child in parts
+        .iter()
+        .flat_map(|part| part.children().unwrap_or_default())
+    {
+        if matches!(child.get(1), Some(SexpNode::Atom(a)) if a == "private") {
+            continue;
+        }
+        match child.head() {
+            Some("rectangle" | "polyline" | "arc" | "circle") => {
+                // Unlike the plotted outline, a zero width adds nothing here.
+                let pen = width(child).ok()?.max(0.0) / 2.0;
+                let mut drawn = saved_shape_bounds(child)?;
+                let fill = child.find("fill").and_then(|fill| fill.find_str("type"));
+                if child.head() == Some("arc") && fill.is_some_and(|fill| fill != "none") {
+                    // KiCad counts the centre of a filled arc, even outside its ink.
+                    let (x, y) = saved_arc_center(child)?;
+                    drawn.include(x, y);
+                }
+                merge(&mut body, grow(drawn, pen).placed(transform));
+            }
+            // The boxes KiCad takes for these are not the extents measured here.
+            Some("bezier" | "text" | "text_box") => return None,
+            Some("pin") => {
+                let pin = parse_lib_pin(child)?;
+                if pin.hidden {
+                    continue;
+                }
+                if child.get(2).and_then(SexpNode::as_str) != Some("line") {
+                    return None;
+                }
+                let segment = pin.placed_segment(transform);
+                merge(
+                    &mut body,
+                    SymbolBounds::spanning(segment.root, segment.root),
+                );
+                // A library pin counts as dangling, which adds the circle that
+                // marks an unconnected tip, unless its type never connects.
+                let reach = match pin.electrical_type.as_str() {
+                    "no_connect" | "free" => 0.0,
+                    _ => TARGET_PIN_RADIUS_MM,
+                };
+                let tip = SymbolBounds::spanning(segment.tip, segment.tip);
+                merge(&mut pins, grow(tip, reach));
+            }
+            _ => {}
+        }
+    }
+    let body = body?;
+    merge(&mut pins, body);
+    let pins = pins?;
+    let x = (body.min_x - pins.min_x).max(pins.max_x - body.max_x);
+    let y = (body.min_y - pins.min_y).max(pins.max_y - body.max_y);
+    // KiCad raises the vertical margin from the horizontal one it just raised.
+    let x = (x * 0.6).max(y * 0.3);
+    let y = (y * 0.6).max(x * 0.3);
+    let [a, b, c, d] = corners(SymbolBounds {
+        min_x: body.min_x - x,
+        min_y: body.min_y - y,
+        max_x: body.max_x + x,
+        max_y: body.max_y + y,
+    });
+    Some([(a, c), (b, d)])
+}
+
 fn measure_symbol(
     node: &SexpNode,
     library: &[&SexpNode],
@@ -568,6 +646,8 @@ fn measure_symbol(
         // Unit zero selects only the parts shared by all placements.
         instance.unit = 0;
     }
+    let dnp = node.find_str("dnp") == Some("yes");
+    let mut dnp_strokes = None;
     if let Some(lib) = lib {
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum PlacedAlternate<'a> {
@@ -603,7 +683,11 @@ fn measure_symbol(
         if (1.0..=f64::from(u32::MAX)).contains(&style) && style.fract() == 0.0 {
             let style = style as u32;
             let transform = instance.pin_transform();
-            for part in symbol_parts_for_body_style(lib, instance.unit, style) {
+            let parts = symbol_parts_for_body_style(lib, instance.unit, style);
+            if dnp && !unit_varies {
+                dnp_strokes = dnp_marker(&parts, transform);
+            }
+            for part in parts {
                 for child in part.children().unwrap_or_default() {
                     let result = match child.head() {
                         Some("rectangle" | "polyline" | "arc" | "circle" | "bezier") => {
@@ -704,7 +788,11 @@ fn measure_symbol(
     } else {
         measured.record(Err("unresolved_symbol_bounds"));
     }
-    if node.find_str("dnp") == Some("yes") {
+    if let Some(strokes) = dnp_strokes {
+        for stroke in strokes {
+            measured.include_stroked_segment(stroke, DNP_PEN_RADIUS_MM, title);
+        }
+    } else if dnp {
         measured.record(Err("dnp_marker_not_measured"));
     }
     // Check the parts separately: the space between a field and its symbol
@@ -1254,6 +1342,10 @@ impl SheetBounds {
         let measured = measure_layout_item(node, kind, library, frame, title, &self.plot);
         if let Some(reason) = measured.missing.first() {
             return Err(reason);
+        }
+        // Block-order previews still refuse parts marked do-not-populate.
+        if node.find_str("dnp") == Some("yes") {
+            return Err("dnp_marker_not_measured");
         }
         Ok(measured.bounds)
     }
