@@ -2,9 +2,211 @@
 	(version 20261130)
 	(generator "eeschema")
 	(generator_version "11.0")
-	(uuid "301545a7-4b9e-4986-b31c-8a5f78bde54a")
+	(uuid "6b1f0a34-52c7-4d19-8e0b-0a9d3c7e1390")
 	(paper "A4")
 	(lib_symbols
+		(symbol "Parts:OpAmps/TSV991"
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "U"
+				(at 2.54 -5.08 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Value" "TSV991AILT"
+				(at 2.54 -7.62 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Footprint" "Package_TO_SOT_SMD:SOT-23-5"
+				(at 0 -17.78 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" "www.st.com/resource/en/datasheet/tsv991.pdf"
+				(at 0 -12.7 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "20MHz GBW, RRIO, 2.5..5.5V supply, 820uA single OpAmp, SOT-23-5"
+				(at 0 -15.24 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "MPN" "TSV991AILT"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "ki_keywords" "low-power micropower st"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "ki_fp_filters" "Package_TO_SOT_SMD:SOT-23-5 SOT?23*"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "OpAmps/TSV991_1_1"
+				(polyline
+					(pts
+						(xy -5.08 5.08) (xy 5.08 0) (xy -5.08 -5.08) (xy -5.08 5.08)
+					)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type background)
+					)
+				)
+				(pin output line
+					(at 7.62 0 180)
+					(length 2.54)
+					(name ""
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin input line
+					(at -7.62 2.54 0)
+					(length 2.54)
+					(name "+"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin input line
+					(at -7.62 -2.54 0)
+					(length 2.54)
+					(name "-"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(symbol "OpAmps/TSV991_2_1"
+				(pin power_in line
+					(at 0 -7.62 90)
+					(length 3.81)
+					(name "V-"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin power_in line
+					(at 0 7.62 270)
+					(length 3.81)
+					(name "V+"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "5"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
 		(symbol "Parts:TestPoints/TP-001"
 			(pin_numbers
 				(hide yes)
@@ -456,6 +658,107 @@
 		)
 	)
 	(symbol
+		(lib_id "Parts:OpAmps/TSV991")
+		(at 101.6 101.6 0)
+		(unit 2)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "7cc3fbe5-9f81-4be4-aa52-c2d1d2a10a8a")
+		(property "Reference" "U2"
+			(at 104.14 106.68 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "TSV991AILT"
+			(at 104.14 109.22 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" "Package_TO_SOT_SMD:SOT-23-5"
+			(at 101.6 101.6 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" "www.st.com/resource/en/datasheet/tsv991.pdf"
+			(at 101.6 101.6 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "20MHz GBW, RRIO, 2.5..5.5V supply, 820uA single OpAmp, SOT-23-5"
+			(at 101.6 101.6 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "TSV991AILT"
+			(at 101.6 101.6 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "b790ff3b-52d4-4bc3-b521-b960dc221978")
+		)
+		(pin "3"
+			(uuid "411ce22e-52e3-42d1-8a15-4940ca24e567")
+		)
+		(pin "4"
+			(uuid "21e0a11c-8476-49a2-9744-009282c6d30a")
+		)
+		(pin "2"
+			(uuid "e0481895-3a61-4c9b-b80e-eecd3146f692")
+		)
+		(pin "5"
+			(uuid "85b84f16-de99-4df6-9293-618450899d1f")
+		)
+		(instances
+			(project "placed"
+				(path "/6b1f0a34-52c7-4d19-8e0b-0a9d3c7e1390"
+					(reference "U2")
+					(unit 2)
+				)
+			)
+		)
+	)
+	(symbol
 		(lib_id "Parts:VoltageRegulators/33")
 		(at 152.4 50.8 0)
 		(unit 1)
@@ -465,7 +768,7 @@
 		(on_board yes)
 		(in_pos_files yes)
 		(dnp no)
-		(uuid "c5254ccd-dc96-49e7-b757-909282f6bd3a")
+		(uuid "a5ddc3e8-381c-4f6a-9b61-7781868bb574")
 		(property "Reference" "U1"
 			(at 152.4 40.64 0)
 			(show_name no)
@@ -497,7 +800,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.st.com/resource/en/datasheet/ld1086.pdf"
+		(property "Datasheet" "https://example.com/ld1086.pdf"
 			(at 152.4 50.8 0)
 			(hide yes)
 			(show_name no)
@@ -520,17 +823,17 @@
 			)
 		)
 		(pin "1"
-			(uuid "6f67301c-f7b3-409c-83dc-7f7dc6bce7f1")
+			(uuid "c962a356-cebf-4208-9ad6-1e20e1be962a")
 		)
 		(pin "2"
-			(uuid "ec2f8e5d-bbfb-42f6-9904-a040c6f538f0")
+			(uuid "8bb51ef1-1988-4dfa-8273-7282f029372e")
 		)
 		(pin "3"
-			(uuid "1028a5b5-a83e-4985-a244-a8928848b2bc")
+			(uuid "e3713cbc-02d1-454f-aee7-16febf43ca88")
 		)
 		(instances
 			(project "placed"
-				(path "/ae11055b-50ec-416c-8cf8-fade39d6bcdc"
+				(path "/6b1f0a34-52c7-4d19-8e0b-0a9d3c7e1390"
 					(reference "U1")
 					(unit 1)
 				)
@@ -538,8 +841,8 @@
 		)
 	)
 	(symbol
-		(lib_id "Parts:TestPoints/TP-001")
-		(at 50.8 50.8 0)
+		(lib_id "Parts:OpAmps/TSV991")
+		(at 50.8 101.6 0)
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
@@ -547,29 +850,31 @@
 		(on_board yes)
 		(in_pos_files yes)
 		(dnp no)
-		(uuid "ecb4a070-3aa8-4e33-90ea-52ff7414af4f")
-		(property "Reference" "TP1"
-			(at 50.8 43.942 0)
+		(uuid "b27b17e9-2f74-4394-8837-f18359433383")
+		(property "Reference" "U2"
+			(at 53.34 106.68 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
 				(font
 					(size 1.27 1.27)
 				)
+				(justify left)
 			)
 		)
-		(property "Value" "KS5015"
-			(at 50.8 45.72 0)
+		(property "Value" "TSV991AILT"
+			(at 53.34 109.22 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
 				(font
 					(size 1.27 1.27)
 				)
+				(justify left)
 			)
 		)
-		(property "Footprint" ""
-			(at 50.8 50.8 0)
+		(property "Footprint" "Package_TO_SOT_SMD:SOT-23-5"
+			(at 50.8 101.6 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -579,8 +884,8 @@
 				)
 			)
 		)
-		(property "Datasheet" ""
-			(at 50.8 50.8 0)
+		(property "Datasheet" "www.st.com/resource/en/datasheet/tsv991.pdf"
+			(at 50.8 101.6 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -590,8 +895,19 @@
 				)
 			)
 		)
-		(property "Description" "test point"
-			(at 50.8 50.8 0)
+		(property "Description" "20MHz GBW, RRIO, 2.5..5.5V supply, 820uA single OpAmp, SOT-23-5"
+			(at 50.8 101.6 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "TSV991AILT"
+			(at 50.8 101.6 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -602,12 +918,24 @@
 			)
 		)
 		(pin "1"
-			(uuid "72ca3336-fd74-4411-8e9d-b4f8cff17858")
+			(uuid "1dd93fc5-7b37-4322-9aee-83096c4c3c6f")
+		)
+		(pin "3"
+			(uuid "5bfedb93-5996-4058-8c2e-c5e38ff954df")
+		)
+		(pin "4"
+			(uuid "f42bf228-c7ed-42ce-8e62-a6bf86c45cb4")
+		)
+		(pin "2"
+			(uuid "ff6bae92-f221-4d03-a78b-79f533c351df")
+		)
+		(pin "5"
+			(uuid "0749f391-1347-401b-aa03-d5033a6fda04")
 		)
 		(instances
 			(project "placed"
-				(path "/fb605c70-1e3b-4791-a250-04cad550ed25"
-					(reference "TP1")
+				(path "/6b1f0a34-52c7-4d19-8e0b-0a9d3c7e1390"
+					(reference "U2")
 					(unit 1)
 				)
 			)
@@ -618,12 +946,12 @@
 		(at 101.6 50.8 0)
 		(unit 1)
 		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
+		(exclude_from_sim yes)
+		(in_bom no)
+		(on_board no)
 		(in_pos_files yes)
 		(dnp no)
-		(uuid "f5721cee-fc8a-4be5-8399-1e86a1847b27")
+		(uuid "d72c35e5-03e8-4a32-8d05-650264d30fc5")
 		(property "Reference" "TP2"
 			(at 101.6 43.942 0)
 			(show_name no)
@@ -644,7 +972,7 @@
 				)
 			)
 		)
-		(property "Footprint" ""
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
 			(at 101.6 50.8 0)
 			(hide yes)
 			(show_name no)
@@ -666,7 +994,39 @@
 				)
 			)
 		)
-		(property "Description" "test point"
+		(property "Description" "Small test pad"
+			(at 101.6 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" ""
+			(at 101.6 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Diameter" "0.5"
+			(at 101.6 50.8 0)
+			(show_name yes)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Rating" "100"
 			(at 101.6 50.8 0)
 			(hide yes)
 			(show_name no)
@@ -678,12 +1038,120 @@
 			)
 		)
 		(pin "1"
-			(uuid "126f71b8-40b3-465a-aa79-c2526a5965fe")
+			(uuid "e203d731-ae46-4a72-97be-41b702745198")
 		)
 		(instances
 			(project "placed"
-				(path "/2ccd2b21-1126-4be3-9de1-216dbc969b2f"
+				(path "/6b1f0a34-52c7-4d19-8e0b-0a9d3c7e1390"
 					(reference "TP2")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Parts:TestPoints/TP-001")
+		(at 50.8 50.8 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "ee9abb5c-11fc-493a-992e-e6a699edd32e")
+		(property "Reference" "TP1"
+			(at 50.8 43.942 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "KS5015"
+			(at 50.8 45.72 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" "TestPoint:TestPoint_Pad_D1.0mm"
+			(at 50.8 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 50.8 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Round test pad"
+			(at 50.8 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "KS-5015"
+			(at 50.8 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Diameter" "1"
+			(at 50.8 50.8 0)
+			(show_name yes)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Rating" "62.5"
+			(at 50.8 50.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "9b15a13d-03cb-466e-b2ff-6c59acc0043b")
+		)
+		(instances
+			(project "placed"
+				(path "/6b1f0a34-52c7-4d19-8e0b-0a9d3c7e1390"
+					(reference "TP1")
 					(unit 1)
 				)
 			)

@@ -34,6 +34,33 @@ pub trait SymbolLibrarySource {
     fn disabled(&self, _nickname: &str) -> bool {
         false
     }
+
+    /// The symbol `lib_id` when its library builds its symbols, as KiCad's
+    /// database libraries do (#139): flattened and named as a sheet embeds it.
+    /// `None` when the library holds them in files.
+    fn built_symbol(&self, _lib_id: &str) -> Option<Result<VersionedSymbol, SymbolRefusal>> {
+        None
+    }
+}
+
+/// A symbol, with the format version of the file its drawing comes from.
+pub type VersionedSymbol = (Option<u32>, SexpNode);
+
+/// Why a library cannot build a symbol.
+#[derive(Debug)]
+pub struct SymbolRefusal {
+    pub cause: RefusalCause,
+    pub message: String,
+}
+
+#[derive(Debug)]
+pub enum RefusalCause {
+    /// The library's file, or a file it names, is missing or cannot be read.
+    NoFile(PathBuf),
+    /// The library's file is not one KiCad would read.
+    Malformed { path: PathBuf, reason: String },
+    /// Anything else the library or the symbol lacks.
+    Blocked,
 }
 
 impl<F> SymbolLibrarySource for F
@@ -143,10 +170,10 @@ pub fn resolve_lib_symbol_node(lib_id: &str, src: &dyn SymbolLibrarySource) -> O
 }
 
 /// [`resolve_lib_symbol_node`], with the format version of the file it came from.
-fn read_lib_symbol_node(
-    lib_id: &str,
-    src: &dyn SymbolLibrarySource,
-) -> Option<(Option<u32>, SexpNode)> {
+fn read_lib_symbol_node(lib_id: &str, src: &dyn SymbolLibrarySource) -> Option<VersionedSymbol> {
+    if let Some(built) = src.built_symbol(lib_id) {
+        return built.ok();
+    }
     let (version, raw) = read_lib_symbol(lib_id, src)?;
     Some((version, parser::parse(&raw).ok()?))
 }
@@ -176,10 +203,7 @@ pub fn resolve_lib_symbol_flattened_node(
 /// [`resolve_lib_symbol_flattened_node`], with the format version of the file
 /// its root symbol came from: KiCad takes a derived symbol's body styles from
 /// its root (`LIB_SYMBOL::HasDeMorganBodyStyles`).
-fn flatten_lib_symbol(
-    lib_id: &str,
-    src: &dyn SymbolLibrarySource,
-) -> Option<(Option<u32>, SexpNode)> {
+pub fn flatten_lib_symbol(lib_id: &str, src: &dyn SymbolLibrarySource) -> Option<VersionedSymbol> {
     let (mut version, mut node) = read_lib_symbol_node(lib_id, src)?;
     let child_base = lib_id.split_once(':')?.1.to_string();
 
@@ -679,6 +703,17 @@ pub fn field_hidden(schematic: &Schematic, lib_id: &str, name: &str) -> Option<b
         .filter_map(crate::types::Property::from_sexp)
         .find(|property| property.name == name)
         .map(|property| property.is_hidden())
+}
+
+/// Whether KiCad shows the name of the library's field `name` before its text.
+pub fn field_name_shown(schematic: &Schematic, lib_id: &str, name: &str) -> bool {
+    embedded_lib_symbol(schematic, lib_id).is_some_and(|symbol| {
+        symbol
+            .find_all("property")
+            .into_iter()
+            .filter_map(crate::types::Property::from_sexp)
+            .any(|property| property.name == name && property.shows_name())
+    })
 }
 
 /// [`FieldAnchors`] of a resolved symbol node.

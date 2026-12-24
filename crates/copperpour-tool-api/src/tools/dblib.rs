@@ -18,7 +18,9 @@ pub type DatabaseRow = HashMap<String, String>;
 pub trait DbLibProvider: Send + Sync {
     /// The error is of kind `NotFound` when there is no such file, and names
     /// no path: a path can come from a connection string that holds a password.
-    fn open(&self, database: &Path) -> io::Result<Box<dyn DbLibConnection>>;
+    /// `native` is whether KiCad reads the file itself instead of through
+    /// ODBC, which reads numbers differently.
+    fn open(&self, database: &Path, native: bool) -> io::Result<Box<dyn DbLibConnection>>;
 }
 
 /// A database open for reading. Table and column names are quoted and values
@@ -28,8 +30,8 @@ pub trait DbLibConnection {
     fn row(&self, table: &str, key_column: &str, key: &str) -> Result<Option<DatabaseRow>, String>;
 
     /// Pass each row of `table` that has a key to `visit`, in the order of the
-    /// keys, until it returns false: the key, then the values of `columns`. A
-    /// column the table lacks has no value.
+    /// keys, until it returns false: the key, then the values of the columns in
+    /// `columns` that the table has, each once and in the table's order.
     fn visit_rows(
         &self,
         table: &str,
@@ -44,7 +46,7 @@ pub trait DbLibConnection {
 pub struct NoopDbLibProvider;
 
 impl DbLibProvider for NoopDbLibProvider {
-    fn open(&self, _database: &Path) -> io::Result<Box<dyn DbLibConnection>> {
+    fn open(&self, _database: &Path, _native: bool) -> io::Result<Box<dyn DbLibConnection>> {
         Err(io::Error::other(DBLIB_NOT_IN_THIS_BUILD))
     }
 }

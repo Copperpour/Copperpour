@@ -149,6 +149,29 @@ impl Property {
         }
     }
 
+    /// Whether the field's name is shown before its text.
+    pub fn shows_name(&self) -> bool {
+        self.sub_nodes
+            .iter()
+            .any(|node| node.tag() == Some("show_name") && node.value() != Some("no"))
+    }
+
+    /// Show the field's name before its text, or not. The flag stands before
+    /// `(effects …)`, where KiCad writes it.
+    pub fn set_name_shown(&mut self, shown: bool) {
+        self.sub_nodes
+            .retain(|node| node.tag() != Some("show_name"));
+        if shown {
+            let effects = self
+                .sub_nodes
+                .iter()
+                .position(|node| node.tag() == Some("effects"))
+                .unwrap_or(self.sub_nodes.len());
+            self.sub_nodes
+                .insert(effects, tagged("show_name", vec![atom("yes")]));
+        }
+    }
+
     pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
         Property {
             private: false,

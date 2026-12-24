@@ -14,9 +14,9 @@ use copperpour_schematic_editor as cse;
 use copperpour_sexp::geometry::snap_point;
 use serde_json::json;
 
-pub async fn handle_add_schematic_component(
+pub async fn handle_add_schematic_component<F: crate::tools::ContextFlavor>(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext<F>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let autoplace = match opt_bool_flag(args, "autoplace_fields") {
@@ -71,7 +71,7 @@ pub async fn handle_add_schematic_component(
             &sch_path,
         ));
     }
-    let source = match crate::tools::library::KiCadSymbolSource::for_file(&sch_path) {
+    let source = match crate::tools::library::KiCadSymbolSource::for_placement::<F>(&sch_path) {
         Ok(source) => source,
         Err(error) => {
             return Ok(failed_component_placement(
@@ -579,6 +579,9 @@ pub fn place_one_component(
         let mut prop = positioned(&custom.name, &custom.value, x, y, 0.0, hidden, centred);
         prop.private = custom.private;
         sym.properties.push(prop);
+    }
+    for property in &mut sym.properties {
+        property.set_name_shown(cse::library::field_name_shown(sch, lib_id, &property.name));
     }
 
     // Determine if an LCSC ID is specified or present in library properties

@@ -1,14 +1,17 @@
 //! KiCad footprint and symbol library table resolution, listing, and registration.
 
+use super::database::{embedded_symbol, is_database};
 use super::footprint_ops::escape_library_string;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::{ToolContext, get_path, invalid_arg, require_str};
+use copperpour_schematic_editor::library::{SymbolRefusal, VersionedSymbol};
 use copperpour_sexp::parser::{SexpNode, parse_sexp};
 use copperpour_sexp::writer::{
     SexpEdit, apply_edits, as_written_into, find_balanced_block, find_block_starts,
     find_direct_child_blocks, write_atomic_if_unchanged, write_new_atomic,
 };
+use copperpour_tool_api::tools::dblib::DbLibProvider;
 use serde_json::json;
 use std::path::{Component, Path, PathBuf};
 
@@ -150,6 +153,9 @@ fn holds_lib_table(dir: &Path) -> bool {
 pub struct KiCadSymbolSource {
     project_dir: Option<PathBuf>,
     global_table: Option<PathBuf>,
+    /// What reads the databases of database libraries, for a tool that places
+    /// their symbols.
+    databases: Option<&'static dyn DbLibProvider>,
     tables: std::sync::OnceLock<Vec<serde_json::Value>>,
     install_dirs: std::sync::OnceLock<Vec<PathBuf>>,
 }
@@ -165,6 +171,7 @@ impl KiCadSymbolSource {
         Self {
             project_dir,
             global_table,
+            databases: None,
             tables: std::sync::OnceLock::new(),
             install_dirs: std::sync::OnceLock::new(),
         }
@@ -177,6 +184,16 @@ impl KiCadSymbolSource {
     /// not at the sheet.
     pub fn for_file(file: &Path) -> Result<Self, crate::tools::SchematicTargetError> {
         Ok(Self::new(project_root_for(file)?))
+    }
+
+    /// As [`KiCadSymbolSource::for_file`], with the symbols of database
+    /// libraries (#139).
+    pub fn for_placement<F: crate::tools::ContextFlavor>(
+        file: &Path,
+    ) -> Result<Self, crate::tools::SchematicTargetError> {
+        let mut source = Self::for_file(file)?;
+        source.databases = Some(F::dblib_provider());
+        Ok(source)
     }
 
     /// The rows in the order KiCad reads them: the global table's, then the
@@ -287,6 +304,20 @@ impl copperpour_schematic_editor::library::SymbolLibrarySource for KiCadSymbolSo
     fn disabled(&self, nickname: &str) -> bool {
         self.row(nickname)
             .is_some_and(|row| row["disabled"] == true)
+    }
+
+    fn built_symbol(&self, lib_id: &str) -> Option<Result<VersionedSymbol, SymbolRefusal>> {
+        let provider = self.databases?;
+        let (nickname, _) = lib_id.split_once(':')?;
+        let row = self.row(nickname)?;
+        if !is_database(row) || row["disabled"] == true {
+            return None;
+        }
+        // Files alone, so a row that names a symbol of its own library ends
+        // here, where KiCad guards against the loop it would make.
+        let files = |nickname: &str| self.candidates(nickname);
+        let project_dir = self.project_dir.as_deref();
+        Some(embedded_symbol(lib_id, row, project_dir, &files, provider))
     }
 
     fn candidates(&self, nickname: &str) -> Vec<PathBuf> {

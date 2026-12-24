@@ -1,5 +1,5 @@
-//! `get_symbol_info` and `search_symbols` on a KiCad database library
-//! (`.kicad_dbl`) over SQLite (#139), served.
+//! Reading and placing the symbols of a KiCad database library (`.kicad_dbl`)
+//! over SQLite (#139), served.
 
 use copperpour_core::{mcp::handler::McpHandler, tools::ServerConfig};
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ async fn call(tool: &str, project: &Path, mut arguments: Value) -> (bool, Value)
     })
     .await
     .unwrap();
-    if arguments.get("library_path").is_none() {
+    if arguments.get("library_path").is_none() && arguments.get("schematic").is_none() {
         arguments["project_dir"] = json!(project);
     }
     let response = handler
@@ -61,6 +61,23 @@ async fn call(tool: &str, project: &Path, mut arguments: Value) -> (bool, Value)
     )
 }
 
+/// An empty sheet of the project, beside the fixture's own.
+fn sheet(project: &Path) -> std::path::PathBuf {
+    let path = project.join("new.kicad_sch");
+    let sheet = r#"(kicad_sch
+	(version 20250610)
+	(generator "eeschema")
+	(generator_version "9.99")
+	(uuid "9a3f7c52-1f0e-4a55-8b61-3d2f5a7c0139")
+	(paper "A4")
+	(lib_symbols)
+	(sheet_instances (path "/" (page "1")))
+)
+"#;
+    std::fs::write(&path, sheet).unwrap();
+    path
+}
+
 /// A build without the `dblib` feature says so, and a search still answers.
 #[cfg(not(feature = "dblib"))]
 #[tokio::test]
@@ -76,7 +93,15 @@ async fn a_build_without_dblib_says_so() {
     assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
     let (is_error, found) = call("search_symbols", dir.path(), json!({"query": "TP-001"})).await;
     assert!(!is_error, "{found}");
-    for reason in [&body["message"], &found["warnings"][0]] {
+    let sheet = sheet(dir.path());
+    let before = std::fs::read(&sheet).unwrap();
+    let place =
+        json!({"schematic": sheet, "lib_id": "Parts:TestPoints/TP-001", "x": 50.8, "y": 50.8});
+    let (is_error, refused) = call("add_schematic_component", dir.path(), place).await;
+    assert!(is_error, "{refused}");
+    assert_eq!(refused["error"]["kind"], "plan_blocked", "{refused}");
+    assert_eq!(std::fs::read(&sheet).unwrap(), before);
+    for reason in [&body["message"], &found["warnings"][0], &refused["message"]] {
         assert!(
             reason.as_str().unwrap().contains("'dblib' feature"),
             "{reason}"
@@ -87,6 +112,7 @@ async fn a_build_without_dblib_says_so() {
 #[cfg(feature = "dblib")]
 mod sqlite {
     use super::*;
+    use copperpour_schematic_editor::{Property, Schematic};
     use copperpour_sexp::writer::find_balanced_block;
 
     async fn info(project: &Path, name: &str) -> (bool, Value) {
@@ -134,6 +160,7 @@ mod sqlite {
             "TestPoints/TP-001",
             "TestPoints/TP_002",
             "VoltageRegulators/33",
+            "OpAmps/TSV991",
         ] {
             let (is_error, mut read) = info(dir.path(), name).await;
             assert!(!is_error, "{read}");
@@ -201,12 +228,34 @@ mod sqlite {
             settings["meta"]["version"] = json!(0);
             let test_points = &mut settings["libraries"][0];
             test_points["properties"] = json!({});
-            test_points["fields"] = json!([{"column": "MPN", "name": "ki_description"}]);
+            test_points["fields"] = json!([
+                {"column": "MPN", "name": "ki_description"},
+                {"column": "Rating", "name": "Rating"},
+            ]);
         });
+        let set_rating = |project: &Path| {
+            rusqlite::Connection::open(project.join("parts.sqlite"))
+                .unwrap()
+                .execute(
+                    "UPDATE TestPoints SET Rating = 10000000000000001, NoBom = 10000000000000001",
+                    [],
+                )
+                .unwrap();
+        };
+        set_rating(dir.path());
         let (is_error, read) = info(dir.path(), "TP-001").await;
         assert!(!is_error, "{read}");
         assert_eq!(read["properties"]["Description"], "KS-5015", "{read}");
         assert!(read["properties"].get("ki_description").is_none(), "{read}");
+        assert_eq!(read["properties"]["Rating"], "10000000000000001", "{read}");
+        // KiCad 10, which an unknown KiCad is taken as, reads no such library:
+        // its 1.23457E+06 is never this number's text.
+        rusqlite::Connection::open(dir.path().join("parts.sqlite"))
+            .unwrap()
+            .execute("UPDATE TestPoints SET Rating = 1234567", [])
+            .unwrap();
+        let (_, read) = info(dir.path(), "TP-001").await;
+        assert_eq!(read["properties"]["Rating"], "1234567", "{read}");
         assert_eq!(ids(&search(dir.path(), "dt33").await), ["Parts:33"]);
 
         // A table without a name or a footprints column.
@@ -214,12 +263,23 @@ mod sqlite {
         edit(dir.path(), |settings| {
             settings["libraries"][0]["name"] = json!("");
             settings["libraries"][0]["footprints"] = json!("");
+            let count = json!({"column": "NoBom", "name": "Count"});
+            settings["libraries"][0]["fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(count);
         });
+        set_rating(dir.path());
         let (is_error, read) = info(dir.path(), "TP_002").await;
         assert!(!is_error, "{read}");
         // Its field mapped to the footprint still sets it.
         let footprint = "TestPoint:TestPoint_Pad_D1.0mm";
         assert_eq!(read["properties"]["Footprint"], footprint, "{read}");
+        // Through ODBC, a number of a NUMERIC column loses its last digits, one
+        // of an INTEGER column does not; KiCad 10 writes the E as a capital.
+        assert_eq!(read["properties"]["Count"], "10000000000000001", "{read}");
+        let rating = read["properties"]["Rating"].as_str().unwrap();
+        assert_eq!(rating.to_lowercase(), "1e+16", "{read}");
     }
 
     /// A library that cannot be used is refused with the reason, which a
@@ -423,5 +483,253 @@ mod sqlite {
         assert!(is_error, "{body}");
         assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
         assert!(body["message"].as_str().unwrap().contains("column 'Ohms'"));
+    }
+
+    /// A field's name, its text, and whether it and its name are hidden.
+    type Shown = (String, String, bool, bool);
+
+    fn fields<'a>(fields: impl Iterator<Item = &'a Property>) -> Vec<Shown> {
+        let mut fields: Vec<_> = fields
+            .map(|field| {
+                let (name, value) = (field.name.clone(), field.value.clone());
+                (name, value, field.is_hidden(), !field.shows_name())
+            })
+            .collect();
+        fields.sort();
+        fields
+    }
+
+    /// The fields of each symbol the sheet embeds, by name.
+    fn embedded(sheet: &Schematic) -> Vec<(String, Vec<Shown>)> {
+        let symbols = sheet
+            .raw_other
+            .iter()
+            .find(|node| node.tag() == Some("lib_symbols"));
+        let mut symbols: Vec<_> = symbols
+            .unwrap()
+            .find_all("symbol")
+            .into_iter()
+            .map(|symbol| {
+                let own: Vec<_> = symbol
+                    .children()
+                    .iter()
+                    .filter_map(Property::from_sexp)
+                    .collect();
+                (symbol.value().unwrap().to_owned(), fields(own.iter()))
+            })
+            .collect();
+        symbols.sort();
+        symbols
+    }
+
+    /// Placed on an empty sheet, every row gives the symbols of
+    /// `placed.kicad_sch`, on which KiCad's ERC and netlist agree with it: also
+    /// both units of an amplifier, which share one embedded symbol.
+    #[tokio::test]
+    async fn rows_are_placed_as_kicad_accepts_them() {
+        let dir = project();
+        let path = sheet(dir.path());
+        let place = json!({
+            "schematic": path, "lib_id": "Parts:TestPoints/TP-001", "reference": "TP1",
+            "x": 50.8, "y": 50.8
+        });
+        let (is_error, body) = call("add_schematic_component", dir.path(), place).await;
+        assert!(!is_error, "{body}");
+        let components = json!([
+            {"lib_id": "Parts:TestPoints/TP_002", "reference": "TP2", "x": 101.6, "y": 50.8},
+            {"lib_id": "Parts:VoltageRegulators/33", "reference": "U1", "x": 152.4, "y": 50.8},
+            {"lib_id": "Parts:OpAmps/TSV991", "reference": "U2", "x": 50.8, "y": 101.6},
+            {"lib_id": "Parts:OpAmps/TSV991", "reference": "U2", "unit": 2, "x": 101.6, "y": 101.6},
+        ]);
+        let batch = json!({"schematic": path, "components": components});
+        let (is_error, body) = call("batch_place_components", dir.path(), batch).await;
+        assert!(!is_error, "{body}");
+        assert_eq!(body["placed_count"], 4, "{body}");
+
+        let placed = Schematic::load(&path).unwrap();
+        let expected = Schematic::load(dir.path().join("placed.kicad_sch")).unwrap();
+        assert_eq!(embedded(&placed), embedded(&expected));
+        assert_eq!(embedded(&placed).len(), 4);
+        for expected in &expected.symbols {
+            let same = |symbol: &&copperpour_schematic_editor::Symbol| {
+                symbol.reference() == expected.reference() && symbol.unit == expected.unit
+            };
+            let placed = placed.symbols.iter().find(same).unwrap();
+            assert_eq!(placed.lib_id, expected.lib_id);
+            let excluded = |symbol: &copperpour_schematic_editor::Symbol| {
+                let sim = symbol.exclude_from_sim.unwrap_or(false);
+                (sim, symbol.in_bom, symbol.on_board)
+            };
+            assert_eq!(excluded(placed), excluded(expected), "{}", placed.lib_id);
+            assert_eq!(
+                fields(placed.properties.iter()),
+                fields(expected.properties.iter())
+            );
+        }
+        let amplifier = placed
+            .symbols
+            .iter()
+            .filter(|s| s.reference() == Some("U2"));
+        assert_eq!(amplifier.map(|s| s.unit).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(placed.symbols.len(), expected.symbols.len());
+        // A unit the symbol lacks, and a key spelled as the table has it, which
+        // is no name KiCad reads from a sheet.
+        for (id, unit, kind, reason) in [
+            ("Parts:OpAmps/TSV991", 3, "invalid_argument", "unit"),
+            (
+                "Parts:TestPoints/TP:002",
+                1,
+                "plan_blocked",
+                "Use 'Parts:TestPoints/TP_002'",
+            ),
+        ] {
+            let place =
+                json!({"schematic": path, "lib_id": id, "unit": unit, "x": 152.4, "y": 101.6});
+            let (is_error, body) = call("add_schematic_component", dir.path(), place).await;
+            assert!(is_error, "{body}");
+            assert_eq!(body["error"]["kind"], kind, "{body}");
+            assert!(body["message"].as_str().unwrap().contains(reason), "{body}");
+        }
+    }
+
+    /// A placed library symbol is exchanged for a row, and follows the row when
+    /// it changes, except for its own fields. An unreadable database leaves it
+    /// as it was.
+    #[tokio::test]
+    async fn a_row_replaces_a_symbol_and_refreshes_it() {
+        const ID: &str = "Parts:TestPoints/TP-001";
+        let dir = project();
+        let path = sheet(dir.path());
+        let place = json!({
+            "schematic": path, "lib_id": "Base:TestPoint", "reference": "TP1", "x": 50.8, "y": 50.8
+        });
+        let (is_error, body) = call("add_schematic_component", dir.path(), place).await;
+        assert!(!is_error, "{body}");
+        let replace = json!({
+            "schematic": path, "reference": "TP1", "new_lib_id": ID, "update_fields": ["Value"]
+        });
+        let (is_error, body) = call("replace_component", dir.path(), replace).await;
+        assert!(!is_error, "{body}");
+        assert_eq!(body["new_lib_id"], ID, "{body}");
+        assert_eq!(
+            body["updated_fields"]["Value"]["current"], "KS5015",
+            "{body}"
+        );
+
+        let update = json!({"schematic": path});
+        let refresh = || call("update_symbols_from_library", dir.path(), update.clone());
+        assert_eq!(refresh().await.1["unchanged"], json!([ID]));
+        rusqlite::Connection::open(dir.path().join("parts.sqlite"))
+            .unwrap()
+            .execute("UPDATE TestPoints SET MPN = 'KS-5016', Val = 'KS5016'", [])
+            .unwrap();
+        assert_eq!(refresh().await.1["updated"], json!([ID]));
+        assert!(holds(&path, "KS-5016"));
+        let placed = Schematic::load(&path).unwrap();
+        let mut own = placed.symbols.iter().next().unwrap().properties.iter();
+        assert_eq!(own.find(|p| p.name == "Value").unwrap().value, "KS5015");
+
+        std::fs::remove_file(dir.path().join("parts.sqlite")).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let (_, body) = refresh().await;
+        let error = body["errors"][0].as_str().unwrap();
+        assert!(error.contains("database file is missing"), "{body}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // On a sheet that embeds neither symbol, the other one is still added.
+        let place = json!({
+            "schematic": path, "lib_id": "Base:TestPoint", "reference": "TP2", "x": 101.6, "y": 50.8
+        });
+        let (is_error, body) = call("add_schematic_component", dir.path(), place).await;
+        assert!(!is_error, "{body}");
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        let start = text.find("(lib_symbols").unwrap();
+        let (start, end) = find_balanced_block(&text, start).unwrap();
+        text.replace_range(start..end, "(lib_symbols)");
+        std::fs::write(&path, text).unwrap();
+        let (_, body) = refresh().await;
+        assert_eq!(body["added"], json!(["Base:TestPoint"]), "{body}");
+        let error = body["errors"][0].as_str().unwrap();
+        assert!(error.contains("database file is missing"), "{body}");
+    }
+
+    /// Every placing tool gives the reason a row or its library cannot be used,
+    /// and writes nothing but a batch's other parts.
+    #[tokio::test]
+    async fn an_unusable_row_is_not_placed() {
+        type Break = fn(&Path);
+        let cases: [(&str, &str, Break); 5] = [
+            ("file_not_found", "database file is missing", |project| {
+                std::fs::remove_file(project.join("parts.sqlite")).unwrap();
+            }),
+            ("malformed_file", "not a valid .kicad_dbl", |project| {
+                std::fs::write(project.join("parts.kicad_dbl"), "{").unwrap();
+            }),
+            ("plan_blocked", "no row has that key", |project| {
+                let database = rusqlite::Connection::open(project.join("parts.sqlite")).unwrap();
+                database.execute("DELETE FROM TestPoints", []).unwrap();
+            }),
+            // KiCad would look the row up again and again.
+            ("plan_blocked", "do not resolve", |project| {
+                let database = rusqlite::Connection::open(project.join("parts.sqlite")).unwrap();
+                let own = "UPDATE TestPoints SET Symbol = 'Parts:TestPoints/TP-001'";
+                database.execute(own, []).unwrap();
+            }),
+            ("plan_blocked", "is disabled", |project| {
+                let table = project.join("sym-lib-table");
+                let rows = std::fs::read_to_string(&table).unwrap();
+                let at = rows.rfind("(descr \"\")").unwrap();
+                std::fs::write(&table, format!("{}(disabled) {}", &rows[..at], &rows[at..]))
+                    .unwrap();
+            }),
+        ];
+        for (kind, reason, break_it) in cases {
+            let dir = project();
+            let path = sheet(dir.path());
+            let place = |lib_id: &str| {
+                json!({
+                    "schematic": path, "lib_id": lib_id, "reference": "TP1", "x": 50.8, "y": 50.8
+                })
+            };
+            let (is_error, body) = call(
+                "add_schematic_component",
+                dir.path(),
+                place("Base:TestPoint"),
+            )
+            .await;
+            assert!(!is_error, "{body}");
+            break_it(dir.path());
+            let before = std::fs::read(&path).unwrap();
+            let id = "Parts:TestPoints/TP-001";
+            let replace = json!({"schematic": path, "reference": "TP1", "new_lib_id": id});
+            for (tool, arguments) in [
+                ("add_schematic_component", place(id)),
+                ("replace_component", replace),
+            ] {
+                let (is_error, body) = call(tool, dir.path(), arguments).await;
+                assert!(is_error, "{tool}: {body}");
+                assert_eq!(body["error"]["kind"], kind, "{tool}: {body}");
+                assert!(
+                    body["message"].as_str().unwrap().contains(reason),
+                    "{tool}: {body}"
+                );
+            }
+            let entry = json!({"lib_id": id, "reference": "TP2", "x": 101.6, "y": 50.8});
+            let batch = json!({"schematic": path, "components": [entry]});
+            let (is_error, body) = call("batch_place_components", dir.path(), batch).await;
+            assert!(is_error, "{body}");
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+            assert_eq!(body["failures"][0]["kind"], kind, "{body}");
+            assert!(body["failures"][0].to_string().contains(reason), "{body}");
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{reason}");
+
+            let good =
+                json!({"lib_id": "Base:TestPoint", "reference": "TP3", "x": 152.4, "y": 50.8});
+            let batch = json!({"schematic": path, "components": [entry, good]});
+            let (is_error, body) = call("batch_place_components", dir.path(), batch).await;
+            assert!(!is_error, "{body}");
+            assert_eq!(body["placed_count"], 1, "{body}");
+            assert_eq!(body["failures"][0]["kind"], kind, "{body}");
+        }
     }
 }

@@ -233,10 +233,10 @@ fn a_database_librarys_login_reaches_no_answer_log_or_report() {
                 "lib_id": lib_id, "reference": "R1", "value": "1", "x": 100.0, "y": 100.0,
             }),
         );
-        for refused in [copied, placed] {
-            assert_eq!(refused["isError"], true, "{name}: {refused}");
-            assert!(refused.to_string().contains(name), "{refused}");
-        }
+        assert_eq!(placed["isError"] == true, !reads, "{name}: {placed}");
+        assert_eq!(copied["isError"], true, "{name}: {copied}");
+        assert!(copied.to_string().contains(name), "{copied}");
+        assert!(reads || placed.to_string().contains(name), "{placed}");
     }
     drop(stdin);
     server.wait().unwrap();
@@ -249,6 +249,7 @@ fn a_database_librarys_login_reaches_no_answer_log_or_report() {
     assert_eq!(reports, "");
     let mut kept = String::new();
     texts(home.path(), &mut kept);
+    kept += &std::fs::read_to_string(project.path().join("a.kicad_sch")).unwrap();
     for secret in [USER, PASSWORD] {
         assert!(!answers.contains(secret), "{answers}");
         assert!(!kept.contains(secret), "{kept}");

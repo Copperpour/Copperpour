@@ -94,6 +94,25 @@
         "exclude_from_board": "Off Board",
         "description": "NoSuchColumn"
       }
+    },
+    {
+      "name": "OpAmps",
+      "table": "OpAmps",
+      "key": "Part",
+      "symbols": "Sym",
+      "footprints": "Fp",
+      "fields": [
+        {
+          "column": "Mpn",
+          "name": "MPN",
+          "visible_on_add": false,
+          "visible_in_chooser": true,
+          "show_name": false
+        }
+      ],
+      "properties": {
+        "footprint_filters": "Filters"
+      }
     }
   ]
 }

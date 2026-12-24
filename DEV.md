@@ -232,7 +232,7 @@ and release, PCM and Nix builds use the defaults:
 | `freerouting` | Freerouting discovery and headless routing (a Java subprocess) | `zip` (JAR manifest checks) |
 | `native-bridge` | KiCad plugin's Specctra export bridge (HTTP to localhost) | `reqwest` |
 | `update-check` | On-demand GitHub release check in Settings and `status --check-update`; in `copperpour` only | `reqwest`, `semver` |
-| `dblib` | Read-only SQLite database libraries (`.kicad_dbl`) in `search_symbols` and `get_symbol_info` | `rusqlite` |
+| `dblib` | Read-only SQLite database libraries (`.kicad_dbl`) in `search_symbols`, `get_symbol_info`, and schematic placement/update tools | `rusqlite` |
 
 Cargo features only add code, so the offline build is `--no-default-features`, not
 a feature of its own. CI's `offline` job builds, lints and tests it, fails if its

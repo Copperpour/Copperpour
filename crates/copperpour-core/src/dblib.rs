@@ -11,7 +11,7 @@ use std::time::SystemTime;
 pub(crate) struct SqliteDbLibProvider;
 
 impl DbLibProvider for SqliteDbLibProvider {
-    fn open(&self, database: &Path) -> io::Result<Box<dyn DbLibConnection>> {
+    fn open(&self, database: &Path, native: bool) -> io::Result<Box<dyn DbLibConnection>> {
         // SQLite keeps the log beside the file a symbolic link names.
         let database = &std::fs::canonicalize(database)?;
         let at_open = state(database);
@@ -42,7 +42,11 @@ impl DbLibProvider for SqliteDbLibProvider {
         open()
             .map(|connection| {
                 let frozen = immutable.then(|| (database.clone(), at_open));
-                Box::new(SqliteDbLib { connection, frozen }) as Box<dyn DbLibConnection>
+                Box::new(SqliteDbLib {
+                    connection,
+                    native,
+                    frozen,
+                }) as Box<dyn DbLibConnection>
             })
             // The full error names the path, which comes from a connection
             // string that can hold a password.
@@ -123,6 +127,9 @@ fn immutable_uri(database: &str) -> String {
 
 struct SqliteDbLib {
     connection: Connection,
+    /// KiCad 11's `SQLITE_BACKEND` reads each number as SQLite stores it, as
+    /// [`text_of`] does for a column that holds no floating-point numbers.
+    native: bool,
     /// A database opened as immutable, and its state then.
     frozen: Option<(PathBuf, State)>,
 }
@@ -147,7 +154,7 @@ fn is_float(declared: &str) -> bool {
         .any(|name| declared.starts_with(name))
 }
 
-/// A value as KiCad reads it through ODBC: a number of a floating-point column
+/// A value as KiCad reads it: through ODBC, a number of a floating-point column
 /// as [`number_text`], anything else as text
 /// (`DATABASE_CONNECTION::SelectOne`, `common/database/database_connection.cpp`,
 /// 10.0.8).
@@ -218,13 +225,14 @@ impl SqliteDbLib {
         }
     }
 
-    /// The columns of `table`, each with whether it holds floating-point
-    /// numbers.
+    /// The columns of `table`, each with whether KiCad reads it as
+    /// floating-point numbers.
     fn columns(&self, table: &str) -> rusqlite::Result<Vec<(String, bool)>> {
         self.connection
             .prepare("SELECT name, type FROM pragma_table_xinfo(?1) WHERE hidden <> 1")?
             .query_map([table], |column| {
-                Ok((column.get(0)?, is_float(&column.get::<_, String>(1)?)))
+                let float = !self.native && is_float(&column.get::<_, String>(1)?);
+                Ok((column.get(0)?, float))
             })?
             .collect()
     }
@@ -385,7 +393,7 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::now() - std::time::Duration::from_secs(3600))
             .unwrap();
-        let reader = SqliteDbLibProvider.open(&database).unwrap();
+        let reader = SqliteDbLibProvider.open(&database, false).unwrap();
         assert!(reader.row("T", "A", "1").unwrap().is_some());
 
         // A program that only reads it leaves an empty log.
