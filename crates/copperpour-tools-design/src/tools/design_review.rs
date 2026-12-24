@@ -61,7 +61,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "Check for common connection mistakes: missing pull-ups on I2C/reset, \
              missing series resistors on LEDs, floating inputs, outputs shorted together. \
              Defaults to one file; set schematic_scope to 'hierarchy' to audit every \
-             reachable sheet instance.",
+             reachable sheet instance. There, a pull-up on any sheet counts for a net named \
+             by a global label or global power symbol; a net that crosses sheets by \
+             hierarchical labels is still judged per sheet.",
             json!({
                 "type": "object",
                 "properties": {
@@ -381,6 +383,9 @@ async fn handle_audit_connections_file(
     let pull_up_roots = pull_up_nets(&mut graph, &placed);
 
     let mut findings = Vec::new();
+    // The net each finding is about, so a hierarchy-wide review can look for
+    // a global net's pull-up on the whole design.
+    let mut finding_roots: Vec<NetRoot> = Vec::new();
 
     for (inst, pins) in &placed {
         // Check for I2C pull-ups
@@ -411,6 +416,7 @@ async fn handle_audit_connections_file(
                                 net_name
                             ),
                         });
+                        finding_roots.push(root);
                     }
                 }
             }
@@ -441,19 +447,52 @@ async fn handle_audit_connections_file(
                             net_name
                         ),
                     });
+                    finding_roots.push(root);
                 }
             }
         }
     }
 
+    let mut findings_json = serde_json::to_value(&findings)?;
+    for (finding, root) in findings_json
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .zip(finding_roots)
+    {
+        finding["net"] = json!(graph.name_of_root(root));
+        finding["global_net"] = json!(graph.primary_name_is_global(root));
+    }
+    let pulled_up_global_nets: BTreeSet<String> = pull_up_roots
+        .iter()
+        .filter(|root| graph.primary_name_is_global(**root))
+        .filter_map(|root| graph.name_of_root(*root))
+        .collect();
+
     Ok(CallToolResult::text(
         serde_json::to_string(&json!({
             "audit": "connections",
-            "findings": findings,
+            "pulled_up_global_nets": pulled_up_global_nets,
+            "findings": findings_json,
             "summary": format!("{} connection issues found.", findings.len())
         }))
         .unwrap(),
     ))
+}
+
+/// Drops each finding on a global net that any sheet pulls up: such a net is
+/// one across the design, so its pull-up may be drawn on another sheet.
+fn drop_findings_pulled_up_on_any_sheet(findings: &mut Vec<Value>, bodies: &[Value]) {
+    let pulled_up: HashSet<&str> = bodies
+        .iter()
+        .filter_map(|body| body["pulled_up_global_nets"].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    findings.retain(|finding| {
+        finding["global_net"] != true
+            || !pulled_up.contains(finding["net"].as_str().unwrap_or_default())
+    });
 }
 
 // ─── Power rail audit ────────────────────────────────────────────────────────
@@ -1162,8 +1201,14 @@ async fn handle_scoped_schematic_audit(
         }
         sheet_results.push(body);
     }
-    if matches!(audit, StandaloneSchematicAudit::PowerRails) {
-        findings = pool_global_rail_findings(findings, &rail_bodies);
+    match audit {
+        StandaloneSchematicAudit::Connections => {
+            drop_findings_pulled_up_on_any_sheet(&mut findings, &sheet_results);
+        }
+        StandaloneSchematicAudit::PowerRails => {
+            findings = pool_global_rail_findings(findings, &rail_bodies);
+        }
+        StandaloneSchematicAudit::Decoupling | StandaloneSchematicAudit::BomHealth => {}
     }
 
     let status = if sheet_results.is_empty() {
@@ -1264,6 +1309,7 @@ async fn handle_run_design_review(
         AuditAggregate::new("bom_health"),
     ];
 
+    let mut connection_bodies = Vec::new();
     let mut rail_bodies = Vec::new();
     for schematic_path in &traversal.schematic_files {
         let sheet_args = args_for_schematic(args, schematic_path);
@@ -1271,6 +1317,7 @@ async fn handle_run_design_review(
         let result = handle_audit_decoupling_file(&sheet_args, ctx).await;
         audits[0].record(schematic_path, result, &mut diagnostics);
         let result = handle_audit_connections_file(&sheet_args, ctx).await;
+        connection_bodies.extend(result.as_ref().ok().and_then(result_body));
         audits[1].record(schematic_path, result, &mut diagnostics);
         let result = handle_audit_power_rails_file(&sheet_args, ctx).await;
         if let Some(body) = result.as_ref().ok().and_then(result_body) {
@@ -1280,6 +1327,7 @@ async fn handle_run_design_review(
         let result = handle_check_bom_health_file(&sheet_args, ctx).await;
         audits[3].record(schematic_path, result, &mut diagnostics);
     }
+    drop_findings_pulled_up_on_any_sheet(&mut audits[1].findings, &connection_bodies);
     audits[2].findings =
         pool_global_rail_findings(std::mem::take(&mut audits[2].findings), &rail_bodies);
 
