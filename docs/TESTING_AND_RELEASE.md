@@ -161,8 +161,11 @@ icons, or release scripts require PCM assembly and
 `packaging/validate-pcm.py` validation, which also applies KiCad's addon
 guidelines; its tests run with `python -m unittest discover -s packaging/tests`.
 Keep tool and toolset counts out of the package descriptions, since they change
-every release. The template's version `status` is `testing` until KiCad's
-addon repository has listed a release; then set it to `stable`.
+every release. The template's version `status` is `stable`, since KiCad's addon
+repository lists Copperpour. KiCad's **Install** button picks the newest compatible
+`stable` version and falls back to a `testing` one when there is none. So `testing`
+keeps a release from being the default only while a compatible `stable` version is
+listed; leave a release that must not reach users out of the repository.
 
 `packaging/build-pcm.ps1` and `build-pcm.sh` enumerate the files staged into the
 PCM archive. Developer documentation stays in the repository and is not added

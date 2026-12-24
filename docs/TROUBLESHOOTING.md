@@ -1036,9 +1036,10 @@ tokens (~506 KB) per listing instead of ~4,600 (~18 KB).
 
 ## Plugin doesn't appear in KiCad
 
-Install via **Plugin and Content Manager → Install from File** with the
-`copperpour-pcm-*.zip` release asset (not the bare binary archives), then restart
-KiCAD.
+In KiCad's **Plugin and Content Manager**, find **Copperpour** on the **Plugins** tab,
+choose **Install**, then **Apply Pending Changes**, and restart KiCad. If it isn't
+listed, or the release you want isn't there yet, use **Install from File** with the
+`copperpour-pcm-*.zip` release asset for your OS (not the bare binary archives).
 
 If **Copperpour Settings** is missing or fails to open on Debian, check that
 **Enable KiCad API** is on and that KiCad's configured Python can create virtual
