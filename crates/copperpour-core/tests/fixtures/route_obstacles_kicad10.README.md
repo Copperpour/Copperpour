@@ -78,3 +78,15 @@ junctions at (190.5, 156.21) and (184.15, 156.21), and R51's net is R51.2 R52.1
 **R53.2** R54.2. With this change, each leaves one junction, at
 (184.15, 156.21), and R51's net is R51.2 R52.1 R54.2. The net is
 `Net-(R51-Pad2)` for the wire tools and `/TAP` for the stub tools.
+
+## Detours (`detour: true`)
+
+`batch_connect_pins` with `detour: true` drew all four routes. R11.2 → R12.1 took
+(101.6, 54.61)→(101.6, 55.88)→(127, 55.88)→(127, 57.15); the other three took the wires
+in the table above. KiCad 10.0.9's netlist adds `Net-(R11-Pad2)` R11.2 R12.1 to the
+"This change" column and leaves `/OTHER` with R13.1 alone. ERC drops the
+`pin_not_connected` of the eight pins and adds nothing. `connect_pins` draws the same
+detour on its own.
+
+KiCad 11.0.0-rc1 shows the same changes. It also puts R53.2 on R51's net, before and
+after: it joins a wire end that lands mid-span without a junction, and KiCad 10 does not.

@@ -249,10 +249,27 @@ pub(in crate::tools) fn insert_wire_with_uuids(
     c
 }
 
-/// The proposed schematic and the points the wire runs through, corner included.
+/// The proposed schematic, the points the wire runs through, corners included,
+/// and the wires and dots drawn for it.
 pub(crate) struct Routed {
     pub(crate) content: String,
     pub(crate) path: Vec<(f64, f64)>,
+    pub(crate) wires: Vec<Wire>,
+    pub(crate) junctions: Vec<(f64, f64)>,
+}
+
+impl Routed {
+    /// The route as a tool reports it, in `batch_add_wire`'s shape.
+    pub(crate) fn report(&self) -> serde_json::Value {
+        json!({
+            "path": self.path,
+            "wires": self.wires.iter().map(|wire| json!({
+                "uuid": wire.uuid, "x1": wire.x1, "y1": wire.y1, "x2": wire.x2, "y2": wire.y2
+            })).collect::<Vec<_>>(),
+            "junctions_added": self.junctions.iter().map(|(x, y)| json!({ "x": x, "y": y }))
+                .collect::<Vec<_>>(),
+        })
+    }
 }
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────

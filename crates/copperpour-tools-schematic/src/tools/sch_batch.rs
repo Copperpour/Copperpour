@@ -330,7 +330,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              join another net, miss a pin or draw a zero-length segment is skipped and listed \
              in errors. Repeated position records on any placed symbol block routes. \
              Verified contacts on the saved sheet, including hidden pins, are listed in \
-             already_connected, not counted as drawn routes. If every pair fails, the call \
+             already_connected, not counted as drawn routes. detour applies to every pair, \
+             as in connect_pins; hint names it when a pair was blocked without it. Each drawn \
+             route is listed in routes with its pair, path, wires and junctions_added. If every pair fails, the call \
              is refused as plan_blocked with one reason per pair and writes nothing; a \
              missing schematic is file_not_found, a directory given as the schematic is \
              invalid_argument, and a non-UTF-8, unparseable or non-`kicad_sch` file is \
@@ -349,6 +351,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                             },
                             "required": ["ref1", "pin1", "ref2", "pin2"]
                         }
+                    },
+                    "detour": {
+                        "type": "boolean", "default": false,
+                        "description": "When the straight wire or both elbows of a pair are refused, also try three-leg routes around the obstacles"
                     }
                 },
                 "required": ["schematic", "connections"]

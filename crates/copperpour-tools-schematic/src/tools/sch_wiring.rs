@@ -357,7 +357,14 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "batch_add_no_connect",
             "Add multiple no-connect flags in a single file read/write cycle. Marking the unused \
              pins of one MCU is routinely 15-20 flags, which is 15-20 round trips through \
-             add_no_connect.",
+             add_no_connect. Give positions, pins, or both. A pins entry with a pin_number \
+             flags that pin; one without flags every pin of that part that nothing is \
+             attached to, except pins of type no_connect, and except power inputs and \
+             outputs and pins on a wire with no junction dot, which are listed in \
+             skipped with the reason: a flag would hide a missing supply or a missing \
+             dot. A connected pin named in pins is listed in errors, \
+             and a flagged one counts as already_present. Only pins are checked: a \
+             position is flagged as given.",
             json!({
                 "type": "object",
                 "properties": {
@@ -370,9 +377,22 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                             "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
                             "required": ["x", "y"]
                         }
+                    },
+                    "pins": {
+                        "type": "array",
+                        "description": "Pins to flag by name; leave out pin_number for every unconnected pin of the part",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "reference": { "type": "string" },
+                                "pin_number": { "type": "string" }
+                            },
+                            "required": ["reference"],
+                            "additionalProperties": false
+                        }
                     }
                 },
-                "required": ["schematic", "positions"]
+                "required": ["schematic"]
             }),
             |args, ctx| async move { handle_batch_add_no_connect(args, ctx).await }
         ),
@@ -476,8 +496,12 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              an almost horizontal or vertical diagonal wire. \
              Reports already_connected with x and y without writing for verified pin-tip \
              contact on the saved schematic, including hidden pins. \
-             Reports the drawn path, corner included. Conflict diagnostics use the net's \
-             primary name. A missing schematic is file_not_found, a directory given as the \
+             With detour: true, a blocked straight wire or pair of elbows is followed by \
+             three-leg routes whose middle leg lies within 10.16 mm of either pin, clearest \
+             first; without it the refusal says so and tries none. \
+             Reports the drawn path, corners included, each new wire's uuid and endpoints in \
+             wires, and the dots it wrote in junctions_added. Conflict diagnostics use the \
+             net's primary name. A missing schematic is file_not_found, a directory given as the \
              schematic is invalid_argument, and a non-UTF-8, unparseable or non-`kicad_sch` \
              file is malformed_file. The outcome reports a verified result, a refusal \
              before writing, or an uncertain result requiring inspection before retrying.",
@@ -488,7 +512,11 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     "ref1": { "type": "string", "description": "First component reference (e.g. 'R1')" },
                     "pin1": { "type": "string", "description": "First pin number (e.g. '1')" },
                     "ref2": { "type": "string", "description": "Second component reference (e.g. 'U1')" },
-                    "pin2": { "type": "string", "description": "Second pin number (e.g. '3')" }
+                    "pin2": { "type": "string", "description": "Second pin number (e.g. '3')" },
+                    "detour": {
+                        "type": "boolean", "default": false,
+                        "description": "When the straight wire or both elbows are refused, also try three-leg routes around the obstacles"
+                    }
                 },
                 "required": ["schematic", "ref1", "pin1", "ref2", "pin2"]
             }),
