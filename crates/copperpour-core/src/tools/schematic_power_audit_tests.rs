@@ -139,6 +139,62 @@ async fn local_child_capacitor_does_not_decouple_the_global_root_rail() {
 }
 
 #[tokio::test]
+async fn a_pull_up_on_another_sheet_counts_only_for_a_global_net() {
+    let handler = handler().await;
+    let sheet = Witness::from_fixture(Path::new(
+        "cross_sheet_pull_ups_kicad10/cross_sheet_pull_ups.kicad_sch",
+    ));
+    // KiCad exports U1.1 with R1.2 on SDA, but U1.4 on /SCL apart from R2.2 on
+    // SCL, and U1.6 on NRST apart from R3.2 on /B/NRST.
+    let nrst = "Reset pin '~{RESET}' on U1 (net: NRST) has no pull-up resistor";
+    let scl = "I2C SCL pin on U1 (net: SCL) has no pull-up resistor";
+    let sda = "I2C SDA pin on U1 (net: SDA) has no pull-up resistor";
+    let file = sheet.ok(&handler, "audit_connections", json!({})).await;
+    assert_eq!(string_column(&file["findings"], "issue"), [scl, sda, nrst]);
+
+    let hierarchy = sheet
+        .ok(
+            &handler,
+            "audit_connections",
+            json!({"schematic_scope": "hierarchy"}),
+        )
+        .await;
+    assert_eq!(hierarchy["coverage"]["audited_sheet_instances"], 2);
+    assert_eq!(
+        hierarchy["sheet_results"][0]["findings"]
+            .as_array()
+            .map(Vec::len),
+        Some(3),
+        "each sheet's own result is left as the file scope reports it"
+    );
+    assert_eq!(
+        hierarchy["sheet_results"][1]["pulled_up_global_nets"],
+        json!(["+3V3", "SCL", "SDA"])
+    );
+    let review = sheet.ok(&handler, "run_design_review", json!({})).await;
+    let review = &review["design_review"];
+    assert_eq!(review["audits"]["connections"]["findings"], 2, "{review}");
+    for findings in [&hierarchy["findings"], &review["findings"]] {
+        let connections: Vec<_> = rows(findings)
+            .iter()
+            .filter(|row| row["category"] == "connection")
+            .map(|row| {
+                (
+                    row["issue"].as_str().unwrap(),
+                    row["net"].as_str().unwrap(),
+                    row["global_net"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            connections,
+            [(scl, "SCL", false), (nrst, "NRST", true)],
+            "{findings}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn electrical_checks_keep_their_fixture_results() {
     let handler = handler().await;
     let sheet = Witness::from_fixture(Path::new("pin_contact_kicad10/pin_contact.kicad_sch"));
