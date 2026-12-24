@@ -304,7 +304,11 @@ impl KiCadIpcClient {
         let read = command_kind.starts_with("Get")
             || matches!(
                 command_kind,
-                "Ping" | "SaveDocumentToString" | "CheckPadstackPresenceOnLayers"
+                "Ping"
+                    | "SaveDocumentToString"
+                    | "CheckPadstackPresenceOnLayers"
+                    // Writes a file and leaves the board as it is.
+                    | "RunBoardJobExportSpecctraDsn"
             );
         let mut staged_pending = None;
         if matches!(request_guard, gate::RequestGuard::Active(_)) {
@@ -936,6 +940,7 @@ mod accepted_change_tests {
             "GetOpenDocuments",
             "SaveDocumentToString",
             "CheckPadstackPresenceOnLayers",
+            "RunBoardJobExportSpecctraDsn",
         ] {
             send(&client, read).unwrap();
         }

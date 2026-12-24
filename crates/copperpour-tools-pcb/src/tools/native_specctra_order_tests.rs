@@ -19,6 +19,10 @@ const CIRCLE: &str =
 const CIRCLE_DSN: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_native_circle.native-kicad-10.dsn"
 );
+/// KiCad 11.0.0-rc1's `RunBoardJobExportSpecctraDsn` of the same board.
+const CIRCLE_DSN_11: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_native_circle.native-kicad-11.dsn"
+);
 const SES: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_native_circle.native-kicad-10.freerouting-2.5.0.ses"
 );
@@ -342,14 +346,18 @@ async fn serve_export_with(
     let ipc = spawn_kicad_holding_board_with_reply_override(
         &board,
         vec![],
-        move |_| {
-            (busy && observed.load(Ordering::SeqCst) != 0).then(|| kiapi::common::ApiResponse {
-                status: Some(kiapi::common::ApiResponseStatus {
-                    status: kiapi::common::ApiStatusCode::AsBusy as i32,
-                    error_message: "busy after bridge".into(),
-                }),
-                ..Default::default()
-            })
+        move |command| {
+            if busy && observed.load(Ordering::SeqCst) != 0 {
+                return Some(refusal(
+                    kiapi::common::ApiStatusCode::AsBusy,
+                    "busy after bridge",
+                ));
+            }
+            // KiCad 10 has no export job.
+            command
+                .type_url
+                .ends_with("RunBoardJobExportSpecctraDsn")
+                .then(|| refusal(kiapi::common::ApiStatusCode::AsUnhandled, "no handler"))
         },
         move |command| {
             Some(match command.type_url.rsplit('.').next().unwrap() {
@@ -441,6 +449,274 @@ async fn serve_export_with(
         manifest.exists(),
     );
     (result, reporter.captured().len())
+}
+
+fn refusal(status: kiapi::common::ApiStatusCode, message: &str) -> kiapi::common::ApiResponse {
+    kiapi::common::ApiResponse {
+        status: Some(kiapi::common::ApiResponseStatus {
+            status: status as i32,
+            error_message: message.into(),
+        }),
+        ..Default::default()
+    }
+}
+
+/// What the KiCad 11 of [`export_from_kicad_11`] does with the export job.
+#[derive(Clone, Copy, PartialEq)]
+enum Job {
+    Writes(&'static str),
+    WritesAndTheBoardChanges(&'static str),
+    Fails,
+    WritesNothing,
+    HasNoEditor,
+    IsBusy,
+    AnswersWithoutStatus,
+    AnswersWithoutResult,
+}
+
+/// `export_specctra_dsn` against a KiCad 11 holding the circle board: whether it
+/// refused, its body, the DSN it published, and the files left beside the board.
+async fn export_from_kicad_11(job: Job, mode: &str) -> (bool, Value, Option<String>, Vec<String>) {
+    use kiapi::common::types::{JobStatus, RunJobResponse};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let board = root.join("board.kicad_pcb");
+    std::fs::write(&board, CIRCLE).unwrap();
+    let ran = AtomicUsize::new(0);
+    let ipc = spawn_kicad_holding_board_with_reply_override(
+        &board,
+        vec![],
+        move |command| match (command.type_url.rsplit('.').next().unwrap(), job) {
+            ("GetBoardEditorAppearanceSettings", Job::HasNoEditor) => Some(refusal(
+                kiapi::common::ApiStatusCode::AsUnimplemented,
+                "GetBoardEditorAppearanceSettings is not available in headless mode",
+            )),
+            ("RunBoardJobExportSpecctraDsn", Job::IsBusy) => Some(refusal(
+                kiapi::common::ApiStatusCode::AsBusy,
+                "KiCad is busy",
+            )),
+            ("RunBoardJobExportSpecctraDsn", Job::AnswersWithoutStatus) => {
+                Some(kiapi::common::ApiResponse::default())
+            }
+            ("RunBoardJobExportSpecctraDsn", Job::AnswersWithoutResult) => {
+                Some(refusal(kiapi::common::ApiStatusCode::AsOk, ""))
+            }
+            _ => None,
+        },
+        move |command| {
+            Some(match command.type_url.rsplit('.').next().unwrap() {
+                "SaveDocumentToString" => {
+                    let changed = matches!(job, Job::WritesAndTheBoardChanges(_))
+                        && ran.load(Ordering::SeqCst) != 0;
+                    pack_any(
+                        &kiapi::common::commands::SavedDocumentResponse {
+                            contents: format!("{CIRCLE}{}", if changed { "\n" } else { "" }),
+                            document: None,
+                        },
+                        "kiapi.common.commands.SavedDocumentResponse",
+                    )
+                }
+                "GetNets" => pack_any(
+                    &kiapi::board::commands::NetsResponse {
+                        nets: vec![net("GND", 1), net("VCC", 2)],
+                    },
+                    "kiapi.board.commands.NetsResponse",
+                ),
+                "GetNetClassForNets" => pack_any(
+                    &kiapi::board::commands::NetClassForNetsResponse {
+                        classes: ["GND", "VCC"]
+                            .map(|name| (name.to_string(), default_class()))
+                            .into(),
+                    },
+                    "kiapi.board.commands.NetClassForNetsResponse",
+                ),
+                "RunBoardJobExportSpecctraDsn" => {
+                    ran.fetch_add(1, Ordering::SeqCst);
+                    let request = kiapi::board::jobs::RunBoardJobExportSpecctraDsn::decode(
+                        command.value.as_slice(),
+                    )
+                    .unwrap();
+                    let settings = request.job_settings.unwrap();
+                    assert!(settings.document.is_some());
+                    let (status, message) = match job {
+                        Job::Writes(dsn) | Job::WritesAndTheBoardChanges(dsn) => {
+                            // KiCad names the DSN after the file it writes.
+                            let name = format!("(pcb \"{}\"", settings.output_path);
+                            let dsn = dsn.replacen("(pcb board.dsn", &name, 1);
+                            std::fs::write(&settings.output_path, dsn).unwrap();
+                            (JobStatus::JsSuccess, String::new())
+                        }
+                        Job::Fails => (JobStatus::JsError, "exit code 4: no such folder\n".into()),
+                        Job::WritesNothing => (JobStatus::JsSuccess, String::new()),
+                        _ => panic!("the reply override answers the job"),
+                    };
+                    pack_any(
+                        &RunJobResponse {
+                            status: status as i32,
+                            output_path: vec![settings.output_path],
+                            message,
+                        },
+                        "kiapi.common.types.RunJobResponse",
+                    )
+                }
+                _ => return None,
+            })
+        },
+    );
+    let handler = crate::test_handler(ServerConfig {
+        ipc_address: ipc.address().into(),
+        auto_load_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let output = root.join("routed.dsn");
+    let args = json!({"board": board, "output": output, "native_bridge_mode": mode});
+    let (error, body) = call(&handler, "export_specctra_dsn", args).await;
+    let name = output.to_string_lossy().into_owned();
+    let dsn = std::fs::read_to_string(&output)
+        .ok()
+        .map(|dsn| dsn.replacen(&format!("(pcb \"{name}\""), "(pcb board.dsn", 1));
+    let mut files = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    files.sort();
+    (error, body, dsn, files)
+}
+
+/// KiCad 11 exports the open board itself (#1243). Its DSN is published as KiCad wrote
+/// it, named after the requested file, and nothing else stays beside the board.
+#[tokio::test]
+async fn kicad_11_exports_the_native_dsn_over_ipc() {
+    for mode in ["require", "prefer"] {
+        let (error, body, dsn, files) =
+            export_from_kicad_11(Job::Writes(CIRCLE_DSN_11), mode).await;
+        assert!(!error, "{body}");
+        assert_eq!(body["method"], "kicad11_native_ipc");
+        assert_eq!(body["native_bridge_pid"], Value::Null);
+        assert_eq!(body["native_bridge_diagnostics"], json!([]));
+        assert_eq!(dsn.unwrap(), CIRCLE_DSN_11);
+        assert_eq!(
+            files,
+            [
+                "board.kicad_pcb",
+                "routed.dsn",
+                "routed.dsn.copperpour.json"
+            ]
+        );
+    }
+    let (error, body, ..) = export_from_kicad_11(Job::Fails, "disable").await;
+    assert!(!error, "{body}");
+    assert_eq!(body["method"], "kicad_ipc_snapshot");
+}
+
+/// Without a DSN from KiCad 11 that fits the board, `require` says why and publishes
+/// nothing, and `prefer` uses the Rust writer.
+#[tokio::test]
+async fn a_failed_kicad_11_export_is_refused_or_falls_back() {
+    let moved: &'static str = Box::leak(
+        CIRCLE_DSN_11
+            .replace("(place R1 100000 -50000", "(place R1 101000 -50000")
+            .into_boxed_str(),
+    );
+    assert_ne!(moved, CIRCLE_DSN_11);
+    for (job, reason) in [
+        (
+            Job::Fails,
+            "KiCad's Specctra export job ended with JS_ERROR: exit code 4: no such folder",
+        ),
+        (
+            Job::WritesNothing,
+            "read the DSN KiCad exported: No such file or directory (os error 2)",
+        ),
+        (
+            Job::HasNoEditor,
+            "this KiCad runs without the PCB Editor, and then exports a saved board file \
+             instead of the open board",
+        ),
+        (
+            Job::Writes(moved),
+            "native DSN changed placement or pins for component 'R1'",
+        ),
+    ] {
+        let (error, body, _, files) = export_from_kicad_11(job, "require").await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(body["error"]["reasons"], json!([reason]), "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(!message.contains("KiCad 10"), "{message}");
+        assert_eq!(files, ["board.kicad_pcb"]);
+
+        let (error, body, dsn, _) = export_from_kicad_11(job, "prefer").await;
+        assert!(!error, "{body}");
+        assert_eq!(body["method"], "kicad_ipc_snapshot");
+        let diagnostics = body["native_bridge_diagnostics"].to_string();
+        assert!(diagnostics.contains(reason), "{diagnostics}");
+        assert!(dsn.is_some());
+    }
+}
+
+/// A reply KiCad 11 did not give, or gave while busy, is no fault of the board: `require`
+/// reports the IPC failure as such, and `prefer` uses the Rust writer.
+#[tokio::test]
+async fn a_lost_or_busy_kicad_11_reply_is_reported_as_an_ipc_failure() {
+    let unread = "Could not read the live board for Specctra export: KiCad IPC outcome \
+                  unknown for kiapi.board.jobs.RunBoardJobExportSpecctraDsn: ";
+    for (job, kind, reason) in [
+        (
+            Job::AnswersWithoutStatus,
+            "handler_error",
+            "KiCad IPC response is missing its status",
+        ),
+        (
+            Job::AnswersWithoutResult,
+            "handler_error",
+            "KiCad returned no RunBoardJobExportSpecctraDsn response payload",
+        ),
+        (Job::IsBusy, "plan_blocked", "KiCad is busy"),
+    ] {
+        let (error, body, _, files) = export_from_kicad_11(job, "require").await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], kind, "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains(reason), "{message}");
+        assert!(!message.contains("required but failed"), "{message}");
+        assert!(!message.contains("Do not retry"), "{message}");
+        if job == Job::IsBusy {
+            assert!(message.contains("AS_BUSY"), "{message}");
+            assert!(!body["recovery"].is_null(), "{body}");
+        } else {
+            assert!(message.starts_with(unread), "{message}");
+        }
+        assert_eq!(files, ["board.kicad_pcb"]);
+
+        let (error, body, dsn, _) = export_from_kicad_11(job, "prefer").await;
+        assert!(!error, "{body}");
+        assert_eq!(body["method"], "kicad_ipc_snapshot");
+        let diagnostics = body["native_bridge_diagnostics"].to_string();
+        assert!(diagnostics.contains(reason), "{diagnostics}");
+        assert!(!diagnostics.contains("Do not retry"), "{diagnostics}");
+        assert!(dsn.is_some());
+    }
+}
+
+/// A board edited while KiCad 11 exported is a conflict in both modes.
+#[tokio::test]
+async fn a_board_changed_during_the_kicad_11_export_is_a_conflict() {
+    for mode in ["require", "prefer"] {
+        let job = Job::WritesAndTheBoardChanges(CIRCLE_DSN_11);
+        let (error, body, _, files) = export_from_kicad_11(job, mode).await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], "conflict", "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            message.contains("changed during native Specctra export"),
+            "{body}"
+        );
+        assert_eq!(files, ["board.kicad_pcb"]);
+    }
 }
 
 fn run_isolated_native_profile(test_name: &str, group: &str) {

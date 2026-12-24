@@ -229,14 +229,28 @@ through one KiCad undo transaction. Board data stays local, output files are
 created without replacement, and the Freerouting child process is bounded and
 owned by Copperpour.
 
-On KiCad 10, `export_specctra_dsn` can optionally use the legacy Python
-SWIG loader as a deliberately narrow native-export bridge. The plugin calls
-KiCad's own `pcbnew.ExportSpecctraDSN` on the UI thread and returns a
-plugin-owned temporary file over an authenticated loopback endpoint. Rust
-still captures the immutable IPC snapshot, rejects a board revision change,
-checks that the native DSN has the same components, pads, nets, layers, and
-routing rules, and writes the revision-bound reverse manifest. The temporary
-file is consumed and deleted.
+With `native_bridge_mode` set to `prefer` or `require`, `export_specctra_dsn` first
+asks the connected KiCad 11 PCB Editor to run its own exporter over IPC
+(`RunBoardJobExportSpecctraDsn`). The editor exports the board it holds, including
+unsaved edits, into a temporary directory normally beside the board (with normal access
+rights there; if none can be created there, Copperpour uses the system temporary
+directory, owner-only on Unix, so a KiCad running as another user fails with KiCad's
+error rather than writing a wrong DSN). Copperpour reads the DSN, sets its name line to
+the requested output path, removes the temporary directory, and reports
+`method: "kicad11_native_ipc"` with null `native_bridge_pid` and
+`native_bridge_protocol_version`. KiCad 11 needs no plugin or setting. A headless
+`kicad-cli api-server` without the PCB Editor is refused as a native source because it
+exports a saved board file instead of the open board. On a KiCad without that IPC
+command (KiCad 10), `export_specctra_dsn` falls through to the opt-in legacy Python SWIG
+ActionPlugin bridge, which calls KiCad's `pcbnew.ExportSpecctraDSN` on the UI thread and
+returns a plugin-owned temporary file over an authenticated loopback endpoint (consumed
+and deleted after reading). In both paths, Rust captures the immutable IPC snapshot;
+only after KiCad's export succeeds does it read the board revision again (a change then
+is `conflict` in both modes), check that the native DSN matches the board's components,
+pads, nets, layers, routing rules, copper zones and rule areas, and write the
+revision-bound reverse manifest. If KiCad's export fails, the board is not read again
+(`prefer` writes the Rust DSN from the first capture, and import refuses a session if the
+board has changed since the export).
 
 Shared import-safety checks run first in every mode: the supported copper stack,
 representable SMD and all-copper through-hole pads, routing rules, locked-routing
@@ -292,8 +306,8 @@ checks every rule.
 | `native_bridge_mode` | Export order after shared checks |
 |---|---|
 | `disable` (default) | Rust writer checks, then Rust DSN. |
-| `prefer` | Authenticated native bridge and semantic validation first. If unavailable or invalid, Rust writer checks and Rust DSN; a refused fallback reports both reasons. |
-| `require` | Authenticated native bridge and semantic validation; a native-path refusal if unusable, with no Rust fallback. |
+| `prefer` | KiCad 11 IPC export (`RunBoardJobExportSpecctraDsn`), or the authenticated KiCad 10 bridge if KiCad lacks that command, then semantic validation. If unavailable, failed (including an IPC error) or invalid, Rust writer checks and Rust DSN, with the reason in `native_bridge_diagnostics`; a refused fallback reports both reasons. |
+| `require` | KiCad 11 IPC export, or the authenticated KiCad 10 bridge if KiCad lacks that command, then semantic validation; publishes no DSN or manifest and never falls back. A failed job, missing PCB Editor, unavailable or failed KiCad 10 bridge, unreadable DSN or semantic mismatch returns `plan_blocked`; an IPC failure returns `handler_error` (lost/unreadable reply), `plan_blocked` with KiCad's status (busy/not ready) or `editor_unavailable` (unreachable). |
 
 The snapshot model builds the manifest and expected identities independently of
 DSN generation. Only the Rust writer requires one outline loop of the Edge.Cuts shapes
@@ -302,18 +316,30 @@ curves, chained as KiCad chains them, curves flattened within board `max_error`)
 and writes the loops inside it as keep-outs. A KiCad-native DSN can therefore
 retain what the Rust writer refuses: more than one outline, loops that cross or touch,
 and an outline through one vertex twice. It is still correlated against the same
-snapshot’s components, pad shapes, nets, layer types, classes/vias and planes; the live
-revision must remain unchanged after export. The native manifest labels its boundary as
-KiCad-native, rather than claiming it was flattened by Rust. SES parsing and apply retain
-their source/hash binding.
+snapshot's components, pad shapes, nets, layer types, classes/vias and copper zones; the
+live revision must remain unchanged after a successful export. Validation accepts both
+KiCad 10 and KiCad 11 output: KiCad 11 writes copper zones as protected wiring polygons
+(`(wire (polygon ...) (type protect))`) with windows where rule areas forbid fill instead
+of `plane` entries (each polygon must match a board zone and each window a rule area),
+adds keep-outs along board edges, draws rounded pad corners outside the arc while keeping
+the pad size, and writes no keep-out for a rule area that forbids only fill
+(`native_keepouts_dropped` is 0). Observed on KiCad 11.0.0-rc1, KiCad writes a window for
+a fill-forbidding rule area into every copper zone, even on layers where the rule area
+does not apply. Copperpour passes these windows on, so the router can see a hole in a
+zone that KiCad fills, while importing the result creates only tracks, arcs and vias and
+never changes or refills zones. The native manifest labels its boundary as KiCad-native,
+rather than claiming it was flattened by Rust. SES parsing and apply retain their
+source/hash binding; when Freerouting repeats KiCad 11 zone polygons in its session,
+`plan_specctra_ses_import` and `apply_specctra_ses` accept a polygon when the board has
+a zone on that net and layer (checking net and layer, not the outline, and adding no
+copper) and refuse any other as `malformed_file`.
 The Rust writer reads `max_error` and `min_hole_clearance` from the saved
 `.kicad_pro`, not the live editor, so a Board Setup change reaches its export
 only after the project is saved.
 
-Native export is disabled in the plugin settings by default. This bridge is a
-KiCad 10 compatibility path, not a substitute for the executable IPC plugin or
-the KiCad 11 architecture; strict SES planning and atomic IPC apply never pass
-through Python.
+The ActionPlugin bridge is disabled in the plugin settings by default and is a
+KiCad 10 compatibility path only; KiCad 11 uses IPC directly with no plugin or
+setting. Strict SES planning and atomic IPC apply never pass through Python.
 
 Pads that share a number, such as a connector's two `MP` pads, are separate
 physical pads, and the DSN keeps them apart: the first, by pad UUID, is named

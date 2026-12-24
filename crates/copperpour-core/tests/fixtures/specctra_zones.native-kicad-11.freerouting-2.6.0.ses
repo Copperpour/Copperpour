@@ -1,0 +1,101 @@
+(session board
+  (base_design board)
+  (placement
+    (resolution um 10)
+    (component "Resistor_SMD:R_0402"
+      (place R1 1000000 -500000 front 0)
+      (place R2 1100000 -500000 front 0)
+    )
+    (component "PinHeader_1x02_P2.54mm_Vertical"
+      (place J1 1200000 -450000 front 0)
+    )
+  )
+  (was_is
+  )
+  (routes 
+    (resolution um 10)
+    (parser
+      (host_cad "KiCad's Pcbnew")
+      (host_version "11.0.0-rc1-11.0.0~rc1~ubuntu24.04.1")
+    )
+    (library_out 
+      (padstack "Via[0-3]_600:300_um"
+        (shape
+          (circle F.Cu 6000 0 0)
+        )
+        (shape
+          (circle In1.Cu 6000 0 0)
+        )
+        (shape
+          (circle In2.Cu 6000 0 0)
+        )
+        (shape
+          (circle B.Cu 6000 0 0)
+        )
+        (attach off)
+      )
+    )
+    (network_out 
+      (net VCC
+        (wire
+          (path F.Cu 2000
+            1105000 -500000
+            1105000 -505517
+          )
+        )
+        (via "Via[0-3]_600:300_um" 1105000 -505517
+        )
+        (wire
+          (path F.Cu 2000
+            995000 -500000
+            995000 -505517
+          )
+        )
+        (via "Via[0-3]_600:300_um" 995000 -505517
+        )
+        (wire 
+          (polygon In2.Cu 0
+            810000 -690000
+            1290000 -690000
+            1290000 -310000
+            810000 -310000
+          )
+        )
+      )
+      (net GND
+        (wire
+          (path F.Cu 2000
+            1095000 -500000
+            1095000 -505517
+          )
+        )
+        (via "Via[0-3]_600:300_um" 1095000 -505517
+        )
+        (wire 
+          (polygon In1.Cu 0
+            810000 -690000
+            1290000 -690000
+            1290000 -310000
+            810000 -310000
+          )
+        )
+        (wire 
+          (polygon B.Cu 0
+            820000 -680000
+            950000 -680000
+            950000 -600000
+            820000 -600000
+          )
+        )
+        (wire 
+          (polygon F.Cu 0
+            820000 -680000
+            950000 -680000
+            950000 -600000
+            820000 -600000
+          )
+        )
+      )
+    )
+  )
+)

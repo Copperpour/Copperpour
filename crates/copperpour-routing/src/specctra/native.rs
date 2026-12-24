@@ -8,6 +8,7 @@ use super::{
     dsn_resolution_nm,
 };
 use anyhow::{Context, Result, bail};
+use copperpour_sexp::geometry::point_segment_distance;
 use copperpour_sexp::{SexpNode, parse_sexp};
 use specctra::read::{ListTokenizer, ReadDsn};
 use specctra::structure as dsn;
@@ -223,6 +224,8 @@ impl RoutingSnapshot {
             padstacks,
             planes,
             keepouts,
+            zone_wires: Vec::new(),
+            zone_windows: Vec::new(),
         })
     }
 }
@@ -281,9 +284,10 @@ fn adopt_native_with_identity(
         &pin_renames,
     )?;
     validate_native_nets(&baseline_identity, &native_identity, &pin_renames)?;
-    if baseline_identity.planes != native_identity.planes {
+    if !zones_match(&baseline_identity, &native_identity) {
         bail!("native DSN changed the copper-zone planes");
     }
+    refuse_unknown_zone_windows(&native_identity.zone_windows, &manifest)?;
     if baseline_identity.keepouts != native_identity.keepouts {
         bail!("native DSN changed the rule-area keep-outs");
     }
@@ -428,7 +432,7 @@ pub(super) enum DsnShapeIdentity {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct DsnIdentity {
     pub(super) layers: BTreeMap<usize, String>,
     /// Each layer's `(type …)`, by index.
@@ -442,7 +446,15 @@ pub(super) struct DsnIdentity {
     pub(super) planes: Vec<DsnPlaneIdentity>,
     /// Every rule-area keep-out, sorted.
     pub(super) keepouts: Vec<DsnKeepoutIdentity>,
+    /// Every zone KiCad 11 wrote as a wiring polygon, in place of a `plane`.
+    zone_wires: Vec<DsnZoneWire>,
+    /// The windows of those polygons: where a rule area keeps the fill out.
+    zone_windows: Vec<Outline>,
 }
+
+/// `(net, layer, closed outline)` of one `(wire (polygon …))`.
+type DsnZoneWire = (String, String, Outline);
+type Outline = Vec<(f64, f64)>;
 
 /// `(net, layer, closed outline)` of one DSN `plane`.
 type DsnPlaneIdentity = (String, String, Vec<(i64, i64)>);
@@ -470,12 +482,29 @@ fn dsn_integer_polygon(polygon: &SexpNode, label: &str) -> Result<(String, Vec<(
 }
 
 pub(super) fn validate_dsn_syntax(source: &str, label: &str) -> Result<()> {
-    let normalized = normalize_courtyard_outline_polygons(source);
+    let normalized = normalize_zone_wires(&normalize_courtyard_outline_polygons(source));
     let cursor = Cursor::new(normalized.as_bytes());
     let mut tokenizer = ListTokenizer::new(BufReader::new(cursor));
     dsn::DsnFile::read_dsn(&mut tokenizer)
         .map_err(|error| anyhow::anyhow!("{label} failed Specctra parser validation: {error}"))?;
     Ok(())
+}
+
+/// The parser reads a `wire` only as a path, whereas KiCad 11 writes a copper zone as
+/// `(wire (polygon ...) (net ...) (type protect) (window ...))`. For syntax validation,
+/// name that polygon a path and blank the windows, keeping line breaks for the parser's
+/// line numbers. Last first: blanking a layer name that is not ASCII shortens the text.
+fn normalize_zone_wires(source: &str) -> String {
+    let mut out = source.to_string();
+    for (start, end) in dsn_child_spans(source, "wire").into_iter().rev() {
+        let child = &source[start..end];
+        if child.starts_with("(polygon ") {
+            out.replace_range(start..start + "(polygon ".len(), "(path    ");
+        } else if child.starts_with("(window") {
+            out.replace_range(start..end, &child.replace(|c| c != '\n', " "));
+        }
+    }
+    out
 }
 
 /// `topola_specctra` 0.1.0's `Outline` grammar only accepts `(outline (path ...))`,
@@ -566,11 +595,11 @@ fn dsn_keepout_identity(node: &SexpNode) -> Result<Option<DsnKeepoutIdentity>> {
     Ok(Some((kind, layer, points)))
 }
 
-/// Byte spans of the direct children of the DSN `structure` node, in file order.
-fn dsn_structure_child_spans(source: &str) -> Vec<(usize, usize)> {
+/// Byte spans of the direct child lists of every DSN `parent` list, in file order.
+fn dsn_child_spans(source: &str, parent: &str) -> Vec<(usize, usize)> {
     let bytes = source.as_bytes();
     let mut spans = Vec::new();
-    // Each open list: its start offset and whether it is `structure`.
+    // Each open list: its start offset and whether it is a `parent`.
     let mut open: Vec<(usize, bool)> = Vec::new();
     let mut in_quotes = false;
     let mut i = 0;
@@ -586,11 +615,11 @@ fn dsn_structure_child_spans(source: &str) -> Vec<(usize, usize)> {
                     .iter()
                     .position(|b| b.is_ascii_whitespace() || *b == b'(' || *b == b')')
                     .map_or(bytes.len(), |end| i + 1 + end);
-                open.push((i, &bytes[i + 1..head_end] == b"structure"));
+                open.push((i, &bytes[i + 1..head_end] == parent.as_bytes()));
             }
             b')' if !in_quotes => {
                 if let Some((start, _)) = open.pop()
-                    && open.last().is_some_and(|(_, is_structure)| *is_structure)
+                    && open.last().is_some_and(|(_, is_parent)| *is_parent)
                 {
                     spans.push((start, i + 1));
                 }
@@ -614,7 +643,7 @@ fn drop_native_fill_only_keepouts(
     }
     let mut expected = fill_only.to_vec();
     let mut removals = Vec::new();
-    for (start, end) in dsn_structure_child_spans(&native_dsn) {
+    for (start, end) in dsn_child_spans(&native_dsn, "structure") {
         let text = &native_dsn[start..end];
         if !text.starts_with("(keepout") {
             continue;
@@ -702,6 +731,7 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
         }
     }
     keepouts.sort();
+    let (zone_wires, zone_windows) = dsn_zone_wires(root)?;
 
     let library = root.find("library").context("DSN has no library")?;
     let mut image_pins = BTreeMap::<String, BTreeMap<String, DsnPinIdentity>>::new();
@@ -732,6 +762,8 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
             bail!("DSN repeats image '{name}'");
         }
     }
+    // The baseline has these coordinates as KiCad 10 prints them, to six figures;
+    // KiCad 11 prints them to the nanometre.
     let mut padstacks = BTreeMap::new();
     for padstack in library.find_all("padstack") {
         let name = dsn_atom(padstack, 1, "padstack name")?.to_string();
@@ -748,8 +780,8 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
                         // number of items already.
                         offset: if geometry.children().map_or(0, <[SexpNode]>::len) > 3 {
                             (
-                                OrderedF64::new(dsn_number(geometry, 3, "circle x")? + 0.0)?,
-                                OrderedF64::new(dsn_number(geometry, 4, "circle y")? + 0.0)?,
+                                OrderedF64::new(kicad_text(dsn_number(geometry, 3, "circle x")?))?,
+                                OrderedF64::new(kicad_text(dsn_number(geometry, 4, "circle y")?))?,
                             )
                         } else {
                             (OrderedF64::ZERO, OrderedF64::ZERO)
@@ -757,10 +789,10 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
                     }),
                     Some("rect") => Ok(DsnShapeIdentity::Rect {
                         layer: dsn_atom(geometry, 1, "rect layer")?.to_string(),
-                        x1: OrderedF64::new(dsn_number(geometry, 2, "rect x1")?)?,
-                        y1: OrderedF64::new(dsn_number(geometry, 3, "rect y1")?)?,
-                        x2: OrderedF64::new(dsn_number(geometry, 4, "rect x2")?)?,
-                        y2: OrderedF64::new(dsn_number(geometry, 5, "rect y2")?)?,
+                        x1: OrderedF64::new(kicad_text(dsn_number(geometry, 2, "rect x1")?))?,
+                        y1: OrderedF64::new(kicad_text(dsn_number(geometry, 3, "rect y1")?))?,
+                        x2: OrderedF64::new(kicad_text(dsn_number(geometry, 4, "rect x2")?))?,
+                        y2: OrderedF64::new(kicad_text(dsn_number(geometry, 5, "rect y2")?))?,
                     }),
                     Some("polygon") => dsn_polygon(geometry),
                     Some("path") => dsn_path(geometry),
@@ -877,7 +909,106 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
         padstacks,
         planes,
         keepouts,
+        zone_wires,
+        zone_windows,
     })
+}
+
+/// The zones KiCad 11 writes as `(wire (polygon <layer> 0 x y ...) (net <net>)
+/// (type protect) (window (polygon ...)) ...)`, and the outlines of their windows.
+fn dsn_zone_wires(root: &SexpNode) -> Result<(Vec<DsnZoneWire>, Vec<Outline>)> {
+    let (mut zones, mut windows) = (Vec::new(), Vec::new());
+    let wires = root
+        .find("wiring")
+        .map_or_else(Vec::new, |wiring| wiring.find_all("wire"));
+    for wire in wires {
+        let Some(polygon) = wire.find("polygon") else {
+            continue;
+        };
+        let net = wire.find("net").context("DSN zone wire has no net")?;
+        let net = dsn_atom(net, 1, "zone wire net")?.to_string();
+        let (layer, outline) = dsn_outline(polygon)?;
+        zones.push((net, layer, outline));
+        for window in wire.find_all("window") {
+            let polygon = window
+                .find("polygon")
+                .context("DSN zone window is not a polygon")?;
+            windows.push(dsn_outline(polygon)?.1);
+        }
+    }
+    Ok((zones, windows))
+}
+
+/// A polygon's layer and closed outline.
+fn dsn_outline(polygon: &SexpNode) -> Result<(String, Outline)> {
+    let DsnShapeIdentity::Polygon { layer, points } = dsn_polygon(polygon)? else {
+        unreachable!("dsn_polygon returns a polygon");
+    };
+    let points = points.iter().map(|(x, y)| (x.value(), y.value())).collect();
+    Ok((layer, points))
+}
+
+/// Whether the native DSN has the board's copper zones and no others: as the same
+/// planes, or, from KiCad 11, as wiring polygons on the same nets and layers.
+fn zones_match(baseline: &DsnIdentity, native: &DsnIdentity) -> bool {
+    if native.zone_wires.is_empty() {
+        return baseline.planes == native.planes;
+    }
+    let mut expected = baseline.planes.iter().collect::<Vec<_>>();
+    native.planes.is_empty()
+        && native.zone_wires.iter().all(|(net, layer, outline)| {
+            let found = expected.iter().position(|(plane_net, plane_layer, plane)| {
+                plane_net == net
+                    && plane_layer == layer
+                    && same_outline(&float_outline(plane), outline)
+            });
+            found.map(|index| expected.swap_remove(index)).is_some()
+        })
+        && expected.is_empty()
+}
+
+/// A window lets the router treat part of a zone as empty, so each must be the outline
+/// of a rule area of the board.
+fn refuse_unknown_zone_windows(windows: &[Outline], manifest: &Manifest) -> Result<()> {
+    let areas = manifest
+        .rule_areas
+        .iter()
+        .map(|area| {
+            let points = area.outline_um.iter().map(|point| (point.x_um, point.y_um));
+            float_outline(&closed_outline(&points.collect::<Vec<_>>()))
+        })
+        .collect::<Vec<_>>();
+    if windows
+        .iter()
+        .any(|window| !areas.iter().any(|area| same_outline(area, window)))
+    {
+        bail!("native DSN has a copper-zone window that is no rule area of the board");
+    }
+    Ok(())
+}
+
+fn float_outline(points: &[(i64, i64)]) -> Outline {
+    points.iter().map(|&(x, y)| (x as f64, y as f64)).collect()
+}
+
+/// Whether two closed outlines run along each other within a micrometre, which covers
+/// the board model's rounding. KiCad 11 starts a zone at another vertex than the board
+/// file does and drops vertices in the middle of a straight edge.
+fn same_outline(left: &[(f64, f64)], right: &[(f64, f64)]) -> bool {
+    let follows = |path: &[(f64, f64)], other: &[(f64, f64)]| {
+        path.windows(2).all(|edge| {
+            let middle = (
+                f64::midpoint(edge[0].0, edge[1].0),
+                f64::midpoint(edge[0].1, edge[1].1),
+            );
+            [edge[0], middle].into_iter().all(|point| {
+                other
+                    .windows(2)
+                    .any(|side| point_segment_distance(point, side[0], side[1]) <= 1.0)
+            })
+        })
+    };
+    follows(left, right) && follows(right, left)
 }
 
 fn correlate_layers(
@@ -1229,8 +1360,8 @@ fn dsn_path(geometry: &SexpNode) -> Result<DsnShapeIdentity> {
         .step_by(2)
         .map(|index| {
             Ok((
-                OrderedF64::new(dsn_number(geometry, index, "path x")?)?,
-                OrderedF64::new(dsn_number(geometry, index + 1, "path y")?)?,
+                OrderedF64::new(kicad_text(dsn_number(geometry, index, "path x")?))?,
+                OrderedF64::new(kicad_text(dsn_number(geometry, index + 1, "path y")?))?,
             ))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1276,45 +1407,53 @@ fn polygon_traces_roundrect(
 ) -> bool {
     let radius = radius_um as f64;
     let (half_x, half_y) = (size_x_um as f64 / 2.0, size_y_um as f64 / 2.0);
-    // KiCad grows the radius by r * (1 - cos(pi / 36)) and puts its vertices on
+    // KiCad 10 grows the radius by r * (1 - cos(pi / 36)) and puts its vertices on
     // that larger arc, so its outline stands up to that far outside the pad.
-    // Its chords sag inside by up to the arc error. The extra 1 um covers
+    // Its chords sag inside by up to the arc error. KiCad 11 keeps the pad's size: its
+    // vertices stand outside by up to the arc error and its edges touch the arc, except
+    // the edge KiCad cuts short where a corner meets a side. The extra 1 um covers
     // `corner_radius_um` and the pad size being rounded to the micrometre.
-    let outside = radius * (1.0 - (std::f64::consts::PI / 36.0).cos()) + 1.0;
-    let inside = KICAD_DEFAULT_MAX_ERROR_UM + 1.0;
+    let grown = radius * (1.0 - (std::f64::consts::PI / 36.0).cos()) + 1.0;
+    let error = KICAD_DEFAULT_MAX_ERROR_UM + 1.0;
     // Signed distance from the rounded rectangle's outline, positive outside.
-    let off_outline = |x: f64, y: f64| {
+    let distance = |x: f64, y: f64| {
         let qx = x.abs() - (half_x - radius);
         let qy = y.abs() - (half_y - radius);
-        let distance = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
-        !(-inside..=outside).contains(&distance)
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
     };
+    let on_side = |x: f64, y: f64| (x.abs() - half_x).max(y.abs() - half_y).abs() <= 0.3;
     let (mut low_x, mut high_x, mut low_y, mut high_y) = (
         f64::INFINITY,
         f64::NEG_INFINITY,
         f64::INFINITY,
         f64::NEG_INFINITY,
     );
+    let (mut kicad_10, mut kicad_11) = (true, true);
     for edge in points.windows(2) {
         let (start_x, start_y) = (edge[0].0.value() - offset_x, edge[0].1.value() - offset_y);
         let (end_x, end_y) = (edge[1].0.value() - offset_x, edge[1].1.value() - offset_y);
-        if off_outline(start_x, start_y)
-            || off_outline((start_x + end_x) / 2.0, (start_y + end_y) / 2.0)
-        {
+        let vertex = distance(start_x, start_y);
+        let middle = distance(f64::midpoint(start_x, end_x), f64::midpoint(start_y, end_y));
+        if vertex.min(middle) < -error {
             return false;
         }
+        kicad_10 &= vertex.max(middle) <= grown;
+        kicad_11 &= vertex <= error
+            && middle >= -1.0
+            && (middle <= 1.0 || on_side(start_x, start_y) || on_side(end_x, end_y));
         (low_x, high_x) = (low_x.min(start_x), high_x.max(start_x));
         (low_y, high_y) = (low_y.min(start_y), high_y.max(start_y));
     }
     // Each side reaches the pad's edge: never more than rounding short of it.
-    [
-        -half_x - low_x,
-        high_x - half_x,
-        -half_y - low_y,
-        high_y - half_y,
-    ]
-    .iter()
-    .all(|reach| (-1.0..=outside).contains(reach))
+    (kicad_10 || kicad_11)
+        && [
+            -half_x - low_x,
+            high_x - half_x,
+            -half_y - low_y,
+            high_y - half_y,
+        ]
+        .iter()
+        .all(|reach| (-1.0..=grown).contains(reach))
 }
 
 fn dsn_atom<'a>(node: &'a SexpNode, index: usize, label: &str) -> Result<&'a str> {

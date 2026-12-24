@@ -2,8 +2,10 @@
 //!
 //! The bridge is deliberately capability-scoped. It may export the active
 //! board into its own private temporary directory; it cannot execute arbitrary
-//! Python or write a caller-selected path. KiCad 11 and installations without
-//! the legacy plugin continue through Copperpour's Rust exporter.
+//! Python or write a caller-selected path. KiCad 11 uses its IPC export job
+//! (`RunBoardJobExportSpecctraDsn`) directly instead of this bridge; KiCad 10
+//! installations without the legacy plugin continue through Copperpour's Rust
+//! exporter.
 //!
 //! The bridge comes with the `native-bridge` feature (#210). Without it,
 //! [`try_export`] finds no bridge and says why, so `native_bridge_mode:

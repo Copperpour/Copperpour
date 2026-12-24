@@ -84,7 +84,7 @@ Copperpour Settings or run `copperpour status --check-update`; see
 |-------|-----------|
 | Schematic editing | Direct `.kicad_sch` S-expression editing with atomic writes (no KiCad required) |
 | PCB editing | KiCad 10 IPC API (NNG + protobuf) — real-time and undo-aware; single-footprint placement has a safe headless fallback |
-| Specctra routing | Revision-bound Rust DSN export, local Freerouting MCP routing, and strict one-transaction SES import; an authenticated KiCad 10 native-export bridge is explicit opt-in |
+| Specctra routing | Revision-bound Rust DSN export, local Freerouting MCP routing, and strict one-transaction SES import; native export via KiCad 11 IPC or the authenticated KiCad 10 bridge is opt-in |
 | Exports & checks | `kicad-cli` subprocess (Gerber, PDF, ERC, DRC, …) |
 | Transport | MCP JSON-RPC over stdio (default), or Streamable HTTP (`transport = "http"` / `"both"`) |
 
@@ -518,10 +518,11 @@ as planes, and [supported rule areas](docs/API_MIGRATIONS.md#the-specctra-round-
 export as keep-outs with whole-micrometre vertices. Routed arcs, unlocked routing
 and unsupported zone/rule-area forms are refused before export.
 
-Optionally, KiCad 10 can export the board itself instead of Copperpour's own
-exporter: enable the **native Specctra bridge** in Copperpour Settings, restart KiCad,
-and set `native_bridge_mode` to `"prefer"` (fall back to Copperpour's exporter) or
-`"require"` (fail if native export is unavailable or invalid). Native export is
+Optionally, KiCad can export the board itself instead of Copperpour's Rust writer by
+setting `native_bridge_mode` to `"prefer"` (fall back to the Rust writer) or
+`"require"` (fail if native export fails or is invalid). On KiCad 11, PCB Editor runs
+its own exporter over IPC with no plugin or setting; on KiCad 10, enable the **native
+Specctra bridge** in Copperpour Settings and restart KiCad first. Native export is
 attempted before Rust-only outline checks; shared import-safety limits still apply.
 See [the mode contract](docs/KICAD_INTEGRATION.md).
 

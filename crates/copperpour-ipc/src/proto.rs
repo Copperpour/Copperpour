@@ -28,6 +28,10 @@ pub mod kiapi {
         pub mod commands {
             include!(concat!(env!("OUT_DIR"), "/kiapi.board.commands.rs"));
         }
+
+        pub mod jobs {
+            include!(concat!(env!("OUT_DIR"), "/kiapi.board.jobs.rs"));
+        }
     }
 
     pub mod schematic {

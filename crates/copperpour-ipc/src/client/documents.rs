@@ -1355,6 +1355,59 @@ impl KiCadIpcClient {
         })
     }
 
+    /// Have KiCad's own exporter write the open board as a Specctra DSN to
+    /// `output`, an absolute path KiCad can write.
+    ///
+    /// KiCad runs this job from KiCad 11 on, and answers `AS_UNHANDLED` before
+    /// that. The editor exports the board it holds, unsaved edits included. A
+    /// headless `kicad-cli api-server` exports the file it first loaded for a
+    /// job instead, so this refuses there; KiCad tells the two apart by
+    /// answering no appearance settings without an editor.
+    pub fn export_specctra_dsn_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        output: &str,
+    ) -> Result<()> {
+        use kiapi::common::types::{JobStatus, RunJobResponse, RunJobSettings};
+
+        if let Err(error) = self.send_command(
+            &kiapi::board::commands::GetBoardEditorAppearanceSettings {},
+            "kiapi.board.commands.GetBoardEditorAppearanceSettings",
+        ) {
+            let headless = ApiStatusError::from_error(&error).is_some_and(|status| {
+                status.code == kiapi::common::ApiStatusCode::AsUnimplemented as i32
+            });
+            anyhow::ensure!(
+                !headless,
+                "this KiCad runs without the PCB Editor, and then exports a saved board file \
+                 instead of the open board"
+            );
+            return Err(error);
+        }
+        let cmd = kiapi::board::jobs::RunBoardJobExportSpecctraDsn {
+            job_settings: Some(RunJobSettings {
+                document: Some(document),
+                output_path: output.to_string(),
+            }),
+        };
+        let response = self.send_command(&cmd, "kiapi.board.jobs.RunBoardJobExportSpecctraDsn")?;
+        let job: RunJobResponse = unpack_required(response, "RunBoardJobExportSpecctraDsn")
+            .map_err(|error| {
+                anyhow::Error::new(MalformedReply).context(IpcOutcomeUnknown {
+                    command: "kiapi.board.jobs.RunBoardJobExportSpecctraDsn".to_string(),
+                    reason: format!("{error:#}"),
+                })
+            })?;
+        // A job that failed is still answered with an `AS_OK` envelope.
+        anyhow::ensure!(
+            job.status() == JobStatus::JsSuccess,
+            "KiCad's Specctra export job ended with {}: {}",
+            job.status().as_str_name(),
+            job.message.trim()
+        );
+        Ok(())
+    }
+
     /// Replace every field of a specific open document's title block.
     ///
     /// The PCB editor handles `SetTitleBlockInfo` from KiCad 10.0.1 on and
