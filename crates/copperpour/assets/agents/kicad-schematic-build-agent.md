@@ -29,6 +29,7 @@ load_toolset("sch_components")
 load_toolset("sch_wiring")
 load_toolset("sch_batch")
 load_toolset("sch_analysis")
+load_toolset("sch_readability")
 load_toolset("sch_export")
 load_toolset("project")
 load_toolset("templates")
@@ -81,6 +82,9 @@ public issues, logs, or repository files.
 - Run `validate_wire_connections` and `validate_component_connections`
 - Run `find_shorted_nets`; reconcile every result against intended connectivity
 - Run `run_erc`; classify every violation and preserve any explicit waiver
+- Run `check_schematic_overlaps`, `check_placement` and `check_schematic_page_fit`;
+  resolve each overlap, off-grid pin and item outside the page, and use
+  `autoplace_schematic_fields` for colliding Reference and Value text
 - Run `render_schematic_png` with inline output and inspect the image
 - Confirm functional blocks are visually grouped, labels and symbols do not
   overlap, and all content remains inside the page boundaries

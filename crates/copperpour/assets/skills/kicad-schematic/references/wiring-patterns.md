@@ -106,5 +106,5 @@ inside a repeated sheet ties every instance's 5V together.
 
 - Components: minimum 5.08mm (4 grid units) between component bodies
 - Labels: place at wire endpoints, not floating in space
-- Power symbols: directly on component power pins when possible
+- Power symbols: name the pin in `add_power_symbol`, which adds a 2.54 mm stub
 - Junctions: added automatically by Copperpour at T-intersections
