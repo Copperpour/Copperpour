@@ -85,7 +85,7 @@ struct ResolvedLayers {
 
 /// Resolve `layers` from `args`, falling back to `default` on the saved board
 /// when omitted or empty. Refuses a list without a default, a board whose
-/// layers cannot be read, and names `kicad-cli` would leave out.
+/// layers cannot be read, and names KiCad does not know or the board lacks.
 async fn resolve_export_layers(
     args: &serde_json::Value,
     input: &CliInput<'_>,

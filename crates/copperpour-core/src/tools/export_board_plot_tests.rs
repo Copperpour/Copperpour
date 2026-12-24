@@ -316,10 +316,10 @@ async fn an_unusable_output_path_is_refused_before_cli() {
     }
 }
 
-/// The board has F.Cu, In1.Cu, In2.Cu and B.Cu. KiCad would leave the refused
-/// names out of the export and still succeed (#1831).
+/// The board has F.Cu, In1.Cu, In2.Cu and B.Cu. The other names are
+/// refused, which KiCad does not do (#1831).
 #[tokio::test]
-async fn a_layer_kicad_would_skip_is_refused_before_cli() {
+async fn an_unknown_or_missing_layer_is_refused_before_cli() {
     for tool in [
         TOOLS[0],
         TOOLS[1],

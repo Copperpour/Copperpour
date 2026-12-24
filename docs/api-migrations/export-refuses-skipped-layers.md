@@ -1,4 +1,4 @@
-### Exports refuse layers KiCad would leave out (minor release)
+### Exports refuse unknown layers and layers the board does not have (minor release)
 
 Issue #1831. `export_pdf`, `export_svg`, `export_gerber` and `export_dxf` now refuse the
 whole call when `layers` contains a name KiCad does not know, or a layer the board does not
@@ -25,3 +25,6 @@ With `layers` given, a board Copperpour cannot read is now `malformed_file` in a
 tools before `kicad-cli` runs. `export_dxf` also returns the typed `board` refusals the
 others have, except when only `kicad-cli` finds the fault, and a `handler_error` when
 `kicad-cli` writes no file for layers the board has.
+
+Boards from before KiCad 6 mark a hidden layer with a bare `hide`. Tools that return a
+layer's `user_name` no longer report that flag as its name.

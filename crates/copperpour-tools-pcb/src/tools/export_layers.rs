@@ -1,9 +1,11 @@
-//! Which names in an export's `layers` argument `kicad-cli` would plot.
+//! Refuses names in an export's `layers` argument that KiCad does not know or
+//! the board does not have (#1831).
 //!
-//! `kicad-cli` leaves the others out and still exits with 0:
+//! `kicad-cli` leaves most of them out and still exits with 0:
 //! `PCBNEW_JOBS_HANDLER::convertLayerArg` drops a name it does not know,
 //! `PCB_PLOTTER::Plot` skips a copper layer the board does not have, and
-//! `JobExportGerbers` skips every layer the board does not have (#1831).
+//! `JobExportGerbers` skips every layer the board does not have. PDF, SVG and
+//! DXF plot a non-copper layer the board does not have; that is refused too.
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::invalid_arg;
@@ -297,6 +299,12 @@ mod tests {
         assert_eq!(
             refused(&["In3.Cu"], &board).as_deref(),
             Some("the board does not have 'In3.Cu'")
+        );
+        let hidden = table("(0 Top signal hide) (31 Bottom signal)");
+        assert_eq!(refused(&["Top", "F.Cu"], &hidden), None);
+        assert_eq!(
+            refused(&["hide"], &hidden).as_deref(),
+            Some("KiCad knows no layer named 'hide'")
         );
     }
 }
