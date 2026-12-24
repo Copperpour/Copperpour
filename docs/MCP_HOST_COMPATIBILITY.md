@@ -106,11 +106,13 @@ Notes:
 
 ## How it was measured
 
-For each host and transport we recorded the negotiated revision, how many entries the
-host's tool listing had, and one call of the read-only tool `get_guidance`. To tell
-real `2026-07-28` support from a successful fallback to `2025-06-18`, we then pointed
-the host at two small test servers per transport that accept only `2026-07-28` and
-differ in how they refuse an older client.
+For every host and transport other than OpenCode, we recorded the negotiated
+revision, how many entries the host's tool listing had, and one call of the
+read-only tool `get_guidance`. To tell real `2026-07-28` support from a successful
+fallback to `2025-06-18`, we then pointed the host at two small test servers per
+transport that accept only `2026-07-28` and differ in how they refuse an older
+client. For OpenCode we recorded only the listing size and the `get_guidance` call;
+its revision is inferred (d), and the modern-only servers were not run.
 
 Where asked to locate an editing tool without calling it, these hosts found
 `add_schematic_component` and named its four required parameters (`schematic`,
@@ -186,7 +188,9 @@ transports. For the Vibe runs, logging proxies recorded the JSON-RPC messages.
 
 `2025-06-18` has to stay while Claude Desktop, Grok Build, Codex CLI over HTTP
 (default), VS Code's Local harness, Mistral Vibe CLI 3.2.8, and OpenCode desktop
-2.6.1/2.6.7 (inferred, see (d)) use it. Our reading: without `2025-06-18`, we
-expect these setups to fail as they did against the modern-only servers, except
+2.6.1/2.6.7 (inferred, see (d)) use it. Our reading: without `2025-06-18`, the
+setups tested against the modern-only servers would fail the same way, except
 that Grok Build over HTTP worked with one of the two modern-only servers and Codex
-CLI over HTTP has the `--enable mcp_2026_07_28` opt-in.
+CLI over HTTP has the `--enable mcp_2026_07_28` opt-in. OpenCode was not run
+against the modern-only servers; its failure is an expectation, not an
+observation.
