@@ -9,7 +9,10 @@
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::invalid_arg;
-use copperpour_sexp::layers::{Layer, default_layers, is_canonical_name, is_copper_name};
+use copperpour_sexp::layers::{
+    self, Layer, default_layers, is_canonical_name, is_copper_name, kicad_id,
+};
+use std::collections::HashMap;
 
 /// The layers every board has, also one whose file does not list them
 /// (`BOARD_DESIGN_SETTINGS::SetEnabledLayers`).
@@ -21,24 +24,27 @@ pub(super) fn skipped_layers_refusal(
     requested: &[String],
     table: &[Layer],
 ) -> Option<CallToolResult> {
-    let mut on_board = canonical_names(table);
-    on_board.extend(MANDATORY.map(String::from));
+    let canonical = canonical_names(table);
+    let displayed = displayed_names(table, &canonical);
+    let on_board = canonical
+        .iter()
+        .map(String::as_str)
+        .chain(MANDATORY)
+        .collect::<Vec<_>>();
     let mut unknown = Vec::new();
     let mut missing = Vec::new();
     // kicad-cli gets the names joined with commas, splits them there and trims
     // ASCII whitespace only (`wxString::Trim`).
     for name in requested.iter().flat_map(|entry| entry.split(',')) {
         let name = name.trim_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
-        if table
-            .iter()
-            .any(|layer| layer.name == name || layer.user_name.as_deref() == Some(name))
-        {
-            continue;
-        }
-        let list = match named_layers(name) {
+        let named = match displayed.get(name) {
+            Some(layer) => Some(NamedLayers::One(layer.clone())),
+            None => named_layers(name),
+        };
+        let list = match named {
             None => &mut unknown,
-            Some(named) if !on_board.iter().any(|layer| named.contains(layer)) => &mut missing,
-            Some(_) => continue,
+            Some(named) if on_board.iter().any(|layer| named.contains(layer)) => continue,
+            Some(_) => &mut missing,
         };
         let quoted = format!("'{name}'");
         if !list.contains(&quoted) {
@@ -97,7 +103,46 @@ fn canonical_names(table: &[Layer]) -> Vec<String> {
         .collect()
 }
 
-/// What a name stands for in `convertLayerArg`, besides the board's own names.
+/// The canonical name of the layer KiCad finds under each displayed name, which
+/// `convertLayerArg` looks up first (`layerUserMasks`). That is the board's own
+/// name for a layer it has, else the one KiCad shows (`BOARD::GetLayerName`).
+/// When two layers display the same name, the one with the higher id wins: a
+/// two-layer board whose `F.Cu` is named `In1.Cu` has no layer `In1.Cu`.
+fn displayed_names(table: &[Layer], canonical: &[String]) -> HashMap<String, String> {
+    let shown = default_layers()
+        .into_iter()
+        .filter_map(|layer| Some((layer.name, layer.user_name?)))
+        .collect::<HashMap<_, _>>();
+    let own = table
+        .iter()
+        .zip(canonical)
+        .filter_map(|(layer, canonical)| {
+            // Before KiCad 6 the table has the new name in place of the canonical one.
+            let renamed = (layer.name != *canonical).then_some(&layer.name);
+            let name = renamed.or(layer.user_name.as_ref())?;
+            (!name.is_empty()).then_some((canonical, name))
+        })
+        .collect::<HashMap<_, _>>();
+    // Boards from KiCad 3 can have translated names, which are kept as they are.
+    let translated = canonical.iter().filter(|name| !is_canonical_name(name));
+    let mut layers = layers::canonical_names()
+        .chain(translated.cloned())
+        .collect::<Vec<_>>();
+    layers.sort_by_key(|name| kicad_id(name));
+    layers
+        .into_iter()
+        .map(|name| {
+            let displayed = own
+                .get(&name)
+                .copied()
+                .or(shown.get(&name))
+                .unwrap_or(&name);
+            (displayed.clone(), name)
+        })
+        .collect()
+}
+
+/// What a name that no layer displays stands for in `convertLayerArg`.
 enum NamedLayers {
     One(String),
     /// `*.SilkS`: this suffix after `F.` and `B.`.
@@ -286,6 +331,45 @@ mod tests {
         );
     }
 
+    /// Each case is what kicad-cli 10.0.9 did for `--layers <name>` on a board
+    /// without B.SilkS, B.Fab, F.Adhes and User.2 where one layer has that name.
+    #[test]
+    fn a_name_two_layers_display_is_the_later_layers() {
+        for (layer, name, plotted) in [
+            ("F.Cu", "In1.Cu", false),
+            ("F.Fab", "In1.Cu", true),
+            ("F.Cu", "B.Cu", true),
+            ("F.Cu", "B.Fab", false),
+            ("F.Fab", "B.Fab", true),
+            ("F.Cu", "B.Silkscreen", false),
+            ("F.Fab", "B.Silkscreen", true),
+            // KiCad shows B.SilkS as B.Silkscreen, so this is only F.Cu's name.
+            ("F.Cu", "B.SilkS", true),
+            ("F.Fab", "User.2", false),
+            ("F.Fab", "Rescue", false),
+            ("User.1", "Rescue", true),
+            ("F.Cu", "*In.Cu", true),
+        ] {
+            let mut board = default_layers();
+            board.retain(|layer| {
+                !["B.SilkS", "B.Fab", "F.Adhes", "User.2"].contains(&layer.name.as_str())
+            });
+            let renamed = board.iter_mut().find(|entry| entry.name == layer).unwrap();
+            renamed.user_name = Some(name.to_owned());
+            let expected = (!plotted).then(|| format!("the board does not have '{name}'"));
+            assert_eq!(refused(&[name], &board), expected, "{layer} named {name}");
+        }
+    }
+
+    #[test]
+    fn an_empty_name_on_the_board_names_no_layer() {
+        let board = table(r#"(0 "F.Cu" signal "") (2 "B.Cu" signal)"#);
+        assert_eq!(
+            refused(&[""], &board).as_deref(),
+            Some("KiCad knows no layer named ''")
+        );
+    }
+
     #[test]
     fn copper_layers_renamed_before_kicad_6_keep_their_canonical_names() {
         let board = table(
@@ -300,6 +384,8 @@ mod tests {
             refused(&["In3.Cu"], &board).as_deref(),
             Some("the board does not have 'In3.Cu'")
         );
+        let translated = table("(15 Fronte signal) (0 Retro signal) (21 Serigrafia.Fronte user)");
+        assert_eq!(refused(&["Fronte", "Serigrafia.Fronte"], &translated), None);
         let hidden = table("(0 Top signal hide) (31 Bottom signal)");
         assert_eq!(refused(&["Top", "F.Cu"], &hidden), None);
         assert_eq!(
