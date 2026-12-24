@@ -159,6 +159,80 @@ async fn items_already_on_target_net_are_counted_and_noop_opens_no_commit() {
     assert_eq!(scene.item_net(GND_VIA), "ROW1");
 }
 
+/// `limit` bounds only the listed UUIDs: `changed_count` and `changed` count
+/// every changed item, and the plan applies, every item re-netted, under
+/// another limit.
+#[tokio::test]
+async fn limit_bounds_only_the_listed_uuids() {
+    let scene = Scene::new(fixture()).await;
+    let args = json!({"net": "VCC", "all": true, "include_locked": true});
+    let (error, plan) = scene.call(TOOL, args.clone()).await;
+    assert!(!error, "{plan}");
+    assert_eq!(
+        plan["changed_uuids"],
+        json!([
+            GND_TRACK_1,
+            GND_TRACK_2,
+            ROW1_TRACK,
+            ROW1_ARC,
+            GND_VIA,
+            ROW1_VIA
+        ])
+    );
+    assert_eq!(plan["changed_shown"], 6, "{plan}");
+    assert_eq!(plan["changed_truncated"], false);
+
+    let mut bounded = args.clone();
+    bounded["limit"] = json!(1);
+    let (error, plan) = scene.call(TOOL, bounded).await;
+    assert!(!error, "{plan}");
+    assert_eq!(plan["changed_count"], 6, "{plan}");
+    assert_eq!(plan["changed"], json!({"arc": 1, "track": 3, "via": 2}));
+    assert_eq!(plan["changed_uuids"], json!([GND_TRACK_1]));
+    assert_eq!(plan["changed_shown"], 1);
+    assert_eq!(plan["changed_truncated"], true);
+
+    let mut apply = args;
+    apply["limit"] = json!(0);
+    apply["dry_run"] = json!(false);
+    apply["expected_plan_revision"] = plan["plan_revision"].clone();
+    let (error, done) = scene.call(TOOL, apply).await;
+    assert!(!error, "{done}");
+    assert_eq!(done["changed_count"], 6, "{done}");
+    assert_eq!(done["changed_uuids"], json!([]));
+    assert_eq!(done["changed_truncated"], true);
+    assert_eq!(scene.writes(), (1, 0));
+    for id in scene.items().keys() {
+        assert_eq!(scene.item_net(id), "VCC", "{id}");
+    }
+}
+
+/// With no `limit`, 50 changed UUIDs are listed and `changed_count` counts
+/// every changed item.
+#[tokio::test]
+async fn fifty_changed_uuids_are_listed_when_no_limit_is_named() {
+    let mut state = fixture();
+    for n in 1..=50 {
+        let uuid = format!("c0000000-0000-4000-8000-{n:012}");
+        let mut track = state.items[GND_TRACK_1].clone();
+        if let Item::Track(copy) = &mut track {
+            copy.id = Some(Kiid {
+                value: uuid.clone(),
+            });
+        }
+        state.items.insert(uuid, track);
+    }
+    let scene = Scene::new(state).await;
+    let (error, plan) = scene
+        .call(TOOL, json!({"net": "VCC", "nets": ["GND"]}))
+        .await;
+    assert!(!error, "{plan}");
+    assert_eq!(plan["changed_count"], 53, "{plan}");
+    assert_eq!(plan["changed_shown"], 50);
+    assert_eq!(plan["changed_truncated"], true);
+    assert_eq!(plan["changed_uuids"].as_array().map(Vec::len), Some(50));
+}
+
 /// A locked item (or one with unknown lock state) whose net would change
 /// refuses the request unless `include_locked: true`.
 #[tokio::test]

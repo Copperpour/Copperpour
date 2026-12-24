@@ -12,7 +12,7 @@ use super::pcb_routing_items::{
 use super::pcb_via_positions::uncertain;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{BoardAccess, ToolContext, ToolDef, opt_bool_flag};
+use crate::tools::{BoardAccess, BoundedList, ToolContext, ToolDef, opt_bool_flag, response_limit};
 use copperpour_ipc::builders::{layer_name, nm_to_mm};
 use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, ViaType};
@@ -29,6 +29,8 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "description": "Path of the .kicad_pcb KiCad holds open"});
     properties["include_locked"] = json!({"type": "boolean", "default": false,
         "description": "Also delete locked items; otherwise a locked item refuses the request"});
+    properties["limit"] = json!({"type": "integer", "minimum": 0, "default": 50,
+        "description": "Most UUIDs listed in deleted_uuids and in not_restorable; the plan, its revision and restore_plan stay whole"});
     tool!(
         "delete_routing",
         "Delete existing tracks, arcs and vias on the board open in KiCad, in one live commit \
@@ -42,7 +44,9 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          the deleted tracks and vias in `apply_copper`'s argument shape, so a rejected re-route \
          can put them back (without lock state: re-lock with set_routing_lock); what \
          `apply_copper` cannot recreate (arcs, copper on no net, vias without a padstack, of \
-         unknown type or whose copper differs by layer) is listed in `not_restorable`. After \
+         unknown type or whose copper differs by layer) is listed in `not_restorable`. \
+         `deleted_uuids` and `not_restorable` list the first `limit` items each, \
+         `changed_count` and `not_restorable_count` all of them. After \
          the commit every deleted UUID is read back as absent; an unconfirmed outcome is \
          mutation_outcome_uncertain with the UUIDs to inspect. No save and no zone refill.",
         json!({
@@ -66,17 +70,20 @@ struct Request {
     include_locked: bool,
     dry: bool,
     expected: Option<String>,
+    limit: usize,
 }
 
 fn parse(args: &Value) -> Refusal<Request> {
     let picked = parse_picked(args)?;
     let include_locked = opt_bool_flag(args, "include_locked")?.unwrap_or(false);
     let (dry, expected) = parse_mode(args)?;
+    let limit = response_limit(args, 50)?;
     Ok(Request {
         picked,
         include_locked,
         dry,
         expected,
+        limit,
     })
 }
 
@@ -335,17 +342,26 @@ fn apply(
             .chain(items.values().map(|item| item.pack().value)),
     );
     let ids: Vec<_> = items.keys().cloned().collect();
+    // Only the two lists are bounded: the revision above, the restore plan
+    // and the commit below take every selected item.
+    let deleted = BoundedList::new(&ids, request.limit);
+    let unrestorable = BoundedList::new(&not_restorable, request.limit);
     let body = |dry_run: bool, source: &str| {
         json!({
             "dry_run": dry_run,
             "plan_revision": rev,
             "changed_count": ids.len(),
-            "deleted_uuids": ids,
+            "changed_shown": deleted.shown,
+            "changed_truncated": deleted.truncated,
+            "deleted_uuids": deleted.items,
             "locked_deleted_count": locked.len(),
             "nets": per_net,
             "nets_without_routing": nets_without_routing,
             "restore_plan": restore_plan,
-            "not_restorable": not_restorable,
+            "not_restorable_count": unrestorable.count,
+            "not_restorable_shown": unrestorable.shown,
+            "not_restorable_truncated": unrestorable.truncated,
+            "not_restorable": unrestorable.items,
             "source": source,
         })
     };

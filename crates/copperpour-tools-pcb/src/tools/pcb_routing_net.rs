@@ -8,7 +8,9 @@ use super::pcb_routing_items::{
 use super::pcb_via_positions::uncertain;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{BoardAccess, ToolContext, ToolDef, invalid_arg, opt_bool_flag};
+use crate::tools::{
+    BoardAccess, BoundedList, ToolContext, ToolDef, invalid_arg, opt_bool_flag, response_limit,
+};
 use copperpour_ipc::IpcNet;
 use copperpour_ipc::builders;
 use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
@@ -27,6 +29,8 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "description": "Existing non-empty board net to assign to the selected routing"});
     properties["include_locked"] = json!({"type": "boolean", "default": false,
         "description": "Also re-net locked items; otherwise a locked item whose net would change refuses the request"});
+    properties["limit"] = json!({"type": "integer", "minimum": 0, "default": 50,
+        "description": "Most changed UUIDs listed; the plan and its revision stay whole"});
     tool!(
         "set_routing_net",
         "Assign an existing board net to existing tracks, arcs and vias on the board open in \
@@ -35,7 +39,8 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          to track, arc and/or via. `net` must name a non-empty net in KiCad's live net table \
          with a non-zero netcode (never binds to net 0; unknown nets refuse with \
          invalid_argument). Items already on `net` are left untouched and counted in \
-         `already_on_net_count`; requested nets with no routing are named. A locked item whose \
+         `already_on_net_count`; requested nets with no routing are named. `changed_uuids` \
+         lists the first `limit` changed items, `changed_count` all of them. A locked item whose \
          net would change refuses the request (plan_blocked) unless `include_locked: true`, as \
          does a UUID that is not a track, arc or via of the requested kinds. Dry run by \
          default; apply requires its expected_plan_revision, and a board, net table, selector, \
@@ -68,6 +73,7 @@ struct Request {
     include_locked: bool,
     dry: bool,
     expected: Option<String>,
+    limit: usize,
 }
 
 fn parse(args: &Value) -> Refusal<Request> {
@@ -79,12 +85,14 @@ fn parse(args: &Value) -> Refusal<Request> {
     let picked = parse_picked(args)?;
     let include_locked = opt_bool_flag(args, "include_locked")?.unwrap_or(false);
     let (dry, expected) = parse_mode(args)?;
+    let limit = response_limit(args, 50)?;
     Ok(Request {
         net,
         picked,
         include_locked,
         dry,
         expected,
+        limit,
     })
 }
 
@@ -256,13 +264,19 @@ fn apply(
             .values()
             .next()
             .map_or(target.name.as_str(), Item::net);
+        // Only the list is bounded: the revision above and the commit below
+        // take every selected item.
+        let changed_ids: Vec<_> = reported.keys().collect();
+        let listed = BoundedList::new(&changed_ids, request.limit);
         json!({
             "dry_run": dry_run,
             "net": reported_net,
             "plan_revision": rev,
             "changed_count": reported.len(),
             "changed": counts(reported),
-            "changed_uuids": reported.keys().collect::<Vec<_>>(),
+            "changed_shown": listed.shown,
+            "changed_truncated": listed.truncated,
+            "changed_uuids": listed.items,
             "previous_nets": prev_nets,
             "locked_changed_count": locked.len(),
             "already_on_net_count": unchanged.len(),
