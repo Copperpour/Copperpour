@@ -16,9 +16,9 @@ use copperpour_sexp::{
         symbol_instance, symbol_parts_for_body_style,
     },
     text_bounds::{
-        LabelPlacement, PinNameChoice, TextExtent, check_text_extent, free_note_bounds,
-        label_placement, library_text_bounds, pin_text_bounds, saved_field_bounds,
-        symbol_field_extent, unwrapped_text_box_bounds,
+        LabelPlacement, LabelRatios, PinNameChoice, TextExtent, check_text_extent,
+        free_note_bounds, label_placement, library_text_bounds, pin_text_bounds,
+        saved_field_bounds, symbol_field_extent, unwrapped_text_box_bounds,
     },
     transform_pin,
     writer::read_consistent,
@@ -30,10 +30,11 @@ pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "check_schematic_page_fit",
         "Check one saved schematic against its inner frame and title block without changing it. \
-         Includes pin graphic styles, visible no-connect pins and selected pin alternates at \
-         the default pin symbol size and line width, single-line quarter-turn library-symbol \
-         graphic text, and the X over a do-not-populate symbol whose visible pins are plain \
-         lines and whose body has no text. \
+         Includes labels at the project's text offset and label size ratios, pin graphic \
+         styles, visible no-connect pins and selected pin alternates at the default pin symbol \
+         size and line width, single-line quarter-turn library-symbol graphic text, and the X \
+         over a do-not-populate symbol whose visible pins are plain lines and whose body has \
+         no text. \
          Reports per-item overflow and intrusion in millimetres. fits is null when there is \
          no known conflict but the drawing area or some item bounds could not be checked.",
         json!({
@@ -229,8 +230,7 @@ const DNP_PEN_RADIUS_MM: f64 = 0.2286;
 struct PlotSettings {
     pen: f64,
     measure_pin_decorations: bool,
-    label_size_ratio: f64,
-    text_offset_ratio: f64,
+    label_ratios: LabelRatios,
     junction_diameter: f64,
     min_junction_diameter: f64,
     wire_width: f64,
@@ -246,8 +246,7 @@ impl Default for PlotSettings {
         Self {
             pen: DEFAULT_PLOT_PEN_MM,
             measure_pin_decorations: true,
-            label_size_ratio: 0.375,
-            text_offset_ratio: 0.15,
+            label_ratios: LabelRatios::default(),
             junction_diameter: 0.9144,
             min_junction_diameter: 0.25908,
             wire_width: DEFAULT_PLOT_PEN_MM,
@@ -294,8 +293,7 @@ impl PlotSettings {
         Self {
             pen: line_mils * 0.0254,
             measure_pin_decorations: number("pin_symbol_size", 25.0) == 25.0 && line_mils == 6.0,
-            label_size_ratio: number("label_size_ratio", 0.375),
-            text_offset_ratio: number("text_offset_ratio", 0.15),
+            label_ratios: label_ratios(project),
             junction_diameter: (default_width_mils * multiplier * 0.0254).max(0.0001),
             min_junction_diameter: default_width_mils * 1.7 * 0.0254,
             wire_width: default_width_mils * 0.0254,
@@ -330,6 +328,30 @@ impl PlotSettings {
         } else {
             Ok(())
         }
+    }
+}
+
+/// The ratios KiCad uses after loading the project's settings.
+fn label_ratios(project: &serde_json::Map<String, Value>) -> LabelRatios {
+    let setting = |path: &str| project.get("schematic").and_then(|s| s.pointer(path));
+    let ratio = |path| setting(path).and_then(Value::as_f64);
+    let text_offset = ratio("/drawing/text_offset_ratio");
+    let mut label_size = ratio("/drawing/label_size_ratio");
+    // Version 0 had one ratio for both, and `SCHEMATIC_SETTINGS` migrates it
+    // so. Without a version, KiCad skips the migration.
+    if setting("/meta/version").and_then(Value::as_i64) == Some(0) {
+        label_size = text_offset.or(label_size);
+    }
+    // KiCad resets a ratio outside this range to its default.
+    let loaded = |ratio: Option<f64>, default| {
+        ratio
+            .filter(|ratio| (0.0..=2.0).contains(ratio))
+            .unwrap_or(default)
+    };
+    let default = LabelRatios::default();
+    LabelRatios {
+        text_offset: loaded(text_offset, default.text_offset),
+        label_size: loaded(label_size, default.label_size),
     }
 }
 
@@ -771,7 +793,7 @@ fn measure_symbol(
                 &instance,
                 style,
                 plot.pen,
-                plot.text_offset_ratio,
+                plot.label_ratios.text_offset,
                 |number| match alternates.get(number) {
                     None => Some(PinNameChoice::Base),
                     Some(PlacedAlternate::Selected(name)) => Some(PinNameChoice::Alternate(name)),
@@ -1159,16 +1181,11 @@ fn measure_label(
     measured: &mut Measurement,
 ) -> Result<(f64, f64), &'static str> {
     plot.default_text_pen()?;
-    if plot.text_offset_ratio != 0.15
-        || (kind == LabelKind::GlobalLabel && plot.label_size_ratio != 0.375)
-    {
-        return Err("project_label_ratios_not_measured");
-    }
     let LabelPlacement {
         extent,
         field_offset,
         outline,
-    } = label_placement(node, kind).ok_or("invalid_item_geometry")?;
+    } = label_placement(node, kind, plot.label_ratios).ok_or("invalid_item_geometry")?;
     let text = check_text_extent(node, &extent).and_then(|()| plot.overbar(&extent.text));
     if let Some(outline) = outline {
         // A hierarchical flag does not depend on the label string's width.
@@ -1339,6 +1356,18 @@ impl SheetBounds {
             (f64::INFINITY, f64::INFINITY),
             (f64::INFINITY, f64::INFINITY),
         );
+        // The preview compares labels with notes at the default ratios.
+        let (ratios, default) = (self.plot.label_ratios, LabelRatios::default());
+        let moved = ratios.text_offset != default.text_offset;
+        let respaced = match kind {
+            "global_label" => ratios != default,
+            "label" | "hierarchical_label" => moved,
+            "sheet" => moved && node.find("pin").is_some(),
+            _ => false,
+        };
+        if respaced {
+            return Err("project_label_ratios_not_measured");
+        }
         let measured = measure_layout_item(node, kind, library, frame, title, &self.plot);
         if let Some(reason) = measured.missing.first() {
             return Err(reason);

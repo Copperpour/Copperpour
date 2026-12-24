@@ -218,3 +218,65 @@ Editing the embedded `Device:R` in a copy shows what KiCad counts towards R1's X
 | both pins of type `no_connect`, or both `free` | (49.3141, 47.4471) to (52.2859, 54.1529) |
 | both pins hidden | (49.657, 48.133) to (51.943, 53.467) |
 | an extra text `ABCDEFGH` at the centre | (45.3633, 47.2185) to (56.2368, 54.3815) |
+
+## Project label ratios
+
+A project sets how far a label's text sits from its wire or flag (`text_offset_ratio`)
+and from a global label's outline (`label_size_ratio`), both times the text height. For
+each row, copy [the label fixture](text_overlap_kicad10.README.md) to an empty directory
+with a project of the same name holding only `schematic.meta.version` and these two
+`schematic.drawing` settings. Plot with KiCad 10.0.9 using
+`kicad-cli sch export svg --exclude-drawing-sheet`. All distances are in millimetres.
+
+At version 1, text offset 0.3 and label size 0.6, the ink includes half the 0.1524 mm
+stroke and the outline is its centreline:
+
+| Label | Text ink | Outline |
+| --- | --- | --- |
+| `XO` | (61.1654, 48.7505) to (63.4344, 50.1729) | |
+| `N_UP` | (201.1505, 134.8669) to (202.6939, 139.3736) | |
+| `N_DOWN` | (213.8505, 140.0264) to (215.3939, 147.2545) | |
+| `G_IN` | (27.3804, 164.4241) to (31.1613, 165.9675) | (25.4, 163.5439) to (32.8754, 166.6561) |
+| `G_OUT` | (50.1241, 158.4163) to (51.6675, 164.0720) | (49.2439, 155.9313) to (52.3561, 165.1) |
+| `G_BIDI` | (81.2638, 164.4241) to (86.8590, 165.9675) | (78.2133, 163.5439) to (88.9, 166.6561) |
+| `G_TRI` | (100.9241, 167.1409) to (102.4675, 171.8289) | (100.0439, 165.1) to (103.1561, 174.8795) |
+| `G_PASS` | (115.3279, 164.4241) to (122.0117, 165.9675) | (114.3, 163.5439) to (123.2207, 166.6561) |
+| `H_IN` | (151.6333, 159.3416) to (153.1767, 163.1226) | |
+| `H_OUT` | (170.3482, 164.3333) to (176.0040, 165.8767) | |
+| `H_BIDI` | (189.7333, 167.0774) to (191.2767, 172.6727) | |
+| `H_PASS` | (205.1773, 164.3333) to (211.8612, 165.8767) | |
+
+The plotted distances show which ratios KiCad uses. Version 0 had one ratio for both, so
+KiCad copies the text offset over the label size:
+
+| Version | Saved text offset | Saved label size | Used text offset | Used label size |
+| --- | --- | --- | --- | --- |
+| 1 | 0.3 | 0.6 | 0.3 | 0.6 |
+| 1 | 0.3 | none | 0.3 | 0.375 |
+| 1 | 2.0 | 0.0 | 2.0 | 0.0 |
+| 1 | 2.5 | −0.1 | 0.15 | 0.375 |
+| 0 | 0.3 | none | 0.3 | 0.3 |
+| 0 | 0.3 | 0.6 | 0.3 | 0.3 |
+| 0 | none | 0.6 | 0.15 | 0.6 |
+| 0 | 2.5 | 0.6 | 0.15 | 0.375 |
+| none | 0.3 | 0.6 | 0.3 | 0.6 |
+| none | 0.3 | none | 0.3 | 0.375 |
+
+On the coverage sheet, add the global label `ALIAS` at (21.59, 30.48), rotated 180°, and
+the local label `TOP` at (50.8, 13.97). The sheet fits at the default ratios. The frame
+starts at 12 on both axes:
+
+| Version, text offset, label size | `ALIAS` outline ink from x | `TOP` ink from y | Expected overflow |
+| --- | --- | --- | --- |
+| 1, 0.8, 1.0 | 11.6677 | 11.2855 | left 0.3323, top 0.7145 |
+| 0, 1.0, none | 11.6677 | 11.0315 | left 0.3323, top 0.9685 |
+
+The text offset also spaces pin names and numbers from their pins. On a copy of
+[the do-not-populate fixture](#schematic_page_fit_dnp_kicad10kicad_sch), move U1 unit 3
+with `move_region`, `include: all`, (146, 92) to (153, 111), dx = −135.9. Its leftmost
+ink is the stroke of its pin numbers. Plotted as above with KiCad 10.0.9:
+
+| Version, text offset | Pin number ink from x | Expected result |
+| --- | --- | --- |
+| 1, 0.15 | 12.0343 | The sheet fits. |
+| 1, 0.3 | 11.9581 | Left overflow 0.0419. |

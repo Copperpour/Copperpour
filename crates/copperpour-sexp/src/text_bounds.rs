@@ -112,10 +112,26 @@ fn glyph(c: char) -> (i8, i8, i8, i8, i8) {
     }
 }
 
-/// `DEFAULT_TEXT_OFFSET_RATIO` and `DEFAULT_LABEL_SIZE_RATIO`
-/// (`eeschema/default_values.h`).
-const TEXT_OFFSET_RATIO: f64 = 0.15;
-const LABEL_SIZE_RATIO: f64 = 0.375;
+/// The project's text and label spacing, as ratios of the text height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LabelRatios {
+    /// `drawing.text_offset_ratio`: from a wire to a local label's text, and
+    /// from a hierarchical label's flag to its text.
+    pub text_offset: f64,
+    /// `drawing.label_size_ratio`: from a global label's text to its outline.
+    pub label_size: f64,
+}
+
+impl Default for LabelRatios {
+    /// `DEFAULT_TEXT_OFFSET_RATIO` and `DEFAULT_LABEL_SIZE_RATIO`
+    /// (`eeschema/default_values.h`).
+    fn default() -> Self {
+        Self {
+            text_offset: 0.15,
+            label_size: 0.375,
+        }
+    }
+}
 
 /// `DEFAULT_LINE_WIDTH_MILS`, 6 mils, the pen text without a thickness of its
 /// own is drawn with (`SCH_FIELD::Plot`, `GetEffectiveTextPenWidth`).
@@ -1156,8 +1172,9 @@ pub(crate) fn repeated_style_setting(node: &SexpNode) -> bool {
         .any(|child| !seen.insert(child.head()) || repeated_style_setting(child))
 }
 
+/// A label's extent at KiCad's default ratios.
 pub fn label_extent(node: &SexpNode, kind: LabelKind) -> Option<TextExtent> {
-    label_placement(node, kind).map(|placement| placement.extent)
+    label_placement(node, kind, LabelRatios::default()).map(|placement| placement.extent)
 }
 
 /// Bounds of the parts that plot separately, and the offset applied to fields.
@@ -1167,7 +1184,11 @@ pub struct LabelPlacement {
     pub outline: Option<SymbolBounds>,
 }
 
-pub fn label_placement(node: &SexpNode, kind: LabelKind) -> Option<LabelPlacement> {
+pub fn label_placement(
+    node: &SexpNode,
+    kind: LabelKind,
+    ratios: LabelRatios,
+) -> Option<LabelPlacement> {
     let net = node.get(1)?.as_str()?.to_string();
     let (x, y, angle) = parse_at(node)?;
     let text = unescape(&net);
@@ -1195,7 +1216,7 @@ pub fn label_placement(node: &SexpNode, kind: LabelKind) -> Option<LabelPlacemen
     let (run, bounds, compared, offset, outline) = match kind {
         LabelKind::GlobalLabel => {
             // `SCH_GLOBALLABEL::GetSchematicTextOffset`.
-            let margin = LABEL_SIZE_RATIO * h;
+            let margin = ratios.label_size * h;
             let shape = node.find_str("shape").unwrap_or("input");
             let pointed = matches!(shape, "input" | "bidirectional" | "tri_state");
             let horiz = margin + if pointed { h * 3.0 / 4.0 } else { 0.0 };
@@ -1234,7 +1255,7 @@ pub fn label_placement(node: &SexpNode, kind: LabelKind) -> Option<LabelPlacemen
         LabelKind::HierarchicalLabel => {
             // `SCH_HIERLABEL::GetSchematicTextOffset`, and the flag's corners
             // from its shape tables, which span the same box for every shape.
-            let dist = TEXT_OFFSET_RATIO * h + style.width;
+            let dist = ratios.text_offset * h + style.width;
             let half = h / 2.0;
             let (dx, dy, corner, opposite) = match spin {
                 Spin::Left => (-dist, 0.0, (-2.0 * half, -half), (0.0, half)),
@@ -1256,7 +1277,7 @@ pub fn label_placement(node: &SexpNode, kind: LabelKind) -> Option<LabelPlacemen
         _ => {
             // `SCH_LABEL_BASE::GetSchematicTextOffset`: off the wire by the
             // text offset and a pen width, across the text's run.
-            let dist = TEXT_OFFSET_RATIO * h + style.pen;
+            let dist = ratios.text_offset * h + style.pen;
             let (dx, dy) = if vertical { (-dist, 0.0) } else { (0.0, -dist) };
             let run = run_at(dx, dy);
             (run, run, run, (dx, dy), None)
