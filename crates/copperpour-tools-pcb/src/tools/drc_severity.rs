@@ -86,10 +86,10 @@ pub const DRC_CHECKS: &[&str] = &[
 
 /// One check: KiCad 11 renamed it and extended it to graphics.
 const TEXT_THICKNESS: &str = "text_thickness";
-const LINE_WIDTH: &str = "line_width";
+pub(super) const LINE_WIDTH: &str = "line_width";
 
 /// The key a project file has for `check`.
-fn file_key(check: &str, line_width_names: bool) -> &str {
+pub(super) fn file_key(check: &str, line_width_names: bool) -> &str {
     match check {
         TEXT_THICKNESS | LINE_WIDTH if line_width_names => LINE_WIDTH,
         LINE_WIDTH => TEXT_THICKNESS,
