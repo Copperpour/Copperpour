@@ -1,4 +1,5 @@
-//! Served refusals of `export_pdf` and `export_svg` (#1776).
+//! Served refusals of `export_pdf` and `export_svg` (#1776), and of every
+//! export's `layers` (#1831).
 
 use crate::issue_reporting::PendingReport;
 use crate::mcp::handler::McpHandler;
@@ -315,114 +316,128 @@ async fn an_unusable_output_path_is_refused_before_cli() {
     }
 }
 
+/// The board has F.Cu, In1.Cu, In2.Cu and B.Cu. The other names are
+/// refused, which KiCad does not do (#1831).
 #[tokio::test]
-async fn layers_kicad_does_not_know_are_refused_in_any_language() {
-    for tool in TOOLS {
+async fn an_unknown_or_missing_layer_is_refused_before_cli() {
+    for tool in [
+        TOOLS[0],
+        TOOLS[1],
+        ("export_gerber", "gbr"),
+        ("export_dxf", "dxf"),
+    ] {
         let case = Case::new(tool);
-        for diagnostic in [
-            // kicad-cli 10.0.9 in English and in German
-            "Invalid layer name \"Nope.Cu\" At least one layer must be specified",
-            "Lagenname \"Nope.Cu\" Mindestens eine Lage muss angegeben werden",
+        let cli = case.cli(0, "Done");
+        let output_dir = case.dir.path().join("new");
+        let args = |layers: Value| {
+            json!({
+                "board": case.board,
+                "output": case.output,
+                "output_dir": output_dir,
+                "layers": layers,
+            })
+        };
+        for (layers, diagnostic) in [
+            (
+                json!(["F.Cu", "F.Silk"]),
+                "KiCad knows no layer named 'F.Silk'. Nothing was exported.",
+            ),
+            (
+                json!(["F.Cu", "In20.Cu"]),
+                "the board does not have 'In20.Cu'. Nothing was exported.",
+            ),
+            (
+                json!(["Nope", "F.Cu,In20.Cu", "User.45"]),
+                "KiCad knows no layer named 'Nope'; the board does not have 'In20.Cu', 'User.45'.",
+            ),
         ] {
-            let cli = case.cli(1, diagnostic);
-            let args = case.args_with("layers", json!(["Nope.Cu"]));
+            let args = args(layers);
+            let args = served_args(case.tool, args);
             let body = case
                 .refusal(&cli, args, "invalid_argument", diagnostic)
                 .await;
             assert_eq!(body["error"]["field"], "layers");
         }
 
-        // The argument parser exits with 1 too, and its help names layers.
-        let cli = case.cli(1, "Unknown argument: --mode-single Usage: export F.Cu,B.Cu");
-        let args = case.args_with("layers", json!(["F.Cu"]));
-        case.reported(&cli, args, "Unknown argument").await;
-
-        let cli = case.cli(1, "Something else");
-        let args = case.args_with("layers", json!(["F.Cu"]));
-        case.reported(&cli, args, "Something else").await;
+        // A board whose layers cannot be read is refused with a list too.
+        let bad = case.dir.path().join("bad.kicad_pcb");
+        fs::write(&bad, b"(kicad_pcb").unwrap();
+        let mut args = served_args(case.tool, args(json!(["F.Cu"])));
+        args["board"] = json!(bad);
+        case.refusal(&cli, args, "malformed_file", "Cannot read board")
+            .await;
+        assert!(!case.ran());
+        assert!(!output_dir.exists());
     }
 }
 
-/// kicad-cli 10.0.9 exits with 0 and writes nothing when the first layer is a
-/// copper layer the board does not have.
+/// `args` without the output argument `tool` does not have.
+fn served_args(tool: &str, mut args: Value) -> Value {
+    let unused = if matches!(tool, "export_pdf" | "export_svg") {
+        "output_dir"
+    } else {
+        "output"
+    };
+    args.as_object_mut().unwrap().remove(unused);
+    args
+}
+
 #[tokio::test]
-async fn a_copper_layer_the_board_lacks_is_a_layers_refusal() {
+async fn export_dxf_needs_a_layer() {
+    let case = Case::new(("export_dxf", "dxf"));
+    let cli = case.cli(0, "Done");
+    let output_dir = case.dir.path().join("new");
+    let args = json!({"board": case.board, "output_dir": output_dir, "layers": []});
+    let body = case
+        .refusal(&cli, args, "invalid_argument", "at least one layer")
+        .await;
+    assert_eq!(body["error"]["field"], "layers");
+    assert!(!case.ran());
+    assert!(!output_dir.exists());
+}
+
+/// A new project's board has no layer table; KiCad gives it the default one.
+#[tokio::test]
+async fn explicit_layers_of_a_new_projects_board_are_plotted() {
     for tool in TOOLS {
         let case = Case::new(tool);
+        fs::write(&case.board, NEW_PROJECT_BOARD).unwrap();
+        let cli = case.cli(0, "Done");
+        let layers = json!(["B.Cu", "F.Silkscreen", "*.Mask"]);
+        let args = case.args_with("layers", layers.clone());
+        let (body, _) = case.served(&cli, args, false).await;
+        assert_eq!(body["layers"], layers, "{body}");
+    }
+}
+
+/// The board has the requested layers, so neither failure is the caller's.
+#[tokio::test]
+async fn a_plot_that_fails_with_layers_of_the_board_is_reported() {
+    for tool in TOOLS {
+        let case = Case::new(tool);
+        let args = case.args_with("layers", json!(["F.Cu"]));
+        let cli = case.cli(1, "Something else");
+        case.reported(&cli, args.clone(), "Something else").await;
+
         let cli = write_script(
             case.dir.path(),
             "fake-kicad-cli-nothing",
             "#!/bin/sh\necho Done.\n",
             "@echo off\r\necho Done.\r\n",
         );
-        for layers in [
-            json!(["In20.Cu"]),
-            json!(["In20.Cu", "F.Cu"]),
-            json!([" In20.Cu,F.Cu"]),
-        ] {
-            let args = case.args_with("layers", layers);
-            let body = case
-                .refusal(&cli, args, "invalid_argument", "no copper layer 'In20.Cu'")
-                .await;
-            assert_eq!(body["error"]["field"], "layers");
-        }
-
-        let two_layers = case.dir.path().join("two_layers.kicad_pcb");
-        fs::write(
-            &two_layers,
-            "(kicad_pcb (version 20260206) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal)))",
-        )
-        .unwrap();
-        let mut args = case.args_with("layers", json!(["*In.Cu"]));
-        args["board"] = json!(two_layers);
-        case.refusal(&cli, args, "invalid_argument", "no copper layer 'In1.Cu'")
-            .await;
-
-        // The board has the first layer, so the missing file is not explained.
-        for layers in [json!(["F.Cu", "In1.Cu"]), json!(["F.Cu", "In20.Cu"])] {
-            let args = case.args_with("layers", layers);
-            case.reported(&cli, args, "did not create").await;
-        }
-
-        // kicad-cli 10.0.9 drops the names it does not know, says so on
-        // stdout, and then plots from the first layer that is left.
-        let cli = write_script(
-            case.dir.path(),
-            "fake-kicad-cli-unknown",
-            "#!/bin/sh\necho \"Invalid layer name 'In20.Cux'\"\necho Done.\n",
-            "@echo off\r\necho Invalid layer name 'In20.Cux'\r\necho Done.\r\n",
-        );
-        for layers in [
-            json!(["In20.Cux", "In20.Cu"]),
-            json!(["In20.Cux,In20.Cu,F.Cu"]),
-        ] {
-            let args = case.args_with("layers", layers);
-            let body = case
-                .refusal(&cli, args, "invalid_argument", "no copper layer 'In20.Cu'")
-                .await;
-            assert_eq!(body["error"]["field"], "layers");
-        }
-        // F.Silkscreen is a name kicad-cli knows, so it is not dropped.
-        for layers in [
-            json!(["In20.Cux", "F.Cu", "In20.Cu"]),
-            json!(["In20.Cux", "F.Silkscreen", "In20.Cu"]),
-        ] {
-            let args = case.args_with("layers", layers);
-            case.reported(&cli, args, "did not create").await;
-        }
-
-        // `*In.Cu` is a name kicad-cli knows, also when it prints one like it.
-        let cli = write_script(
-            case.dir.path(),
-            "fake-kicad-cli-wildcard",
-            "#!/bin/sh\necho \"Invalid layer name 'x*In.Cu'\"\necho Done.\n",
-            "@echo off\r\necho Invalid layer name 'x*In.Cu'\r\necho Done.\r\n",
-        );
-        let mut args = case.args_with("layers", json!(["x*In.Cu", "*In.Cu", "F.Cu"]));
-        args["board"] = json!(two_layers);
-        case.refusal(&cli, args, "invalid_argument", "no copper layer 'In1.Cu'")
-            .await;
+        case.reported(&cli, args, "did not create").await;
     }
+
+    let case = Case::new(("export_dxf", "dxf"));
+    let cli = write_script(
+        case.dir.path(),
+        "fake-kicad-cli-nothing",
+        "#!/bin/sh\necho Done.\n",
+        "@echo off\r\necho Done.\r\n",
+    );
+    let output_dir = case.dir.path().join("new");
+    let args = json!({"board": case.board, "output_dir": output_dir, "layers": ["F.Cu"]});
+    case.reported(&cli, args, "wrote no file for F.Cu").await;
 }
 
 #[tokio::test]

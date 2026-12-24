@@ -400,7 +400,12 @@ fn layer_from(node: &SexpNode) -> Option<Layer> {
         .and_then(|n| n.as_str())
         .unwrap_or("user")
         .to_string();
-    let user_name = node.get(3).and_then(|n| n.as_str()).map(str::to_string);
+    // KiCad takes only a quoted name here; a bare `hide` is the visibility flag
+    // of older boards (`PCB_IO_KICAD_SEXPR_PARSER::parseLayer`).
+    let user_name = match node.get(3) {
+        Some(SexpNode::Str(name)) => Some(name.to_string()),
+        _ => None,
+    };
     Some(Layer {
         id,
         name,
@@ -496,6 +501,16 @@ mod tests {
                 user_name: None
             }]
         );
+    }
+
+    #[test]
+    fn the_hide_flag_is_not_a_user_name() {
+        let board =
+            parse_sexp(r#"(kicad_pcb (layers (0 F.Cu signal hide) (31 B.Cu signal "hide")))"#)
+                .unwrap();
+        let stack = layers(&board);
+        assert_eq!(stack[0].user_name, None);
+        assert_eq!(stack[1].user_name.as_deref(), Some("hide"));
     }
 
     #[test]

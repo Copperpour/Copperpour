@@ -521,15 +521,15 @@ the router or relying on the KiCad ActionPlugin workflow.
 | Tool | Description |
 |------|-------------|
 | `check_board_page_fit` | Check saved Edge.Cuts and item boxes against the inner frame and title block. Report conflicts and measurement gaps. For a fully measured non-fit, suggest a landscape ISO A paper and whole-mm centring move when the items box clears both by 5 mm. |
-| `export_gerber` | Export Gerber production files for all copper/mask layers using kicad-cli. |
-| `export_pdf` | Export selected PCB layers to one PDF file using kicad-cli, optionally in black and white. Without `layers`, plots the front view: F.Cu, F.Mask, F.SilkS, and Edge.Cuts. |
-| `export_svg` | Export selected PCB layers to one SVG file using kicad-cli, optionally in black and white. Without `layers`, plots the front view: F.Cu, F.Mask, F.SilkS, and Edge.Cuts. |
+| `export_gerber` | Export Gerber production files for all copper/mask layers using kicad-cli. A layer KiCad does not know or the board does not have refuses the call. |
+| `export_pdf` | Export selected PCB layers to one PDF file using kicad-cli, optionally in black and white. Without `layers`, plots the front view: F.Cu, F.Mask, F.SilkS, and Edge.Cuts. A layer KiCad does not know or the board does not have refuses the call. |
+| `export_svg` | Export selected PCB layers to one SVG file using kicad-cli, optionally in black and white. Without `layers`, plots the front view: F.Cu, F.Mask, F.SilkS, and Edge.Cuts. A layer KiCad does not know or the board does not have refuses the call. |
 | `export_3d` | Export the PCB as a 3D model using kicad-cli, with explicit control over unspecified footprint models. |
 | `check_3d_models` | Audit placed footprints in a `.kicad_pcb` file on disk for missing 3D models or broken/unresolvable model file paths before `export_3d`; skips `dnp` and `board_only` footprints unless requested. |
 | `export_bom` | Generate KiCad 10's CSV Bill of Materials from schematic fields. A child sheet that KiCad 11 refuses is refused naming the project root. |
 | `export_netlist` | Export a netlist: `format: "ipc"` writes the board's IPC-D-356 netlist (`pcb export ipcd356`); `format: "kicad"` exports a KiCad netlist from the root schematic beside the board (reported as `source_schematic`), and is refused when that schematic does not exist. An unknown format is refused before kicad-cli runs. A child sheet that KiCad 11 refuses is refused naming the project root. |
 | `export_position_file` | Generate a component placement (pick-and-place) position file for SMT assembly. |
-| `export_dxf` | Export the PCB to DXF, one file per layer KiCad plots, using kicad-cli. `layers` is required — there is no all-layers default. KiCad skips copper layers the board does not enable; the call fails when no file is written. `files` lists only the files this call wrote, not other files already in `output_dir`. For mechanical CAD interchange. |
+| `export_dxf` | Export the PCB to DXF, one file per layer KiCad plots, using kicad-cli. `layers` is required — there is no all-layers default. A layer KiCad does not know or the board does not have refuses the call. `files` lists only the files this call wrote, not other files already in `output_dir`. For mechanical CAD interchange. |
 | `export_gencad` | Export the PCB in GenCAD format using kicad-cli. |
 | `export_ipc2581` | Export the PCB in IPC-2581 format using kicad-cli — a unified fab/assembly/test data format. Writes XML to `output`, or with `compress` a zip archive under that same name. |
 | `export_odb` | Export the PCB in ODB++ format using kicad-cli — a unified fabrication data format. Writes one archive file at `output` for `zip` or `tgz`, and a directory there for `none`. |

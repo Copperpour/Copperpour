@@ -453,27 +453,6 @@ pub struct CliExitError {
     diagnostics: String,
 }
 
-impl CliExitError {
-    /// Whether a plot failed because kicad-cli knows none of `layers`.
-    ///
-    /// `PCBNEW_JOBS_HANDLER::convertLayerArg` names each unknown layer, and the
-    /// job then returns `ERR_ARGS` when no layer is left. KiCad translates
-    /// those messages, so this looks for the names. A command line that
-    /// kicad-cli's argument parser refuses also exits with 1, but prints its
-    /// usage, which is not translated.
-    pub fn knows_none_of(&self, layers: &[&str]) -> bool {
-        self.code == Some(EXIT_INVALID_ARGUMENTS)
-            && !self.diagnostics.contains("Usage: ")
-            && layers
-                .iter()
-                .flat_map(|layer| layer.split(','))
-                .all(|name| self.diagnostics.contains(name.trim()))
-    }
-}
-
-/// kicad-cli's `ERR_ARGS`: it could not use its arguments.
-pub const EXIT_INVALID_ARGUMENTS: i32 = 1;
-
 /// kicad-cli's `ERR_INVALID_INPUT_FILE`: it could not load the input file.
 pub const EXIT_INVALID_INPUT_FILE: i32 = 3;
 
@@ -562,28 +541,16 @@ pub async fn upgrade_library_into(
     Ok(output.exists())
 }
 
-/// kicad-cli reported success but left no file.
-#[derive(Debug, thiserror::Error)]
-#[error("{artifact} export reported success but did not create {}", .path.display())]
-pub struct OutputNotCreatedError {
-    artifact: String,
-    path: PathBuf,
-    /// What kicad-cli printed on stdout, where a plot names the layers it
-    /// does not know. Empty when the check has no single run to quote.
-    pub printed: String,
-}
-
 /// An export command returning success is necessary but not sufficient: KiCad
 /// can exit successfully without creating the path a caller asked for. Every
 /// path Copperpour reports as an artifact passes this check first (#252).
 async fn verify_nonempty_file(path: &Path, artifact: &str) -> Result<u64> {
-    let metadata = tokio::fs::metadata(path)
-        .await
-        .with_context(|| OutputNotCreatedError {
-            artifact: artifact.to_owned(),
-            path: path.to_owned(),
-            printed: String::new(),
-        })?;
+    let metadata = tokio::fs::metadata(path).await.with_context(|| {
+        format!(
+            "{artifact} export reported success but did not create {}",
+            path.display()
+        )
+    })?;
     if !metadata.is_file() {
         anyhow::bail!(
             "{artifact} export reported success but {} is not a file",
@@ -762,15 +729,8 @@ impl<'a> StagedSingleFile<'a> {
     }
 
     async fn run_and_publish(&self, cli: &str, args: &[&str]) -> Result<()> {
-        let printed = run_cli(cli, args, long_timeout()).await?;
-        publish_verified_file(&self.path, self.destination, self.artifact)
-            .await
-            .map_err(|mut error| {
-                if let Some(missing) = error.downcast_mut::<OutputNotCreatedError>() {
-                    missing.printed = printed;
-                }
-                error
-            })?;
+        run_cli(cli, args, long_timeout()).await?;
+        publish_verified_file(&self.path, self.destination, self.artifact).await?;
         Ok(())
     }
 }

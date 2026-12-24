@@ -15,6 +15,7 @@ use crate::router::ToolRouter;
 pub mod drc;
 mod drc_exclusions;
 pub mod drc_severity;
+mod export_layers;
 mod footprint_fields;
 mod net_lengths;
 mod pad_nets;

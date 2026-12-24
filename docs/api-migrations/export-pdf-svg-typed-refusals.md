@@ -10,7 +10,7 @@ the message, and are not captured as issue reports:
 | `board` is empty, a directory or not a valid path | `invalid_argument`, field `board` |
 | `board` is malformed, or `kicad-cli` cannot load it | `malformed_file` |
 | `board` cannot be read for lack of permission, or `kicad-cli` is not installed | `plan_blocked` |
-| `kicad-cli` reports that it knows none of the names in `layers`, or plots nothing because the first name it knows is a copper layer the board lacks | `invalid_argument`, field `layers` |
+| `layers` has a name KiCad does not know or a layer the board does not have | `invalid_argument`, field `layers` |
 | `output` names a directory or cannot be written, or another program holds the file | `invalid_argument`, field `output` |
 
 A `kicad-cli` failure that none of these explain is still a `handler_error`.
