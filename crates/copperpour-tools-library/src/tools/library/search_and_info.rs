@@ -726,6 +726,7 @@ pub(super) async fn handle_get_footprint_info<F: crate::tools::ContextFlavor>(
     let mut response = json!({
         "name": fp_name,
         "description": description,
+        "attributes": crate::tools::footprint_metadata::attributes(&footprint),
         "pad_count": pad_count,
         "has_courtyard": has_courtyard,
         "has_3d_model": has_3d,

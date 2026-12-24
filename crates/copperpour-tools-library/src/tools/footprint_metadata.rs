@@ -525,6 +525,18 @@ pub(crate) fn net_tie_pad_groups(root: &copperpour_sexp::SexpNode) -> Vec<String
         .collect()
 }
 
+/// The attributes of a footprint's `(attr …)` clause, as written.
+pub(crate) fn attributes(root: &copperpour_sexp::SexpNode) -> Vec<String> {
+    root.find("attr")
+        .and_then(|clause| clause.children())
+        .unwrap_or_default()
+        .iter()
+        .skip(1)
+        .filter_map(copperpour_sexp::SexpNode::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
 /// A footprint's metadata as the response reports it: an absent block reads
 /// as null or empty.
 struct MetadataValues {
@@ -555,7 +567,7 @@ fn metadata_values(root: &copperpour_sexp::SexpNode, source: &str) -> MetadataVa
             .split_whitespace()
             .map(str::to_string)
             .collect(),
-        attributes: words("attr"),
+        attributes: attributes(root),
         value: super::footprint_rename::value_span(source).map(|(_, text)| text),
     }
 }
@@ -1516,5 +1528,58 @@ mod tests {
         assert!(!is_error, "{body}");
         let (_, info, _) = served_on(&written, "get_footprint_info", json!({})).await;
         assert_eq!(info["net_tie_pad_groups"], json!(["1,2"]), "{info}");
+    }
+
+    /// An attribute is added to the ones `get_footprint_info` lists, without
+    /// losing any of them.
+    #[tokio::test]
+    async fn listed_attributes_are_the_ones_an_edit_replaces() {
+        let (_, info, _) = served_on(NET_TIE_2, "get_footprint_info", json!({})).await;
+        let mut attributes = info["attributes"].clone();
+        assert_eq!(
+            attributes,
+            json!([
+                "exclude_from_pos_files",
+                "exclude_from_bom",
+                "allow_missing_courtyard"
+            ])
+        );
+
+        attributes.as_array_mut().unwrap().push(json!("dnp"));
+        let (is_error, body, written) = served_on(
+            NET_TIE_2,
+            "set_footprint_metadata",
+            json!({ "attributes": attributes }),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        let (_, info, _) = served_on(&written, "get_footprint_info", json!({})).await;
+        assert_eq!(info["attributes"], attributes, "{info}");
+    }
+
+    #[tokio::test]
+    async fn a_footprint_without_attr_lists_no_attributes() {
+        let without_attr = NET_TIE_2.replace(NET_TIE_2_ATTR, "");
+        assert_ne!(without_attr, NET_TIE_2);
+        let (_, info, _) = served_on(&without_attr, "get_footprint_info", json!({})).await;
+        assert_eq!(info["attributes"], json!([]), "{info}");
+    }
+
+    /// `exclude_from_sim`, which KiCad 11 writes after `exclude_from_bom`, is
+    /// put into the KiCad 10 fixture here.
+    #[tokio::test]
+    async fn an_attribute_an_edit_does_not_accept_is_listed() {
+        let source = NET_TIE_2.replace("exclude_from_bom", "exclude_from_bom exclude_from_sim");
+        assert_ne!(source, NET_TIE_2);
+        let (_, info, _) = served_on(&source, "get_footprint_info", json!({})).await;
+        assert_eq!(
+            info["attributes"],
+            json!([
+                "exclude_from_pos_files",
+                "exclude_from_bom",
+                "exclude_from_sim",
+                "allow_missing_courtyard"
+            ])
+        );
     }
 }
