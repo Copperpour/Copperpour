@@ -558,7 +558,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "get_symbol_info",
             "Return detailed information about a schematic symbol: pins, properties, description. \
              Every pin is listed with its unit and body_style, as edit_symbol_pin chooses pins; a \
-             derived symbol shows its root's pins. pin_count is KiCad's (every unit, body style \
+             derived symbol shows its root's pins. Positions are the library's, in mm with y up; \
+             a sheet's y points down. pin_count is KiCad's (every unit, body style \
              1, a stacked number once per pin), and warnings name the duplicate pins KiCad's \
              symbol checker reports. graphics lists the drawing item by item, each with its \
              unit, body_style, index and item in create_symbol's vocabulary (a text with its \

@@ -24,19 +24,21 @@ the steps. Close KiCad's Schematic Editor before using Copperpour to edit the co
    then move parts with `move_schematic_component` or `move_region`.
 4. **Wire within blocks and place local power symbols.** Copperpour draws the requested
    connections with `batch_add_wire` or `connect_pins`. With `add_power_symbol` by
-   pin, it places local `+3V3` and `GND` symbols on the chosen pins. Use
+   pin, it places local `+3V3` and `GND` symbols at the chosen pins. The example has
+   them on the pins themselves; pass `stub_length: 0` for that, since the default is
+   now a 2.54 mm stub. Use
    `get_schematic_pin_locations` to find the new endpoints of the four confirmed
    unused pins and pass their coordinates to `batch_add_no_connect`.
 5. **Name signals that cross blocks.** The designer chooses which wires to replace with
    labels and what to call them. Copperpour puts `LED`, `LDR` and `MIC` labels on
    matching ends with `batch_connect_to_net` or `batch_add_schematic_net_label`.
    Matching labels on this sheet join those ends and give the net a name.
-6. **Lay out text and finish the sheet.** The designer picks Reference and Value
-   positions. Copperpour writes them through `field_placements` on
-   `edit_schematic_component` or `batch_edit_schematic_components`; there is no
-   automatic field placement. The designer chooses the frame extents, block titles,
-   page size and title block. Copperpour applies those choices with
-   `add_schematic_shapes`, `add_schematic_text`, `set_schematic_page` and
+6. **Lay out text and finish the sheet.** `autoplace_schematic_fields` previews clear
+   Reference and Value positions and writes only the ones the designer approves. In
+   this example the designer picked them, and Copperpour wrote them through
+   `field_placements` on `batch_edit_schematic_components`. The designer chooses the
+   frame extents, block titles, page size and title block. Copperpour applies those
+   choices with `add_schematic_shapes`, `add_schematic_text`, `set_schematic_page` and
    `set_schematic_title_block`. This example keeps the original page size.
 
 Splitting into labelled blocks suits this small circuit. Most circuits are more

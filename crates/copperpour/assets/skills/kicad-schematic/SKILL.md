@@ -22,6 +22,7 @@ Before any schematic work, load the required toolsets:
 load_toolset('sch_components')   # place, move, rotate, delete symbols
 load_toolset('sch_wiring')       # wires, net labels, power symbols, connections
 load_toolset('sch_analysis')     # connection validation, short and orphan checks
+load_toolset('sch_readability')  # overlap, placement and page checks, field autoplacement
 load_toolset('sch_export')       # direct ERC and rendered schematic evidence
 load_toolset('project')          # open_schematic_viewer
 ```
@@ -80,6 +81,7 @@ search the active libraries when the required part is absent or package-specific
 
 1. Search the library first: use `search_symbols` to find the correct lib_id
 2. Get pin info: use `get_symbol_info` to see pin names, numbers, and positions
+   (its y points up; see [Pin positions](#pin-positions-library-and-sheet))
 3. Place on the 1.27mm grid (KiCAD default schematic grid)
 4. Verify placement with `list_schematic_components`
 
@@ -139,12 +141,31 @@ Manufacturing metadata maps placed symbols to real orderable parts for BOM gener
 
 ### Rotation Conventions
 
-- 0 degrees: default orientation (pins left/right)
-- 90 degrees: rotated CCW (useful for vertical components)
-- 180 degrees: flipped horizontally
-- 270 degrees: rotated CW
+`rotation` turns the symbol counter-clockwise on the sheet. Rotation 0 is however
+the library drew the symbol, and the common two-pin parts differ:
 
-Power symbols: GND uses 0 (arrow points down), VCC/VDD/+3V3/+5V use 0 (arrow points up).
+| Symbol | 0 | 90 | 180 | 270 |
+|--------|---|----|-----|-----|
+| `Device:R`, `C`, `C_Polarized`, `L`, `Fuse`, `FerriteBead` | vertical, pin 1 top | horizontal, pin 1 left | vertical, pin 1 bottom | horizontal, pin 1 right |
+| `Device:LED`, `D`, `D_Zener`, `D_Schottky` | horizontal, cathode left | vertical, anode top | horizontal, anode left | vertical, cathode top |
+
+- A pull-up, divider or decoupling capacitor stands upright at 0. A series
+  resistor in a left-to-right signal needs 90.
+- An LED from a supply above to ground below needs 90. After a series resistor
+  in a left-to-right signal it needs 180, so its anode faces the resistor.
+- 180 is a half turn, not a flip. To reflect a symbol, use `mirror`.
+- For any other symbol, read its pins with `get_symbol_info` before choosing.
+
+Power symbols: at 0, GND points down and VCC/VDD/+3V3/+5V point up.
+
+### Pin positions: library and sheet
+
+`get_symbol_info` gives pin positions in the library's frame, where y points up.
+On a sheet y points down, so at rotation 0 without `mirror` a pin lands at the
+symbol's x plus the pin's x, and the symbol's y **minus** the pin's y. The GND pin
+of `Regulator_Linear:AMS1117-3.3` has library y -7.62 and sits 7.62 mm below the
+symbol on the sheet. Once a part is placed, use `get_schematic_pin_locations`: it
+returns sheet coordinates with rotation and mirroring applied.
 
 ### Spacing Guidelines
 
@@ -239,10 +260,13 @@ add_power_symbol(schematic, power_net, lib_id?, reference, pin_number, rotation?
 add_power_symbol(schematic, power_net, lib_id?, x, y, rotation?)
 ```
 
-- Name the pin with `reference` + `pin_number`. The symbol lands on that pin's
-  endpoint and, without `rotation`, faces away from the body: GND below a
-  downward pin, turned sideways on a sideways pin. A missing pin, or a
-  reference two placed symbols share, is refused and nothing is written.
+- Name the pin with `reference` + `pin_number`. The tool draws a straight stub out
+  of the pin (`stub_length`, default 2.54 mm) and puts the symbol at its end.
+  Without `rotation`, the symbol keeps its library direction (GND down, supplies
+  up) where that is clear, and otherwise faces away from the part. A blocked stub
+  is refused with `plan_blocked`; `stub_length: 0` puts the symbol on the pin
+  itself, facing away from the part, with no wire. A missing pin, or a reference
+  two placed symbols share, is refused. A refusal writes nothing.
 - Or give `x` + `y`, never both forms. Coordinates snap to the 1.27mm grid,
   like every other placer, and `rotation` defaults to 0. The response reports
   where the symbol landed.
@@ -253,7 +277,6 @@ add_power_symbol(schematic, power_net, lib_id?, x, y, rotation?)
   Value and pin role: a power output for `PWR_FLAG`, or a power input for a
   rail name. Otherwise it uses `power:<power_net>`, which must name a symbol
   in KiCad's power library. The response says which in `lib_id_source`.
-- `rotation` defaults to 0 — see Rotation Conventions above.
 - A power pin landing mid-segment on a wire gets its junction dot
   automatically, in either order: symbol onto an existing wire, or a wire
   routed across an already-placed symbol.
@@ -298,7 +321,7 @@ batch_add_power_symbol(schematic, power_net, lib_id?, pins: [{reference, pin_num
 - Pins that face the same way, end on one row and sit within `max_gap`
   (default 10.16 mm) of a neighbour are joined by a stub each (`stub_length`,
   default 2.54 mm) and a bar, with one power symbol on the bar. Other pins get
-  a symbol on their endpoint.
+  their own stub and symbol, as `add_power_symbol` draws them.
 - A group whose wires would touch another pin, wire, label or junction is not
   joined. Each of its pins gets its own symbol, and `not_joined_reason` says
   what was in the way. Move parts apart and retry if the bar matters.
@@ -367,10 +390,10 @@ Confirm the result from the reported `dnp`, or from `get_schematic_component`
 Place 100nF cap (Device:C) within 5mm of IC power pin. Connect one pin to VCC via power symbol, other pin to GND via power symbol. One cap per VCC/VDD pin.
 
 ### Pull-up Resistor
-Place resistor (Device:R) vertically. Connect one pin to the signal net via `connect_to_net`, other pin to VCC via `add_power_symbol`. Typical values: 4.7k for I2C, 10k for general.
+Place resistor (Device:R) vertically (rotation 0). Connect one pin to the signal net via `connect_to_net`, other pin to VCC via `add_power_symbol`. Typical values: 4.7k for I2C, 10k for general.
 
 ### Voltage Divider
-Two resistors in series, vertically aligned. Top to input net, middle junction to output net, bottom to GND. Use `connect_to_net` for input/output, `add_power_symbol` for GND.
+Two resistors in series, vertically aligned (rotation 0). Top to input net, middle junction to output net, bottom to GND. Use `connect_to_net` for input/output, `add_power_symbol` for GND.
 
 ### LED with Current-Limiting Resistor
 Resistor in series with LED. Connect resistor to signal/power, resistor to LED anode, LED cathode to GND. R = (Vsupply - Vf) / If. Typical: 330R for 3.3V, 470R for 5V.
@@ -404,6 +427,31 @@ Verifies that components have the expected connections. Reports:
 ### find_orphan_items
 Finds floating wires, labels, and symbols that are not connected to anything.
 
+### Readability checks
+
+The `sch_readability` toolset measures the saved drawing, so it finds collisions
+that are easy to miss in a render:
+
+- `check_schematic_overlaps`: overlapping symbols and text, and wires drawn through
+  a symbol body or text, including pin names and numbers.
+- `check_placement`: pins off the 1.27 mm grid, and pin pairs you name that should
+  share a row or column. It lists overlaps too, but `check_schematic_overlaps` is the
+  full overlap check.
+- `check_schematic_page_fit`: items outside the frame or in the title block. A null
+  `fits` means the page or some items could not be measured, not that the sheet
+  passes.
+- `autoplace_schematic_fields`: proposes clear positions for Reference and Value
+  text. Run it after wiring. It writes nothing until you call it again with the
+  preview's `revision` and the `approvals` you accept.
+- `autoplace_fields: true` on `add_schematic_component` and `batch_place_components`
+  has no preview: it writes clear Reference and Value positions with the new part.
+- `compare_schematic_layout`: scores a sheet by crossings, wire length, collisions
+  and more. For a layout-only change, save a copy first and pass it as `baseline`
+  to check that no connection changed.
+
+Read the lists of unresolved or unmeasured items too: they name what a check could
+not measure.
+
 ### Verification Workflow
 
 1. Place and wire complete functional blocks.
@@ -413,9 +461,12 @@ Finds floating wires, labels, and symbols that are not connected to anything.
 4. Run `find_shorted_nets`; reconcile each finding against the intended nets.
 5. Run `find_orphan_items` as a heuristic and corroborate its findings.
 6. Run direct KiCad ERC with `run_erc` and classify every violation.
-7. Run `render_schematic_png` with inline output and inspect the actual image.
-8. Fix findings and repeat every check invalidated by the edits.
-9. If targeting turnkey assembly / PCBA, run `check_bom_health` (or verify that assembled parts carry `MPN` and `LCSC` fields).
+7. Run `check_schematic_overlaps`, `check_placement` and `check_schematic_page_fit`.
+   For colliding Reference or Value text, preview `autoplace_schematic_fields` and
+   approve the moves you want.
+8. Run `render_schematic_png` with inline output and inspect the actual image.
+9. Fix findings and repeat every check invalidated by the edits.
+10. If targeting turnkey assembly / PCBA, run `check_bom_health` (or verify that assembled parts carry `MPN` and `LCSC` fields).
 
 ---
 

@@ -221,7 +221,7 @@ fn agents_make_claimed_evidence_executable() {
     let cases = [
         (
             "kicad-schematic-build-agent.md",
-            &["project", "sch_analysis", "sch_export"][..],
+            &["project", "sch_analysis", "sch_export", "sch_readability"][..],
             &[
                 "open_schematic_viewer",
                 "find_shorted_nets",
@@ -273,6 +273,9 @@ fn skills_define_the_same_evidence_boundary_as_their_agents() {
             &[
                 "find_shorted_nets",
                 "run_erc",
+                "check_schematic_overlaps",
+                "check_placement",
+                "check_schematic_page_fit",
                 "render_schematic_png",
                 "label-inclusive",
                 "page-boundary",
