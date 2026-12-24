@@ -172,7 +172,7 @@ saving its settings first so a client save cannot race the profile update.
 | --- | --- | --- |
 | [Codex](https://learn.chatgpt.com/docs/extend/mcp) | Linux, macOS, Windows | `~/.codex/config.toml`, or `config.toml` in `CODEX_HOME` |
 | [Claude Code](https://code.claude.com/docs/en/mcp#user-scope) | Linux, macOS, Windows | `~/.claude.json`, or `.claude.json` in `CLAUDE_CONFIG_DIR` |
-| [Claude Desktop](docs/CLAUDE_DESKTOP_EXTENSION.md) | Linux, macOS, Windows | `claude_desktop_config.json` in the [Claude Desktop folder](#setup-with-claude-desktop); the `.mcpb` extension is recommended |
+| [Claude Desktop](docs/CLAUDE_DESKTOP_EXTENSION.md) | Linux, macOS, Windows | `claude_desktop_config.json` in the [Claude Desktop folder](#claude-desktop-manual-fallback); the `.mcpb` extension is recommended |
 | [Cursor](https://cursor.com/docs/mcp) | Linux, macOS, Windows | `~/.cursor/mcp.json` |
 | [Antigravity](https://antigravity.google/docs/mcp) | Linux, macOS, Windows | `~/.gemini/config/mcp_config.json` |
 
@@ -202,6 +202,7 @@ runs the `x86_64` or `aarch64` server beside it, so the path is identical on
 both architectures. macOS places its universal binary directly at
 `bin/copperpour`.
 
+<a id="claude-desktop-manual-fallback"></a>
 **Claude Desktop (manual fallback)**: if you prefer manual registration or your
 Linux Claude Desktop build does not support `.mcpb` installs, add the entry below to
 `claude_desktop_config.json` (`%APPDATA%\Claude\` on Windows,
