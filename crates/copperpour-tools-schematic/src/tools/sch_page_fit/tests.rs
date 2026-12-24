@@ -1,6 +1,6 @@
 use super::*;
 use crate::mcp::handler::McpHandler;
-use crate::test_support::{body_of, served_call};
+use crate::test_support::{body_of, read_fixture, served_call};
 use crate::tools::{ServerConfig, sch_analysis::legacy_overlaps};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
@@ -12,6 +12,7 @@ const UNMARKED: &str = "page_fit_custom_unmarked.kicad_wks";
 const COVERAGE: &str = "schematic_page_fit_coverage_kicad10.kicad_sch";
 const GATE: &str = "wire_end_junctions_kicad10.kicad_sch";
 const PIN_SHAPES: &str = "schematic_page_fit_pin_shapes_kicad10.kicad_sch";
+const DNP: &str = "schematic_page_fit_dnp_kicad10.kicad_sch";
 const U1: &str = "f4efd464-4a35-4257-8991-7a46a28929dd";
 
 struct Sheet {
@@ -1323,4 +1324,195 @@ async fn pin_alternates_measure_shown_name_and_decorated_style_and_refuse_invali
             .any(|u| u["reason"] == "pin_decoration_not_measured"),
         "{body}"
     );
+}
+
+/// Two opposite corners of KiCad's X over each symbol, by reference and unit. KiCad 10.0.9
+/// plots in schematic_page_fit_kicad10.README.md.
+const DNP_INK: [(&str, u32, [f64; 4]); 11] = [
+    ("R1", 1, [49.1998, 47.2185, 52.4002, 54.3815]),
+    ("R2", 1, [72.6185, 49.3827, 79.7815, 52.2173]),
+    ("L1", 1, [101.1047, 47.2693, 102.7276, 54.3307]),
+    ("D1", 1, [120.7515, 48.9001, 130.0735, 53.5889]),
+    ("Q1", 1, [148.1073, 46.3549, 158.7247, 55.2451]),
+    ("Q2", 1, [173.3549, 44.4753, 182.2451, 55.0927]),
+    ("J1", 1, [46.9645, 96.9315, 54.6355, 108.8085]),
+    ("J2", 1, [72.3645, 96.9315, 80.0355, 108.8085]),
+    ("U1", 1, [94.7165, 95.8901, 108.4835, 107.3099]),
+    ("U1", 2, [120.1165, 95.8901, 133.8835, 107.3099]),
+    ("U1", 3, [148.6027, 95.2753, 151.1173, 107.9247]),
+];
+
+/// The strokes over every symbol of a saved sheet, by reference and unit.
+fn dnp_strokes(source: &str) -> BTreeMap<(String, u32), Option<Cross>> {
+    let tree = parse_sexp(source).unwrap();
+    let library = tree.find("lib_symbols").unwrap().find_all("symbol");
+    tree.find_all("symbol")
+        .into_iter()
+        .map(|symbol| {
+            let instance = symbol_instance(symbol).unwrap();
+            let lib = find_lib_symbol(&library, &instance).unwrap();
+            let parts = symbol_parts_for_body_style(lib, instance.unit, 1);
+            let strokes = dnp_marker(&parts, instance.pin_transform());
+            ((instance.reference, instance.unit), strokes)
+        })
+        .collect()
+}
+
+fn assert_cross(strokes: Option<Cross>, [x1, y1, x2, y2]: [f64; 4], case: &str) {
+    let strokes = strokes.unwrap_or_else(|| panic!("{case}: not measured"));
+    let expected = [((x1, y1), (x2, y2)), ((x2, y1), (x1, y2))];
+    for ((a, b), (c, d)) in strokes.into_iter().zip(expected) {
+        for (actual, expected) in [(a.0, c.0), (a.1, c.1), (b.0, d.0), (b.1, d.1)] {
+            assert!(
+                (actual - expected).abs() < 1e-3,
+                "{case}: {actual} vs {expected}"
+            );
+        }
+    }
+}
+
+/// The fixture with one more drawing in the body of the embedded `Device:R`.
+fn resistor_with(drawing: &str) -> String {
+    let body = "(symbol \"R_0_1\"";
+    let source = read_fixture(DNP);
+    assert_eq!(source.matches(body).count(), 1);
+    source.replace(body, &format!("{body} {drawing}"))
+}
+
+/// The fixture with both pins of the embedded `Device:R` changed.
+fn resistor_with_pins(kind: &str) -> String {
+    let source = read_fixture(DNP);
+    let start = source.find("(symbol \"R_1_1\"").unwrap();
+    let (before, after) = source.split_at(start);
+    format!(
+        "{before}{}",
+        after.replacen("(pin passive line", &format!("(pin {kind}"), 2)
+    )
+}
+
+#[test]
+fn the_cross_over_each_dnp_symbol_matches_the_kicad_plot() {
+    let strokes = dnp_strokes(&read_fixture(DNP));
+    assert_eq!(strokes.len(), DNP_INK.len());
+    for (reference, unit, ink) in DNP_INK {
+        let case = format!("{reference} unit {unit}");
+        assert_cross(strokes[&(reference.to_owned(), unit)], ink, &case);
+    }
+}
+
+// The edits and corners are in the last table of schematic_page_fit_kicad10.README.md.
+#[test]
+fn the_dnp_cross_counts_what_kicad_counts_towards_the_body() {
+    let r1 = |source: &str| dnp_strokes(source)[&("R1".to_owned(), 1)];
+    let rectangle = |private: &str| {
+        resistor_with(&format!(
+            "(rectangle {private} (start -5 -5) (end 5 5) \
+             (stroke (width 0) (type default)) (fill (type none)))"
+        ))
+    };
+    assert_cross(r1(&rectangle("")), [45.8, 45.8, 55.8, 55.8], "zero width");
+    assert_cross(r1(&rectangle("private")), DNP_INK[0].2, "private");
+    for (fill, bottom) in [("none", 57.7145), ("background", 61.7145)] {
+        let arc = resistor_with(&format!(
+            "(arc (start -3 -6) (mid 0 -5) (end 3 -6) \
+             (stroke (width 0) (type default)) (fill (type {fill})))"
+        ));
+        assert_cross(r1(&arc), [47.3428, 47.2185, 54.2572, bottom], fill);
+    }
+    for kind in ["no_connect line", "free line"] {
+        let ink = [49.3141, 47.4471, 52.2859, 54.1529];
+        assert_cross(r1(&resistor_with_pins(kind)), ink, kind);
+    }
+    let hidden = resistor_with_pins("passive line (hide yes)");
+    let ink = [49.657, 48.133, 51.943, 53.467];
+    assert_cross(r1(&hidden), ink, "hidden pins");
+}
+
+/// KiCad sizes the X from the library pins, so a selected alternate does not move it: 10.0.9
+/// plots the same X with these alternates selected, with all of them `no_connect`, and with none.
+#[tokio::test]
+async fn a_selected_pin_alternate_does_not_move_the_dnp_cross() {
+    let source = read_fixture("pin_alternates_kicad10.kicad_sch");
+    assert_eq!(source.matches("(dnp no)").count(), 1);
+    let source = source.replace("(dnp no)", "(dnp yes)");
+    let ink = [43.9165, 45.0901, 57.6835, 56.5099];
+    assert_cross(dnp_strokes(&source)[&("U1".to_owned(), 1)], ink, "U1");
+    let sheet = Sheet::new("pin_alternates_kicad10.kicad_sch").await;
+    fs::write(&sheet.path, source).unwrap();
+    assert_complete(&sheet.report().await, 1, true);
+}
+
+#[tokio::test]
+async fn a_dnp_cross_can_overflow_the_frame_or_enter_the_title_block_alone() {
+    for (dx, dy, left, intrusion) in [
+        (0.0, 0.0, 0.0, false),
+        (-37.3, 0.0, 0.3288, false),
+        (124.5, 111.8, 0.0, true),
+        (124.3998, 111.4185, 0.0, false),
+    ] {
+        let sheet = Sheet::new(DNP).await;
+        if dx != 0.0 {
+            let region = json!({
+                "include": "all", "x1": 44, "y1": 44, "x2": 65, "y2": 58, "dx": dx, "dy": dy
+            });
+            let moved = sheet.setup("move_region", region).await;
+            assert_eq!(moved["moved"], json!(["R1"]));
+        }
+        let body = sheet.report().await;
+        let fits = left == 0.0 && !intrusion;
+        assert_complete(&body, 11, fits);
+        let rows = body["findings"].as_array().unwrap();
+        assert_eq!(rows.len(), usize::from(!fits), "{body}");
+        if !fits {
+            assert_eq!(rows[0]["title_block_intrusion"], intrusion);
+            near(&rows[0]["frame_overflow_mm"]["left"], left);
+            for side in ["top", "right", "bottom"] {
+                assert_eq!(rows[0]["frame_overflow_mm"][side], 0.0, "{body}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_dnp_symbol_whose_cross_is_not_known_stays_unmeasured() {
+    let missing = "dnp_marker_not_measured";
+    let text = r#"(text "A" (at 0 0 0) (effects (font (size 1.27 1.27))))"#;
+    let bezier = "(bezier (pts (xy 0 0) (xy 0 1) (xy 1 1) (xy 1 0)) \
+                  (stroke (width 0) (type default)) (fill (type none)))";
+    let placement = "(reference \"R1\")\n\t\t\t\t\t(unit 1)";
+    let source = read_fixture(DNP);
+    assert_eq!(source.matches(placement).count(), 1);
+    let other_unit = source.replace(placement, "(reference \"R1\") (unit 2)");
+    for (source, symbols) in [
+        (resistor_with(text), 2),
+        (resistor_with(bezier), 2),
+        (resistor_with_pins("passive inverted"), 2),
+        (other_unit, 1),
+    ] {
+        let sheet = Sheet::new(DNP).await;
+        fs::write(&sheet.path, source).unwrap();
+        let body = sheet.report().await;
+        assert_eq!(body["fits"], Value::Null, "{body}");
+        let rows = body["unmeasured"].as_array().unwrap();
+        assert_eq!(rows.len(), symbols, "{body}");
+        for row in rows {
+            let reasons = row["reasons"].as_array();
+            assert!(
+                row["reason"] == missing || reasons.is_some_and(|r| r.contains(&json!(missing))),
+                "{body}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn block_order_previews_still_refuse_dnp_symbols() {
+    let sheet = Sheet::new(DNP).await;
+    let (_, tree) = read_schematic(&sheet.path).unwrap();
+    let library = tree.find("lib_symbols").unwrap().find_all("symbol");
+    let page = SheetBounds::new(&sheet.path, &tree).unwrap();
+    for symbol in tree.find_all("symbol") {
+        let refusal = page.item(symbol, &library).unwrap_err();
+        assert_eq!(refusal, "dnp_marker_not_measured");
+    }
 }

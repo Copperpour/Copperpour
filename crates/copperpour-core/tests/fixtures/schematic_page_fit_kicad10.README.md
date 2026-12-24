@@ -1,10 +1,10 @@
 # Drawing-area fixtures for schematic page fit
 
 These sheets back the proposed read-only check for content outside a schematic's drawing
-frame or inside its title block. Except for the pin shapes sheet, described in its own
-section, each `schematic_page_fit_*_kicad10.kicad_sch` sheet was drawn by tool calls, not
-by hand (`create_schematic`, `add_schematic_text`, `add_wire`, `add_schematic_component`,
-`add_schematic_net_label`, `add_no_connect`), then resaved with
+frame or inside its title block. Except for the pin shapes and DNP sheets, described in
+their own sections, each `schematic_page_fit_*_kicad10.kicad_sch` sheet was drawn by
+tool calls, not by hand (`create_schematic`, `add_schematic_text`, `add_wire`,
+`add_schematic_component`, `add_schematic_net_label`, `add_no_connect`), then resaved with
 `kicad-cli sch upgrade --force` (KiCad 10.0.8), so each carries `(generator "eeschema")`
 and `(version 20260306)`. The resave kept every item, UUID, coordinate and property; it
 added KiCad's default fields, R1's pin UUIDs and wrote R1's instance under the project
@@ -172,3 +172,49 @@ reflections:
 | `1800` | `left` | `0°` | `(-0.6905, +1.0029, -5.7245, -0.2212)` |
 | `2700` | `right` | `0°` | `(-0.6905, +1.0029, +0.4025, +5.9058)` |
 | `2700` | `left bottom` | `270° + mirror y` | `(-5.9059, -0.4026, +0.0524, +1.7458)` |
+
+## `schematic_page_fit_dnp_kicad10.kicad_sch`
+
+A4 landscape with stock KiCad symbols, placed with `add_schematic_component`, marked
+do-not-populate with `batch_edit_schematic_components` and resaved with
+`kicad-cli sch upgrade --force` (KiCad 10.0.9). KiCad draws an X over each one, in a
+0.4572 mm line with round ends.
+
+Plotted with KiCad 10.0.9 using `kicad-cli sch export svg --exclude-drawing-sheet`. One
+stroke of the X joins these two corners and the other joins the opposite two. All
+distances are in millimetres.
+
+| Symbol | Placement | X centreline corners |
+| --- | --- | --- |
+| R1 `Device:R` | 0° | (49.1998, 47.2185) to (52.4002, 54.3815) |
+| R2 `Device:R` | 90° | (72.6185, 49.3827) to (79.7815, 52.2173) |
+| L1 `Device:L` | 0° | (101.1047, 47.2693) to (102.7276, 54.3307) |
+| D1 `Device:LED` | 0° | (120.7515, 48.9001) to (130.0735, 53.5889) |
+| Q1 `2N7002` | 0° | (148.1073, 46.3549) to (158.7247, 55.2451) |
+| Q2 `2N7002` | 90° | (173.3549, 44.4753) to (182.2451, 55.0927) |
+| J1 `Conn_01x04` | 0° | (46.9645, 96.9315) to (54.6355, 108.8085) |
+| J2 `Conn_01x04` | mirrored about y | (72.3645, 96.9315) to (80.0355, 108.8085) |
+| U1 `LM358` unit 1 | 0° | (94.7165, 95.8901) to (108.4835, 107.3099) |
+| U1 unit 2 | 0° | (120.1165, 95.8901) to (133.8835, 107.3099) |
+| U1 unit 3, pins only | 0° | (148.6027, 95.2753) to (151.1173, 107.9247) |
+
+The sheet fits. Each row below moves only R1, with `move_region` on a fresh copy. The
+left frame is at x = 12 and the title block's corner at (177.0022, 166.0072).
+
+| dx, dy | SVG measurement | Expected result |
+| --- | --- | --- |
+| −37.3, 0 | The X starts at x = 11.8998 and its round end reaches 11.6712. | Left overflow 0.3288. |
+| 124.5, 111.8 | The X ends at (176.9002, 166.1815), 0.1020 from the title block. | Only the X enters the title block. |
+| 124.3998, 111.4185 | The X ends at (176.8, 165.8), 0.2895 from the corner. | The bounding box overlaps but the ink clears it. |
+
+Editing the embedded `Device:R` in a copy shows what KiCad counts towards R1's X:
+
+| Edit | X centreline corners |
+| --- | --- |
+| an extra rectangle, ±5 mm, line width 0 | (45.8, 45.8) to (55.8, 55.8) |
+| the same rectangle marked `private` | unchanged |
+| an unfilled arc, (−3, −6) through (0, −5) to (3, −6), line width 0 | (47.3428, 47.2185) to (54.2572, 57.7145) |
+| the same arc filled, which counts its centre at (0, −10) | (47.3428, 47.2185) to (54.2572, 61.7145) |
+| both pins of type `no_connect`, or both `free` | (49.3141, 47.4471) to (52.2859, 54.1529) |
+| both pins hidden | (49.657, 48.133) to (51.943, 53.467) |
+| an extra text `ABCDEFGH` at the centre | (45.3633, 47.2185) to (56.2368, 54.3815) |

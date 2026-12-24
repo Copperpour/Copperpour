@@ -765,6 +765,14 @@ pub(super) fn saved_shape_bounds(node: &SexpNode) -> Option<SymbolBounds> {
     SavedGeometry::read(node).ok()?.bounds()
 }
 
+/// The centre of the circle a saved arc lies on.
+pub(super) fn saved_arc_center(node: &SexpNode) -> Option<Point> {
+    match SavedGeometry::read(node).ok()? {
+        SavedGeometry::Arc(a, m, b) => body_arc(a, m, b).map(|(_, center)| center),
+        _ => None,
+    }
+}
+
 enum BodyRegion {
     RoundedBox {
         core: SymbolBounds,
