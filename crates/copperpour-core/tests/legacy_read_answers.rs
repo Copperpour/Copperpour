@@ -119,7 +119,12 @@ fn overlap_kinds(answer: &Value) -> Vec<&str> {
         .unwrap()
         .iter()
         .map(|overlap| overlap["type"].as_str().unwrap())
-        .filter(|kind| !matches!(*kind, "field_own_body_overlap" | "field_own_pin_overlap"))
+        .filter(|kind| {
+            !matches!(
+                *kind,
+                "field_own_body_overlap" | "field_own_pin_overlap" | "pin_text_overlap"
+            )
+        })
         .collect()
 }
 

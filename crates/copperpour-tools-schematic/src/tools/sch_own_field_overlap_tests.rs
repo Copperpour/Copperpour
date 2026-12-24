@@ -134,6 +134,93 @@ async fn own_pin_is_the_mirrored_number_not_the_pin_on_the_unmirrored_side() {
     assert_eq!(placement["field_own_overlap_unresolved"], json!([]));
 }
 
+/// A Value laid over other symbols' pin text on `power_rows_kicad10`: `U1`'s
+/// pin 34 leaves its right side along y = 88.9.
+#[tokio::test]
+async fn text_over_a_pin_number_or_an_outside_pin_name_is_reported() {
+    const ROWS: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/power_rows_kicad10.kicad_sch");
+    const ANCHOR: &str = "(at 175.895 142.24 0)";
+    const U1: &str = r#"(symbol "MCU_ST_STM32F1:STM32F103C8Tx""#;
+    let on_pin_text = |body: &Value| {
+        findings(body)
+            .iter()
+            .filter(|f| f["type"] == "pin_text_overlap")
+            .map(|f| {
+                assert_eq!(f["a"]["reference"], "C4", "{f}");
+                assert_eq!(f["b"]["reference"], "U1", "{f}");
+                assert!(f["bounds_a"]["x_min"].is_f64(), "{f}");
+                assert!(f["bounds_b"]["x_min"].is_f64(), "{f}");
+                (
+                    f["b"]["pin_number"].as_str().unwrap().to_owned(),
+                    f["b"]["role"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ROWS.matches(ANCHOR).count(), 1);
+    assert_eq!(on_pin_text(&served_overlaps(ROWS.as_bytes()).await), []);
+
+    let number = ROWS.replace(ANCHOR, "(at 117.2 88.2 0)");
+    let body = served_overlaps(number.as_bytes()).await;
+    assert_eq!(on_pin_text(&body), [("34".into(), "number".into())]);
+    let placement =
+        call_saved_sheet_tool("check_placement", number.as_bytes(), &mut json!({})).await;
+    let placement: Value =
+        serde_json::from_str(placement["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(placement["overlaps"], body["overlaps"]);
+    assert_eq!(
+        placement["pin_text_unresolved"],
+        body["pin_text_unresolved"]
+    );
+
+    // Names inside the body belong to the finding for the body.
+    let name = ROWS.replace(ANCHOR, "(at 112.5 88.9 0)");
+    let body = served_overlaps(name.as_bytes()).await;
+    assert_eq!(on_pin_text(&body), []);
+    assert!(
+        findings(&body)
+            .iter()
+            .any(|f| f["a"]["reference"] == "C4" && f["b"]["kind"] == "symbol_body"),
+        "{body}"
+    );
+
+    // With no name offset KiCad draws names along the pins, outside the body.
+    // Pin 8 leaves the bottom along x = 104.14.
+    for (anchor, pin) in [("(at 117.2 88.2 0)", "34"), ("(at 102.5 128.5 0)", "8")] {
+        let outside =
+            ROWS.replace(ANCHOR, anchor)
+                .replacen(U1, &format!("{U1} (pin_names (offset 0))"), 1);
+        let body = served_overlaps(outside.as_bytes()).await;
+        assert!(
+            on_pin_text(&body).contains(&(pin.into(), "name".into())),
+            "{body}"
+        );
+    }
+}
+
+/// Pin 5 of the op-amp `U3` leaves its slanted side, so its number is outside
+/// the triangle but inside the triangle's box.
+#[tokio::test]
+async fn text_over_a_number_beside_a_slanted_body_is_reported() {
+    const SHEET: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/pin_net_names_kicad10.kicad_sch");
+    const ANCHOR: &str = "(at 166.37 168.91 0)";
+    assert_eq!(SHEET.matches(ANCHOR).count(), 1);
+    let source = SHEET.replace(ANCHOR, "(at 166 177.165 0)");
+    let body = served_overlaps(source.as_bytes()).await;
+    assert!(
+        findings(&body)
+            .iter()
+            .any(|f| f["type"] == "pin_text_overlap"
+                && f["a"]["field"] == "Value"
+                && f["b"]["reference"] == "U3"
+                && f["b"]["pin_number"] == "5"
+                && f["b"]["role"] == "number"),
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn own_pin_uses_saved_rotation_as_well_as_mirror() {
     let rotated = PIN

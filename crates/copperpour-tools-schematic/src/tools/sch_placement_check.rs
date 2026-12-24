@@ -298,6 +298,12 @@ fn check_placement(path: &Path, pairs: &[AlignmentPair]) -> Result<Value, CallTo
     }
     let (mut overlaps, bounds_resolved, bounds_unresolved) =
         overlap_findings(&tree, &wires, OVERLAP_TOLERANCE);
+    let pin_text = super::sch_analysis::pin_text_findings(&tree, &wires);
+    overlaps.extend(pin_text.findings);
+    overlaps.extend(super::sch_analysis::text_on_pin_text_findings(
+        &tree,
+        &pin_text.runs,
+    ));
     let own_fields = super::sch_analysis::own_field_findings(&tree);
     overlaps.extend(own_fields.findings);
     let notes = super::sch_analysis::note_findings(&tree, &wires);
@@ -315,6 +321,7 @@ fn check_placement(path: &Path, pairs: &[AlignmentPair]) -> Result<Value, CallTo
         "overlaps": overlaps,
         "bounds_resolved": bounds_resolved,
         "bounds_unresolved": bounds_unresolved,
+        "pin_text_unresolved": pin_text.unresolved,
         "field_own_overlap_unresolved": own_fields.unresolved,
         "notes_unresolved": notes.unresolved,
     }))

@@ -41,7 +41,8 @@ fn overlap_tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
              wires crossing label text or visible power symbol Value text (`wire_label_overlap`), \
              wires crossing visible Reference or Value text on ordinary symbols \
              (`wire_field_overlap`), wires crossing a drawn pin name or number \
-             (`wire_pin_text_overlap`), and visible Reference/Value text overlapping its own \
+             (`wire_pin_text_overlap`), label or field text over a drawn pin number or a pin \
+             name outside the body (`pin_text_overlap`), and visible Reference/Value text overlapping its own \
              body (`field_own_body_overlap`) or pin stroke (`field_own_pin_overlap`). \
              Reports any symbol whose embedded \
              geometry could not be resolved and used the origin fallback instead, and in \

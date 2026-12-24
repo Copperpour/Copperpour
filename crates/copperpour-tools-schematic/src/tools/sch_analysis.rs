@@ -1377,6 +1377,7 @@ pub(super) async fn handle_check_overlaps(
     let (mut all, bounds_resolved, bounds_unresolved) = overlap_findings(&tree, &wires, tol);
     let pin_text = pin_text_findings(&tree, &wires);
     all.extend(pin_text.findings);
+    all.extend(text_on_pin_text_findings(&tree, &pin_text.runs));
     let own_fields = own_field_findings(&tree);
     all.extend(own_fields.findings);
     let notes = note_findings(&tree, &wires);
@@ -1441,10 +1442,12 @@ pub(super) fn pin_symbol_shortens_stem(style: &str) -> bool {
     matches!(style, "inverted" | "inverted_clock" | "edge_clock_high")
 }
 
-/// Wires entering a drawn pin name or number (#842), and the symbols whose
-/// pin text could not all be measured, with why.
+/// Wires entering a drawn pin name or number (#842), the text they were
+/// checked against, and the symbols whose pin text could not all be measured,
+/// with why.
 pub(super) struct PinTextFindings {
     pub findings: Vec<serde_json::Value>,
+    pub runs: Vec<PlacedPinText>,
     pub unresolved: Vec<serde_json::Value>,
 }
 
@@ -1462,7 +1465,7 @@ pub(super) fn legacy_overlaps(body: &serde_json::Value) -> Vec<&serde_json::Valu
         .filter(|overlap| {
             !matches!(
                 overlap["type"].as_str(),
-                Some("field_own_body_overlap" | "field_own_pin_overlap")
+                Some("field_own_body_overlap" | "field_own_pin_overlap" | "pin_text_overlap")
             )
         })
         .collect()
@@ -1833,13 +1836,114 @@ pub(super) fn pin_text_findings(
     tree: &copperpour_sexp::SexpNode,
     wires: &[Wire],
 ) -> PinTextFindings {
+    let (runs, unresolved) = pin_text_runs(tree);
+    let mut findings = Vec::new();
+    for wire in wires {
+        let [from, to] = wire.ends();
+        if from == to {
+            continue;
+        }
+        for pin in &runs {
+            if pin.text.run.segment_enters(from, to) {
+                findings.push(json!({
+                    "type": "wire_pin_text_overlap",
+                    "a": wire_json(wire),
+                    "b": pin.json(),
+                    "bounds_b": pin.bounds_json()
+                }));
+            }
+        }
+    }
+    PinTextFindings {
+        findings,
+        runs,
+        unresolved,
+    }
+}
+
+/// `pin_text_overlap` findings: label or field text over a drawn pin number,
+/// or over a pin name drawn outside its symbol's body. A name inside the body
+/// is left to the findings for text over that body. Drawing diagnostics only,
+/// as [`own_field_findings`].
+pub(super) fn text_on_pin_text_findings(
+    tree: &copperpour_sexp::SexpNode,
+    runs: &[PlacedPinText],
+) -> Vec<serde_json::Value> {
+    let texts = text_extents(tree);
+    let mut findings = Vec::new();
+    for pin in runs.iter().filter(|pin| !pin.inside_body) {
+        for text in &texts {
+            if text.run.interiors_intersect(pin.text.run) {
+                findings.push(json!({
+                    "type": "pin_text_overlap",
+                    "a": text_json(text),
+                    "b": pin.json(),
+                    "bounds_a": bounds_json(text.reported_run()),
+                    "bounds_b": pin.bounds_json()
+                }));
+            }
+        }
+    }
+    findings
+}
+
+/// One drawn pin name or number of a placed symbol.
+pub(super) struct PlacedPinText {
+    instance: SymbolInstance,
+    pub text: copperpour_sexp::text_bounds::PinText,
+    pin_uuid: Option<String>,
+    /// A name whose middle is in its own symbol's body. A name drawn along the
+    /// pin can still reach a little way into it. Never a number: a pin on an
+    /// op-amp's slanted side has its number inside the body's box.
+    pub inside_body: bool,
+}
+
+impl PlacedPinText {
+    fn json(&self) -> serde_json::Value {
+        let round = copperpour_sexp::geometry::round6;
+        json!({
+            "kind": "pin_text",
+            "reference": self.instance.reference,
+            "unit": self.instance.unit,
+            "symbol_uuid": self.instance.uuid,
+            "pin_number": self.text.number,
+            "pin_uuid": self.pin_uuid,
+            "tip_x": round(self.text.tip.0),
+            "tip_y": round(self.text.tip.1),
+            "role": self.text.role.as_str(),
+            "text": self.text.text
+        })
+    }
+
+    fn bounds_json(&self) -> serde_json::Value {
+        let round = copperpour_sexp::geometry::round6;
+        let run = self.text.run;
+        json!({
+            "x_min": round(run.min_x),
+            "y_min": round(run.min_y),
+            "x_max": round(run.max_x),
+            "y_max": round(run.max_y)
+        })
+    }
+}
+
+fn centred_in(run: SymbolBounds, body: SymbolBounds) -> bool {
+    let (x, y) = ((run.min_x + run.max_x) / 2.0, (run.min_y + run.max_y) / 2.0);
+    (body.min_x..=body.max_x).contains(&x) && (body.min_y..=body.max_y).contains(&y)
+}
+
+/// Every measured pin name and number the sheet draws, and the symbols whose
+/// pin text could not all be measured, with why.
+pub(super) fn pin_text_runs(
+    tree: &copperpour_sexp::SexpNode,
+) -> (Vec<PlacedPinText>, Vec<serde_json::Value>) {
     use copperpour_sexp::schematic::{lib_pin_nodes_for_body_style, parse_lib_pin};
-    use copperpour_sexp::text_bounds::{PinNameChoice, PinText, pin_text_bounds};
+    use copperpour_sexp::text_bounds::{PinNameChoice, PinTextRole, pin_text_bounds};
     let lib_symbols = tree
         .find("lib_symbols")
         .map(|node| node.find_all("symbol"))
         .unwrap_or_default();
-    let mut runs: Vec<(SymbolInstance, PinText, Option<String>)> = Vec::new();
+    let mut runs = Vec::new();
     let mut unresolved = Vec::new();
     for node in tree.find_all("symbol") {
         let Some(instance) = copperpour_sexp::schematic::symbol_instance(node) else {
@@ -1876,6 +1980,7 @@ pub(super) fn pin_text_findings(
                 {
                     *drawn.entry(pin.number).or_default() += 1;
                 }
+                let body = symbol_geometry_for_instance(lib, &instance).and_then(|g| g.body);
                 let choice = move |number: &str| {
                     Some(
                         alternates
@@ -1898,7 +2003,13 @@ pub(super) fn pin_text_findings(
                                 .then(|| pin_uuids.get(text.number.as_str()))
                                 .flatten()
                                 .map(|uuid| uuid.to_string());
-                            runs.push((instance.clone(), text, uuid));
+                            runs.push(PlacedPinText {
+                                instance: instance.clone(),
+                                inside_body: text.role == PinTextRole::Name
+                                    && body.is_some_and(|b| centred_in(text.run, b)),
+                                text,
+                                pin_uuid: uuid,
+                            });
                         }
                         Err(reason) => {
                             reasons.insert(reason);
@@ -1916,44 +2027,7 @@ pub(super) fn pin_text_findings(
             }));
         }
     }
-    let round = copperpour_sexp::geometry::round6;
-    let mut findings = Vec::new();
-    for wire in wires {
-        let [from, to] = wire.ends();
-        if from == to {
-            continue;
-        }
-        for (instance, text, pin_uuid) in &runs {
-            if text.run.segment_enters(from, to) {
-                findings.push(json!({
-                    "type": "wire_pin_text_overlap",
-                    "a": wire_json(wire),
-                    "b": {
-                        "kind": "pin_text",
-                        "reference": instance.reference,
-                        "unit": instance.unit,
-                        "symbol_uuid": instance.uuid,
-                        "pin_number": text.number,
-                        "pin_uuid": pin_uuid,
-                        "tip_x": round(text.tip.0),
-                        "tip_y": round(text.tip.1),
-                        "role": text.role.as_str(),
-                        "text": text.text
-                    },
-                    "bounds_b": {
-                        "x_min": round(text.run.min_x),
-                        "y_min": round(text.run.min_y),
-                        "x_max": round(text.run.max_x),
-                        "y_max": round(text.run.max_y)
-                    }
-                }));
-            }
-        }
-    }
-    PinTextFindings {
-        findings,
-        unresolved,
-    }
+    (runs, unresolved)
 }
 
 fn schematic_overlaps(
