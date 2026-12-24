@@ -3,6 +3,28 @@
 Copperpour uses direct KiCad file editing, KiCad IPC, and `kicad-cli`. The correct
 path depends on the operation and whether KiCad currently owns the document.
 
+## Supported KiCad versions
+
+Copperpour supports KiCad 10 and, from 0.22.0, KiCad 11. KiCad 11.0.0 is not released
+yet. Support is tested by hand against `11.0.0-rc1` on Linux, and CI runs KiCad 10 only.
+
+These features depend on the version:
+
+| Feature | KiCad 10 | KiCad 11 |
+|---|---|---|
+| [Live schematic navigation](TROUBLESHOOTING.md#live-schematic-navigation-on-kicad-10-schematic_editor_document_identity) | Not available | Available |
+| Paper size of an open board in `get_board_info` | Read from the saved file | Read from the editor |
+| Layer colors in `get_board_stackup` | Not reported | Reported |
+| KiCad's own Specctra export (opt-in with `native_bridge_mode`) | Through the plugin's native bridge | Over IPC, with no plugin or setting |
+| Plots and renders of a child sheet | Plotted directly | Plotted from the project root |
+| BOM and netlist export from a child sheet | Exported | Refused, naming the project root to use |
+| Merge and split check of `rename_schematic_net_label` | KiCad 10's net joins | KiCad 11's net joins |
+
+Schematic items are edited in the saved file on both versions.
+
+Known KiCad 11 problems have the
+[`KiCad 11` label](https://github.com/Copperpour/Copperpour/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22KiCad%2011%22).
+
 ## Schematic File Editing
 
 Schematic handlers under `crates/copperpour-tools-schematic/src/tools/sch_*.rs` operate on

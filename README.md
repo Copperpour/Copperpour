@@ -1,24 +1,24 @@
 <a name="top"></a>
 
 <p align="center">
-  <img src="docs/assets/copperpour-banner.svg" alt="Copperpour - AI-assisted PCB design for KiCad 10" width="100%">
+  <img src="docs/assets/copperpour-banner.svg" alt="Copperpour - AI-assisted PCB design for KiCad 10 and 11" width="100%">
 </p>
 
 <h1 align="center">Copperpour</h1>
 
 <p align="center">
-  AI-assisted PCB design in KiCad 10, from schematics to manufacturing files.
+  AI-assisted PCB design in KiCad 10 and 11, from schematics to manufacturing files.
 </p>
 
 <p align="center">
   <a href="https://github.com/Copperpour/Copperpour/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Copperpour/Copperpour/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI status on main"></a>
   <a href="https://github.com/Copperpour/Copperpour/releases/latest"><img src="https://img.shields.io/github/v/release/Copperpour/Copperpour?style=flat-square&amp;label=release&amp;color=B87333" alt="Latest release"></a>
-  <a href="#requirements"><img src="https://img.shields.io/badge/KiCad-10-314CB0?style=flat-square" alt="Requires KiCad 10"></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/KiCad-10%20%7C%2011-314CB0?style=flat-square" alt="Requires KiCad 10 or 11"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-B87333?style=flat-square" alt="License: AGPL-3.0-only"></a>
 </p>
 
-**AI-assisted PCB design for KiCad 10.** Copperpour is a native KiCad plugin — a single
-Rust binary — that lets Claude and other AI assistants design schematics and PCBs
+**AI-assisted PCB design for KiCad 10 and 11.** Copperpour is a native KiCad plugin — a
+single Rust binary — that lets Claude and other AI assistants design schematics and PCBs
 through the [Model Context Protocol](https://modelcontextprotocol.io) (MCP).
 
 **327 tools across 33 on-demand toolsets.** Schematic capture, PCB layout and
@@ -45,7 +45,7 @@ source in October 2026, and Konnect was the successor to
 
 - **One binary.** A single static Rust binary, a ~9 MB download, with no Node.js,
   Python or bindings to install. A tool call is a function call.
-- **KiCad's IPC API.** Board edits go through KiCad 10's official IPC API in real
+- **KiCad's IPC API.** Board edits go through KiCad's official IPC API in real
   time, with KiCad's own undo/redo, not the SWIG bindings KiCad is deprecating.
 - **Safe schematic writes.** Its own S-expression engine edits `.kicad_sch` files
   with revision-checked atomic writes.
@@ -83,7 +83,7 @@ Copperpour Settings or run `copperpour status --check-update`; see
 | Layer | Mechanism |
 |-------|-----------|
 | Schematic editing | Direct `.kicad_sch` S-expression editing with atomic writes (no KiCad required) |
-| PCB editing | KiCad 10 IPC API (NNG + protobuf) — real-time and undo-aware; single-footprint placement has a safe headless fallback |
+| PCB editing | KiCad IPC API (NNG + protobuf) — real-time and undo-aware; single-footprint placement has a safe headless fallback |
 | Specctra routing | Revision-bound Rust DSN export, local Freerouting MCP routing, and strict one-transaction SES import; native export via KiCad 11 IPC or the authenticated KiCad 10 bridge is opt-in |
 | Exports & checks | `kicad-cli` subprocess (Gerber, PDF, ERC, DRC, …) |
 | Transport | MCP JSON-RPC over stdio (default), or Streamable HTTP (`transport = "http"` / `"both"`) |
@@ -93,7 +93,8 @@ Explore the request path and safety boundaries in the
 
 ## Installation
 
-Requires **KiCad 10** on Windows, macOS or Linux.
+Requires **KiCad 10 or 11** on Windows, macOS or Linux. See
+[Requirements](#requirements) for the state of KiCad 11 support.
 
 ### Choose your install method
 
@@ -106,7 +107,7 @@ Pick **one** path so you don't install two separate Copperpour binaries by accid
 | **Terminal / AI-CLI users** (Claude Code, Codex, Cursor, Antigravity, Gemini CLI) | `brew install copperpour/tap/copperpour` (macOS/Linux), `cargo-binstall`, or the KiCad PCM plugin | Run `copperpour settings` (on `PATH`) or open **Copperpour Settings** in PCB Editor (PCM) → **Install Copperpour MCP** (manual snippet for Gemini CLI) |
 
 **What the KiCad PCM plugin adds** over a `.mcpb` or standalone binary install:
-the **Copperpour Settings** toolbar button in PCB Editor and the opt-in
+the **Copperpour Settings** toolbar button in PCB Editor and, on KiCad 10, the opt-in
 [native Specctra export bridge](docs/KICAD_INTEGRATION.md). Every MCP tool and the
 embedded schematic viewer live inside the single Copperpour binary.
 
@@ -123,9 +124,9 @@ embedded schematic viewer live inside the single Copperpour binary.
   `copperpour-v<version>-linux-aarch64.mcpb`), then install it via
   **Settings → Extensions → Advanced settings → Install Extension…** (or
   double-click on Windows/macOS). The `.mcpb` bundle is self-contained — you do
-  not need the KiCad PCM plugin unless you also want the toolbar button or
-  opt-in native Specctra export bridge. Operating guidance is served via MCP
-  instructions/resources and `get_guidance` (Claude Desktop skill ZIP uploads
+  not need the KiCad PCM plugin unless you also want the toolbar button or,
+  on KiCad 10, the opt-in native Specctra export bridge. Operating guidance is served via
+  MCP instructions/resources and `get_guidance` (Claude Desktop skill ZIP uploads
   remain separate). See the
   [Claude Desktop extension guide](docs/CLAUDE_DESKTOP_EXTENSION.md) for upgrade,
   uninstall, and Linux notes.
@@ -146,7 +147,7 @@ embedded schematic viewer live inside the single Copperpour binary.
   unpack a standalone archive under
   [Advanced installation](#advanced-installation).
 
-**Turn on the KiCad API (all users):** in KiCad 10, enable
+**Turn on the KiCad API (all users):** in KiCad, enable
 **Preferences → Plugins → Enable KiCad API**. Most PCB tools need KiCad running
 with the board open; schematic editing, exports, ERC, and DRC work headless.
 
@@ -198,6 +199,8 @@ instructions below.
 | Windows | `C:\Users\<YOU>\Documents\KiCad\10.0\3rdparty\plugins\com_github_copperpour_copperpour\bin\copperpour.exe` |
 | macOS | `~/Documents/KiCad/10.0/3rdparty/plugins/com_github_copperpour_copperpour/bin/copperpour` |
 | Linux | `~/.local/share/kicad/10.0/3rdparty/plugins/com_github_copperpour_copperpour/bin/copperpour` |
+
+These are the KiCad 10 paths. On KiCad 11 the version folder is `11.0`.
 
 In the dual-arch Linux package, `bin/copperpour` is a small `sh` launcher that
 runs the `x86_64` or `aarch64` server beside it, so the path is identical on
@@ -554,8 +557,11 @@ See the [retirement migration](docs/API_MIGRATIONS.md#standalone-tauri-schematic
 
 ## Requirements
 
-- KiCad 10 on Windows, macOS or Linux. Windows is the most tested; macOS and Linux
-  have had less hands-on testing.
+- KiCad 10 or 11 on Windows, macOS or Linux. On KiCad 10, Windows is the most tested;
+  macOS and Linux have had less hands-on testing.
+- For KiCad 11, Copperpour 0.22.0 or newer. KiCad 11.0.0 is not released yet: support is
+  tested against `11.0.0-rc1` on Linux. See
+  [what differs between the versions](docs/KICAD_INTEGRATION.md#supported-kicad-versions).
 - `kicad-cli`, which ships with KiCad, for exports, ERC and DRC.
 - For most PCB tools, KiCad running with the board open and its API enabled. A few
   placement tools [fall back to the closed board file](docs/TROUBLESHOOTING.md#pcb-tools-return-kicad-must-be-running-with-the-board-loaded).

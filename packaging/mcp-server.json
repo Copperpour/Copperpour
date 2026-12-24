@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Copperpour/copperpour",
   "title": "Copperpour",
-  "description": "AI-assisted KiCad 10 schematic and PCB design via the Model Context Protocol.",
+  "description": "AI-assisted KiCad 10 and 11 schematic and PCB design via the Model Context Protocol.",
   "websiteUrl": "https://github.com/Copperpour/Copperpour",
   "icons": [
     {

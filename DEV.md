@@ -40,14 +40,15 @@ These modules are common entry points for implementation changes.
 | `copperpour-schematic-editor/src/sexp` | Indent-preserving schematic serialization |
 | `copperpour-ipc/src/builders.rs` and `transform.rs` | Protobuf builders, mm-to-nm conversion, and footprint children in absolute board coordinates (on KiCad 11, zone outlines in the footprint's frame) |
 
-## KiCad 10 Integration
+## KiCad integration
 
 ### IPC API (PCB editor, real time)
 
 NNG over IPC sockets (Windows named pipes), protobuf3 `ApiRequest`/`ApiResponse`.
 Socket path from `KICAD_API_SOCKET` (set by KiCad for plugins). Full CRUD on board items,
-layers and design rules. Schematic-editor IPC is export-only (SVG, PDF, BOM, netlist) —
-no item CRUD.
+layers and design rules. On KiCad 10, schematic-editor IPC is export-only (SVG, PDF, BOM,
+netlist), with no item CRUD. Copperpour edits schematic items in the file on every
+version.
 
 KiCad tracks at most one open commit per IPC client name and every client in a server
 process shares `copperpour-<pid>`, so `client/gate.rs` serializes commit windows
@@ -63,8 +64,8 @@ file format versions, design rule keywords, and DRC and ERC checks are new or go
 
 ### S-expression file editing (schematic, offline)
 
-- Direct `.kicad_sch` read/write; symbols embedded from KiCad 10's `.kicad_symdir`,
-  power symbols from `power.kicad_symdir`.
+- Direct `.kicad_sch` read/write; symbols embedded from KiCad's stock libraries, power
+  symbols from `power`, each a `.kicad_symdir` folder or a single `.kicad_sym` file.
 - Existing-file edits are revision-checked atomic replacements: read exact source, take a
   cooperative lock, stage and sync a unique sibling scratch file, then recheck target type
   and exact bytes before rename. Unlocked writers can still save between check and rename.
@@ -108,12 +109,13 @@ file format versions, design rule keywords, and DRC and ERC checks are new or go
   `crates/copperpour-tool-api/src/tools/{board_source.rs,live_board.rs}` and
   `crates/copperpour-tools-pcb/src/tools/pcb_board/write_gate.rs`. See
   [KiCad integration](docs/KICAD_INTEGRATION.md#board-state-source-contract).
-- **`kicad-cli` v10:** `crates/copperpour-tool-api/src/tools/cli.rs` runs ERC, DRC,
+- **`kicad-cli`:** `crates/copperpour-tool-api/src/tools/cli.rs` runs ERC, DRC,
   rendering, and supported exports. Schematic annotation runs in Rust; PCB sync and
   Specctra exchange use the PCB editor path (see
   [Specctra boundaries](docs/ARCHITECTURE.md#specctra-snapshot-and-writer-boundaries)).
 - **Plugin:** Installed via PCM zip to
-  `C:\Users\<YOU>\Documents\KiCad\10.0\3rdparty\plugins\com_github_copperpour_copperpour\`;
+  `C:\Users\<YOU>\Documents\KiCad\10.0\3rdparty\plugins\com_github_copperpour_copperpour\`
+  (`11.0` on KiCad 11);
   ships `plugin.json` (IPC action running `copperpour settings`) and `__init__.py`
   (`native_bridge.py` startup). `native_bridge.py` is a KiCad-10-only opt-in Specctra
   export bridge (`prefer`/`require`; Rust exporter stays default; the plugin owns and
