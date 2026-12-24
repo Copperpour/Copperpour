@@ -9,15 +9,18 @@ solder-mask bridges under 0.10 mm (0.13 mm for black or white masks), and
 silkscreen lines, text strokes and text heights under JLCPCB's minima.
 
 The response gains a `profile` object with `id`, `source` (the capabilities page by
-name, the date it was read and the document that links to it), `complete`, `violation_count` and one `checks` entry per
-check. Each entry has its `status` (`ran`, `partial` or `unavailable`), limit,
-`limit_source`, what it measured, and in `not_measured` what it could not.
-`complete` is true only when every check `ran`; `summary` says so when it is not.
-`sources` gains `custom_rules`, the `.kicad_dru` read for rules that set the mask
-expansion. The profile's findings are appended to `findings` with `category:
-"fab_profile"`, a `check` id and a `detail` object. Pass `solder_mask_color` to
-choose the bridge limit when the board's stackup names no colour. A board without
-exactly two copper layers is refused as `invalid_argument`, and so are a `fab_house`
-other than `jlcpcb` with `profile`, and `solder_mask_color` without it. Without
-`profile`, the response is unchanged. See [the profile's limits and
+name, the date it was read and the document that links to it), `complete`,
+`violation_count` and one `checks` entry per check. Each entry has its `status`
+(`ran`, `partial` or `unavailable`), limit, `limit_source`, what it measured, and in
+`not_measured` what it could not. `complete` is true only when every check `ran`;
+`summary` says so when it is not. `sources` gains `custom_rules`, the `.kicad_dru`
+read for rules that set the mask expansion. The profile's findings are appended to
+`findings` with `category: "fab_profile"`, a `check` id and a `detail` object. The
+bridge limit follows the mask colours in the board's stackup, or green when it names
+none. `solder_mask_color` overrides the stackup on both sides, so `"Green"` on a
+black board applies the 0.10 mm limit, not 0.13 mm. Leave it out when the stackup is
+right, and pass the colour you will order when it is missing or wrong. A board
+without exactly two copper layers is refused as `invalid_argument`, and so are a
+`fab_house` other than `jlcpcb` with `profile`, and `solder_mask_color` without it.
+Without `profile`, the response is unchanged. See [the profile's limits and
 sources](../JLCPCB_2_LAYER_PROFILE.md).

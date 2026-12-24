@@ -59,9 +59,10 @@ with no findings is not a pass.
     `detail` says whether the pads themselves break the published figure.
   - KiCad opens any web narrower than the board's `solder_mask_min_width`. Such a pair
     is reported as having no mask between it.
-  - The limit follows the mask colour in the board's stackup, the `solder_mask_color`
-    argument, or green when neither is set or the colour has no published figure; the
-    check's `sides` field says which applied.
+  - The limit follows the `solder_mask_color` argument, which overrides the stackup on
+    both sides; without it, the mask colour in the board's stackup; or green when neither
+    is set or the colour has no published figure. The check's `sides` field says which
+    applied.
   - Not measured: custom pads, pads and vias whose shape differs by layer, and graphics,
     text, zones and tracks that open the mask.
   - Custom rules are not applied. When the `.kicad_dru` beside the board sets

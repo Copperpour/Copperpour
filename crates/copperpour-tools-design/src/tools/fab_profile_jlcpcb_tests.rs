@@ -783,6 +783,19 @@ fn footprints_that_do_not_read_leave_every_check_unmeasured() {
 }
 
 #[test]
+fn the_colour_argument_overrides_the_stackup_on_both_sides() {
+    let mut board = read_board(&parse_sexp(BOARD).unwrap());
+    board.mask_colors = (Some("Black".to_string()), Some("White".to_string()));
+    let limits = |argument: Option<&str>| -> Vec<Value> {
+        let check = check_mask_bridges(&board, argument);
+        let sides = check.summary["sides"].as_array().unwrap().iter();
+        sides.map(|side| side["limit_mm"].clone()).collect()
+    };
+    assert_eq!(limits(None), [0.13, 0.13]);
+    assert_eq!(limits(Some("Green")), [0.1, 0.1]);
+}
+
+#[test]
 fn mask_colours_without_a_published_figure_say_so() {
     assert_eq!(color_limit(Some("Matte Black")).0, 0.13);
     assert_eq!(color_limit(Some("White")).0, 0.13);
@@ -813,6 +826,49 @@ fn a_zero_margin_in_an_older_file_is_inherited() {
         assert_eq!(expansions(version, "", zero), or_zero(0.05), "{version}");
         assert_eq!(expansions(version, zero, own), or_zero(0.06), "{version}");
         assert_eq!(expansions(version, own, zero), 0.06, "{version}");
+    }
+}
+
+/// The same board on either side of the cutoff, against KiCad 10's resave of it.
+#[test]
+fn zero_margins_are_read_as_kicad_resaves_them() {
+    const INPUT: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/jlcpcb_profile_zero_margin.kicad_pcb"
+    );
+    let expansions = |text: &str| -> BTreeMap<String, f64> {
+        read_board(&parse_sexp(text).unwrap())
+            .openings
+            .into_iter()
+            .map(|opening| (opening.owner, opening.expansion))
+            .collect()
+    };
+    let later = INPUT.replace("(version 20240201)", "(version 20240202)");
+    assert_ne!(later, INPUT);
+    for (input, resaved, expected) in [
+        (
+            INPUT,
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/jlcpcb_profile_zero_margin_20240201_kicad10.kicad_pcb"
+            ),
+            [0.05, 0.05, 0.06, 0.06],
+        ),
+        (
+            &later,
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/jlcpcb_profile_zero_margin_20240202_kicad10.kicad_pcb"
+            ),
+            [0.0, 0.0, 0.0, 0.06],
+        ),
+    ] {
+        let read = expansions(input);
+        assert_eq!(read, expansions(resaved));
+        let rows = [
+            "PAD_ZERO",
+            "FOOTPRINT_ZERO",
+            "PAD_ZERO_FOOTPRINT_SET",
+            "PAD_SET_FOOTPRINT_ZERO",
+        ];
+        assert_eq!(rows.map(|row| read[row]), expected);
     }
 }
 
