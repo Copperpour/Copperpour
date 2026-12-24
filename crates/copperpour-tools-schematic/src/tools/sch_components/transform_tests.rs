@@ -1,37 +1,696 @@
 mod move_connected_tests {
     use super::super::*;
+    use crate::tools::ServerConfig;
+    use crate::tools::sch_block_move::tests::nets;
+    use copperpour_sexp::schematic::{extract_junctions, extract_wires, parse_at};
+    use copperpour_tool_api::test_support::{result_json, served_call, temp_file};
+    use serde_json::Value;
+    use std::path::{Path, PathBuf};
 
-    #[tokio::test]
-    async fn move_connected_refuses_instead_of_faking_success() {
-        let result = handle_move_connected(
-            &serde_json::json!({
-                "schematic": "unused.kicad_sch",
-                "reference": "R1", "x": 10.0, "y": 10.0
-            }),
-            &crate::tools::ToolContext::<crate::tools::Standalone>::new(
-                crate::tools::ServerConfig {
-                    kicad_cli: String::new(),
-                    kicad_binary: String::new(),
-                    ipc_address: String::new(),
-                    project_dir: None,
-                    jlcpcb_db_path: None,
-                    auto_load_toolsets: false,
-                    eager_toolsets: false,
-                },
-                std::sync::Arc::new(crate::router::ToolRouter::empty()),
-            ),
-        )
+    /// KiCad 10.0.8 resave; provenance, layout and oracle in the fixture README.
+    const FIXTURE: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/move_connected_kicad10.kicad_sch");
+    /// The sheet behind the fixture's one sheet symbol, for KiCad to open.
+    const CHILD: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/move_connected_child_kicad10.kicad_sch"
+    );
+    /// The wire from `R1` pin 1 up to the corner, along a vertical move.
+    const R1_RISER: &str = "900efb54-1894-464c-95c9-f7bb218bdec0";
+    /// The wire from `R1` pin 2 to `R3` pin 1, drawn towards `R3`.
+    const R3_RAIL: &str = "89964a91-13d2-4079-8c18-80749c4c1b16";
+    const ISLAND_LABEL: &str = "b6382a4e-39e9-4c0f-81bf-4a1112015757";
+    const ISLAND_GLOBAL_LABEL: &str = "4d699724-1eef-4989-bcd5-b16f4398968b";
+    const ISLAND_SHEET_LABEL: &str = "3d226749-4b13-4cbf-99ed-b35a9c1b2370";
+    const ISLAND_DIRECTIVE: &str = "6b1f2a3c-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+    const ISLAND_MARKER: &str = "faee681f-9865-46a4-9930-dc42cc10a66a";
+    /// The wire from `J1` pin 2 to `R18`, and what else is on `J1`.
+    const J1_RAIL: &str = "e16db81f-575b-414f-8bf7-a612060705c0";
+    const J1_JUNCTION: &str = "0f2f434c-c793-47d5-80f3-2e9ee5319cc8";
+    const J1_MARKER: &str = "cc64d901-46c2-4184-8c7c-422fd170c11c";
+    const J1_DIRECTIVE: &str = "8d3b4c5e-6f70-4b82-8c9d-1e2f3a4b5c6d";
+    const RN1_RISER: &str = "7714e64a-4a39-460a-9035-9dea13194290";
+    const RN1_LABEL: &str = "5dd3eda8-7d38-4676-a1bf-be2a3037602b";
+
+    fn fixture() -> (tempfile::TempDir, PathBuf) {
+        let (directory, path) = temp_file("move_connected_kicad10.kicad_sch", FIXTURE);
+        let child = directory
+            .path()
+            .join("move_connected_child_kicad10.kicad_sch");
+        std::fs::write(child, CHILD).unwrap();
+        (directory, path)
+    }
+
+    /// `move_connected` with `arguments` through served `tools/call`.
+    async fn call(arguments: Value) -> (bool, Value) {
+        call_tool("move_connected", arguments).await
+    }
+
+    async fn call_tool(tool: &str, arguments: Value) -> (bool, Value) {
+        let handler = crate::test_handler(ServerConfig {
+            auto_load_toolsets: true,
+            ..ServerConfig::default()
+        })
         .await
         .unwrap();
+        let result = served_call(&handler, tool, arguments).await;
+        (result.is_error, result_json(&result))
+    }
 
-        assert!(result.is_error);
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text");
-        };
+    async fn move_connected(path: &Path, reference: &str, x: f64, y: f64) -> (bool, Value) {
+        call(json!({ "schematic": path, "reference": reference, "x": x, "y": y })).await
+    }
+
+    /// The move succeeds, and the written sheet still has KiCad's nets.
+    async fn moved(path: &Path, reference: &str, x: f64, y: f64) -> (Value, String) {
+        let (is_error, response) = move_connected(path, reference, x, y).await;
+        assert!(!is_error, "{response}");
+        assert_eq!(response["moved"], reference, "{response}");
+        assert_eq!((&response["x"], &response["y"]), (&json!(x), &json!(y)));
+        let written = std::fs::read_to_string(path).unwrap();
+        assert_eq!(nets(&written), kicad_nets());
+        (response, written)
+    }
+
+    /// The move is refused with `plan_blocked` and the sheet is left as it was.
+    async fn refused(content: &str, reference: &str, x: f64, y: f64, reason: &str) {
+        let (_directory, path) = temp_file("move_connected_kicad10.kicad_sch", content);
+        let (is_error, response) = move_connected(&path, reference, x, y).await;
+        assert!(is_error, "{response}");
+        assert_eq!(response["error"]["kind"], "plan_blocked", "{response}");
+        assert_eq!(response["error"]["operation"], "move_connected");
+        let reasons = response["error"]["reasons"].as_array().unwrap();
         assert!(
-            text.contains("move_schematic_component"),
-            "must name the working alternative: {text}"
+            reasons.iter().any(|r| r.as_str().unwrap().contains(reason)),
+            "{response}"
         );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+    }
+
+    fn wire(x1: f64, y1: f64, x2: f64, y2: f64) -> Value {
+        json!({ "x1": x1, "y1": y1, "x2": x2, "y2": y2 })
+    }
+
+    fn stretched(uuid: &str, x1: f64, y1: f64, x2: f64, y2: f64) -> Value {
+        json!([{ "x1": x1, "y1": y1, "x2": x2, "y2": y2, "uuid": uuid }])
+    }
+
+    /// The `(at …)` of the top-level item with `uuid`.
+    fn at(content: &str, uuid: &str) -> (f64, f64) {
+        let tree = parse_sexp(content).unwrap();
+        let node = tree
+            .children()
+            .unwrap()
+            .iter()
+            .find(|node| node.find_str("uuid") == Some(uuid))
+            .unwrap_or_else(|| panic!("{uuid} not in the file"));
+        parse_at(node).map(|(x, y, _)| (x, y)).unwrap()
+    }
+
+    /// Every wire of the sheet as its two ends, whichever way it was drawn.
+    fn wires(content: &str) -> BTreeSet<[(i64, i64); 2]> {
+        let milli = |(x, y): (f64, f64)| ((x * 1000.0).round() as i64, (y * 1000.0).round() as i64);
+        extract_wires(&parse_sexp(content).unwrap())
+            .iter()
+            .map(|wire| {
+                let [a, b] = wire.ends().map(milli);
+                [a.min(b), a.max(b)]
+            })
+            .collect()
+    }
+
+    /// The wires the move must have left on the sheet: the fixture's, less
+    /// `gone`, plus `new`, each as `[x1, y1, x2, y2]`.
+    fn assert_wires(written: &str, gone: &[[f64; 4]], new: &[[f64; 4]]) {
+        let ends = |w: &[f64; 4]| {
+            let milli = |v: f64| (v * 1000.0).round() as i64;
+            let (a, b) = ((milli(w[0]), milli(w[1])), (milli(w[2]), milli(w[3])));
+            [a.min(b), a.max(b)]
+        };
+        let mut expected = wires(FIXTURE);
+        for wire in gone {
+            assert!(
+                expected.remove(&ends(wire)),
+                "{wire:?} is not in the fixture"
+            );
+        }
+        expected.extend(new.iter().map(ends));
+        assert_eq!(wires(written), expected);
+    }
+
+    fn junctions(content: &str) -> usize {
+        extract_junctions(&parse_sexp(content).unwrap()).len()
+    }
+
+    /// `kicad-cli sch export netlist` on the fixture (see the README), plus
+    /// what KiCad's netlist leaves out: the power symbols' own pins and the
+    /// sheet pin. `None` is a net KiCad names after its pins or its sheet
+    /// pin. These are KiCad's nets, not a mirror of the code under test.
+    fn kicad_nets() -> BTreeSet<(Option<String>, BTreeSet<String>)> {
+        let net = |name: Option<&str>, pins: &[&str]| {
+            (
+                name.map(str::to_owned),
+                pins.iter().map(|pin| pin.to_string()).collect(),
+            )
+        };
+        let sheet_pin = "sheet 19819ab9-1d9a-411b-9572-6d4c54596c8d pin SP";
+        let mut nets = BTreeSet::from([
+            net(Some("+3V3"), &["R6 pin 1", "R16 pin 2", "#PWR01 pin 1"]),
+            net(Some("GND"), &["R6 pin 2", "#PWR02 pin 1"]),
+            net(Some("+5V"), &["R10 pin 1", "R11 pin 1", "#PWR03 pin 1"]),
+            net(Some("STUB"), &["R4 pin 1", "R5 pin 1"]),
+            net(Some("SIG"), &["R1 pin 1", "R2 pin 1"]),
+            net(Some("RNB"), &["RN1 pin 2"]),
+            net(Some("D0"), &["R21 pin 1"]),
+            net(None, &["R20 pin 1", sheet_pin]),
+            net(None, &["R1 pin 2", "R3 pin 1"]),
+            net(None, &["R7 pin 2", "R8 pin 1", "R9 pin 1"]),
+            net(None, &["R12 pin 1", "R13 pin 2"]),
+            net(None, &["R14 pin 1", "R15 pin 1"]),
+            net(None, &["J1 pin 1", "J1 pin 2", "R18 pin 1"]),
+            net(None, &["RN1 pin 4", "R19 pin 1"]),
+        ]);
+        for pin in [
+            "R2 pin 2",
+            "R3 pin 2",
+            "R4 pin 2",
+            "R5 pin 2",
+            "R7 pin 1",
+            "R8 pin 2",
+            "R9 pin 2",
+            "R10 pin 2",
+            "R11 pin 2",
+            "R12 pin 2",
+            "R13 pin 1",
+            "R14 pin 2",
+            "R15 pin 2",
+            "R16 pin 1",
+            "R17 pin 1",
+            "R17 pin 2",
+            "R18 pin 2",
+            "R19 pin 2",
+            "R20 pin 2",
+            "R21 pin 2",
+            "J1 pin 3",
+            "J1 pin 4",
+            "RN1 pin 1",
+            "RN1 pin 3",
+        ] {
+            nets.insert(net(None, &[pin]));
+        }
+        nets
+    }
+
+    #[test]
+    fn the_fixture_has_kicads_nets() {
+        assert_eq!(nets(FIXTURE), kicad_nets());
+    }
+
+    #[tokio::test]
+    async fn a_wire_along_the_move_follows_its_pin_and_one_across_it_gets_a_new_wire() {
+        let (_directory, path) = fixture();
+
+        let (response, written) = moved(&path, "R1", 50.8, 48.26).await;
+
+        assert_eq!(response["moved_units"], 1, "{response}");
+        assert_eq!(response["items_moved"], json!({}), "{response}");
+        let riser = stretched(R1_RISER, 50.8, 44.45, 50.8, 38.1);
+        assert_eq!(response["wires_stretched"], riser, "{response}");
+        let jog = wire(50.8, 54.61, 50.8, 52.07);
+        assert_eq!(response["wires_added"], json!([jog]), "{response}");
+        assert_wires(
+            &written,
+            &[[50.8, 46.99, 50.8, 38.1]],
+            &[[50.8, 44.45, 50.8, 38.1], [50.8, 54.61, 50.8, 52.07]],
+        );
+    }
+
+    /// The wire is drawn towards the pin and lies across the page: its second
+    /// point is the one that follows.
+    #[tokio::test]
+    async fn a_wire_is_lengthened_along_its_own_line() {
+        let (_directory, path) = fixture();
+
+        let (response, written) = moved(&path, "R3", 66.04, 58.42).await;
+
+        let rail = stretched(R3_RAIL, 50.8, 54.61, 66.04, 54.61);
+        assert_eq!(response["wires_stretched"], rail, "{response}");
+        assert_eq!(response["wires_added"], json!([]), "{response}");
+        assert_wires(
+            &written,
+            &[[50.8, 54.61, 63.5, 54.61]],
+            &[[50.8, 54.61, 66.04, 54.61]],
+        );
+    }
+
+    #[tokio::test]
+    async fn a_target_off_the_grid_is_snapped_to_it() {
+        let (_directory, path) = fixture();
+
+        let (is_error, response) = move_connected(&path, "R3", 66.0, 58.5).await;
+
+        assert!(!is_error, "{response}");
+        assert_eq!(
+            (&response["x"], &response["y"]),
+            (&json!(66.04), &json!(58.42))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wire_island_of_the_moved_pins_travels_whole() {
+        let (_directory, path) = fixture();
+
+        let (response, written) = moved(&path, "R4", 104.14, 53.34).await;
+
+        assert_eq!(
+            response["items_moved"],
+            json!({
+                "wires": 3, "junctions": 1, "labels": 1, "global_labels": 1,
+                "hierarchical_labels": 1, "directive_labels": 1
+            }),
+            "{response}"
+        );
+        assert_eq!(response["wires_stretched"], json!([]), "{response}");
+        assert_eq!(response["wires_added"], json!([]), "{response}");
+        assert_eq!(response["no_connects_moved_count"], 1, "{response}");
+        assert_eq!(at(&written, ISLAND_LABEL), (111.76, 46.99));
+        assert_eq!(at(&written, ISLAND_GLOBAL_LABEL), (104.14, 44.45));
+        assert_eq!(at(&written, ISLAND_SHEET_LABEL), (104.14, 45.72));
+        assert_eq!(at(&written, ISLAND_DIRECTIVE), (107.95, 46.99));
+        assert_eq!(at(&written, ISLAND_MARKER), (104.14, 57.15));
+        // The directive label's field moves with it, not only its anchor.
+        assert!(written.contains("(at 108.6485 44.45 0)"), "{written}");
+        assert_wires(
+            &written,
+            &[
+                [101.6, 46.99, 101.6, 44.45],
+                [101.6, 44.45, 101.6, 41.91],
+                [101.6, 44.45, 109.22, 44.45],
+            ],
+            &[
+                [104.14, 49.53, 104.14, 46.99],
+                [104.14, 46.99, 104.14, 44.45],
+                [104.14, 46.99, 111.76, 46.99],
+            ],
+        );
+    }
+
+    /// A dot on `R4` pin 1, where one wire ends, joins nothing. It travels with
+    /// the island, and the junction pass prunes it before the write.
+    #[tokio::test]
+    async fn a_travelling_dot_the_junction_pass_prunes_is_neither_counted_nor_missed() {
+        let (_directory, path) = fixture();
+        let dot = json!({ "schematic": path, "x": 101.6, "y": 46.99 });
+        let (is_error, response) = call_tool("add_junction", dot).await;
+        assert!(!is_error, "{response}");
+        let dotted = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(junctions(&dotted), junctions(FIXTURE) + 1);
+
+        let (response, written) = moved(&path, "R4", 104.14, 53.34).await;
+
+        assert_eq!(response["items_moved"]["junctions"], 1, "{response}");
+        assert_eq!(response["junctions_pruned_count"], 1, "{response}");
+        assert_eq!(junctions(&written), junctions(FIXTURE));
+    }
+
+    /// `R4` is at `(101.6, 50.8)`, where the second target snaps to.
+    #[tokio::test]
+    async fn a_symbol_already_at_the_target_moves_nothing_and_writes_nothing() {
+        let (_directory, path) = fixture();
+        let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
+        let before = modified();
+
+        for (x, y) in [(101.6, 50.8), (101.9, 50.5)] {
+            let (is_error, response) = move_connected(&path, "R4", x, y).await;
+
+            assert!(!is_error, "{response}");
+            assert_eq!(
+                (&response["x"], &response["y"]),
+                (&json!(101.6), &json!(50.8))
+            );
+            assert_eq!(response["moved_units"], 0, "{response}");
+            assert_eq!(response["items_moved"], json!({}), "{response}");
+            assert_eq!(response["no_connects_moved_count"], 0, "{response}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), FIXTURE);
+            assert_eq!(modified(), before);
+        }
+    }
+
+    /// `J1` pins 1 and 2 are joined by one wire, and pin 2 goes on to `R18`:
+    /// the wire between the pins travels with its dot, the one to `R18` slides.
+    #[tokio::test]
+    async fn a_wire_between_two_moved_pins_travels_with_them() {
+        let (_directory, path) = fixture();
+
+        let (response, written) = moved(&path, "J1", 66.04, 147.32).await;
+
+        let rail = stretched(J1_RAIL, 60.96, 147.32, 45.72, 147.32);
+        assert_eq!(response["wires_stretched"], rail, "{response}");
+        assert_eq!(response["wires_added"], json!([]), "{response}");
+        assert_eq!(at(&written, J1_JUNCTION), (60.96, 147.32));
+        assert_wires(
+            &written,
+            &[
+                [58.42, 144.78, 58.42, 147.32],
+                [58.42, 147.32, 45.72, 147.32],
+                [58.42, 149.86, 53.34, 149.86],
+            ],
+            &[
+                [60.96, 144.78, 60.96, 147.32],
+                [60.96, 147.32, 45.72, 147.32],
+                [60.96, 149.86, 55.88, 149.86],
+            ],
+        );
+    }
+
+    /// `J1` pin 3 has a stub that ends in a no-connect on no pin.
+    #[tokio::test]
+    async fn a_no_connect_at_the_end_of_a_travelling_wire_travels_with_it() {
+        let (_directory, path) = fixture();
+
+        let (response, written) = moved(&path, "J1", 66.04, 147.32).await;
+
+        assert_eq!(response["no_connects_moved_count"], 1, "{response}");
+        assert_eq!(at(&written, J1_MARKER), (55.88, 149.86));
+    }
+
+    /// `J1` pin 4 has no wire, only a directive label on its end.
+    #[tokio::test]
+    async fn a_directive_label_on_a_moved_pin_travels_with_it() {
+        let (_directory, path) = fixture();
+
+        let (response, written) = moved(&path, "J1", 66.04, 147.32).await;
+
+        assert_eq!(
+            response["items_moved"],
+            json!({ "wires": 2, "junctions": 1, "directive_labels": 1 }),
+            "{response}"
+        );
+        assert_eq!(at(&written, J1_DIRECTIVE), (60.96, 152.4));
+    }
+
+    /// `RN1` has two units: one on a wire that goes on to `R19`, one with a
+    /// labelled stub of its own.
+    #[tokio::test]
+    async fn every_unit_moves_by_the_same_offset_with_its_connections() {
+        let (_directory, path) = fixture();
+
+        let (response, written) = moved(&path, "RN1", 104.14, 149.86).await;
+
+        assert_eq!(response["moved_units"], 2, "{response}");
+        let placed: Vec<_> = response["placements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|unit| {
+                (
+                    unit["unit"].as_i64(),
+                    unit["x"].as_f64(),
+                    unit["y"].as_f64(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                (Some(1), Some(104.14), Some(149.86)),
+                (Some(2), Some(129.54), Some(149.86))
+            ],
+            "{response}"
+        );
+        assert_eq!(
+            response["items_moved"],
+            json!({ "wires": 1, "labels": 1 }),
+            "{response}"
+        );
+        let riser = stretched(RN1_RISER, 101.6, 146.05, 101.6, 138.43);
+        assert_eq!(response["wires_stretched"], riser, "{response}");
+        let jog = wire(101.6, 146.05, 104.14, 146.05);
+        assert_eq!(response["wires_added"], json!([jog]), "{response}");
+        assert_eq!(at(&written, RN1_LABEL), (129.54, 158.75));
+        assert_wires(
+            &written,
+            &[
+                [101.6, 143.51, 101.6, 138.43],
+                [127.0, 151.13, 127.0, 156.21],
+            ],
+            &[
+                [101.6, 146.05, 101.6, 138.43],
+                [101.6, 146.05, 104.14, 146.05],
+                [129.54, 153.67, 129.54, 158.75],
+            ],
+        );
+    }
+
+    /// `R16` pin 2 and the `+3V3` symbol stay where `R6` pin 1 was, so the new
+    /// wire's end there is a third connection and gets a dot.
+    #[tokio::test]
+    async fn pins_that_touch_get_a_wire_between_them() {
+        let (_directory, path) = fixture();
+
+        let (response, written) = moved(&path, "R6", 58.42, 101.6).await;
+
+        assert_eq!(response["wires_stretched"], json!([]), "{response}");
+        assert_eq!(
+            response["wires_added"],
+            json!([
+                wire(50.8, 97.79, 58.42, 97.79),
+                wire(50.8, 105.41, 58.42, 105.41)
+            ]),
+            "{response}"
+        );
+        assert_wires(
+            &written,
+            &[],
+            &[[50.8, 97.79, 58.42, 97.79], [50.8, 105.41, 58.42, 105.41]],
+        );
+        assert_eq!(response["junctions_added_count"], 1, "{response}");
+        assert_eq!(junctions(&written), junctions(FIXTURE) + 1);
+    }
+
+    #[tokio::test]
+    async fn a_contact_two_wires_share_stays_and_the_new_wire_takes_the_clear_corner() {
+        let (_directory, path) = fixture();
+
+        let (response, written) = moved(&path, "R7", 104.14, 99.06).await;
+
+        assert_eq!(response["wires_stretched"], json!([]), "{response}");
+        // The horizontal-first corner would lie on the rail to R9.
+        assert_eq!(
+            response["wires_added"],
+            json!([
+                wire(101.6, 105.41, 101.6, 102.87),
+                wire(101.6, 102.87, 104.14, 102.87)
+            ]),
+            "{response}"
+        );
+        assert_wires(
+            &written,
+            &[],
+            &[
+                [101.6, 105.41, 101.6, 102.87],
+                [101.6, 102.87, 104.14, 102.87],
+            ],
+        );
+        assert_eq!(junctions(&written), junctions(FIXTURE));
+    }
+
+    #[tokio::test]
+    async fn a_wire_end_on_a_pin_that_stays_is_left_there() {
+        let (_directory, path) = fixture();
+
+        let (response, written) = moved(&path, "R10", 149.86, 50.8).await;
+
+        assert_eq!(response["wires_stretched"], json!([]), "{response}");
+        let stub = wire(152.4, 46.99, 149.86, 46.99);
+        assert_eq!(response["wires_added"], json!([stub]), "{response}");
+        assert_wires(&written, &[], &[[152.4, 46.99, 149.86, 46.99]]);
+    }
+
+    #[tokio::test]
+    async fn a_wire_to_a_sheet_pin_stays_on_it() {
+        let (_directory, path) = fixture();
+
+        let (response, written) = moved(&path, "R20", 152.4, 151.13).await;
+
+        assert_eq!(response["items_moved"], json!({}), "{response}");
+        let jog = wire(152.4, 142.24, 152.4, 147.32);
+        assert_eq!(response["wires_added"], json!([jog]), "{response}");
+        assert_wires(&written, &[], &[[152.4, 142.24, 152.4, 147.32]]);
+    }
+
+    /// KiCad's netlist is the same with the wire off the bus entry, so only
+    /// the wires tell.
+    #[tokio::test]
+    async fn a_wire_to_a_bus_entry_stays_on_it() {
+        let (_directory, path) = fixture();
+
+        let (response, written) = moved(&path, "R21", 165.1, 173.99).await;
+
+        assert_eq!(response["items_moved"], json!({}), "{response}");
+        let jog = wire(165.1, 165.1, 165.1, 170.18);
+        assert_eq!(response["wires_added"], json!([jog]), "{response}");
+        assert_wires(&written, &[], &[[165.1, 165.1, 165.1, 170.18]]);
+    }
+
+    #[tokio::test]
+    async fn a_diagonal_wire_is_left_as_drawn() {
+        let (_directory, path) = fixture();
+
+        let (response, written) = moved(&path, "R12", 154.94, 101.6).await;
+
+        assert_eq!(response["wires_stretched"], json!([]), "{response}");
+        let stub = wire(152.4, 97.79, 154.94, 97.79);
+        assert_eq!(response["wires_added"], json!([stub]), "{response}");
+        assert_wires(&written, &[], &[[152.4, 97.79, 154.94, 97.79]]);
+    }
+
+    /// The island's wire end lands on `R5` pin 2. Only the comparison of the
+    /// nets before and after sees it: no new wire is drawn.
+    #[tokio::test]
+    async fn a_move_that_would_change_a_net_is_refused() {
+        refused(FIXTURE, "R4", 119.38, 60.96, "R5 pin 2").await;
+    }
+
+    /// `R2` pin 2 lands in the middle of the wire from `R1` to `R3`. The
+    /// junction pass dots it there, and the net comparison then sees the join.
+    #[tokio::test]
+    async fn a_pin_that_would_land_on_another_wire_is_refused() {
+        refused(FIXTURE, "R2", 58.42, 50.8, "R2 pin 2").await;
+    }
+
+    #[tokio::test]
+    async fn a_wire_that_would_be_left_with_no_length_is_refused() {
+        let reason = format!("wire {R1_RISER} from (50.8, 46.99) to (50.8, 38.1) would be left");
+        refused(FIXTURE, "R1", 50.8, 41.91, &reason).await;
+    }
+
+    /// The riser would end short of `SIG`. The net comparison sees it here,
+    /// but not where the net keeps the name some other way.
+    #[tokio::test]
+    async fn a_wire_that_would_leave_a_label_behind_is_refused() {
+        let reason = "the label at (50.8, 40.64) would not touch what it touches now";
+        refused(FIXTURE, "R1", 50.8, 43.18, reason).await;
+    }
+
+    /// The net comparison sees no directive label.
+    #[tokio::test]
+    async fn a_wire_that_would_leave_its_directive_label_behind_is_refused() {
+        let reason = "the directive label at (190.5, 41.91) would not touch what it touches now";
+        refused(FIXTURE, "R14", 190.5, 44.45, reason).await;
+    }
+
+    /// `R17` pin 1 lies on the line of the wire to `R3`, beyond `R3`. With no
+    /// dot there the nets stay as they are, and the wire hides the pin's end.
+    #[tokio::test]
+    async fn a_wire_that_would_run_over_a_pin_is_refused() {
+        let reason = "the pin at (76.2, 54.61) would not touch what it touches now";
+        refused(FIXTURE, "R3", 81.28, 58.42, reason).await;
+    }
+
+    /// `R8` moves past the junction its wire ends on, onto the wire to `R9`.
+    #[tokio::test]
+    async fn a_wire_that_would_lie_along_another_is_refused() {
+        let reason = "wires 61ac3332-e390-4fa4-b48a-1e54d2da57aa and \
+                      6f792504-d145-462d-b3ea-31e733f0e2a9 would lie along each other";
+        refused(FIXTURE, "R8", 104.14, 109.22, reason).await;
+    }
+
+    #[tokio::test]
+    async fn a_new_wire_that_would_lie_on_another_is_refused() {
+        let reason = "a new wire from (101.6, 105.41) to the pin at (104.14, 105.41): \
+                      straight route overlaps a retained wire";
+        refused(FIXTURE, "R7", 104.14, 101.6, reason).await;
+    }
+
+    /// KiCad embeds the library symbol of every symbol it places, so a sheet
+    /// without one is derived here. A pin that cannot be placed cannot be
+    /// shown to keep its net.
+    #[tokio::test]
+    async fn a_sheet_with_unresolved_pins_is_refused() {
+        let content = FIXTURE.replace("(lib_id \"power:GND\")", "(lib_id \"power:Missing\")");
+        assert_ne!(content, FIXTURE);
+        refused(
+            &content,
+            "R1",
+            50.8,
+            48.26,
+            crate::tools::UNRESOLVED_PIN_GEOMETRY,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_unknown_argument_is_refused_and_nothing_moves() {
+        let (_directory, path) = fixture();
+
+        let (is_error, response) = call(json!({
+            "schematic": path, "reference": "R1", "x": 50.8, "y": 48.26, "unit": 1
+        }))
+        .await;
+
+        assert!(is_error, "{response}");
+        assert_eq!(response["error"]["kind"], "invalid_argument", "{response}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), FIXTURE);
+    }
+
+    #[tokio::test]
+    async fn an_unverified_write_is_reported_as_uncertain() {
+        let (_directory, path) = fixture();
+        copperpour_sexp::writer::test_hooks::save_after_replace(&path, FIXTURE);
+
+        let (is_error, response) = move_connected(&path, "R1", 50.8, 48.26).await;
+
+        assert!(is_error, "{response}");
+        assert_eq!(
+            response["error"]["kind"], "mutation_outcome_uncertain",
+            "{response}"
+        );
+        assert_eq!(response["error"]["operation"], "move_connected");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), FIXTURE);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires KiCad CLI; run with TEST_KICAD_CLI if not on PATH"]
+    async fn every_kind_of_move_keeps_kicads_netlist() {
+        let netlist = |path: &Path| {
+            let cli =
+                crate::app_dirs::env_var("TEST_KICAD_CLI").unwrap_or_else(|| "kicad-cli".into());
+            let output = path.with_extension("net");
+            let run = std::process::Command::new(cli)
+                .args(["sch", "export", "netlist", "-o"])
+                .arg(&output)
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(
+                run.status.success(),
+                "{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            let tree = parse_sexp(&std::fs::read_to_string(output).unwrap()).unwrap();
+            tree.find("nets").unwrap().clone()
+        };
+        let (_directory, path) = fixture();
+        let before = netlist(&path);
+
+        for (reference, x, y) in [
+            ("R1", 50.8, 48.26),
+            ("R3", 66.04, 58.42),
+            ("R4", 104.14, 53.34),
+            ("R6", 58.42, 101.6),
+            ("R7", 104.14, 99.06),
+            ("R10", 149.86, 50.8),
+            ("R12", 154.94, 101.6),
+            ("J1", 66.04, 147.32),
+            ("RN1", 104.14, 149.86),
+            ("R20", 152.4, 151.13),
+            ("R21", 165.1, 173.99),
+        ] {
+            let (is_error, response) = move_connected(&path, reference, x, y).await;
+            assert!(!is_error, "{response}");
+        }
+
+        assert_eq!(netlist(&path), before);
     }
 }
 

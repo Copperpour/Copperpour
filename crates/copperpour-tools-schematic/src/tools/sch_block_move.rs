@@ -247,7 +247,7 @@ type Points = Vec<(f64, f64)>;
 /// The points of an item the typed model keeps only as a raw node: a bus, a
 /// bus entry, a directive label or a text box. `None` for any other node, and
 /// no points when they cannot be read.
-fn raw_points(node: &RawNode) -> Option<(&'static str, Option<Points>)> {
+pub(super) fn raw_points(node: &RawNode) -> Option<(&'static str, Option<Points>)> {
     let xy = |node: &RawNode| -> Option<(f64, f64)> {
         let args = node.scalar_args();
         Some((args.first()?.parse().ok()?, args.get(1)?.parse().ok()?))
@@ -282,7 +282,7 @@ fn raw_points(node: &RawNode) -> Option<(&'static str, Option<Points>)> {
 
 /// Shift a bus's `(xy …)` points, or another item's `(at …)` and its fields'.
 /// A `(size …)` is relative and stays.
-fn shift_raw(node: &mut RawNode, dx: f64, dy: f64) {
+pub(super) fn shift_raw(node: &mut RawNode, dx: f64, dy: f64) {
     if let Some(RawNode::List(points)) = node.find_mut("pts") {
         for point in points.iter_mut().skip(1) {
             let RawNode::List(items) = point else {
@@ -636,7 +636,7 @@ pub(super) fn misplaced_item_in(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::tools::ServerConfig;
     use serde_json::{Value, json};
@@ -719,7 +719,7 @@ mod tests {
 
     /// Each pin net as KiCad's netlist lists it: the net name, or `None` for
     /// KiCad's `unconnected-(…)` nets, against the pins on it.
-    fn nets(content: &str) -> BTreeSet<(Option<String>, BTreeSet<String>)> {
+    pub(crate) fn nets(content: &str) -> BTreeSet<(Option<String>, BTreeSet<String>)> {
         let tree = copperpour_sexp::parse_sexp(content).unwrap();
         let mut by_root: HashMap<NetRoot, (Option<String>, BTreeSet<String>)> = HashMap::new();
         let pins = collect_pin_nets(
