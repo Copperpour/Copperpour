@@ -508,8 +508,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "get_footprint_info",
             "Return detailed information about a footprint: pad layout, courtyard, description, \
-             3D models, fields, rule areas, net-tie pad groups (net_tie_pad_groups, as \
-             set_footprint_metadata takes them), and optionally its supported graphical \
+             attributes, 3D models, fields, rule areas, net-tie pad groups (net_tie_pad_groups, \
+             as set_footprint_metadata takes them), and optionally its supported graphical \
              primitives.",
             json!({
                 "type": "object",
