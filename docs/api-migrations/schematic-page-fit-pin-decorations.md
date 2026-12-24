@@ -10,6 +10,5 @@ If this was the only gap, `fits` changes from `null` to `true` or `false`. Check
 `findings` for overflows and title-block intrusions from these strokes.
 
 Keep checking `unmeasured`: `pin_decoration_not_measured` remains for decorated or
-no-connect pins with a different pin symbol size or line width, and selected
-alternates are still reported as `pin_alternate_not_measured`. The arguments and
+no-connect pins with a different pin symbol size or line width. The arguments and
 response keys are unchanged.
