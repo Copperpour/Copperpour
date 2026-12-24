@@ -62,9 +62,14 @@ with no findings is not a pass.
   - The limit follows the mask colour in the board's stackup, the `solder_mask_color`
     argument, or green when neither is set or the colour has no published figure; the
     check's `sides` field says which applied.
-  - Not measured: custom pads, pads and vias whose shape differs by layer, graphics,
-    text, zones and tracks that open the mask, and any pad when the `.kicad_dru` beside
-    the board sets `solder_mask_expansion`.
+  - Not measured: custom pads, pads and vias whose shape differs by layer, and graphics,
+    text, zones and tracks that open the mask.
+  - Custom rules are not applied. When the `.kicad_dru` beside the board sets
+    `solder_mask_expansion`, or does not read in full, the check is `partial`. Pads are
+    then still measured with their own, footprint or board expansion, so a finding may
+    not hold under the rule, and a bridge the rule narrows may be missed.
+  - In files saved before KiCad 9, a pad or footprint margin of 0 means it has none of its
+    own, as KiCad reads them.
   - KiCad 9 enlarges a rounded rectangle's corner radius in proportion, where KiCad 10
     adds the expansion to it. Between two such corners set diagonally, KiCad 9 leaves
     slightly less mask than reported here.

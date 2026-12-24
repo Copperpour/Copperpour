@@ -311,7 +311,10 @@ async fn audit_manufacturing_serves_the_profile_only_when_asked() {
             .await;
     assert!(!error, "{profiled}");
     assert_eq!(profiled["profile"]["id"], PROFILE_ID);
-    assert_eq!(profiled["profile"]["source"]["page"], CAPABILITIES_URL);
+    assert_eq!(
+        profiled["profile"]["source"]["doc"],
+        "docs/JLCPCB_2_LAYER_PROFILE.md"
+    );
     assert!(profiled["profile"].get("findings").is_none());
     let count = profiled["findings"]
         .as_array()
@@ -790,6 +793,29 @@ fn mask_colours_without_a_published_figure_say_so() {
     assert!(color_limit(None).1.contains("not set"));
 }
 
+/// KiCad reads a zero margin in files up to 20240201 as none of its own:
+/// "In pre-9.0 files "0" meant inherit" (`pcb_io_kicad_sexpr_parser.cpp`).
+#[test]
+fn a_zero_margin_in_an_older_file_is_inherited() {
+    let expansions = |version: &str, pad: &str, footprint: &str| {
+        let text = format!(
+            r#"(kicad_pcb (version {version}) (setup (pad_to_mask_clearance 0.05))
+                 (footprint "t:R" (layer "F.Cu") (at 5 5) (property "Reference" "R1" (at 0 0))
+                   {footprint}
+                   (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") {pad})))"#
+        );
+        read_board(&parse_sexp(&text).unwrap()).openings[0].expansion
+    };
+    let (zero, own) = ("(solder_mask_margin 0)", "(solder_mask_margin 0.06)");
+    for (version, inherits) in [("20221018", true), ("20240201", true), ("20240202", false)] {
+        let or_zero = |inherited: f64| if inherits { inherited } else { 0.0 };
+        assert_eq!(expansions(version, zero, ""), or_zero(0.05), "{version}");
+        assert_eq!(expansions(version, "", zero), or_zero(0.05), "{version}");
+        assert_eq!(expansions(version, zero, own), or_zero(0.06), "{version}");
+        assert_eq!(expansions(version, own, zero), 0.06, "{version}");
+    }
+}
+
 #[test]
 fn custom_rules_that_set_the_expansion_are_not_passed_over() {
     let counts = |rules: &str| -> usize {
@@ -798,8 +824,11 @@ fn custom_rules_that_set_the_expansion_are_not_passed_over() {
     };
     let rule = "(version 1)\n(rule open (constraint solder_mask_expansion (opt 0.06mm)))\n";
     assert_eq!(counts(rule), 1);
-    // A rule KiCad would refuse still says what it was for.
-    assert_eq!(counts(&rule.replace("0.06mm", "0.06furlong")), 1);
+    // A rule KiCad would refuse still says what it was for, beside its fault.
+    assert_eq!(counts(&rule.replace("0.06mm", "0.06furlong")), 2);
+    // Nothing is read of a file with a text variable, or one cut short.
+    assert_eq!(counts(&rule.replace("0.06mm", "${MASK_MARGIN}")), 1);
+    assert_eq!(counts("(version 1)\n(rule open (constraint"), 1);
     assert_eq!(
         counts("(version 1)\n(rule c (constraint clearance (min 0.2mm)))\n"),
         0

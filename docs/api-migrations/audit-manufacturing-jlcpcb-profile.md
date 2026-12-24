@@ -8,8 +8,8 @@ hole-to-hole webs under 0.45 mm (0.2 mm between two vias), hole-to-edge webs und
 solder-mask bridges under 0.10 mm (0.13 mm for black or white masks), and
 silkscreen lines, text strokes and text heights under JLCPCB's minima.
 
-The response gains a `profile` object with `id`, `source` (the capabilities page and
-the date it was read), `complete`, `violation_count` and one `checks` entry per
+The response gains a `profile` object with `id`, `source` (the capabilities page by
+name, the date it was read and the document that links to it), `complete`, `violation_count` and one `checks` entry per
 check. Each entry has its `status` (`ran`, `partial` or `unavailable`), limit,
 `limit_source`, what it measured, and in `not_measured` what it could not.
 `complete` is true only when every check `ran`; `summary` says so when it is not.

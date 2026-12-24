@@ -21,7 +21,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(crate) const PROFILE_ID: &str = "jlcpcb_2layer";
-pub(crate) const CAPABILITIES_URL: &str = "https://jlcpcb.com/capabilities/pcb-capabilities";
+/// Where the limits come from. The page's address is in the document, not here:
+/// the offline build may hold no vendor host.
+const LIMITS_PAGE: &str = "JLCPCB PCB capabilities page";
+const LIMITS_DOC: &str = "docs/JLCPCB_2_LAYER_PROFILE.md";
 pub(crate) const CAPABILITIES_READ: &str = "2026-11-29";
 
 /// "Pad Hole-to-Hole Spacing": 0.45 mm.
@@ -398,6 +401,9 @@ pub(crate) struct Board {
     pub(crate) silk_lines: Vec<SilkLine>,
     pub(crate) silk_texts: Vec<SilkText>,
     pub(crate) board_expansion: f64,
+    /// Saved before KiCad 9, where a pad's or footprint's own mask margin of 0
+    /// means it has none.
+    pub(crate) zero_margin_inherits: bool,
     pub(crate) mask_min_width: f64,
     pub(crate) mask_colors: (Option<String>, Option<String>),
     /// Whether vias are tented front and back unless they say otherwise.
@@ -929,6 +935,9 @@ pub(crate) fn read_board(tree: &SexpNode) -> Board {
             None => 2,
         },
         tented: (true, true),
+        zero_margin_inherits: tree
+            .find_f64("version")
+            .is_some_and(|version| version <= LAST_ZERO_INHERITS),
         ..Board::default()
     };
     if let Some(setup) = tree.find("setup") {
@@ -997,6 +1006,15 @@ fn skip_footprint(why: &'static str, reference: &str, board: &mut Board) {
     }
 }
 
+/// The last file version in which KiCad reads a mask margin of 0 as none.
+const LAST_ZERO_INHERITS: f64 = 20240201.0;
+
+/// The mask margin a pad or footprint sets itself.
+fn own_margin(item: &SexpNode, board: &Board) -> Option<f64> {
+    item.find_f64("solder_mask_margin")
+        .filter(|margin| *margin != 0.0 || !board.zero_margin_inherits)
+}
+
 fn read_footprint(fp: &SexpNode, board: &mut Board) {
     let reference = copperpour_sexp::board::footprint_reference(fp).unwrap_or_default();
     let Ok((fx, fy, turn)) = copperpour_sexp::board::footprint_placement(fp) else {
@@ -1012,7 +1030,7 @@ fn read_footprint(fp: &SexpNode, board: &mut Board) {
         .skip(1)
         .filter_map(SexpNode::as_str)
         .collect();
-    let margin = fp.find_f64("solder_mask_margin");
+    let margin = own_margin(fp, board);
     for child in fp.children().unwrap_or_default() {
         let Some(head) = child.head() else { continue };
         if head == "pad" {
@@ -1083,7 +1101,7 @@ fn read_pad(
     }
     // KiCad draws a pad with no copper, an aperture, as it is.
     let expansion = if layers.iter().any(|l| l.ends_with(".Cu")) {
-        pad.find_f64("solder_mask_margin")
+        own_margin(pad, board)
             .or(footprint_margin)
             .unwrap_or(board.board_expansion)
     } else {
@@ -1625,9 +1643,13 @@ pub(crate) fn mask_rules_not_measured(rules: Option<Result<String, String>>) -> 
     let mut out = NotMeasured::default();
     match rules {
         None => {}
-        Some(Err(error)) => out.add("a custom rules file that does not read", error),
+        Some(Err(error)) => out.add("a custom rules file that does not read in full", error),
         Some(Ok(text)) => {
             let checked = dru_rules::check_rules(&text, &[]);
+            // What does not read, or holds a text variable, may set it too.
+            for fault in &checked.faults {
+                out.add("a custom rules file that does not read in full", fault);
+            }
             for (span, body) in checked.rules.iter().zip(&checked.bodies) {
                 // A rule that does not parse has no body, so look at its text.
                 let sets = if body.constraint_types.is_empty() {
@@ -1679,7 +1701,7 @@ pub(crate) fn run(
     }
     Ok(json!({
         "id": PROFILE_ID,
-        "source": { "page": CAPABILITIES_URL, "read": CAPABILITIES_READ, "board": "2-layer, 1 oz copper" },
+        "source": { "page": LIMITS_PAGE, "doc": LIMITS_DOC, "read": CAPABILITIES_READ, "board": "2-layer, 1 oz copper" },
         "complete": complete,
         "checks": summaries,
         "violation_count": findings.len(),
