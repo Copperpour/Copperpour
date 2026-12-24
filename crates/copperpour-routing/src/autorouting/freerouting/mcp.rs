@@ -103,7 +103,8 @@ pub struct RouteEvidence {
     /// e.g. a file of that name appeared during the run. The routed board is
     /// delivered all the same.
     pub diagnostics_error: Option<String>,
-    /// Last routing activity read from Freerouting's log, e.g.
+    /// Last activity read from Freerouting's log, e.g.
+    /// "fanout pass 1: 354 fanned out, 8 not routed" or
     /// "pass 17: 0 unrouted, 218 violations".
     pub last_activity: Option<String>,
     /// Whether the sent settings were read back from
@@ -384,6 +385,9 @@ struct HeldBoard {
     /// Why the last attempt to take a board failed, for the error of a call
     /// that never held one.
     failure: Option<String>,
+    /// The job at the last answered poll ([`JobProgress::describe`]), for the
+    /// same error.
+    last_seen: Option<String>,
 }
 
 /// The scratch files of a call, removed when it ends or is dropped, but for the
@@ -424,11 +428,12 @@ impl std::error::Error for NoBoardAtTimeout {}
 /// output: the last board taken, moved from `scratch.held` to
 /// `scratch.temporary` for the checks a finished job's output goes through
 /// (the optimizer bound's board is there already), else the overall timeout's
-/// error, with why no board was held when a download said so. `held` is only
-/// ever replaced by a whole board, so it is never half written, and a download
-/// cut off by the timeout leaves it as it was. The evidence is the one taken
-/// with the board, with the time the call had run for when the timeout fired.
-/// A board that cannot be moved stays in `held`, and the error names it.
+/// error, with why no board was held when a download said so and where the job
+/// stood at the last answered poll. `held` is only ever replaced by a whole
+/// board, so it is never half written, and a download cut off by the timeout
+/// leaves it as it was. The evidence is the one taken with the board, with the
+/// time the call had run for when the timeout fired. A board that cannot be
+/// moved stays in `held`, and the error names it.
 fn board_at_overall_timeout(
     board_taken: HeldBoard,
     scratch: &mut Scratch,
@@ -465,6 +470,9 @@ fn board_at_overall_timeout(
     message.push_str(" and no board was held");
     if let Some(reason) = board_taken.failure {
         message.push_str(&format!(": {reason}"));
+    }
+    if let Some(last_seen) = board_taken.last_seen {
+        message.push_str(&format!("; the job was last seen {last_seen}"));
     }
     Err(NoBoardAtTimeout(message).into())
 }
@@ -1086,7 +1094,9 @@ async fn run_state_machine(
         missed_polls = 0;
         poll_count = poll_count.saturating_add(1);
         let state = required_string(&details, &["state", "status"], "job state")?;
-        progress.report(&state, &details, started);
+        let job = job_in(&details);
+        progress.report(&state, job, started);
+        board_taken.last_seen = Some(progress.describe(&state, job));
         match JobState::of(&state) {
             JobState::Completed => break "COMPLETED".to_string(),
             JobState::Ended => bail!("Freerouting job {job_id} ended in state {state}"),
@@ -1234,6 +1244,14 @@ impl OptimizerBound {
     }
 }
 
+/// The job in a `get_job_details` answer, which Freerouting wraps as
+/// `{status, contentType, body}` in its text content.
+fn job_in(answer: &Value) -> &Value {
+    answer
+        .pointer("/parsedTextContent/0/body")
+        .unwrap_or(answer)
+}
+
 /// Whether `get_job_details` places the job in its optimization stage.
 fn stage_is_optimizing(details: &Value) -> bool {
     details
@@ -1295,8 +1313,9 @@ const LOG_TAIL_BYTES: u64 = 256 * 1024;
 
 /// Turns job polls into `notifications/progress` for the current tool call.
 ///
-/// `get_job_details` only says which pass is running. How far the routing
-/// actually got (unrouted connections, violations, optimizer stage) is in
+/// `get_job_details` only says which stage and pass is running, and its
+/// `ROUTING` stage covers the fanout too. How far the routing actually got
+/// (fanout, unrouted connections, violations, optimizer stage) is in
 /// Freerouting's own log, where each line of a job carries the first six hex
 /// digits of its id, upper-cased: `[A3AA32] Auto-routing pass #8 ... (4
 /// unrouted and 218 violations)`.
@@ -1375,15 +1394,7 @@ impl JobProgress {
         started: Instant,
         now: Instant,
     ) -> Option<String> {
-        let mut message = state.to_ascii_lowercase();
-        match &self.activity {
-            Some(activity) => message = format!("{message}, {activity}"),
-            None => {
-                if let Some(pass) = details.get("current_pass").and_then(Value::as_u64) {
-                    message = format!("{message}, pass {pass}");
-                }
-            }
-        }
+        let message = self.describe(state, details);
         let due = self
             .last_sent
             .is_none_or(|sent| now.duration_since(sent) >= PROGRESS_HEARTBEAT);
@@ -1400,6 +1411,22 @@ impl JobProgress {
         );
         self.last_message = message;
         Some(text)
+    }
+
+    /// The job at one poll: its state, then the activity its log gave, or the
+    /// stage and pass of `get_job_details` when the log gave none.
+    fn describe(&self, state: &str, details: &Value) -> String {
+        let mut message = state.to_ascii_lowercase();
+        if let Some(activity) = &self.activity {
+            return format!("{message}, {activity}");
+        }
+        if let Some(stage) = details.get("stage").and_then(Value::as_str) {
+            message = format!("{message}, stage {}", stage.to_ascii_lowercase());
+        }
+        if let Some(pass) = details.get("current_pass").and_then(Value::as_u64) {
+            message = format!("{message}, pass {pass}");
+        }
+        message
     }
 
     /// Whether the job's log has reached the optimizer stage.
@@ -1570,21 +1597,45 @@ fn latest_unrouted(log: &str, tag: &str) -> Option<u64> {
         })
 }
 
-/// The most recent routing-pass or optimizer line of the job tagged `tag`.
+/// The most recent fanout, routing or optimizer line of the job tagged `tag`.
 fn latest_activity(log: &str, tag: &str) -> Option<String> {
     log.lines()
         .rev()
         .filter(|line| line.contains(tag))
         .find_map(|line| {
             let text = &line[line.find(tag)? + tag.len()..];
-            if let Some(rest) = text.trim_start().strip_prefix("Auto-routing pass #") {
+            if let Some(rest) = text.trim_start().strip_prefix("Fanout stage started ") {
+                // "... on board '9f0c' with 2307 of 2969 SMD pins needing fanout (...)."
+                let pins = rest.split_once(" with ")?.1.split_whitespace().next()?;
+                Some(format!("fanout started, {pins} to fan out"))
+            } else if let Some(rest) = text.trim_start().strip_prefix("Fanout pass #") {
+                // "Fanout pass #1 on board '001c' completed in 4520.19 seconds with
+                // 354 SMD pins fanouted, 8 not routed, ..."
+                let (pass, rest) = rest.split_once(' ')?;
+                // Pass 0 is the escape of one BGA, logged before the first
+                // pass: the stage has only just started.
+                if pass == "0" {
+                    return None;
+                }
+                let (routed, rest) = rest.split_once(" seconds with ")?.1.split_once(' ')?;
+                let failed = rest
+                    .split_once(" fanouted, ")?
+                    .1
+                    .split_whitespace()
+                    .next()?;
+                Some(format!(
+                    "fanout pass {pass}: {routed} fanned out, {failed} not routed"
+                ))
+            } else if text.trim_start().starts_with("Auto-routing stage started ") {
+                // Any fanout is over: a pass's own line comes only at its end.
+                Some("routing started".to_string())
+            } else if let Some(rest) = text.trim_start().strip_prefix("Auto-routing pass #") {
                 let pass = rest.split_whitespace().next()?;
                 let counts = rest.rsplit_once(" (")?.1;
                 let (unrouted, rest) = counts.split_once(" unrouted and ")?;
-                let violations = rest.split_once(" violations")?.0;
-                Some(format!(
-                    "pass {pass}: {unrouted} unrouted, {violations} violations"
-                ))
+                // "218 violations", or "1 violation".
+                let violations = rest.split_once(')')?.0;
+                Some(format!("pass {pass}: {unrouted} unrouted, {violations}"))
             } else if let Some(rest) = text.trim_start().strip_prefix("Optimizer pass #") {
                 // "Optimizer pass #2: optimizer score 73.70 -> 84.26 (IMPROVED, 14.3%), ..."
                 // The other "Optimizer pass #2 on board ..." line carries no score delta.
@@ -3073,9 +3124,14 @@ done
         )
         .unwrap();
         let ses = temp.path().join("board.ses");
-        // The job keeps running and each download returns an empty file.
+        // The job keeps running and each download returns an empty file. The
+        // job comes wrapped, as Freerouting sends it.
         let server = running_job_server(1_000_000, 0, "0")
-            .replace(r#"printf '(session board %s)' "$downloaded""#, ":");
+            .replace(r#"printf '(session board %s)' "$downloaded""#, ":")
+            .replace(
+                r#"{"state":"'$state'"}"#,
+                r#"{"content":[{"type":"text","text":"{\"status\":200,\"contentType\":\"application/json\",\"body\":{\"state\":\"'$state'\",\"stage\":\"ROUTING\",\"current_pass\":0}}"}],"isError":false}"#,
+            );
         let (result, captured) = with_fake_java(temp.path(), &server, async {
             let handler = crate::test_handler(crate::tools::ServerConfig {
                 eager_toolsets: true,
@@ -3103,7 +3159,10 @@ done
         let reason = body["error"]["reasons"][0].as_str().unwrap();
         assert!(reason.contains("overall timeout of 10 seconds"), "{reason}");
         assert!(
-            reason.contains("Freerouting had published no board"),
+            reason.contains(
+                "Freerouting had published no board; the job was last seen running, stage \
+                 routing, pass 0"
+            ),
             "{reason}"
         );
         let message = body["message"].as_str().unwrap();
@@ -5187,6 +5246,47 @@ done
         assert_eq!(latest_activity(log, "[C11111]"), None);
     }
 
+    /// `get_job_details` says `ROUTING` for the fanout and the routing passes
+    /// alike, and a pass of either is logged only when it ends: the log's
+    /// lines at the start of each tell them apart.
+    #[test]
+    fn the_fanout_and_the_routing_are_told_apart() {
+        // The job's lines in order, as Freerouting 2.6.0 writes them, each
+        // with the activity once it is the last one.
+        let mut log = String::new();
+        for (line, activity) in [
+            (
+                "Fanout stage started on board '9f0c' with 2307 of 2969 SMD pins needing fanout (597 already connected, 65 netless, 0 ignored).",
+                "fanout started, 2307 to fan out",
+            ),
+            // The escape of one BGA, not a fanout pass.
+            (
+                "Fanout pass #0 on board 'e933' completed in 0.00 seconds with 0 SMD pins fanouted, 0 not routed, 9 insert errors, +0 extra vias (0 SMD pins still to check in pass, ripup costs=0).",
+                "fanout started, 2307 to fan out",
+            ),
+            (
+                "Fanout pass #1 on board '001c' completed in 4520.19 seconds with 354 SMD pins fanouted, 8 not routed, 0 insert errors, +7 extra vias (0 SMD pins still to check in pass, ripup costs=100).",
+                "fanout pass 1: 354 fanned out, 8 not routed",
+            ),
+            (
+                "Auto-routing stage started on board '001c' with baseline score 687.37 for 521 unrouted items.",
+                "routing started",
+            ),
+            // One violation is in the singular.
+            (
+                "Auto-routing pass #1 on board '7c06' was completed in 17.53 seconds with score 944.89 (9 unrouted and 1 violation), using 194.58 CPU seconds and the job allocated 188.63 GB of memory so far.",
+                "pass 1: 9 unrouted, 1 violation",
+            ),
+        ] {
+            log.push_str(&format!("INFO   [A3AA32] {line}\n"));
+            assert_eq!(
+                latest_activity(&log, "[A3AA32]").as_deref(),
+                Some(activity),
+                "{line}"
+            );
+        }
+    }
+
     /// A server scripted in sh whose `get_job_details` answers follow
     /// `polls`, one word per poll: `miss` leaves the poll unanswered, `late`
     /// answers it after the client has given up on it, `error` answers it
@@ -5465,11 +5565,18 @@ done
     fn the_log_activity_replaces_the_pass_number() {
         let mut progress = JobProgress::new("a3aa32eb");
         progress.log = None;
-        progress.activity = Some("pass 7: 9 unrouted, 218 violations".to_string());
+        let details = json!({ "stage": "ROUTING", "current_pass": 3 });
         let started = Instant::now();
         assert_eq!(
             progress
-                .next_message("RUNNING", &json!({ "current_pass": 3 }), started, started)
+                .next_message("RUNNING", &details, started, started)
+                .as_deref(),
+            Some("Freerouting running, stage routing, pass 3 (0m00s)")
+        );
+        progress.activity = Some("pass 7: 9 unrouted, 218 violations".to_string());
+        assert_eq!(
+            progress
+                .next_message("RUNNING", &details, started, started)
                 .as_deref(),
             Some("Freerouting running, pass 7: 9 unrouted, 218 violations (0m00s)")
         );
