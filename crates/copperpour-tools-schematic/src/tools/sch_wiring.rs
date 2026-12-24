@@ -274,8 +274,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              with reference + pin_number, or give x + y. A named pin gets a straight outward \
              stub (2.54 mm by default); a blocked stub refuses with plan_blocked without writing. \
              The symbol keeps its library direction where clear, or faces away from the pin's body. \
-             An explicit rotation wins. By-pin placements report the stub, orientation, overlaps \
-             and any bounds_unresolved that could not be checked. If any symbol's pins cannot \
+             An explicit rotation wins. Reports the overlaps the symbol adds (text_overlaps) and any \
+             bounds_unresolved that could not be checked; by-pin placements also report the stub \
+             and orientation. For a pin whose net is already wired, give x + y at a free point on \
+             that wire. If any symbol's pins cannot \
              be resolved, new stubs are refused; use stub_length: 0 to place on the tip without a wire. \
              Placement by coordinates snaps to the 1.27 mm grid. Reports the placed \
              coordinates. Auto-numbers the \

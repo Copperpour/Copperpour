@@ -226,6 +226,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              or bar would touch any other pin, wire, label or junction is not joined; its \
              pins get a symbol each and the group reports why. A blocked individual stub is \
              listed in errors; other pins proceed, and if none can be placed, nothing is written. \
+             For a pin whose net is already wired, message points to add_power_symbol with \
+             x + y at a free point on that wire. \
              Unresolvable pins refuse the whole call. Each symbol takes the library symbol's reference \
              prefix (#PWR, or #FLG for PWR_FLAG; each prefix its own series) and the lowest \
              number free in it in the whole hierarchy, after the previous symbol's (one per \

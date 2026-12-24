@@ -1297,6 +1297,8 @@ async fn a_nearby_but_distinct_label_blocks_only_its_batch_stub() {
     assert_eq!(reply["placed_count"], 1, "{reply}");
     assert_eq!(reply["errors"][0]["reference"], "J4", "{reply}");
     assert_eq!(reply["errors"][0]["kind"], "plan_blocked", "{reply}");
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains(PLACE_ON_WIRE), "{reply}");
     assert!(
         reply["errors"][0]["reasons"].to_string().contains("label"),
         "{reply}"
@@ -1652,4 +1654,69 @@ async fn a_lone_batch_pin_checks_later_joined_wires() {
             "{reply}"
         );
     }
+}
+
+/// A flag for a rail that already has its symbol: the pin's stub is refused with
+/// the way to place it, and a flag placed by x and y says what it lands on (#1872).
+// Holds the library env guard across awaits on purpose; see the note on
+// `sch_components::tests`.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_wired_rail_takes_a_flag_by_coordinates_that_reports_its_overlaps() {
+    let (dir, _env) = crate::tools::stock_reference_prefix_libraries();
+    let path = dir.path().join("power_orientation.kicad_sch");
+    std::fs::copy(fixture().1, &path).unwrap();
+    let handler = handler().await;
+    let pin = json!({"power_net": "GND", "reference": "R1", "pin_number": "2"});
+    let ground = serve(&handler, "add_power_symbol", &path, pin).await;
+    assert_eq!(ground["is_error"], false, "{ground}");
+    let before = std::fs::read(&path).unwrap();
+
+    for (tool, args) in [
+        (
+            "add_power_symbol",
+            json!({"power_net": "PWR_FLAG", "reference": "R1", "pin_number": "2"}),
+        ),
+        (
+            "batch_add_power_symbol",
+            json!({"power_net": "PWR_FLAG", "pins": pins(&["R1.2"])}),
+        ),
+    ] {
+        let refused = serve(&handler, tool, &path, args).await;
+        assert_eq!(refused["error"]["kind"], "plan_blocked", "{refused}");
+        let message = refused["message"].as_str().unwrap();
+        assert!(message.contains(PLACE_ON_WIRE), "{refused}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    let flag = json!({"power_net": "PWR_FLAG", "x": ground["x"], "y": ground["y"]});
+    let flag = serve(&handler, "add_power_symbol", &path, flag).await;
+    assert_eq!(flag["is_error"], false, "{flag}");
+    assert_eq!(flag["bounds_unresolved"], json!([]), "{flag}");
+    let overlaps = flag["text_overlaps"].to_string();
+    assert!(
+        overlaps.contains(ground["reference"].as_str().unwrap()),
+        "{flag}"
+    );
+
+    let clear = json!({"power_net": "PWR_FLAG", "x": 220.98, "y": 180.34});
+    let clear = serve(&handler, "add_power_symbol", &path, clear).await;
+    assert_eq!(clear["text_overlaps"], json!([]), "{clear}");
+}
+
+#[tokio::test]
+async fn a_missing_saved_symbol_placed_by_coordinates_reports_an_uncertain_mutation() {
+    let handler = handler().await;
+    let (_dir, path) = fixture();
+    let (_, before) = read_schematic(&path).unwrap();
+    save_before_power_readback(&path, move |path| {
+        remove_one_new_saved_item(path, "symbol", &before, |_| true);
+    });
+    let tool = "add_power_symbol";
+    let at = json!({"power_net": "GND", "x": 220.98, "y": 180.34});
+    let reply = serve(&handler, tool, &path, at).await;
+    let error = &reply["error"];
+    assert_eq!(error["kind"], "mutation_outcome_uncertain", "{reply}");
+    assert_eq!(error["operation"], tool, "{reply}");
+    assert_eq!(error["path"], path.display().to_string(), "{reply}");
 }
