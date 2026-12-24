@@ -1,19 +1,24 @@
 //! Geometry shared by layout scoring and the cleanup planner's per-edit guard.
 
-use super::super::sch_connectivity::{schematic_mm, schematic_point, schematic_point_on_wire};
+use super::super::sch_analysis::wire_json;
+use super::super::sch_connectivity::{
+    DRAWN_UNITS_PER_MM, schematic_mm, schematic_point, schematic_point_on_wire,
+};
 use super::collinear_overlap;
 use copperpour_sexp::SexpNode;
-use copperpour_sexp::geometry::segment_distance;
+use copperpour_sexp::geometry::{round6, segment_distance};
 use copperpour_sexp::schematic::{
     SymbolBounds, SymbolGeometry, SymbolInstance, Wire, extract_junctions, find_lib_symbol,
     symbol_body_style, symbol_geometry_for_body_style, symbol_instance,
     symbol_parts_for_body_style,
 };
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const CROSSINGS: &str = "undotted_wire_crossings";
 pub(super) const CLEARANCE: &str = "wire_symbol_clearance";
 const CLEARANCE_MM: f64 = 0.381;
+const MAX_LOCATIONS: usize = 50;
 
 type GridPoint = (i64, i64);
 type Span = [GridPoint; 2];
@@ -112,6 +117,26 @@ fn undotted_crossings(wires: &[Wire], dots: &BTreeSet<GridPoint>) -> BTreeSet<(L
     crossings
 }
 
+/// Where two lines that are not parallel meet, in drawn units.
+fn meeting_point(a: Line, b: Line) -> (f64, f64) {
+    let determinant = cross(a.direction, b.direction) as f64;
+    let along = |a_axis: i64, b_axis: i64| {
+        let (a_axis, b_axis) = (i128::from(a_axis), i128::from(b_axis));
+        (a.offset * b_axis - b.offset * a_axis) as f64 / determinant
+    };
+    (
+        along(a.direction.0, b.direction.0),
+        along(a.direction.1, b.direction.1),
+    )
+}
+
+fn span_reaches([from, to]: Span, (x, y): (f64, f64)) -> bool {
+    // A crossing between drawn units is not an exact float.
+    let within =
+        |a: i64, b: i64, at: f64| (a.min(b) as f64 - 1e-3..=a.max(b) as f64 + 1e-3).contains(&at);
+    within(from.0, to.0, x) && within(from.1, to.1, y)
+}
+
 fn close_to_body(body: SymbolBounds, [from, to]: Span) -> bool {
     let [from, to] = [schematic_mm(from), schematic_mm(to)];
     // The tolerance only removes floating-point noise at the threshold.
@@ -200,6 +225,9 @@ fn outline_edges(library: &SexpNode, instance: &SymbolInstance, style: u32) -> V
 
 struct Clearance {
     symbol: Option<String>,
+    reference: String,
+    unit: u32,
+    wire: Value,
     body: SymbolBounds,
     line: Line,
     span: Span,
@@ -273,6 +301,9 @@ impl WireHazards {
                 {
                     clearances.push(Clearance {
                         symbol: instance.uuid.clone(),
+                        reference: instance.reference.clone(),
+                        unit: instance.unit,
+                        wire: wire_json(wire),
                         body,
                         line: Line::of(span),
                         span,
@@ -291,6 +322,47 @@ impl WireHazards {
             (CROSSINGS, self.crossings.len() as i64),
             (CLEARANCE, self.clearances.len() as i64),
         ]
+    }
+
+    /// Where each counted hazard is: up to `MAX_LOCATIONS` per count, with the
+    /// saved wires that draw it. Clearances are null when their count is, because
+    /// some symbol could not be measured.
+    pub(super) fn locations(&self, wires: &[Wire], clearances_counted: bool) -> Value {
+        let crossings = self.crossings.iter().take(MAX_LOCATIONS).map(|&(a, b)| {
+            let (x, y) = meeting_point(a, b);
+            let drawn: Vec<_> = wires
+                .iter()
+                .filter(|wire| {
+                    wire_span(wire).is_some_and(|span| {
+                        let line = Line::of(span);
+                        (line == a || line == b) && span_reaches(span, (x, y))
+                    })
+                })
+                .map(wire_json)
+                .collect();
+            let [x, y] = [x, y].map(|at| round6(at / DRAWN_UNITS_PER_MM));
+            json!({"x": x, "y": y, "wires": drawn})
+        });
+        let clearances = clearances_counted.then_some(&self.clearances);
+        let near_misses = clearances.map(|found| {
+            let located = found.iter().take(MAX_LOCATIONS).map(|near| {
+                json!({
+                    "wire": near.wire,
+                    "symbol": {
+                        "reference": near.reference,
+                        "unit": near.unit,
+                        "symbol_uuid": near.symbol,
+                    },
+                })
+            });
+            located.collect::<Vec<_>>()
+        });
+        json!({
+            CROSSINGS: crossings.collect::<Vec<_>>(),
+            CLEARANCE: near_misses,
+            "truncated": self.crossings.len() > MAX_LOCATIONS
+                || clearances.is_some_and(|found| found.len() > MAX_LOCATIONS),
+        })
     }
 
     pub(super) fn added_since(&self, previous: &Self) -> Option<&'static str> {
@@ -374,12 +446,93 @@ mod tests {
     }
 
     #[test]
+    fn locations_stop_at_the_limit_and_name_only_the_wires_that_cross_there() {
+        let columns = MAX_LOCATIONS + 1;
+        // The second row wire is in line with the first but reaches no column.
+        let mut wires = vec![
+            wire((0.0, 0.0), (columns as f64 + 1.0, 0.0)),
+            wire((columns as f64 + 5.0, 0.0), (columns as f64 + 9.0, 0.0)),
+        ];
+        wires.extend((1..=columns).map(|x| wire((x as f64, -1.0), (x as f64, 1.0))));
+        let located = |wires: &[Wire]| {
+            WireHazards {
+                crossings: undotted_crossings(wires, &BTreeSet::new()),
+                clearances: Vec::new(),
+            }
+            .locations(wires, true)
+        };
+        let over = located(&wires);
+        let crossings = over[CROSSINGS].as_array().unwrap();
+        assert_eq!(crossings.len(), MAX_LOCATIONS);
+        assert!(
+            crossings
+                .iter()
+                .all(|at| { at["y"] == 0.0 && at["wires"].as_array().unwrap().len() == 2 })
+        );
+        assert_eq!(over["truncated"], true);
+
+        wires.pop();
+        let full = located(&wires);
+        assert_eq!(full[CROSSINGS].as_array().unwrap().len(), MAX_LOCATIONS);
+        assert_eq!(full["truncated"], false);
+
+        // The same limit holds for clearances alone.
+        for (count, truncated) in [(MAX_LOCATIONS + 1, true), (MAX_LOCATIONS, false)] {
+            let clearances = (0..count).map(|index| {
+                let span = span((index as f64, 0.0), (index as f64, 1.0));
+                Clearance {
+                    symbol: None,
+                    reference: format!("R{index}"),
+                    unit: 1,
+                    wire: Value::Null,
+                    body: SymbolBounds::spanning((0.0, 0.0), (1.0, 1.0)),
+                    line: Line::of(span),
+                    span,
+                }
+            });
+            let hazards = WireHazards {
+                crossings: BTreeSet::new(),
+                clearances: clearances.collect(),
+            };
+            let located = hazards.locations(&[], true);
+            assert_eq!(located[CLEARANCE].as_array().unwrap().len(), MAX_LOCATIONS);
+            assert_eq!(located["truncated"], truncated);
+        }
+    }
+
+    #[test]
+    fn a_crossing_names_only_the_wires_of_its_own_two_lines() {
+        // Three wires cross at (2, 0). The last is in line with the second but
+        // does not reach that point.
+        let wires = [
+            wire((0.0, 0.0), (4.0, 0.0)),
+            wire((2.0, -2.0), (2.0, 2.0)),
+            wire((1.0, 1.0), (3.0, -1.0)),
+            wire((2.0, 5.0), (2.0, 7.0)),
+        ];
+        let hazards = WireHazards {
+            crossings: undotted_crossings(&wires, &BTreeSet::new()),
+            clearances: Vec::new(),
+        };
+        let located = hazards.locations(&wires, true);
+        let crossings = located[CROSSINGS].as_array().unwrap();
+        assert_eq!(crossings.len(), 3, "{located}");
+        for at in crossings {
+            assert_eq!((&at["x"], &at["y"]), (&json!(2.0), &json!(0.0)), "{at}");
+            assert_eq!(at["wires"].as_array().unwrap().len(), 2, "{at}");
+        }
+    }
+
+    #[test]
     fn shortening_or_extending_a_far_end_does_not_create_a_near_miss() {
         let body = SymbolBounds::spanning((0.0, 0.0), (1.0, 2.0));
         let on_line = |from, to| {
             let span = span((1.25, from), (1.25, to));
             Clearance {
                 symbol: None,
+                reference: String::new(),
+                unit: 1,
+                wire: Value::Null,
                 body,
                 line: Line::of(span),
                 span,

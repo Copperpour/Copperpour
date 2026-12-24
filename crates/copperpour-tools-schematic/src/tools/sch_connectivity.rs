@@ -46,7 +46,7 @@ pub const COINCIDENT_TOLERANCE: f64 = 0.01;
 
 // Less than one KiCad schematic internal unit (0.0001 mm).
 pub(super) const DRAWN_ATTACHMENT_TOLERANCE: f64 = 0.00001;
-const DRAWN_UNITS_PER_MM: f64 = 10_000.0;
+pub(super) const DRAWN_UNITS_PER_MM: f64 = 10_000.0;
 
 // ─── Spatial indices ──────────────────────────────────────────────────────────
 

@@ -823,6 +823,9 @@ mod private_field_tests {
             .expect("R1 is listed");
         assert_eq!(r1["properties"]["MPN"], "MPN-679-R1", "{r1}");
         assert!(r1["properties"].get("private").is_none(), "{r1}");
+        let saved = cse::Schematic::load(&path).unwrap();
+        let saved = saved.symbols.iter().find(|s| s.reference() == Some("R1"));
+        assert_eq!(r1["uuid"], saved.unwrap().uuid, "{r1}");
     }
 
     #[tokio::test]

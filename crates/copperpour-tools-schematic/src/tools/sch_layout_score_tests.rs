@@ -39,7 +39,13 @@ async fn only_preview_comparison_excludes_mandatory_lead_length() {
         .expect("fixture has a 2.54 mm wire");
     let omitted = BTreeSet::from([stub.uuid.unwrap()]);
     let all = BTreeSet::new();
-    let baseline = compare(&handler, &sheet, &sheet, &[]).await;
+    let mut baseline = compare(&handler, &sheet, &sheet, &[]).await;
+    // Only the tool's own reply says where the hazards are.
+    let locations = baseline
+        .as_object_mut()
+        .unwrap()
+        .remove("wire_hazard_locations");
+    assert!(locations.is_some(), "{baseline}");
     let shared = super::compare_layout(&tree, Some(&tree), &[], [&all; 2]).json();
     assert_eq!(shared, baseline);
     let preview = super::compare_layout(&tree, Some(&tree), &[], [&all, &omitted]).json();
@@ -1299,6 +1305,15 @@ async fn unavailable_geometry_is_null_on_either_side_of_a_comparison() {
         }
         assert_eq!(result[side].get("power_symbols"), Some(&Value::Null));
         assert_eq!(result["delta"]["wire_length_mm"], 0.0);
+        // The locations describe `now`, so an uncounted term has none either.
+        let locations = &result["wire_hazard_locations"];
+        assert_eq!(
+            locations["wire_symbol_clearance"].is_null(),
+            side == "score",
+            "{result}"
+        );
+        assert!(locations["undotted_wire_crossings"].is_array(), "{result}");
+        assert_eq!(locations["truncated"], false, "{result}");
     }
 }
 

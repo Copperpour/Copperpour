@@ -676,5 +676,11 @@ pub(super) async fn handle_compare_schematic_layout(
         [&no_stubs; 2],
         project_variables,
     );
-    Ok(CallToolResult::json(&comparison.json()))
+    let mut body = comparison.json();
+    let score = &comparison.score;
+    let clearances_counted = score.terms[CLEARANCE].is_some();
+    body["wire_hazard_locations"] = score
+        .wire_hazards
+        .locations(&extract_wires(&sheet), clearances_counted);
+    Ok(CallToolResult::json(&body))
 }

@@ -317,7 +317,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "list_schematic_components",
-            "List all symbol instances in a schematic with their positions, values, \
+            "List all symbol instances in a schematic with their UUIDs, positions, values, \
              footprints, DNP state, and properties. properties leaves out what is already \
              listed (Reference, Value, Footprint), empty fields, and the library's \
              Datasheet and Description; verbose: true lists every field.",

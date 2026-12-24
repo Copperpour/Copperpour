@@ -11,6 +11,7 @@ use crate::tool;
 use crate::tools::sch_components::{component_not_found_error, malformed_schematic_error};
 use crate::tools::sch_connectivity::{
     ConnectivityIndex, PinNetNames, UnitNotation, label_roots, net_graph_for, saved_net_labels,
+    schematic_mm, schematic_point, schematic_point_on_wire,
 };
 use crate::tools::{
     PlacedPins, ToolContext, ToolDef, UNRESOLVED_PIN_GEOMETRY, get_path, invalid_arg,
@@ -1382,6 +1383,7 @@ pub(super) async fn handle_check_overlaps(
     all.extend(own_fields.findings);
     let notes = note_findings(&tree, &wires);
     all.extend(notes.findings);
+    all.extend(wire_pin_findings(&tree, &wires));
     Ok(CallToolResult::json(&json!({
         "overlap_count": all.len(),
         "overlaps": all,
@@ -1773,6 +1775,66 @@ fn own_field_pins(
         }
     }
     pins
+}
+
+/// `wire_pin_overlap` findings: a wire that touches a visible pin's lead without
+/// reaching its tip. KiCad connects a pin only at its tip, so the wire looks
+/// joined to a pin it does not connect to.
+pub(super) fn wire_pin_findings(
+    tree: &copperpour_sexp::SexpNode,
+    wires: &[Wire],
+) -> Vec<serde_json::Value> {
+    use copperpour_sexp::schematic::{
+        lib_pin_nodes_for_body_style, parse_lib_pin, symbol_instance,
+    };
+    let libraries = tree
+        .find("lib_symbols")
+        .map(|node| node.find_all("symbol"))
+        .unwrap_or_default();
+    let on_grid = |(x, y): (f64, f64)| schematic_mm(schematic_point(x, y));
+    let mut findings = Vec::new();
+    for node in tree.find_all("symbol") {
+        let Some(instance) = symbol_instance(node) else {
+            continue;
+        };
+        // The overlap check already names a symbol without a definition.
+        let Some(lib) = find_lib_symbol(&libraries, &instance) else {
+            continue;
+        };
+        let style = super::symbol_body_style(node);
+        for pin in lib_pin_nodes_for_body_style(lib, instance.unit, style)
+            .into_iter()
+            .filter_map(parse_lib_pin)
+            .filter(|pin| !pin.hidden)
+        {
+            let lead = pin.placed_segment(instance.pin_transform());
+            let (tip, root) = (on_grid(lead.tip), on_grid(lead.root));
+            let drawn = SymbolBounds::spanning(tip, root);
+            for wire in wires {
+                let [from, to] = wire.ends().map(on_grid);
+                if from != to
+                    && drawn.clip_segment(from, to).is_some()
+                    && !schematic_point_on_wire(tip, wire)
+                {
+                    findings.push(json!({
+                        "type": "wire_pin_overlap",
+                        "a": wire_json(wire),
+                        "b": {
+                            "kind": "pin",
+                            "reference": instance.reference,
+                            "unit": instance.unit,
+                            "symbol_uuid": instance.uuid,
+                            "pin_number": pin.number,
+                            "tip_x": tip.0,
+                            "tip_y": tip.1
+                        },
+                        "bounds_b": bounds_json(drawn)
+                    }));
+                }
+            }
+        }
+    }
+    findings
 }
 
 fn own_field_body(
@@ -2987,7 +3049,7 @@ fn is_own_field(text: &TextExtent, instance: &SymbolInstance) -> bool {
     }
 }
 
-fn wire_json(wire: &Wire) -> serde_json::Value {
+pub(super) fn wire_json(wire: &Wire) -> serde_json::Value {
     json!({
         "kind": "wire",
         "uuid": wire.uuid,
