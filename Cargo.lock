@@ -407,6 +407,7 @@ dependencies = [
  "nng",
  "prost",
  "reqwest",
+ "rusqlite",
  "same-file",
  "semver",
  "serde",

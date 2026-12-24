@@ -104,8 +104,8 @@ ignored live test and record the live validation command in the PR.
 Code that reaches a vendor's service, or a program outside Copperpour, goes
 behind a Cargo feature in the crate that owns the integration. Declare its
 dependencies as `optional` and enable them from that feature.
-`crates/copperpour-core/Cargo.toml` declares `issue-reporting` and forwards the
-features owned by other crates. `crates/copperpour/Cargo.toml` forwards both kinds
+`crates/copperpour-core/Cargo.toml` declares `issue-reporting` and `dblib` and
+forwards the features owned by other crates. `crates/copperpour/Cargo.toml` forwards both kinds
 of features from core. Enable integration features by default in core and the binary.
 An integration that only the binary uses, such as `update-check`, is declared there alone.
 

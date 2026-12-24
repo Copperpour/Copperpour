@@ -1,0 +1,5 @@
+(sym_lib_table
+	(version 7)
+	(lib (name "Base") (type "KiCad") (uri "${KIPRJMOD}/Base.kicad_sym") (options "") (descr "") (hidden))
+	(lib (name "Parts") (type "Database") (uri "${KIPRJMOD}/parts.kicad_dbl") (options "") (descr ""))
+)

@@ -154,7 +154,7 @@ jobs:
           if [ -n "$found" ]; then echo "$found"; exit 1; fi
       - name: Each integration builds on its own
         run: |
-          for feature in jlcpcb freerouting native-bridge issue-reporting update-check; do
+          for feature in jlcpcb freerouting native-bridge issue-reporting dblib update-check; do
             cargo check -p copperpour --locked --no-default-features --features "$feature"
           done
 

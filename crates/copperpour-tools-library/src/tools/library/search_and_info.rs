@@ -1,5 +1,6 @@
 //! Library symbol, footprint, and 3D model listing, search, and inspection tools.
 
+use super::database::{DatabaseLibrary, is_database};
 use super::lib_tables::{
     KiCadSymbolSource, expand_lib_uri, global_fp_lib_table, global_sym_lib_table, is_lib_id,
     resolve_footprint_path, searched_libraries,
@@ -10,6 +11,8 @@ use crate::tools::symbol_fields::{kicad_name, same_symbol};
 use crate::tools::{ToolContext, get_path, require_str};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::parser::{SexpNode, direct_child_names, parse_sexp};
+use copperpour_tool_api::outcome;
+use copperpour_tool_api::tools::dblib::DbLibProvider;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -353,14 +356,16 @@ fn search_symbol_names(nickname: &str, names: &[String], query: &str) -> Vec<ser
     names
         .iter()
         .filter(|n| n.to_lowercase().contains(query))
-        .map(|sym_name| {
-            json!({
-                "library": nickname,
-                "name": sym_name,
-                "id": format!("{}:{}", nickname, sym_name)
-            })
-        })
+        .map(|sym_name| symbol_hit(nickname, sym_name))
         .collect()
+}
+
+fn symbol_hit(nickname: &str, sym_name: &str) -> serde_json::Value {
+    json!({
+        "library": nickname,
+        "name": sym_name,
+        "id": format!("{}:{}", nickname, sym_name)
+    })
 }
 
 /// The top-level symbol names of each library `search_symbols` has read, kept
@@ -533,11 +538,22 @@ pub(super) async fn handle_search_symbols<F: crate::tools::ContextFlavor>(
     // project's libraries first. Nested `(type "Table")` references are
     // followed and `${KICAD*_DIR}` URIs expanded, so the libraries KiCad ships
     // are included.
-    let project_table = search_project_dir(args, ctx).map(|dir| dir.join("sym-lib-table"));
-    let libraries = match searched_libraries(global_sym_lib_table(), project_table) {
+    let project_dir = search_project_dir(args, ctx);
+    let project_table = project_dir.as_ref().map(|dir| dir.join("sym-lib-table"));
+    let mut libraries = match searched_libraries(global_sym_lib_table(), project_table) {
         Ok(libraries) => libraries,
         Err(refusal) => return Ok(refusal),
     };
+    // KiCad's symbol chooser leaves a hidden library out. One is typically
+    // there for a database library to take its symbols from (#139).
+    libraries.retain(|lib| lib["hidden"] != true);
+    let (database_hits, warnings) = search_databases(
+        &libraries,
+        project_dir.as_deref(),
+        F::dblib_provider(),
+        &query,
+        limit,
+    );
     let entries: Vec<(String, String)> = libraries
         .iter()
         .filter_map(
@@ -550,8 +566,37 @@ pub(super) async fn handle_search_symbols<F: crate::tools::ContextFlavor>(
 
     let cache =
         copperpour_tool_api::tools::ContextInternals::get_or_init_extension::<SymbolNameCache>(ctx);
-    let results = search_symbol_entries(&cache, entries, &query, limit).await;
-    Ok(search_response(&query, &results, limit))
+    let results = search_symbol_entries(&cache, entries, database_hits, &query, limit).await;
+    let response = search_response(&query, &results, limit);
+    Ok(match warnings.is_empty() {
+        true => response,
+        false => outcome::extend(response, json!({ "warnings": warnings })),
+    })
+}
+
+/// The matches in each database library of `libraries`, by nickname, one more
+/// than `limit` at most, and why any of them could not be searched.
+fn search_databases(
+    libraries: &[serde_json::Value],
+    project_dir: Option<&Path>,
+    provider: &dyn DbLibProvider,
+    query: &str,
+    limit: usize,
+) -> (HashMap<String, Vec<serde_json::Value>>, Vec<String>) {
+    let mut hits = HashMap::new();
+    let mut warnings = Vec::new();
+    for lib in libraries.iter().filter(|lib| is_database(lib)) {
+        let nickname = lib["nickname"].as_str().unwrap_or_default();
+        let names = DatabaseLibrary::open(lib, project_dir, provider)
+            .and_then(|database| database.search(query, limit.saturating_add(1)))
+            .unwrap_or_else(|refusal| {
+                warnings.push(refusal.message().to_owned());
+                Vec::new()
+            });
+        let found = names.iter().map(|name| symbol_hit(nickname, name));
+        hits.insert(nickname.to_owned(), found.collect());
+    }
+    (hits, warnings)
 }
 
 /// The project whose library table a search reads besides the global one:
@@ -568,9 +613,11 @@ fn search_project_dir<F: crate::tools::ContextFlavor>(
 
 /// Stop after one extra match: enough to prove truncation without scanning the
 /// rest of the installed catalogue just to compute a total we never promised.
+/// `database_hits` holds the matches of the libraries that are databases.
 pub(super) async fn search_symbol_entries(
     cache: &SymbolNameCache,
     entries: Vec<(String, String)>,
+    mut database_hits: HashMap<String, Vec<serde_json::Value>>,
     query: &str,
     limit: usize,
 ) -> Vec<serde_json::Value> {
@@ -585,12 +632,16 @@ pub(super) async fn search_symbol_entries(
     // from — read_flat_lib_table does that expansion now.
     'outer: for (nickname, resolved) in entries {
         let lib_path = PathBuf::from(&resolved);
-        // A missing library fails its metadata read: skipped, and dropped
-        // from the cache.
-        let Some(names) = cache.names(&lib_path).await else {
+        let hits = if let Some(hits) = database_hits.remove(&nickname) {
+            hits
+        } else if let Some(names) = cache.names(&lib_path).await {
+            search_symbol_names(&nickname, &names, query)
+        } else {
+            // A missing library fails its metadata read: skipped, and dropped
+            // from the cache.
             continue;
         };
-        for hit in search_symbol_names(&nickname, &names, query) {
+        for hit in hits {
             results.push(hit);
             if results.len() > limit {
                 break 'outer;
@@ -1150,6 +1201,18 @@ pub(super) async fn handle_get_symbol_info<F: crate::tools::ContextFlavor>(
             .map(PathBuf::from)
             .or_else(|| ctx.config.project_dir.clone());
 
+        let tables = KiCadSymbolSource::new(project_dir.clone());
+        if let Some(row) = tables.row(lib_nick).filter(|row| is_database(row)) {
+            return Ok(database_symbol_info(
+                lib_id,
+                sym_name,
+                row,
+                project_dir.as_deref(),
+                &tables,
+                F::dblib_provider(),
+            ));
+        }
+
         let lib_path = match resolve_symbol_lib_path(lib_nick, sym_name, project_dir.as_deref()) {
             Some(p) => p,
             None => {
@@ -1220,6 +1283,51 @@ pub(super) async fn handle_get_symbol_info<F: crate::tools::ContextFlavor>(
     Ok(CallToolResult::text(
         serde_json::to_string(&answer).unwrap(),
     ))
+}
+
+/// `get_symbol_info` for `lib_id`, the symbol `sym_name` of the database
+/// library that `row` of a library table names. It has no `revision`: no file
+/// holds the symbol for `set_symbol_graphics` to edit.
+fn database_symbol_info(
+    lib_id: &str,
+    sym_name: &str,
+    row: &serde_json::Value,
+    project_dir: Option<&Path>,
+    tables: &KiCadSymbolSource,
+    provider: &dyn DbLibProvider,
+) -> CallToolResult {
+    let symbol = DatabaseLibrary::open(row, project_dir, provider)
+        .and_then(|database| database.symbol(sym_name, tables));
+    let library = row["nickname"].as_str().unwrap_or_default();
+    let symbol = match symbol {
+        Ok(Some(symbol)) => symbol,
+        Ok(None) => {
+            return crate::tools::invalid_arg(
+                "lib_id",
+                format!(
+                    "Symbol '{sym_name}' not found in database library '{library}': no row has \
+                     that key. search_symbols lists its symbols"
+                ),
+            );
+        }
+        Err(refusal) => return refusal.into_result("get_symbol_info"),
+    };
+    let content = format!(
+        "(kicad_symbol_lib (version 20251024) {})",
+        copperpour_schematic_editor::sexp::writer::write(&symbol)
+    );
+    let info = parse_sexp(&content).ok().and_then(|root| {
+        let symbol = root.find("symbol")?;
+        Some(symbol_info(&content, &root, symbol, sym_name))
+    });
+    let mut answer = json!({ "lib_id": lib_id, "library": library });
+    if let (Some(answer), Some(serde_json::Value::Object(mut info))) =
+        (answer.as_object_mut(), info)
+    {
+        info.remove("revision");
+        answer.extend(info);
+    }
+    CallToolResult::json(&answer)
 }
 
 /// What `get_symbol_info` reports about the top-level symbol `sym_node` of

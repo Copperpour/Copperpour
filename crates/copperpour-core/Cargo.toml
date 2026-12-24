@@ -40,7 +40,7 @@ tempfile = "3"
 # Release builds ship everything. `--no-default-features` is the offline build:
 # no outbound HTTP client and no vendor endpoints (#210). Cargo features only
 # add code, so each integration adds itself; there is no `offline` feature.
-default = ["jlcpcb", "freerouting", "native-bridge", "issue-reporting"]
+default = ["jlcpcb", "freerouting", "native-bridge", "issue-reporting", "dblib"]
 # JLCPCB / LCSC parts catalog: the local cache, its download, the LCSC and
 # EasyEDA lookups, and the order upload (#208). JLCPCB fabrication and assembly
 # output don't need it.
@@ -51,6 +51,8 @@ freerouting = ["copperpour-routing/freerouting", "copperpour-tools-pcb/freerouti
 native-bridge = ["copperpour-routing/native-bridge", "copperpour-tools-pcb/native-bridge"]
 # Agent issue reporting and opt-in crash/error capture to Sentry (#824).
 issue-reporting = ["dep:sentry", "dep:toml"]
+# KiCad database libraries (`.kicad_dbl`) over a SQLite file, read-only (#139).
+dblib = ["dep:rusqlite"]
 
 [dev-dependencies]
 copperpour-tools-schematic = { workspace = true, features = ["test-support"] }

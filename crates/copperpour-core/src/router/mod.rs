@@ -95,6 +95,11 @@ impl ContextFlavor for ToolRouter {
         crate::sourcing::LcscCatalog::resolve(args, ctx)
     }
 
+    #[cfg(feature = "dblib")]
+    fn dblib_provider() -> &'static dyn copperpour_tool_api::tools::dblib::DbLibProvider {
+        &crate::dblib::SqliteDbLibProvider
+    }
+
     fn shared_router(router: &Self::Router) -> &SharedRouter<Self> {
         &router.0
     }

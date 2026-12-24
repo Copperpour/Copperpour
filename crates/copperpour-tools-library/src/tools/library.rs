@@ -5,6 +5,7 @@
 //! Operations are file-based (S-expression manipulation + directory scanning).
 //! No IPC or kicad-cli is required for most tools.
 
+mod database;
 mod footprint_ops;
 mod lib_tables;
 mod pad_copper;
@@ -481,7 +482,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "search_symbols",
             "Search for symbols across all registered libraries by name or keyword: the project's \
-             symbol libraries first, then the global ones.",
+             symbol libraries first, then the global ones. Libraries marked hidden in the library \
+             table, and libraries in a hidden nested table, are skipped. Also searches read-only \
+             SQLite database libraries (.kicad_dbl) by shown name and mapped columns, reporting \
+             unreadable ones in warnings.",
             json!({
                 "type": "object",
                 "properties": {
@@ -567,7 +571,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              what that vocabulary cannot write, such as a colour or hatch fill (a derived symbol \
              shows its root's), and revision is the library's, which set_symbol_graphics takes \
              with an index. Name it by lib_id through the symbol library tables, or by \
-             library_path and symbol_name in a .kicad_sym file, registered or not.",
+             library_path and symbol_name in a .kicad_sym file, registered or not. lib_id also \
+             resolves read-only SQLite database libraries (.kicad_dbl), such as \
+             Parts:Resistors/RES-001, and hidden libraries. Database-library answers have no \
+             revision.",
             json!({
                 "type": "object",
                 "properties": {

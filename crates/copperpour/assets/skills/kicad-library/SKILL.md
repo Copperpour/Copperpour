@@ -821,7 +821,10 @@ Dimension format: `LxW` in mm (body dimensions, not pad-to-pad).
 
 ### Create a New IC Symbol + Footprint
 
-1. `search_symbols(query)` — pass the part name; confirm it does not exist
+1. `search_symbols(query)`: pass the part name. No match does not prove a symbol does not
+   exist: libraries marked hidden are left out (`list_symbol_libraries` shows `hidden`),
+   and unreadable database libraries are listed in `warnings`. Database-library symbols
+   (`.kicad_dbl`) can be looked up with `get_symbol_info`, but cannot be placed yet.
 2. `search_footprints(query)` — pass the package name; check if the footprint
    exists (often it does)
 3. Create symbol with correct pin count, names, numbers, and types
