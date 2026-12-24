@@ -256,6 +256,8 @@ pub(crate) struct Routed {
     pub(crate) path: Vec<(f64, f64)>,
     pub(crate) wires: Vec<Wire>,
     pub(crate) junctions: Vec<(f64, f64)>,
+    /// References of the symbols whose bodies the wires run through.
+    pub(crate) symbols_crossed: Vec<String>,
 }
 
 impl Routed {
@@ -268,6 +270,7 @@ impl Routed {
             })).collect::<Vec<_>>(),
             "junctions_added": self.junctions.iter().map(|(x, y)| json!({ "x": x, "y": y }))
                 .collect::<Vec<_>>(),
+            "symbols_crossed": self.symbols_crossed,
         })
     }
 }

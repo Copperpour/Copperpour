@@ -792,7 +792,7 @@ impl Planner<'_> {
                 }
                 Ok(())
             };
-        for (bend, path) in ordered_route_paths(self.sheet.tree, rounded(a.at), rounded(b.at)).0 {
+        for (bend, path) in ordered_route_paths(self.sheet.tree, rounded(a.at), rounded(b.at)) {
             consider(Edit::new(self.sheet, &run.indices), bend, &path, &run.ends)?;
         }
         for (moving, fixed) in [(a, b), (b, a)] {

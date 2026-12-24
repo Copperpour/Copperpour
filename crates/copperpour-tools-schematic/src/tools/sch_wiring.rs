@@ -486,27 +486,27 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "connect_pins",
-            "Connect two component pins by reference and pin number. \
-             Looks up pin coordinates automatically and routes a wire between them, \
-             preferring an elbow that crosses fewer symbol bodies, then fewer label and field \
-             text runs. Refuses with plan_blocked if no candidate avoids joining another net \
-             in KiCad, including pins with legacy saved angles, or if a wire would miss a pin \
-             or have zero length. Also refuses unverified contact, repeated position records \
-             on any placed symbol, or a saved symbol angle that prevents KiCad from loading \
-             the sheet. A straight route must be horizontal or \
-             vertical in saved coordinates. Refuses routes it cannot check on a sheet with \
-             an almost horizontal or vertical diagonal wire. \
-             Reports already_connected with x and y without writing for verified pin-tip \
-             contact on the saved schematic, including hidden pins. \
-             With detour: true, a blocked straight wire or pair of elbows is followed by \
-             three-leg routes whose middle leg lies within 10.16 mm of either pin, clearest \
-             first; without it the refusal says so and tries none. \
-             Reports the drawn path, corners included, each new wire's uuid and endpoints in \
-             wires, and the dots it wrote in junctions_added. Conflict diagnostics use the \
-             net's primary name. A missing schematic is file_not_found, a directory given as the \
-             schematic is invalid_argument, and a non-UTF-8, unparseable or non-`kicad_sch` \
-             file is malformed_file. The outcome reports a verified result, a refusal \
-             before writing, or an uncertain result requiring inspection before retrying.",
+            "Connect two component pins by reference and pin number. Looks up pin coordinates \
+             automatically and routes a wire between them, preferring fewer crossed symbols, \
+             then label and field text runs, then wires, then shorter new wire, and stopping at \
+             a wire already drawn to either pin. Refuses with plan_blocked if no candidate \
+             avoids joining another net in KiCad, including pins with legacy saved angles, or if \
+             a wire would miss a pin or have zero length. Also refuses unverified contact, \
+             repeated position records on any placed symbol, or a saved symbol angle that \
+             prevents KiCad from loading the sheet. A straight route must be horizontal or \
+             vertical in saved coordinates. Refuses routes it cannot check on a sheet with an \
+             almost horizontal or vertical diagonal wire. Reports already_connected with x and y \
+             without writing for verified pin-tip contact on the saved schematic, including \
+             hidden pins. With detour: true, three-leg routes whose middle leg lies within 10.16 \
+             mm of either pin are ranked alongside the elbows, clearest first; without it a \
+             refusal says so and tries none. Reports the drawn path, corners included (which can \
+             start or end on an existing wire), each new wire's uuid and endpoints in wires, the \
+             dots it wrote in junctions_added, and any crossed symbol bodies in symbols_crossed. \
+             Conflict diagnostics use the net's primary name. A missing schematic is \
+             file_not_found, a directory given as the schematic is invalid_argument, and a \
+             non-UTF-8, unparseable or non-`kicad_sch` file is malformed_file. The outcome \
+             reports a verified result, a refusal before writing, or an uncertain result \
+             requiring inspection before retrying.",
             json!({
                 "type": "object",
                 "properties": {
@@ -517,7 +517,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     "pin2": { "type": "string", "description": "Second pin number (e.g. '3')" },
                     "detour": {
                         "type": "boolean", "default": false,
-                        "description": "When the straight wire or both elbows are refused, also try three-leg routes around the obstacles"
+                        "description": "Also rank three-leg routes alongside the elbows to route around symbols and blocked paths"
                     }
                 },
                 "required": ["schematic", "ref1", "pin1", "ref2", "pin2"]
@@ -527,15 +527,14 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "add_schematic_connection",
             "Connect two schematic points with a straight wire or a two-leg elbow. Routes as \
-             connect_pins does and reports the drawn path. A missing schematic is \
-             file_not_found, a directory given as the schematic is invalid_argument, and a \
-             non-UTF-8, unparseable or non-`kicad_sch` file is malformed_file. Refuses with \
-             plan_blocked if no \
-             candidate avoids joining another net or if the route would contain a zero-length \
-             segment. A straight route must be horizontal or vertical in saved coordinates. \
-             Refuses routes it cannot check on a sheet with an almost horizontal or vertical \
-             diagonal wire. \
-             Use connect_pins if you have references instead of coordinates.",
+             connect_pins does (without detour) and reports the drawn path and symbols_crossed. \
+             A missing schematic is file_not_found, a directory given as the schematic is \
+             invalid_argument, and a non-UTF-8, unparseable or non-`kicad_sch` file is \
+             malformed_file. Refuses with plan_blocked if no candidate avoids joining another \
+             net or if the route would contain a zero-length segment. A straight route must be \
+             horizontal or vertical in saved coordinates. Refuses routes it cannot check on a \
+             sheet with an almost horizontal or vertical diagonal wire. Use connect_pins if you \
+             have references instead of coordinates.",
             json!({
                 "type": "object",
                 "properties": {

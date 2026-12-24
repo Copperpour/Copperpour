@@ -24,6 +24,7 @@ mod library;
 mod properties;
 #[path = "sch_layout_wire_hazards.rs"]
 mod wire_hazards;
+pub(super) use wire_hazards::WireCrossings;
 use wire_hazards::{CLEARANCE, CROSSINGS, WireHazards};
 
 #[cfg(test)]

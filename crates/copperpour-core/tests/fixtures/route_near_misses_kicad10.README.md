@@ -53,8 +53,8 @@ nets in `kicad-cli` 10.0.9 / 11.0.0-rc1 netlists):
 |---|---|---|
 | corner (`R1`–`R2`) | horizontal-first; `R1`+`R2` / `R1`+`R2`+`R3` | vertical-first (38.1, 54.61) -> (38.1, 67.31) -> (63.5, 67.31); `R1`+`R2` on both |
 | overlap (`R4`–`R5`) | drawn; `R4`+`R5` / `R4`+`R5`+`R6`+`R7` | refused, naming `R6` pin 1 and `R7` pin 1, file unchanged |
-| T (`R8`–`R9`) | drawn with dots at (177.8, 54.615) and (170.18, 54.615); `R8`+`R9` and `R10`+`R11` / `R8`+`R9` | same path, no dots; `R8`+`R9` on both (`R10` and `R11` stay as they were) |
-| T (`R10`–`R8`) | vertical-first (170.18, 49.535) -> (170.18, 54.61) -> (165.1, 54.61) with dot at (170.18, 54.61); `R8`+`R10` / `R8`+`R10`+`R11` | same as `main` |
+| T (`R8`–`R9`) | drawn with dots at (177.8, 54.615) and (170.18, 54.615); `R8`+`R9` and `R10`+`R11` / `R8`+`R9` | same path, no dots; `R8`+`R9` on both (`R10` and `R11` stay as they were). Since wires crossed are counted, (165.1, 54.61) -> (165.1, 67.31) -> (190.5, 67.31), which misses `R10`'s wire; same nets on both |
+| T (`R10`–`R8`) | vertical-first (170.18, 49.535) -> (170.18, 54.61) -> (165.1, 54.61) with dot at (170.18, 54.61); `R8`+`R10` / `R8`+`R10`+`R11` | same as `main`. Since routes start at a wire already on their net, only (170.18, 54.61) -> (165.1, 54.61) is drawn, because `R10`'s wire already covers the first leg; same dot, same nets |
 | both corners (`R12`–`R13`) | horizontal-first; `R12`+`R13` / `R12`+`R13`+`R14` | refused, naming `R14` pin 2 and `R15` pin 1; with `detour: true`, (38.1, 118.11) -> (38.1, 119.38) -> (63.5, 119.38) -> (63.5, 130.81), `R12`+`R13` on both |
 | same net (`R16`–`R17`) | horizontal-first, dot at (127, 118.11); `R16`+`R17`+`R18` on both | same as `main` |
 | loose wires (`R19`–`R20`) | horizontal-first, dots at (172.72, 118.11) and (190.5, 118.11); `R19`+`R20` on both | same as `main` |

@@ -77,12 +77,17 @@
 | Two points already known by coordinates | `add_schematic_connection` | Straight wire or clearer safe elbow |
 | Simple horizontal/vertical wire | `add_wire` | Manual, use sparingly |
 
-For two-leg routes, `connect_pins`, `add_schematic_connection`, and `batch_connect_pins`
-prefer fewer symbol body crossings, then fewer label and field text crossings.
-Horizontal-first breaks ties. An elbow that would join another net is never used.
-`connect_pins` and `batch_connect_pins` take `detour: true` to try three-leg routes
-when the straight wire or both elbows are refused, except on a sheet with a near-axis
-diagonal wire where no route can be checked.
+`connect_pins`, `add_schematic_connection`, and `batch_connect_pins` rank candidate
+routes by symbols crossed, then label and field text runs crossed, then wires crossed,
+then length of new wire, with horizontal-first breaking ties. A straight wire is kept
+unless it is refused or runs through a symbol. Routes start where they leave a wire
+physically connected to the near pin and stop where they meet a wire physically
+connected to the far pin, falling back to the full route if the shortened one is
+refused; a route that would join another net is never used. `connect_pins` and
+`batch_connect_pins` take `detour: true` to rank three-leg routes (middle leg within
+10.16 mm of either pin) alongside the elbows and count symbol pin areas as crossings,
+except on a sheet with a near-axis diagonal wire where no route can be checked. Each
+drawn route reports any crossed symbol bodies in `symbols_crossed`.
 The text score uses the text runs measured by `check_schematic_overlaps` in
 `sch_readability`, without label outlines. It does not measure free-text notes or
 sheet-pin names.

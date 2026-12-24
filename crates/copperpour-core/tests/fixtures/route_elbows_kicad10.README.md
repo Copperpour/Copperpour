@@ -74,3 +74,24 @@ R16.2 -> R17.1: the horizontal-first route would join R18 pin 1 at (114.3, 143.5
 
 No other net changes. ERC drops the two `pin_not_connected` of the pair and adds nothing.
 KiCad 11.0.0-rc1 shows the same changes.
+
+## Crossings, parts and wires of the same net
+
+`connect_pins` on a fresh copy each time, with the wires or label in the second column
+added first. "Before" is `main` at `18315683`.
+
+| Pair | Added first | Before | Now |
+|---|---|---|---|
+| R7.2 -> R8.1 | wire (63.5, 101.6) to (63.5, 109.22), on no pin | (50.8, 105.41) -> (76.2, 105.41) -> (76.2, 114.3), across the wire | (50.8, 105.41) -> (50.8, 114.3) -> (76.2, 114.3) |
+| R8.1 -> R7.2 | wire R7.2 to R9.2 | (76.2, 114.3) -> (50.8, 114.3) -> (50.8, 105.41) | (76.2, 114.3) -> (76.2, 105.41), dot at (76.2, 105.41) |
+| R7.2 -> R8.1 | wire R7.2 to R9.2 | (50.8, 105.41) -> (76.2, 105.41) -> (76.2, 114.3), first leg on top of the wire | (76.2, 105.41) -> (76.2, 114.3), dot at (76.2, 105.41) |
+| R8.1 -> R7.2 | wires R7.2 to (50.8, 109.22) to (88.9, 109.22), and (38.1, 111.76) to (88.9, 111.76) on no pin | (76.2, 114.3) -> (50.8, 114.3) -> (50.8, 105.41) | (76.2, 114.3) -> (76.2, 109.22), dot at (76.2, 109.22) |
+| R1.1 -> R3.1 | label `OTHER` at (57.15, 46.99) | (50.8, 46.99) -> (50.8, 50.8) -> (63.5, 50.8), through R1's body | the same, and `symbols_crossed` names R1 |
+| R1.1 -> R3.1, `detour: true` | label `OTHER` at (57.15, 46.99) | the same as without `detour` | (50.8, 46.99) -> (54.61, 46.99) -> (54.61, 50.8) -> (63.5, 50.8) |
+| R9.2 -> R10.1 | nothing | (101.6, 105.41) -> (101.6, 115.57), through R11's body | the same, and `symbols_crossed` names R11 |
+| R9.2 -> R10.1, `detour: true` | nothing | the same as without `detour` | (101.6, 105.41) -> (96.52, 105.41) -> (96.52, 115.57) -> (101.6, 115.57) |
+| R7.2 -> R9.2, `detour: true` | wire (63.5, 101.6) to (63.5, 109.22), on no pin | (50.8, 105.41) -> (101.6, 105.41) | the same |
+
+In every row, `kicad-cli` 10.0.9 and 11.0.0-rc1 give the same nets before and now: the
+two pins join, with R9.2 where it was already wired to R7.2, and no other net changes.
+ERC only drops `pin_not_connected` for the pins that were open, on both.
