@@ -526,3 +526,78 @@ fn closed_board_read_refusals_do_not_swallow_writer_errors() {
         "readback mismatches must still bubble to dispatch as uncertain"
     );
 }
+
+/// #1794: what Copperpour refuses on a live board is typed and names the
+/// argument at fault, changes nothing, and is no issue report.
+#[tokio::test]
+async fn live_footprint_tools_type_copperpours_own_refusals() {
+    use crate::test_support::{RecordingCaptureSink, ok_json, result_json, served_call};
+    use crate::tools::pcb_board::board_mock::{ItemStore, spawn_kicad_holding_items};
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let board = super::tests::fallback_fixture(dir.path());
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let server = spawn_kicad_holding_items(&board, vec![], store.clone(), |_| {}, |_, _| None);
+    let handler = crate::test_handler(crate::tools::ServerConfig {
+        ipc_address: server.address().to_string(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let reports = RecordingCaptureSink::install(&handler);
+    let r1 = json!({
+        "board": board, "footprint": "Resistor_SMD:R_0805_2012Metric",
+        "reference": "R1", "x": 10.0, "y": 20.0
+    });
+    ok_json(&served_call(&handler, "place_component", r1).await);
+
+    let list = |reference| json!({ "board": board, "reference": reference });
+    let edit = |reference| {
+        json!({
+            "board": board, "reference": reference, "uuid": "no-such-graphic",
+            "points": [{"x": 0, "y": 0}, {"x": 1, "y": 0}, {"x": 1, "y": 1}]
+        })
+    };
+    let duplicate = |reference, new_reference| {
+        json!({
+            "board": board, "reference": reference, "new_reference": new_reference,
+            "x": 30.0, "y": 20.0
+        })
+    };
+    let missing = json!({
+        "kind": "invalid_argument", "field": "reference", "reason": "Footprint 'R9' not found"
+    });
+    let taken = "footprint reference 'R1' already exists on the board";
+    let no_graphic = "graphic 'no-such-graphic' not found on footprint 'R1' — call \
+                      list_board_footprint_graphics for the UUIDs it does have";
+    for (tool, arguments, error) in [
+        ("list_board_footprint_graphics", list("R9"), missing.clone()),
+        ("edit_board_footprint_graphic", edit("R9"), missing.clone()),
+        ("duplicate_component", duplicate("R9", "R2"), missing),
+        (
+            "duplicate_component",
+            duplicate("R1", "R1"),
+            json!({ "kind": "invalid_argument", "field": "new_reference", "reason": taken }),
+        ),
+        (
+            "edit_board_footprint_graphic",
+            edit("R1"),
+            json!({
+                "kind": "plan_blocked", "operation": "edit_board_footprint_graphic",
+                "reasons": [no_graphic]
+            }),
+        ),
+    ] {
+        let result = served_call(&handler, tool, arguments).await;
+        let body = result_json(&result);
+        assert!(result.is_error, "{tool}: {body}");
+        assert_eq!(body["error"], error, "{tool}: {body}");
+        assert_eq!(body["recovery"]["cause"], "preflight_refusal", "{body}");
+        assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
+    }
+    let held = store.lock().unwrap();
+    assert_eq!((held.creates, held.updates), (1, 0));
+    assert!(reports.captured().is_empty(), "{:?}", reports.captured());
+}
