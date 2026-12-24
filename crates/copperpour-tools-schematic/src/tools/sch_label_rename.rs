@@ -42,8 +42,9 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          every label of a net with scope. Only the name changes; each label keeps its uuid, \
          position, rotation, effects and fields. Refuses a rename that would join two nets \
          unless allow_merge, or break a connection unless allow_split, reading the whole \
-         hierarchy. Edits the saved files: refused while KiCad holds a target or the \
-         project's root schematic open. Reports the labels renamed, read back from the file.",
+         hierarchy by the net rules of the KiCad this server runs. Edits the saved files: \
+         refused while KiCad holds a target or the project's root schematic open. Reports the \
+         labels renamed, read back from the file.",
         json!({
             "type": "object",
             "properties": {
@@ -843,19 +844,45 @@ struct SheetNet<'w> {
     drivers: Vec<&'w Driver>,
 }
 
-/// Which nodes KiCad makes one net under `naming` (`eeschema/connection_graph.cpp`):
+/// Whose rules join nets by a name they carry but did not choose. The other
+/// joins are the same in both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum JoinRules {
+    /// `CONNECTION_GRAPH`, `eeschema/connection_graph.cpp`.
+    KiCad10,
+    /// The engine that replaced it (`eeschema/connectivity/`): a local name
+    /// joins on its own sheet only, and a sheet pin joins only the
+    /// hierarchical labels below it (`BuildIslandRecord`, `conn_claims.cpp`).
+    KiCad11,
+}
+
+impl JoinRules {
+    /// The rules of a KiCad `version`, KiCad 10's when it is unknown. The new
+    /// engine came during 10.99.
+    fn of(version: Option<(u32, u32)>) -> Self {
+        if version.is_some_and(|version| version >= (10, 99)) {
+            JoinRules::KiCad11
+        } else {
+            JoinRules::KiCad10
+        }
+    }
+}
+
+/// Which nodes KiCad makes one net under `naming`. The line numbers are
+/// KiCad 10's `eeschema/connection_graph.cpp`:
 /// - on one sheet, wires that share a name, as the name each chose or another
 ///   (`CONNECTION_GRAPH::processSubGraphs`, `:2148-2299`). A wire only sheet
-///   pins name takes part only when no other wire on the sheet is chosen by its
-///   name: KiCad renames it apart, or leaves it weak beside a global of the
-///   name (`:2036-2107`). Of two such wires with one name KiCad keeps the one
-///   it reaches first; the check keeps neither;
+///   pins name takes part only under [`JoinRules::KiCad10`], and only when no
+///   other wire on the sheet is chosen by its name: KiCad renames it apart, or
+///   leaves it weak beside a global of the name (`:2036-2107`). Of two such
+///   wires with one name KiCad keeps the one it reaches first; the check keeps
+///   neither;
 /// - across sheets, among the nets of that pass whose chosen driver, chosen
 ///   again over the whole net (`:2302-2317`), is global: nets that share a
-///   global name (`CONNECTION_GRAPH::buildConnectionGraph`, `:2487-2508`), and
-///   a net with every such net carrying, in any kind, a global name it did not
-///   choose (`:2547-2586`). A local name it did not choose joins only on its
-///   own sheet, which the same-sheet pass has done;
+///   global name (`CONNECTION_GRAPH::buildConnectionGraph`, `:2487-2508`), and,
+///   under [`JoinRules::KiCad10`], a net with every such net carrying, in any
+///   kind, a global name it did not choose (`:2547-2586`). A local name it did
+///   not choose joins only on its own sheet, which the same-sheet pass has done;
 /// - a sheet pin with the hierarchical labels of its name in the sheet it
 ///   places (`propagateToNeighbors`).
 fn net_classes(
@@ -863,6 +890,7 @@ fn net_classes(
     instances: &[Instance],
     nodes: &Nodes,
     naming: &Naming,
+    rules: JoinRules,
 ) -> Vec<usize> {
     let mut parent: Vec<usize> = (0..nodes.keys.len()).collect();
     let wires: Vec<BTreeMap<NetRoot, Vec<Driver>>> = contents
@@ -882,7 +910,8 @@ fn net_classes(
             .iter()
             .filter(|(_, drivers)| {
                 let pick = chosen(drivers.iter());
-                pick.priority > SHEET_PIN || chosen_by[pick.name.as_str()] == 1
+                pick.priority > SHEET_PIN
+                    || (rules == JoinRules::KiCad10 && chosen_by[pick.name.as_str()] == 1)
             })
             .map(|(segment, drivers)| (nodes.of(i, *segment), drivers))
             .collect();
@@ -927,12 +956,14 @@ fn net_classes(
                 .push(net.nodes[0]);
         }
     }
-    for net in &global {
-        let pick = chosen(net.drivers.iter().copied());
-        for driver in &net.drivers {
-            if driver.name != pick.name && driver.priority >= GLOBAL_POWER_PIN {
-                for &other in &by_any_name[driver.name.as_str()] {
-                    union(&mut parent, net.nodes[0], other);
+    if rules == JoinRules::KiCad10 {
+        for net in &global {
+            let pick = chosen(net.drivers.iter().copied());
+            for driver in &net.drivers {
+                if driver.name != pick.name && driver.priority >= GLOBAL_POWER_PIN {
+                    for &other in &by_any_name[driver.name.as_str()] {
+                        union(&mut parent, net.nodes[0], other);
+                    }
                 }
             }
         }
@@ -1009,10 +1040,11 @@ fn joins_and_splits(
     instances: &[Instance],
     before: &Naming,
     after: &Naming,
+    rules: JoinRules,
 ) -> (Vec<Vec<String>>, Vec<Vec<String>>) {
     let nodes = Nodes::new(contents, instances);
-    let was = net_classes(contents, instances, &nodes, before);
-    let now = net_classes(contents, instances, &nodes, after);
+    let was = net_classes(contents, instances, &nodes, before, rules);
+    let now = net_classes(contents, instances, &nodes, after, rules);
     let group = |by: &[usize], within: &[usize]| {
         let mut parts: BTreeMap<usize, BTreeMap<usize, Vec<usize>>> = BTreeMap::new();
         for node in 0..nodes.keys.len() {
@@ -1677,6 +1709,14 @@ async fn handle_rename_schematic_net_label(
     args: &Value,
     _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
+    rename_labels(
+        args,
+        JoinRules::of(copperpour_tool_api::kicad_install::running_version()),
+    )
+}
+
+/// The tool, checking joins and splits by `rules`.
+fn rename_labels(args: &Value, rules: JoinRules) -> anyhow::Result<CallToolResult> {
     let schematic = get_path(args, "schematic")?;
     let selection = match selection(args) {
         Ok(selection) => selection,
@@ -1738,7 +1778,8 @@ async fn handle_rename_schematic_net_label(
         after: true,
         ..before
     };
-    let (merges, splits) = joins_and_splits(&design.contents, &design.instances, &before, &after);
+    let (merges, splits) =
+        joins_and_splits(&design.contents, &design.instances, &before, &after, rules);
     let mut reasons = Vec::new();
     if !allow_merge {
         reasons.extend(merges.iter().map(|nets| {
@@ -2298,9 +2339,13 @@ mod tests {
         body(&call("delete_schematic_net_label", &root, unname).await);
         let add = json!({ "net": "SHEET_NET", "x": 101.6, "y": 59.69 });
         body(&call("add_schematic_net_label", &root, add).await);
-        let args = json!({ "net": "SHEET_NET", "x": 101.6, "y": 59.69, "new_name": "OTHER" });
-        let message = refused(&rename(&root, args).await, "plan_blocked");
+        let mut args = json!({ "net": "SHEET_NET", "x": 101.6, "y": 59.69, "new_name": "OTHER" });
+        let message = refused(&rename(&root, args.clone()).await, "plan_blocked");
         assert!(message.contains("sheet pin 'SHEET_NET' on /"), "{message}");
+        // KiCad 11 never joined them, so the rename splits nothing there.
+        args["schematic"] = json!(root);
+        let reply = body(&rename_labels(&args, JoinRules::KiCad11).unwrap());
+        assert_eq!(reply["split"], json!([]), "{reply}");
     }
 
     #[tokio::test]
@@ -2509,16 +2554,19 @@ mod tests {
             .any(|net| from.iter().filter(|other| !other.is_disjoint(net)).count() > 1)
     }
 
-    /// KiCad's netlist decides every case: each is a rename whose nets reach a
-    /// pin on both sides, so a join or a split shows in the pins. The tool's
-    /// `merged` and `split` must say what KiCad's netlist shows.
-    ///
-    ///     KICAD_CLI=/path/to/kicad-cli cargo test -p copperpour-tools-schematic --lib \
-    ///         sch_label_rename::tests::live -- --ignored
-    #[tokio::test]
-    #[ignore = "needs a real kicad-cli"]
-    async fn live_kicad_netlists_agree_with_the_merge_and_split_checks() {
-        let cli = std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".to_string());
+    /// The pair a case starts from.
+    type Start = fn() -> tempfile::TempDir;
+    /// A tool call on one of the pair's files.
+    type Step = (&'static str, &'static str, Value);
+    /// The start, the calls made first, the file and arguments of the rename,
+    /// and whether it merges and splits.
+    type RenameCase = (Start, Vec<Step>, &'static str, Value, bool, bool);
+
+    /// Renames whose nets reach a pin on both sides, so a join or a split shows
+    /// in KiCad's netlist, with what the netlists of 10.0.9 and 11.0.0-rc1 show.
+    fn oracle_cases(rules: JoinRules) -> [RenameCase; 23] {
+        // KiCad 10 joins these by a name a wire carries but did not choose.
+        let unchosen_joins = rules == JoinRules::KiCad10;
         // Labels a case adds or removes first, through the tools.
         let across = (
             CHILD,
@@ -2526,10 +2574,17 @@ mod tests {
             json!({ "net": "ACROSS", "x": 96.52, "y": 59.69, "label_type": "global_label" }),
         );
         let across_again = across.clone();
+        let across_for_mixed = across.clone();
         let zz = (
             ROOT,
             "add_schematic_net_label",
             json!({ "net": "ZZ", "x": 66.04, "y": 160.02, "label_type": "global_label" }),
+        );
+        let zz_for_mixed = zz.clone();
+        let child_zz = (
+            CHILD,
+            "rename_schematic_net_label",
+            json!({ "uuid": CHILD_LOCAL, "new_name": "ZZ", "allow_merge": true }),
         );
         let unname = (
             ROOT,
@@ -2568,9 +2623,7 @@ mod tests {
             "add_schematic_net_label",
             json!({ "net": "SPARE", "x": 100.33, "y": 59.69, "label_type": "global_label" }),
         );
-        // The pair a case starts from.
-        type Start = fn() -> tempfile::TempDir;
-        let cases: [(Start, Vec<_>, _, _, _, _); 22] = [
+        [
             (
                 single_pin_nets,
                 vec![],
@@ -2656,7 +2709,7 @@ mod tests {
                 vec![across.clone(), zz],
                 CHILD,
                 json!({ "uuid": CHILD_LOCAL, "new_name": "ZZ" }),
-                true,
+                unchosen_joins,
                 false,
             ),
             (
@@ -2673,7 +2726,7 @@ mod tests {
                 ROOT,
                 json!({ "net": "SHEET_NET", "x": 101.6, "y": 59.69, "new_name": "OTHER" }),
                 false,
-                true,
+                unchosen_joins,
             ),
             (
                 single_pin_nets,
@@ -2693,7 +2746,7 @@ mod tests {
                 ],
                 CHILD,
                 json!({ "uuid": CHILD_LOCAL, "new_name": "ZZ" }),
-                true,
+                unchosen_joins,
                 false,
             ),
             (
@@ -2752,8 +2805,96 @@ mod tests {
                 false,
                 false,
             ),
-        ];
-        for (start, setup, sheet, mut args, merges, splits) in cases {
+            // Already one net under KiCad 10, through ZZ.
+            (
+                single_pin_nets,
+                vec![across_for_mixed, zz_for_mixed, child_zz],
+                CHILD,
+                json!({ "net": "ACROSS", "x": 96.52, "y": 59.69, "new_name": "MIXED" }),
+                !unchosen_joins,
+                false,
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn each_kicad_joins_by_its_own_rules() {
+        for rules in [JoinRules::KiCad10, JoinRules::KiCad11] {
+            for (start, setup, sheet, mut args, merges, splits) in oracle_cases(rules) {
+                let dir = start();
+                for (file, tool, step) in setup {
+                    body(&call(tool, &dir.path().join(file), step).await);
+                }
+                args["schematic"] = json!(dir.path().join(sheet).to_str().unwrap());
+                args["allow_merge"] = json!(true);
+                args["allow_split"] = json!(true);
+                let reply = body(&rename_labels(&args, rules).unwrap());
+                assert_eq!(reply["merged"] != json!([]), merges, "{rules:?}: {reply}");
+                assert_eq!(reply["split"] != json!([]), splits, "{rules:?}: {reply}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_merge_only_kicad_11_makes_is_refused_and_nothing_is_written() {
+        let dir = single_pin_nets();
+        let (root, child) = (dir.path().join(ROOT), dir.path().join(CHILD));
+        for (sheet, net, x, y) in [
+            (&root, "ZZ", 66.04, 160.02),
+            (&child, "ACROSS", 96.52, 59.69),
+        ] {
+            let add = json!({ "net": net, "x": x, "y": y, "label_type": "global_label" });
+            body(&call("add_schematic_net_label", sheet, add).await);
+        }
+        let zz = json!({ "uuid": CHILD_LOCAL, "new_name": "ZZ", "allow_merge": true });
+        body(&rename(&child, zz).await);
+        let written = [read(&dir, ROOT), read(&dir, CHILD)];
+        let args = json!({
+            "schematic": child, "net": "ACROSS", "x": 96.52, "y": 59.69, "new_name": "MIXED"
+        });
+        let result = rename_labels(&args, JoinRules::KiCad11).unwrap();
+        let message = refused(&result, "plan_blocked");
+        assert!(message.contains("'MIXED' would join"), "{message}");
+        assert_eq!([read(&dir, ROOT), read(&dir, CHILD)], written);
+        assert_eq!(
+            body(&rename_labels(&args, JoinRules::KiCad10).unwrap())["merged"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn the_running_kicad_chooses_the_join_rules() {
+        for (version, rules) in [
+            (None, JoinRules::KiCad10),
+            (Some((10, 0)), JoinRules::KiCad10),
+            (Some((10, 99)), JoinRules::KiCad11),
+            (Some((11, 0)), JoinRules::KiCad11),
+        ] {
+            assert_eq!(JoinRules::of(version), rules, "{version:?}");
+        }
+    }
+
+    /// The netlist of the KiCad at `KICAD_CLI` decides every case: the tool's
+    /// `merged` and `split` must say what it shows.
+    ///
+    ///     KICAD_CLI=/path/to/kicad-cli cargo test -p copperpour-tools-schematic --lib \
+    ///         sch_label_rename::tests::live -- --ignored
+    #[tokio::test]
+    #[ignore = "needs a real kicad-cli"]
+    async fn live_kicad_netlists_agree_with_the_merge_and_split_checks() {
+        let cli = std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".to_string());
+        // Asked here, not through the process-wide `set_running_cli`, which
+        // would change the rules under the tests running beside this one.
+        let output = std::process::Command::new(&cli)
+            .arg("version")
+            .output()
+            .expect("kicad-cli runs");
+        let version = copperpour_tool_api::kicad_install::parse_kicad_release_version(
+            &String::from_utf8_lossy(&output.stdout),
+        );
+        assert!(version.is_some(), "kicad-cli reports its version");
+        let rules = JoinRules::of(version);
+        for (start, setup, sheet, mut args, merges, splits) in oracle_cases(rules) {
             let dir = start();
             let root = dir.path().join(ROOT);
             for (file, tool, step) in setup {
@@ -2762,7 +2903,8 @@ mod tests {
             let before = kicad_nets(&cli, &root);
             args["allow_merge"] = json!(true);
             args["allow_split"] = json!(true);
-            let reply = body(&rename(&dir.path().join(sheet), args.clone()).await);
+            args["schematic"] = json!(dir.path().join(sheet).to_str().unwrap());
+            let reply = body(&rename_labels(&args, rules).unwrap());
             let after = kicad_nets(&cli, &root);
             assert_eq!(draws_from_several(&before, &after), merges, "KiCad, {args}");
             assert_eq!(draws_from_several(&after, &before), splits, "KiCad, {args}");
