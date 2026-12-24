@@ -246,10 +246,14 @@ KiCad's exporter grows them, and recorded in the manifest with their drill. A no
 slot is a keep-out `path` of its oval in the Rust writer's image, recorded with its length
 and direction; native adoption refuses a board with one.
 They retain main’s multilayer, both-side and
-copper-plane support. Rule areas, a custom `.kicad_dru` file that does not parse,
-nonuniform per-layer pad geometry and other unsupported manifest features remain
-refused. A native exporter cannot bypass those checks. Neither exporter writes
-custom rules into the DSN.
+copper-plane support. Rule areas that forbid tracks or vias are exported as keep-outs.
+Those that forbid neither are omitted from the DSN and listed in
+`rule_areas_not_exported`; refill and DRC enforce them. A rule area is still refused if
+it has placement enabled, a cutout, an arc edge, or a vertex off the whole-micrometre
+grid. Native adoption also refuses a footprint rule area that forbids tracks or vias. A
+custom `.kicad_dru` file that does not parse, nonuniform per-layer pad geometry and other
+unsupported manifest features remain refused. A native exporter cannot bypass those
+checks. Neither exporter writes custom rules into the DSN.
 
 With `nets_to_route` or `nets_not_to_route`, the Rust writer leaves the other
 nets in the DSN with their pins, planes and locked copper, in
@@ -323,6 +327,71 @@ number to the native pin at its position, refuses two pads at one position, and
 gives the manifest KiCad's names with `dsn_pin_names: "kicad"` (schema 8).
 SES planning then checks such pins by pad UUID, number and net, and each
 number's names together (#386).
+
+## Multilayer Boards
+
+This sequence takes a two-layer board to a routed four-layer board. It was run as one
+continuous run on KiCad 10.0.9 (Linux) with Freerouting 2.6.0, and in two parts on
+KiCad 11.0.0-rc1, as noted below. Required toolsets: `project`, `pcb_board`,
+`pcb_copper`, `pcb_zones`, `pcb_rule_areas`, `autorouting`, and `verification`.
+
+1. With the board open in KiCad, call `expand_copper_layers` with
+   `copper_layer_count: 4` and `expected_copper_layer_count: 2`. It defaults to a dry
+   run; call it again with `dry_run: false` to apply. Then call `save_project`, because
+   KiCad 10 can close without prompting to save this change.
+2. Close the board normally in KiCad (do not kill the process) and call
+   `set_board_stackup`. It edits only a closed board and requires `kicad-cli`. Pass one
+   entry per copper layer and one dielectric between each adjacent pair (4 copper,
+   3 dielectrics); the tool sums the board thickness.
+3. Reopen the board and check it with `get_board_stackup`. Its `findings` list reports
+   missing fabrication values.
+4. Add each inner plane with `add_zone`, such as GND on `In1.Cu` and a supply on
+   `In2.Cu`. Add a keep-out across every copper layer with `add_rule_area` and
+   `layers: ["*.Cu"]`. For an antenna, also set `keepout_copper_pours: true` (off by
+   default). Call `refill_zones` and `save_project`.
+5. `export_specctra_dsn` refuses unlocked tracks or vias and any routed arc (locked or
+   not). If the board already has routing, lock the straight tracks and through vias to
+   keep with `set_routing_lock` and remove the rest, including every arc, with
+   `delete_routing`. Then call `export_specctra_dsn`, `route_specctra_dsn`,
+   `plan_specctra_ses_import`, and `apply_specctra_ses`. Inner planes export as Specctra
+   planes, and the keep-out exports as one keep-out per copper layer. The router reaches
+   planes through vias.
+6. Call `refill_zones`, then `save_project`, then `run_drc`. `apply_specctra_ses` does
+   not refill zones, so its candidate DRC flags clearance errors where new vias meet the
+   old plane fills (8 on the tested board, dropping to 0 after the refill, with no
+   unconnected items).
+
+Step 2 does not work after a headless `kicad-cli api-server` (KiCad 11) has held the
+board open. Once Copperpour has seen a board open, it writes the closed file only when
+KiCad's board lock file existed while the board was open and is gone after the close.
+Because `kicad-cli api-server` writes no board lock file, Copperpour has no proof of a
+clean close and refuses step 2 with `unsafe_file_fallback`, even after a clean stop. Run
+step 2 after closing the board in the PCB Editor. See
+[Troubleshooting](TROUBLESHOOTING.md#unsafe_file_fallback-after-kicad-disappears) for
+recovery.
+
+On KiCad 11.0.0-rc1 (Linux), the workflow was run in two parts rather than one
+continuous run: steps 1 to 4 in the PCB Editor, then steps 5 and 6 from that saved board
+via a headless `kicad-cli api-server`, with Freerouting running on a separate machine.
+The resulting routes and final DRC matched KiCad 10.0.9. On KiCad 11,
+`get_board_stackup` also reports layer colors; KiCad 10 does not send color names.
+
+### Not supported
+
+- Setting the stackup of an open board. Neither KiCad 10 nor 11.0.0-rc1 handles
+  `UpdateBoardStackup`. Close the board or use Board Setup (#1240).
+- Removing copper layers, or setting an odd copper count. `expand_copper_layers` only
+  adds layers, up to an even total of 32 (#80).
+- Fabricator stackup presets, and dielectrics made of several sub-layers.
+  `set_board_stackup` refuses boards with dielectric sub-layers (#78).
+- Blind, buried, and micro vias in the Freerouting round trip. Export refuses a board
+  that has any (locked or not), and imported routes use through vias only.
+  `apply_copper` can create them (#430, #423).
+- Rule areas with placement enabled, cutouts, arc edges, or vertices off the
+  whole-micrometre grid in the Freerouting export (#81).
+- Custom rules that a route could break. `route_specctra_dsn` refuses them unless the
+  Freerouting JAR accepts the rules file, which 2.6.0 does not. Rules that bind only
+  pads are accepted (#75).
 
 ## Configuration
 
