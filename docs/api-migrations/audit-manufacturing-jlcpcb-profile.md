@@ -18,9 +18,10 @@ read for rules that set the mask expansion. The profile's findings are appended 
 `findings` with `category: "fab_profile"`, a `check` id and a `detail` object. The
 bridge limit follows the mask colours in the board's stackup, or green when it names
 none. `solder_mask_color` overrides the stackup on both sides, so `"Green"` on a
-black board applies the 0.10 mm limit, not 0.13 mm. Leave it out when the stackup is
-right, and pass the colour you will order when it is missing or wrong. A board
-without exactly two copper layers is refused as `invalid_argument`, and so are a
-`fab_house` other than `jlcpcb` with `profile`, and `solder_mask_color` without it.
-Without `profile`, the response is unchanged. See [the profile's limits and
-sources](../JLCPCB_2_LAYER_PROFILE.md).
+black board applies the 0.10 mm limit, not 0.13 mm. Leave it out only when the
+stackup names the colour you will order. Pass that colour when the stackup's is
+missing or wrong, or is a custom one such as `#000000FF`, which is otherwise taken
+as green. A board without exactly two copper layers is refused as
+`invalid_argument`, and so are a `fab_house` other than `jlcpcb` with `profile`, and
+`solder_mask_color` without it. Without `profile`, the response is unchanged. See
+[the profile's limits and sources](../JLCPCB_2_LAYER_PROFILE.md).
