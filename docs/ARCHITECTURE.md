@@ -70,8 +70,9 @@ domain modules.
 
 `sourcing/catalog`, `sourcing/lcsc_api` and `sourcing/easyeda` need the
 `jlcpcb` Cargo feature, and `autorouting/freerouting` needs `freerouting`.
-`native_specctra_bridge.rs` reaches the KiCad plugin only with `native-bridge`.
-All three features are on by default. `fab` and `sourcing`'s
+`native_specctra_bridge.rs` reaches the KiCad plugin only with `native-bridge`,
+and reading SQLite database libraries (`.kicad_dbl`) needs `dblib`.
+All four features are on by default. `fab` and `sourcing`'s
 `LcscCatalog` are in every build: fabrication and assembly output need no
 network. See [Build Features](../DEV.md#build-features).
 

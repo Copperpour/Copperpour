@@ -202,7 +202,7 @@ impl KiCadSymbolSource {
     /// (`common/libraries/library_manager.cpp`) reads the global table, then the
     /// project's, and a later row of a nickname replaces an earlier one, also
     /// within one table and after a nested table's rows.
-    fn row(&self, nickname: &str) -> Option<&serde_json::Value> {
+    pub(super) fn row(&self, nickname: &str) -> Option<&serde_json::Value> {
         self.tables()
             .iter()
             .rev()
@@ -340,7 +340,9 @@ pub fn parse_lib_table(content: &str) -> Vec<serde_json::Value> {
             "type": field("type"),
             "description": field("descr"),
             // `(disabled)`: Manage Libraries' "Active" column unticked.
-            "disabled": entry.find("disabled").is_some()
+            "disabled": entry.find("disabled").is_some(),
+            // `(hidden)`: its "Show" column unticked.
+            "hidden": entry.find("hidden").is_some()
         }));
     }
     libs
@@ -498,6 +500,12 @@ fn flatten_lib_rows(
                 Ok(nested) => {
                     let mut rows = parse_lib_table(&nested);
                     apply_lib_overrides(&path, &mut rows);
+                    // A hidden table hides its rows (`processTable`).
+                    if entry["hidden"] == true {
+                        for row in &mut rows {
+                            row["hidden"] = json!(true);
+                        }
+                    }
                     out.extend(flatten_lib_rows(rows, depth + 1, kiprjmod));
                 }
                 Err(_) => {
@@ -523,7 +531,8 @@ fn flatten_lib_rows(
 /// `(disabled)` in the table. KiCad applies an entry to a nested table's rows
 /// when the table is read-only (`LIBRARY_MANAGER::loadNestedTables` ->
 /// `ApplyLibOverrides`, `common/libraries/library_manager.cpp`), and an entry
-/// sets the row's state either way (`row.SetDisabled( override.disabled )`).
+/// sets the row's state either way (`row.SetDisabled( override.disabled )`), its
+/// `(hidden)` one too.
 /// A row an entry disables names `kicad.json` in `disabled_by`.
 fn apply_lib_overrides(table: &Path, rows: &mut [serde_json::Value]) {
     if rows.is_empty() || !table_is_read_only(table) {
@@ -560,6 +569,7 @@ fn apply_lib_overrides(table: &Path, rows: &mut [serde_json::Value]) {
         };
         let disabled = entry["disabled"].as_bool().unwrap_or(false);
         row["disabled"] = json!(disabled);
+        row["hidden"] = json!(entry["hidden"].as_bool().unwrap_or(false));
         if disabled {
             row["disabled_by"] = json!(settings.to_string_lossy());
         }

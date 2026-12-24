@@ -904,6 +904,7 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         "kicad_pcb",
         "kicad_pro",
         "kicad_sym",
+        "kicad_dbl",
         "no_connect",
         "power_in",
         "power_out",

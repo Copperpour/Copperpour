@@ -43,11 +43,12 @@ semver = { workspace = true, optional = true }
 
 [features]
 # Forwards copperpour-core's integrations; see its Cargo.toml (#210).
-default = ["jlcpcb", "freerouting", "native-bridge", "issue-reporting", "update-check"]
+default = ["jlcpcb", "freerouting", "native-bridge", "issue-reporting", "dblib", "update-check"]
 jlcpcb = ["copperpour-core/jlcpcb"]
 freerouting = ["copperpour-core/freerouting"]
 native-bridge = ["copperpour-core/native-bridge"]
 issue-reporting = ["copperpour-core/issue-reporting"]
+dblib = ["copperpour-core/dblib"]
 # The on-demand GitHub release check in Settings and `status --check-update` (#1706).
 update-check = ["dep:reqwest", "dep:semver"]
 
@@ -57,6 +58,7 @@ update-check = ["dep:reqwest", "dep:semver"]
 copperpour-sexp = { workspace = true, features = ["test-hooks"] }
 nng.workspace = true
 prost.workspace = true
+rusqlite.workspace = true
 serde_yaml_ng = "0.10"
 tempfile = "3"
 

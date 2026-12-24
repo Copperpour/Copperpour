@@ -6,6 +6,7 @@ pub mod board_session;
 pub mod board_source;
 pub mod cli;
 pub mod cli_refusal;
+pub mod dblib;
 pub mod dru_rules;
 pub mod geometry;
 pub mod ipc_recovery;
@@ -319,6 +320,11 @@ pub trait ContextFlavor: Sized + Send + Sync + 'static {
         _ctx: &ToolContext<Self>,
     ) -> impl lcsc_catalog::LcscCatalogProvider {
         lcsc_catalog::NoopLcscCatalogProvider
+    }
+
+    /// What reads the databases of KiCad's database libraries (#139).
+    fn dblib_provider() -> &'static dyn dblib::DbLibProvider {
+        &dblib::NoopDbLibProvider
     }
 }
 

@@ -232,6 +232,7 @@ and release, PCM and Nix builds use the defaults:
 | `freerouting` | Freerouting discovery and headless routing (a Java subprocess) | `zip` (JAR manifest checks) |
 | `native-bridge` | KiCad plugin's Specctra export bridge (HTTP to localhost) | `reqwest` |
 | `update-check` | On-demand GitHub release check in Settings and `status --check-update`; in `copperpour` only | `reqwest`, `semver` |
+| `dblib` | Read-only SQLite database libraries (`.kicad_dbl`) in `search_symbols` and `get_symbol_info` | `rusqlite` |
 
 Cargo features only add code, so the offline build is `--no-default-features`, not
 a feature of its own. CI's `offline` job builds, lints and tests it, fails if its
@@ -243,7 +244,8 @@ check prose against the registry are ignored in other builds.
 A tool of a missing feature isn't registered, so a call to it is `unknown_tool`, and
 a toolset left with no tools isn't listed. `sourcing::LcscCatalog` stays in every
 build: without `jlcpcb` it reports every catalog as missing from the build, so
-placement and `estimate_cost` work unchanged.
+placement and `estimate_cost` work unchanged. Without `dblib`, database libraries are
+refused with a message saying the build lacks the feature.
 
 ## Test Suite
 

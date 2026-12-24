@@ -1,0 +1,99 @@
+{
+  "meta": {
+    "version": 1
+  },
+  "name": "Parts",
+  "description": "Parts in a SQLite database",
+  "source": {
+    "type": "odbc",
+    "dsn": "",
+    "username": "",
+    "password": "",
+    "timeout_seconds": 2,
+    "connection_string": "Driver={SQLite3 ODBC Driver};Database=${CWD}/parts.sqlite"
+  },
+  "libraries": [
+    {
+      "name": "TestPoints",
+      "table": "TestPoints",
+      "key": "PartID",
+      "symbols": "Symbol",
+      "footprints": "Footprint",
+      "fields": [
+        {
+          "column": "Val",
+          "name": "Value",
+          "visible_on_add": true,
+          "visible_in_chooser": true,
+          "show_name": false
+        },
+        {
+          "column": "Footprint",
+          "name": "Footprint",
+          "visible_on_add": false,
+          "visible_in_chooser": true,
+          "show_name": false
+        },
+        {
+          "column": "MPN",
+          "name": "MPN",
+          "visible_on_add": false,
+          "visible_in_chooser": true,
+          "show_name": false
+        },
+        {
+          "column": "Diameter",
+          "name": "Diameter",
+          "visible_on_add": true,
+          "visible_in_chooser": true,
+          "show_name": true
+        },
+        {
+          "column": "Rating",
+          "name": "Rating",
+          "visible_on_add": false,
+          "visible_in_chooser": true,
+          "show_name": false
+        }
+      ],
+      "properties": {
+        "description": "Descr",
+        "keywords": "Words",
+        "footprint_filters": "Filters",
+        "exclude_from_bom": "NoBom",
+        "exclude_from_board": "Off Board",
+        "exclude_from_sim": "NoSim"
+      }
+    },
+    {
+      "name": "Voltage/Regulators",
+      "table": "voltage regulators",
+      "key": "Id",
+      "symbols": "Sym",
+      "footprints": "Fp",
+      "fields": [
+        {
+          "column": "Mpn",
+          "name": "Value",
+          "visible_on_add": true,
+          "visible_in_chooser": true,
+          "show_name": false
+        },
+        {
+          "column": "Sheet",
+          "name": "Datasheet",
+          "visible_on_add": true,
+          "visible_in_chooser": true,
+          "show_name": false,
+          "inherit_properties": true
+        }
+      ],
+      "properties": {
+        "keywords": "Words",
+        "footprint_filters": "Filters",
+        "exclude_from_board": "Off Board",
+        "description": "NoSuchColumn"
+      }
+    }
+  ]
+}

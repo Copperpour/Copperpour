@@ -1024,9 +1024,14 @@ async fn bounded_catalogue_search_proves_an_extra_match_across_libraries() {
         (per_library, per_library, true),
         (per_library * 2, per_library * 2, false),
     ] {
-        let hits =
-            search_symbol_entries(&SymbolNameCache::default(), entries.clone(), &query, limit)
-                .await;
+        let hits = search_symbol_entries(
+            &SymbolNameCache::default(),
+            entries.clone(),
+            Default::default(),
+            &query,
+            limit,
+        )
+        .await;
         let body: serde_json::Value =
             serde_json::from_str(&result_text(&search_response(&query, &hits, limit))).unwrap();
         assert_eq!(body["shown"], shown);
@@ -1040,6 +1045,7 @@ async fn bounded_catalogue_search_proves_an_extra_match_across_libraries() {
     let hits = search_symbol_entries(
         &SymbolNameCache::default(),
         entries,
+        Default::default(),
         "no-such-symbol-issue16",
         0,
     )
@@ -1634,11 +1640,17 @@ async fn cached_names(
     entries: &[(String, String)],
     query: &str,
 ) -> Vec<String> {
-    search_symbol_entries(cache, entries.to_vec(), query, usize::MAX - 1)
-        .await
-        .iter()
-        .map(|hit| hit["id"].as_str().unwrap().to_string())
-        .collect()
+    search_symbol_entries(
+        cache,
+        entries.to_vec(),
+        Default::default(),
+        query,
+        usize::MAX - 1,
+    )
+    .await
+    .iter()
+    .map(|hit| hit["id"].as_str().unwrap().to_string())
+    .collect()
 }
 
 /// #1582: a search through the name cache, cold and warm, finds what reading
@@ -2391,6 +2403,28 @@ mod symbol_source_tests {
             KiCadSymbolSource::with_global_table(Some(proj.path().to_path_buf()), Some(global));
         assert_eq!(src.candidates("Parts"), vec![file]);
         assert_eq!(src.unavailable("Parts"), None);
+    }
+
+    /// A hidden nested table hides its libraries
+    /// (`common/libraries/library_manager.cpp`, 10.0.8, `processTable`).
+    #[test]
+    fn a_hidden_nested_table_hides_its_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("nested"),
+            r#"(sym_lib_table (version 7)
+  (lib (name "Inner") (type "KiCad") (uri "/inner.kicad_sym") (options "") (descr "")))"#,
+        )
+        .unwrap();
+        for (mark, hidden) in [(" (hidden)", true), ("", false)] {
+            let table = format!(
+                r#"(sym_lib_table (version 7)
+  (lib (name "Nested") (type "Table") (uri "${{KIPRJMOD}}/nested") (options "") (descr ""){mark}))"#
+            );
+            let rows = flatten_lib_table(&table, 0, Some(dir.path()));
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0]["hidden"], hidden, "{rows:?}");
+        }
     }
 
     /// #918 on a table KiCad 10.0.8 saved from Manage Symbol Libraries after

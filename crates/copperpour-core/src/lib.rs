@@ -5,6 +5,8 @@ pub use copperpour_tool_api::config_resolution;
 #[cfg(test)]
 mod core_contract_tests;
 pub use copperpour_tool_api::design_hash;
+#[cfg(feature = "dblib")]
+mod dblib;
 pub mod guidance;
 #[cfg(test)]
 pub(crate) use copperpour_tool_api::hex;
