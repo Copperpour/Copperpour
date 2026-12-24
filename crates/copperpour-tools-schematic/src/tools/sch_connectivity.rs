@@ -461,6 +461,25 @@ impl NetGraph {
         }
     }
 
+    /// Join wire ends and `points` to every wire they lie on, as KiCad 11 does.
+    /// KiCad 10 needs a junction dot there. The hit test is KiCad's for labels.
+    /// Names are resolved before this, so use only [`root_at`](Self::root_at) after it.
+    pub(super) fn join_undotted(
+        &mut self,
+        points: impl Iterator<Item = (f64, f64)>,
+        wires: &[Wire],
+    ) {
+        let index = SavedWireIndex::new(wires);
+        let ends = wires.iter().flat_map(wire_points);
+        for point in points.map(|(x, y)| schematic_point(x, y)).chain(ends) {
+            for &[a, b] in index.candidates(point, 1) {
+                if label_hits_segment(point, a, b) {
+                    self.union(point, a);
+                }
+            }
+        }
+    }
+
     fn add_wire(&mut self, w: &Wire) {
         let a = (self.point_key)(w.x1, w.y1);
         let b = (self.point_key)(w.x2, w.y2);

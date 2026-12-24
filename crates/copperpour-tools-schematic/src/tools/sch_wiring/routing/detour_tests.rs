@@ -277,7 +277,7 @@ async fn a_detour_leaves_a_nearby_t_of_other_wires_alone() {
     );
     let body = connect(&path, "R11.2", "R12.1", true).await;
     assert_eq!(body["is_error"], false, "{body}");
-    assert_ne!(body["path"], json!(AROUND_BOTH_ELBOWS), "{body}");
+    assert_eq!(body["path"], json!(AROUND_BOTH_ELBOWS), "{body}");
     assert_eq!(body["junctions_added"], json!([]), "{body}");
     assert!(joined(&path, AROUND_BOTH_ELBOWS[0], AROUND_BOTH_ELBOWS[3]));
     assert!(!joined(&path, (104.14, t.1), far));
