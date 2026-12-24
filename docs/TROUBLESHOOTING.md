@@ -599,30 +599,43 @@ loaded; settings from later files are not merged.
 
 ## Native Specctra export used the Rust fallback
 
-The KiCad-native exporter is an optional KiCad 10 compatibility path. Open the
-PCB Editor, choose **Tools → External Plugins → Copperpour**, enable **KiCad 10
-native Specctra bridge**, save, and close the dialog. The status changes to
-running after the setting is applied. The requested board must be saved and be
-the active PCB Editor document.
-
 `export_specctra_dsn` defaults to `native_bridge_mode: "disable"`, Copperpour's
-own exporter; pass `"prefer"` to use the bridge when it runs. The response says
-whether `method` was `kicad10_native_actionplugin` or `kicad_ipc_snapshot` and
-includes bounded `native_bridge_diagnostics`. Use `native_bridge_mode: "require"`
-when testing the native path so an unavailable bridge is an error instead of a
-fallback.
+own Rust writer. With `"prefer"` or `"require"`, Copperpour first asks the
+connected KiCad 11 PCB Editor to run its own exporter over IPC
+(`RunBoardJobExportSpecctraDsn`), which exports the open board including unsaved
+edits and needs no plugin or setting. On a KiCad without that command (KiCad 10),
+it falls through to the opt-in ActionPlugin bridge: open the PCB Editor, choose
+**Tools → External Plugins → Copperpour**, enable **KiCad 10 native Specctra
+bridge**, save, and close the dialog. The status changes to running after the
+setting is applied. On KiCad 10, the requested board must be saved and be the
+active PCB Editor document.
+
+The response says whether `method` was `"kicad11_native_ipc"`,
+`"kicad10_native_actionplugin"`, or `"kicad_ipc_snapshot"` and includes bounded
+`native_bridge_diagnostics`. On `"kicad11_native_ipc"`, `native_bridge_pid` and
+`native_bridge_protocol_version` are null. Use `native_bridge_mode: "require"`
+when testing the native path so native failures publish no DSN or manifest
+instead of falling back: a failed job, missing PCB Editor, unavailable or failed
+KiCad 10 bridge, unreadable DSN, or invalid DSN returns `plan_blocked`, while a
+failed IPC call returns `handler_error` (lost or unreadable reply),
+`plan_blocked` naming KiCad's status (busy or not ready), or
+`editor_unavailable` (unreachable).
 
 Shared import-safety refusals apply to all modes. A `.kicad_dru` refusal is not a
 Rust outline limitation: a rules file that does not parse is refused whichever
 exporter writes the DSN, and `require` does not bypass it. In contrast,
-a circular Edge.Cuts cutout can use native export: `require` attempts the bridge
+a circular Edge.Cuts cutout can use native export: `require` attempts native export
 before any Rust-only outline check. If `prefer` cannot use native and the Rust
 writer also refuses, the error includes both the native diagnostic and the Rust
-fallback reason. Correct the reported cause and retry with new output paths; no
+fallback reason. If the board changes before a successful native export ends, both
+modes return `conflict`; after a failed native export the board is not read again
+(`prefer` writes the Rust DSN from the first capture, and import refuses a session
+if the board has changed since the export).
+Correct the reported cause and retry with new output paths; no
 DSN/manifest is published on these pre-publication refusals. See
 [selection order](KICAD_INTEGRATION.md).
 
-The bridge listens only on an ephemeral IPv4 loopback port and requires a
+On KiCad 10, the bridge listens only on an ephemeral IPv4 loopback port and requires a
 per-session bearer token. Registration and temporary DSN files live under the
 per-user local-data directory (`%LOCALAPPDATA%\copperpour\native-bridge` on
 Windows); `COPPERPOUR_BRIDGE_DIR`, an absolute path, overrides it for diagnostics
@@ -632,9 +645,12 @@ override) the native bridge stays off; set `HOME` or
 Stale registrations left by a hard KiCad crash are ignored because Copperpour probes and
 authenticates each candidate before use.
 
-This option is unavailable on KiCad 11 after removal of the legacy SWIG Python
-API. Copperpour then uses its Rust exporter unless KiCad gains an equivalent
-supported IPC operation.
+On KiCad 11, KiCad writes the DSN into a temporary directory normally beside the
+board, which Copperpour removes after reading the file and rewriting its name
+line to the requested output path. A headless `kicad-cli api-server` without the
+PCB Editor is refused as a native source because it exports a saved board file
+instead of the open board; open the board in PCB Editor, or use `"disable"` (or
+`"prefer"` to fall back to the Rust writer).
 
 ## A schematic write is blocked by a KiCad editor lock
 

@@ -373,6 +373,232 @@ fn kicad_roundrect_polygon_traces_only_its_own_pad() {
     assert!(!polygons_trace_roundrect(shapes, &model(544, 644, 135)));
     // KiCad's sharper corners stand about 4 um outside a 145 um corner.
     assert!(!polygons_trace_roundrect(shapes, &model(540, 640, 145)));
+
+    // KiCad 11 draws the corners outside the arc instead of growing the pad.
+    let native = dsn_identity(&parse_dsn_sexp(STOCK_ROUNDRECT_NATIVE_11).unwrap()).unwrap();
+    let shapes =
+        &native.padstacks["RoundRect[T]Pad_540.000000x640.000000_135.000000_um_0.000000_0"];
+    assert!(polygons_trace_roundrect(shapes, &model(540, 640, 135)));
+    for (x, y, radius) in [
+        (550, 650, 137),
+        (530, 630, 132),
+        (544, 644, 135),
+        (540, 640, 145),
+    ] {
+        assert!(!polygons_trace_roundrect(shapes, &model(x, y, radius)));
+    }
+    let trace = |outline: &str, size_x_um, size_y_um, radius_um| {
+        let numbers = outline
+            .split_whitespace()
+            .map(|number| OrderedF64::new(number.parse().unwrap()).unwrap())
+            .collect::<Vec<_>>();
+        let points = numbers.chunks(2).map(|xy| (xy[0], xy[1])).collect();
+        let layer = "F.Cu".to_string();
+        let shape = DsnShapeIdentity::Polygon { layer, points };
+        polygons_trace_roundrect(&[shape], &model(size_x_um, size_y_um, radius_um))
+    };
+    // A rectangle and a rhombus as wide and as high as the pad.
+    let rectangle = "-270 -320 270 -320 270 320 -270 320 -270 -320";
+    assert!(!trace(rectangle, 540, 640, 135));
+    let rhombus = "0 -320 270 0 0 320 -270 0 0 -320";
+    assert!(!trace(rhombus, 540, 640, 135));
+    // KiCad 11's polygon of a 500 um corner cuts it short beside each side, where the
+    // middle of that edge stands 2.8 um outside the arc.
+    let cut_short = "-1000 697.828 -993.598 757.376 -943.353 892.089 -857.189 1007.189 -742.089 1093.353 \
+        -607.376 1143.598 -547.828 1150 547.828 1150 607.376 1143.598 742.089 1093.353 857.189 \
+        1007.189 943.353 892.089 993.598 757.376 1000 697.828 1000 -697.828 993.598 -757.376 \
+        943.353 -892.089 857.189 -1007.189 742.089 -1093.353 607.376 -1143.598 547.828 -1150 \
+        -547.828 -1150 -607.376 -1143.598 -742.089 -1093.353 -857.189 -1007.189 -943.353 \
+        -892.089 -993.598 -757.376 -1000 -697.828 -1000 697.828";
+    assert!(trace(cut_short, 2000, 2300, 500));
+    assert!(!trace(cut_short, 2000, 2300, 490));
+}
+
+/// KiCad 11.0.0-rc1's `RunBoardJobExportSpecctraDsn` of boards KiCad 10 exported too.
+const STOCK_ROUNDRECT_NATIVE_11: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.native-kicad-11.dsn"
+);
+const CIRCLE_NATIVE_11: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_native_circle.native-kicad-11.dsn"
+);
+const ZONES_NATIVE_11: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_zones.native-kicad-11.dsn");
+const ZONES_SES_11: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_zones.native-kicad-11.freerouting-2.6.0.ses"
+);
+const FILL_ONLY_NATIVE_11: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_fill_only_rule_area.native-kicad-11.dsn"
+);
+
+fn adopt_11(
+    source: &str,
+    rules: &IpcEffectiveRoutingRules,
+    native: String,
+) -> Result<ExportBundle> {
+    prepare_export(Path::new("board.kicad_pcb"), source, rules)?.adopt_native(native)
+}
+
+/// KiCad 11 writes board edges as keep-outs, rounded corners outside their arc, copper
+/// zones as wiring polygons and no keep-out for a fill-only rule area.
+#[test]
+fn kicad_11_native_dsns_are_adopted_as_written() {
+    for (source, rules, native) in [
+        (NATIVE_CIRCLE, native_fixture_rules(), CIRCLE_NATIVE_11),
+        (STOCK_ROUNDRECT, stock_rules(), STOCK_ROUNDRECT_NATIVE_11),
+        (ZONES, native_fixture_rules(), ZONES_NATIVE_11),
+        (FILL_ONLY, native_fixture_rules(), FILL_ONLY_NATIVE_11),
+    ] {
+        let adopted = adopt_11(source, &rules, native.to_string()).unwrap();
+        assert_eq!(adopted.dsn, native);
+        assert_eq!(adopted.native_keepouts_dropped, 0);
+    }
+}
+
+/// The zones of a KiCad 11 DSN must be the board's, though KiCad starts their outlines
+/// at another vertex, and a window in one must be a rule area's outline.
+#[test]
+fn a_kicad_11_dsn_with_other_zones_is_refused() {
+    let changed = "native DSN changed the copper-zone planes";
+    let window = "native DSN has a copper-zone window that is no rule area of the board";
+    let zone = ZONES_NATIVE_11
+        .lines()
+        .skip_while(|line| !line.contains("(wire (polygon In2.Cu"))
+        .take(2)
+        .map(|line| format!("{line}\n"))
+        .collect::<String>();
+    for (label, source, native, from, to, expected) in [
+        (
+            "moved",
+            ZONES,
+            ZONES_NATIVE_11,
+            "82000 -60000",
+            "82000 -60002",
+            changed,
+        ),
+        (
+            "renetted",
+            ZONES,
+            ZONES_NATIVE_11,
+            "(net VCC)(type protect)",
+            "(net GND)(type protect)",
+            changed,
+        ),
+        (
+            "relayered",
+            ZONES,
+            ZONES_NATIVE_11,
+            "(polygon In2.Cu",
+            "(polygon B.Cu",
+            changed,
+        ),
+        (
+            "dropped",
+            ZONES,
+            ZONES_NATIVE_11,
+            zone.as_str(),
+            "",
+            changed,
+        ),
+        (
+            "spiked",
+            ZONES,
+            ZONES_NATIVE_11,
+            "82000 -60000",
+            "82000 -60000 85000 -60000 85000 -50000 85000 -60000",
+            changed,
+        ),
+        (
+            "extra plane",
+            ZONES,
+            ZONES_NATIVE_11,
+            "(keepout",
+            "(plane VCC (polygon F.Cu 0 90000 -40000 95000 -40000 95000 -45000 90000 -40000)) (keepout",
+            changed,
+        ),
+        (
+            "window",
+            FILL_ONLY,
+            FILL_ONLY_NATIVE_11,
+            "118000 -42000",
+            "118000 -43000",
+            window,
+        ),
+    ] {
+        let edited = native.replacen(from, to, 1);
+        assert_ne!(edited, native, "{label}");
+        let error = adopt_11(source, &native_fixture_rules(), edited)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{label}: {error}");
+    }
+}
+
+/// Freerouting repeats the zones of a KiCad 11 DSN in its session. They are no new
+/// copper, and one on a net or layer where the board has no zone is refused.
+#[test]
+fn a_session_may_repeat_only_the_zones_of_the_board() {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("specctra_zones.kicad_pcb");
+    std::fs::write(&board, ZONES).unwrap();
+    let adopted = prepare_export(&board, ZONES, &native_fixture_rules())
+        .unwrap()
+        .adopt_native(ZONES_NATIVE_11.to_string())
+        .unwrap();
+    let import = |session: &str| {
+        crate::specctra_ses::parse_import_plan(&board, ZONES, &adopted.manifest, session)
+    };
+    let plan = import(ZONES_SES_11).unwrap();
+    assert_eq!((plan.tracks.len(), plan.vias.len()), (3, 3));
+
+    let outline = "            810000 -690000\n            1290000 -690000\n            1290000 -310000\n            810000 -310000\n          )\n";
+    let window = format!(
+        "{outline}          (window\n            (polygon In2.Cu 0 1 1 2 1 2 2)\n          )\n"
+    );
+    let windowed = ZONES_SES_11.replacen(outline, &window, 1);
+    assert_ne!(windowed, ZONES_SES_11);
+    assert_eq!(import(&windowed).unwrap().tracks.len(), 3);
+
+    for (from, to, net, layer) in [
+        // VCC has a zone on In2.Cu only, GND on every layer but In2.Cu.
+        ("(polygon In2.Cu", "(polygon B.Cu", "VCC", "B.Cu"),
+        ("(polygon B.Cu", "(polygon In2.Cu", "GND", "In2.Cu"),
+        ("(net VCC", "(net GND", "GND", "In2.Cu"),
+    ] {
+        let edited = ZONES_SES_11.replacen(from, to, 1);
+        assert_ne!(edited, ZONES_SES_11);
+        let error = import(&edited).unwrap_err().to_string();
+        let expected = format!(
+            "SES has a copper area on net '{net}' on layer '{layer}', where the board has no zone"
+        );
+        assert!(error.contains(&expected), "{from}: {error}");
+    }
+}
+
+/// KiCad 11.0.0-rc1 gives a zone a window for a fill rule area on another layer: for this
+/// board, with the area on F.Cu and the zone on B.Cu, it wrote the fixture's DSN again.
+#[test]
+fn a_kicad_11_window_of_a_rule_area_on_another_layer_is_adopted() {
+    let (board, areas) = FILL_ONLY.split_at(FILL_ONLY.find("\t(zone").unwrap());
+    let area = areas.replacen(r#"(layers "F.Cu" "B.Cu")"#, r#"(layers "F.Cu")"#, 1);
+    assert_ne!(area, areas);
+    let source = format!("{board}{area}");
+    assert!(FILL_ONLY_NATIVE_11.contains("(window (polygon B.Cu"));
+    let native = FILL_ONLY_NATIVE_11.to_string();
+    let export = adopt_11(&source, &native_fixture_rules(), native).unwrap();
+    assert_eq!(export.dsn, FILL_ONLY_NATIVE_11);
+    let manifest: Manifest = serde_json::from_str(&export.manifest).unwrap();
+    assert_eq!(manifest.rule_areas[0].layers, ["F.Cu"]);
+    assert_eq!(manifest.zones[0].layer, "B.Cu");
+}
+
+/// The board model rounds a zone's vertices to the micrometre; KiCad 11 does not.
+#[test]
+fn a_kicad_11_zone_off_the_micrometre_grid_is_adopted() {
+    let board = ZONES.replacen("(xy 82 60)", "(xy 82.0004 60.0004)", 1);
+    assert_ne!(board, ZONES);
+    let native = ZONES_NATIVE_11.replace("82000 -60000", "82000.4 -60000.4");
+    assert_ne!(native, ZONES_NATIVE_11);
+    adopt_11(&board, &native_fixture_rules(), native).unwrap();
 }
 
 #[test]
@@ -7894,4 +8120,16 @@ fn footprint_rule_area_refusals_and_180_270_footprint_frame_rotations() {
             },
         ]
     );
+}
+
+/// KiCad writes a layer's own name, which need not be ASCII, in every zone and window.
+#[test]
+fn a_kicad_11_dsn_with_a_renamed_layer_passes_the_syntax_check() {
+    let start = FILL_ONLY_NATIVE_11.find("    (wire (polygon").unwrap();
+    let end = FILL_ONLY_NATIVE_11.find("    (wire (path").unwrap();
+    let mut two_zones = FILL_ONLY_NATIVE_11.to_string();
+    two_zones.insert_str(end, &FILL_ONLY_NATIVE_11[start..end]);
+    let renamed = two_zones.replace("B.Cu", "Süd");
+    assert_eq!(renamed.matches("(window (polygon Süd").count(), 2);
+    native::validate_dsn_syntax(&renamed, "native DSN").unwrap();
 }

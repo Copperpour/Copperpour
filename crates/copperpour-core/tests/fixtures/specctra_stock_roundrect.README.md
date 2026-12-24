@@ -38,6 +38,15 @@ pcbnew.SaveBoard(sys.argv[1], b)
 KiCad 10.0.6's `pcbnew.ExportSpecctraDSN(board, path)`. Only the absolute output
 path in the root `(pcb ...)` atom was normalized to `board.dsn`.
 
+`specctra_stock_roundrect.native-kicad-11.dsn` (SHA-256
+`2c3c5ebdecc44fcc7b1c4717a942872379612f017b80724a5a8f9d7e841710ec`) is KiCad
+11.0.0-rc1's `RunBoardJobExportSpecctraDsn` of the same `.kicad_pcb`, run
+through a headless `kicad-cli api-server`, with only the root output path
+normalized to `board.dsn`. Compared to the KiCad 10 file, it adds four
+`signal`-layer board-edge keep-outs and writes the rounded-rectangle pads at
+their nominal corner radii (`135`, `200`, and `225` µm) and pad sizes, placing
+polygon vertices outside the corner arcs instead of growing the pads.
+
 Three `.freerouting-2.3.0.ses` files are Freerouting 2.3.0's unedited output.
 The jar is the `freerouting/freerouting` v2.3.0 release asset (SHA-256
 `3cf18d608437740bc497db6b8ef5888e2e60a08de0def20691d1bad0c0e0ee24`):

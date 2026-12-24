@@ -27,6 +27,19 @@ between the resistors, and each VCC pad by a short wire to a via that drops to
 the VCC plane on `In2.Cu`. The session has wires and vias only: no zone, plane
 or fill comes back.
 
+`specctra_zones.native-kicad-11.dsn` (SHA-256
+`acc86cb8eebcbc13780d4e9cfb0b5e7c9429ee973a3a7d585f616913326c6bdc`) is KiCad
+11.0.0-rc1's `RunBoardJobExportSpecctraDsn` of the same `.kicad_pcb`, run
+through a headless `kicad-cli api-server`, with only the root output path
+normalized to `board.dsn`. Compared to the KiCad 10 file, it adds four
+`signal`-layer board-edge keep-out polygons and writes the four copper zones as
+protected `(wire (polygon ...) (type protect))` entries under `wiring` instead
+of `plane` entries under `structure`.
+`specctra_zones.native-kicad-11.freerouting-2.6.0.ses` (SHA-256
+`3e8617a037b208dff2e0becf197260583ba64892688b4519f2f16a2ded26bcd8`) is
+Freerouting 2.6.0's session for that DSN (`-mp 20`), run as written, which
+repeats the four zone outlines as wires with a polygon.
+
 Its copper layers are all `signal` in the layer table. The power-layer test
 edits it in memory to mark `In1.Cu` `power` and `In2.Cu` `mixed`: KiCad
 10.0.8's exporter, run on that edit (`board.SetLayerType`), writes `In1.Cu` as

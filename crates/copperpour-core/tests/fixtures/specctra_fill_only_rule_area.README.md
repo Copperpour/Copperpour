@@ -23,6 +23,15 @@ full `(keepout "" ...)` on F.Cu and on B.Cu, which would forbid routing inside
 it (KiCad issue [#25959](https://gitlab.com/kicad/code/kicad/-/work_items/25959),
 fixed for 10.0.9 by skipping such areas).
 
+`specctra_fill_only_rule_area.native-kicad-11.dsn` (SHA-256
+`06938c7c0a8edaff154731d3f8674ef6318956d65420236df89cde781d92e47f`) is KiCad
+11.0.0-rc1's `RunBoardJobExportSpecctraDsn` of the same `.kicad_pcb`, run
+through a headless `kicad-cli api-server`, with only the root output path
+normalized to `board.dsn`. Compared to the KiCad 10 file, it adds four
+`signal`-layer board-edge keep-outs, omits the two `no_pour` keep-outs in
+`structure`, and writes `gnd_pour` as a protected wiring polygon with `no_pour`
+as a `(window (polygon B.Cu ...))` cutout instead of a `plane`.
+
 `specctra_fill_only_rule_area.native-kicad-10.freerouting-master.ses` is
 Freerouting `master` (`12f085e6e`, 2.5.1-SNAPSHOT)'s session for that native
 DSN with the two `no_pour` keep-outs removed, which is what `adopt_native`

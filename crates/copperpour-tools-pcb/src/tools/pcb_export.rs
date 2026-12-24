@@ -560,12 +560,12 @@ pub(super) fn specctra_dsn_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> 
          DSN only: adoption does not read the keep-outs KiCad writes for holes, so it \
          refuses such a board (`plan_blocked` under 'require'; 'prefer' falls back). The Rust \
          writer reads max_error and the minimum hole clearance from the saved .kicad_pro, so \
-         save the project after a Board Setup change. On KiCad 10, 'prefer'/'require' first \
-         try the \
-         authenticated ActionPlugin native exporter and validate its identities against the \
-         snapshot model, without running Rust outline checks. Native boundaries may carry \
-         what Rust refuses. 'prefer' falls back to Rust only if native is unavailable or fails \
-         semantic validation; Rust writer limits then apply. 'require' never falls back. \
+         save the project after a Board Setup change. With 'prefer'/'require', KiCad 11 \
+         PCB Editor first runs its IPC exporter (no plugin; headless servers refused); \
+         KiCad 10 tries the ActionPlugin bridge. Validation checks identities without \
+         Rust outline checks, so native outlines may carry what Rust refuses. 'prefer' \
+         falls back to Rust (with Rust limits) if native fails or is invalid; 'require' \
+         never falls back. \
          Source revision and manifest validation remain mandatory for either writer. \
          `nets_to_route` or `nets_not_to_route` (Rust writer only) leaves the other nets in \
          the DSN with their pins, planes and locked copper, in `copperpour_unrouted_*` \
@@ -591,7 +591,7 @@ pub(super) fn specctra_dsn_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> 
                     "type": "string",
                     "enum": ["prefer", "require", "disable"],
                     "default": "disable",
-                    "description": "KiCad 10 native-export policy after shared import-safety checks: default 'disable' uses Rust only; 'prefer' tries the authenticated native bridge first, then Rust if native is unavailable/invalid; 'require' tries native and never falls back. Rust-only limits (outline geometry and custom-shape pads) apply only when Rust is used."
+                    "description": "Native-export policy after shared checks: default 'disable' uses Rust only; 'prefer' tries KiCad 11 IPC export (or the KiCad 10 bridge), then Rust if unavailable, failed or invalid; 'require' tries native and never falls back. Rust-only limits (outline geometry and custom-shape pads) apply only when Rust is used."
                 },
                 "nets_to_route": {
                     "type": "array",
@@ -1260,27 +1260,30 @@ fn specctra_board_result<T>(
         Ok(BoardBinding::Unserved { absence, message }) => {
             Err(crate::tools::ipc_unserved_result(absence, &message))
         }
-        Err(copperpour_ipc::IpcFailure::Uncertain(message)) => {
-            // Both IPC calls only read the board, even the check after native export.
-            let reason = message.replace(
-                copperpour_ipc::client::IpcOutcomeUnknown::MUTATION_RETRY_ADVICE,
-                "",
-            );
-            Err(crate::tools::handler_error_result(format!(
-                "Could not read the live board for Specctra export: {reason}"
-            )))
-        }
-        Err(failure) => {
-            if let Some((status, message)) = crate::tools::unready_status(&failure) {
-                return Err(crate::tools::ipc_unready_result(
-                    "export_specctra_dsn",
-                    status,
-                    message,
-                ));
-            }
-            Err(crate::tools::ipc_failure_result(failure))
-        }
+        Err(failure) => Err(specctra_ipc_refusal(failure)),
     }
+}
+
+fn specctra_ipc_refusal(failure: copperpour_ipc::IpcFailure) -> CallToolResult {
+    if let copperpour_ipc::IpcFailure::Uncertain(_) = &failure {
+        return crate::tools::handler_error_result(format!(
+            "Could not read the live board for Specctra export: {}",
+            read_only_reason(&failure)
+        ));
+    }
+    if let Some((status, message)) = crate::tools::unready_status(&failure) {
+        return crate::tools::ipc_unready_result("export_specctra_dsn", status, message);
+    }
+    crate::tools::ipc_failure_result(failure)
+}
+
+/// The failure without the advice on retrying a mutation: every IPC call of the export
+/// only reads the board, even KiCad's export job.
+fn read_only_reason(failure: &copperpour_ipc::IpcFailure) -> String {
+    failure.message().replace(
+        copperpour_ipc::client::IpcOutcomeUnknown::MUTATION_RETRY_ADVICE,
+        "",
+    )
 }
 
 fn specctra_input_error(
@@ -1320,6 +1323,115 @@ fn specctra_input_error(
         _ => return CallToolResult::error_kind(ToolErrorKind::HandlerError { reason }, message),
     };
     specctra_export_blocked(format!("{message}. {recovery}"), vec![reason])
+}
+
+/// A DSN KiCad itself wrote, and the exporter it came from.
+struct NativeDsn {
+    dsn: String,
+    method: &'static str,
+    /// The KiCad 10 bridge's process and protocol version.
+    bridge: Option<(u32, u32)>,
+}
+
+/// KiCad's own DSN of the open board: from the IPC export job of KiCad 11, or from the
+/// ActionPlugin bridge of a KiCad that has no such job. The inner `Err` is the refusal
+/// of `require`, and the reasons `prefer` reports.
+async fn native_specctra_dsn(
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    board_path: &Path,
+    output_path: &Path,
+) -> anyhow::Result<Result<Result<NativeDsn, (CallToolResult, Vec<String>)>, CallToolResult>> {
+    let board = board_path.to_path_buf();
+    let output = output_path.to_path_buf();
+    let exported = with_bound_board_ipc_classified(ctx, board_path, move |client, document| {
+        match ipc_specctra_dsn(client, document, &board, &output) {
+            Err(error)
+                if copperpour_ipc::client::ApiStatusError::from_error(&error)
+                    .is_some_and(copperpour_ipc::client::ApiStatusError::is_unsupported) =>
+            {
+                Ok(None)
+            }
+            exported => Ok(Some(
+                exported.map_err(copperpour_ipc::IpcFailure::from_error),
+            )),
+        }
+    })
+    .await?;
+    let blocked = |unavailable: &str, reasons: Vec<String>| {
+        let message = format!("{unavailable}: {}", reasons.join("; "));
+        (specctra_export_blocked(message, reasons.clone()), reasons)
+    };
+    Ok(Ok(match specctra_board_result(exported) {
+        Err(refusal) => return Ok(Err(refusal)),
+        Ok(Some(Ok(dsn))) => Ok(NativeDsn {
+            dsn,
+            method: "kicad11_native_ipc",
+            bridge: None,
+        }),
+        // KiCad answered every call, so its job or the handling of its file failed.
+        Ok(Some(Err(copperpour_ipc::IpcFailure::Rejected {
+            message,
+            status: None,
+        }))) => Err(blocked(
+            "KiCad's native Specctra export was required but failed",
+            vec![message],
+        )),
+        Ok(Some(Err(failure))) => {
+            let reasons = vec![read_only_reason(&failure)];
+            Err((specctra_ipc_refusal(failure), reasons))
+        }
+        Ok(None) => {
+            let attempt = crate::native_specctra_bridge::try_export(board_path).await;
+            attempt
+                .export
+                .map(|native| NativeDsn {
+                    dsn: native.dsn,
+                    method: "kicad10_native_actionplugin",
+                    bridge: Some((native.plugin_pid, native.protocol_version)),
+                })
+                .ok_or_else(|| {
+                    blocked(
+                        "KiCad 10 native Specctra bridge was required but unavailable",
+                        attempt.diagnostics,
+                    )
+                })
+        }
+    }))
+}
+
+/// A new directory beside the board, as accessible as any other there. Where that cannot
+/// be made, one in the system's temporary directory, which other users can read, so on
+/// Unix only its owner may enter it. A KiCad of another user then fails to write the DSN.
+fn dsn_directory(board: &Path) -> std::io::Result<tempfile::TempDir> {
+    let mut directory = tempfile::Builder::new();
+    directory.prefix(".copperpour-dsn-");
+    if let Some(parent) = board.parent()
+        && let Ok(beside) = directory.tempdir_in(parent)
+    {
+        return Ok(beside);
+    }
+    #[cfg(unix)]
+    directory.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    directory.tempdir()
+}
+
+/// Runs KiCad 11's export job into a new directory beside the board, which KiCad can
+/// reach when it cannot see this process's temporary directory. KiCad names the DSN
+/// after the file it writes, so the name becomes `output`, as if KiCad had written there.
+fn ipc_specctra_dsn(
+    client: &copperpour_ipc::client::KiCadIpcClient,
+    document: copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
+    board: &Path,
+    output: &Path,
+) -> anyhow::Result<String> {
+    let directory = dsn_directory(board).context("create a directory for KiCad's DSN")?;
+    let path = directory.path().join("board.dsn");
+    path.to_str().context("the board's path is not UTF-8")?;
+    // Without the `\\?\` prefix a canonical path has on Windows.
+    let name = copperpour_sexp::paths::display_path(&path);
+    client.export_specctra_dsn_in(document, &name)?;
+    let dsn = std::fs::read_to_string(&path).context("read the DSN KiCad exported")?;
+    Ok(dsn.replacen(&name, &output.to_string_lossy(), 1))
 }
 
 async fn handle_export_specctra_dsn(
@@ -1490,9 +1602,16 @@ async fn handle_export_specctra_dsn(
             Err(refusal) => return Ok(refusal),
         }
     } else {
-        let attempt = crate::native_specctra_bridge::try_export(&board_path).await;
-        bridge_diagnostics = attempt.diagnostics;
-        if let Some(native) = attempt.export {
+        let native = match native_specctra_dsn(ctx, &board_path, &output_path).await? {
+            Ok(Err((refusal, _))) if native_bridge_mode == "require" => return Ok(refusal),
+            Ok(Err((_, reasons))) => {
+                bridge_diagnostics = reasons;
+                None
+            }
+            Ok(Ok(native)) => Some(native),
+            Err(refusal) => return Ok(refusal),
+        };
+        if let Some(native) = native {
             let stable = with_bound_board_ipc_classified(ctx, &board_path, |client, document| {
                 client.save_document_to_string_in(document)
             })
@@ -1511,9 +1630,8 @@ async fn handle_export_specctra_dsn(
             }
             match snapshot.adopt_native(native.dsn) {
                 Ok(adopted) => {
-                    method = "kicad10_native_actionplugin";
-                    bridge_pid = Some(native.plugin_pid);
-                    bridge_protocol_version = Some(native.protocol_version);
+                    method = native.method;
+                    (bridge_pid, bridge_protocol_version) = native.bridge.unzip();
                     adopted
                 }
                 Err(error) if native_bridge_mode == "prefer" => {
@@ -1534,14 +1652,6 @@ async fn handle_export_specctra_dsn(
                     ));
                 }
             }
-        } else if native_bridge_mode == "require" {
-            return Ok(specctra_export_blocked(
-                format!(
-                    "KiCad 10 native Specctra bridge was required but unavailable: {}",
-                    bridge_diagnostics.join("; ")
-                ),
-                bridge_diagnostics,
-            ));
         } else {
             match rust_export(&bridge_diagnostics) {
                 Ok(export) => export,
@@ -2479,13 +2589,18 @@ mod default_plot_layers_tests {
 mod specctra_roundrect_served_tests {
 
     use crate::tools::ServerConfig;
-    use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
+    use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
     use copperpour_ipc::builders::pack_any;
     use copperpour_ipc::proto::kiapi;
+    use prost::Message;
     use serde_json::{Value, json};
 
     const STOCK_ROUNDRECT: &str =
         include_str!("../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.kicad_pcb");
+
+    const STOCK_ROUNDRECT_NATIVE_11: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.native-kicad-11.dsn"
+    );
 
     /// KiCad's default netclass: 0.2 mm track and clearance, 0.6/0.3 mm via.
     fn default_class() -> kiapi::common::project::NetClass {
@@ -2513,18 +2628,52 @@ mod specctra_roundrect_served_tests {
     }
 
     /// `export_specctra_dsn` served over a mock KiCad holding `source`, every
-    /// net in KiCad's default netclass.
+    /// net in KiCad's default netclass. The mock is KiCad 11 when it has a `native_dsn` to
+    /// export, else KiCad 10.
     async fn call_export(
         file_name: &str,
         source: &'static str,
         nets: &'static [&'static str],
         native_bridge_mode: Option<&str>,
+        native_dsn: Option<&'static str>,
     ) -> (tempfile::TempDir, Value) {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().canonicalize().unwrap().join(file_name);
         std::fs::write(&board, source).unwrap();
         let output = dir.path().join("board.dsn");
-        let server = spawn_kicad_holding_board(&board, move |command| {
+        let export_job = move |command: &prost_types::Any| {
+            if !command.type_url.ends_with("RunBoardJobExportSpecctraDsn") {
+                return None;
+            }
+            let Some(dsn) = native_dsn else {
+                return Some(kiapi::common::ApiResponse {
+                    status: Some(kiapi::common::ApiResponseStatus {
+                        status: kiapi::common::ApiStatusCode::AsUnhandled as i32,
+                        error_message: "no handler".into(),
+                    }),
+                    ..Default::default()
+                });
+            };
+            let request =
+                kiapi::board::jobs::RunBoardJobExportSpecctraDsn::decode(command.value.as_slice());
+            let output = request.unwrap().job_settings.unwrap().output_path;
+            assert!(!output.starts_with(r"\\?\"), "{output}");
+            let name = format!("(pcb \"{output}\"");
+            std::fs::write(&output, dsn.replacen("(pcb board.dsn", &name, 1)).unwrap();
+            let done = kiapi::common::types::RunJobResponse {
+                status: kiapi::common::types::JobStatus::JsSuccess as i32,
+                ..Default::default()
+            };
+            Some(kiapi::common::ApiResponse {
+                status: Some(kiapi::common::ApiResponseStatus {
+                    status: kiapi::common::ApiStatusCode::AsOk as i32,
+                    ..Default::default()
+                }),
+                message: Some(pack_any(&done, "kiapi.common.types.RunJobResponse")),
+                ..Default::default()
+            })
+        };
+        let respond = move |command: &prost_types::Any| {
             let name = command.type_url.rsplit('.').next().unwrap();
             Some(match name {
                 "SaveDocumentToString" => pack_any(
@@ -2554,7 +2703,9 @@ mod specctra_roundrect_served_tests {
                 ),
                 _ => return None,
             })
-        });
+        };
+        let server =
+            spawn_kicad_holding_board_with_reply_override(&board, vec![], export_job, respond);
         let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -2586,12 +2737,56 @@ mod specctra_roundrect_served_tests {
         source: &'static str,
         nets: &'static [&'static str],
     ) -> (tempfile::TempDir, Value, String) {
-        let (dir, result) = call_export(file_name, source, nets, None).await;
+        let (dir, result) = call_export(file_name, source, nets, None, None).await;
         let text = result["content"][0]["text"].as_str().unwrap();
         assert_eq!(result["isError"], false, "{text}");
         let body: Value = serde_json::from_str(text).unwrap();
         let dsn = std::fs::read_to_string(dir.path().join("board.dsn")).unwrap();
         (dir, body, dsn)
+    }
+
+    /// Beside the board KiCad gets a folder like any other, and elsewhere a private one.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_dsn_directory_away_from_the_board_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        let project = tempfile::tempdir().unwrap();
+        let ordinary = project.path().join("ordinary");
+        std::fs::create_dir(&ordinary).unwrap();
+        let beside = super::dsn_directory(&project.path().join("board.kicad_pcb")).unwrap();
+        assert_eq!(beside.path().parent(), Some(project.path()));
+        assert_eq!(mode(beside.path()), mode(&ordinary));
+
+        let board = project.path().join("missing").join("board.kicad_pcb");
+        let elsewhere = super::dsn_directory(&board).unwrap();
+        assert_eq!(
+            elsewhere.path().parent(),
+            Some(std::env::temp_dir().as_path())
+        );
+        assert_eq!(mode(elsewhere.path()), 0o700);
+    }
+
+    /// On every platform and in a build without the bridge.
+    #[tokio::test]
+    async fn served_kicad_11_export_gives_kicad_an_ordinary_path() {
+        let (dir, result) = call_export(
+            "specctra_stock_roundrect.kicad_pcb",
+            STOCK_ROUNDRECT,
+            &["GND", "SIG", "VCC"],
+            Some("require"),
+            Some(STOCK_ROUNDRECT_NATIVE_11),
+        )
+        .await;
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert_eq!(result["isError"], false, "{text}");
+        let body: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(body["method"], "kicad11_native_ipc");
+        let output = dir.path().join("board.dsn");
+        let dsn = std::fs::read_to_string(&output).unwrap();
+        let name = format!("(pcb \"{}\"", output.display());
+        assert!(dsn.starts_with(&name), "{}", dsn.lines().next().unwrap());
     }
 
     #[cfg(not(feature = "native-bridge"))]
@@ -2602,6 +2797,7 @@ mod specctra_roundrect_served_tests {
             STOCK_ROUNDRECT,
             &["GND", "SIG", "VCC"],
             Some("require"),
+            None,
         )
         .await;
         assert_eq!(result["isError"], true, "{result}");

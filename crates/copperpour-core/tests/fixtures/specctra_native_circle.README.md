@@ -12,6 +12,15 @@ cutout as a keepout. Only the environment-dependent root `(pcb ...)` identifier
 was normalized to `board.dsn`; native geometry, pin names, classes and wiring
 are unchanged. The Rust writer deliberately refuses the board’s `gr_circle`.
 
+`specctra_native_circle.native-kicad-11.dsn` (SHA-256
+`380ac2ed34da7fd9a46e8bf81985159238d46a385cb198b12a575bb1c2ba29d7`) is KiCad
+11.0.0-rc1's `RunBoardJobExportSpecctraDsn` of the same `.kicad_pcb`, run
+through a headless `kicad-cli api-server`, with only the root output path
+normalized to `board.dsn`. Compared to the KiCad 10 file, it prints cutout
+coordinates to nanometre precision (three decimal places in µm) and adds
+`signal`-layer keep-out polygons along both the outer board edges and the edges
+of the circular cutout.
+
 `specctra_native_circle.native-kicad-10.freerouting-2.5.0.ses` was produced with:
 
 ```bash

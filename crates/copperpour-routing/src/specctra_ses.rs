@@ -1088,6 +1088,10 @@ fn parse_network(
             bail!("SES routes net '{net_name}', which the export left out of routing");
         }
         for wire in net_node.find_all("wire") {
+            if let Some(outline) = wire.find("polygon") {
+                require_board_zone(wire, outline, net_name, &layers, &manifest.zones)?;
+                continue;
+            }
             require_direct_shape(wire, 0, &["path", "qarc", "type"])?;
             require_protect_type(wire, "wire", net_name)?;
             let path = optional_child(wire, "path")?;
@@ -1297,6 +1301,31 @@ fn require_protect_type(node: &SexpNode, item: &str, net_name: &str) -> Result<(
         if kind != "protect" {
             bail!("SES {item} for net '{net_name}' has unsupported type '{kind}'");
         }
+    }
+    Ok(())
+}
+
+/// KiCad 11 gives the router a copper zone as a wire with a polygon, and Freerouting
+/// repeats it in the session. It is no new copper, so it must be a zone the board has.
+fn require_board_zone(
+    wire: &SexpNode,
+    outline: &SexpNode,
+    net_name: &str,
+    layers: &BTreeMap<&str, &str>,
+    zones: &[crate::specctra::ManifestZoneCount],
+) -> Result<()> {
+    require_direct_shape(wire, 0, &["polygon", "window"])?;
+    let dsn_layer = atom(outline, 1, "zone layer")?;
+    let layer = layers
+        .get(dsn_layer)
+        .with_context(|| format!("SES zone uses unknown layer '{dsn_layer}'"))?;
+    if !zones
+        .iter()
+        .any(|zone| zone.net == net_name && zone.layer == *layer)
+    {
+        bail!(
+            "SES has a copper area on net '{net_name}' on layer '{layer}', where the board has no zone"
+        );
     }
     Ok(())
 }
