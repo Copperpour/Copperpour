@@ -281,3 +281,35 @@ async fn a_save_right_after_the_write_leaves_the_outcome_uncertain() {
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
 }
+
+#[tokio::test]
+async fn a_flag_lands_where_kicad_reads_the_pin() {
+    // R1 is saved at 0.5 degrees and R2 at 90.9. The points are the ones KiCad's
+    // ERC gives for their pins, in the fixture's README.
+    let source = fixture("symbol_fractional_angle_kicad10.kicad_sch");
+    let (_dir, path) = sheet(&source);
+    let body = flag(&path, json!([{ "reference": "R1" }, { "reference": "R2" }])).await;
+    assert_eq!(body["added_count"], 4, "{body}");
+    assert_eq!(
+        flags(&path),
+        [(50.8, 46.99), (50.8, 54.61), (72.39, 50.8), (80.01, 50.8)]
+    );
+    let saved = std::fs::read_to_string(&path).unwrap();
+    for angle in ["(at 50.8 50.8 0.5)", "(at 76.2 50.8 90.9)"] {
+        assert!(saved.contains(angle), "{angle}");
+    }
+
+    // KiCad does not load a part at 45 degrees, and of two positions uses the last.
+    for unreadable in [
+        "(at 50.8 50.8 45)",
+        "(at 50.8 50.8 0)\n\t\t(at 50.8 50.8 0)",
+    ] {
+        let refused = source.replacen("(at 50.8 50.8 0.5)", unreadable, 1);
+        assert_ne!(refused, source);
+        let (_dir, path) = sheet(&refused);
+        let body = flag(&path, json!([{ "reference": "R1" }])).await;
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert!(body["error"]["reasons"][0].as_str().unwrap().contains("R1"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), refused);
+    }
+}

@@ -11,7 +11,10 @@ refusal does not mention `detour`.
 `batch_add_no_connect` accepts an optional `pins` array of `{reference, pin_number?}`
 entries, and `positions` is now optional when `pins` is given. Replies to `pins` calls
 include `already_present` and `skipped` in addition to `added_count`, `added`, and
-`errors`. Calls using only `positions` behave as before.
+`errors`. Calls with `pins` place flags where KiCad reads the pin, ignoring the fraction
+of a symbol's saved angle. They are refused as `plan_blocked`, with nothing written, when
+a placed symbol has an angle KiCad cannot load or more than one saved position. Calls
+using only `positions` behave as before.
 
 Existing callers need no change unless they compare full reply objects or refusal message
 strings for exact equality.
