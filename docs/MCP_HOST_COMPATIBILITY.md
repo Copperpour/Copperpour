@@ -6,10 +6,11 @@ This page records how MCP hosts negotiated protocol revisions `2026-07-28` and
 `41e41c0beeed5882a15884c37093697aca9bcb84`; some checks used the earlier commit
 `438170a4` of the same pull request, as noted). Measured before #1762 merged; the
 change at `41e41c0b` landed on `main` as `0f9e402d` with an identical patch. These
-results are from that build, not from a release. Two hosts were tested separately on
-Fedora Linux 45, against later `main` commits that include `0f9e402d`: Antigravity CLI
-on `df3a5b38` (with no subsequent MCP transport or handler changes) and Mistral Vibe CLI
-on `52ce4754`.
+results are from that build, not from a release. Three hosts were tested separately.
+Antigravity CLI and Mistral Vibe CLI ran on Fedora Linux 45 against later `main`
+commits that include `0f9e402d`: `df3a5b38` (with no subsequent MCP transport or
+handler changes) and `52ce4754`, respectively. OpenCode desktop ran on macOS 15.8.5
+against the `copperpour 0.21.1` release.
 
 ## What to use
 
@@ -24,6 +25,13 @@ on `52ce4754`.
   `2025-11-25` in `initialize`, does not call `server/discover`, and is rejected
   by modern-only servers. The runs used no MCP protocol flags or opt-ins;
   `vibe config schema` exposed no MCP protocol-negotiation setting.
+- **OpenCode 2.6.1 and 2.6.7 (desktop, stdio)**: behavior matches `2025-06-18`
+  (inferred; see (d) under Results) with nothing to set. The first listing has 27
+  tools and `load_toolset` loads other toolsets on demand. In Code Mode,
+  `tools.copperpour.<name>` can reject a newly loaded tool with its own
+  `Unknown tool ... Did you mean ...` error until a `search` query returns the
+  name; see
+  [OpenCode Code Mode rejects a newly loaded tool as unknown](TROUBLESHOOTING.md#opencode-code-mode-rejects-a-newly-loaded-tool-as-unknown).
 - **VS Code (Local harness, stdio)** and **Grok Build**: use `2025-06-18`. Over stdio,
   the full listing was seen with `eager_toolsets = true` (see
   [Configuration](CONFIGURATION.md) and
@@ -81,20 +89,38 @@ case, against `copperpour 0.21.1+52ce4754`. The headless CLI ran with
 | Mistral Vibe CLI 3.2.8 | None | stdio | 2025-06-18 | 27 | OK | Both fail |
 | Mistral Vibe CLI 3.2.8 | None | HTTP | 2025-06-18 | 26 | OK | Both fail |
 
+Environment: macOS 15.8.5 (24H350), x86_64, 2026-12-22 to 2026-12-24. OpenCode
+desktop 2.6.1 and 2.6.7, each over stdio against the `copperpour 0.21.1` release.
+No MCP flags or opt-ins were set. Modern-only servers were not run.
+
+| Host | Flags or opt-ins | Transport | Revision | Listed | Call | Modern-only servers |
+|---|---|---|---|---|---|---|
+| OpenCode 2.6.1 desktop | None | stdio | 2025-06-18 (d) | 27 | OK | Not tested |
+| OpenCode 2.6.7 desktop | None | stdio | 2025-06-18 (d) | 27 | OK | Not tested |
+
+Notes:
+
+- (d) Inferred from the 27-tool starter listing and a working `load_toolset`,
+  which `2026-07-28` does not offer; no handshake capture or modern-only control
+  was run for OpenCode.
+
 ## How it was measured
 
-For each host and transport we recorded the negotiated revision, how many entries the
-host's tool listing had, and one call of the read-only tool `get_guidance`. To tell
-real `2026-07-28` support from a successful fallback to `2025-06-18`, we then pointed
-the host at two small test servers per transport that accept only `2026-07-28` and
-differ in how they refuse an older client.
+For every host and transport other than OpenCode, we recorded the negotiated
+revision, how many entries the host's tool listing had, and one call of the
+read-only tool `get_guidance`. To tell real `2026-07-28` support from a successful
+fallback to `2025-06-18`, we then pointed the host at two small test servers per
+transport that accept only `2026-07-28` and differ in how they refuse an older
+client. For OpenCode we recorded only the listing size and the `get_guidance` call;
+its revision is inferred (d), and the modern-only servers were not run.
 
 Where asked to locate an editing tool without calling it, these hosts found
 `add_schematic_component` and named its four required parameters (`schematic`,
 `lib_id`, `x`, `y`): Claude Code, Codex CLI, both VS Code harnesses, Grok Build on
 both transports (over HTTP through `find_tools`), Claude Desktop, and Antigravity CLI
-on both transports. The lookup was not run for Mistral Vibe CLI. The Claude Code and
-Codex CLI lookups ran on commit `438170a4`. No editing tool was called.
+on both transports. The lookup was not run for Mistral Vibe CLI or OpenCode. The
+Claude Code and Codex CLI lookups ran on commit `438170a4`. No editing tool was
+called.
 
 Scripted `2025-06-18` checks against the same server pass on both transports. On
 `df3a5b38` and again on `52ce4754`, scripted probes passed for `2025-06-18` (27 stdio,
@@ -129,6 +155,16 @@ transports. For the Vibe runs, logging proxies recorded the JSON-RPC messages.
   `_meta.progressToken` and accepted SSE, and `agy` handled it cleanly. It also sends
   `notifications/roots/list_changed`, which Copperpour ignores (logging a warning on
   stdio and returning HTTP 202 on HTTP).
+- **OpenCode 2.6.1 and 2.6.7 (desktop)**: on macOS 15.8.5 (24H350), x86_64,
+  registered as a local stdio server in `opencode.jsonc` under
+  `mcp.servers.copperpour` with command `["/usr/local/bin/copperpour", "--stdio"]`.
+  The revision is inferred (d): the first listing had 27 tools, `load_toolset`
+  worked, and tools it loaded could be called in the same session after Code
+  Mode's catalogue refreshed. No HTTP or modern-only run was made. The toolset
+  was loaded on the Copperpour server, but Code Mode's own
+  `tools.copperpour.<name>` dispatcher refused newly loaded tools with
+  `Unknown tool ... Did you mean ...` until a `search` query matched the name. See
+  [Troubleshooting](TROUBLESHOOTING.md#opencode-code-mode-rejects-a-newly-loaded-tool-as-unknown).
 
 ## Not tested
 
@@ -141,14 +177,20 @@ transports. For the Vibe runs, logging proxies recorded the JSON-RPC messages.
 - **HTTP on two hosts**: VS Code (Local harness) over HTTP and Claude Desktop over
   HTTP were not tested.
 - **Mistral Vibe Desktop and ACP**: not tested, only the Vibe CLI.
+- **OpenCode HTTP and modern-only servers**: OpenCode desktop was run only over
+  stdio; the modern-only test servers were not run, and revision `2025-06-18`
+  is inferred as noted in (d).
 - **Platform and sample size**: only macOS (plus Fedora Linux 45 for Antigravity CLI
-  and Mistral Vibe CLI) was tested, with one run per case.
+  and Mistral Vibe CLI) was tested, with one run per case. OpenCode was tested on
+  macOS 15.8.5, x86_64, across releases 2.6.1 and 2.6.7.
 
 ## Support policy
 
 `2025-06-18` has to stay while Claude Desktop, Grok Build, Codex CLI over HTTP
-(default), VS Code's Local harness, and Mistral Vibe CLI 3.2.8 use it. Our reading:
-without `2025-06-18`, we expect these setups to fail as they did against the
-modern-only servers, except that Grok Build over HTTP worked with one of the two
-modern-only servers and Codex CLI over HTTP has the `--enable mcp_2026_07_28`
-opt-in.
+(default), VS Code's Local harness, Mistral Vibe CLI 3.2.8, and OpenCode desktop
+2.6.1/2.6.7 (inferred, see (d)) use it. Our reading: without `2025-06-18`, the
+setups tested against the modern-only servers would fail the same way, except
+that Grok Build over HTTP worked with one of the two modern-only servers and Codex
+CLI over HTTP has the `--enable mcp_2026_07_28` opt-in. OpenCode was not run
+against the modern-only servers; its failure is an expectation, not an
+observation.

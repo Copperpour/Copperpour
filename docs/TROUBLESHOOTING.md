@@ -789,6 +789,7 @@ observed on `2025-06-18`). "Not observed" means nobody has reported it yet.
 | Muse (Meta) | Never: Muse reads `tools/list` once per session (Konnect v0.11.0, Windows, Muse version not recorded, [#131](https://github.com/Copperpour/Copperpour/issues/131)). | Callable from the next session, no tool cap seen ([#131](https://github.com/Copperpour/Copperpour/issues/131)). | `eager_toolsets`; see [Muse](#muse-meta-never-sees-tools-loaded-after-startup). |
 | Reasonix | Never: Reasonix 1.19.7, Konnect v0.2.2 ([Konnect#134](https://github.com/mixelpixx/Konnect/issues/134)). | Not observed. | `eager_toolsets` (not verified). |
 | Codex CLI / app-server | With refresh off: the initial catalogue stays cached after the notification. With `mcp_tool_list_changed` enabled: new tools appear in the same thread. Verified with Codex 0.172.0 and Copperpour 0.18.0 over stdio on Linux ([#1027](https://github.com/Copperpour/Copperpour/issues/1027)). | Full catalogue in the first listing and direct DRC verified on the same setup. | [Enable tool-list refresh in Codex](#codex-keeps-the-initial-tool-list), or use `eager_toolsets`. |
+| OpenCode 2.6.1, 2.6.7 (desktop) | Same session after a `search` refresh: `load_toolset` succeeded, but Code Mode's `tools.copperpour.<name>` rejected the new tools with its own `Unknown tool ... Did you mean ...` error until a `search` query returned their names; calls then succeeded. Observed over stdio with Copperpour 0.21.1 on macOS 15.8.5, x86_64. | Not observed. | Default; after `load_toolset`, run a Code Mode `search` for a newly loaded tool before calling it through `tools.copperpour.<name>` ([details](#opencode-code-mode-rejects-a-newly-loaded-tool-as-unknown)). |
 | Gemini CLI, Cursor, Antigravity | Not observed. | Not observed. | Default; `eager_toolsets` if new tools stay unknown. |
 
 Still to observe, so none of it is claimed above:
@@ -886,6 +887,57 @@ Without a restart, `call_tool` can reach a tool the client never listed, since
 name. By default `call_tool` runs only read-only tools; see
 [`call_tool`](TOOL_SYSTEM.md#call_tool) for `call_tool_allow_writes` and what
 allowing it means for client approvals.
+
+### OpenCode Code Mode rejects a newly loaded tool as unknown
+
+Observed with OpenCode desktop 2.6.1 and 2.6.7 on macOS 15.8.5 (x86_64),
+Copperpour 0.21.1 over stdio, with Copperpour registered as a local server in
+`~/.config/opencode/opencode.jsonc`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "copperpour": {
+        "type": "local",
+        "command": ["/usr/local/bin/copperpour", "--stdio"]
+      }
+    }
+  }
+}
+```
+
+Replace the command with the absolute path to your Copperpour binary. The first
+`tools/list` has 27 tools and `load_toolset` loads other toolsets on demand. In
+OpenCode's Code Mode (`execute`), `tools.copperpour.<name>` can still reject a
+tool that `load_toolset` just added:
+
+```text
+Error: Unknown tool 'copperpour.get_component_list'. Did you mean tools.copperpour.get_component_nets?
+```
+
+OpenCode generates this error in its Code Mode tool dispatcher; Copperpour does
+not receive the call, and the `Did you mean` suggestion is not a rename. By
+default, a raw MCP `tools/call` to a tool in an unloaded toolset returns
+Copperpour's `toolset_not_loaded` error naming the toolset and the
+`load_toolset` call instead. Calling `tools.copperpour.get_board_info` before
+loading `pcb_board` gets OpenCode's `Unknown tool` error for the same reason.
+
+In the observed runs, a Code Mode `search` that matched the new tool refreshed
+the dispatcher. This sequence worked:
+
+```js
+await search({ namespace: "copperpour", query: "get_component_list" });
+await tools.copperpour.get_component_list({ board: "/path/to/board.kicad_pcb" });
+```
+
+The same happened for `sch_hierarchy` on 2.6.7: direct calls to
+`get_sheet_hierarchy` failed with `Unknown tool ... Did you mean ...` after
+`load_toolset`, then succeeded after
+`search({ namespace: "copperpour", query: "get_sheet_hierarchy" })`. `find_tools`
+reports the real name and toolset; `include_schema: true` adds the schema. The
+always-listed `call_tool` can run read-only tools without a catalogue refresh;
+write tools need the direct call unless `call_tool_allow_writes = true`.
 
 ### Codex keeps the initial tool list
 
