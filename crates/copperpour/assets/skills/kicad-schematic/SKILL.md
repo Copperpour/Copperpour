@@ -349,7 +349,10 @@ The batch commits all symbols once, then reconciles every new pin endpoint in
 that same atomic write. Check the "junctions_added_count" and
 "junctions_pruned_count" response fields; a pin placed mid-segment on an
 existing wire is not electrically connected in KiCad unless the required
-junction was added.
+junction was added. A placed part's "joined_pins" lists the pins that landed on
+existing wiring or another part's pin, each with the net it is now on; if you
+did not mean that connection, move the part. `add_schematic_component` reports
+the same.
 
 ### batch_connect_to_net
 

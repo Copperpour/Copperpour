@@ -18,6 +18,8 @@ mod update_fields;
 #[cfg(test)]
 mod component_ops_tests;
 #[cfg(test)]
+mod joined_pins_tests;
+#[cfg(test)]
 mod multi_unit_component_tests;
 #[cfg(test)]
 mod native_dnp_tests;
@@ -53,9 +55,8 @@ use query::{
     handle_list_schematic_components,
 };
 pub(crate) use readback::{
-    ComponentMutationIntent, ComponentTargetUnit, compact_placement,
-    load_committed_component_snapshot, placed_component_readback,
-    verify_component_mutation_intents, wants_verbose,
+    ComponentMutationIntent, ComponentTargetUnit, compact_placement, load_committed_placement,
+    placed_component_readback, verify_component_mutation_intents, wants_verbose,
 };
 pub(crate) use style_from::style_source;
 pub(crate) use transform::handle_move_region;
@@ -213,7 +214,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              to the 1.27mm schematic grid. Preserves every saved hierarchy instance, reports \
              committed-file readback, copies the library Value and Footprint unless explicitly \
              overridden, and refuses stale instance metadata or invalid custom fields before writing. \
-             Specify position in schematic mm coordinates.",
+             Reports joined_pins, each pin that landed on a wire, label, sheet pin or another \
+             symbol's pin with the net it joined, and merged_nets when the placed symbol joins \
+             differently named nets. Specify position in schematic mm coordinates.",
             super::placement_schema::<F>(json!({
                 "type": "object",
                 "properties": {
