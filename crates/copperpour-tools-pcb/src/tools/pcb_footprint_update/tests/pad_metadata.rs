@@ -62,7 +62,7 @@ fn c2_pad_metadata_matches_native_placements() {
         );
         assert_eq!(
             prepared.expected_pads.unwrap(),
-            normalized_items(definition, "Pad").unwrap(),
+            [normalized_items(definition, "Pad").unwrap()],
             "{lib_id}"
         );
     }

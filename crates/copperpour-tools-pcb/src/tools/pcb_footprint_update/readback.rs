@@ -235,7 +235,7 @@ pub(super) fn verify_post_commit_readback(
         }
         if let Some(expected) = &change.expected_pads {
             let matches = observed.definition.as_ref().is_some_and(|definition| {
-                normalized_items(definition, "Pad").is_ok_and(|pads| &pads == expected)
+                normalized_items(definition, "Pad").is_ok_and(|pads| expected.contains(&pads))
             });
             if !matches {
                 return Err(format!(

@@ -132,7 +132,8 @@ fn refresh(
     )
     .unwrap();
     let updated = FootprintInstance::decode(built.item.value.as_slice()).unwrap();
-    let (domains, _) = planned_changed_domains(current, &updated).unwrap();
+    let (domains, _) =
+        planned_changed_domains(current, &updated, FootprintZoneFrame::Board).unwrap();
     (updated, domains)
 }
 

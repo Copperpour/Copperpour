@@ -5,6 +5,7 @@ mod closing_points;
 mod custom_pads;
 mod keep_upright;
 mod kicad_11_graphics;
+mod kicad_rounding;
 mod kicad_version_clauses;
 mod locked_children;
 mod masked_copper;
