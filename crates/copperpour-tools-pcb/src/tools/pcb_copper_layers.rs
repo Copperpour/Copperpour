@@ -23,7 +23,8 @@ const OPERATION: &str = "expand_copper_layers";
 const NOTE: &str = "The board is not saved, and KiCad records no undo step for this change. \
      KiCad 10 does not mark the board as modified either, so it can close without asking to save: \
      save the board in KiCad to keep the layers. The physical stackup was not edited, so it \
-     still omits the new inner layers; set the stackup in Board Setup before fabrication.";
+     still omits the new inner layers; set it with set_board_stackup on the closed board, or in \
+     Board Setup, before fabrication.";
 
 pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
@@ -35,7 +36,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          change; a readback that fails or differs is mutation_outcome_uncertain, so inspect the \
          board with get_layer_list before retrying. KiCad records no undo step and the board is \
          not saved. The physical stackup is not edited and still omits the new inner layers; set \
-         it in Board Setup before fabrication.",
+         it with set_board_stackup on the closed board, or in Board Setup, before fabrication.",
         json!({
             "type": "object",
             "properties": {

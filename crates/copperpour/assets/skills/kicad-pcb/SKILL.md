@@ -526,6 +526,10 @@ Zones do not auto-update — stale fills cause DRC errors.
 ### Layer Usage Guidelines
 
 - Route signals on F.Cu and B.Cu (2-layer) or add inner layers for complex boards
+- For multilayer boards: `expand_copper_layers` on the open board, save, close the board
+  in KiCad, `set_board_stackup`, reopen, add planes and keep-outs, route, `refill_zones`,
+  save, and `run_drc`. See [Multilayer Boards](https://github.com/Copperpour/Copperpour/blob/main/docs/KICAD_INTEGRATION.md#multilayer-boards)
+  for details and unsupported cases.
 - Board outline MUST be on Edge.Cuts (closed polygon or rectangle)
 - Silkscreen for reference designators and polarity marks
 - Courtyard defines minimum spacing between components
