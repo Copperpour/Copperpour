@@ -1,0 +1,147 @@
+{
+    "$schema": "https://schemas.kicad.org/drc.v1.json",
+    "coordinate_units": "mm",
+    "date": "2026-12-24T12:36:21",
+    "ignored_checks": [
+        {
+            "description": "Footprint has no courtyard defined",
+            "key": "missing_courtyard"
+        },
+        {
+            "description": "Track endpoint not centered on via",
+            "key": "track_not_centered_on_via"
+        },
+        {
+            "description": "Tuning profile track geometries",
+            "key": "tuning_profile_track_geometries"
+        },
+        {
+            "description": "Footprint doesn't match symbol's footprint filters",
+            "key": "footprint_filters_mismatch"
+        },
+        {
+            "description": "Footprint component type doesn't match footprint pads",
+            "key": "footprint_type_mismatch"
+        }
+    ],
+    "included_severities": [
+        "exclusion"
+    ],
+    "kicad_version": "11.0.0",
+    "schematic_parity": [],
+    "source": "issue17429.kicad_pcb",
+    "unconnected_items": [
+        {
+            "comment": "",
+            "description": "Missing connection between items",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Track [MODULE0_INPUT1_IN5P] on F.Cu - hs signal, length 1.3600 mm",
+                    "pos": {
+                        "x": 115.46,
+                        "y": 159.0
+                    },
+                    "uuid": "e5b239f2-afe1-4783-8a0b-bf234fea22df"
+                },
+                {
+                    "description": "Pad 65 [MODULE0_INPUT1_IN5P] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 118.54,
+                        "y": 159.0
+                    },
+                    "uuid": "113054e2-9827-4c9f-a8ee-9dead8ac7000"
+                }
+            ],
+            "pos": {
+                "x": 115.46,
+                "y": 159.0
+            },
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "comment": "",
+            "description": "Missing connection between items",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Track [MODULE0_INPUT1_BIAS_ELEC] on F.Cu - hs signal, length 1.1600 mm",
+                    "pos": {
+                        "x": 119.7,
+                        "y": 154.6
+                    },
+                    "uuid": "69b8910c-2ead-48f4-9358-4be4a4a0663e"
+                },
+                {
+                    "description": "Pad 88 [MODULE0_INPUT1_BIAS_ELEC] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 115.46,
+                        "y": 154.6
+                    },
+                    "uuid": "539d8a1e-5e53-4252-9a33-1eb2c9717a4b"
+                }
+            ],
+            "pos": {
+                "x": 118.54,
+                "y": 154.6
+            },
+            "severity": "error",
+            "type": "unconnected_items"
+        }
+    ],
+    "violations": [
+        {
+            "comment": "reviewed and accepted",
+            "description": "Front solder mask aperture bridges items with different nets",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Track [AGND] on F.Cu - hs signal, length 3.0800 mm",
+                    "pos": {
+                        "x": 115.46,
+                        "y": 157.8
+                    },
+                    "uuid": "0e2937a2-3a1d-4500-820f-66413c730b12"
+                },
+                {
+                    "description": "Pad 72 [MODULE0_INPUT1_IN3N] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 115.46,
+                        "y": 157.8
+                    },
+                    "uuid": "b3a96f29-7750-4145-a994-dc4d3e682de0"
+                }
+            ],
+            "layer": "F.Mask",
+            "pos": {
+                "x": 115.81,
+                "y": 157.8
+            },
+            "severity": "error",
+            "type": "solder_mask_bridge"
+        },
+        {
+            "comment": "",
+            "description": "Annular width (board setup constraints min annular width 0.1000 mm; actual 0.0508 mm)",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Via [<no net>] on F.Cu - hs signal - B.Cu - signal",
+                    "pos": {
+                        "x": 113.6,
+                        "y": 162.6
+                    },
+                    "uuid": "0b294af6-acbd-4af5-bc04-2b77ebed6abc"
+                }
+            ],
+            "layer": "F.Cu - hs signal",
+            "pos": {
+                "x": 113.6,
+                "y": 162.6
+            },
+            "severity": "error",
+            "type": "annular_width"
+        }
+    ]
+}
