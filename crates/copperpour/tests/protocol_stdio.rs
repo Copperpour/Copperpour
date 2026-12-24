@@ -445,6 +445,60 @@ fn prerequisite_health_is_cached_until_explicit_refresh() {
     );
 }
 
+/// `rename_schematic_net_label` joins nets by the rules of the KiCad the server
+/// runs: 10 reaches the child's local `ZZ` from a global `ZZ` the root's wire
+/// carries but did not choose, and 11 does not (#1761).
+#[cfg(unix)]
+#[test]
+fn a_label_rename_joins_nets_as_the_running_kicad_does() {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/tests/fixtures");
+    for (version, joins) in [("10.0.9", true), ("11.0.0-rc1", false)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let cli = tmp.path().join("kicad-cli");
+        write_executable_script(&cli, format!("#!/bin/sh\necho {version}\n"));
+        std::fs::write(
+            tmp.path().join("copperpour.toml"),
+            format!("kicad_cli = {}\nauto_load_toolsets = true\n", json!(cli)),
+        )
+        .unwrap();
+        let root = tmp.path().join("single_pin_nets.kicad_sch");
+        let child = tmp.path().join("single_pin_nets_child.kicad_sch");
+        for sheet in [&root, &child] {
+            std::fs::copy(fixtures.join(sheet.file_name().unwrap()), sheet).unwrap();
+        }
+        std::fs::write(root.with_extension("kicad_pro"), "{}").unwrap();
+        let mut server = McpProcess::spawn_with_env(Some(tmp.path()), true, &[]);
+        for (sheet, net, x, y) in [
+            (&root, "ZZ", 66.04, 160.02),
+            (&child, "ACROSS", 96.52, 59.69),
+        ] {
+            let added = server.call_tool(
+                "add_schematic_net_label",
+                json!({
+                    "schematic": sheet, "net": net, "x": x, "y": y,
+                    "label_type": "global_label"
+                }),
+            );
+            assert_ne!(added["isError"], true, "{added}");
+        }
+        let renamed = server.call_tool(
+            "rename_schematic_net_label",
+            json!({
+                "schematic": child, "uuid": "81427a13-8c2e-4fc2-9eb9-db88c28cbbb1",
+                "new_name": "ZZ"
+            }),
+        );
+        let body = McpProcess::tool_body(&renamed);
+        if joins {
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{renamed}");
+        } else {
+            assert_ne!(renamed["isError"], true, "{renamed}");
+            assert_eq!(body["merged"], json!([]), "{renamed}");
+        }
+    }
+}
+
 /// A `10.99` settings folder left behind by a removed nightly, whose global
 /// table nests one that went with it, does not hide the libraries of the KiCad
 /// the server runs (#1679). `kicad-cli` 10.0.9 given these two folders reads
