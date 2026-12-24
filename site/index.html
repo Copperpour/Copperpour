@@ -207,22 +207,26 @@
 
         <li data-client-only="code codex cursor antigravity gemini other">
           <h3>Install Copperpour<span class="nojs-only"> (KiCad plugin or CLI binary)</span></h3>
-          <p data-os-only="windows"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-windows.zip">Download the Windows KiCad package (.zip)</a></p>
-          <p data-os-only="macos"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-macos.zip">Download the macOS KiCad package (.zip)</a>
-            for Apple Silicon and Intel Macs.</p>
-          <p data-os-only="linux"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-linux.zip">Download the Linux KiCad package (.zip)</a>
-            (bundles both x86_64 and aarch64).</p>
-          <p>In KiCad, open <strong>Plugin and Content Manager → Install from File</strong>, choose
-            the zip and restart KiCad. Then turn on <strong>Preferences → Plugins → Enable KiCad
-            API</strong>, which the PCB tools need.</p>
+          <p>In KiCad, open <strong>Plugin and Content Manager</strong>, find
+            <strong>Copperpour</strong> on the <strong>Plugins</strong> tab, choose
+            <strong>Install</strong>, then <strong>Apply Pending Changes</strong>, and restart
+            KiCad. Then turn on <strong>Preferences → Plugins → Enable KiCad API</strong>, which the
+            PCB tools need.</p>
+          <p class="note">If KiCad doesn't list the latest release yet, download the package and choose
+            <strong>Install from File</strong> instead:
+            <span data-os-only="windows"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-windows.zip">Windows KiCad package (.zip)</a></span><span data-os-only="macos" data-sep>,
+              <a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-macos.zip">macOS KiCad package (.zip)</a>
+              for Apple Silicon and Intel Macs</span><span data-os-only="linux" data-sep>,
+              <a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-linux.zip">Linux KiCad package (.zip)</a>
+              for x86_64 and aarch64</span>.</p>
           <p class="note" data-os-only="macos linux"><span class="nojs-only">macOS / Linux: </span>Prefer a binary on <code>PATH</code>? Install
-            with <code>brew install copperpour/tap/copperpour</code> instead of the PCM zip
+            with <code>brew install copperpour/tap/copperpour</code> instead of the KiCad plugin
             (installing only one avoids duplicate copies). The KiCad PCM plugin adds the
             <strong>Copperpour Settings</strong> toolbar button in PCB Editor and the opt-in native
             Specctra export bridge.</p>
           <p class="note" data-os-only="windows"><span class="nojs-only">Windows: </span>Prefer a standalone binary on <code>PATH</code>?
             Use <code>cargo binstall --git https://github.com/Copperpour/Copperpour copperpour</code>
-            instead of the PCM zip (installing only one avoids duplicate copies). The KiCad PCM
+            instead of the KiCad plugin (installing only one avoids duplicate copies). The KiCad PCM
             plugin adds the <strong>Copperpour Settings</strong> toolbar button in PCB Editor and
             the opt-in native Specctra export bridge.</p>
         </li>

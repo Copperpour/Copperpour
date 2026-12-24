@@ -102,8 +102,8 @@ Pick **one** path so you don't install two separate Copperpour binaries by accid
 | Your setup | Recommended install | Then connect your AI client |
 | --- | --- | --- |
 | **Claude Desktop** | Download the OS `.mcpb` extension bundle | Install in Claude Desktop (Step 2 not needed) |
-| **KiCad-first / GUI users** (Claude Code, Codex, Cursor, Antigravity, others) | Install the OS KiCad PCM `.zip` plugin | Open **Copperpour Settings** from PCB Editor → **Install Copperpour MCP** |
-| **Terminal / AI-CLI users** (Claude Code, Codex, Cursor, Antigravity, Gemini CLI) | `brew install copperpour/tap/copperpour` (macOS/Linux), `cargo-binstall`, or the KiCad PCM `.zip` | Run `copperpour settings` (on `PATH`) or open **Copperpour Settings** in PCB Editor (PCM) → **Install Copperpour MCP** (manual snippet for Gemini CLI) |
+| **KiCad-first / GUI users** (Claude Code, Codex, Cursor, Antigravity, others) | Install **Copperpour** from KiCad's **Plugin and Content Manager** | Open **Copperpour Settings** from PCB Editor → **Install Copperpour MCP** |
+| **Terminal / AI-CLI users** (Claude Code, Codex, Cursor, Antigravity, Gemini CLI) | `brew install copperpour/tap/copperpour` (macOS/Linux), `cargo-binstall`, or the KiCad PCM plugin | Run `copperpour settings` (on `PATH`) or open **Copperpour Settings** in PCB Editor (PCM) → **Install Copperpour MCP** (manual snippet for Gemini CLI) |
 
 **What the KiCad PCM plugin adds** over a `.mcpb` or standalone binary install:
 the **Copperpour Settings** toolbar button in PCB Editor and the opt-in
@@ -129,13 +129,15 @@ embedded schematic viewer live inside the single Copperpour binary.
   remain separate). See the
   [Claude Desktop extension guide](docs/CLAUDE_DESKTOP_EXTENSION.md) for upgrade,
   uninstall, and Linux notes.
-- **KiCad PCM plugin (KiCad-first / GUI users):** download the PCM zip for your
-  OS from [Releases](https://github.com/Copperpour/Copperpour/releases):
-  `copperpour-pcm-v<version>-windows.zip`, `copperpour-pcm-v<version>-macos.zip`,
-  or `copperpour-pcm-v<version>-linux.zip` (Linux bundles both `x86_64` and
-  `aarch64`; macOS is universal for Apple Silicon and Intel). In KiCad, open
-  **Plugin and Content Manager → Install from File**, choose the zip, and
-  restart KiCad. KiCad PCM shows per-OS encoded versions (`patch * 10 + os`:
+- **KiCad PCM plugin (KiCad-first / GUI users):** in KiCad, open **Plugin and
+  Content Manager**, find **Copperpour** on the **Plugins** tab, choose
+  **Install**, then **Apply Pending Changes**, and restart KiCad. For a release
+  that isn't listed there yet, download the PCM zip for your OS from
+  [Releases](https://github.com/Copperpour/Copperpour/releases) and choose
+  **Install from File** instead: `copperpour-pcm-v<version>-windows.zip`,
+  `copperpour-pcm-v<version>-macos.zip`, or `copperpour-pcm-v<version>-linux.zip`
+  (Linux bundles both `x86_64` and `aarch64`; macOS is universal for Apple
+  Silicon and Intel). KiCad PCM shows per-OS encoded versions (`patch * 10 + os`:
   `1` = Linux, `2` = macOS, `3` = Windows, e.g. `0.22.1`/`0.22.2`/`0.22.3` for
   `0.22.0`).
 - **Terminal / CLI binary (optional alternative to PCM):** install with

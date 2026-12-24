@@ -22,7 +22,7 @@
   "versions": [
     {
       "version": "0.21.1",
-      "status": "testing",
+      "status": "stable",
       "runtime": "ipc",
       "kicad_version": "10.0"
     }
