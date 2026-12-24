@@ -1278,12 +1278,16 @@ fn route_response(
             "The overall timeout was reached before the call had the job's final output; the SES \
              at {} is the last board the call took from Freerouting ({})",
             ses_output.display(),
-            match evidence.unrouted {
-                Some(unrouted) => format!(
+            match (evidence.unrouted, &evidence.last_activity) {
+                (Some(unrouted), _) => format!(
                     "its log counted {unrouted} unrouted when that board was taken, a count \
                      that can differ from the board"
                 ),
-                None => format!(
+                (None, Some(activity)) => format!(
+                    "its log showed no finished routing pass when that board was taken; its last \
+                     activity was \"{activity}\""
+                ),
+                (None, None) => format!(
                     "the unrouted count could not be read from its log ({})",
                     evidence.freerouting_log.as_deref().unwrap_or("no log")
                 ),
@@ -1414,9 +1418,16 @@ mod freerouting_tests {
     /// incomplete that may be complete.
     #[test]
     fn a_board_taken_for_the_overall_timeout_is_not_a_success() {
-        for unrouted in [Some(3), Some(0), None] {
+        let pass = "pass 30: 3 unrouted, 218 violations";
+        for (unrouted, activity) in [
+            (Some(3), Some(pass)),
+            (Some(0), Some(pass)),
+            (None, Some("fanout started, 2307 to fan out")),
+            (None, None),
+        ] {
             let evidence = mcp::RouteEvidence {
                 final_state: mcp::OVERALL_TIMEOUT.into(),
+                last_activity: activity.map(str::to_string),
                 ..completed_job(unrouted)
             };
             let body = route_response(
@@ -1437,13 +1448,12 @@ mod freerouting_tests {
                 "{message}"
             );
             assert!(!message.contains("incomplete"), "{message}");
-            match unrouted {
-                Some(count) => assert!(
-                    message.contains(&format!("counted {count} unrouted")),
-                    "{message}"
-                ),
-                None => assert!(message.contains("could not be read"), "{message}"),
-            }
+            let expected = match (unrouted, activity) {
+                (Some(count), _) => format!("counted {count} unrouted"),
+                (None, Some(activity)) => format!("last activity was \"{activity}\""),
+                (None, None) => "could not be read".to_string(),
+            };
+            assert!(message.contains(&expected), "{message}");
         }
     }
 
