@@ -99,10 +99,22 @@ fn first_quoted_string(text: &str) -> Option<String> {
     Some(text[start..end].to_string())
 }
 
-#[derive(Clone)]
 struct IndexedBody {
     path: PathBuf,
     source: String,
+    /// Extracted once: most tools reach the same shared helpers.
+    facts: BodyFacts,
+}
+
+impl IndexedBody {
+    fn new(path: PathBuf, source: String) -> Self {
+        let facts = body_facts(&source);
+        Self {
+            path,
+            source,
+            facts,
+        }
+    }
 }
 
 type BodyIndex = BTreeMap<String, Vec<IndexedBody>>;
@@ -132,10 +144,10 @@ fn all_function_bodies(sources: &[(PathBuf, String)]) -> BodyIndex {
                 continue;
             };
             if !name.is_empty() {
-                functions.entry(name).or_default().push(IndexedBody {
-                    path: path.clone(),
-                    source: source[open + 1..close].to_string(),
-                });
+                functions.entry(name).or_default().push(IndexedBody::new(
+                    path.clone(),
+                    source[open + 1..close].to_string(),
+                ));
             }
             cursor = close + 1;
         }
@@ -166,10 +178,10 @@ fn all_macro_bodies(sources: &[(PathBuf, String)]) -> BodyIndex {
                 cursor = open + 1;
                 continue;
             };
-            macros.entry(name).or_default().push(IndexedBody {
-                path: path.clone(),
-                source: source[open + 1..close].to_string(),
-            });
+            macros.entry(name).or_default().push(IndexedBody::new(
+                path.clone(),
+                source[open + 1..close].to_string(),
+            ));
             cursor = close + 1;
         }
     }
@@ -390,55 +402,57 @@ fn masked_rust_code(source: &str) -> String {
     String::from_utf8(masked).expect("mask preserves UTF-8 outside literals")
 }
 
-/// Include helper functions and macros reached from the registered handler.
-/// This recognizes the source's actual call graph, so a parameter read by
-/// `read_xy_pair(args)` or by the shared `ipc!` target check counts without a
-/// hand-maintained exemption for either the tool or the parameter.
-fn transitive_string_literals(
-    root: &str,
-    root_path: &Path,
+/// The `declared` parameters read by neither the registered handler nor the helper
+/// functions and macros reached from it. This recognizes the source's actual call
+/// graph, so a parameter read by `read_xy_pair(args)` or by the shared `ipc!` target
+/// check counts without a hand-maintained exemption for either the tool or the
+/// parameter. The walk ends once every parameter is found: a handler can reach most
+/// of the workspace.
+fn unread_parameters<'a>(
+    root: &IndexedBody,
+    declared: impl IntoIterator<Item = &'a str>,
     functions: &BodyIndex,
     macros: &BodyIndex,
-) -> std::collections::BTreeSet<String> {
-    let mut queue = std::collections::VecDeque::from([(root_path.to_path_buf(), root.to_string())]);
-    let mut literals = std::collections::BTreeSet::new();
-    let mut seen_functions = std::collections::BTreeSet::new();
-    let mut seen_macros = std::collections::BTreeSet::new();
+) -> Vec<&'a str> {
+    let mut unread = declared.into_iter().collect::<Vec<_>>();
+    let mut queue = std::collections::VecDeque::from([root]);
+    let mut seen = std::collections::HashSet::new();
 
-    while let Some((path, body)) = queue.pop_front() {
-        let facts = body_facts(&body);
-        literals.extend(facts.string_literals);
-        for name in facts.function_calls {
-            enqueue_called_bodies(&mut queue, &mut seen_functions, functions, &name, &path);
+    while let Some(body) = queue.pop_front() {
+        unread.retain(|parameter| !body.facts.string_literals.contains(*parameter));
+        if unread.is_empty() {
+            break;
         }
-        for name in facts.macro_calls {
-            enqueue_called_bodies(&mut queue, &mut seen_macros, macros, &name, &path);
+        let called_functions = body.facts.function_calls.iter();
+        let called_macros = body.facts.macro_calls.iter();
+        for (index, name) in called_functions
+            .map(|name| (functions, name))
+            .chain(called_macros.map(|name| (macros, name)))
+        {
+            for called in called_bodies(index, name, &body.path) {
+                // A registration body names every parameter it declares.
+                let registers_tools = called.facts.macro_calls.contains("tool");
+                if !registers_tools && seen.insert(std::ptr::from_ref(called)) {
+                    queue.push_back(called);
+                }
+            }
         }
     }
 
-    literals
+    unread
 }
 
-fn enqueue_called_bodies(
-    queue: &mut std::collections::VecDeque<(PathBuf, String)>,
-    seen: &mut std::collections::BTreeSet<(PathBuf, String, String)>,
-    index: &BodyIndex,
+/// The bodies a call to `name` may reach: those in the caller's file, or else all.
+fn called_bodies<'a>(
+    index: &'a BodyIndex,
     name: &str,
     caller_path: &Path,
-) {
-    let Some(bodies) = index.get(name) else {
-        return;
-    };
+) -> impl Iterator<Item = &'a IndexedBody> {
+    let bodies = index.get(name).map_or(&[][..], Vec::as_slice);
     let has_same_file_body = bodies.iter().any(|body| body.path == caller_path);
-    for body in bodies
+    bodies
         .iter()
-        .filter(|body| !has_same_file_body || body.path == caller_path)
-    {
-        let identity = (body.path.clone(), name.to_string(), body.source.clone());
-        if seen.insert(identity) {
-            queue.push_back((body.path.clone(), body.source.clone()));
-        }
-    }
+        .filter(move |body| !has_same_file_body || body.path == caller_path)
 }
 
 /// Match a Rust block while ignoring braces in comments and ordinary/raw
@@ -604,33 +618,30 @@ fn transitive_analysis_follows_helpers_and_macros_without_an_allowlist() {
     let fixture = PathBuf::from("fixture.rs");
     let functions = BTreeMap::from([(
         "read_option".to_string(),
-        vec![IndexedBody {
-            path: fixture.clone(),
-            source: r#"args["helper_field"];"#.to_string(),
-        }],
+        vec![IndexedBody::new(
+            fixture.clone(),
+            r#"args["helper_field"];"#.to_string(),
+        )],
     )]);
     let macros = BTreeMap::from([(
         "read_shared".to_string(),
-        vec![IndexedBody {
-            path: fixture.clone(),
-            source: r#"args["macro_field"];"#.to_string(),
-        }],
+        vec![IndexedBody::new(
+            fixture.clone(),
+            r#"args["macro_field"];"#.to_string(),
+        )],
     )]);
-    let literals = transitive_string_literals(
-        r#"args["direct_field"]; read_option(args); read_shared!(args);"#,
-        &fixture,
+    let root = IndexedBody::new(
+        fixture,
+        r#"args["direct_field"]; read_option(args); read_shared!(args);"#.to_string(),
+    );
+    let unread = unread_parameters(
+        &root,
+        ["direct_field", "helper_field", "macro_field", "ghost_field"],
         &functions,
         &macros,
     );
 
-    assert_eq!(
-        literals,
-        std::collections::BTreeSet::from([
-            "direct_field".to_string(),
-            "helper_field".to_string(),
-            "macro_field".to_string(),
-        ])
-    );
+    assert_eq!(unread, ["ghost_field"]);
 }
 
 #[test]
@@ -640,25 +651,33 @@ fn transitive_analysis_prefers_the_same_file_for_duplicate_helper_names() {
     let macros = BTreeMap::from([(
         "ipc".to_string(),
         vec![
-            IndexedBody {
-                path: components,
-                source: r#"args["unrelated_field"];"#.to_string(),
-            },
-            IndexedBody {
-                path: routing.clone(),
-                source: r#"args["routing_field"];"#.to_string(),
-            },
+            IndexedBody::new(components, r#"args["unrelated_field"];"#.to_string()),
+            IndexedBody::new(routing.clone(), r#"args["routing_field"];"#.to_string()),
         ],
     )]);
-    let literals = transitive_string_literals(
-        "ipc!(ctx, args, operation);",
-        &routing,
-        &BTreeMap::new(),
-        &macros,
-    );
+    let root = IndexedBody::new(routing, "ipc!(ctx, args, operation);".to_string());
+    let functions = BTreeMap::new();
+    let declared = ["routing_field", "unrelated_field"];
+    let unread = unread_parameters(&root, declared, &functions, &macros);
 
-    assert!(literals.contains("routing_field"));
-    assert!(!literals.contains("unrelated_field"));
+    assert_eq!(unread, ["unrelated_field"]);
+}
+
+/// A schema names every parameter, so a walk that reached one would find them all read.
+#[test]
+fn transitive_analysis_does_not_count_a_schema_as_a_read() {
+    let fixture = PathBuf::from("fixture.rs");
+    let functions = BTreeMap::from([(
+        "tools".to_string(),
+        vec![IndexedBody::new(
+            fixture.clone(),
+            r#"tool!("get_thing", json!({"properties": {"unread_field": {}}}))"#.to_string(),
+        )],
+    )]);
+    let root = IndexedBody::new(fixture, "tools();".to_string());
+    let unread = unread_parameters(&root, ["unread_field"], &functions, &BTreeMap::new());
+
+    assert_eq!(unread, ["unread_field"]);
 }
 
 #[test]
@@ -689,18 +708,15 @@ fn every_declared_parameter_is_read_by_its_registered_handler() {
             unread.push(format!("{}: function {handler} was not found", tool.name));
             continue;
         };
-        let literals = transitive_string_literals(&body.source, &body.path, &functions, &macros);
-        let properties = tool.input_schema["properties"]
+        let declared = tool.input_schema["properties"]
             .as_object()
             .into_iter()
-            .flat_map(|object| object.keys());
-        for property in properties {
-            if !literals.contains(property) {
-                unread.push(format!(
-                    "{}.{property}: {handler} never reads this declared parameter",
-                    tool.name
-                ));
-            }
+            .flat_map(|object| object.keys().map(String::as_str));
+        for property in unread_parameters(body, declared, &functions, &macros) {
+            unread.push(format!(
+                "{}.{property}: {handler} never reads this declared parameter",
+                tool.name
+            ));
         }
     }
 
