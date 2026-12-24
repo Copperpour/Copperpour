@@ -911,9 +911,13 @@ pub(super) fn checked_power_stub(
     Ok(stub)
 }
 
+/// What to do instead of a refused stub, for a pin whose net is already wired.
+const PLACE_ON_WIRE: &str = "If the net already has a wire, call add_power_symbol with x and y \
+     at a free point on that wire.";
+
 pub(super) fn power_stub_blocked(operation: &str, reasons: Vec<String>) -> CallToolResult {
     let message = format!(
-        "{operation} could not add an outward power stub: {}",
+        "{operation} could not add an outward power stub: {}. {PLACE_ON_WIRE}",
         reasons.join("; ")
     );
     CallToolResult::error_kind(
@@ -1166,13 +1170,12 @@ pub(super) async fn handle_add_power_symbol(
         &sch_path, &committed, &placement, &context,
     ) {
         Ok(result) => result,
-        Err(error) if pin_placement.is_some() => {
+        Err(error) => {
             return Ok(uncertain(format!(
                 "saved power symbol readback failed: {}",
                 crate::tools::sch_batch::error_text(&error)
             )));
         }
-        Err(error) => return Ok(error),
     };
     if !crate::tools::sch_components::wants_verbose(args) {
         let mut compact = crate::tools::sch_components::compact_placement(&observed);
@@ -1206,6 +1209,14 @@ pub(super) async fn handle_add_power_symbol(
         if let Err(reason) = pin.disclose(&mut observed, &tree, &committed_tree) {
             return Ok(uncertain(reason));
         }
+    } else {
+        let report = crate::tools::sch_analysis::added_clearance_findings(
+            &tree,
+            &committed_tree,
+            &[placement.uuid.as_str()],
+        );
+        observed["text_overlaps"] = json!(report.findings);
+        observed["bounds_unresolved"] = json!(report.bounds_unresolved);
     }
     let merged_nets = crate::tools::sch_connectivity::newly_merged_nets(&tree, &committed_tree);
     if !merged_nets.is_empty() {
@@ -1759,7 +1770,9 @@ pub(crate) async fn handle_batch_add_power_symbol(
             "junctions_added": [],
         });
         if !errors.is_empty() {
-            reply["message"] = json!("No new power stubs could be drawn. Nothing was written.");
+            reply["message"] = json!(format!(
+                "No new power stubs could be drawn. Nothing was written. {PLACE_ON_WIRE}"
+            ));
             reply["error"] = json!({
                 "kind": "plan_blocked",
                 "operation": "batch_add_power_symbol",
@@ -2018,6 +2031,9 @@ pub(crate) async fn handle_batch_add_power_symbol(
     });
     if !errors.is_empty() {
         reply["errors"] = json!(errors);
+        reply["message"] = json!(format!(
+            "Some power stubs could not be drawn; see errors. {PLACE_ON_WIRE}"
+        ));
     }
     numbering.disclose(&mut reply);
     let merged_nets = crate::tools::sch_connectivity::newly_merged_nets(&tree, &committed_tree);

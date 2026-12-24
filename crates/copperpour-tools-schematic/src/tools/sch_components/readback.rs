@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
 pub(crate) struct ComponentTargetUnit {
-    pub(super) uuid: String,
+    pub(crate) uuid: String,
     pub(super) unit: u32,
     pub(super) fields: BTreeMap<String, String>,
     /// Properties the unit must no longer carry, so a removal that fails to
