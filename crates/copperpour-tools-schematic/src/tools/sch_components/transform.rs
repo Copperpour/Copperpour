@@ -9,11 +9,16 @@ use super::readback::{
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::sch_block_move::{Region, misplaced_item, move_net_changes, translate_block};
+use crate::tools::sch_connected_move::{
+    ConnectedMove, contact_changes, plan_connected_move, stacks_on_wire,
+};
+use crate::tools::sch_connectivity::same_schematic_point;
 use crate::tools::sch_field_autoplace::{
     RotationFields, field_preview_conflict, read_preview_source, rotation_fields,
 };
 use crate::tools::sch_wiring::{
     carry_no_connects, observed_no_connect_moves, reconcile_junctions_for_placement,
+    route_between_where,
 };
 use crate::tools::{
     ToolContext, get_path, invalid_arg, is_symbol_quarter_turn, opt_bool_flag, opt_str, opt_u32,
@@ -23,6 +28,7 @@ use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     geometry::snap_point,
     parse_sexp,
+    schematic::extract_wires,
     writer::{read_consistent, write_atomic_if_unchanged},
 };
 use serde_json::json;
@@ -524,19 +530,173 @@ pub(super) async fn handle_mirror_schematic_component(
 }
 
 pub(super) async fn handle_move_connected(
-    _args: &serde_json::Value,
+    args: &serde_json::Value,
     _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
-    // The old implementation moved only the symbol but reported that it
-    // preserved connections. Refuse until the tool can move the wires too.
-    Ok(CallToolResult::error_kind(
-        ToolErrorKind::UnsupportedCapability {
-            capability: "move_connected".to_owned(),
-            kicad_version: None,
+    let sch_path = get_path(args, "schematic")?;
+    let reference = match require_str(args, "reference") {
+        Ok(r) => r.to_string(),
+        Err(e) => return Ok(e),
+    };
+    let new_x = match require_f64(args, "x") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+    let new_y = match require_f64(args, "y") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+    let (new_x, new_y) = snap_point(new_x, new_y, 1.27);
+
+    let (before_source, before_tree, mut sch) =
+        match crate::tools::load_schematic_or_refusal(&sch_path)? {
+            Ok(loaded) => loaded,
+            Err(refusal) => return Ok(refusal),
+        };
+    let mut target = match component_target_from_source(&sch_path, &before_source, &reference) {
+        Ok(target) => target,
+        Err(error) => return Ok(error.into_result()),
+    };
+    let selected = target.uuids().into_iter().collect::<BTreeSet<_>>();
+    // As move_schematic_component: the lowest-numbered unit is the one placed
+    // at (x, y), and the others follow by the same delta.
+    let anchor = sch
+        .symbols
+        .iter()
+        .find(|symbol| symbol.uuid == target.units[0].uuid)
+        .expect("structural target UUID is present in the loaded schematic");
+    let (old_x, old_y) = anchor.position();
+    let (dx, dy) = (new_x - old_x, new_y - old_y);
+    for unit in &mut target.units {
+        unit.x += dx;
+        unit.y += dy;
+    }
+
+    // A symbol already at the target takes nothing along, and the file is left
+    // alone, as mirror_schematic_component leaves one with nothing to change.
+    let in_place = same_schematic_point((old_x, old_y), (new_x, new_y));
+    let mut plan = if in_place {
+        ConnectedMove::default()
+    } else {
+        match plan_connected_move(&mut sch, &before_tree, &selected, (dx, dy)) {
+            Ok(plan) => plan,
+            Err(reasons) => return Ok(move_connected_blocked(reasons)),
+        }
+    };
+    for symbol in sch
+        .symbols
+        .iter_mut()
+        .filter(|symbol| selected.contains(&symbol.uuid))
+    {
+        symbol.translate(dx, dy);
+    }
+    let mut carried = match carry_no_connects(&sch_path, &before_source, &mut sch) {
+        Ok(carried) => carried,
+        Err(error) => return Ok(error),
+    };
+    carried.extend(plan.no_connects.iter().cloned());
+    let mut candidate = sch.to_source();
+    let dots = |source: &str| anyhow::Ok(parse_sexp(source)?.find_all("junction").len());
+    let dots_before = dots(&candidate)?;
+    let mut drawn = Vec::new();
+    for &(from, to) in &plan.bridges {
+        // add_schematic_connection's guarded route, straight or by one elbow,
+        // and never along a wire already there.
+        let wires = extract_wires(&parse_sexp(&candidate)?);
+        let route =
+            route_between_where(&candidate, from, to, |path| !stacks_on_wire(path, &wires))?;
+        match route {
+            Ok(route) => {
+                drawn.extend(route.path.windows(2).map(|leg| [leg[0], leg[1]]));
+                candidate = route.content;
+            }
+            Err(refusal) => {
+                let reasons = refusal.reasons().into_iter().map(|reason| {
+                    format!(
+                        "a new wire from ({}, {}) to the pin at ({}, {}): {reason}",
+                        from.0, from.1, to.0, to.1
+                    )
+                });
+                return Ok(move_connected_blocked(reasons.collect()));
+            }
+        }
+    }
+    // A new wire brings the dots its ends need; the pass below adds none twice.
+    let dotted = dots(&candidate)?.saturating_sub(dots_before);
+    let (candidate, added, pruned) = reconcile_junctions_for_placement(&before_source, candidate);
+    // Checked on the sheet as it would be written: where a moved pin, a
+    // travelling item or a new wire meets something else, a net changes, or
+    // what a pin, label, dot or flag touches does.
+    let after = parse_sexp(&candidate)?;
+    let mut changes = move_net_changes(&before_tree, &after);
+    changes.extend(contact_changes(&before_tree, &after));
+    if !changes.is_empty() {
+        return Ok(move_connected_blocked(changes));
+    }
+    plan.drop_pruned_junctions(&before_tree, &after);
+    if !in_place {
+        write_atomic_if_unchanged(&sch_path, &before_source, &candidate)?;
+    }
+
+    let moved_markers = match observed_no_connect_moves(&sch_path, "move_connected", &carried)? {
+        Ok(moved) => moved,
+        Err(error) => return Ok(error),
+    };
+    // Planned coordinates are not proof that the committed file holds the
+    // move: read back every item the plan placed.
+    let unproven = match read_consistent(&sch_path).map(|written| parse_sexp(&written)) {
+        Ok(Ok(written)) => plan.unwritten(&written, &drawn),
+        Ok(Err(error)) | Err(error) => Some(format!(
+            "the written schematic cannot be read back: {error}"
+        )),
+    };
+    if let Some(reason) = unproven {
+        return Ok(crate::tools::mutation_outcome_uncertain(
+            &sch_path,
+            "move_connected",
+            reason,
+        ));
+    }
+    let observed = match load_component_mutation_readback(&sch_path, &target)? {
+        Ok(observed) => observed,
+        Err(error) => return Ok(error),
+    };
+    let wire = |(x1, y1): (f64, f64), (x2, y2): (f64, f64)| json!({"x1": x1, "y1": y1, "x2": x2, "y2": y2});
+    let mut result = json!({
+        "moved": observed["reference"],
+        "x": observed["x"],
+        "y": observed["y"],
+        "moved_units": if in_place { 0 } else { selected.len() },
+        "placements": observed["units"],
+        "items_moved": plan.items_moved,
+        "wires_stretched": plan.stretched.iter().map(|(uuid, start, end)| {
+            let mut stretched = wire(*start, *end);
+            stretched["uuid"] = json!(uuid);
+            stretched
+        }).collect::<Vec<_>>(),
+        "wires_added": drawn.iter().map(|[start, end]| wire(*start, *end)).collect::<Vec<_>>(),
+        "junctions_added_count": added + dotted,
+        "junctions_pruned_count": pruned,
+        "no_connects_moved_count": moved_markers.len(),
+        "no_connects_moved": moved_markers
+    });
+    copy_component_observation(&mut result, &observed);
+    Ok(CallToolResult::json(&result))
+}
+
+/// Why `move_connected` moves nothing, before anything is written.
+fn move_connected_blocked(reasons: Vec<String>) -> CallToolResult {
+    let message = format!(
+        "move_connected cannot move the symbol with its connections: {}",
+        reasons.join("; ")
+    );
+    CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: "move_connected".to_owned(),
+            reasons,
         },
-        "move_connected is not implemented. Use move_schematic_component (moves the symbol \
-         only), then re-route or use connect_pins for the affected nets.",
-    ))
+        message,
+    )
 }
 
 pub(crate) async fn handle_move_region(

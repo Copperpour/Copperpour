@@ -423,16 +423,36 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "move_connected",
-            "Not implemented: always refuses. Use move_schematic_component to move the symbol \
-             without moving its wires, then re-route or use connect_pins for the affected nets.",
-            // No parameters: the handler refuses unconditionally, and the
-            // schema-parameter guard (rightly) refuses a schema that advertises
-            // arguments nothing reads. The old parameters are documented in
-            // Konnect v0.13.0's docs/API_MIGRATIONS.md alongside #285's removals.
+            "Move a symbol with what is connected to its pins. The symbol moves as \
+             move_schematic_component moves it without unit: every placed unit by the same \
+             offset. A wire between two of its pins travels with it, and so does a wire island \
+             on its pins that reaches nothing that stays, with the labels, junctions, directive \
+             labels and no-connects on them (items_moved, no_connects_moved). A horizontal or \
+             vertical wire that goes on to something that stays keeps its line, and its end \
+             on a moved pin slides along it (wires_stretched). Any other contact of a moved \
+             pin stays where it is: another symbol's pin, a sheet pin, a bus entry, a second \
+             such wire end, a diagonal wire. A new wire then joins the pin to what it left \
+             (wires_added): add_schematic_connection's route, straight or by one elbow, and \
+             never along a wire already there. A no-connect flag travels with its pin, and \
+             junction dots are added or removed where the wires now need them \
+             (junctions_added_count, junctions_pruned_count). Refused before writing, with \
+             plan_blocked and its reasons, when a pin's net or a named net would change, a \
+             pin, label, junction, directive label or no-connect would be left off its wire \
+             or come under a wire of other pins, a pin's position cannot be resolved, a \
+             sliding wire would be left with no length, a moved wire would lie along another, \
+             or a new wire cannot be routed; and as move_schematic_component is when a \
+             no-connect's pin cannot be followed. On a sheet placed more than once, the change \
+             reaches every instance of the sheet. Does not judge the drawing otherwise; \
+             check_schematic_overlaps does.",
             json!({
                 "type": "object",
-                "properties": {},
-                "required": []
+                "properties": {
+                    "schematic": { "type": "string" },
+                    "reference": { "type": "string" },
+                    "x": { "type": "number", "description": "New X position in mm" },
+                    "y": { "type": "number", "description": "New Y position in mm" }
+                },
+                "required": ["schematic", "reference", "x", "y"]
             }),
             |args, ctx| async move { handle_move_connected(args, ctx).await }
         ),

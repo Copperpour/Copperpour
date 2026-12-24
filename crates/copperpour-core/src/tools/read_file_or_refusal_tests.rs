@@ -876,6 +876,10 @@ fn sheet_reader_calls(path: &Path) -> Vec<(&'static str, Value)> {
             json!({"schematic": sch, "reference": "R1", "mirror": "x"}),
         ),
         (
+            "move_connected",
+            json!({"schematic": sch, "reference": "R1", "x": 100.0, "y": 100.0}),
+        ),
+        (
             "move_region",
             json!({"schematic": sch, "x1": 0.0, "y1": 0.0, "x2": 100.0, "y2": 100.0, "dx": 10.0, "dy": 0.0}),
         ),

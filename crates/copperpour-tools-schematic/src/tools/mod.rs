@@ -14,6 +14,7 @@ mod sch_block_placement;
 pub mod sch_bus;
 mod sch_cleanup;
 pub mod sch_components;
+mod sch_connected_move;
 pub mod sch_connectivity;
 pub mod sch_export;
 mod sch_field_autoplace;

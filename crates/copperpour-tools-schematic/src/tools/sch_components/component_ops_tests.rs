@@ -1345,22 +1345,6 @@ mod structured_error_kind_tests {
     }
 
     #[tokio::test]
-    async fn served_move_connected_returns_unsupported_capability() {
-        let handler = test_handler().await;
-        let (is_error, body) = call_raw(&handler, "move_connected", json!({})).await;
-        assert!(is_error, "{body}");
-        assert_eq!(body["error"]["kind"], "unsupported_capability", "{body}");
-        assert_eq!(body["error"]["capability"], "move_connected", "{body}");
-        assert!(
-            body["message"]
-                .as_str()
-                .unwrap()
-                .contains("move_connected is not implemented"),
-            "{body}"
-        );
-    }
-
-    #[tokio::test]
     async fn served_query_refusals_return_stale_target_and_malformed_file() {
         let handler = test_handler().await;
         let (_dir, sch) = setup_workspace_with_device_lib();
