@@ -573,25 +573,25 @@ fn c1_with_nondefault_justification(source: String, marker: &str) -> String {
     )
 }
 
-async fn check_nondefault_justification_is_protected(marker: &str) {
+async fn check_nondefault_justification_is_hand_placed(marker: &str) {
     let sheet = Sheet::copy(LANES).await;
     let source = c1_with_nondefault_justification(sheet.source(), marker);
     fs::write(&sheet.path, &source).unwrap();
     let preview = sheet.call(OPERATION, json!({})).await;
     let reference = field(&preview, "C1", "Reference");
-    assert_eq!(reference["reason"], "positioned", "{reference}");
-    assert!(reference["approval"].is_null());
+    // Its text crosses a lane; the evidence says nothing else makes it movable.
+    assert_eq!(reference["evidence"], "hand_placed", "{reference}");
     assert_eq!(sheet.source(), source);
 }
 
 #[tokio::test]
-async fn manual_justification_without_a_marker_is_protected() {
-    check_nondefault_justification_is_protected("").await;
+async fn manual_justification_without_a_marker_is_hand_placed() {
+    check_nondefault_justification_is_hand_placed("").await;
 }
 
 #[tokio::test]
 async fn an_explicit_no_is_not_evidence_of_autoplacement() {
-    check_nondefault_justification_is_protected("(fields_autoplaced no)").await;
+    check_nondefault_justification_is_hand_placed("(fields_autoplaced no)").await;
 }
 
 #[tokio::test]
@@ -617,6 +617,18 @@ async fn a_do_not_autoplace_field_stays() {
     assert_eq!(value["reason"], "do_not_autoplace");
     assert!(value["approval"].is_null());
     assert_eq!(sheet.source(), source);
+
+    // Nor when it is placed by hand and collides.
+    let by_hand = source.replace("(fields_autoplaced)", "");
+    let offset = by_hand.find(r#"(property "Value" "100nF""#).unwrap();
+    let justify = offset + by_hand[offset..].find("(justify left)").unwrap();
+    let mut by_hand = by_hand;
+    by_hand.replace_range(justify..justify + 14, "(justify left bottom)");
+    fs::write(&sheet.path, &by_hand).unwrap();
+    let preview = sheet.call(OPERATION, json!({})).await;
+    let value = field(&preview, "C1", "Value");
+    assert_eq!(value["reason"], "do_not_autoplace");
+    assert!(value["evidence"].is_null() && value["approval"].is_null());
 }
 
 #[tokio::test]
@@ -2452,13 +2464,15 @@ async fn batch_placement_keeps_placed_parts_and_failures_when_fields_cannot_be_v
 }
 
 #[tokio::test]
-async fn a_field_the_caller_placed_is_never_moved() {
+async fn a_colliding_field_the_caller_placed_moves_only_when_approved() {
     let sheet = Sheet::copy(POWER).await;
     let placed = json!({"x": 160.02, "y": 134.62, "rotation": 0});
+    let on_own_body = json!({"x": 165.1, "y": 139.7, "rotation": 0});
     sheet
         .call(
             "edit_schematic_component",
-            json!({"reference":"R13", "field_placements":{"Reference": placed}}),
+            json!({"reference":"R13",
+                "field_placements":{"Reference": placed, "Value": on_own_body}}),
         )
         .await;
     let content = sheet.source();
@@ -2481,23 +2495,70 @@ async fn a_field_the_caller_placed_is_never_moved() {
     let before = placed_field(&source, "R13", "Reference");
     let preview = sheet.call(OPERATION, json!({})).await;
     let reference = field(&preview, "R13", "Reference");
-    assert_eq!(reference["reason"], "positioned", "{reference}");
-    assert!(reference["approval"].is_null());
-    let all = preview["symbols"]
+    assert_eq!(reference["reason"], "clear_position", "{reference}");
+    assert_eq!(reference["evidence"], "hand_placed", "{reference}");
+    let offer = reference["approval"].as_str().unwrap().to_owned();
+    let value = field(&preview, "R13", "Value");
+    assert_eq!(value["reason"], "positioned", "{value}");
+    assert!(value["evidence"].is_null() && value["approval"].is_null());
+    // An opt-in turn, here by nothing, still protects it.
+    let turn = sheet
+        .call(
+            "rotate_schematic_component",
+            json!({"reference":"R13", "rotation":0, "autoplace_fields":true}),
+        )
+        .await;
+    let turned = field(&turn, "R13", "Reference");
+    assert_eq!(turned["old"], reference["old"], "{turned}");
+    assert_eq!(turned["reason"], "positioned", "{turned}");
+    let others = preview["symbols"]
         .as_array()
         .unwrap()
         .iter()
         .flat_map(|part| part["fields"].as_array().unwrap())
         .filter_map(|field| field["approval"].as_str())
+        .filter(|id| *id != offer)
         .collect::<Vec<_>>();
-    assert!(!all.is_empty());
+    assert!(!others.is_empty());
     sheet
         .call(
             OPERATION,
-            json!({"revision": preview["revision"], "approvals": all}),
+            json!({"revision": preview["revision"], "approvals": others}),
         )
         .await;
     assert_eq!(placed_field(&sheet.source(), "R13", "Reference"), before);
+
+    let preview = sheet.call(OPERATION, json!({})).await;
+    let reference = field(&preview, "R13", "Reference");
+    sheet
+        .call(
+            OPERATION,
+            json!({"revision": preview["revision"], "approvals": [reference["approval"]]}),
+        )
+        .await;
+    assert_ne!(placed_field(&sheet.source(), "R13", "Reference"), before);
+    // Clear now, so it is protected again.
+    let after = sheet.call(OPERATION, json!({})).await;
+    let reference = field(&after, "R13", "Reference");
+    assert_eq!(reference["reason"], "positioned", "{reference}");
+    assert!(reference["evidence"].is_null() && reference["approval"].is_null());
+}
+
+/// R13's Value across the resistor's upper pin, clear of the body below it.
+#[tokio::test]
+async fn hand_placed_text_across_a_pin_gets_an_offer() {
+    let sheet = Sheet::copy(POWER).await;
+    let on_pin = json!({"x": 165.1, "y": 136.17, "rotation": 0});
+    sheet
+        .call(
+            "edit_schematic_component",
+            json!({"reference":"R13", "field_placements":{"Value": on_pin}}),
+        )
+        .await;
+    let preview = sheet.call(OPERATION, json!({})).await;
+    let value = field(&preview, "R13", "Value");
+    assert_eq!(value["reason"], "clear_position", "{value}");
+    assert_eq!(value["evidence"], "hand_placed", "{value}");
 }
 
 /// The issue's two library-default cases: R2's Value over its body after a
@@ -2603,32 +2664,57 @@ fn marked_off_default(mut source: String, value: &str) -> String {
     )
 }
 
-/// Approving one field clears the symbol's marker, so a second field offered
-/// only on that marker's evidence is reported as withdrawn.
+/// Approving one field clears its symbol's marker. The other offer is withdrawn
+/// unless its text still collides: C1's Value does, J2's stands far off and is
+/// only drawn vertically.
 #[tokio::test]
 async fn approving_one_marked_field_withdraws_the_other_offer() {
     let sheet = Sheet::copy(LANES).await;
-    let source = marked_off_default(sheet.source(), "100nF");
+    let mut source = marked_off_default(sheet.source(), "100nF");
+    let j2 = source.find(r#"(property "Reference" "J2""#).unwrap();
+    for (name, at) in [
+        ("Value", "(at 20.32 30.48 90)"),
+        ("Reference", "(at 20.32 50.8 90)"),
+    ] {
+        let offset = j2 + source[j2..].find(&format!("(property \"{name}\"")).unwrap();
+        let start = offset + source[offset..].find("(at ").unwrap();
+        let end = start + source[start..].find(')').unwrap() + 1;
+        source.replace_range(start..end, at);
+    }
+    source.insert_str(j2, "(fields_autoplaced yes)\n\t\t");
     fs::write(&sheet.path, &source).unwrap();
     let preview = sheet.call(OPERATION, json!({})).await;
-    for name in ["Reference", "Value"] {
-        assert_eq!(field(&preview, "C1", name)["evidence"], "fields_autoplaced");
+    for (reference, name) in [
+        ("C1", "Reference"),
+        ("C1", "Value"),
+        ("J2", "Reference"),
+        ("J2", "Value"),
+    ] {
+        let offer = field(&preview, reference, name);
+        assert_eq!(offer["evidence"], "fields_autoplaced", "{offer}");
+        assert!(offer["approval"].is_string(), "{offer}");
     }
     let applied = sheet
         .call(
             OPERATION,
             json!({
                 "revision": preview["revision"],
-                "approvals": [field(&preview, "C1", "Reference")["approval"]]
+                "approvals": [
+                    field(&preview, "C1", "Reference")["approval"],
+                    field(&preview, "J2", "Reference")["approval"],
+                ]
             }),
         )
         .await;
     let withdrawn = applied["withdrawn_offers"].as_array().unwrap();
     assert_eq!(withdrawn.len(), 1, "{applied}");
     assert_eq!(withdrawn[0]["field"], "Value");
-    assert_eq!(withdrawn[0]["reference"], "C1");
+    assert_eq!(withdrawn[0]["reference"], "J2");
     let after = sheet.call(OPERATION, json!({})).await;
-    assert_eq!(field(&after, "C1", "Value")["reason"], "positioned");
+    let kept = field(&after, "C1", "Value");
+    assert_eq!(kept["evidence"], "hand_placed", "{kept}");
+    assert!(kept["approval"].is_string(), "{kept}");
+    assert_eq!(field(&after, "J2", "Value")["reason"], "positioned");
 }
 
 #[tokio::test]
