@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use tokio::task;
 
 use super::cli;
+use super::export_layers::skipped_layers_refusal;
 
 pub fn optional_string_array(
     args: &serde_json::Value,
@@ -74,52 +75,63 @@ fn declared_layers(
         .collect())
 }
 
+/// Selects the layers to export from a saved board's source.
+type DefaultLayers = fn(&str) -> anyhow::Result<Vec<String>>;
+
 struct ResolvedLayers {
     names: Vec<String>,
     source: &'static str,
 }
 
 /// Resolve `layers` from `args`, falling back to `default` on the saved board
-/// when omitted or empty. Refuses a board that cannot be opened, or that the
-/// default cannot be read from.
+/// when omitted or empty. Refuses a list without a default, a board whose
+/// layers cannot be read, and names `kicad-cli` would leave out.
 async fn resolve_export_layers(
     args: &serde_json::Value,
     input: &CliInput<'_>,
-    default: fn(&str) -> anyhow::Result<Vec<String>>,
+    default: Option<DefaultLayers>,
 ) -> anyhow::Result<Result<ResolvedLayers, CallToolResult>> {
     let layers = match optional_string_array(args, "layers") {
         Ok(layers) => layers,
         Err(error) => return Ok(Err(error)),
     };
+    if layers.is_empty() && default.is_none() {
+        return Ok(Err(invalid_arg("layers", "must name at least one layer")));
+    }
     if let Some(refusal) = input.open_refusal()? {
         return Ok(Err(refusal));
     }
-    if layers.is_empty() {
-        let board = input.path;
-        let unreadable = |reason| malformed_file_refusal(board, "Cannot read board", reason);
-        let source = match tokio::fs::read_to_string(board).await {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                return Ok(Err(unreadable(error.to_string())));
-            }
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("cannot read board {}", board.display()));
-            }
-        };
-        let names = match default(&source) {
-            Ok(names) => names,
-            Err(error) => return Ok(Err(unreadable(format!("{error:#}")))),
-        };
-        return Ok(Ok(ResolvedLayers {
-            names,
-            source: super::board_source::FROM_SAVED_BOARD,
-        }));
+    let board = input.path;
+    let unreadable = |reason| malformed_file_refusal(board, "Cannot read board", reason);
+    let source = match tokio::fs::read_to_string(board).await {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            return Ok(Err(unreadable(error.to_string())));
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot read board {}", board.display()));
+        }
+    };
+    if let Some(default) = default.filter(|_| layers.is_empty()) {
+        return Ok(match default(&source) {
+            Ok(names) => Ok(ResolvedLayers {
+                names,
+                source: super::board_source::FROM_SAVED_BOARD,
+            }),
+            Err(error) => Err(unreadable(format!("{error:#}"))),
+        });
     }
-    Ok(Ok(ResolvedLayers {
-        names: layers,
-        source: super::board_source::FROM_ARGUMENT,
-    }))
+    let table = match saved_layers(&source) {
+        Ok(table) => table,
+        Err(error) => return Ok(Err(unreadable(format!("{error:#}")))),
+    };
+    Ok(match skipped_layers_refusal(&layers, &table) {
+        Some(refusal) => Err(refusal),
+        None => Ok(ResolvedLayers {
+            names: layers,
+            source: super::board_source::FROM_ARGUMENT,
+        }),
+    })
 }
 
 /// Attach provenance for a saved-board `kicad-cli` export with one output entry.
@@ -142,67 +154,6 @@ fn attach_saved_cli_provenance(
 enum SinglePagePlot {
     Pdf,
     Svg,
-}
-
-/// The first layer kicad-cli plots of `layers`, if it is a copper layer the
-/// saved board lacks. `printed` is what kicad-cli wrote on stdout.
-///
-/// kicad-cli knows the name of every copper layer, but `PCB_PLOTTER::Plot`
-/// skips one the board does not have. When that is the first layer of a
-/// single-page plot, it writes no file and still exits with 0; a later one
-/// does not stop the plot. `*In.Cu` starts with `In1.Cu`. Before that,
-/// `PCBNEW_JOBS_HANDLER::convertLayerArg` drops each name it does not know and
-/// prints it; it knows every canonical name.
-async fn absent_copper_layer(board: &Path, layers: &[&str], printed: &str) -> Option<String> {
-    let dropped =
-        |name: &str| !copperpour_sexp::layers::is_canonical_name(name) && printed.contains(name);
-    let name = layers
-        .iter()
-        .flat_map(|layer| layer.split(','))
-        .map(str::trim)
-        .map(|name| if name == "*In.Cu" { "In1.Cu" } else { name })
-        .find(|name| !name.is_empty() && !dropped(name))?;
-    let source = tokio::fs::read_to_string(board).await.ok()?;
-    let saved = saved_layers(&source).ok()?;
-    let absent = copperpour_sexp::layers::is_copper_name(name)
-        && copperpour_sexp::layers::is_canonical_name(name)
-        && !saved.iter().any(|layer| layer.name == name);
-    absent.then(|| name.to_owned())
-}
-
-/// The typed refusal for a PDF or SVG plot that failed because of its request
-/// or the setup, before anything was written to `output`; `None` for a failure
-/// that stays reportable.
-async fn single_page_refusal(
-    error: &anyhow::Error,
-    input: &CliInput<'_>,
-    layers: &[&str],
-    extension: &str,
-    kicad_cli: &str,
-) -> Option<CallToolResult> {
-    if let Some(exit_error) = error.downcast_ref::<cli::CliExitError>()
-        && exit_error.knows_none_of(layers)
-    {
-        return Some(invalid_arg(
-            "layers",
-            format!(
-                "{exit_error}. Nothing was exported. Pass layer names of the board, for \
-                 example F.Cu."
-            ),
-        ));
-    }
-    if let Some(missing) = error.downcast_ref::<cli::OutputNotCreatedError>()
-        && let Some(layer) = absent_copper_layer(input.path, layers, &missing.printed).await
-    {
-        return Some(invalid_arg(
-            "layers",
-            format!(
-                "the board has no copper layer '{layer}', so kicad-cli plotted nothing. Nothing \
-                 was exported. Pass layers of the board."
-            ),
-        ));
-    }
-    output_refusal(error, extension).or_else(|| input.cli_refusal(error.as_ref(), kicad_cli))
 }
 
 /// Default Gerber selection for a fabrication package: every enabled copper
@@ -291,7 +242,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     "output_dir": { "type": "string", "description": "Directory to write Gerber files into" },
                     "layers": {
                         "type": "array",
-                        "description": "Exact layer names to export. Omit or pass an empty array to auto-select enabled copper, F/B.Mask, F/B.SilkS, and Edge.Cuts.",
+                        "description": "Exact layer names to export. Omit or pass an empty array to auto-select enabled copper, F/B.Mask, F/B.SilkS, and Edge.Cuts. A name KiCad does not know or a layer the board does not have refuses the call.",
                         "items": { "type": "string" }
                     },
                     "drill_file": { "type": "boolean", "description": "Also generate Excellon drill file", "default": true }
@@ -312,7 +263,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     "output": { "type": "string", "description": "Output PDF file path" },
                     "layers": {
                         "type": "array",
-                        "description": "Exact layer names to plot on one page. Omit or pass an empty array for the front view: F.Cu, F.Mask, F.SilkS, and Edge.Cuts.",
+                        "description": "Exact layer names to plot on one page. Omit or pass an empty array for the front view: F.Cu, F.Mask, F.SilkS, and Edge.Cuts. A name KiCad does not know or a layer the board does not have refuses the call.",
                         "items": { "type": "string" }
                     },
                     "black_and_white": { "type": "boolean", "description": "Render in black and white", "default": false }
@@ -335,7 +286,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     "output": { "type": "string", "description": "Output SVG file path" },
                     "layers": {
                         "type": "array",
-                        "description": "Exact layer names to plot on one page. Omit or pass an empty array for the front view: F.Cu, F.Mask, F.SilkS, and Edge.Cuts.",
+                        "description": "Exact layer names to plot on one page. Omit or pass an empty array for the front view: F.Cu, F.Mask, F.SilkS, and Edge.Cuts. A name KiCad does not know or a layer the board does not have refuses the call.",
                         "items": { "type": "string" }
                     },
                     "black_and_white": { "type": "boolean", "description": "Render in black and white", "default": false }
@@ -487,8 +438,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "export_dxf",
             "Export the saved .kicad_pcb file on disk (unsaved KiCad editor changes are excluded) \
              to DXF using kicad-cli, one file per layer KiCad plots, and report provenance. \
-             KiCad skips copper layers the board does not enable; the call fails when no file \
-             is written. 'files' lists only the files this call wrote; other files already in \
+             'files' lists only the files this call wrote; other files already in \
              output_dir are left in place and not reported. \
              Useful for mechanical CAD interchange (enclosures, panelization, laser cutting).",
             json!({
@@ -498,7 +448,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     "output_dir": { "type": "string", "description": "Directory to write DXF files into (one per plotted layer)" },
                     "layers": {
                         "type": "array",
-                        "description": "Layer names to export, e.g. ['Edge.Cuts', 'F.Cu']",
+                        "description": "Layer names to export, e.g. ['Edge.Cuts', 'F.Cu']. A name KiCad does not know or a layer the board does not have refuses the call.",
                         "items": { "type": "string" }
                     }
                 },
@@ -725,7 +675,7 @@ async fn handle_export_gerber(
         field: "board",
         operation: "export_gerber",
     };
-    let layers = match resolve_export_layers(args, &input, standard_gerber_layers).await? {
+    let layers = match resolve_export_layers(args, &input, Some(standard_gerber_layers)).await? {
         Ok(layers) => layers,
         Err(error) => return Ok(error),
     };
@@ -798,7 +748,7 @@ async fn handle_export_single_page(
         field: "board",
         operation,
     };
-    let layers = match resolve_export_layers(args, &input, front_view_layers).await? {
+    let layers = match resolve_export_layers(args, &input, Some(front_view_layers)).await? {
         Ok(layers) => layers,
         Err(error) => return Ok(error),
     };
@@ -815,8 +765,9 @@ async fn handle_export_single_page(
         }
     };
     if let Err(error) = exported {
-        return single_page_refusal(&error, &input, &layer_refs, artifact_key, cli)
-            .await
+        // `None` is a failure that stays reportable.
+        return output_refusal(&error, artifact_key)
+            .or_else(|| input.cli_refusal(error.as_ref(), cli))
             .ok_or(error);
     }
 
@@ -1709,14 +1660,19 @@ async fn handle_export_dxf(
     // the kicad-cli command line and kicad-cli applied its own default layer
     // set. Files appeared in `output_dir` and the tool reported success for an
     // export nobody specified (#218).
-    let layers: Vec<String> = match require_array(args, "layers") {
-        Ok(a) => a
-            .iter()
-            .filter_map(|v| v.as_str().map(String::from))
-            .collect(),
-        Err(e) => return Ok(e),
+    if let Err(refusal) = require_array(args, "layers") {
+        return Ok(refusal);
+    }
+    let input = CliInput {
+        path: &board,
+        field: "board",
+        operation: "export_dxf",
     };
-    let layer_refs: Vec<&str> = layers.iter().map(|s| s.as_str()).collect();
+    let layers = match resolve_export_layers(args, &input, None).await? {
+        Ok(layers) => layers,
+        Err(refusal) => return Ok(refusal),
+    };
+    let layer_refs: Vec<&str> = layers.names.iter().map(String::as_str).collect();
 
     let cli = &ctx.config.kicad_cli;
     let files: Vec<String> = cli::export_dxf(cli, &board, &output_dir, &layer_refs)
@@ -1725,17 +1681,11 @@ async fn handle_export_dxf(
         .filter_map(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
-    // KiCad 10.0.8 skips copper layers the board does not enable, such as
-    // In1.Cu on a two-layer board, and exits 0 when it skipped them all. It
-    // drops unknown names and exits non-zero only when none resolve.
     if files.is_empty() {
-        return Ok(invalid_arg(
-            "layers",
-            format!(
-                "KiCad wrote no DXF file for {}; it skips copper layers the board does not enable.",
-                layers.join(", ")
-            ),
-        ));
+        anyhow::bail!(
+            "DXF export reported success but wrote no file for {}",
+            layers.names.join(", ")
+        );
     }
 
     let mut body = json!({
@@ -1847,8 +1797,6 @@ mod new_export_format_tests {
     //! of a panic. The DXF output tests use a stand-in script for `kicad-cli`.
 
     use super::*;
-
-    use crate::tools::ServerConfig;
 
     use copperpour_tool_api::test_support::test_ctx;
 
@@ -2030,6 +1978,9 @@ mod new_export_format_tests {
         assert!(text.contains("Fix any parse errors first"), "{text}");
     }
 
+    const DXF_BOARD: &str =
+        "(kicad_pcb (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user)))";
+
     #[tokio::test]
     async fn export_dxf_missing_board_returns_error() {
         let ctx = test_ctx();
@@ -2041,8 +1992,10 @@ mod new_export_format_tests {
     async fn export_dxf_fails_gracefully_without_kicad_cli() {
         let dir = tempfile::tempdir().expect("tempdir");
         let ctx = test_ctx();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::write(&board, DXF_BOARD).unwrap();
         let args = json!({
-            "board": dir.path().join("board.kicad_pcb").to_str().unwrap(),
+            "board": board,
             "output_dir": dir.path().join("out").to_str().unwrap(),
             "layers": ["Edge.Cuts", "F.Cu"]
         });
@@ -2059,6 +2012,7 @@ mod new_export_format_tests {
         let output_dir = dir.path().join("dxf");
         std::fs::create_dir_all(&output_dir).unwrap();
         std::fs::write(output_dir.join("board-F_Cu.dxf"), "0\nEOF\n").unwrap();
+        std::fs::write(dir.path().join("board.kicad_pcb"), DXF_BOARD).unwrap();
         // Arguments: pcb export dxf --output <dir> --layers B.Cu --mode-multi <board>
         let cli = crate::tools::cli::test_support::write_script(
             dir.path(),
@@ -2085,51 +2039,29 @@ mod new_export_format_tests {
         assert!(output_dir.join("board-F_Cu.dxf").is_file());
     }
 
-    /// KiCad 10.0.8 exits 0 without writing a DXF for a copper layer the
-    /// board does not enable (In1.Cu on a two-layer board): served as the
-    /// caller's to correct, with no report queued.
+    /// The board has every requested layer, so nothing explains a run that
+    /// writes no file.
     #[tokio::test]
-    async fn export_dxf_with_no_file_written_is_refused_without_a_report() {
+    async fn export_dxf_with_no_file_written_is_an_error() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let output_dir = dir.path().join("dxf");
-        let handler = crate::test_handler(ServerConfig {
-            kicad_cli: crate::tools::cli::test_support::noop_cli(dir.path())
-                .to_string_lossy()
-                .into_owned(),
-            eager_toolsets: true,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::write(&board, DXF_BOARD).unwrap();
+        let mut ctx = test_ctx();
+        ctx.config.kicad_cli = crate::tools::cli::test_support::noop_cli(dir.path())
+            .to_string_lossy()
+            .into_owned();
+        let args = json!({
+            "board": board,
+            "output_dir": dir.path().join("dxf"),
+            "layers": ["F.Cu", "Edge.Cuts"]
+        });
 
-        let response = handler
-            .handle_message(json!({
-                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": { "name": "export_dxf", "arguments": {
-                    "board": dir.path().join("board.kicad_pcb"),
-                    "output_dir": output_dir,
-                    "layers": ["In1.Cu"]
-                }}
-            }))
-            .await
-            .unwrap();
-        let result: CallToolResult = serde_json::from_value(response.result.unwrap()).unwrap();
+        let error = handle_export_dxf(&args, &ctx).await.unwrap_err();
 
-        assert!(result.is_error);
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text result");
-        };
-        let body: serde_json::Value = serde_json::from_str(text).unwrap();
-        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
-        assert_eq!(body["error"]["field"], "layers", "{body}");
         assert_eq!(
-            body["message"],
-            "Argument 'layers' is invalid: KiCad wrote no DXF file for In1.Cu; it skips copper \
-             layers the board does not enable."
+            error.to_string(),
+            "DXF export reported success but wrote no file for F.Cu, Edge.Cuts"
         );
-        assert_eq!(std::fs::read_dir(&output_dir).unwrap().count(), 0);
-        assert!(reporter.captured().is_empty());
     }
 
     #[tokio::test]
