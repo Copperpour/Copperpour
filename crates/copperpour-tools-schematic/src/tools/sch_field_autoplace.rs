@@ -26,6 +26,7 @@ use super::{
     mutation_outcome_uncertain, opt_str_list,
     sch_analysis::{
         OVERLAP_TOLERANCE, component_overlap_pairs, overlap_findings_with_field_clearance,
+        pin_text_runs,
     },
     sch_layout_score::{
         LayoutBaseline, decode_saved_source, layout_verdict, parse_saved_sheet, read_saved_bytes,
@@ -59,6 +60,8 @@ fn overlap_findings(
 }
 const POSITION_TOLERANCE: f64 = 0.001;
 const GAP_MM: f64 = 0.635;
+/// Room beside a pin for its number or a no-connect mark: one 100 mil step.
+const PIN_ROOM_MM: f64 = 2.54;
 
 #[cfg(test)]
 #[path = "sch_field_autoplace_tests.rs"]
@@ -270,6 +273,55 @@ fn probe_field(field: &SexpNode, angle: f64, justify: Option<&str>) -> Option<Se
     Some(SexpNode::List(children))
 }
 
+/// How a stack of fields sits against a vertical line on the sheet.
+#[derive(Clone, Copy)]
+enum Stack {
+    /// Each field centred on it.
+    Centre(f64),
+    /// Each field starting at it, left-aligned as drawn.
+    From(f64),
+    /// Each field ending at it, right-aligned as drawn.
+    UpTo(f64),
+}
+
+impl Stack {
+    /// The saved justification that draws the alignment. A turned or mirrored
+    /// symbol can flip it, so measure which token lands on the right side.
+    fn justify(self, part: &Placed<'_>, field: &SexpNode, angle: f64) -> Option<&'static str> {
+        let (starts, usual) = match self {
+            Stack::Centre(_) => return None,
+            Stack::From(_) => (true, "left"),
+            Stack::UpTo(_) => (false, "right"),
+        };
+        ["right", "left"]
+            .into_iter()
+            .find(|token| {
+                probe_field(field, angle, Some(token))
+                    .and_then(|node| part.measure(&node))
+                    .is_some_and(|b| {
+                        if starts {
+                            b.min_x.abs() <= b.max_x.abs()
+                        } else {
+                            b.max_x.abs() <= b.min_x.abs()
+                        }
+                    })
+            })
+            .or(Some(usual))
+    }
+}
+
+/// The side of the body a pin leaves from: 0 above, 1 right, 2 below, 3 left.
+fn pin_side(pin: &PinSegment) -> u8 {
+    let (dx, dy) = (pin.tip.0 - pin.root.0, pin.tip.1 - pin.root.1);
+    if dx.abs() >= dy.abs() {
+        if dx > 0.0 { 1 } else { 3 }
+    } else if dy > 0.0 {
+        2
+    } else {
+        0
+    }
+}
+
 fn touches_pin(run: SymbolBounds, pin: &PinSegment) -> bool {
     run.segment_enters(pin.tip, pin.root)
         || [pin.tip, pin.root]
@@ -282,6 +334,35 @@ fn inside_body_or_pin(run: SymbolBounds, geometry: &SymbolGeometry) -> bool {
         .body
         .is_some_and(|body| run.interiors_intersect(body))
         || geometry.pins.iter().any(|pin| touches_pin(run, pin))
+}
+
+/// What the overlap findings and the symbols' geometry leave out: drawn pin
+/// numbers, pin names outside the body, and no-connect marks. Pin text that
+/// cannot be measured is not among them. A field move changes none of these.
+fn pin_marks(tree: &SexpNode) -> Vec<SymbolBounds> {
+    // KiCad plots a no-connect mark as a 48 mil cross with a 6 mil pen.
+    const HALF_CROSS_MM: f64 = (1.2192 + 0.1524) / 2.0;
+    let crosses = tree
+        .find_all("no_connect")
+        .into_iter()
+        .filter_map(parse_at)
+        .map(|(x, y, _)| {
+            SymbolBounds::spanning(
+                (x - HALF_CROSS_MM, y - HALF_CROSS_MM),
+                (x + HALF_CROSS_MM, y + HALF_CROSS_MM),
+            )
+        });
+    pin_text_runs(tree)
+        .0
+        .into_iter()
+        .filter(|pin| !pin.inside_body)
+        .map(|pin| pin.text.run)
+        .chain(crosses)
+        .collect()
+}
+
+fn covers_mark(run: SymbolBounds, marks: &[SymbolBounds]) -> bool {
+    marks.iter().any(|mark| run.interiors_intersect(*mark))
 }
 
 fn field_crossings(findings: &[Value], uuid: &str, names: &[&str]) -> Vec<Value> {
@@ -724,6 +805,7 @@ fn options(
     } else {
         Vec::new()
     };
+    let marks = pin_marks(tree);
     let baseline = std::cell::OnceCell::new();
     let mut reports = Vec::new();
     for part in &placed {
@@ -788,6 +870,7 @@ fn options(
                         .iter()
                         .filter_map(|p| p.geometry.as_ref())
                         .any(|g| inside_body_or_pin(run, g))
+                    && !covers_mark(run, &marks)
                     && field_drawn_orientation(old.rotation_degrees, part.instance.rotation)
                         == "horizontal"
                 {
@@ -825,17 +908,7 @@ fn options(
                     geometry
                         .pins
                         .iter()
-                        .filter(|pin| {
-                            let (dx, dy) = (pin.tip.0 - pin.root.0, pin.tip.1 - pin.root.1);
-                            let pin_side = if dx.abs() >= dy.abs() {
-                                if dx > 0.0 { 1 } else { 3 }
-                            } else if dy > 0.0 {
-                                2
-                            } else {
-                                0
-                            };
-                            pin_side == *side
-                        })
+                        .filter(|pin| pin_side(pin) == *side)
                         .count()
                 });
                 let names = movers.iter().map(|(_, name, _)| *name).collect::<Vec<_>>();
@@ -854,93 +927,87 @@ fn options(
                             )
                     })
                 };
+                let cx = (body.min_x + body.max_x) / 2.0;
+                let cy = (body.min_y + body.max_y) / 2.0;
+                let width = probes.iter().map(|r| r.max_x - r.min_x).fold(0.0, f64::max);
+                let mut stacks = Vec::new();
                 for side in sides {
-                    let cx = (body.min_x + body.max_x) / 2.0;
-                    let cy = (body.min_y + body.max_y) / 2.0;
-                    let height: f64 = probes.iter().map(|r| r.max_y - r.min_y + GAP_MM).sum();
-                    let width = probes.iter().map(|r| r.max_x - r.min_x).fold(0.0, f64::max);
-                    let (x, mut y) = match side {
-                        0 => (cx, body.min_y - height),
-                        1 => (body.max_x + GAP_MM + width / 2.0, cy - height / 2.0),
-                        2 => (cx, body.max_y + GAP_MM),
-                        _ => (body.min_x - GAP_MM - width / 2.0, cy - height / 2.0),
+                    match side {
+                        1 => {
+                            let edge = body.max_x + GAP_MM;
+                            stacks.push((side, Stack::Centre(edge + width / 2.0)));
+                            // A centred shorter Reference floats toward a close
+                            // neighbour, so also hug the body (#1745).
+                            stacks.push((side, Stack::From(edge)));
+                        }
+                        3 => {
+                            let edge = body.min_x - GAP_MM;
+                            stacks.push((side, Stack::Centre(edge - width / 2.0)));
+                            stacks.push((side, Stack::UpTo(edge)));
+                        }
+                        _ => stacks.push((side, Stack::Centre(cx))),
+                    }
+                }
+                // Pins in the middle of all four sides leave the corners above
+                // and below the body: flush with it, or further out to leave
+                // room for those pins.
+                for side in sides.into_iter().filter(|side| matches!(side, 0 | 2)) {
+                    let pins = geometry.pins.iter().filter(|pin| pin_side(pin) == side);
+                    let (mut left, mut right) = (body.min_x, body.max_x);
+                    for pin in pins {
+                        left = left.min(pin.tip.0 - PIN_ROOM_MM - width);
+                        right = right.max(pin.tip.0 + PIN_ROOM_MM + width);
+                    }
+                    stacks.push((side, Stack::From(left)));
+                    stacks.push((side, Stack::UpTo(right)));
+                }
+                for (side, stack) in stacks {
+                    let justify = stack.justify(part, movers[0].2, angle);
+                    let Some(probes) = movers
+                        .iter()
+                        .map(|(_, _, field)| part.measure(&probe_field(field, angle, justify)?))
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        continue;
                     };
-                    let mut trial = source.to_owned();
+                    let height: f64 = probes.iter().map(|r| r.max_y - r.min_y + GAP_MM).sum();
+                    let mut y = match side {
+                        0 => body.min_y - height,
+                        2 => body.max_y + GAP_MM,
+                        _ => cy - height / 2.0,
+                    };
                     let mut positions = Vec::new();
+                    let mut on_mark = false;
                     for ((idx, name, _), probe) in movers.iter().zip(&probes) {
                         let pos = Position {
-                            x_mm: round_field_coordinate(x - (probe.min_x + probe.max_x) / 2.0),
+                            x_mm: round_field_coordinate(match stack {
+                                Stack::Centre(x) => x - (probe.min_x + probe.max_x) / 2.0,
+                                Stack::From(x) => x - probe.min_x,
+                                Stack::UpTo(x) => x - probe.max_x,
+                            }),
                             y_mm: round_field_coordinate(y - probe.min_y),
                             rotation_degrees: angle,
-                            justify: Vec::new(),
+                            justify: justify.into_iter().map(str::to_owned).collect(),
                         };
                         y += probe.max_y - probe.min_y + GAP_MM;
-                        let Some(next) = move_field(&trial, uuid, name, &pos) else {
-                            break;
-                        };
-                        positions.push((*idx, pos));
-                        trial = next;
+                        let run = SymbolBounds::spanning(
+                            (pos.x_mm + probe.min_x, pos.y_mm + probe.min_y),
+                            (pos.x_mm + probe.max_x, pos.y_mm + probe.max_y),
+                        );
+                        on_mark |= covers_mark(run, &marks);
+                        positions.push((*idx, *name, pos));
                     }
-                    if positions.len() == movers.len() && evaluate(&trial, &mut labels_neighbour) {
+                    if on_mark {
+                        continue;
+                    }
+                    let trial = positions
+                        .iter()
+                        .try_fold(source.to_owned(), |trial, (_, name, pos)| {
+                            move_field(&trial, uuid, name, pos)
+                        });
+                    if trial.is_some_and(|trial| evaluate(&trial, &mut labels_neighbour)) {
                         candidate = Some(positions);
                         break;
-                    }
-                    // When a centred stack on the left or right side fails (e.g. a
-                    // shorter Reference floats toward a close neighbour), try
-                    // hugging the body edge with right/left justification (#1745).
-                    if matches!(side, 1 | 3) {
-                        let justify_token = ["right", "left"]
-                            .into_iter()
-                            .find(|token| {
-                                probe_field(movers[0].2, angle, Some(token))
-                                    .and_then(|node| part.measure(&node))
-                                    .is_some_and(|b| {
-                                        if side == 3 {
-                                            b.max_x.abs() <= b.min_x.abs()
-                                        } else {
-                                            b.min_x.abs() <= b.max_x.abs()
-                                        }
-                                    })
-                            })
-                            .unwrap_or(if side == 3 { "right" } else { "left" });
-                        let j_probes: Option<Vec<_>> = movers
-                            .iter()
-                            .map(|(_, _, field)| {
-                                part.measure(&probe_field(field, angle, Some(justify_token))?)
-                            })
-                            .collect();
-                        if let Some(j_probes) = j_probes {
-                            let j_height: f64 =
-                                j_probes.iter().map(|r| r.max_y - r.min_y + GAP_MM).sum();
-                            let mut jy = cy - j_height / 2.0;
-                            let mut j_trial = source.to_owned();
-                            let mut j_positions = Vec::new();
-                            for ((idx, name, _), probe) in movers.iter().zip(&j_probes) {
-                                let x_mm = if side == 3 {
-                                    round_field_coordinate((body.min_x - GAP_MM) - probe.max_x)
-                                } else {
-                                    round_field_coordinate((body.max_x + GAP_MM) - probe.min_x)
-                                };
-                                let pos = Position {
-                                    x_mm,
-                                    y_mm: round_field_coordinate(jy - probe.min_y),
-                                    rotation_degrees: angle,
-                                    justify: vec![justify_token.to_owned()],
-                                };
-                                jy += probe.max_y - probe.min_y + GAP_MM;
-                                let Some(next) = move_field(&j_trial, uuid, name, &pos) else {
-                                    break;
-                                };
-                                j_positions.push((*idx, pos));
-                                j_trial = next;
-                            }
-                            if j_positions.len() == movers.len()
-                                && evaluate(&j_trial, &mut labels_neighbour)
-                            {
-                                candidate = Some(j_positions);
-                                break;
-                            }
-                        }
                     }
                 }
                 if candidate.is_none() && labels_neighbour {
@@ -948,7 +1015,7 @@ fn options(
                         fields[*index].reason = "would_label_neighbour";
                     }
                 }
-                for (idx, pos) in candidate.into_iter().flatten() {
+                for (idx, _, pos) in candidate.into_iter().flatten() {
                     let field = &mut fields[idx];
                     field.reason = "clear_position";
                     field.proposed = Some(pos);

@@ -130,6 +130,8 @@ async fn wires_entering_drawn_pin_text_are_reported() {
         ]
     );
     assert_eq!(body["pin_text_unresolved"], json!([]), "{body}");
+    let placement = served("check_placement", SHEET, json!({})).await;
+    assert_eq!(placement["overlaps"], body["overlaps"]);
     assert_eq!(
         body["overlap_count"],
         body["overlaps"].as_array().unwrap().len(),

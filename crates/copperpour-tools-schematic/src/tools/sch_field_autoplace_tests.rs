@@ -283,6 +283,17 @@ impl Sheet {
         fs::read_to_string(&self.path).unwrap()
     }
 
+    /// `power_rows_kicad10` with `item` added: `U1` is a chip with pins on all
+    /// four sides, among them the middle of its top and bottom.
+    async fn rows_with(item: &str) -> Self {
+        let sheet = Self::copy(LANES).await;
+        let rows =
+            include_str!("../../../copperpour-core/tests/fixtures/power_rows_kicad10.kicad_sch");
+        let end = rows.rfind(')').unwrap();
+        fs::write(&sheet.path, format!("{}{item}\n)\n", &rows[..end])).unwrap();
+        sheet
+    }
+
     async fn invoke(&self, tool: &str, mut args: Value) -> (bool, Value) {
         args["schematic"] = json!(self.path);
         let result = served_call(&self.handler, tool, args).await;
@@ -1234,6 +1245,60 @@ fn diagonal_bus_geometry_needs_actual_segment_contact() {
     assert!(!bus_contacts_route(route, &[((0.0, 2.0), (2.0, 4.0))]));
     assert!(bus_contacts_route(route, &[((0.0, 2.0), (2.0, 2.0))]));
     assert!(bus_contacts_route(route, &[((1.0, 1.25), (1.0, 1.75))]));
+}
+
+/// The free rows beside `U1` run over its pin numbers and the middle of its
+/// top and bottom over its supply pins, so its text goes to a corner.
+#[tokio::test]
+async fn a_chip_with_pins_on_every_side_gets_its_text_at_a_corner() {
+    let sheet = Sheet::rows_with(
+        "(wire (pts (xy 83.82 49.53) (xy 127 49.53)) (stroke (width 0) (type default)))",
+    )
+    .await;
+    let preview = sheet.call(OPERATION, json!({})).await;
+    // Pin 23 leaves the bottom at x = 101.6 with its number left of it, pin 8
+    // at 104.14; the body ends at 86.36, 116.84 and 127.
+    for name in ["Reference", "Value"] {
+        let field = field(&preview, "U1", name);
+        assert_eq!(field["reason"], "clear_position", "{preview}");
+        assert!(field["proposed"]["y_mm"].as_f64().unwrap() > 127.0);
+        assert_eq!(field["proposed"]["justify"], json!(["left"]));
+    }
+    sheet
+        .call(
+            OPERATION,
+            json!({"revision": preview["revision"], "approvals": approvals(&preview, "U1")}),
+        )
+        .await;
+    let tree = parse_sexp(&sheet.source()).unwrap();
+    let placed = placed_symbols(&tree, true);
+    let u1 = placed
+        .iter()
+        .find(|part| part.instance.reference == "U1")
+        .unwrap();
+    let runs =
+        ["Reference", "Value"].map(|name| u1.measure(property(u1.node, name).unwrap()).unwrap());
+    let marks = pin_marks(&tree);
+    for run in runs {
+        assert!(!covers_mark(run, &marks));
+        assert!(
+            run.max_x < 101.6 - GAP_MM || run.min_x > 104.14 + GAP_MM,
+            "{run:?} comes too close to the pins"
+        );
+    }
+}
+
+#[tokio::test]
+async fn text_on_a_no_connect_mark_is_not_clear() {
+    let reason = |preview: &Value| field(preview, "C4", "Value")["reason"].clone();
+    let clear = Sheet::rows_with("(no_connect (at 177.8 144.78))").await;
+    assert_eq!(
+        reason(&clear.call(OPERATION, json!({})).await),
+        "already_clear"
+    );
+    let marked = Sheet::rows_with("(no_connect (at 177.8 142.24))").await;
+    let preview = marked.call(OPERATION, json!({})).await;
+    assert_eq!(reason(&preview), "clear_position", "{preview}");
 }
 
 #[tokio::test]
