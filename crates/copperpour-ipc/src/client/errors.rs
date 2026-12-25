@@ -821,7 +821,9 @@ impl IpcOutcomeUnknown {
         )
     }
 
-    pub(super) fn format_read_error(error: &anyhow::Error) -> String {
+    /// Text for an `error` of a read. When the exchange itself failed, this is
+    /// [`Self::read_failure`], which leaves out [`Self::MUTATION_RETRY_ADVICE`].
+    pub fn format_read_error(error: &anyhow::Error) -> String {
         error
             .downcast_ref::<Self>()
             .map_or_else(|| format!("{error:#}"), Self::read_failure)

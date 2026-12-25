@@ -3,6 +3,7 @@ mod fallback;
 mod flip;
 mod library_ipc;
 mod pads;
+mod placement_outcome;
 mod zone_frame;
 
 pub(super) use fallback::fallback_fixture;
