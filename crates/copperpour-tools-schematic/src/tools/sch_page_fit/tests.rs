@@ -13,6 +13,7 @@ const COVERAGE: &str = "schematic_page_fit_coverage_kicad10.kicad_sch";
 const GATE: &str = "wire_end_junctions_kicad10.kicad_sch";
 const PIN_SHAPES: &str = "schematic_page_fit_pin_shapes_kicad10.kicad_sch";
 const DNP: &str = "schematic_page_fit_dnp_kicad10.kicad_sch";
+const LABELS: &str = "text_overlap_kicad10.kicad_sch";
 const U1: &str = "f4efd464-4a35-4257-8991-7a46a28929dd";
 
 struct Sheet {
@@ -35,7 +36,11 @@ impl Sheet {
     }
 
     fn configure(&self, name: &str) {
-        let settings = json!({ "schematic": { "page_layout_descr_file": name } });
+        self.set_project(json!({ "page_layout_descr_file": name }));
+    }
+
+    fn set_project(&self, schematic: Value) {
+        let settings = json!({ "schematic": schematic });
         fs::write(self.path.with_extension("kicad_pro"), settings.to_string()).unwrap();
     }
 
@@ -1515,4 +1520,191 @@ async fn block_order_previews_still_refuse_dnp_symbols() {
         let refusal = page.item(symbol, &library).unwrap_err();
         assert_eq!(refusal, "dnp_marker_not_measured");
     }
+}
+
+/// Label ink and global-label outline centrelines in KiCad's plot of `LABELS` with
+/// `text_offset_ratio` 0.3 and `label_size_ratio` 0.6, from the fixture README.
+type LabelInk = (&'static str, [f64; 4], Option<[f64; 4]>);
+#[rustfmt::skip]
+const SPACED_LABELS: [LabelInk; 12] = [
+    ("XO", [61.1654, 48.7505, 63.4344, 50.1729], None),
+    ("N_UP", [201.1505, 134.8669, 202.6939, 139.3736], None),
+    ("N_DOWN", [213.8505, 140.0264, 215.3939, 147.2545], None),
+    ("G_IN", [27.3804, 164.4241, 31.1613, 165.9675], Some([25.4, 163.5439, 32.8754, 166.6561])),
+    ("G_OUT", [50.1241, 158.4163, 51.6675, 164.0720], Some([49.2439, 155.9313, 52.3561, 165.1])),
+    ("G_BIDI", [81.2638, 164.4241, 86.8590, 165.9675], Some([78.2133, 163.5439, 88.9, 166.6561])),
+    ("G_TRI", [100.9241, 167.1409, 102.4675, 171.8289], Some([100.0439, 165.1, 103.1561, 174.8795])),
+    ("G_PASS", [115.3279, 164.4241, 122.0117, 165.9675], Some([114.3, 163.5439, 123.2207, 166.6561])),
+    ("H_IN", [151.6333, 159.3416, 153.1767, 163.1226], None),
+    ("H_OUT", [170.3482, 164.3333, 176.0040, 165.8767], None),
+    ("H_BIDI", [189.7333, 167.0774, 191.2767, 172.6727], None),
+    ("H_PASS", [205.1773, 164.3333, 211.8612, 165.8767], None),
+];
+
+fn plot_settings(schematic: Value) -> PlotSettings {
+    PlotSettings::from_project(json!({ "schematic": schematic }).as_object().unwrap())
+}
+
+#[test]
+fn labels_follow_the_projects_ratios_as_in_the_kicad_plot() {
+    let tree = parse_sexp(&read_fixture(LABELS)).unwrap();
+    let plot = plot_settings(json!({
+        "meta": {"version": 1},
+        "drawing": {"text_offset_ratio": 0.3, "label_size_ratio": 0.6}
+    }));
+    let near = |name: &str, bounds: SymbolBounds, expected: [f64; 4]| {
+        let actual = [bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y];
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() < 0.005,
+                "{name}: {actual} vs {expected}"
+            );
+        }
+    };
+    for (name, ink, outline) in SPACED_LABELS {
+        let (tag, kind) = match name.as_bytes()[0] {
+            b'G' => ("global_label", LabelKind::GlobalLabel),
+            b'H' => ("hierarchical_label", LabelKind::HierarchicalLabel),
+            _ => ("label", LabelKind::NetLabel),
+        };
+        let node = tree
+            .find_all(tag)
+            .into_iter()
+            .find(|node| node.get(1).and_then(SexpNode::as_str) == Some(name))
+            .unwrap();
+        let placed = label_placement(node, kind, plot.label_ratios).unwrap();
+        near(name, placed.extent.run, ink);
+        if let Some(outline) = outline {
+            // Half of the plotted 0.1524 mm stroke.
+            near(name, grow(placed.outline.unwrap(), -0.0762), outline);
+        }
+    }
+}
+
+// Each row was plotted by KiCad 10.0.9 and spaces its labels by these ratios.
+#[test]
+fn label_ratios_load_as_kicad_loads_the_project() {
+    let cases = [
+        // (settings version, text_offset_ratio, label_size_ratio), then what KiCad uses.
+        ((json!(1), json!(0.3), json!(0.6)), (0.3, 0.6)),
+        ((json!(1), json!(0.3), Value::Null), (0.3, 0.375)),
+        ((json!(1), json!(2.0), json!(0.0)), (2.0, 0.0)),
+        ((json!(1), json!(2.5), json!(-0.1)), (0.15, 0.375)),
+        ((json!(0), json!(0.3), Value::Null), (0.3, 0.3)),
+        ((json!(0), json!(0.3), json!(0.6)), (0.3, 0.3)),
+        ((json!(0), Value::Null, json!(0.6)), (0.15, 0.6)),
+        ((json!(0), json!(2.5), json!(0.6)), (0.15, 0.375)),
+        ((Value::Null, json!(0.3), json!(0.6)), (0.3, 0.6)),
+        ((Value::Null, json!(0.3), Value::Null), (0.3, 0.375)),
+    ];
+    for ((version, text_offset, label_size), expected) in cases {
+        let mut settings = json!({"meta": {}, "drawing": {}});
+        for (group, key, value) in [
+            ("meta", "version", &version),
+            ("drawing", "text_offset_ratio", &text_offset),
+            ("drawing", "label_size_ratio", &label_size),
+        ] {
+            if !value.is_null() {
+                settings[group][key] = value.clone();
+            }
+        }
+        let LabelRatios {
+            text_offset,
+            label_size,
+        } = plot_settings(settings.clone()).label_ratios;
+        assert_eq!((text_offset, label_size), expected, "{settings}");
+    }
+}
+
+#[tokio::test]
+async fn project_label_ratios_can_push_labels_across_the_frame() {
+    let sheet = Sheet::new(COVERAGE).await;
+    for label in [
+        json!({"net": "ALIAS", "label_type": "global_label", "x": 21.59, "y": 30.48, "rotation": 180.0}),
+        json!({"net": "TOP", "x": 50.8, "y": 13.97}),
+    ] {
+        sheet.setup("add_schematic_net_label", label).await;
+    }
+    assert_complete(&sheet.report().await, 6, true);
+    let cases = [
+        // Version 1 keeps both ratios; version 0 uses the text offset for both.
+        (
+            json!({"meta":{"version":1}, "drawing":{"text_offset_ratio":0.8, "label_size_ratio":1.0}}),
+            0.7145,
+        ),
+        (
+            json!({"meta":{"version":0}, "drawing":{"text_offset_ratio":1.0}}),
+            0.9685,
+        ),
+    ];
+    for (settings, top) in cases {
+        sheet.set_project(settings);
+        let body = sheet.report().await;
+        assert_complete(&body, 6, false);
+        let rows = body["findings"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{body}");
+        for (kind, side, expected) in [("global_label", "left", 0.3323), ("label", "top", top)] {
+            let row = rows.iter().find(|row| row["kind"] == kind).unwrap();
+            near(&row["frame_overflow_mm"][side], expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn block_order_previews_still_refuse_project_label_ratios() {
+    let sheet = Sheet::new(LABELS).await;
+    let (_, tree) = read_schematic(&sheet.path).unwrap();
+    let labels = || {
+        ["label", "global_label", "hierarchical_label"]
+            .into_iter()
+            .flat_map(|tag| tree.find_all(tag))
+    };
+    let page = SheetBounds::new(&sheet.path, &tree).unwrap();
+    assert!(labels().all(|label| page.item(label, &[]).is_ok()));
+    sheet.set_project(json!({"drawing": {"text_offset_ratio": 0.3}}));
+    let page = SheetBounds::new(&sheet.path, &tree).unwrap();
+    for label in labels() {
+        assert_eq!(
+            page.item(label, &[]).unwrap_err(),
+            "project_label_ratios_not_measured"
+        );
+    }
+    // Only global labels have an outline that the label size moves.
+    sheet.set_project(json!({"drawing": {"label_size_ratio": 0.6}}));
+    let page = SheetBounds::new(&sheet.path, &tree).unwrap();
+    for label in labels() {
+        let refused = page.item(label, &[]).is_err();
+        assert_eq!(refused, label.head() == Some("global_label"));
+    }
+
+    // A sheet's pins are spaced as hierarchical labels are.
+    let sheet = Sheet::new(GATE).await;
+    let (_, tree) = read_schematic(&sheet.path).unwrap();
+    let child = tree.find("sheet").unwrap();
+    let measure = || {
+        let page = SheetBounds::new(&sheet.path, &tree).unwrap();
+        page.item(child, &[])
+    };
+    assert!(measure().is_ok());
+    sheet.set_project(json!({"drawing": {"text_offset_ratio": 0.3}}));
+    assert_eq!(measure().unwrap_err(), "project_label_ratios_not_measured");
+}
+
+#[tokio::test]
+async fn project_text_offset_moves_pin_numbers_across_the_frame() {
+    // U1 unit 3's leftmost ink is its pin numbers; see the fixture README.
+    let sheet = Sheet::new(DNP).await;
+    let region = json!({
+        "include": "all", "x1": 146, "y1": 92, "x2": 153, "y2": 111, "dx": -135.9, "dy": 0
+    });
+    let moved = sheet.setup("move_region", region).await;
+    assert_eq!(moved["moved"], json!(["U1"]));
+    assert_complete(&sheet.report().await, 11, true);
+    sheet.set_project(json!({"meta": {"version": 1}, "drawing": {"text_offset_ratio": 0.3}}));
+    let body = sheet.report().await;
+    assert_complete(&body, 11, false);
+    let rows = body["findings"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{body}");
+    assert_eq!(rows[0]["kind"], "symbol", "{body}");
+    near(&rows[0]["frame_overflow_mm"]["left"], 0.0419);
 }
