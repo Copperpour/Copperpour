@@ -2247,9 +2247,11 @@ Does not measure PCB placement distance.
 Defaults to one file; `schematic_scope: hierarchy` covers every reachable sheet instance.
 
 #### `audit_connections`
-Check for common connection mistakes: missing pull-ups on I2C/reset, missing series resistors on LEDs, floating inputs, shorted outputs.
+Check that a part's first SDA and SCL pins, and its pins named RESET, NRST or RST, have a pull-up resistor when their net is named: one to a net that has a part's supply pin on it or a rail's name.
+For a reset pin, a resistor to ground counts too.
+Nothing else is checked.
 Findings use primary net names.
-Defaults to one file; `schematic_scope: hierarchy` covers every reachable sheet instance, where a pull-up on any sheet counts for a globally named net and a net that crosses by hierarchical labels is judged per sheet.
+Defaults to one file; `schematic_scope: hierarchy` covers every reachable sheet instance, where a resistor on any sheet counts for a globally named net and a net that crosses by hierarchical labels is judged per sheet.
 
 #### `audit_power_rails`
 Check power rail integrity: missing bulk capacitance, no test points, missing regulator output caps.

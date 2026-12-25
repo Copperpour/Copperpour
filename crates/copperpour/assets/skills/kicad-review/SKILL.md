@@ -182,10 +182,10 @@ audit_connections(schematic, schematic_scope="hierarchy")
 ```
 
 Checks:
-- All expected connections are made
-- No nets with unexpected fan-out
-- Signal integrity basics (termination on long traces)
-- Pull-up/pull-down resistors where required (I2C, reset pins, enable pins)
+- I2C pins (SDA, SCL) have a pull-up resistor to a supply rail
+- Reset pins have a resistor to a supply rail or to ground
+
+It checks nothing else; undriven inputs and shorted outputs are ERC's.
 
 ### Power Rail Audit
 

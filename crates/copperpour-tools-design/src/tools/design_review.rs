@@ -58,10 +58,13 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "audit_connections",
-            "Check for common connection mistakes: missing pull-ups on I2C/reset, \
-             missing series resistors on LEDs, floating inputs, outputs shorted together. \
+            "Check that a part's first SDA and SCL pins, and its pins named RESET, NRST or RST, \
+             have a pull-up resistor when their net is named: one to a net that has a part's \
+             supply pin on it or a rail's name. For a reset pin, a resistor to ground counts \
+             too. Nothing else is checked; run_erc reports undriven inputs and outputs \
+             shorted together. \
              Defaults to one file; set schematic_scope to 'hierarchy' to audit every \
-             reachable sheet instance. There, a pull-up on any sheet counts for a net named \
+             reachable sheet instance. There, a resistor on any sheet counts for a net named \
              by a global label or global power symbol; a net that crosses sheets by \
              hierarchical labels is still judged per sheet.",
             json!({
@@ -395,12 +398,12 @@ async fn handle_audit_connections_file(
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
     let mut graph = net_graph_for(&tree, &wires, &labels);
-    let pull_up_roots = pull_up_nets(&mut graph, &placed);
+    let pulls = resistor_pulls(&mut graph, &placed);
 
     let mut findings = Vec::new();
-    // The net each finding is about, so a hierarchy-wide review can look for
-    // a global net's pull-up on the whole design.
-    let mut finding_roots: Vec<NetRoot> = Vec::new();
+    // The check and the net each finding is about, so a hierarchy-wide review
+    // can look for a global net's resistor on the whole design.
+    let mut finding_checks: Vec<(&str, NetRoot)> = Vec::new();
 
     for (inst, pins) in &placed {
         // Check for I2C pull-ups
@@ -416,7 +419,7 @@ async fn handle_audit_connections_file(
                     let root = graph.root_at(px, py);
                     let net = graph.name_of_root(root);
                     if let Some(ref net_name) = net
-                        && !pull_up_roots.contains(&root)
+                        && !pulls.up.contains(&root)
                     {
                         findings.push(AuditFinding {
                             severity: "warning",
@@ -431,13 +434,14 @@ async fn handle_audit_connections_file(
                                 net_name
                             ),
                         });
-                        finding_roots.push(root);
+                        finding_checks.push((I2C_PULL_UP, root));
                     }
                 }
             }
         }
 
-        // Check for reset pins without pull-up
+        // Check for reset pins without pull-up. A resistor to ground holds an
+        // active-high reset, and DDR3's active-low one through power-up.
         for (pin, transform) in pins {
             let name_upper = pin.name.to_uppercase();
             if (name_upper.contains("RESET") || name_upper.contains("NRST") || name_upper == "RST")
@@ -447,7 +451,8 @@ async fn handle_audit_connections_file(
                 let root = graph.root_at(px, py);
                 let net = graph.name_of_root(root);
                 if let Some(ref net_name) = net
-                    && !pull_up_roots.contains(&root)
+                    && !pulls.up.contains(&root)
+                    && !pulls.down.contains(&root)
                 {
                     findings.push(AuditFinding {
                         severity: "warning",
@@ -462,32 +467,36 @@ async fn handle_audit_connections_file(
                             net_name
                         ),
                     });
-                    finding_roots.push(root);
+                    finding_checks.push((RESET_PULL_UP, root));
                 }
             }
         }
     }
 
     let mut findings_json = serde_json::to_value(&findings)?;
-    for (finding, root) in findings_json
+    for (finding, (check, root)) in findings_json
         .as_array_mut()
         .into_iter()
         .flatten()
-        .zip(finding_roots)
+        .zip(finding_checks)
     {
+        finding["check"] = json!(check);
         finding["net"] = json!(graph.name_of_root(root));
         finding["global_net"] = json!(graph.primary_name_is_global(root));
     }
-    let pulled_up_global_nets: BTreeSet<String> = pull_up_roots
-        .iter()
-        .filter(|root| graph.primary_name_is_global(**root))
-        .filter_map(|root| graph.name_of_root(*root))
-        .collect();
+    let global_names = |roots: &HashSet<NetRoot>| -> BTreeSet<String> {
+        roots
+            .iter()
+            .filter(|root| graph.primary_name_is_global(**root))
+            .filter_map(|root| graph.name_of_root(*root))
+            .collect()
+    };
 
     Ok(CallToolResult::text(
         serde_json::to_string(&json!({
             "audit": "connections",
-            "pulled_up_global_nets": pulled_up_global_nets,
+            "pulled_up_global_nets": global_names(&pulls.up),
+            "pulled_down_global_nets": global_names(&pulls.down),
             "findings": findings_json,
             "summary": format!("{} connection issues found.", findings.len())
         }))
@@ -495,18 +504,24 @@ async fn handle_audit_connections_file(
     ))
 }
 
-/// Drops each finding on a global net that any sheet pulls up: such a net is
-/// one across the design, so its pull-up may be drawn on another sheet.
-fn drop_findings_pulled_up_on_any_sheet(findings: &mut Vec<Value>, bodies: &[Value]) {
-    let pulled_up: HashSet<&str> = bodies
-        .iter()
-        .filter_map(|body| body["pulled_up_global_nets"].as_array())
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+/// Drops each finding on a global net that any sheet pulls up, or for a reset
+/// pin down: such a net is one across the design, so its resistor may be drawn
+/// on another sheet.
+fn drop_findings_pulled_on_any_sheet(findings: &mut Vec<Value>, bodies: &[Value]) {
+    let listed = |key: &str| -> HashSet<&str> {
+        bodies
+            .iter()
+            .filter_map(|body| body[key].as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
+    };
+    let up = listed("pulled_up_global_nets");
+    let down = listed("pulled_down_global_nets");
     findings.retain(|finding| {
+        let net = finding["net"].as_str().unwrap_or_default();
         finding["global_net"] != true
-            || !pulled_up.contains(finding["net"].as_str().unwrap_or_default())
+            || !(up.contains(net) || finding["check"] == RESET_PULL_UP && down.contains(net))
     });
 }
 
@@ -1297,7 +1312,7 @@ async fn handle_scoped_schematic_audit(
     }
     match audit {
         StandaloneSchematicAudit::Connections => {
-            drop_findings_pulled_up_on_any_sheet(&mut findings, &sheet_results);
+            drop_findings_pulled_on_any_sheet(&mut findings, &sheet_results);
         }
         StandaloneSchematicAudit::PowerRails => {
             findings = pool_global_rail_findings(findings, &rail_bodies);
@@ -1421,7 +1436,7 @@ async fn handle_run_design_review(
         let result = handle_check_bom_health_file(&sheet_args, ctx).await;
         audits[3].record(schematic_path, result, &mut diagnostics);
     }
-    drop_findings_pulled_up_on_any_sheet(&mut audits[1].findings, &connection_bodies);
+    drop_findings_pulled_on_any_sheet(&mut audits[1].findings, &connection_bodies);
     audits[2].findings =
         pool_global_rail_findings(std::mem::take(&mut audits[2].findings), &rail_bodies);
 
@@ -1968,32 +1983,74 @@ fn test_point_nets(graph: &mut NetGraph, placed: &[PlacedUnit]) -> HashSet<NetRo
     nets
 }
 
-/// Nets a resistor pulls up: one of its pins is on a power net, so the nets
-/// its other pins reach are pulled to that rail.
+/// The `check` of a connection finding.
+const I2C_PULL_UP: &str = "i2c_pull_up";
+const RESET_PULL_UP: &str = "reset_pull_up";
+
+/// The nets resistors tie to a rail, and those they tie to ground, the rail and
+/// the ground included.
+#[derive(Default)]
+struct ResistorPulls {
+    up: HashSet<NetRoot>,
+    down: HashSet<NetRoot>,
+}
+
+/// Every net a resistor pulls: one of its pins is on a rail or on ground, so
+/// the nets its other pins reach are pulled there.
+///
+/// A rail is a net with a part's supply pin on it, whatever it is called
+/// (`IOVDD`), or one whose name reads like a rail. A ground pin is `power_in`
+/// too, so a net with one on it, or with a ground name, is ground and not a
+/// rail. A power symbol's pin is `power_in` on a rail and on ground alike, so
+/// it says nothing here; the symbol counts through the name it gives its net.
 ///
 /// Built once per sheet. Asking per pin instead re-walked every resistor on
 /// the sheet for each I2C or reset pin found.
-fn pull_up_nets(graph: &mut NetGraph, placed: &[PlacedUnit]) -> HashSet<NetRoot> {
-    let mut pulled = HashSet::new();
+fn resistor_pulls(graph: &mut NetGraph, placed: &[PlacedUnit]) -> ResistorPulls {
+    let mut supplied = HashSet::new();
+    let mut grounded = HashSet::new();
+    for (pin, transform) in placed
+        .iter()
+        .filter(|(inst, _)| !is_power_symbol_reference(&inst.reference))
+        .flat_map(|(_, pins)| pins)
+    {
+        if is_supply_pin(pin) {
+            let (px, py) = graph.pin_position(pin, *transform);
+            let root = graph.root_at(px, py);
+            if is_ground_name(&pin.name) {
+                grounded.insert(root);
+            } else {
+                supplied.insert(root);
+            }
+        }
+    }
+
+    let mut pulls = ResistorPulls::default();
     for (_, pins) in placed
         .iter()
         .filter(|(inst, _)| inst.reference.starts_with('R'))
     {
         let nets = pin_net_roots(graph, pins);
-        // Every name on the net, not the winning one: a rail KiCad calls `SYS`
-        // because a global label outranks its `+3V3` symbol is still the rail
-        // this resistor pulls to.
-        let on_a_rail = nets.iter().any(|root| {
-            graph
-                .aliases_of_root(*root)
-                .iter()
-                .any(|net| is_power_net_name(net))
-        });
+        let (mut on_a_rail, mut on_ground) = (false, false);
+        for root in &nets {
+            // Every name on the net, not the winning one: a rail KiCad calls
+            // `SYS` because a global label outranks its `+3V3` symbol is still
+            // the rail this resistor pulls to.
+            let names = graph.aliases_of_root(*root);
+            if grounded.contains(root) || names.iter().any(|name| is_ground_name(name)) {
+                on_ground = true;
+            } else if supplied.contains(root) || names.iter().any(|name| is_power_net_name(name)) {
+                on_a_rail = true;
+            }
+        }
         if on_a_rail {
-            pulled.extend(nets);
+            pulls.up.extend(&nets);
+        }
+        if on_ground {
+            pulls.down.extend(&nets);
         }
     }
-    pulled
+    pulls
 }
 
 /// One rail of the sheet: the net's graph root, and what that net is called.
