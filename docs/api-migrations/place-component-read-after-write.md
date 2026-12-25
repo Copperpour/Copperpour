@@ -7,7 +7,10 @@ placement was not written, although the footprint was on the board.
 - **3D models could not be read:** the call now succeeds, since the placement was already
   confirmed. `models` is `null` instead of a list, and `warning` says why. An empty list
   still means that the footprint has no models. To read them later, call
-  `set_placed_footprint_models` with `mode: "inspect"`.
+  `set_placed_footprint_models` with `mode: "inspect"`. That call looks the footprint up
+  by reference, which another footprint may carry by then, so compare the `kiid` it
+  returns with the one `place_component` returned.
+- **New field:** a live placement returns the footprint's `kiid`.
 - **Footprint gone by that read:** the answer is `mutation_outcome_uncertain`.
 - **`layer: "B.Cu"`, footprint not confirmed on B.Cu after KiCad's flip:** the answer is
   always `mutation_outcome_uncertain` with `operation: "place_component"`. Depending on

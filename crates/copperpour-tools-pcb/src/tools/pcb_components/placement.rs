@@ -114,7 +114,13 @@ fn flip_new_footprint_to_back(
     };
     match outcome {
         IpcFlipOutcome::Flipped { .. } => {
-            let unproven = match client.get_footprint(reference) {
+            // By KIID: another footprint may carry the reference by now.
+            let flipped = client.list_footprints().map(|footprints| {
+                footprints
+                    .into_iter()
+                    .find(|footprint| footprint.kiid == placed.kiid)
+            });
+            let unproven = match flipped {
                 Ok(Some(flipped)) if flipped.layer == "B.Cu" => return Ok(Ok(flipped)),
                 Ok(Some(flipped)) => format!("it reads back on {}", flipped.layer),
                 Ok(None) => "it is missing from the read-back".to_string(),
@@ -316,6 +322,7 @@ pub(super) async fn handle_place_component(
         BoardWrite::Ipc(Ok((fp, models, older_kicad, open_polygon))) => {
             let mut response = json!({
                 "placed": fp.reference,
+                "kiid": fp.kiid,
                 "footprint": fp.footprint,
                 "x": fp.position.x, "y": fp.position.y,
                 "rotation": fp.rotation, "layer": fp.layer,

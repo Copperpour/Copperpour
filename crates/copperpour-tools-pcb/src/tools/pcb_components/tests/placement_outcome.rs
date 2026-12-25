@@ -76,6 +76,7 @@ fn no_footprints(_: &ItemStore) -> ApiResponse {
     listing(vec![])
 }
 
+/// The footprint, and before it a copy with the same reference.
 fn listed_twice(held: &ItemStore) -> ApiResponse {
     let mut copy =
         kiapi::board::types::FootprintInstance::decode(held.items[0].value.as_slice()).unwrap();
@@ -83,7 +84,7 @@ fn listed_twice(held: &ItemStore) -> ApiResponse {
         value: "copy".to_string(),
     });
     let copy = pack_any(&copy, "kiapi.board.types.FootprintInstance");
-    listing(vec![held.items[0].clone(), copy])
+    listing(vec![copy, held.items[0].clone()])
 }
 
 fn still_on_the_front(held: &ItemStore) -> ApiResponse {
@@ -112,6 +113,7 @@ async fn place(layer: &str, faults: Vec<Fault>) -> Placed {
 
 /// As [`place`], with `source` as the library's footprint.
 async fn place_from(source: &str, layer: &str, faults: Vec<Fault>) -> Placed {
+    crate::test_support::without_kicad_profile();
     let dir = tempfile::tempdir().unwrap();
     let board = capacitor_fixture(dir.path(), source);
     let before = std::fs::read_to_string(&board).unwrap();
@@ -269,6 +271,7 @@ async fn a_failed_model_read_does_not_undo_a_confirmed_placement() {
         let body = &placed.body;
         assert!(!placed.is_error, "{case}: {body}");
         assert_eq!(body["placed"], "C1", "{case}: {body}");
+        assert_eq!(body["kiid"], "created-1", "{case}: {body}");
         assert_eq!(body["layer"], layer, "{case}: {body}");
         assert_eq!(body.get("models"), Some(&json!(null)), "{case}: {body}");
         let warning = body["warning"].as_str().unwrap_or_default();
@@ -391,6 +394,21 @@ async fn a_flipped_footprint_that_does_not_read_back_is_uncertain() {
         );
         assert_eq!(placed.sides, [BACK], "{case}");
     }
+}
+
+/// The answer is about the footprint this call created, even when another one
+/// carries its reference by the time of the read-back.
+#[tokio::test]
+async fn a_flipped_footprint_is_read_back_by_its_kiid() {
+    let fault = Fault {
+        after: "FlipItems",
+        command: "GetItems",
+        nth: 2,
+        answer: listed_twice,
+    };
+    let placed = place("B.Cu", vec![fault]).await;
+    assert!(!placed.is_error, "{}", placed.body);
+    assert_eq!(placed.body["kiid"], "created-1", "{}", placed.body);
 }
 
 /// Flips that KiCad or the lookup before them refuses, with the removal of the
