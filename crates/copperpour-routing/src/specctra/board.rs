@@ -3,9 +3,10 @@
 use super::{
     CopperZoneModel, ExportRefusal, FootprintModel, HoleIdentity, HoleModel, LiveFootprint,
     LockedRouting, LockedTrackModel, LockedViaModel, ManifestPointUm, ManifestRuleArea,
-    ManifestZoneCount, NonCopperPadIdentity, NonCopperPadModel, PadModel, PadShape, PadstackKey,
-    PinIdentity, RuleAreaKind, RuleAreaModel, Side, SlotModel, UM_PER_MM, finite_nm, finite_number,
-    finite_um, finite_um_f64, point_um, positive_um, snap_nm_um,
+    ManifestZoneCount, NM_PER_UM, NonCopperPadIdentity, NonCopperPadModel, PadModel, PadShape,
+    PadstackKey, PinIdentity, RuleAreaKind, RuleAreaModel, Side, SlotModel, UM_PER_MM, finite_nm,
+    finite_number, finite_um, finite_um_f64, point_um, positive, positive_nm, positive_um,
+    rounded_um, snap_nm_um,
 };
 use anyhow::{Context, Result, bail};
 use copperpour_sexp::{SexpNode, parse_sexp};
@@ -826,17 +827,21 @@ pub(super) fn footprints(
                 ),
             };
             let size = pad.find("size").context("pad has no size")?;
-            let size_x_um = positive_um(size.get_f64(1), "pad width")?;
-            let size_y_um = positive_um(size.get_f64(2), "pad height")?;
-            if shape == PadShape::Circle && size_x_um != size_y_um {
-                bail!("circle pad {reference}-{number} does not have equal X/Y size");
+            let size_x_nm = positive_nm(size.get_f64(1), "pad width")?;
+            let mut size_y_nm = positive_nm(size.get_f64(2), "pad height")?;
+            if shape == PadShape::Circle {
+                if (size_x_nm - size_y_nm).abs() >= 1_000 {
+                    bail!("circle pad {reference}-{number} does not have equal X/Y size");
+                }
+                // KiCad reads a circle's diameter from x alone.
+                size_y_nm = size_x_nm;
             }
             let corner_radius_um = (shape == PadShape::RoundRect)
                 .then(|| {
                     roundrect_corner_radius_um(
                         pad,
-                        size_x_um,
-                        size_y_um,
+                        size_x_nm,
+                        size_y_nm,
                         &format!("{reference}-{number}"),
                     )
                 })
@@ -914,16 +919,16 @@ pub(super) fn footprints(
                 // `(drill d)` or `(drill oval x [y])`, in the pad's own frame. KiCad
                 // leaves y out when it equals x.
                 let slot = drill.get(1).and_then(SexpNode::as_str) == Some("oval");
-                let (drill_x_um, drill_y_um) = if slot {
-                    let x = positive_um(drill.get_f64(2), "pad drill")?;
+                let (drill_x_nm, drill_y_nm) = if slot {
+                    let x = positive_nm(drill.get_f64(2), "pad drill")?;
                     let y = match drill.get(3).and_then(SexpNode::as_str) {
-                        Some(_) => positive_um(drill.get_f64(3), "pad drill")?,
+                        Some(_) => positive_nm(drill.get_f64(3), "pad drill")?,
                         // Absent, or the `(offset ...)` list.
                         None => x,
                     };
                     (x, y)
                 } else {
-                    let round = positive_um(drill.get_f64(1), "pad drill")?;
+                    let round = positive_nm(drill.get_f64(1), "pad drill")?;
                     (round, round)
                 };
                 // The router sees the copper alone, so the hole must lie strictly inside
@@ -942,18 +947,20 @@ pub(super) fn footprints(
                 };
                 if !hole_inside_copper(
                     judged,
-                    (size_x_um, size_y_um),
+                    (size_x_nm, size_y_nm),
                     corner_radius_um,
-                    (drill_x_um, drill_y_um),
+                    (drill_x_nm, drill_y_nm),
                     (offset_x_nm, offset_y_nm),
                 ) {
-                    let what = if slot && drill_x_um != drill_y_um {
-                        format!("slot {drill_x_um} x {drill_y_um} um")
+                    let (drill_x, drill_y) =
+                        (drill_x_nm as f64 / NM_PER_UM, drill_y_nm as f64 / NM_PER_UM);
+                    let what = if slot && drill_x_nm != drill_y_nm {
+                        format!("slot {drill_x} x {drill_y} um")
                     } else if slot {
                         // `(drill oval x)` is a round hole.
-                        format!("hole {drill_x_um} um")
+                        format!("hole {drill_x} um")
                     } else {
-                        format!("drill {drill_x_um} um")
+                        format!("drill {drill_x} um")
                     };
                     let shifted = if offset_x_nm != 0 || offset_y_nm != 0 {
                         format!(
@@ -974,7 +981,8 @@ pub(super) fn footprints(
                     )));
                 }
                 // A slot is recorded by its width, its shorter side.
-                (copper_layers.to_vec(), Some(drill_x_um.min(drill_y_um)))
+                let drill_um = positive(rounded_um(drill_x_nm.min(drill_y_nm)), "pad drill")?;
+                (copper_layers.to_vec(), Some(drill_um))
             };
             let net = pad
                 .find("net")
@@ -990,8 +998,8 @@ pub(super) fn footprints(
                 padstack: PadstackKey {
                     shape,
                     layers,
-                    size_x_um,
-                    size_y_um,
+                    size_x_nm,
+                    size_y_nm,
                     corner_radius_um,
                     offset_x_nm,
                     offset_y_nm,
@@ -1249,22 +1257,22 @@ fn dsn_pin_names(reference: &str, pads: &mut [PadModel]) -> Result<()> {
 /// matter, the hole being symmetric about its centre.
 pub(super) fn hole_inside_copper(
     shape: PadShape,
-    (size_x_um, size_y_um): (i64, i64),
+    (size_x_nm, size_y_nm): (i64, i64),
     corner_radius_um: Option<i64>,
-    (drill_x_um, drill_y_um): (i64, i64),
+    (drill_x_nm, drill_y_nm): (i64, i64),
     (offset_x_nm, offset_y_nm): (i64, i64),
 ) -> bool {
     // Nanometres, from the pad's centre of copper.
-    let half_x = size_x_um as f64 * 500.0;
-    let half_y = size_y_um as f64 * 500.0;
+    let half_x = size_x_nm as f64 / 2.0;
+    let half_y = size_y_nm as f64 / 2.0;
     let radius = match shape {
         PadShape::Circle | PadShape::Oval => half_x.min(half_y),
         PadShape::RoundRect => corner_radius_um.unwrap_or(0) as f64 * 1_000.0,
         PadShape::Rect | PadShape::Custom => 0.0,
     };
-    let hole_radius = drill_x_um.min(drill_y_um) as f64 * 500.0;
-    let reach = (drill_x_um - drill_y_um).abs() as f64 * 500.0;
-    let ends = if drill_x_um > drill_y_um {
+    let hole_radius = drill_x_nm.min(drill_y_nm) as f64 / 2.0;
+    let reach = (drill_x_nm - drill_y_nm).abs() as f64 / 2.0;
+    let ends = if drill_x_nm > drill_y_nm {
         [(-reach, 0.0), (reach, 0.0)]
     } else {
         [(0.0, -reach), (0.0, reach)]
@@ -1285,8 +1293,8 @@ pub(super) fn hole_inside_copper(
 /// cut corners are not represented, so it is refused.
 pub(super) fn roundrect_corner_radius_um(
     pad: &SexpNode,
-    size_x_um: i64,
-    size_y_um: i64,
+    size_x_nm: i64,
+    size_y_nm: i64,
     label: &str,
 ) -> Result<i64> {
     if pad
@@ -1306,7 +1314,7 @@ pub(super) fn roundrect_corner_radius_um(
     if !(0.0..=0.5).contains(&ratio) {
         bail!("pad {label} roundrect_rratio {ratio} is outside 0..=0.5");
     }
-    let radius_nm = (size_x_um.min(size_y_um) as f64 * 1_000.0 * ratio).round() as i64;
+    let radius_nm = (size_x_nm.min(size_y_nm) as f64 * ratio).round() as i64;
     Ok(radius_nm / 1_000)
 }
 

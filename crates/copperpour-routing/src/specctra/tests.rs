@@ -3,7 +3,7 @@ use super::board::{
     roundrect_corner_radius_um,
 };
 use super::native::{
-    DsnShapeIdentity, OrderedF64, dsn_identity, normalize_courtyard_outline_polygons,
+    DsnShapeIdentity, OrderedF64, dsn_identity, kicad_prints, normalize_courtyard_outline_polygons,
     parse_dsn_sexp, polygons_trace_roundrect, refuse_repeated_padstack_names, validate_dsn_syntax,
 };
 use super::outline::outline_arc_points;
@@ -115,7 +115,7 @@ fn stock_roundrect_pads_export_as_polygons() {
 #[test]
 fn roundrect_outline_encloses_the_pad_within_its_error() {
     for (size_x, size_y, radius) in [(540, 640, 135), (1025, 1400, 250), (600, 600, 300)] {
-        let outline = roundrect_outline(size_x, size_y, radius);
+        let outline = roundrect_outline(size_x as f64, size_y as f64, radius);
         let model = ManifestPadstack {
             name: String::new(),
             purpose: "pad".to_string(),
@@ -204,6 +204,199 @@ fn stock_half_um_native_dsn_with_courtyards_is_adopted() {
         pad.name == "RoundRect[T]Pad_1025.000000x1400.000000_250.951000_um_0.000000_0"
             && pad.corner_radius_um == Some(250)
     }));
+}
+
+/// Pads of every simple shape with sizes that are not whole micrometres, some of which
+/// round to one size, and the DSNs of KiCad 10.0.9 and 11.0.0-rc1 of them (#1916).
+const FRACTIONAL_PAD_SIZES: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_fractional_pad_sizes.kicad_pcb");
+const FRACTIONAL_PAD_SIZES_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_fractional_pad_sizes.native-kicad-10.dsn"
+);
+const FRACTIONAL_PAD_SIZES_NATIVE_11: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_fractional_pad_sizes.native-kicad-11.dsn"
+);
+
+fn adopt_fractional_pad_sizes(native: String) -> Result<ExportBundle> {
+    prepare_export(
+        Path::new("board.kicad_pcb"),
+        FRACTIONAL_PAD_SIZES,
+        &native_fixture_rules(),
+    )?
+    .adopt_native(native)
+}
+
+#[test]
+fn native_pads_of_fractional_micrometre_sizes_are_adopted() {
+    let adopted = adopt_fractional_pad_sizes(FRACTIONAL_PAD_SIZES_NATIVE.to_string()).unwrap();
+    assert_eq!(adopted.dsn, FRACTIONAL_PAD_SIZES_NATIVE);
+    // KiCad's own names, one padstack for each size; the manifest rounds the sizes.
+    let sizes = manifest_pads(&adopted.manifest)
+        .into_iter()
+        .map(|pad| (pad.name, (pad.size_x_um, pad.size_y_um)))
+        .collect::<BTreeMap<_, _>>();
+    let named = |name: &str, x, y| (name.to_string(), (x, y));
+    assert_eq!(
+        sizes,
+        BTreeMap::from([
+            named("Rect[T]Pad_600.000000x500.000000_um", 600, 500),
+            named("Rect[T]Pad_900.100000x950.600000_um", 900, 951),
+            named("Rect[T]Pad_900.300000x950.600000_um", 900, 951),
+            named("Rect[T]Pad_900.400000x950.600000_um", 900, 951),
+            named("Oval[T]Pad_900.400000x950.600000_um", 900, 951),
+            named("Oval[T]Pad_950.600000x900.400000_um", 951, 900),
+            named("Oval[T]Pad_385.800000x806.155000_um", 386, 806),
+            named("Round[T]Pad_900.400000_um", 900, 900),
+            named("Round[T]Pad_1234.567000_um", 1235, 1235),
+            named(
+                "RoundRect[T]Pad_900.100000x950.600000_225.025000_um_0.000000_0",
+                900,
+                951
+            ),
+            named(
+                "RoundRect[T]Pad_900.300000x950.600000_225.075000_um_0.000000_0",
+                900,
+                951
+            ),
+        ])
+    );
+
+    // KiCad 11 prints every digit of the numbers KiCad 10 rounds to six figures.
+    for (ten, eleven) in [
+        ("(circle F.Cu 1234.57)", "(circle F.Cu 1234.567)"),
+        ("0 -210.177  0 210.177)", "0 -210.1775  0 210.1775)"),
+    ] {
+        assert!(FRACTIONAL_PAD_SIZES_NATIVE.contains(ten), "{ten}");
+        assert!(FRACTIONAL_PAD_SIZES_NATIVE_11.contains(eleven), "{eleven}");
+    }
+    adopt_fractional_pad_sizes(FRACTIONAL_PAD_SIZES_NATIVE_11.to_string()).unwrap();
+
+    // The Rust writer writes KiCad's numbers.
+    let rust = native_baseline(FRACTIONAL_PAD_SIZES);
+    for reference in ["C1", "C2", "C3", "C4"] {
+        for number in ["1", "2"] {
+            assert_eq!(
+                pin_copper(&rust.dsn, reference, number),
+                pin_copper(FRACTIONAL_PAD_SIZES_NATIVE, reference, number),
+                "{reference}-{number}"
+            );
+        }
+    }
+    adopt_native_dsn(rust, FRACTIONAL_PAD_SIZES_NATIVE.to_string()).unwrap();
+}
+
+#[test]
+fn a_native_pad_a_tenth_of_a_micrometre_off_is_refused() {
+    for (own, other, pad) in [
+        ("(circle F.Cu 900.4)", "(circle F.Cu 900.5)", "'C4' pin '1'"),
+        (
+            "(path F.Cu 900.4  0 -25.1",
+            "(path F.Cu 900.5  0 -25.1",
+            "'C3' pin '1'",
+        ),
+        (
+            "(rect F.Cu -450.15 -475.3 450.15 475.3)",
+            "(rect F.Cu -450.05 -475.3 450.05 475.3)",
+            "'C2' pin '2'",
+        ),
+    ] {
+        let changed = FRACTIONAL_PAD_SIZES_NATIVE.replacen(own, other, 1);
+        assert_ne!(changed, FRACTIONAL_PAD_SIZES_NATIVE, "{own}");
+        let error = adopt_fractional_pad_sizes(changed).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("changed pad geometry for component {pad}")),
+            "{error}"
+        );
+    }
+}
+
+/// A pad's shape on another copper layer is another pad: rect, oval and circle alike.
+#[test]
+fn a_native_pad_on_another_layer_is_refused() {
+    for (own, other, pad) in [
+        ("(circle F.Cu 900.4)", "(circle B.Cu 900.4)", "'C4' pin '1'"),
+        (
+            "(path F.Cu 900.4  0 -25.1",
+            "(path B.Cu 900.4  0 -25.1",
+            "'C3' pin '1'",
+        ),
+        (
+            "(rect F.Cu -450.15 -475.3 450.15 475.3)",
+            "(rect B.Cu -450.15 -475.3 450.15 475.3)",
+            "'C2' pin '2'",
+        ),
+    ] {
+        let changed = FRACTIONAL_PAD_SIZES_NATIVE.replacen(own, other, 1);
+        assert_ne!(changed, FRACTIONAL_PAD_SIZES_NATIVE, "{own}");
+        let error = adopt_fractional_pad_sizes(changed).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("changed pad geometry for component {pad}")),
+            "{error}"
+        );
+    }
+}
+
+/// Only the board's number, or its six figures with a tie going either way, is KiCad's
+/// text of it, also just above a power of ten, where a sixth figure is the coarsest.
+#[test]
+fn only_kicads_text_of_a_pad_number_matches_it() {
+    for (board, native) in [
+        (0.0, 0.0),
+        (1234.567, 1234.567),
+        (1234.567, 1234.57),
+        (-210.1775, -210.177),
+        (-210.1775, -210.178),
+        (999.9996, 1000.0),
+        (20000.04, 20000.0),
+        (20000.05, 20000.0),
+        (20000.05, 20000.1),
+    ] {
+        assert!(kicad_prints(board, native), "{board} {native}");
+    }
+    for (board, native) in [
+        (0.0, 0.001),
+        (1234.567, 1234.56),
+        (1234.567, 1234.568),
+        (210.1775, -210.1775),
+        (20000.0, 20000.1),
+        (20000.0, 20000.04),
+        (20000.04, 20000.1),
+    ] {
+        assert!(!kicad_prints(board, native), "{board} {native}");
+    }
+}
+
+/// KiCad saves a circle's y size as it is and draws the pad from x: 10.0.9 names this one
+/// `Round[T]Pad_900.400000_um`.
+#[test]
+fn a_circle_is_drawn_from_its_x_size() {
+    let export = |y| {
+        let board =
+            FRACTIONAL_PAD_SIZES.replacen("(size 0.9004 0.9004)", &format!("(size 0.9004 {y})"), 1);
+        assert_ne!(board, FRACTIONAL_PAD_SIZES);
+        prepare_export(
+            Path::new("board.kicad_pcb"),
+            &board,
+            &native_fixture_rules(),
+        )
+    };
+    // This y alone rounds to 899 um.
+    let adopted = export("0.89945")
+        .unwrap()
+        .adopt_native(FRACTIONAL_PAD_SIZES_NATIVE.to_string())
+        .unwrap();
+    let pads = manifest_pads(&adopted.manifest);
+    let circle = pads
+        .iter()
+        .find(|pad| pad.name == "Round[T]Pad_900.400000_um")
+        .unwrap();
+    assert_eq!((circle.size_x_um, circle.size_y_um), (900, 900));
+
+    let error = export("0.8994").err().unwrap().to_string();
+    assert!(
+        error.contains("circle pad C4-1 does not have equal X/Y size"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -339,10 +532,10 @@ fn roundrect_corner_radius_follows_kicad_rounding() {
         .unwrap()
     };
     assert_eq!(
-        roundrect_corner_radius_um(&pad("0.243902"), 1025, 1400, "R2-1").unwrap(),
+        roundrect_corner_radius_um(&pad("0.243902"), 1_025_000, 1_400_000, "R2-1").unwrap(),
         250
     );
-    let error = roundrect_corner_radius_um(&pad("0.6"), 1025, 1400, "R2-1")
+    let error = roundrect_corner_radius_um(&pad("0.6"), 1_025_000, 1_400_000, "R2-1")
         .unwrap_err()
         .to_string();
     assert!(error.contains("outside 0..=0.5"), "{error}");
@@ -982,9 +1175,9 @@ fn oval_pads_export_as_kicad_writes_them() {
 
 #[test]
 fn an_oval_spine_runs_along_the_longer_side() {
-    assert_eq!(oval_spine(600, 900), [(0.0, -150.0), (0.0, 150.0)]);
-    assert_eq!(oval_spine(900, 600), [(-150.0, 0.0), (150.0, 0.0)]);
-    assert_eq!(oval_spine(700, 700), [(0.0, 0.0), (0.0, 0.0)]);
+    assert_eq!(oval_spine(600.0, 900.0), [(0.0, -150.0), (0.0, 150.0)]);
+    assert_eq!(oval_spine(900.0, 600.0), [(-150.0, 0.0), (150.0, 0.0)]);
+    assert_eq!(oval_spine(700.0, 700.0), [(0.0, 0.0), (0.0, 0.0)]);
 }
 
 /// Three connectors with plated slots, built in `pcbnew` (see its README): J1, turned 90
@@ -1198,6 +1391,24 @@ fn a_round_drill_not_smaller_than_its_copper_is_refused() {
     );
 }
 
+/// Drill and copper are compared to the nanometre: neither is rounded towards the other.
+#[test]
+fn a_fractional_drill_as_wide_as_its_copper_is_refused() {
+    let board = |size, drill| {
+        let board = ROUND_DRILL_EQUALS_COPPER
+            .replacen("(size 1.2 1.75)", &format!("(size {size} 1.75)"), 1)
+            .replacen("(drill 1.2)", &format!("(drill {drill})"), 1);
+        assert_ne!(board, ROUND_DRILL_EQUALS_COPPER);
+        export_dsn(Path::new("board.kicad_pcb"), &board, &rules())
+    };
+    let error = board("1.2004", "1.2004").unwrap_err().to_string();
+    assert!(
+        error.contains("pad J1-1 drill 1200.4 um is not smaller than its copper size"),
+        "{error}"
+    );
+    board("1.2004", "1.2001").unwrap();
+}
+
 /// The copper's offset moves it off the hole, and the router sees the copper alone: a
 /// hole that the offset copper no longer covers on an axis is refused, round or slot.
 #[test]
@@ -1307,7 +1518,9 @@ fn a_hole_is_judged_against_the_shape_of_its_copper() {
             false,
         ),
     ];
+    let nm = |(x, y): (i64, i64)| (x * 1_000, y * 1_000);
     for (shape, size, radius, drill, offset, inside) in cases {
+        let (size, drill) = (nm(size), nm(drill));
         // The bounding box of the copper holds the hole in every case.
         assert!(
             hole_inside_copper(PadShape::Rect, size, None, drill, offset),
@@ -3134,6 +3347,13 @@ fn an_unused_native_via_of_another_shape_is_refused() {
             .to_string();
         assert_eq!(error, expected, "{new}");
     }
+    // The manifest records a via in whole micrometres.
+    let fractional = via.replace(" 600))", " 600.5))");
+    assert_eq!(fractional.matches(" 600.5))").count(), 2);
+    let error = adopt_with_unused_via(format!("{head}{fractional}"))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, not_round);
 }
 
 /// Freerouting's session with the unused via in its library imports; one that routes with
@@ -5701,6 +5921,27 @@ fn four_layer_board_exports_every_copper_layer() {
         via["layers"],
         serde_json::json!(["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"])
     );
+}
+
+/// A through-hole pad that lacks its last layer's shape is refused, round or square.
+#[test]
+fn a_native_through_hole_pad_missing_a_layer_is_refused() {
+    for (own, pin) in [
+        ("      (shape (circle B.Cu 1700))\n", "'2'"),
+        ("      (shape (rect B.Cu -850 -850 850 850))\n", "'1'"),
+    ] {
+        let changed = FOUR_LAYERS_NATIVE_FILE.replacen(own, "", 1);
+        assert_ne!(changed, FOUR_LAYERS_NATIVE_FILE, "{own}");
+        let error = adopt_native_dsn(native_baseline(FOUR_LAYERS), changed)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!(
+                "changed pad geometry for component 'J1' pin {pin}"
+            )),
+            "{error}"
+        );
+    }
 }
 
 /// KiCad's own export of the same board passes the semantic comparison
