@@ -1019,6 +1019,8 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         "existing_reference",
         "not_joined_reason",
         "lib_id_source",
+        // Field autoplacement evidence value, not a callable tool (#1867).
+        "hand_placed",
         // Nested `set_teardrop_settings` target selectors and settings, not
         // callable tools (#555).
         "all_pads",

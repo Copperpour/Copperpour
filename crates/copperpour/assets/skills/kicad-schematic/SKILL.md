@@ -449,7 +449,9 @@ that are easy to miss in a render:
   passes.
 - `autoplace_schematic_fields`: proposes clear positions for Reference and Value
   text. Run it after wiring. It writes nothing until you call it again with the
-  preview's `revision` and the `approvals` you accept.
+  preview's `revision` and the `approvals` you accept. Offers with
+  `evidence: "hand_placed"` move text someone placed by hand, so ask before
+  approving them.
 - `autoplace_fields: true` on `add_schematic_component` and `batch_place_components`
   has no preview: it writes clear Reference and Value positions with the new part.
 - `compare_schematic_layout`: scores a sheet by crossings, wire length, collisions

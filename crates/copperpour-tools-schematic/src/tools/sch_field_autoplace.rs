@@ -83,7 +83,8 @@ pub(super) fn definition<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "autoplace_schematic_fields",
         "Preview clear horizontal Reference and Value placements on a saved sheet. No fields \
          move without explicit approval. To apply, return the preview revision and the individual \
-         approval IDs for the fields you want to move. Does not move symbols or wires.",
+         approval IDs for the fields you want to move. Hand-placed fields are offered only when \
+         they collide, with evidence `hand_placed`. Does not move symbols or wires.",
         json!({
             "type": "object", "required": ["schematic"],
             "properties": {
@@ -195,6 +196,8 @@ enum FieldEvidence {
     LibraryDefault,
     FieldsAutoplaced,
     NewlyPlaced,
+    /// Neither at the library default nor marked, so only a collision makes it movable.
+    HandPlaced,
 }
 
 type FieldEligibility = BTreeMap<(String, &'static str), FieldEvidence>;
@@ -327,13 +330,6 @@ fn touches_pin(run: SymbolBounds, pin: &PinSegment) -> bool {
         || [pin.tip, pin.root]
             .into_iter()
             .any(|(x, y)| x > run.min_x && x < run.max_x && y > run.min_y && y < run.max_y)
-}
-
-fn inside_body_or_pin(run: SymbolBounds, geometry: &SymbolGeometry) -> bool {
-    geometry
-        .body
-        .is_some_and(|body| run.interiors_intersect(body))
-        || geometry.pins.iter().any(|pin| touches_pin(run, pin))
 }
 
 /// What the overlap findings and the symbols' geometry leave out: drawn pin
@@ -824,7 +820,7 @@ fn options(
             };
             let old = Position::read(field);
             let lib_field = part.library.and_then(|lib| property(lib, name));
-            let evidence = geometry_allowed
+            let mut evidence = geometry_allowed
                 .then(|| match authoring_eligible {
                     Some(fields) => fields.get(&(uuid.to_owned(), name)).copied(),
                     None => old.as_ref().and_then(|pos| part.field_evidence(name, pos)),
@@ -860,17 +856,26 @@ fn options(
                             .into_iter()
                             .any(|side| side["symbol_uuid"] == uuid && side["field"] == name)
                 });
+                let mut parts = placed.iter().filter_map(|p| p.geometry.as_ref());
+                let collides = !crossings.is_empty()
+                    || overlaps_text
+                    || covers_mark(run, &marks)
+                    || parts
+                        .clone()
+                        .any(|g| g.pins.iter().any(|pin| touches_pin(run, pin)));
+                let in_body = parts.any(|g| g.body.is_some_and(|b| run.interiors_intersect(b)));
+                // Authoring calls name the fields they may move; only the sheet
+                // preview also looks at text placed by hand. Its own body does
+                // not count: many chips carry their value there on purpose.
+                if evidence.is_none() && authoring_eligible.is_none() && collides {
+                    evidence = Some(FieldEvidence::HandPlaced);
+                }
                 if suggestion.is_some() {
                     reason = "move_power_to_pin";
                 } else if evidence.is_none() {
                     reason = "positioned";
-                } else if crossings.is_empty()
-                    && !overlaps_text
-                    && !placed
-                        .iter()
-                        .filter_map(|p| p.geometry.as_ref())
-                        .any(|g| inside_body_or_pin(run, g))
-                    && !covers_mark(run, &marks)
+                } else if !collides
+                    && !in_body
                     && field_drawn_orientation(old.rotation_degrees, part.instance.rotation)
                         == "horizontal"
                 {
@@ -1213,7 +1218,7 @@ fn verified_positions(
 
 /// Offered fields left unapproved whose only evidence was KiCad's
 /// `fields_autoplaced` marker. An approved write on the same symbol clears that
-/// marker, so the next preview reports them `positioned`.
+/// marker, so that evidence is gone.
 fn withdrawn_offers(plans: &[SymbolPlan], edits: &[FieldEdit]) -> Vec<Value> {
     let approved = edits
         .iter()
@@ -1735,9 +1740,24 @@ async fn handle_autoplace_schematic_fields(
             "Could not verify saved field placements.",
         ));
     };
+    let mut withdrawn = withdrawn_offers(&plans, &edits);
+    if !withdrawn.is_empty()
+        && let Ok(after) = parse_sexp(&candidate)
+    {
+        // A field that still collides stays on offer, now as hand-placed text.
+        // The symbol's other field was approved, so it is clear and has no offer.
+        let selected = |id: &str| withdrawn.iter().any(|offer| offer["symbol_uuid"] == id);
+        let next = options(&candidate, &after, selected, None, true);
+        withdrawn.retain(|offer| {
+            !next.iter().any(|symbol| {
+                offer["symbol_uuid"] == symbol.symbol_uuid
+                    && symbol.fields.iter().any(|field| field.proposed.is_some())
+            })
+        });
+    }
     Ok(CallToolResult::json(&json!({
         "source": "saved", "revision": revision, "written": true, "placements": positions,
-        "withdrawn_offers": withdrawn_offers(&plans, &edits),
+        "withdrawn_offers": withdrawn,
     })))
 }
 
