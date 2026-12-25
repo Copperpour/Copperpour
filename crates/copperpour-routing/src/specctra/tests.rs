@@ -4546,6 +4546,27 @@ fn assert_plain(error: &anyhow::Error, message: &str) {
     assert!(error.to_string().contains(message), "{error:#}");
 }
 
+/// Kept as an edge and refused by name, rather than left out of the DSN (#1901).
+#[test]
+fn a_kicad_11_ellipse_is_left_to_the_native_exporter() {
+    for (source, kind) in [
+        (
+            include_str!(
+                "../../../copperpour-sexp/tests/fixtures/elliptical_outline_kicad11/ellipse.kicad_pcb"
+            ),
+            "Edge.Cuts ellipse,",
+        ),
+        (
+            include_str!(
+                "../../../copperpour-sexp/tests/fixtures/elliptical_outline_kicad11/ellipse_arcs.kicad_pcb"
+            ),
+            "Edge.Cuts ellipse_arc,",
+        ),
+    ] {
+        assert_native_only(&boundary_within(source, 5.0).err().unwrap(), kind);
+    }
+}
+
 /// KiCad closes a lone Edge.Cuts line of 0.01 mm or less on itself, finds its two
 /// segments run over each other and draws the bounding box instead
 /// (`convert_shape_list_to_polygon.cpp:927-986`, `:568-577`, `:1390-1420`): a loop of

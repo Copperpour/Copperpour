@@ -29,6 +29,7 @@
 //! resolves to `None` — copper with no net is a real state, not a net called
 //! `""`.
 
+use crate::ellipse::Ellipse;
 use crate::net;
 use crate::parser::SexpNode;
 use serde::{Deserialize, Serialize};
@@ -424,13 +425,15 @@ impl OutlineShape {
     }
 }
 
-const EDGE_TAGS: [&str; 6] = [
+const EDGE_TAGS: [&str; 8] = [
     "gr_line",
     "gr_rect",
     "gr_arc",
     "gr_circle",
     "gr_curve",
     "gr_poly",
+    "gr_ellipse",
+    "gr_ellipse_arc",
 ];
 
 /// Classify the board outline's proven shape — see [`OutlineShape`].
@@ -561,9 +564,11 @@ fn close(a: (f64, f64), b: (f64, f64)) -> bool {
 
 /// Bounding box `(min_x, min_y, max_x, max_y)` of the board outline: every
 /// `Edge.Cuts` graphic that is a direct child of `(kicad_pcb …)` — `gr_line`,
-/// `gr_rect`, `gr_arc`, `gr_circle`, `gr_curve`, `gr_poly`.
+/// `gr_rect`, `gr_arc`, `gr_circle`, `gr_curve`, `gr_poly`, `gr_ellipse`,
+/// `gr_ellipse_arc`.
 ///
-/// Arcs use exact extrema ([`crate::geometry::arc_bbox`]): a board whose
+/// Arcs and ellipses use exact extrema ([`crate::geometry::arc_bbox`],
+/// [`crate::ellipse::Ellipse::bbox`]): a board whose
 /// outline bulges through a fillet or a semicircular edge is wider than its
 /// endpoints say. Bézier `gr_curve`s use the control-point hull, which is a
 /// (tight enough) superset of the curve. `gr_poly` outlines — KiCad's native
@@ -632,6 +637,7 @@ fn graphic_bbox(node: &SexpNode, head: &str) -> Option<(f64, f64, f64, f64)> {
         // gr_poly: a straight-edged polygon, so the same vertex-hull bbox is
         // exact rather than a superset.
         "gr_curve" | "gr_poly" => pts_bbox(node),
+        "gr_ellipse" | "gr_ellipse_arc" => Some(Ellipse::read(node)?.bbox()),
         _ => None,
     }
 }
@@ -847,7 +853,15 @@ pub fn footprint_courtyards(tree: &SexpNode) -> Scan<FootprintCourtyard> {
 }
 
 /// Tags a footprint graphic child can carry.
-const FP_SHAPE_TAGS: [&str; 5] = ["fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly"];
+const FP_SHAPE_TAGS: [&str; 7] = [
+    "fp_line",
+    "fp_rect",
+    "fp_circle",
+    "fp_arc",
+    "fp_poly",
+    "fp_ellipse",
+    "fp_ellipse_arc",
+];
 
 /// One footprint's entry in [`footprint_courtyards`], or `None` where that
 /// scan skips it.
@@ -860,7 +874,7 @@ pub fn footprint_courtyard(fp: &SexpNode) -> Option<FootprintCourtyard> {
     let mut local: Option<(f64, f64, f64, f64)> = None;
     let mut closed_polygons: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut line_segments: Vec<((f64, f64), (f64, f64))> = Vec::new();
-    // ponytail: curved courtyard shapes (fp_arc/fp_circle) fall back to bbox
+    // ponytail: curved courtyard shapes (arcs, circles, ellipses) fall back to bbox
     // until flattened polygon support is needed.
     let mut polygons_exact = true;
     for child in fp.children().unwrap_or(&[]) {
@@ -1215,6 +1229,7 @@ fn fp_shape_bbox(node: &SexpNode, head: &str) -> Option<(f64, f64, f64, f64)> {
             }
             acc
         }
+        "fp_ellipse" | "fp_ellipse_arc" => Some(Ellipse::read(node)?.bbox()),
         _ => None,
     }
 }
@@ -1253,6 +1268,10 @@ pub const OUTLINE_CHAINING_EPSILON_MM: f64 = 0.01;
 /// when a point is tested against a contour.
 const ARC_CHORD_TOLERANCE_MM: f64 = 0.001;
 
+/// The most chords an ellipse gets. The largest KiCad can hold needs a few
+/// thousand for [`ARC_CHORD_TOLERANCE_MM`].
+const MAX_ELLIPSE_CHORDS: usize = 10_000;
+
 /// Whether a closed contour bounds the board or cuts a hole in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ContourRole {
@@ -1264,8 +1283,8 @@ pub enum ContourRole {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutlineContour {
     pub role: ContourRole,
-    /// The footprint graphics it is made of; an `fp_rect`, `fp_circle` or
-    /// `fp_poly` counts once.
+    /// The footprint graphics it is made of; an `fp_rect`, `fp_circle`,
+    /// `fp_poly` or `fp_ellipse` counts once.
     pub primitives: usize,
     /// `(min_x, min_y, max_x, max_y)` in board coordinates, arcs by their
     /// exact extrema.
@@ -1326,12 +1345,21 @@ pub enum FootprintOutline {
 
 type Point = (f64, f64);
 
-/// A line (`mid: None`) or an arc, in board coordinates, and the index of the
-/// footprint that draws it.
+/// How a [`Piece`] runs from its start to its end.
+#[derive(Debug, Clone, Copy)]
+enum Path {
+    Line,
+    /// The circular arc through this point.
+    Arc(Point),
+    Ellipse(Ellipse),
+}
+
+/// A line or a curve, in board coordinates, and the index of the footprint
+/// that draws it.
 #[derive(Debug, Clone, Copy)]
 struct Piece {
     start: Point,
-    mid: Option<Point>,
+    path: Path,
     end: Point,
     owner: usize,
 }
@@ -1340,15 +1368,20 @@ impl Piece {
     fn reversed(self) -> Self {
         Piece {
             start: self.end,
+            path: match self.path {
+                Path::Ellipse(ellipse) => Path::Ellipse(ellipse.reversed()),
+                path => path,
+            },
             end: self.start,
             ..self
         }
     }
 
     fn bbox(&self) -> (f64, f64, f64, f64) {
-        match self.mid {
-            Some(mid) => crate::geometry::arc_bbox(self.start, mid, self.end),
-            None => (
+        match self.path {
+            Path::Arc(mid) => crate::geometry::arc_bbox(self.start, mid, self.end),
+            Path::Ellipse(ellipse) => ellipse.bbox(),
+            Path::Line => (
                 self.start.0.min(self.end.0),
                 self.start.1.min(self.end.1),
                 self.start.0.max(self.end.0),
@@ -1394,7 +1427,7 @@ impl Loop {
         }
     }
 
-    /// The contour as a polygon, arcs as chords no further than
+    /// The contour as a polygon, curves as chords no further than
     /// [`ARC_CHORD_TOLERANCE_MM`] from them.
     fn polygon(&self) -> Vec<Point> {
         match self {
@@ -1402,8 +1435,16 @@ impl Loop {
                 let mut points = Vec::new();
                 for piece in pieces {
                     points.push(piece.start);
-                    if let Some(mid) = piece.mid {
-                        points.extend(arc_interior(piece.start, mid, piece.end));
+                    match piece.path {
+                        Path::Line => {}
+                        Path::Arc(mid) => {
+                            points.extend(arc_interior(piece.start, mid, piece.end));
+                        }
+                        Path::Ellipse(ellipse) => {
+                            let (on_curve, _) =
+                                ellipse.chords(ARC_CHORD_TOLERANCE_MM, MAX_ELLIPSE_CHORDS);
+                            points.extend(&on_curve[1..on_curve.len() - 1]);
+                        }
                     }
                 }
                 points
@@ -1548,7 +1589,7 @@ fn is_footprint_edge_shape(child: &SexpNode) -> bool {
 }
 
 /// One footprint's Edge.Cuts graphics in board coordinates: the lines and
-/// arcs that chain, and the shapes that close by themselves, each marked with
+/// curves that chain, and the shapes that close by themselves, each marked with
 /// `owner`. `Err` names a graphic this reading cannot take.
 fn footprint_edge_graphics(
     fp: &SexpNode,
@@ -1558,7 +1599,7 @@ fn footprint_edge_graphics(
     let board = |(x, y): Point| crate::geometry::transform_pad(x, y, fx, fy, rot);
     let line = |a: Point, b: Point| Piece {
         start: board(a),
-        mid: None,
+        path: Path::Line,
         end: board(b),
         owner,
     };
@@ -1581,14 +1622,14 @@ fn footprint_edge_graphics(
             "fp_line" | "fp_arc" => {
                 let start = point(child, "start").ok_or_else(unreadable)?;
                 let end = point(child, "end").ok_or_else(unreadable)?;
-                let mid = if head == "fp_arc" {
-                    Some(board(point(child, "mid").ok_or_else(unreadable)?))
+                let path = if head == "fp_arc" {
+                    Path::Arc(board(point(child, "mid").ok_or_else(unreadable)?))
                 } else {
-                    None
+                    Path::Line
                 };
                 pieces.push(Piece {
                     start: board(start),
-                    mid,
+                    path,
                     end: board(end),
                     owner,
                 });
@@ -1612,7 +1653,7 @@ fn footprint_edge_graphics(
                     let k = r * std::f64::consts::FRAC_1_SQRT_2;
                     let corner = |(cx, cy): Point, (dx, dy): Point| Piece {
                         start: board((cx + dy * r, cy - dx * r)),
-                        mid: Some(board((cx + (dx + dy) * k, cy + (dy - dx) * k))),
+                        path: Path::Arc(board((cx + (dx + dy) * k, cy + (dy - dx) * k))),
                         end: board((cx + dx * r, cy + dy * r)),
                         owner,
                     };
@@ -1658,6 +1699,21 @@ fn footprint_edge_graphics(
                     return Err(unreadable());
                 }
                 loops.push(closed(corners));
+            }
+            "fp_ellipse" | "fp_ellipse_arc" => {
+                let ellipse = Ellipse::read(child).ok_or_else(unreadable)?.placed(board);
+                let (start, end) = ellipse.ends();
+                let piece = Piece {
+                    start,
+                    path: Path::Ellipse(ellipse),
+                    end,
+                    owner,
+                };
+                if head == "fp_ellipse" {
+                    loops.push(Loop::Pieces(vec![piece], 1));
+                } else {
+                    pieces.push(piece);
+                }
             }
             _ => return Err(format!("an {head}, which this reading does not chain")),
         }
@@ -1861,7 +1917,7 @@ pub fn footprint_outline(tree: &SexpNode) -> FootprintOutline {
     // straight sides, each a side of its bbox.
     let rectangular = match outline_loops.as_slice() {
         [Loop::Pieces(pieces, _)]
-            if contours.len() == 1 && pieces.iter().all(|p| p.mid.is_none()) =>
+            if contours.len() == 1 && pieces.iter().all(|p| matches!(p.path, Path::Line)) =>
         {
             let (x0, y0, x1, y1) = bbox;
             let sides: Vec<Segment> = pieces.iter().map(|p| (p.start, p.end)).collect();
@@ -2372,6 +2428,34 @@ mod tests {
 
     fn placement_of(footprint: &str) -> Result<(f64, f64, f64), FootprintPlacementError> {
         footprint_placement(&parse_sexp(footprint).unwrap())
+    }
+
+    /// Chained end first, an elliptical arc still runs along itself: a chord
+    /// from its first point to the far end would fold the contour (#1901).
+    #[test]
+    fn a_reversed_elliptical_arc_runs_from_its_end() {
+        let tree = parse_sexp(include_str!(
+            "../tests/fixtures/elliptical_outline_kicad11/ellipse_arcs.kicad_pcb"
+        ))
+        .unwrap();
+        let half = tree
+            .find_all("gr_ellipse_arc")
+            .into_iter()
+            .find(|arc| arc.find_str("layer") == Some("Edge.Cuts"))
+            .unwrap();
+        let ellipse = Ellipse::read(half).unwrap();
+        let (start, end) = ellipse.ends();
+        let piece = Piece {
+            start,
+            path: Path::Ellipse(ellipse),
+            end,
+            owner: 0,
+        };
+        let points = Loop::Pieces(vec![piece.reversed()], 1).polygon();
+        assert_eq!(points[0], end);
+        let step = |a: Point, b: Point| (a.0 - b.0).hypot(a.1 - b.1);
+        assert!(points.windows(2).all(|p| step(p[0], p[1]) < 1.0));
+        assert!(step(points[points.len() - 1], start) < 1.0);
     }
 
     #[test]

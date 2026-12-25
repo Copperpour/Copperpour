@@ -30,10 +30,11 @@
 
 use copperpour_sexp::board::{
     ContourRole, CourtyardSource, FootprintCourtyard, FootprintOutline, OutlineContour,
-    OutlineOwner, OutlineShape, PcbConnectivityIndex, Side, ZoneOutlineElement, board_outline_bbox,
-    count_pads, footprint_courtyards, footprint_outline, footprints, lossless_zone_outlines,
-    tracks, vias, zones,
+    OutlineOwner, OutlineShape, PcbConnectivityIndex, Side, ZoneOutlineElement, board_edges_bbox,
+    board_outline_bbox, board_outline_shape, count_pads, footprint_courtyards, footprint_outline,
+    footprints, lossless_zone_outlines, tracks, vias, zones,
 };
+use copperpour_sexp::bounds::board_item_bounds;
 use copperpour_sexp::parse_sexp;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -196,6 +197,102 @@ fn assert_bbox_near(got: (f64, f64, f64, f64), expected: (f64, f64, f64, f64), l
         off < KICAD_NM,
         "{label}: got {got:?}, expected {expected:?}"
     );
+}
+
+/// KiCad 11 measures the outline by its polygon, whose chords stray up to
+/// 0.005 mm (`max_error`) from each side of a curve.
+const KICAD_STATS_MM: f64 = 0.01;
+
+fn assert_size(bbox: (f64, f64, f64, f64), (width, height): (f64, f64), what: &str) {
+    let (x0, y0, x1, y1) = bbox;
+    assert!(
+        (x1 - x0 - width).abs() < KICAD_STATS_MM && (y1 - y0 - height).abs() < KICAD_STATS_MM,
+        "{what}: {bbox:?}, KiCad {width} x {height}"
+    );
+}
+
+/// KiCad 11's `gr_ellipse` and `gr_ellipse_arc` are outline edges (#1901). The
+/// sizes are `kicad-cli pcb export stats`' own (see the fixtures' README).
+#[test]
+fn elliptical_outlines_measure_as_kicad_11_does() {
+    for (name, size) in [
+        ("ellipse", (73.6543, 58.9465)),
+        ("ellipse_arcs", (80.0, 40.0)),
+    ] {
+        let tree = fixture(&format!("elliptical_outline_kicad11/{name}.kicad_pcb"));
+        let OutlineShape::Unproven { bbox } = board_outline_shape(&tree) else {
+            panic!("{name}: an ellipse is an outline, and no rectangle");
+        };
+        assert_size(bbox, size, name);
+        // With the 0.05 mm stroke.
+        let (x0, y0, x1, y1) = board_edges_bbox(&tree).unwrap();
+        assert_size((x0, y0, x1, y1), (size.0 + 0.05, size.1 + 0.05), name);
+    }
+}
+
+/// An ellipse that cannot be read hides the outline's true size, so there is
+/// no answer rather than a smaller one.
+#[test]
+fn an_unreadable_ellipse_leaves_no_outline() {
+    let text = include_str!("fixtures/elliptical_outline_kicad11/ellipse_arcs.kicad_pcb");
+    for (from, to) in [
+        ("(minor_radius 20)", "(minor_radius 0)"),
+        ("(major_radius 25)", ""),
+        ("(end_angle 270)", "(end_angle nan)"),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        let tree = parse_sexp(&text.replace(from, to)).unwrap();
+        assert_eq!(board_outline_shape(&tree), OutlineShape::Missing, "{from}");
+        assert_eq!(board_item_bounds(&tree).skipped, 1, "{from}");
+    }
+}
+
+/// A footprint turned 30° draws the board as a line and half an ellipse, and
+/// another's elliptical slot is a cut-out, as its pad lies outside it. U1's
+/// courtyard is an ellipse, not its pad.
+#[test]
+fn footprint_ellipses_make_an_outline_a_cutout_and_a_courtyard() {
+    let tree = fixture("elliptical_outline_kicad11/footprint_ellipses.kicad_pcb");
+    let FootprintOutline::Recognized {
+        shape, contours, ..
+    } = footprint_outline(&tree)
+    else {
+        panic!("the footprints' ellipses make an outline");
+    };
+    let roles: Vec<_> = contours.iter().map(|c| (c.role, c.primitives)).collect();
+    assert_eq!(
+        roles,
+        vec![(ContourRole::External, 2), (ContourRole::Cutout, 1)]
+    );
+    assert!(matches!(shape, OutlineShape::Unproven { .. }));
+    assert_size(contours[0].bbox, (53.8196, 37.9128), "MECH1");
+    let courtyards = footprint_courtyards(&tree);
+    let u1 = courtyards
+        .items
+        .iter()
+        .find(|c| c.reference.as_deref() == Some("U1"))
+        .unwrap();
+    assert_eq!(u1.bbox_source, CourtyardSource::Courtyard);
+    // 3 x 1.5 mm turned 15°: twice √(a²cos² + b²sin²) and √(a²sin² + b²cos²).
+    assert_size(u1.local_bbox, (5.8473, 3.2877), "U1 courtyard");
+}
+
+/// The same board with MECH1's half ellipse, 30 x 20 mm, on F.CrtYd instead.
+#[test]
+fn an_elliptical_arc_measures_as_a_courtyard() {
+    let mut text = include_str!("fixtures/elliptical_outline_kicad11/footprint_ellipses.kicad_pcb")
+        .to_string();
+    let arc = text.find("(fp_ellipse_arc").unwrap();
+    let layer = arc + text[arc..].find("\"Edge.Cuts\"").unwrap();
+    text.replace_range(layer..layer + "\"Edge.Cuts\"".len(), "\"F.CrtYd\"");
+    let courtyards = footprint_courtyards(&parse_sexp(&text).unwrap());
+    let mech1 = courtyards
+        .items
+        .iter()
+        .find(|c| c.reference.as_deref() == Some("MECH1"))
+        .unwrap();
+    assert_eq!(mech1.bbox_source, CourtyardSource::Courtyard);
+    assert_bbox_near(mech1.local_bbox, (-30.0, 0.0, 30.0, 20.0), "MECH1");
 }
 
 /// One of the boards `footprint_outline_kicad10/generate.py` builds with

@@ -59,6 +59,7 @@ use copperpour_ipc::builders::{any_is, layer_name, mm_to_nm, nm_to_mm};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::{FootprintZoneFrame, footprint_zone_to_board};
+use copperpour_sexp::ellipse::Ellipse;
 use copperpour_sexp::geometry::point_segment_distance;
 use copperpour_sexp::{SexpNode, parse_sexp};
 use prost::Message;
@@ -1441,6 +1442,16 @@ fn saved_outline(node: &SexpNode, kind: &str, place: &dyn Fn(P) -> P) -> Option<
                 true,
             ))
         }
+        "ellipse" | "ellipse_arc" => {
+            let closed = kind == "ellipse";
+            let (mut points, sag) = Ellipse::read(node)?
+                .placed(place)
+                .chords(ARC_TOLERANCE_MM, MAX_ARC_CHORDS);
+            if closed {
+                points.pop(); // The first point again.
+            }
+            Some((chain_edges(&points, closed, sag), closed))
+        }
         _ => None,
     }
 }
@@ -1820,6 +1831,15 @@ fn custom_pad_extent(pad: &SexpNode, anchor: P) -> (PadShape, P) {
                     half.0 = half.0.max(x.abs() + reach);
                     half.1 = half.1.max(y.abs() + reach);
                 }
+            }
+        }
+        // KiCad 11's ellipses give a centre and radii, not points.
+        for node in primitives.children().unwrap_or_default() {
+            if let Some(ellipse) = Ellipse::read(node) {
+                let (x0, y0, x1, y1) = ellipse.bbox();
+                let reach = node.find_f64("width").unwrap_or(0.0) / 2.0;
+                half.0 = half.0.max(-x0 + reach).max(x1 + reach);
+                half.1 = half.1.max(-y0 + reach).max(y1 + reach);
             }
         }
         visit(primitives, &mut half, 0.0);

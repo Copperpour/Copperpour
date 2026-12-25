@@ -97,7 +97,8 @@ pub(crate) enum ClosedBoardError {
     /// The board is not a shape this tool will edit, before or after.
     Unusable(String),
     /// The board's copper stack gives the footprint's inner copper no
-    /// mirror on the other side.
+    /// mirror on the other side, or the footprint holds an item this path
+    /// cannot mirror ([`UnsupportedFlip`]).
     FlipBlocked(String),
     /// Reading or writing failed, or the file changed under us.
     Io(anyhow::Error),
@@ -915,7 +916,9 @@ fn flip_poly_block(block: &str, stack: CopperStack) -> anyhow::Result<String> {
     let mut point_edits = Vec::new();
     for (start, end, tag) in direct_children_with_tags(pts, "pts")? {
         if tag != "xy" {
-            anyhow::bail!("fp_poly contains unsupported point block '{tag}'");
+            return Err(unsupported_flip(format!(
+                "fp_poly contains unsupported point block '{tag}'"
+            )));
         }
         let point = copperpour_sexp::parse_sexp(&pts[start..end])?;
         let x = point.get_f64(1).context("(xy ...) has an invalid X")?;
@@ -970,17 +973,21 @@ fn contains_descendant_tag(node: &copperpour_sexp::SexpNode, tag: &str) -> bool 
 fn flip_pad_block(block: &str, stack: CopperStack) -> anyhow::Result<String> {
     let pad = copperpour_sexp::parse_sexp(block)?;
     if pad.get(3).and_then(copperpour_sexp::SexpNode::as_str) == Some("custom") {
-        anyhow::bail!("custom pads are not supported by closed-board footprint flipping");
+        return Err(unsupported_flip(
+            "custom pads are not supported by closed-board footprint flipping",
+        ));
     }
     // KiCad mirrors a per-layer padstack's copper entries; this does not.
     if contains_descendant_tag(&pad, "padstack") {
-        anyhow::bail!("per-layer padstacks are not supported by closed-board footprint flipping");
+        return Err(unsupported_flip(
+            "per-layer padstacks are not supported by closed-board footprint flipping",
+        ));
     }
     for unsupported in ["offset", "rect_delta", "chamfer_ratio", "primitives"] {
         if contains_descendant_tag(&pad, unsupported) {
-            anyhow::bail!(
+            return Err(unsupported_flip(format!(
                 "pad geometry containing ({unsupported} ...) is not supported by closed-board footprint flipping"
-            );
+            )));
         }
     }
     let (at_start, at_end) = exactly_one_direct_child(block, "pad", "at")?;
@@ -1036,15 +1043,31 @@ pub(super) fn refuse_model_a_flip_would_move(block: &str) -> anyhow::Result<()> 
         for &index in moved {
             let value = xyz.get_f64(index).unwrap_or(0.0);
             if value != 0.0 {
-                anyhow::bail!(
+                return Err(unsupported_flip(format!(
                     "the 3D model's {tag}.{} is {value}, and a flip would have to move it; \
                      flipping this footprint would leave the model where it was",
                     fields[index - 1]
-                );
+                )));
             }
         }
     }
     Ok(())
+}
+
+/// Why the closed-board flip does not mirror a valid footprint's item.
+#[derive(Debug)]
+struct UnsupportedFlip(String);
+
+impl std::fmt::Display for UnsupportedFlip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnsupportedFlip {}
+
+fn unsupported_flip(reason: impl Into<String>) -> anyhow::Error {
+    UnsupportedFlip(reason.into()).into()
 }
 
 /// Turn `footprint` over to the other side of the board about its own
@@ -1113,9 +1136,9 @@ pub(super) fn flip_footprint_block(
                 None
             }
             unsupported if unsupported.starts_with("fp_") || unsupported == "zone" => {
-                anyhow::bail!(
+                return Err(unsupported_flip(format!(
                     "unsupported footprint child '{unsupported}' prevents a safe closed-board flip"
-                )
+                )));
             }
             _ => None,
         };
@@ -1288,11 +1311,17 @@ pub(super) fn prepare_closed_board_footprint_side(
     }
     .map_err(|error| ClosedBoardError::FlipBlocked(error.to_string()))?;
     let flipped = flip_footprint_block(block, stack, board_zone_frame(content));
-    let flipped = flipped.map_err(|error| match error.downcast_ref::<FlipLayerError>() {
-        Some(FlipLayerError::InnerLayerNotOnBoard { .. }) => {
+    let flipped = flipped.map_err(|error| {
+        let blocked = error.is::<UnsupportedFlip>()
+            || matches!(
+                error.downcast_ref(),
+                Some(FlipLayerError::InnerLayerNotOnBoard { .. })
+            );
+        if blocked {
             ClosedBoardError::FlipBlocked(format!("footprint '{reference}': {error:#}"))
+        } else {
+            ClosedBoardError::Unusable(format!("{error:#}"))
         }
-        _ => ClosedBoardError::Unusable(format!("{error:#}")),
     })?;
     if footprint_layer(&flipped).map_err(ClosedBoardError::Io)? != target_layer {
         return Err(ClosedBoardError::Unusable(format!(

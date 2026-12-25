@@ -21,10 +21,11 @@ struct Golden {
 }
 
 fn golden(name: &str) -> Vec<Golden> {
-    let path = format!(
-        "{}/tests/fixtures/board_bounds/{name}.tsv",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    golden_at(&format!("board_bounds/{name}"))
+}
+
+fn golden_at(rel: &str) -> Vec<Golden> {
+    let path = format!("{}/tests/fixtures/{rel}.tsv", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("{path}: {e}"))
         .lines()
@@ -70,6 +71,10 @@ fn golden_class(class: ItemClass) -> &'static str {
 /// Every item KiCad measured is measured here to within [`TOLERANCE_MM`], or
 /// is one of the classes the file read names as not measured, in KiCad's count.
 fn agrees_with_kicad(rel: &str, name: &str) {
+    agrees_with_golden(rel, name, &golden(name));
+}
+
+fn agrees_with_golden(rel: &str, name: &str, kicad: &[Golden]) {
     let tree = board(rel);
     let measured = board_item_bounds(&tree);
     assert_eq!(measured.skipped, 0, "{name}: unreadable items");
@@ -79,7 +84,6 @@ fn agrees_with_kicad(rel: &str, name: &str) {
         .map(|item| (item.uuid.as_deref().unwrap(), (item.class, item.bbox)))
         .collect();
 
-    let kicad = golden(name);
     let mut unmeasured: BTreeMap<&str, usize> = BTreeMap::new();
     let mut kicad_union: Option<Bbox> = None;
     let mut compared = 0;
@@ -190,6 +194,17 @@ fn text_boxes_agree_with_kicad_item_by_item() {
         "board_bounds/bounds_text_boxes.kicad_pcb",
         "bounds_text_boxes",
     );
+}
+
+/// KiCad 11's ellipses and elliptical arcs, on the board and in turned
+/// footprints, against KiCad 11.0.0-rc1's own boxes (#1901). `U1`'s ellipse
+/// is its courtyard, whose layer counts in a footprint's box.
+#[test]
+fn elliptical_shapes_agree_with_kicad_11_item_by_item() {
+    for name in ["ellipse", "ellipse_arcs", "footprint_ellipses"] {
+        let path = format!("elliptical_outline_kicad11/{name}");
+        agrees_with_golden(&format!("{path}.kicad_pcb"), name, &golden_at(&path));
+    }
 }
 
 /// Every pad, including pic_programmer's two custom-shape solder jumpers and the

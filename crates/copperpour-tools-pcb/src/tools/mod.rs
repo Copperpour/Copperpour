@@ -15,6 +15,8 @@ use crate::router::ToolRouter;
 pub mod drc;
 mod drc_exclusions;
 pub mod drc_severity;
+#[cfg(test)]
+mod elliptical_outline_tests;
 mod export_layers;
 mod footprint_fields;
 mod net_lengths;
