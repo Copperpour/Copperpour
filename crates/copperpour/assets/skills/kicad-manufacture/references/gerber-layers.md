@@ -35,6 +35,11 @@ selection. With `drill_file` enabled, drill export is a separate best-effort
 step. The returned directory listing may contain older entries and does not
 prove that the current invocation created a complete, non-empty set.
 
+`subtract_soldermask: true` clears the silkscreen wherever the solder mask is open,
+so none prints on pads. It is off by default, and the "Subtract soldermask from
+silkscreen" setting saved in the board is not used: pass the argument.
+`export_manufacturing_package` takes it too.
+
 Choose layers from the saved board and the selected fabricator's current order
 contract. Use a fresh output directory and apply the manufacturing skill's
 artifact acceptance gate.

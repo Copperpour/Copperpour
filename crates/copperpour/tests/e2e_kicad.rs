@@ -206,6 +206,44 @@ fn selected_layer_pcb_svg_export_through_mcp() {
     assert!(!silk_svg.contains("M120.0000 56.5000\nL160.0000 56.5000"));
 }
 
+/// KiCad clears a silkscreen by drawing the mask openings in clear polarity
+/// (`%LPC*%`) after it. Two resistors on the front have four pads.
+#[test]
+#[ignore = "requires kicad-cli; run via e2e workflow"]
+fn subtract_soldermask_clears_the_silkscreen_over_the_pads() {
+    let kicad_cli = find_kicad_cli().expect("kicad-cli not found — set KICAD_CLI");
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+    let dir = tempfile::tempdir().unwrap();
+    // With KiCad's own setting saved in the board: `kicad-cli` ignores it.
+    let saved = std::fs::read_to_string(fixture).unwrap();
+    let ticked = saved.replace("(subtractmaskfromsilk no)", "(subtractmaskfromsilk yes)");
+    assert_ne!(ticked, saved);
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::write(&board, ticked).unwrap();
+    let mut mcp = Mcp::spawn(&kicad_cli);
+    mcp.load("pcb_export");
+    let mut plot = |subtract: bool| {
+        let out = dir.path().join(subtract.to_string());
+        let exported = body(&mcp.tool(
+            "export_gerber",
+            json!({
+                "board": board,
+                "output_dir": out,
+                "layers": ["F.Cu", "F.SilkS"],
+                "drill_file": false,
+                "subtract_soldermask": subtract
+            }),
+        ));
+        assert_eq!(exported["success"], true, "{exported}");
+        std::fs::read_to_string(out.join("board-F_Silkscreen.gto")).unwrap()
+    };
+    assert!(!plot(false).contains("%LPC*%"));
+    let cleared = plot(true);
+    let (_, openings) = cleared.split_once("%LPC*%").expect("no clear polarity");
+    assert_eq!(openings.matches("D03*").count(), 4, "{cleared}");
+}
+
 #[test]
 #[ignore = "requires kicad-cli; run via e2e workflow"]
 fn structural_scan_fixture_reloads_through_real_kicad() {
