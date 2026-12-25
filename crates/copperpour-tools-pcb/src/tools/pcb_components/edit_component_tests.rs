@@ -1071,6 +1071,58 @@ async fn kiid_disambiguates_duplicate_board_only_references_through_served_dispa
     assert_eq!(inspect_body["reference"], "REF**");
 }
 
+/// The report behind #1881: one footprint with an empty reference anywhere on
+/// the board refused the edit of every other one. It no longer does, an empty
+/// `reference` alone picks nothing, and its KIID reaches it.
+#[tokio::test]
+async fn an_unreferenced_footprint_does_not_block_edits_and_needs_its_kiid() {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("board.kicad_pcb");
+    std::fs::write(&board, "(kicad_pcb (version 20240108))").unwrap();
+    let (server, sent) = spawn_many(
+        &board,
+        vec![
+            c_0603_with("fp-logo", "", false),
+            c_0603_with("fp-c1", "C1", false),
+        ],
+        Kicad::Keeps,
+    );
+    let mut config = context(server.address().to_string()).config;
+    config.eager_toolsets = true;
+    let handler = crate::test_handler(config).await.unwrap();
+    let call = async |mut arguments: serde_json::Value| {
+        arguments["board"] = json!(board);
+        let result = crate::test_support::served_call(&handler, "edit_component", arguments).await;
+        (result.is_error, crate::test_support::result_json(&result))
+    };
+
+    let (is_error, body) = call(json!({ "reference": "C1" })).await;
+    assert!(!is_error, "{body}");
+    let (is_error, body) = call(json!({ "reference": "C1", "dnp": true })).await;
+    assert!(!is_error, "{body}");
+    assert_eq!(body["status"], "applied", "{body}");
+    assert_eq!(body["kiid"], "fp-c1", "{body}");
+    assert_eq!(body["changed"], json!(["dnp"]), "{body}");
+
+    for arguments in [
+        json!({ "reference": "" }),
+        json!({ "reference": "", "dnp": true }),
+    ] {
+        let (is_error, body) = call(arguments).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["message"], "Footprint '' not found", "{body}");
+        assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
+    }
+    assert_eq!(sent.lock().unwrap().updates.len(), 1);
+
+    let (is_error, body) =
+        call(json!({ "reference": "", "kiid": "fp-logo", "new_reference": "LOGO1" })).await;
+    assert!(!is_error, "{body}");
+    assert_eq!(body["status"], "applied", "{body}");
+    assert_eq!(body["kiid"], "fp-logo", "{body}");
+    assert_eq!(body["reference"], "LOGO1", "{body}");
+}
+
 #[tokio::test]
 async fn a_stale_kiid_or_mismatched_reference_is_refused_as_stale_target() {
     let before = c_0603_with("fp-1", "LOGO1", false);

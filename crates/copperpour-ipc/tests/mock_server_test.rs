@@ -2971,6 +2971,17 @@ fn footprint_delete_distinguishes_a_failed_second_lookup_from_absence() {
     }
 }
 
+/// The mock answers no `DeleteItems`: an empty reference is refused before one
+/// could pick the unreferenced footprint (#1881).
+#[test]
+fn an_empty_reference_does_not_delete_an_unreferenced_footprint() {
+    let mock = spawn_kicad_holding_items(vec![footprint_with_pads("", vec![])]);
+    let error = KiCadIpcClient::new(&mock.url)
+        .delete_footprint("")
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Footprint '' not found");
+}
+
 #[test]
 fn footprint_delete_preserves_kicads_inventory_rejection_without_sending_delete() {
     let commands = Arc::new(Mutex::new(Vec::new()));

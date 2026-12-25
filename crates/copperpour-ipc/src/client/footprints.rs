@@ -552,16 +552,6 @@ impl KiCadIpcClient {
             )
         };
         let before = inventory().map_err(delete_inventory_refusal)?;
-        if before
-            .values()
-            .any(|fp| crate::builders::footprint_reference(fp).is_empty())
-        {
-            return Err(PreflightRefusal::new(
-                PreflightCause::CheckIncomplete,
-                "Footprint inventory has an unreadable reference; no delete was sent",
-            )
-            .into());
-        }
         let mut matches = before
             .iter()
             .filter(|(_, fp)| crate::builders::footprint_reference(fp) == reference);

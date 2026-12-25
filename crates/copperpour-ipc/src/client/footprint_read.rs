@@ -303,24 +303,17 @@ impl KiCadIpcClient {
         document: kiapi::common::types::DocumentSpecifier,
         reference: &str,
     ) -> Result<Option<Vec<IpcPad>>> {
-        let footprints = self
-            .read_footprint_inventory_in(document)
-            .map_err(|error| {
-                if error.downcast_ref::<ItemStatusError>().is_some() {
-                    let refusal = PreflightRefusal::check_incomplete(
-                        "Cannot read footprint inventory",
-                        &error,
-                    );
-                    return error.context(refusal);
-                }
-                error
-            })?;
+        let footprints = self.footprint_inventory_in(document).map_err(|error| {
+            if error.downcast_ref::<ItemStatusError>().is_some() {
+                let refusal =
+                    PreflightRefusal::check_incomplete("Cannot read footprint inventory", &error);
+                return error.context(refusal);
+            }
+            error
+        })?;
         let mut found = None;
         for fp in &footprints {
-            let footprint_reference = crate::builders::footprint_reference(fp);
-            // An empty reference designates no footprint, even if a caller
-            // requests it and the inventory contains an unreferenced footprint.
-            if footprint_reference.is_empty() || footprint_reference != reference {
+            if !crate::builders::footprint_is_named(fp, reference) {
                 continue;
             }
             if found.is_some() {
@@ -737,24 +730,11 @@ impl KiCadIpcClient {
         }
     }
 
+    /// Every placed footprint, decoded, refusing an inventory that cannot be
+    /// read in full. A footprint with an empty reference is part of a complete
+    /// inventory: KiCad lets a board hold one, so it must not stop a lookup of
+    /// another footprint (#1881).
     pub(super) fn footprint_inventory_in(
-        &self,
-        document: kiapi::common::types::DocumentSpecifier,
-    ) -> Result<Vec<kiapi::board::types::FootprintInstance>> {
-        let footprints = self.read_footprint_inventory_in(document)?;
-        if footprints
-            .iter()
-            .any(|fp| crate::builders::footprint_reference(fp).is_empty())
-        {
-            return Err(PreflightRefusal::check_failed(
-                "Cannot read footprint inventory: footprint has no readable reference",
-            )
-            .into());
-        }
-        Ok(footprints)
-    }
-
-    fn read_footprint_inventory_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
     ) -> Result<Vec<kiapi::board::types::FootprintInstance>> {
@@ -792,6 +772,8 @@ impl KiCadIpcClient {
         Ok(footprints)
     }
 
+    /// The one placed footprint named `reference`. An empty `reference` names
+    /// none, even when the board holds a footprint without one.
     pub(super) fn find_footprint_instance_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
@@ -800,7 +782,7 @@ impl KiCadIpcClient {
         let mut matches: Vec<_> = self
             .footprint_inventory_in(document)?
             .into_iter()
-            .filter(|footprint| crate::builders::footprint_reference(footprint) == reference)
+            .filter(|footprint| crate::builders::footprint_is_named(footprint, reference))
             .collect();
         match matches.len() {
             0 => Err(FootprintTargetError::Missing {

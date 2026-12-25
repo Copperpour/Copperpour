@@ -857,13 +857,6 @@ mod off_axis_rotation_tests {
                 "invalid_argument",
             ),
             (
-                vec![target.clone(), footprint("other-kiid", "", vec![])],
-                false,
-                types::ItemRequestStatus::IrsOk,
-                "unreadable reference",
-                "plan_blocked",
-            ),
-            (
                 vec![target.clone(), footprint("", "R2", vec![])],
                 false,
                 types::ItemRequestStatus::IrsOk,
@@ -953,6 +946,37 @@ mod off_axis_rotation_tests {
             }
             assert_eq!(std::fs::read(&board).unwrap(), original);
         }
+    }
+
+    /// A footprint with an empty reference neither blocks the delete of another
+    /// one nor is deleted with it (#1881).
+    #[tokio::test]
+    async fn served_delete_leaves_an_unreferenced_footprint_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("target.kicad_pcb");
+        std::fs::write(&board, "(kicad_pcb (version 20260206))").unwrap();
+        let unreferenced = footprint("logo-kiid", "", vec![]);
+        let store = Arc::new(Mutex::new(ItemStore {
+            items: vec![unreferenced.clone(), footprint("target-kiid", "R1", vec![])],
+            ..Default::default()
+        }));
+        let server = spawn_kicad_holding_items(&board, vec![], store.clone(), |_| {}, |_, _| None);
+        let handler = crate::test_handler(crate::tools::ServerConfig {
+            ipc_address: server.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        // The empty reference first: it must not pick the unreferenced one.
+        for (reference, is_error) in [("", true), ("R1", false)] {
+            let arguments = json!({ "board": board, "reference": reference });
+            let result =
+                crate::test_support::served_call(&handler, "delete_component", arguments).await;
+            let body = crate::test_support::result_json(&result);
+            assert_eq!(result.is_error, is_error, "{reference:?}: {body}");
+        }
+        assert_eq!(store.lock().unwrap().items, [unreferenced]);
     }
 
     /// The served tool's reply when KiCad answers the delete of the one `R1` it

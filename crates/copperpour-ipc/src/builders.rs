@@ -563,6 +563,15 @@ pub(crate) fn footprint_reference(
     field_text(footprint.reference_field.as_ref())
 }
 
+/// Whether `footprint` is the one `reference` names. An empty reference names
+/// no footprint, not even one whose own reference is empty.
+pub(crate) fn footprint_is_named(
+    footprint: &crate::proto::kiapi::board::types::FootprintInstance,
+    reference: &str,
+) -> bool {
+    !reference.is_empty() && footprint_reference(footprint) == reference
+}
+
 /// The fully-qualified message name a packed `Any` declares, without the
 /// `type.googleapis.com/` prefix.
 ///
