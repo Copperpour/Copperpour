@@ -57,6 +57,11 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                         "items": { "type": "string" },
                         "description": "Exact Gerber layers. Omit or pass [] to auto-select enabled copper, F/B.Mask, F/B.SilkS, and Edge.Cuts while excluding documentation layers."
                     },
+                    "subtract_soldermask": {
+                        "type": "boolean",
+                        "description": "Clear the silkscreen wherever the solder mask is open, so none prints on pads (KiCad's \"Subtract soldermask from silkscreen\"). Only the silkscreen files change. The setting saved in the board is not used",
+                        "default": false
+                    },
                     "position_side": {
                         "type": "string",
                         "enum": ["front", "back", "both"],
@@ -295,6 +300,7 @@ pub(crate) async fn build_package(
         Ok(layers) => layers,
         Err(error) => return Ok(Err(error)),
     };
+    let subtract_soldermask = args["subtract_soldermask"].as_bool().unwrap_or(false);
     let position_side = args["position_side"].as_str().unwrap_or("both");
     let position_units = args["position_units"].as_str().unwrap_or("mm");
     let jlcpcb_cpl_corrections_path = if args.get("jlcpcb_cpl_corrections_path").is_some() {
@@ -439,7 +445,15 @@ pub(crate) async fn build_package(
     tokio::fs::create_dir_all(&gerber_dir).await?;
     let gerber_layer_refs = gerber_layers.iter().map(String::as_str).collect::<Vec<_>>();
     let mut board_files = Vec::new();
-    match cli::export_gerber(cli_path, &export_board, &gerber_dir, &gerber_layer_refs).await {
+    match cli::export_gerber(
+        cli_path,
+        &export_board,
+        &gerber_dir,
+        &gerber_layer_refs,
+        subtract_soldermask,
+    )
+    .await
+    {
         Ok(gerber_files) => {
             gerbers_ok = true;
             board_files.extend(gerber_files.iter().cloned());
@@ -449,6 +463,7 @@ pub(crate) async fn build_package(
                 "type": "gerber",
                 "path": gerber_dir.to_str().unwrap_or(""),
                 "layers": gerber_layers.clone(),
+                "subtract_soldermask": subtract_soldermask,
                 "files": gerber_files.iter().map(|path| path.to_str().unwrap_or("")).collect::<Vec<_>>()
             }));
         }

@@ -245,7 +245,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                         "description": "Exact layer names to export. Omit or pass an empty array to auto-select enabled copper, F/B.Mask, F/B.SilkS, and Edge.Cuts. A name KiCad does not know or a layer the board does not have refuses the call.",
                         "items": { "type": "string" }
                     },
-                    "drill_file": { "type": "boolean", "description": "Also generate Excellon drill file", "default": true }
+                    "drill_file": { "type": "boolean", "description": "Also generate Excellon drill file", "default": true },
+                    "subtract_soldermask": { "type": "boolean", "description": "Clear the silkscreen wherever the solder mask is open, so none prints on pads (KiCad's \"Subtract soldermask from silkscreen\"). Only the silkscreen files change. The setting saved in the board is not used", "default": false }
                 },
                 "required": ["board", "output_dir"]
             }),
@@ -669,6 +670,7 @@ async fn handle_export_gerber(
     let board = get_path(args, "board")?;
     let output_dir = get_path(args, "output_dir")?;
     let drill = args["drill_file"].as_bool().unwrap_or(true);
+    let subtract_soldermask = args["subtract_soldermask"].as_bool().unwrap_or(false);
 
     let input = CliInput {
         path: &board,
@@ -685,7 +687,8 @@ async fn handle_export_gerber(
     tokio::fs::create_dir_all(&output_dir).await?;
 
     let cli = &ctx.config.kicad_cli;
-    let mut verified_files = cli::export_gerber(cli, &board, &output_dir, &layer_refs).await?;
+    let mut verified_files =
+        cli::export_gerber(cli, &board, &output_dir, &layer_refs, subtract_soldermask).await?;
 
     if drill {
         // kicad-cli also has a dedicated drill export. Its --output is a
@@ -718,6 +721,7 @@ async fn handle_export_gerber(
         "success": true,
         "output_dir": output_dir.to_str().unwrap_or(""),
         "layers": layers.names,
+        "subtract_soldermask": subtract_soldermask,
         "files": files
     });
     super::board_source::provenance(

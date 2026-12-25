@@ -2636,12 +2636,15 @@ fn write_fake_export_cli(dir: &Path) -> PathBuf {
          sub3=\"${3:-}\"\n\
          out=\"\"\n\
          layers=\"\"\n\
+         clear=\"\"\n\
          last=\"\"\n\
          while [ \"$#\" -gt 0 ]; do\n\
            if [ \"$1\" = \"--output\" ] || [ \"$1\" = \"-o\" ]; then\n\
              out=\"$2\"; shift 2\n\
            elif [ \"$1\" = \"--layers\" ]; then\n\
              layers=\"$2\"; shift 2\n\
+           elif [ \"$1\" = \"--subtract-soldermask\" ]; then\n\
+             clear='%LPC*%'; shift\n\
            else\n\
              last=\"$1\"; shift\n\
            fi\n\
@@ -2653,7 +2656,7 @@ fn write_fake_export_cli(dir: &Path) -> PathBuf {
              if [ -n \"$layers\" ]; then\n\
                IFS=','; for l in $layers; do\n\
                  safe=\"$(printf '%s' \"$l\" | tr '.' '_')\"\n\
-                 printf 'G04 fake gerber*\\nM02*\\n' > \"$out/${stem}-${safe}.gbr\"\n\
+                 printf 'G04 fake gerber*\\n%s\\nM02*\\n' \"$clear\" > \"$out/${stem}-${safe}.gbr\"\n\
                done\n\
              else\n\
                printf 'G04 fake gerber*\\nM02*\\n' > \"$out/${stem}-F_Cu.gbr\"\n\
@@ -3185,6 +3188,55 @@ async fn stage5_cli_export_and_render_tools_disclose_after_live_observation() {
             json!(true),
             "{tool}: {body}"
         );
+    }
+}
+
+/// `subtract_soldermask` reaches `kicad-cli` from both Gerber exports, and only
+/// when it is true.
+#[cfg(unix)]
+#[tokio::test]
+async fn subtract_soldermask_reaches_the_gerber_plot_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = fixture_board(dir.path());
+    let handler = McpHandler::new(ServerConfig {
+        kicad_cli: write_fake_export_cli(dir.path())
+            .to_string_lossy()
+            .into_owned(),
+        eager_toolsets: true,
+        ..ServerConfig::default()
+    })
+    .await
+    .expect("handler builds");
+    for (i, asked) in [None, Some(false), Some(true)].into_iter().enumerate() {
+        let subtracted = asked == Some(true);
+        for (tool, gerbers) in [
+            ("export_gerber", ""),
+            ("export_manufacturing_package", "gerbers"),
+        ] {
+            let out = dir.path().join(format!("{tool}-{i}"));
+            let mut args = json!({ "board": board, "output_dir": out });
+            if tool == "export_manufacturing_package" {
+                args["include_assembly"] = json!(false);
+            }
+            if let Some(asked) = asked {
+                args["subtract_soldermask"] = json!(asked);
+            }
+            let result = crate::test_support::served_call(&handler, tool, args).await;
+            assert!(!result.is_error, "{tool}: {result:?}");
+            let body = body_of(&result);
+            let reported = match body["files_generated"].as_array() {
+                Some(files) => {
+                    &files.iter().find(|f| f["type"] == "gerber").unwrap()["subtract_soldermask"]
+                }
+                None => &body["subtract_soldermask"],
+            };
+            assert_eq!(reported, subtracted, "{tool} {asked:?}: {body}");
+            let silk = out
+                .join(gerbers)
+                .join("board_source_divergence_kicad10-F_SilkS.gbr");
+            let plotted = std::fs::read_to_string(silk).unwrap();
+            assert_eq!(plotted.contains("%LPC*%"), subtracted, "{tool} {asked:?}");
+        }
     }
 }
 

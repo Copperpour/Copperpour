@@ -229,7 +229,7 @@ Use the individual tools when a package needs explicit layer, BOM, side, unit,
 or filename choices:
 
 ```
-export_gerber(board, output_dir, layers?, drill_file?)
+export_gerber(board, output_dir, layers?, drill_file?, subtract_soldermask?)
 export_bom(schematic, output, format?, fields?, group_by?, labels?, exclude_dnp?)
 export_position_file(board, output, format?, side?, units?)
 ```

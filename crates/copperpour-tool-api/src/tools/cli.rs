@@ -2490,23 +2490,35 @@ pub async fn export_netlist(
 
 /// Argument vector for Gerber export. KiCad's plural `gerbers` subcommand
 /// accepts the complete selection as one comma-separated `--layers` value.
-fn gerber_args<'a>(output_dir: &'a str, pcb: &'a str, layers_csv: &'a str) -> Vec<&'a str> {
+fn gerber_args<'a>(
+    output_dir: &'a str,
+    pcb: &'a str,
+    layers_csv: &'a str,
+    subtract_soldermask: bool,
+) -> Vec<&'a str> {
     let mut args = vec!["pcb", "export", "gerbers", "--output", output_dir];
     if !layers_csv.is_empty() {
         args.push("--layers");
         args.push(layers_csv);
     }
+    if subtract_soldermask {
+        args.push("--subtract-soldermask");
+    }
     args.push(pcb);
     args
 }
 
-/// KiCad 10: `pcb export gerbers --output <dir> [--layers <csv>] <input>`
-/// (PLURAL!)
+/// KiCad 10: `pcb export gerbers --output <dir> [--layers <csv>]
+/// [--subtract-soldermask] <input>` (PLURAL!)
+///
+/// KiCad ignores the plot settings saved in the board here, its own "Subtract
+/// soldermask from silkscreen" included, so `subtract_soldermask` alone decides.
 pub async fn export_gerber(
     cli: &str,
     pcb: &Path,
     output_dir: &Path,
     layers: &[&str],
+    subtract_soldermask: bool,
 ) -> Result<Vec<PathBuf>> {
     let staging = export_staging_dir(output_dir)?;
     let layers_csv = layers.join(",");
@@ -2514,6 +2526,7 @@ pub async fn export_gerber(
         staging.path().to_str().unwrap_or(""),
         pcb.to_str().unwrap_or(""),
         &layers_csv,
+        subtract_soldermask,
     );
     run_cli(cli, &args, long_timeout()).await?;
 
@@ -4531,6 +4544,7 @@ mod gerber_export_tests {
             "/out/gerbers",
             "/tmp/board.kicad_pcb",
             "F.Cu,In1.Cu,B.Cu,F.Mask,B.Mask,Edge.Cuts",
+            true,
         );
         let layers = args
             .iter()
@@ -4542,7 +4556,7 @@ mod gerber_export_tests {
 
     #[test]
     fn empty_layer_selection_keeps_the_flag_absent() {
-        let args = gerber_args("/out", "/tmp/board.kicad_pcb", "");
+        let args = gerber_args("/out", "/tmp/board.kicad_pcb", "", false);
         assert!(!args.contains(&"--layers"));
     }
 }
