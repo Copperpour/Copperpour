@@ -141,9 +141,9 @@ fn placed_pin_tip(
     }
 }
 
-pub async fn handle_batch_place_components(
+pub async fn handle_batch_place_components<F: crate::tools::ContextFlavor>(
     args: &serde_json::Value,
-    _ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &crate::tools::ToolContext<F>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let verbose = crate::tools::sch_components::wants_verbose(args);
@@ -164,7 +164,7 @@ pub async fn handle_batch_place_components(
         return Ok(error.into_tool_result());
     }
     // Built once: the lib-table parse is memoised across the whole batch.
-    let src = match crate::tools::library::KiCadSymbolSource::for_file(&sch_path) {
+    let src = match crate::tools::library::KiCadSymbolSource::for_placement::<F>(&sch_path) {
         Ok(source) => source,
         Err(error) => return Ok(error.into_tool_result()),
     };

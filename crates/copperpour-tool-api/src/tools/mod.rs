@@ -4332,13 +4332,38 @@ mod kicad_config_dir_tests {
 
 // ─── lib_symbols embedding ──────────────────────────────────────────────────
 
+/// The refusal of a library that cannot build a symbol.
+pub fn symbol_refusal_result(
+    refusal: copperpour_schematic_editor::library::SymbolRefusal,
+    operation: &str,
+) -> CallToolResult {
+    use crate::mcp::error::ToolErrorKind;
+    use copperpour_schematic_editor::library::RefusalCause;
+    let kind = match refusal.cause {
+        RefusalCause::NoFile(path) => ToolErrorKind::file_not_found(path),
+        RefusalCause::Malformed { path, reason } => ToolErrorKind::MalformedFile {
+            path: path.display().to_string(),
+            reason,
+        },
+        RefusalCause::Blocked => ToolErrorKind::PlanBlocked {
+            operation: operation.to_owned(),
+            reasons: vec![refusal.message.clone()],
+        },
+    };
+    CallToolResult::error_kind(kind, refusal.message)
+}
+
 /// Refuse the requested edit when the symbol could not be resolved or embedded.
-/// The preparation helpers do not establish which prerequisite failed.
+/// The preparation helpers do not establish which prerequisite failed, except
+/// for a library that builds its symbols, which says why.
 pub fn lib_symbol_not_found_error(
     lib_id: &str,
     src: &dyn copperpour_schematic_editor::library::SymbolLibrarySource,
     operation: &str,
 ) -> CallToolResult {
+    if let Some(Err(refusal)) = src.built_symbol(lib_id) {
+        return symbol_refusal_result(refusal, operation);
+    }
     let library = lib_id.split(':').next().unwrap_or(lib_id);
     let mut message =
         format!("Could not resolve or prepare library symbol '{lib_id}' from library '{library}'.");
@@ -4369,6 +4394,9 @@ pub fn lib_symbol_not_found_message(
     lib_id: &str,
     src: &dyn copperpour_schematic_editor::library::SymbolLibrarySource,
 ) -> String {
+    if let Some(Err(refusal)) = src.built_symbol(lib_id) {
+        return refusal.message;
+    }
     let library = lib_id.split(':').next().unwrap_or(lib_id);
     let exists = copperpour_schematic_editor::library::library_exists(library, src);
     let mut msg = if let Some(reason) = src.unavailable(library).filter(|_| !exists) {

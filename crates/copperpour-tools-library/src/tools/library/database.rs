@@ -5,12 +5,12 @@
 //! (`eeschema/sch_io/database/sch_io_database.cpp`, 10.0.8).
 
 use super::lib_tables::expand_lib_uri;
-use crate::mcp::error::ToolErrorKind;
-use crate::mcp::protocol::CallToolResult;
 use crate::tools::positioned_property;
 use copperpour_schematic_editor::Property;
 use copperpour_schematic_editor::library::{
-    FieldJustify, SymbolLibrarySource, resolve_lib_symbol_flattened_node, resolve_lib_symbol_node,
+    FieldJustify, RefusalCause as Cause, SymbolLibrarySource, SymbolRefusal as DatabaseRefusal,
+    VersionedSymbol, flatten_lib_symbol, resolve_lib_symbol_flattened_node,
+    resolve_lib_symbol_node,
 };
 use copperpour_schematic_editor::sexp::{SexpNode, atom, qstr, tagged};
 use copperpour_tool_api::tools::dblib::{DatabaseRow, DbLibConnection, DbLibProvider};
@@ -105,51 +105,16 @@ struct Properties {
 struct Field {
     column: String,
     name: String,
+    visible_on_add: bool,
+    show_name: bool,
+    /// Keep how the library symbol shows the field.
+    inherit_properties: bool,
 }
 
-/// Why a database library cannot be used.
-#[derive(Debug)]
-pub(super) struct DatabaseRefusal {
-    cause: Cause,
-    message: String,
-}
-
-#[derive(Debug)]
-enum Cause {
-    /// The `.kicad_dbl` file is missing or cannot be read, or the database
-    /// file it names is missing, whose own path can hold a password.
-    NoFile(PathBuf),
-    /// The `.kicad_dbl` file is not one KiCad would read.
-    Malformed { path: PathBuf, reason: String },
-    /// The database cannot be reached or read, or lacks something it names.
-    Blocked,
-}
-
-impl DatabaseRefusal {
-    fn blocked(message: String) -> Self {
-        Self {
-            cause: Cause::Blocked,
-            message,
-        }
-    }
-
-    pub(super) fn message(&self) -> &str {
-        &self.message
-    }
-
-    pub(super) fn into_result(self, operation: &str) -> CallToolResult {
-        let kind = match self.cause {
-            Cause::NoFile(path) => ToolErrorKind::file_not_found(path),
-            Cause::Malformed { path, reason } => ToolErrorKind::MalformedFile {
-                path: path.display().to_string(),
-                reason,
-            },
-            Cause::Blocked => ToolErrorKind::PlanBlocked {
-                operation: operation.to_owned(),
-                reasons: vec![self.message.clone()],
-            },
-        };
-        CallToolResult::error_kind(kind, self.message)
+fn blocked(message: String) -> DatabaseRefusal {
+    DatabaseRefusal {
+        cause: Cause::Blocked,
+        message,
     }
 }
 
@@ -221,10 +186,10 @@ impl DatabaseLibrary {
                 file.display()
             ),
         };
-        let database = sqlite_file(&settings.source, &file, project_dir)
+        let (database, native) = sqlite_file(&settings.source, &file, project_dir)
             .map_err(|reason| unusable(Cause::Blocked, reason))?;
         let connection = provider
-            .open(&database)
+            .open(&database, native)
             .map_err(|error| match error.kind() {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => unusable(
                     Cause::NoFile(file.clone()),
@@ -252,19 +217,19 @@ impl DatabaseLibrary {
     }
 
     fn query_error(&self, table: &Table, error: &str) -> DatabaseRefusal {
-        DatabaseRefusal::blocked(format!(
+        blocked(format!(
             "Database library '{}' cannot be used: reading its table '{}' failed: {error}.",
             self.nickname, table.table
         ))
     }
 
-    /// The symbol `name` (`<library>/<key>`), flattened, or `None` when no
-    /// table has that key. `symbols` resolves the library symbol its row names.
+    /// The symbol `name` (`<library>/<key>`), flattened. `symbols` resolves the
+    /// library symbol its row names.
     pub(super) fn symbol(
         &self,
         name: &str,
         symbols: &dyn SymbolLibrarySource,
-    ) -> Result<Option<SexpNode>, DatabaseRefusal> {
+    ) -> Result<Option<VersionedSymbol>, DatabaseRefusal> {
         // Of two tables with the key, KiCad uses the later one.
         for table in self.settings.libraries.iter().rev() {
             let Some(key) = name.strip_prefix(&self.prefix(table)) else {
@@ -280,8 +245,8 @@ impl DatabaseLibrary {
                 return Err(self.query_error(table, &format!("it has no column '{column}'")));
             }
             let base_id = row.get(&table.symbols).map_or("", String::as_str);
-            let Some(base) = resolve_lib_symbol_flattened_node(base_id, symbols) else {
-                return Err(DatabaseRefusal::blocked(format!(
+            let Some((version, base)) = flatten_lib_symbol(base_id, symbols) else {
+                return Err(blocked(format!(
                     "Database symbol '{}:{name}' cannot be built: its row names the library \
                      symbol '{base_id}' (column '{}'), which the symbol library tables do not \
                      resolve.",
@@ -292,14 +257,8 @@ impl DatabaseLibrary {
             let parent = resolve_lib_symbol_node(base_id, symbols)
                 .and_then(|base| base.get_value("extends").map(str::to_owned))
                 .and_then(|parent| resolve_lib_symbol_flattened_node(&parent, symbols));
-            return Ok(Some(symbol_from_row(
-                base,
-                base_name,
-                parent.as_ref(),
-                name,
-                table,
-                &row,
-            )));
+            let symbol = symbol_from_row(base, base_name, parent.as_ref(), name, table, &row);
+            return Ok(Some((version, symbol)));
         }
         Ok(None)
     }
@@ -358,20 +317,56 @@ impl DatabaseLibrary {
     }
 }
 
+/// What a caller is told of a symbol no row has.
+pub(super) fn no_such_symbol(name: &str, library: &str) -> String {
+    format!(
+        "Symbol '{name}' not found in database library '{library}': no row has that key. \
+         search_symbols lists its symbols"
+    )
+}
+
+/// The symbol `lib_id` of the database library `row`, as a sheet embeds it.
+pub(super) fn embedded_symbol(
+    lib_id: &str,
+    row: &serde_json::Value,
+    project_dir: Option<&Path>,
+    symbols: &dyn SymbolLibrarySource,
+    provider: &dyn DbLibProvider,
+) -> Result<VersionedSymbol, DatabaseRefusal> {
+    let (library, name) = lib_id.split_once(':').unwrap_or_default();
+    let legal = legal_name(name);
+    if legal != name {
+        // A lookup takes the key as the table has it; KiCad reads no such name
+        // from a sheet.
+        return Err(blocked(format!(
+            "Symbol '{name}' cannot be placed: a symbol's name cannot hold a character of its \
+             key. Use '{library}:{legal}', the name KiCad gives it"
+        )));
+    }
+    let symbol = DatabaseLibrary::open(row, project_dir, provider)?.symbol(name, symbols)?;
+    let (version, mut symbol) = symbol.ok_or_else(|| blocked(no_such_symbol(name, library)))?;
+    if let SexpNode::List(children) = &mut symbol {
+        children[1] = qstr(lib_id);
+    }
+    Ok((version, symbol))
+}
+
 /// A key as it stands in a symbol's name (`LIB_ID::FixIllegalChars`).
 fn legal_name(key: &str) -> String {
     key.replace([':', '\t', '\n', '\r', '\\', '<', '>', '"'], "_")
 }
 
-/// The SQLite file `source` names, for the `.kicad_dbl` at `file`.
+/// The SQLite file `source` names, for the `.kicad_dbl` at `file`, and whether
+/// KiCad 11 reads it itself instead of through ODBC.
 fn sqlite_file(
     source: &Source,
     file: &Path,
     project_dir: Option<&Path>,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, bool), String> {
     let folder = file.parent().unwrap_or(Path::new("")).to_string_lossy();
     if source.r#type == "sqlite" {
-        return database_path(&source.path.replace("${CWD}", &folder), project_dir);
+        let database = database_path(&source.path.replace("${CWD}", &folder), project_dir)?;
+        return Ok((database, true));
     }
     if source.connection_string.is_empty() {
         return Err(
@@ -402,7 +397,7 @@ fn sqlite_file(
     let Some(database) = option("Database") else {
         return Err("its connection_string names no Database file".to_owned());
     };
-    database_path(database, project_dir)
+    Ok((database_path(database, project_dir)?, false))
 }
 
 /// The absolute path of the database file `database`.
@@ -473,7 +468,7 @@ fn symbol_from_row(
         .filter(|footprint| !footprint.is_empty())
         .collect();
     if let Some(first) = footprints.first() {
-        set_field(&mut symbol, "Footprint", first);
+        set_field(&mut symbol, "Footprint", first, None);
     }
     // The filters replace the library symbol's; a space separates two of them.
     let filters: Vec<String> = footprints
@@ -484,7 +479,7 @@ fn symbol_from_row(
         .collect();
     set_or_remove(&mut symbol, "ki_fp_filters", &filters.join(" "));
     if let Some(description) = mapped(&table.properties.description) {
-        set_field(&mut symbol, "Description", description);
+        set_field(&mut symbol, "Description", description, None);
     }
     if let Some(keywords) = mapped(&table.properties.keywords) {
         set_or_remove(&mut symbol, "ki_keywords", keywords);
@@ -523,7 +518,7 @@ fn symbol_from_row(
         if field.name == "Footprint" && field.column == table.footprints {
             continue;
         }
-        set_field(&mut symbol, &field.name, value);
+        set_field(&mut symbol, &field.name, value, Some(field));
     }
     for name in INHERITED {
         // A filters column that is there, even with an empty cell, replaces the
@@ -580,15 +575,20 @@ fn field_index(symbol: &[SexpNode], name: &str) -> Option<usize> {
 }
 
 /// Set the field `name`, adding it, hidden, before the units when the symbol
-/// lacks it.
-fn set_field(symbol: &mut Vec<SexpNode>, name: &str, value: &str) {
+/// lacks it. `mapping` says whether the field and its name are shown, unless
+/// it keeps what the symbol's own field does.
+fn set_field(symbol: &mut Vec<SexpNode>, name: &str, value: &str, mapping: Option<&Field>) {
     let at = field_index(symbol, name);
-    let mut property = at
-        .and_then(|at| Property::from_sexp(&symbol[at]))
-        .unwrap_or_else(|| {
-            positioned_property(name, value, 0.0, 0.0, 0.0, true, FieldJustify::default())
-        });
+    let own = at.and_then(|at| Property::from_sexp(&symbol[at]));
+    let shown = mapping.filter(|mapping| own.is_none() || !mapping.inherit_properties);
+    let mut property = own.unwrap_or_else(|| {
+        positioned_property(name, value, 0.0, 0.0, 0.0, true, FieldJustify::default())
+    });
     value.clone_into(&mut property.value);
+    if let Some(mapping) = shown {
+        property.set_hidden(!mapping.visible_on_add);
+        property.set_name_shown(mapping.show_name);
+    }
     match at {
         Some(at) => symbol[at] = property.to_sexp(),
         None => insert_before_units(symbol, property.to_sexp()),
@@ -606,7 +606,7 @@ fn insert_before_units(symbol: &mut Vec<SexpNode>, property: SexpNode) {
 /// [`set_field`] for a `ki_` property, which KiCad leaves out when empty.
 fn set_or_remove(symbol: &mut Vec<SexpNode>, name: &str, value: &str) {
     if !value.is_empty() {
-        set_field(symbol, name, value);
+        set_field(symbol, name, value, None);
     } else if let Some(at) = field_index(symbol, name) {
         symbol.remove(at);
     }
@@ -686,5 +686,31 @@ mod tests {
             !built.iter().any(|(name, _)| name == "ki_fp_filters"),
             "{built:?}"
         );
+    }
+
+    /// A mapped field and its name are shown as the mapping says, unless it
+    /// inherits that and the library symbol has the field.
+    #[test]
+    fn a_mapping_shows_a_field_as_kicad_does() {
+        let shown = |inherit: bool, field: &str| {
+            let mapping: Field = serde_json::from_value(serde_json::json!({
+                "column": "C", "name": field, "visible_on_add": true, "show_name": true,
+                "inherit_properties": inherit,
+            }))
+            .unwrap();
+            let SexpNode::List(mut symbol) =
+                parse(r#"(symbol "R" (property "Own" "" (at 0 0 0) (hide yes)))"#).unwrap()
+            else {
+                unreachable!()
+            };
+            set_field(&mut symbol, field, "text", Some(&mapping));
+            let field = &symbol[field_index(&symbol, field).unwrap()];
+            let field = Property::from_sexp(field).unwrap();
+            assert_eq!(field.value, "text");
+            (!field.is_hidden(), field.shows_name())
+        };
+        assert_eq!(shown(false, "Own"), (true, true));
+        assert_eq!(shown(true, "Own"), (false, false));
+        assert_eq!(shown(true, "New"), (true, true));
     }
 }

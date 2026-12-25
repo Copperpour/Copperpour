@@ -82,7 +82,8 @@ search the active libraries when the required part is absent or package-specific
 1. Search the library first: use `search_symbols` to find the correct `lib_id`. No match
    does not prove a symbol does not exist: hidden libraries are left out
    (`list_symbol_libraries` shows `hidden`), and unreadable database libraries appear in
-   `warnings`. Database-library (`.kicad_dbl`) symbols can be looked up, not placed yet.
+   `warnings`. SQLite database-library (`.kicad_dbl`) symbols can be looked up and placed
+   (except with `add_power_symbol`).
 2. Get pin info: use `get_symbol_info` to see pin names, numbers, and positions
    (its y points up; see [Pin positions](#pin-positions-library-and-sheet))
 3. Place on the 1.27mm grid (KiCAD default schematic grid)

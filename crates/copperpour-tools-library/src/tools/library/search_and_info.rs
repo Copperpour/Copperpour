@@ -1,6 +1,6 @@
 //! Library symbol, footprint, and 3D model listing, search, and inspection tools.
 
-use super::database::{DatabaseLibrary, is_database};
+use super::database::{DatabaseLibrary, is_database, no_such_symbol};
 use super::lib_tables::{
     KiCadSymbolSource, expand_lib_uri, global_fp_lib_table, global_sym_lib_table, is_lib_id,
     resolve_footprint_path, searched_libraries,
@@ -590,7 +590,7 @@ fn search_databases(
         let names = DatabaseLibrary::open(lib, project_dir, provider)
             .and_then(|database| database.search(query, limit.saturating_add(1)))
             .unwrap_or_else(|refusal| {
-                warnings.push(refusal.message().to_owned());
+                warnings.push(refusal.message);
                 Vec::new()
             });
         let found = names.iter().map(|name| symbol_hit(nickname, name));
@@ -1300,17 +1300,11 @@ fn database_symbol_info(
         .and_then(|database| database.symbol(sym_name, tables));
     let library = row["nickname"].as_str().unwrap_or_default();
     let symbol = match symbol {
-        Ok(Some(symbol)) => symbol,
+        Ok(Some((_, symbol))) => symbol,
         Ok(None) => {
-            return crate::tools::invalid_arg(
-                "lib_id",
-                format!(
-                    "Symbol '{sym_name}' not found in database library '{library}': no row has \
-                     that key. search_symbols lists its symbols"
-                ),
-            );
+            return crate::tools::invalid_arg("lib_id", no_such_symbol(sym_name, library));
         }
-        Err(refusal) => return refusal.into_result("get_symbol_info"),
+        Err(refusal) => return crate::tools::symbol_refusal_result(refusal, "get_symbol_info"),
     };
     let content = format!(
         "(kicad_symbol_lib (version 20251024) {})",

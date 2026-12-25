@@ -20,7 +20,7 @@ use crate::tools::{
     ReembedOutcome, ToolContext, find_all_symbol_instance_blocks, get_path, lib_symbol_name,
     opt_u32, reembed_lib_symbols, require_array, require_str,
 };
-use copperpour_schematic_editor as cse;
+use copperpour_schematic_editor::{self as cse, library::SymbolLibrarySource};
 use copperpour_sexp::{
     SchematicCommand, parse_sexp,
     schematic::{extract_symbol_instances, read_schematic},
@@ -282,9 +282,9 @@ pub(super) async fn handle_group_components(
     })))
 }
 
-pub(super) async fn handle_update_symbols_from_library(
+pub(super) async fn handle_update_symbols_from_library<F: crate::tools::ContextFlavor>(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext<F>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let only: Option<Vec<String>> = args["references"].as_array().map(|a| {
@@ -356,7 +356,7 @@ pub(super) async fn handle_update_symbols_from_library(
     let mut unchanged = Vec::new();
     let mut pins_moved = Vec::new();
     let mut errors = Vec::new();
-    let src = match crate::tools::library::KiCadSymbolSource::for_file(&sch_path) {
+    let src = match crate::tools::library::KiCadSymbolSource::for_placement::<F>(&sch_path) {
         Ok(source) => source,
         Err(error) => return Ok(error.into_tool_result()),
     };
@@ -369,11 +369,16 @@ pub(super) async fn handle_update_symbols_from_library(
                 "lib_id": lib_id,
                 "pins": pins,
             })),
-            ReembedOutcome::Unresolved => errors.push(format!(
-                "'{}' no longer resolves in any registered library — the \
-                 embedded copy is left as it is",
-                lib_id
-            )),
+            ReembedOutcome::Unresolved => errors.push(match src.built_symbol(lib_id) {
+                Some(Err(refusal)) => format!(
+                    "'{lib_id}' was not updated, and the embedded copy is left as it is: {}",
+                    refusal.message
+                ),
+                _ => format!(
+                    "'{lib_id}' no longer resolves in any registered library — the \
+                     embedded copy is left as it is"
+                ),
+            }),
             // The pin guard has no old copy to compare against here. KiCad
             // draws such an instance without pins, so embedding orphans
             // nothing, but the new pins may land on wires drawn for another
@@ -593,9 +598,9 @@ fn set_property_at(prop: &mut cse::types::Property, x: f64, y: f64, rotation: f6
     true
 }
 
-pub(super) async fn handle_replace_component(
+pub(super) async fn handle_replace_component<F: crate::tools::ContextFlavor>(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext<F>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {
@@ -646,7 +651,7 @@ pub(super) async fn handle_replace_component(
         .map(|instance| instance.unit)
         .collect();
 
-    let src = match crate::tools::library::KiCadSymbolSource::for_file(&sch_path) {
+    let src = match crate::tools::library::KiCadSymbolSource::for_placement::<F>(&sch_path) {
         Ok(source) => source,
         Err(error) => return Ok(error.into_tool_result()),
     };
