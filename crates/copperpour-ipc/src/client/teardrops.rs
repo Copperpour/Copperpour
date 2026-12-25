@@ -348,7 +348,7 @@ impl KiCadIpcClient {
             );
         }
         let response: kiapi::common::commands::GetItemsResponse = unpack_any(&any)?;
-        ensure_item_request_ok(response.status, "teardrop item retrieval")?;
+        ensure_item_read_ok(response.status, "teardrop item retrieval")?;
         Ok((any, response.items))
     }
 

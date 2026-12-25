@@ -113,6 +113,19 @@ fn command_name(type_name: &str) -> &str {
     type_name.rsplit('.').next().unwrap_or(type_name)
 }
 
+/// Whether `command`, a short name, leaves the board as it is.
+pub(super) fn is_read_command(command: &str) -> bool {
+    command.starts_with("Get")
+        || matches!(
+            command,
+            "Ping"
+                | "SaveDocumentToString"
+                | "CheckPadstackPresenceOnLayers"
+                // Writes a file and leaves the board as it is.
+                | "RunBoardJobExportSpecctraDsn"
+        )
+}
+
 #[derive(Clone)]
 pub(super) struct BoundBoardTarget {
     pub(super) requested: PathBuf,
@@ -301,15 +314,7 @@ impl KiCadIpcClient {
             })
         })?;
         let command_kind = command_name(type_name);
-        let read = command_kind.starts_with("Get")
-            || matches!(
-                command_kind,
-                "Ping"
-                    | "SaveDocumentToString"
-                    | "CheckPadstackPresenceOnLayers"
-                    // Writes a file and leaves the board as it is.
-                    | "RunBoardJobExportSpecctraDsn"
-            );
+        let read = is_read_command(command_kind);
         let mut staged_pending = None;
         if matches!(request_guard, gate::RequestGuard::Active(_)) {
             if let Some(pending) = gate.pending() {

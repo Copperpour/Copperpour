@@ -750,7 +750,7 @@ impl KiCadIpcClient {
         .map_err(|error| {
             PreflightRefusal::check_failed(format!("Cannot read footprint inventory: {error:#}"))
         })?;
-        ensure_item_request_ok(inventory.status, "item retrieval")?;
+        ensure_item_read_ok(inventory.status, "item retrieval")?;
         let mut footprints = Vec::with_capacity(inventory.items.len());
         for item in inventory.items {
             let footprint = (|| -> Result<_> {

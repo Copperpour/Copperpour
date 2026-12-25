@@ -242,13 +242,13 @@ where
             ))
         }
         LiveBoard::Rejected { message, status } => {
-            let what_failed = if status.is_some() {
-                format!(
-                    "KiCAD rejected the {what} over IPC: {message}. The board file was not modified — KiCAD is reachable and may hold this board open"
-                )
+            let text = if status.is_some() {
+                kicad_rejection_message(what, &message)
             } else {
                 format!(
-                    "The live {what} failed: {message}. The board file was not modified — KiCad may hold this board open"
+                    "The live {what} failed: {message}. The board file was not modified — KiCad \
+                     may hold this board open, so editing the file directly could be silently \
+                     overwritten."
                 )
             };
             let recovery = crate::tools::ipc_recovery::for_ipc_failure(
@@ -259,9 +259,7 @@ where
             );
             BoardWrite::Refused(CallToolResult::error_kind_with_recovery(
                 ToolErrorKind::HandlerError { reason: message },
-                format!(
-                    "{what_failed}, so editing the file directly could be silently overwritten."
-                ),
+                text,
                 recovery,
             ))
         }
@@ -297,6 +295,45 @@ where
             ipc_unreachable,
         } => BoardWrite::Refused(lost_board_refusal(board_path, situation, ipc_unreachable)),
     })
+}
+
+fn kicad_rejection_message(what: &str, message: &str) -> String {
+    format!(
+        "KiCAD rejected the {what} over IPC: {message}. The board file was not modified — KiCAD is \
+         reachable and may hold this board open, so editing the file directly could be silently \
+         overwritten."
+    )
+}
+
+/// The result for `error` from `tool`'s write, when KiCad refused its batch
+/// and dropped the commit: `plan_blocked`, with nothing applied, worded as the
+/// gate words KiCad's rejection of `what`. Any other error is handed back.
+pub(crate) fn refused_commit_result(
+    tool: &str,
+    what: &str,
+    error: anyhow::Error,
+) -> anyhow::Result<CallToolResult> {
+    let Some(status) = copperpour_ipc::client::dropped_commit_refusal(&error) else {
+        return Err(error);
+    };
+    let message = format!("{error:#}");
+    let recovery = crate::tools::ipc_recovery::for_refused_footprint_write(
+        &copperpour_ipc::IpcFailure::Rejected {
+            message: message.clone(),
+            status: Some(status.to_string()),
+        },
+        format!("KiCad refused the {what}, and none of it was kept."),
+        "Address KiCad's reason before retrying.",
+        "List the live board's footprints and correct the request for KiCad's reason.",
+    );
+    Ok(CallToolResult::error_kind_with_recovery(
+        ToolErrorKind::PlanBlocked {
+            operation: tool.to_string(),
+            reasons: vec![message.clone()],
+        },
+        kicad_rejection_message(what, &message),
+        recovery,
+    ))
 }
 
 /// The result for a refusal Copperpour made inside a live write, before

@@ -1090,10 +1090,12 @@ where
     Ok(result.map_err(classify_ipc_error))
 }
 
-/// Keep unexpected replies reportable without claiming a safe refusal.
+/// Keep unexpected replies and unconfirmed commits reportable without claiming a safe refusal.
 /// Apply the capture policy on the serving task, not its blocking worker.
 pub fn classify_ipc_error(error: anyhow::Error) -> copperpour_ipc::IpcFailure {
-    if error.is::<copperpour_ipc::client::UnexpectedCommitReply>() {
+    if error.is::<copperpour_ipc::client::UnexpectedCommitReply>()
+        || error.is::<copperpour_ipc::client::UnconfirmedCommit>()
+    {
         crate::mcp::handler::ToolFailureCapture::ReportUncertain.apply_to_current_call();
     }
     copperpour_ipc::IpcFailure::from_error(error)
