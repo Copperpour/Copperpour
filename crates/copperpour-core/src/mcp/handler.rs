@@ -4197,6 +4197,7 @@ mod component_properties_dispatch_tests {
             "mirror_x": false,
             "mirror_y": false,
             "dnp": false,
+            "uuid": R1_UUID,
             "properties": {
                 "Reference": "R1",
                 "Value": "10k",
@@ -4225,7 +4226,6 @@ mod component_properties_dispatch_tests {
         )
         .await;
         let mut expected = r1_row();
-        expected["uuid"] = json!(R1_UUID);
         expected["unit_count"] = json!(1);
         expected["units"] = json!([{
             "unit": 1,

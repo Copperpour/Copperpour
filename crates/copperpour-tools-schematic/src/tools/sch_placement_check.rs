@@ -308,6 +308,7 @@ fn check_placement(path: &Path, pairs: &[AlignmentPair]) -> Result<Value, CallTo
     overlaps.extend(own_fields.findings);
     let notes = super::sch_analysis::note_findings(&tree, &wires);
     overlaps.extend(notes.findings);
+    overlaps.extend(super::sch_analysis::wire_pin_findings(&tree, &wires));
     Ok(json!({
         "schematic": path,
         "source": "saved",

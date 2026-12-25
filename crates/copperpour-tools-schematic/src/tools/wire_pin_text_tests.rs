@@ -14,7 +14,7 @@ const X1_SHEET: &str =
 
 /// Call a `sch_readability` tool on a temporary copy of `source` through the
 /// served `tools/call` path, and check that the call left the file as it was.
-async fn served(tool: &str, source: &str, mut arguments: Value) -> Value {
+pub(super) async fn served(tool: &str, source: &str, mut arguments: Value) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sheet.kicad_sch");
     std::fs::write(&path, source).unwrap();

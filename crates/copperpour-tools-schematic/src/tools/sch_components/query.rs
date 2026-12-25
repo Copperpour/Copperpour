@@ -120,6 +120,7 @@ pub(super) async fn handle_list_schematic_components(
             let rotation = sym.at.rotation.unwrap_or(0.0);
             let mirror = sym.mirror.as_deref().unwrap_or("");
             json!({
+                "uuid": sym.uuid,
                 "reference": sym.reference().unwrap_or("?"),
                 "value": sym.value_str().unwrap_or(""),
                 "footprint": sym.footprint().unwrap_or(""),
