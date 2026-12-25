@@ -273,7 +273,7 @@ pub struct DrcViolation {
     pub items: Vec<ReportItem>,
     /// The comment stored with the project's DRC exclusion when KiCad reports
     /// the finding as excluded (`"excluded": true`, `include/rc_json_schema.h`),
-    /// which it does only when asked with `--severity-exclusions`; empty for a
+    /// which it does only when asked for them ([`ExcludedFindings`]); empty for a
     /// finding a custom rule of severity `exclusion` excludes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusion_comment: Option<String>,
@@ -1334,6 +1334,19 @@ fn parse_item_pos(item: &serde_json::Value) -> Option<ReportPos> {
 
 // ─── DRC ─────────────────────────────────────────────────────────────────────
 
+/// What a DRC report does with the findings the project's DRC exclusions, or a
+/// custom rule of severity `exclusion`, exclude. A reported one has an
+/// `exclusion_comment`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExcludedFindings {
+    /// Leaves them out, and says nothing of them: KiCad's own default.
+    Omit,
+    /// Reports them and no others.
+    Only,
+    /// Reports them among the others.
+    Include,
+}
+
 /// Run DRC on a PCB and return parsed violations.
 /// KiCAD 10: `pcb drc --output <path> --format json --schematic-parity
 /// [--refill-zones] <input>`
@@ -1377,7 +1390,11 @@ pub async fn run_drc_with(
         &checked_pcb,
         pcb,
         refill_zones,
-        excluded_only,
+        if excluded_only {
+            ExcludedFindings::Only
+        } else {
+            ExcludedFindings::Omit
+        },
         true,
     )
     .await?;
@@ -1410,12 +1427,21 @@ pub async fn run_drc_as_project(
     project_board: &Path,
     skip_creepage: bool,
 ) -> Result<DrcReport> {
-    run_drc_as_project_with(cli, candidate, project_board, skip_creepage, false, true).await
+    run_drc_as_project_with(
+        cli,
+        candidate,
+        project_board,
+        skip_creepage,
+        false,
+        ExcludedFindings::Omit,
+        true,
+    )
+    .await
 }
 
 /// [`run_drc_as_project`], with the candidate's zones refilled before the
 /// check when `refill_zones` is set (kicad-cli's `--refill-zones`, without
-/// `--save-board`), and without the schematic parity test when
+/// `--save-board`), with the excluded findings as `excluded` says, and without the schematic parity test when
 /// `schematic_parity` is not: the report's `schematic_parity` is then `None`
 /// with the reason, never an empty array read as a checked zero (#516).
 pub async fn run_drc_as_project_with(
@@ -1424,6 +1450,7 @@ pub async fn run_drc_as_project_with(
     project_board: &Path,
     skip_creepage: bool,
     refill_zones: bool,
+    excluded: ExcludedFindings,
     schematic_parity: bool,
 ) -> Result<DrcReport> {
     let rules = if skip_creepage {
@@ -1442,7 +1469,7 @@ pub async fn run_drc_as_project_with(
             &checked,
             project_board,
             refill_zones,
-            false,
+            excluded,
             schematic_parity,
         )
         .await?;
@@ -1456,6 +1483,7 @@ pub async fn run_drc_as_project_with(
         project_board,
         rules.as_deref(),
         refill_zones,
+        excluded,
         schematic_parity,
     )
     .await?;
@@ -1484,6 +1512,7 @@ async fn run_drc_in_copied_view(
     project_board: &Path,
     rules: Option<&str>,
     refill_zones: bool,
+    excluded: ExcludedFindings,
     schematic_parity: bool,
 ) -> Result<DrcReport> {
     let view = tempfile::Builder::new()
@@ -1518,7 +1547,7 @@ async fn run_drc_in_copied_view(
         &board,
         project_board,
         refill_zones,
-        false,
+        excluded,
         schematic_parity,
     )
     .await?;
@@ -1650,7 +1679,7 @@ async fn run_drc_checking(
     checked_pcb: &Path,
     parity_board: &Path,
     refill_zones: bool,
-    excluded_only: bool,
+    excluded: ExcludedFindings,
     schematic_parity: bool,
 ) -> Result<DrcReport> {
     let report_dir = tempfile::Builder::new()
@@ -1665,7 +1694,7 @@ async fn run_drc_checking(
                 .to_str()
                 .context("temporary DRC path is not UTF-8")?,
             refill_zones,
-            excluded_only,
+            excluded,
             schematic_parity,
             checked_pcb.to_str().context("board path is not UTF-8")?,
         );
@@ -1918,7 +1947,7 @@ pub fn strip_creepage_constraints(dru: &str) -> Option<String> {
 fn drc_args<'a>(
     out_path: &'a str,
     refill_zones: bool,
-    excluded_only: bool,
+    excluded: ExcludedFindings,
     schematic_parity: bool,
     pcb: &'a str,
 ) -> Vec<&'a str> {
@@ -1929,9 +1958,12 @@ fn drc_args<'a>(
     if refill_zones {
         args.push("--refill-zones");
     }
-    // Asked alone, it selects the excluded findings and drops every other one.
-    if excluded_only {
-        args.push("--severity-exclusions");
+    match excluded {
+        ExcludedFindings::Omit => {}
+        // Asked alone, it selects the excluded findings and drops every other one.
+        ExcludedFindings::Only => args.push("--severity-exclusions"),
+        // Errors and warnings, the default, and the excluded findings.
+        ExcludedFindings::Include => args.push("--severity-all"),
     }
     args.push(pcb);
     args
@@ -3444,11 +3476,16 @@ mod drc_parse_tests {
     /// this pins it at the argv level, where it disappeared.
     #[test]
     fn drc_always_asks_kicad_for_schematic_parity() {
-        for (refill, excluded_only) in [(false, false), (true, false), (false, true)] {
+        for (refill, excluded, severity) in [
+            (false, ExcludedFindings::Omit, None),
+            (true, ExcludedFindings::Omit, None),
+            (false, ExcludedFindings::Only, Some("--severity-exclusions")),
+            (true, ExcludedFindings::Include, Some("--severity-all")),
+        ] {
             let args = drc_args(
                 "/out/board.drc.json",
                 refill,
-                excluded_only,
+                excluded,
                 true,
                 "/in/board.kicad_pcb",
             );
@@ -3460,13 +3497,14 @@ mod drc_parse_tests {
             assert_eq!(args.last(), Some(&"/in/board.kicad_pcb"));
             assert!(flag < args.len() - 1);
             assert_eq!(args.contains(&"--refill-zones"), refill);
-            assert_eq!(args.contains(&"--severity-exclusions"), excluded_only);
+            let asked = args.iter().find(|arg| arg.starts_with("--severity"));
+            assert_eq!(asked.copied(), severity);
             assert_eq!(&args[..2], ["pcb", "drc"]);
         }
         let args = drc_args(
             "/out/board.drc.json",
             true,
-            false,
+            ExcludedFindings::Omit,
             false,
             "/in/board.kicad_pcb",
         );
@@ -5743,10 +5781,17 @@ mod copied_view_tests {
         let candidate = candidate(elsewhere.path());
         let cli = recording_cli(seen.path());
 
-        let report =
-            run_drc_in_copied_view(cli.to_str().unwrap(), &candidate, &board, None, true, false)
-                .await
-                .unwrap();
+        let report = run_drc_in_copied_view(
+            cli.to_str().unwrap(),
+            &candidate,
+            &board,
+            None,
+            true,
+            ExcludedFindings::Omit,
+            false,
+        )
+        .await
+        .unwrap();
 
         assert!(report.schematic_parity.is_none());
         assert!(
@@ -5789,12 +5834,21 @@ mod copied_view_tests {
         let cli = recording_cli(seen.path());
         let cli = cli.to_str().unwrap();
 
-        let report = run_drc_as_project_with(cli, &candidate, &board, false, true, false)
-            .await
-            .unwrap();
+        let report = run_drc_as_project_with(
+            cli,
+            &candidate,
+            &board,
+            false,
+            true,
+            ExcludedFindings::Include,
+            false,
+        )
+        .await
+        .unwrap();
         assert!(report.schematic_parity.is_none());
         let args = recorded_args(seen.path());
         assert!(args.iter().any(|arg| arg == "--refill-zones"), "{args:?}");
+        assert!(args.iter().any(|arg| arg == "--severity-all"), "{args:?}");
         assert!(
             !args.iter().any(|arg| arg == "--schematic-parity"),
             "{args:?}"
@@ -5850,9 +5904,17 @@ mod copied_view_tests {
         let cli = recording_cli(seen.path());
         let cli = cli.to_str().unwrap();
 
-        let report = run_drc_in_copied_view(cli, &candidate, &board, None, false, true)
-            .await
-            .unwrap();
+        let report = run_drc_in_copied_view(
+            cli,
+            &candidate,
+            &board,
+            None,
+            false,
+            ExcludedFindings::Omit,
+            true,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(report.schematic_parity.as_ref().map(Vec::len), Some(0));
         assert_eq!(report.schematic_parity_diagnostic, None);
@@ -5866,9 +5928,17 @@ mod copied_view_tests {
         assert!(!checked.parent().unwrap().exists(), "the copy is removed");
         assert_eq!(files(project_dir.path()), before);
 
-        run_drc_in_copied_view(cli, &candidate, &board, Some("(version 1)\n"), false, true)
-            .await
-            .unwrap();
+        run_drc_in_copied_view(
+            cli,
+            &candidate,
+            &board,
+            Some("(version 1)\n"),
+            false,
+            ExcludedFindings::Omit,
+            true,
+        )
+        .await
+        .unwrap();
         let view = files(&seen.path().join("view"));
         assert_eq!(view[Path::new("nested_pages.kicad_dru")], b"(version 1)\n");
         assert_eq!(files(project_dir.path()), before);
@@ -5948,6 +6018,7 @@ mod copied_view_tests {
                 &board,
                 None,
                 false,
+                ExcludedFindings::Omit,
                 true,
             )
             .await
@@ -6006,10 +6077,17 @@ mod copied_view_tests {
             "@exit /b 1\r\n",
         );
 
-        let report =
-            run_drc_in_copied_view(cli.to_str().unwrap(), &candidate, &board, None, false, true)
-                .await
-                .unwrap();
+        let report = run_drc_in_copied_view(
+            cli.to_str().unwrap(),
+            &candidate,
+            &board,
+            None,
+            false,
+            ExcludedFindings::Omit,
+            true,
+        )
+        .await
+        .unwrap();
 
         assert!(root.is_file());
         assert!(report.schematic_parity.is_none());
@@ -6045,10 +6123,17 @@ mod copied_view_tests {
             "@exit /b 1\r\n",
         );
 
-        let error =
-            run_drc_in_copied_view(cli.to_str().unwrap(), &candidate, &board, None, false, true)
-                .await
-                .unwrap_err();
+        let error = run_drc_in_copied_view(
+            cli.to_str().unwrap(),
+            &candidate,
+            &board,
+            None,
+            false,
+            ExcludedFindings::Omit,
+            true,
+        )
+        .await
+        .unwrap_err();
 
         assert!(format!("{error:#}").contains("exited with 3"), "{error:#}");
         let checked = PathBuf::from(std::fs::read_to_string(seen.path().join("board")).unwrap());

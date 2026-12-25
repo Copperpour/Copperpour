@@ -357,6 +357,8 @@ apply_copper(board, tracks?: [{start, end, width, layer, net}], vias?: [{positio
   `allow_copper_conflicts: true`. Only contact is checked: `drc: true` on the dry
   run checks the plan with KiCad's DRC on a copy of the board, and `drc.findings`
   lists each finding that names a planned item
+- `drc.open_nets` lists the plan's nets that would still be missing connections. An
+  empty list means they are finished only when `drc.open_nets_complete` is true
 - One undo step, and the board is not saved: `save_project` saves it
 - One commit plus a read-back, not an atomic transaction: KiCad can store an item
   on the net of the copper it touches. Such a batch is removed again and refused
