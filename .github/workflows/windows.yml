@@ -34,6 +34,9 @@ jobs:
       # Workaround for windows-latest image 20261207 dropping unzip (#1421).
       - uses: ./.github/actions/install-protoc-windows
       - uses: Swatinem/rust-cache@v2
+        with:
+          # PR caches push main's out of GitHub's 10 GB limit (#1887).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check
         run: cargo check --workspace --locked
       # ci.yml's Clippy job runs on Linux only, so code under #[cfg(windows)]
