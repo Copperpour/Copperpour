@@ -180,7 +180,8 @@ uncertain outcome, or behaves unexpectedly in the client or KiCad.
 - **`mutation_outcome_uncertain` (`operation`, `path`, `reason`):** The file
   at `path` may have been replaced or partially updated. Preserve the target
   and diagnostic, read back and inspect the file, and retry only unapplied
-  items once state is confirmed.
+  items once state is confirmed. From `mutate_editor_selection` no file
+  changed: read the selection with `get_editor_selection`, or `clear` it.
 
 ## Examples
 

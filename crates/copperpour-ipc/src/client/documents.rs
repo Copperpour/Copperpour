@@ -357,6 +357,17 @@ fn malformed_selected_object(
     })
 }
 
+/// Whether KiCad returned a selection holding an item Copperpour cannot decode.
+fn is_undecodable_selection(error: &anyhow::Error) -> bool {
+    IpcSelectionObservationError::from_error(error).is_some_and(|selection| {
+        matches!(
+            selection.kind,
+            IpcSelectionObservationErrorKind::UnsupportedObjectType
+                | IpcSelectionObservationErrorKind::MalformedSelectedObject
+        )
+    })
+}
+
 fn selection_kiids(observation: &IpcSelectionObservation) -> Vec<String> {
     let mut kiids = observation
         .selected_objects
@@ -811,6 +822,9 @@ impl KiCadIpcClient {
 
     /// Mutate one exact editor selection and prove the complete resulting set
     /// through a fresh typed `GetSelection` observation.
+    ///
+    /// Once the command was or may have been sent, a failure to prove its
+    /// result is [`IpcSelectionMutationErrorKind::OutcomeUncertain`].
     pub fn mutate_selection(
         &self,
         requested: &IpcEditorDocument,
@@ -864,36 +878,74 @@ impl KiCadIpcClient {
             _ => {}
         }
 
-        let before = self.observe_selection(requested)?;
+        let before = match self.observe_selection(requested) {
+            Ok(before) => Some(before),
+            // An empty readback proves a clear, whatever was selected before.
+            Err(error)
+                if operation == IpcSelectionMutation::Clear && is_undecodable_selection(&error) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        let before_kiids = before.as_ref().map(selection_kiids).unwrap_or_default();
+        let uncertain = |reason: String| {
+            selection_mutation_error(
+                operation,
+                requested_kiids,
+                before_kiids.clone(),
+                Vec::new(),
+                IpcSelectionMutationErrorKind::OutcomeUncertain,
+                &reason,
+            )
+        };
         let document = self.resolve_selection_document(requested)?;
         let items = kiids(requested_kiids);
-        let response = match operation {
+        let sent = match operation {
             IpcSelectionMutation::Clear => self.send_command(
                 &kiapi::common::commands::ClearSelection {
                     header: Some(header_for(document)),
                 },
                 "kiapi.common.commands.ClearSelection",
-            )?,
+            ),
             IpcSelectionMutation::Add => self.send_command(
                 &kiapi::common::commands::AddToSelection {
                     header: Some(header_for(document)),
                     items,
                 },
                 "kiapi.common.commands.AddToSelection",
-            )?,
+            ),
             IpcSelectionMutation::Remove => self.send_command(
                 &kiapi::common::commands::RemoveFromSelection {
                     header: Some(header_for(document)),
                     items,
                 },
                 "kiapi.common.commands.RemoveFromSelection",
-            )?,
+            ),
         };
+        let response = sent.map_err(|error| {
+            // A blocked command was never sent; a lost answer may hide a change.
+            match error.downcast_ref::<IpcOutcomeUnknown>() {
+                Some(unknown) if !error.is::<CommitBlocked>() => uncertain(format!(
+                    "KiCad's answer to {} was lost: {}",
+                    unknown.command, unknown.reason
+                )),
+                _ => error,
+            }
+        })?;
         let _: kiapi::common::commands::SelectionResponse =
-            unpack_required(response, "selection mutation")?;
-        let after = self.observe_selection(requested)?;
+            unpack_required(response, "selection mutation").map_err(|error| {
+                uncertain(format!(
+                    "KiCad accepted the change, but its answer is unusable: {error:#}"
+                ))
+            })?;
+        let after = self.observe_selection(requested).map_err(|error| {
+            uncertain(format!(
+                "KiCad accepted the change, but reading the selection back failed: {}",
+                IpcOutcomeUnknown::format_read_error(&error)
+            ))
+        })?;
 
-        let before_kiids = selection_kiids(&before);
         let after_kiids = selection_kiids(&after);
         let mut expected = before_kiids.iter().cloned().collect::<BTreeSet<_>>();
         match operation {
@@ -913,7 +965,11 @@ impl KiCadIpcClient {
                 before_kiids,
                 after_kiids,
                 IpcSelectionMutationErrorKind::ReadbackMismatch,
-                "post-operation GetSelection did not match the requested exact set transition",
+                if before.is_some() {
+                    "post-operation GetSelection did not match the requested exact set transition"
+                } else {
+                    "objects are still selected; the selection before the clear could not be read"
+                },
             ));
         }
 

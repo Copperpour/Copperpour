@@ -159,7 +159,8 @@ impl IpcSelectionMutation {
 pub struct IpcSelectionMutationResult {
     pub operation: IpcSelectionMutation,
     pub requested_kiids: Vec<String>,
-    pub before: IpcSelectionObservation,
+    /// `None` when a clear found a selection it could not decode.
+    pub before: Option<IpcSelectionObservation>,
     pub after: IpcSelectionObservation,
     pub evidence_source: String,
 }
@@ -168,10 +169,15 @@ pub struct IpcSelectionMutationResult {
 pub enum IpcSelectionMutationErrorKind {
     InvalidRequest,
     ReadbackMismatch,
+    /// The change was or may have been sent, and nothing proved its result.
+    OutcomeUncertain,
 }
 
-/// A semantic selection mutation was invalid or its observed result did not
-/// prove the requested change.
+/// A semantic selection mutation was invalid or its result did not prove the
+/// requested change.
+///
+/// `before_kiids` and `after_kiids` hold what was observed. An empty list can
+/// also mean that read did not happen or could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IpcSelectionMutationError {
     pub kind: IpcSelectionMutationErrorKind,

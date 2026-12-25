@@ -3627,6 +3627,195 @@ fn transport_success_without_the_requested_selection_change_is_a_mismatch() {
     assert_eq!(typed.after_kiids, ["a"]);
 }
 
+/// A selected item of a type no decoder arm knows.
+fn undecodable_item() -> prost_types::Any {
+    prost_types::Any {
+        type_url: "type.googleapis.com/kiapi.board.types.NotAKnownItem".to_string(),
+        value: Vec::new(),
+    }
+}
+
+/// Answers the first `GetSelection` with `before` and later ones with `after`,
+/// and each selection change with `change`. The second value lists the
+/// selection changes KiCad received.
+fn spawn_scripted_selection_mock(
+    before: kiapi::common::ApiResponse,
+    change: kiapi::common::ApiResponse,
+    after: kiapi::common::ApiResponse,
+) -> (MockKicad, Arc<Mutex<Vec<String>>>) {
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    let sent = changes.clone();
+    let reads = std::sync::atomic::AtomicUsize::new(0);
+    let mock = spawn_mock(move |request| {
+        let command = request.message.expect("command").type_url;
+        if command.ends_with("GetOpenDocuments") {
+            return Some(open_navigation_documents_response(vec![
+                navigation_board_document(),
+            ]));
+        }
+        if command.ends_with("GetSelection") {
+            let read = reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Some(if read == 0 {
+                before.clone()
+            } else {
+                after.clone()
+            });
+        }
+        let name = command.rsplit('.').next().unwrap().to_string();
+        sent.lock().unwrap().push(name);
+        Some(change.clone())
+    });
+    (mock, changes)
+}
+
+fn refused_response(code: kiapi::common::ApiStatusCode) -> kiapi::common::ApiResponse {
+    kiapi::common::ApiResponse {
+        status: Some(kiapi::common::ApiResponseStatus {
+            status: code as i32,
+            error_message: "refused by the mock".to_string(),
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_selection_change_that_cannot_be_read_back_has_an_uncertain_outcome() {
+    let empty = || selection_response(Vec::new());
+    let unreadable = || selection_response(vec![undecodable_item()]);
+    let add = || (IpcSelectionMutation::Add, vec!["b".to_string()]);
+    let cases = [
+        (add(), empty(), unreadable(), "NotAKnownItem"),
+        (
+            add(),
+            empty(),
+            refused_response(kiapi::common::ApiStatusCode::AsBusy),
+            "refused by the mock",
+        ),
+        (
+            (IpcSelectionMutation::Clear, Vec::new()),
+            empty(),
+            unreadable(),
+            "NotAKnownItem",
+        ),
+        // The answer to the change itself was lost, then had no payload.
+        (
+            add(),
+            kiapi::common::ApiResponse::default(),
+            empty(),
+            "AddToSelection",
+        ),
+        (
+            add(),
+            kiapi::common::ApiResponse {
+                message: None,
+                ..empty()
+            },
+            empty(),
+            "no selection mutation response payload",
+        ),
+    ];
+    for ((operation, requested), change, after, cause) in cases {
+        let (mock, changes) = spawn_scripted_selection_mock(empty(), change, after);
+        let error = KiCadIpcClient::new(&mock.url)
+            .mutate_selection(&navigation_board_target(), operation, &requested)
+            .expect_err("an unproven change is not success");
+        let typed = IpcSelectionMutationError::from_error(&error)
+            .unwrap_or_else(|| panic!("untyped error for {cause}: {error:#}"));
+        assert_eq!(typed.kind, IpcSelectionMutationErrorKind::OutcomeUncertain);
+        assert_eq!(typed.operation, operation);
+        assert_eq!(typed.requested_kiids, requested);
+        assert!(typed.reason.contains(cause), "{cause}: {}", typed.reason);
+        assert_eq!(changes.lock().unwrap().len(), 1, "{cause}");
+    }
+}
+
+#[test]
+fn a_selection_change_kicad_refuses_is_not_an_uncertain_outcome() {
+    let (mock, _) = spawn_scripted_selection_mock(
+        selection_response(Vec::new()),
+        refused_response(kiapi::common::ApiStatusCode::AsBadRequest),
+        selection_response(Vec::new()),
+    );
+    let error = KiCadIpcClient::new(&mock.url)
+        .mutate_selection(
+            &navigation_board_target(),
+            IpcSelectionMutation::Add,
+            &["b".to_string()],
+        )
+        .expect_err("refused change");
+    assert!(IpcSelectionMutationError::from_error(&error).is_none());
+    assert!(copperpour_ipc::ApiStatusError::from_error(&error).is_some());
+}
+
+#[test]
+fn clear_empties_a_selection_that_cannot_be_decoded() {
+    let without_kiid = builders::pack_any(
+        &kiapi::board::types::FootprintInstance::default(),
+        "kiapi.board.types.FootprintInstance",
+    );
+    for item in [undecodable_item(), without_kiid] {
+        let (mock, changes) = spawn_scripted_selection_mock(
+            selection_response(vec![item]),
+            selection_response(Vec::new()),
+            selection_response(Vec::new()),
+        );
+        let result = KiCadIpcClient::new(&mock.url)
+            .mutate_selection(&navigation_board_target(), IpcSelectionMutation::Clear, &[])
+            .expect("an empty readback proves the clear");
+        assert_eq!(result.before, None);
+        assert!(result.after.selected_objects.is_empty());
+        assert_eq!(*changes.lock().unwrap(), ["ClearSelection"]);
+    }
+}
+
+#[test]
+fn a_clear_that_leaves_objects_says_the_earlier_selection_was_unreadable() {
+    let left = selected_footprints(&["a".to_string()].into());
+    let (mock, _) = spawn_scripted_selection_mock(
+        selection_response(vec![undecodable_item()]),
+        selection_response(Vec::new()),
+        selection_response(left),
+    );
+    let error = KiCadIpcClient::new(&mock.url)
+        .mutate_selection(&navigation_board_target(), IpcSelectionMutation::Clear, &[])
+        .expect_err("an object is still selected");
+    let typed = IpcSelectionMutationError::from_error(&error).expect("typed mutation error");
+    assert_eq!(typed.kind, IpcSelectionMutationErrorKind::ReadbackMismatch);
+    assert_eq!(typed.after_kiids, ["a"]);
+    assert!(typed.reason.contains("could not be read"), "{typed}");
+}
+
+#[test]
+fn an_unreadable_selection_still_refuses_what_depends_on_it() {
+    let unreadable = selection_response(vec![undecodable_item()]);
+    let refused = refused_response(kiapi::common::ApiStatusCode::AsBusy);
+    for (operation, requested, before) in [
+        (
+            IpcSelectionMutation::Add,
+            vec!["b".to_string()],
+            unreadable.clone(),
+        ),
+        (
+            IpcSelectionMutation::Remove,
+            vec!["b".to_string()],
+            unreadable,
+        ),
+        // KiCad did not answer the read, which says nothing about its items.
+        (IpcSelectionMutation::Clear, Vec::new(), refused),
+    ] {
+        let (mock, changes) = spawn_scripted_selection_mock(
+            before,
+            selection_response(Vec::new()),
+            selection_response(Vec::new()),
+        );
+        let error = KiCadIpcClient::new(&mock.url)
+            .mutate_selection(&navigation_board_target(), operation, &requested)
+            .expect_err("refused before the change");
+        assert!(IpcSelectionMutationError::from_error(&error).is_none());
+        assert!(changes.lock().unwrap().is_empty(), "{operation:?} was sent");
+    }
+}
+
 #[test]
 fn invalid_selection_mutations_are_rejected_before_transport() {
     let client = KiCadIpcClient::new("inproc://not-contacted");

@@ -532,6 +532,8 @@ fn navigation_target_error_result(
 
 #[derive(Debug)]
 struct SelectionMutationRequest {
+    /// The saved document the caller named, for reporting.
+    document_path: String,
     operation: IpcSelectionMutation,
     live_document: IpcEditorDocument,
     object_kiids: Vec<String>,
@@ -546,6 +548,7 @@ async fn handle_mutate_editor_selection(
         Ok(request) => request,
         Err(result) => return Ok(result),
     };
+    let document_path = request.document_path.clone();
     let endpoint = ctx.ipc_endpoint();
     if let Some(reason) = endpoint.unavailable_reason() {
         return Ok(editor_unavailable_for_endpoint(&endpoint, &reason));
@@ -569,7 +572,7 @@ async fn handle_mutate_editor_selection(
             "resolved_targets": resolved_targets,
             "mutation": mutation
         }))),
-        Err(error) => Ok(selection_mutation_error_result(error)),
+        Err(error) => Ok(selection_mutation_error_result(error, &document_path)),
     }
 }
 
@@ -642,6 +645,7 @@ fn parse_selection_mutation_request(
         .collect();
     Ok(SelectionMutationRequest {
         operation,
+        document_path: document_path.to_string(),
         live_document: IpcEditorDocument {
             editor,
             project: Some(project),
@@ -654,7 +658,7 @@ fn parse_selection_mutation_request(
     })
 }
 
-fn selection_mutation_error_result(error: anyhow::Error) -> CallToolResult {
+fn selection_mutation_error_result(error: anyhow::Error, document_path: &str) -> CallToolResult {
     if error.is::<copperpour_ipc::client::CommitBlocked>() {
         return crate::tools::ipc_uncertain_result(&format!("{error:#}"));
     }
@@ -666,6 +670,20 @@ fn selection_mutation_error_result(error: anyhow::Error) -> CallToolResult {
     }
     if let Some(mutation) = copperpour_ipc::IpcSelectionMutationError::from_error(&error) {
         let kind = match mutation.kind {
+            IpcSelectionMutationErrorKind::OutcomeUncertain => {
+                return CallToolResult::error_kind(
+                    ToolErrorKind::MutationOutcomeUncertain {
+                        operation: "mutate_editor_selection".to_string(),
+                        path: document_path.to_string(),
+                        reason: mutation.reason.clone(),
+                    },
+                    format!(
+                        "{mutation}. The editor's selection may have changed; no file did. \
+                         Read it with get_editor_selection before retrying. If an item in it \
+                         cannot be decoded, the 'clear' operation can still empty it."
+                    ),
+                );
+            }
             IpcSelectionMutationErrorKind::InvalidRequest => ToolErrorKind::InvalidArgument {
                 field: "object_kiids".to_string(),
                 reason: mutation.reason.clone(),
@@ -1460,16 +1478,126 @@ mod tests {
         );
     }
 
+    /// KiCad with one item selected that no decoder knows. Only a clear
+    /// removes it.
+    fn spawn_unreadable_selection_mock(
+        project_path: String,
+        selected: Arc<AtomicBool>,
+    ) -> MockIpcServer {
+        spawn_limited("unreadable-selection", 8, move |request| {
+            let command = request.message.expect("command").type_url;
+            if command.ends_with("GetOpenDocuments") {
+                return ok(open_documents(board(
+                    "placement_fixture.kicad_pcb",
+                    "placement_fixture",
+                    &project_path,
+                )));
+            }
+            if command.ends_with("AddToSelection") {
+                selected.store(true, Ordering::SeqCst);
+            } else if command.ends_with("ClearSelection") {
+                selected.store(false, Ordering::SeqCst);
+            }
+            let items = selected
+                .load(Ordering::SeqCst)
+                .then(|| prost_types::Any {
+                    type_url: "type.googleapis.com/kiapi.board.types.NotAKnownItem".to_string(),
+                    value: Vec::new(),
+                })
+                .into_iter()
+                .collect();
+            ok(builders::pack_any(
+                &kiapi::common::commands::SelectionResponse { items },
+                "kiapi.common.commands.SelectionResponse",
+            ))
+        })
+    }
+
+    /// #1913: the change was made, so the answer must not read as a refusal,
+    /// and the selection it left can still be cleared.
+    #[tokio::test]
+    async fn an_unreadable_selection_is_uncertain_after_add_and_can_be_cleared() {
+        use crate::test_support::{RecordingCaptureSink, result_text, served_call};
+
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../copperpour-sexp/tests/fixtures/placement");
+        for extension in ["kicad_pro", "kicad_pcb"] {
+            let name = format!("placement_fixture.{extension}");
+            std::fs::copy(fixture.join(&name), temp.path().join(&name)).unwrap();
+        }
+        let board = temp.path().join("placement_fixture.kicad_pcb");
+        let project_path = temp.path().display().to_string();
+        let selected = Arc::new(AtomicBool::new(false));
+        let arguments = |operation: &str, kiids: &[&str]| {
+            json!({
+                "operation": operation, "object_kiids": kiids, "editor": "pcb",
+                "project_name": "placement_fixture", "project_path": project_path,
+                "document_path": board
+            })
+        };
+        let mut answers = Vec::new();
+        for (operation, kiids) in [
+            ("add", &["056e811c-84c9-4f49-b9d3-10b336586ba9"][..]),
+            ("clear", &[]),
+        ] {
+            let kicad = spawn_unreadable_selection_mock(project_path.clone(), selected.clone());
+            let handler = crate::test_handler(crate::tools::ServerConfig {
+                ipc_address: kicad.address().into(),
+                eager_toolsets: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let reports = RecordingCaptureSink::install(&handler);
+            let result = served_call(
+                &handler,
+                "mutate_editor_selection",
+                arguments(operation, kiids),
+            )
+            .await;
+            let body: serde_json::Value = serde_json::from_str(result_text(&result)).unwrap();
+            answers.push((result.is_error, body, reports.captured()));
+        }
+
+        let (failed, added, captured) = &answers[0];
+        assert!(failed, "{added}");
+        let captured: Vec<_> = captured
+            .iter()
+            .map(|failure| (failure.tool.as_str(), failure.error_kind.as_str()))
+            .collect();
+        assert_eq!(
+            captured,
+            [("mutate_editor_selection", "mutation_outcome_uncertain")]
+        );
+        let error = &added["error"];
+        assert_eq!(error["kind"], "mutation_outcome_uncertain", "{added}");
+        assert_eq!(error["operation"], "mutate_editor_selection");
+        assert_eq!(error["path"], board.display().to_string());
+        assert!(error["reason"].as_str().unwrap().contains("NotAKnownItem"));
+        let message = added["message"].as_str().unwrap();
+        assert!(message.contains("get_editor_selection"), "{message}");
+
+        let (failed, cleared, captured) = &answers[1];
+        assert!(!failed, "{cleared}");
+        assert!(captured.is_empty(), "{captured:?}");
+        assert!(cleared["mutation"]["before"].is_null(), "{cleared}");
+        assert_eq!(cleared["mutation"]["after"]["selected_objects"], json!([]));
+        assert!(!selected.load(Ordering::SeqCst));
+    }
+
     #[test]
     fn unsupported_selection_mutation_maps_to_a_typed_capability_refusal() {
-        let result =
-            selection_mutation_error_result(anyhow::Error::new(copperpour_ipc::ApiStatusError {
+        let result = selection_mutation_error_result(
+            anyhow::Error::new(copperpour_ipc::ApiStatusError {
                 code: kiapi::common::ApiStatusCode::AsUnhandled as i32,
                 code_name: "AS_UNHANDLED".to_string(),
                 message: "unsupported".to_string(),
                 command: "AddToSelection".to_string(),
                 accepted_change: None,
-            }));
+            }),
+            "layout.kicad_pcb",
+        );
         assert_eq!(
             extract_error_kind(&result).as_deref(),
             Some("unsupported_capability")
