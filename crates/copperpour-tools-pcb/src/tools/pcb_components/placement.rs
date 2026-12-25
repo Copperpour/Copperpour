@@ -20,7 +20,7 @@ use crate::tools::{
     require_u64, with_bound_board_ipc_classified,
 };
 use anyhow::Context;
-use copperpour_ipc::client::{FootprintTargetError, IpcOutcomeUnknown, KiCadIpcClient};
+use copperpour_ipc::client::{IpcOutcomeUnknown, KiCadIpcClient};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -88,28 +88,32 @@ fn flip_new_footprint_to_back(
     placed: &copperpour_ipc::IpcFootprint,
 ) -> anyhow::Result<Result<copperpour_ipc::IpcFootprint, CallToolResult>> {
     use copperpour_ipc::IpcFlipOutcome;
-    const REMOVED: &str = "The footprint created on F.Cu was removed again.";
+    // The flip and the removal go by KIID: another footprint may carry the
+    // reference by now, and must not be flipped or deleted in its place.
     let reference = placed.reference.as_str();
-    // Deletes the footprint again. `None` when KiCad confirms that; otherwise
-    // the result to return, with `failure` and why it is not confirmed.
-    let remove_or_uncertain = |failure: &str| {
-        let error = client.delete_footprint(reference).err()?;
-        Some(uncertain_placement(
-            placed,
-            &format!(
-                "{failure}. Removing the footprint created on F.Cu could not be confirmed: \
+    // Deletes the footprint again. `Ok` says how KiCad confirms that it is
+    // off the board; `Err` is the result to return when that is not
+    // confirmed, with `failure` and why.
+    let remove_or_uncertain =
+        |failure: &str| match client.delete_footprint_by_kiid(reference, &placed.kiid) {
+            Ok(true) => Ok("The footprint created on F.Cu was removed again."),
+            Ok(false) => Ok("The footprint created on F.Cu is no longer on the board."),
+            Err(error) => Err(uncertain_placement(
+                placed,
+                &format!(
+                    "{failure}. Removing the footprint created on F.Cu could not be confirmed: \
                  {error:#}"
-            ),
-        ))
-    };
-    let outcome = match client.flip_footprint(reference, None, "B.Cu") {
+                ),
+            )),
+        };
+    let outcome = match client.flip_footprint(reference, Some(&placed.kiid), "B.Cu") {
         Ok(outcome) => outcome,
         Err(error) => {
             let failure = format!("flipping new footprint '{reference}' to B.Cu failed");
-            if let Some(uncertain) = remove_or_uncertain(&format!("{failure}: {error:#}")) {
-                return Ok(Err(uncertain));
-            }
-            return Err(error.context(format!("{failure}. {REMOVED}")));
+            return match remove_or_uncertain(&format!("{failure}: {error:#}")) {
+                Ok(removed) => Err(error.context(format!("{failure}. {removed}"))),
+                Err(uncertain) => Ok(Err(uncertain)),
+            };
         }
     };
     match outcome {
@@ -139,25 +143,31 @@ fn flip_new_footprint_to_back(
                 "Placing on B.Cu over IPC uses KiCad's native footprint flip, which needs \
                  KiCad {FLIP_ITEMS_MIN_KICAD_VERSION} or newer"
             );
-            if let Some(uncertain) = remove_or_uncertain(&needs) {
-                return Ok(Err(uncertain));
-            }
+            let removed = match remove_or_uncertain(&needs) {
+                Ok(removed) => removed,
+                Err(uncertain) => return Ok(Err(uncertain)),
+            };
             Ok(Err(CallToolResult::error_kind(
                 crate::mcp::error::ToolErrorKind::UnsupportedCapability {
                     capability: "place_component on B.Cu".to_string(),
                     kicad_version: kicad_version.map(|version| version.full_version),
                 },
-                format!("{needs}. {REMOVED}"),
+                format!("{needs}. {removed}"),
             )))
         }
-        IpcFlipOutcome::StaleTarget { reason, .. }
-        | IpcFlipOutcome::AmbiguousTarget { reason, .. } => {
+        // Never ambiguous here, since the flip goes by KIID.
+        IpcFlipOutcome::StaleTarget { target, reason }
+        | IpcFlipOutcome::AmbiguousTarget { target, reason, .. } => {
             let failure =
                 format!("flipping new footprint '{reference}' to B.Cu was refused: {reason}");
-            if let Some(uncertain) = remove_or_uncertain(&failure) {
-                return Ok(Err(uncertain));
-            }
-            Err(anyhow::anyhow!("{failure}. {REMOVED}"))
+            let removed = match remove_or_uncertain(&failure) {
+                Ok(removed) => removed,
+                Err(uncertain) => return Ok(Err(uncertain)),
+            };
+            Ok(Err(CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::StaleTarget { target, reason },
+                format!("{failure}. {removed}"),
+            )))
         }
         IpcFlipOutcome::Uncertain { reason, .. } => Ok(Err(uncertain_placement(
             placed,
@@ -297,18 +307,14 @@ pub(super) async fn handle_place_component(
         };
         // The placement is confirmed by now, so a failed read of its models
         // must not report it as not written (#1925). A read that succeeds and
-        // no longer lists the footprint does contradict the placement.
+        // no longer lists the footprint does contradict the placement. By
+        // KIID: the reference may be changed, or another footprint's, by now.
         let models = match c
             .find_open_board(&requested_board)
-            .and_then(|document| c.footprint_3d_model_snapshot_in(document, &reference_ipc))
+            .and_then(|document| c.footprint_3d_models_by_kiid_in(&document, &placed.kiid))
         {
-            Ok(snapshot) => Ok(snapshot.models),
-            Err(error)
-                if matches!(
-                    error.downcast_ref(),
-                    Some(FootprintTargetError::Missing { .. })
-                ) =>
-            {
+            Ok(Some(models)) => Ok(models),
+            Ok(None) => {
                 let reason = "KiCad no longer lists it after confirming the placement";
                 return Ok(Err(uncertain_placement(&placed, reason)));
             }

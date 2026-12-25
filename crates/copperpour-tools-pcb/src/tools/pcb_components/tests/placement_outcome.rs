@@ -76,15 +76,32 @@ fn no_footprints(_: &ItemStore) -> ApiResponse {
     listing(vec![])
 }
 
-/// The footprint, and before it a copy with the same reference.
-fn listed_twice(held: &ItemStore) -> ApiResponse {
-    let mut copy =
+/// The footprint as `reference`, and before it another one without 3D models
+/// that carries `C1`.
+fn beside_another_c1(held: &ItemStore, reference: &str) -> ApiResponse {
+    let own =
         kiapi::board::types::FootprintInstance::decode(held.items[0].value.as_slice()).unwrap();
-    copy.id = Some(kiapi::common::types::Kiid {
-        value: "copy".to_string(),
-    });
-    let copy = pack_any(&copy, "kiapi.board.types.FootprintInstance");
-    listing(vec![copy, held.items[0].clone()])
+    let mut other = own.clone();
+    other.id.as_mut().unwrap().value = "other".to_string();
+    other.definition.as_mut().unwrap().items.clear();
+    let mut own = own;
+    let text = own.reference_field.as_mut().unwrap().text.as_mut();
+    text.unwrap().text.as_mut().unwrap().text = reference.to_string();
+    listing(
+        [other, own]
+            .iter()
+            .map(|footprint| pack_any(footprint, "kiapi.board.types.FootprintInstance"))
+            .collect(),
+    )
+}
+
+fn listed_twice(held: &ItemStore) -> ApiResponse {
+    beside_another_c1(held, "C1")
+}
+
+/// The footprint renamed, and its reference on another one.
+fn reference_taken(held: &ItemStore) -> ApiResponse {
+    beside_another_c1(held, "C9")
 }
 
 fn still_on_the_front(held: &ItemStore) -> ApiResponse {
@@ -126,20 +143,21 @@ async fn place_from(source: &str, layer: &str, faults: Vec<Fault>) -> Placed {
         move |command| {
             let name = command.type_url.rsplit('.').next().unwrap();
             let mut seen = seen.lock().unwrap();
-            let mut answer = None;
-            for fault in &faults {
-                let count = (fault.after, fault.command);
-                if name == fault.command
-                    && let Some(count) = seen.get_mut(&count)
-                {
+            for ((_, command), count) in seen.iter_mut() {
+                if name == *command {
                     *count += 1;
-                    if fault.nth == 0 || *count == fault.nth {
-                        answer = Some((fault.answer)(&held.lock().unwrap()));
-                    }
                 }
-                if name == fault.after {
-                    seen.insert(count, 0);
-                }
+            }
+            let answer = faults
+                .iter()
+                .find(|fault| {
+                    let count = seen.get(&(fault.after, fault.command));
+                    name == fault.command
+                        && count.is_some_and(|count| fault.nth == 0 || *count == fault.nth)
+                })
+                .map(|fault| (fault.answer)(&held.lock().unwrap()));
+            for fault in faults.iter().filter(|fault| name == fault.after) {
+                seen.insert((fault.after, fault.command), 0);
             }
             answer
         },
@@ -235,14 +253,6 @@ async fn a_failed_model_read_does_not_undo_a_confirmed_placement() {
         (
             "F.Cu",
             "CreateItems",
-            "GetItems",
-            2,
-            listed_twice,
-            "is ambiguous",
-        ),
-        (
-            "F.Cu",
-            "CreateItems",
             "GetOpenDocuments",
             1,
             refused,
@@ -300,6 +310,30 @@ async fn a_footprint_gone_by_the_model_read_is_uncertain() {
         };
         let placed = place(layer, vec![fault]).await;
         assert_uncertain(layer, &placed, &["no longer lists it"]);
+    }
+}
+
+/// The models are those of the footprint this call created, even when another
+/// one carries its reference by the time of the read.
+#[tokio::test]
+async fn the_models_are_read_by_the_footprints_kiid() {
+    let own = place("F.Cu", vec![]).await.body["models"].clone();
+    assert_eq!(own.as_array().map(Vec::len), Some(1), "{own}");
+    for (layer, after, nth) in [("F.Cu", "CreateItems", 2), ("B.Cu", "FlipItems", 3)] {
+        for answer in [listed_twice as fn(&ItemStore) -> _, reference_taken] {
+            let fault = Fault {
+                after,
+                command: "GetItems",
+                nth,
+                answer,
+            };
+            let placed = place(layer, vec![fault]).await;
+            let body = &placed.body;
+            assert!(!placed.is_error, "{layer}: {body}");
+            assert_eq!(body["kiid"], "created-1", "{layer}: {body}");
+            assert_eq!(body["models"], own, "{layer}: {body}");
+            assert_eq!(body.get("warning"), None, "{layer}: {body}");
+        }
     }
 }
 
@@ -397,18 +431,49 @@ async fn a_flipped_footprint_that_does_not_read_back_is_uncertain() {
 }
 
 /// The answer is about the footprint this call created, even when another one
-/// carries its reference by the time of the read-back.
+/// carries its reference by the time of the flip or of the read-back.
 #[tokio::test]
-async fn a_flipped_footprint_is_read_back_by_its_kiid() {
-    let fault = Fault {
-        after: "FlipItems",
-        command: "GetItems",
-        nth: 2,
-        answer: listed_twice,
-    };
-    let placed = place("B.Cu", vec![fault]).await;
-    assert!(!placed.is_error, "{}", placed.body);
-    assert_eq!(placed.body["kiid"], "created-1", "{}", placed.body);
+async fn a_footprint_is_flipped_and_read_back_by_its_kiid() {
+    for (after, nth) in [("CreateItems", 2), ("FlipItems", 2)] {
+        let fault = Fault {
+            after,
+            command: "GetItems",
+            nth,
+            answer: listed_twice,
+        };
+        let placed = place("B.Cu", vec![fault]).await;
+        let body = &placed.body;
+        assert!(!placed.is_error, "{after}: {body}");
+        assert_eq!(body["kiid"], "created-1", "{after}: {body}");
+        assert_eq!(placed.sides, [BACK], "{after}");
+    }
+}
+
+/// When the flip fails, the footprint this call created is the one removed,
+/// even when another one carries its reference by then.
+#[tokio::test]
+async fn a_footprint_is_removed_by_its_kiid() {
+    for answer in [listed_twice as fn(&ItemStore) -> _, reference_taken] {
+        let flip = Fault {
+            after: "CreateItems",
+            command: "FlipItems",
+            nth: 1,
+            answer: refused,
+        };
+        let before_removal = Fault {
+            after: "FlipItems",
+            command: "GetItems",
+            nth: 1,
+            answer,
+        };
+        let placed = place("B.Cu", vec![flip, before_removal]).await;
+        let body = &placed.body;
+        assert!(placed.is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("was removed again"), "{body}");
+        assert!(placed.sides.is_empty(), "{body}");
+    }
 }
 
 /// Flips that KiCad or the lookup before them refuses, with the removal of the
@@ -436,13 +501,17 @@ async fn a_failed_flip_is_a_refusal_only_when_the_removal_is_confirmed() {
             "or newer",
             refusal,
         ),
-        (read(listed_twice), "handler_error", "was refused", refusal),
-        // The lookup before the flip gives this one, in its own words.
+        (
+            read(reference_taken),
+            "stale_target",
+            "was refused: Footprint KIID 'created-1' currently has reference 'C9'",
+            refusal,
+        ),
         (
             read(no_footprints),
-            "invalid_argument",
-            "not found",
-            "not written",
+            "stale_target",
+            "was refused: No placed footprint on the board has KIID 'created-1'",
+            refusal,
         ),
     ];
     for (failure, kind, cause, note) in failures {
@@ -473,6 +542,65 @@ async fn a_failed_flip_is_a_refusal_only_when_the_removal_is_confirmed() {
         );
         assert_eq!(placed.sides, [FRONT], "{cause}");
     }
+}
+
+/// The removal reads the board before it deletes. When that read fails, or
+/// shows no footprint while the flip's commit is unresolved, nothing confirms
+/// that the footprint is gone.
+#[tokio::test]
+async fn an_unconfirmed_read_before_the_removal_is_uncertain() {
+    for (flip, read, cause) in [
+        (
+            refused as fn(&ItemStore) -> _,
+            kept_by_kicad as fn(&ItemStore) -> _,
+            "KiCad keeps it",
+        ),
+        (without_status, no_footprints, "is unresolved"),
+    ] {
+        let flip = Fault {
+            after: "CreateItems",
+            command: "FlipItems",
+            nth: 1,
+            answer: flip,
+        };
+        let read = Fault {
+            after: "FlipItems",
+            command: "GetItems",
+            nth: 1,
+            answer: read,
+        };
+        let placed = place("B.Cu", vec![flip, read]).await;
+        assert_uncertain(
+            cause,
+            &placed,
+            &[
+                "Removing the footprint created on F.Cu could not be confirmed: ",
+                cause,
+            ],
+        );
+        assert_eq!(placed.sides, [FRONT], "{cause}");
+    }
+}
+
+/// A footprint that is off the board before the flip needs no removal, and
+/// nothing about it is uncertain.
+#[tokio::test]
+async fn a_footprint_gone_before_the_flip_is_a_refusal() {
+    let gone = |nth| Fault {
+        after: "CreateItems",
+        command: "GetItems",
+        nth,
+        answer: no_footprints,
+    };
+    let placed = place("B.Cu", vec![gone(2), gone(3)]).await;
+    let body = &placed.body;
+    assert!(placed.is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "stale_target", "{body}");
+    assert_eq!(body["error"]["target"], "created-1", "{body}");
+    let message = body["message"].as_str().unwrap();
+    assert!(message.contains("is no longer on the board"), "{body}");
+    assert!(!message.contains("removed again"), "{body}");
+    assert_eq!(placed.reports, 0, "{body}");
 }
 
 /// A flip whose outcome KiCad does not say leaves its commit open, so the

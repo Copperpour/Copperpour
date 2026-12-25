@@ -3078,6 +3078,72 @@ fn footprint_delete_checks_the_original_kiid_not_the_reference() {
     }
 }
 
+/// Deleting by KIID takes that footprint whatever reference it carries, never
+/// the one that carries the reference, and sends nothing when it is gone.
+#[test]
+fn footprint_delete_by_kiid_ignores_who_carries_the_reference() {
+    use kiapi::common::{commands, types::ItemRequestStatus};
+    for (listed, removed) in [
+        (vec![("other", "R1"), ("created", "R2")], Some("created")),
+        (vec![("other", "R1"), ("created", "R1")], Some("created")),
+        (vec![("other", "R1")], None),
+        (vec![], None),
+    ] {
+        let case = format!("{listed:?}");
+        let deleted = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed = deleted.clone();
+        let mock = spawn_mock(move |request| {
+            let command = request.message.unwrap();
+            match builders::any_type_name(&command) {
+                "kiapi.common.commands.GetOpenDocuments" => Some(open_board_response()),
+                "kiapi.common.commands.GetItems" => {
+                    let deleted = observed.lock().unwrap();
+                    let items = listed
+                        .iter()
+                        .filter(|(id, _)| !deleted.iter().any(|gone| gone == id))
+                        .map(|(id, reference)| {
+                            builders::pack_any(
+                                &kicad_footprint(id, reference),
+                                "kiapi.board.types.FootprintInstance",
+                            )
+                        })
+                        .collect();
+                    Some(reply_with(builders::pack_any(
+                        &commands::GetItemsResponse {
+                            status: ItemRequestStatus::IrsOk as i32,
+                            items,
+                            ..Default::default()
+                        },
+                        "kiapi.common.commands.GetItemsResponse",
+                    )))
+                }
+                "kiapi.common.commands.DeleteItems" => {
+                    let delete = commands::DeleteItems::decode(command.value.as_slice()).unwrap();
+                    let ids = delete.item_ids.into_iter().map(|id| id.value);
+                    observed.lock().unwrap().extend(ids);
+                    Some(reply_with(builders::pack_any(
+                        &commands::DeleteItemsResponse {
+                            status: ItemRequestStatus::IrsOk as i32,
+                            ..Default::default()
+                        },
+                        "kiapi.common.commands.DeleteItemsResponse",
+                    )))
+                }
+                other => panic!("unexpected {other}"),
+            }
+        });
+        let result = KiCadIpcClient::new(&mock.url)
+            .delete_footprint_by_kiid("R1", "created")
+            .unwrap();
+        assert_eq!(result, removed.is_some(), "{case}");
+        assert_eq!(
+            *deleted.lock().unwrap(),
+            removed.into_iter().collect::<Vec<_>>(),
+            "{case}"
+        );
+    }
+}
+
 #[test]
 fn generic_helpers_refuse_unbound_ambiguous_or_unidentifiable_documents() {
     let mut unidentifiable = doc_for("unknown.kicad_pcb");
