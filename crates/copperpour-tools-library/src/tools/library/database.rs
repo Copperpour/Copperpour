@@ -14,7 +14,7 @@ use copperpour_schematic_editor::library::{
     resolve_lib_symbol_node,
 };
 use copperpour_schematic_editor::sexp::{SexpNode, atom, qstr, tagged};
-use copperpour_tool_api::tools::dblib::{DatabaseRow, DbLibConnection, DbLibProvider};
+use copperpour_tool_api::tools::dblib::{DatabaseRow, Databases, DbLibConnection};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +47,27 @@ struct Source {
     /// An ODBC data source, which KiCad uses when `connection_string` is empty.
     dsn: String,
     connection_string: String,
+}
+
+impl Source {
+    /// What `dblib_sources` holds for a library: a connection string, else the
+    /// path of the file.
+    fn configured(text: &str) -> Self {
+        let named = |(key, _): &(String, String)| {
+            key.eq_ignore_ascii_case("Driver") || key.eq_ignore_ascii_case("Database")
+        };
+        match connection_options(text).iter().any(named) {
+            true => Self {
+                connection_string: text.to_owned(),
+                ..Self::default()
+            },
+            false => Self {
+                r#type: "sqlite".to_owned(),
+                path: text.to_owned(),
+                ..Self::default()
+            },
+        }
+    }
 }
 
 /// One of the file's `libraries`: a table, and the columns KiCad reads.
@@ -138,7 +159,7 @@ impl DatabaseLibrary {
     pub(super) fn open(
         row: &serde_json::Value,
         project_dir: Option<&Path>,
-        provider: &dyn DbLibProvider,
+        databases: &Databases,
     ) -> Result<Self, DatabaseRefusal> {
         let nickname = row["nickname"].as_str().unwrap_or_default().to_owned();
         let uri = row["uri"].as_str().unwrap_or_default();
@@ -189,14 +210,31 @@ impl DatabaseLibrary {
                 file.display()
             ),
         };
-        let (database, native, named) = sqlite_file(&settings.source, &file, project_dir)
-            .map_err(|reason| unusable(Cause::Blocked, reason))?;
-        let connection = provider
+        let configured = databases.sources.0.get(&nickname);
+        let way_out = match configured {
+            Some(_) => String::new(),
+            None => format!(
+                ". If its database is a SQLite file, the user can name that file for '{nickname}' \
+                 under dblib_sources in the server configuration"
+            ),
+        };
+        let (database, named) = match configured {
+            Some(source) => sqlite_file(&Source::configured(source), &file, project_dir)
+                .map(|(database, _)| (database, ", which dblib_sources names,".to_owned()))
+                .map_err(|reason| format!("dblib_sources names its database, but {reason}")),
+            None => sqlite_file(&settings.source, &file, project_dir)
+                .map_err(|reason| reason + &way_out),
+        }
+        .map_err(|reason| unusable(Cause::Blocked, reason))?;
+        // KiCad reads numbers by the kind of source its file names.
+        let native = settings.source.r#type == "sqlite";
+        let connection = databases
+            .provider
             .open(&database, native)
             .map_err(|error| match error.kind() {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => unusable(
                     Cause::NoFile(file.clone()),
-                    format!("its database file{named} is missing"),
+                    format!("its database file{named} is missing{way_out}"),
                 ),
                 _ => unusable(
                     Cause::Blocked,
@@ -334,7 +372,7 @@ pub(super) fn embedded_symbol(
     row: &serde_json::Value,
     project_dir: Option<&Path>,
     symbols: &dyn SymbolLibrarySource,
-    provider: &dyn DbLibProvider,
+    databases: &Databases,
 ) -> Result<VersionedSymbol, DatabaseRefusal> {
     let (library, name) = lib_id.split_once(':').unwrap_or_default();
     let legal = legal_name(name);
@@ -346,7 +384,7 @@ pub(super) fn embedded_symbol(
              key. Use '{library}:{legal}', the name KiCad gives it"
         )));
     }
-    let symbol = DatabaseLibrary::open(row, project_dir, provider)?.symbol(name, symbols)?;
+    let symbol = DatabaseLibrary::open(row, project_dir, databases)?.symbol(name, symbols)?;
     let (version, mut symbol) = symbol.ok_or_else(|| blocked(no_such_symbol(name, library)))?;
     if let SexpNode::List(children) = &mut symbol {
         children[1] = qstr(lib_id);
@@ -359,18 +397,17 @@ fn legal_name(key: &str) -> String {
     key.replace([':', '\t', '\n', '\r', '\\', '<', '>', '"'], "_")
 }
 
-/// The SQLite file `source` names, for the `.kicad_dbl` at `file`, whether
-/// KiCad 11 reads it itself instead of through ODBC, and for a refusal, which
-/// data source names it.
+/// The SQLite file `source` names, for the `.kicad_dbl` at `file`, and for a
+/// refusal, which data source names it.
 fn sqlite_file(
     source: &Source,
     file: &Path,
     project_dir: Option<&Path>,
-) -> Result<(PathBuf, bool, String), String> {
+) -> Result<(PathBuf, String), String> {
     let folder = file.parent().unwrap_or(Path::new("")).to_string_lossy();
     if source.r#type == "sqlite" {
         let database = database_path(&source.path.replace("${CWD}", &folder), project_dir)?;
-        return Ok((database, true, String::new()));
+        return Ok((database, String::new()));
     }
     if source.connection_string.is_empty() {
         if source.dsn.is_empty() {
@@ -379,7 +416,7 @@ fn sqlite_file(
             );
         }
         let (database, data_source) = data_source::sqlite_file(&source.dsn)?;
-        return Ok((database, false, format!(", which {data_source} names,")));
+        return Ok((database, format!(", which {data_source} names,")));
     }
     let options = connection_options(&source.connection_string.replace("${CWD}", &folder));
     let option = |name: &str| {
@@ -402,7 +439,7 @@ fn sqlite_file(
     let Some(database) = option("Database") else {
         return Err("its connection_string names no Database file".to_owned());
     };
-    Ok((database_path(database, project_dir)?, false, String::new()))
+    Ok((database_path(database, project_dir)?, String::new()))
 }
 
 /// The absolute path of the database file `database`.

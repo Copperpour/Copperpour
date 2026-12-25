@@ -284,7 +284,7 @@ pub(super) async fn handle_group_components(
 
 pub(super) async fn handle_update_symbols_from_library<F: crate::tools::ContextFlavor>(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    ctx: &ToolContext<F>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let only: Option<Vec<String>> = args["references"].as_array().map(|a| {
@@ -356,7 +356,7 @@ pub(super) async fn handle_update_symbols_from_library<F: crate::tools::ContextF
     let mut unchanged = Vec::new();
     let mut pins_moved = Vec::new();
     let mut errors = Vec::new();
-    let src = match crate::tools::library::KiCadSymbolSource::for_placement::<F>(&sch_path) {
+    let src = match crate::tools::library::KiCadSymbolSource::for_placement(&sch_path, ctx) {
         Ok(source) => source,
         Err(error) => return Ok(error.into_tool_result()),
     };
@@ -600,7 +600,7 @@ fn set_property_at(prop: &mut cse::types::Property, x: f64, y: f64, rotation: f6
 
 pub(super) async fn handle_replace_component<F: crate::tools::ContextFlavor>(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    ctx: &ToolContext<F>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {
@@ -651,7 +651,7 @@ pub(super) async fn handle_replace_component<F: crate::tools::ContextFlavor>(
         .map(|instance| instance.unit)
         .collect();
 
-    let src = match crate::tools::library::KiCadSymbolSource::for_placement::<F>(&sch_path) {
+    let src = match crate::tools::library::KiCadSymbolSource::for_placement(&sch_path, ctx) {
         Ok(source) => source,
         Err(error) => return Ok(error.into_tool_result()),
     };

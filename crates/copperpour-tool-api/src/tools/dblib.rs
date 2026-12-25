@@ -2,9 +2,11 @@
 //! database library (`.kicad_dbl`), so the library crates stay free of
 //! `rusqlite` and the `dblib` feature.
 
+use super::{ContextFlavor, ContextInternals, ToolContext};
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Why no database is read in a build without the `dblib` feature.
 pub const DBLIB_NOT_IN_THIS_BUILD: &str =
@@ -39,6 +41,27 @@ pub trait DbLibConnection {
         columns: &[&str],
         visit: &mut dyn FnMut(&str, &[String]) -> bool,
     ) -> Result<(), String>;
+}
+
+/// The `dblib_sources` setting: by a library's nickname, the path or connection
+/// string of the database to read instead of the one its `.kicad_dbl` names.
+/// It can hold a password, so it has no `Debug`.
+#[derive(Default)]
+pub struct DbLibSources(pub HashMap<String, String>);
+
+/// What a tool reads database libraries with.
+pub struct Databases {
+    pub provider: &'static dyn DbLibProvider,
+    pub sources: Arc<DbLibSources>,
+}
+
+impl Databases {
+    pub fn of<F: ContextFlavor>(ctx: &ToolContext<F>) -> Self {
+        Self {
+            provider: F::dblib_provider(),
+            sources: ctx.get_or_init_extension(),
+        }
+    }
 }
 
 /// Fallback provider used when no database backend is compiled in.

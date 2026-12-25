@@ -143,7 +143,7 @@ fn placed_pin_tip(
 
 pub async fn handle_batch_place_components<F: crate::tools::ContextFlavor>(
     args: &serde_json::Value,
-    _ctx: &crate::tools::ToolContext<F>,
+    ctx: &crate::tools::ToolContext<F>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let verbose = crate::tools::sch_components::wants_verbose(args);
@@ -164,7 +164,7 @@ pub async fn handle_batch_place_components<F: crate::tools::ContextFlavor>(
         return Ok(error.into_tool_result());
     }
     // Built once: the lib-table parse is memoised across the whole batch.
-    let src = match crate::tools::library::KiCadSymbolSource::for_placement::<F>(&sch_path) {
+    let src = match crate::tools::library::KiCadSymbolSource::for_placement(&sch_path, ctx) {
         Ok(source) => source,
         Err(error) => return Ok(error.into_tool_result()),
     };
@@ -174,7 +174,7 @@ pub async fn handle_batch_place_components<F: crate::tools::ContextFlavor>(
     // The catalog's report on each placement's LCSC number, in step with
     // `placements`.
     let mut lcsc_catalogs = Vec::new();
-    let catalog = _ctx.placement_catalog(args);
+    let catalog = ctx.placement_catalog(args);
     // Each placement's `anchor_pin`, in step with `placements`.
     let mut anchors: Vec<Option<&str>> = Vec::new();
     // Symbols asked for: a repeated entry counts once per copy.

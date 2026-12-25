@@ -16,7 +16,7 @@ use serde_json::json;
 
 pub async fn handle_add_schematic_component<F: crate::tools::ContextFlavor>(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    ctx: &ToolContext<F>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let autoplace = match opt_bool_flag(args, "autoplace_fields") {
@@ -71,7 +71,7 @@ pub async fn handle_add_schematic_component<F: crate::tools::ContextFlavor>(
             &sch_path,
         ));
     }
-    let source = match crate::tools::library::KiCadSymbolSource::for_placement::<F>(&sch_path) {
+    let source = match crate::tools::library::KiCadSymbolSource::for_placement(&sch_path, ctx) {
         Ok(source) => source,
         Err(error) => {
             return Ok(failed_component_placement(
@@ -83,7 +83,7 @@ pub async fn handle_add_schematic_component<F: crate::tools::ContextFlavor>(
 
     let lcsc_id = opt_str(args, "lcsc_id");
     let fields = args["fields"].as_object();
-    let catalog = _ctx.placement_catalog(args);
+    let catalog = ctx.placement_catalog(args);
     let extras = ComponentPlacementExtras {
         lcsc_id,
         fields,

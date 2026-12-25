@@ -14,8 +14,9 @@ nested tables; `get_symbol_info` still reads hidden libraries by `lib_id`.
 `list_symbol_libraries` and `list_footprint_libraries` rows now include `hidden` beside
 `disabled`. Supported sources are read-only SQLite files via `connection_string` (SQLite
 `Driver` and `Database`), an ODBC data source (`dsn`), or KiCad 11's `"type": "sqlite"`
-with `path`. No refusal, warning, or log line quotes `source` except a data source name
-without `=`, `;`, or `@`; messages name the library and its `.kicad_dbl` file instead.
+with `path`; `dblib_sources` in the server configuration can name the file instead. No
+refusal, warning, or log line quotes `source` except a data source name without `=`, `;`,
+or `@`; messages name the library and its `.kicad_dbl` file instead.
 
 The database file is never written, and no file is created unless a writing program closes
 in the brief window between the check and the first read, in which case SQLite can leave

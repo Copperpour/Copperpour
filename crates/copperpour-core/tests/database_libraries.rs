@@ -43,13 +43,25 @@ fn project() -> tempfile::TempDir {
     dir
 }
 
-async fn call(tool: &str, project: &Path, mut arguments: Value) -> (bool, Value) {
+async fn call(tool: &str, project: &Path, arguments: Value) -> (bool, Value) {
+    call_with(&[], tool, project, arguments).await
+}
+
+/// As `call`, with these `dblib_sources`.
+async fn call_with(
+    sources: &[(&str, &str)],
+    tool: &str,
+    project: &Path,
+    mut arguments: Value,
+) -> (bool, Value) {
     let handler = McpHandler::new(ServerConfig {
         eager_toolsets: true,
         ..Default::default()
     })
     .await
     .unwrap();
+    let owned = |(name, source): &(&str, &str)| (name.to_string(), source.to_string());
+    handler.set_dblib_sources(sources.iter().map(owned).collect());
     if arguments.get("library_path").is_none() && arguments.get("schematic").is_none() {
         arguments["project_dir"] = json!(project);
     }
@@ -359,6 +371,104 @@ mod sqlite {
                 let message = message.as_str().unwrap_or_default();
                 assert!(message.contains(reason), "{reason}: {body} {found}");
             }
+        }
+    }
+
+    /// The setting `dblib_sources` names the file for the library of a nickname,
+    /// whatever its `.kicad_dbl` names.
+    #[tokio::test]
+    async fn dblib_sources_names_the_database_instead() {
+        let dir = project();
+        let known = json!({"lib_id": "Parts:TestPoints/TP-001"});
+        let get = |source, name| {
+            let (project, known) = (dir.path(), known.clone());
+            async move { call_with(&[(name, source)], "get_symbol_info", project, known).await }
+        };
+        // Another database than the one the library names, which is there too.
+        let other = dir.path().join("other.sqlite");
+        std::fs::copy(dir.path().join("parts.sqlite"), &other).unwrap();
+        rusqlite::Connection::open(&other)
+            .unwrap()
+            .execute("UPDATE TestPoints SET MPN = 'OTHER'", [])
+            .unwrap();
+        let other = other.to_str().unwrap();
+        let connection = format!("Driver=SQLite3;Database={other};Pwd=secret");
+        for source in [other, "${CWD}/other.sqlite", &connection] {
+            let (is_error, body) = get(source, "Parts").await;
+            assert!(!is_error, "{body}");
+            assert_eq!(body["properties"]["MPN"], "OTHER", "{body}");
+        }
+        let (_, body) = get(other, "parts").await;
+        assert_eq!(body["properties"]["MPN"], "KS-5015", "{body}");
+
+        // A library whose own source names nothing: every tool reads the file.
+        edit(dir.path(), |settings| {
+            settings["source"] = json!({"type": "odbc", "dsn": "copperpour test"});
+        });
+        let (_, refused) = info(dir.path(), "TestPoints/TP-001").await;
+        let refused = refused["message"].as_str().unwrap();
+        assert!(refused.contains("'Parts' under dblib_sources"), "{refused}");
+        let sheet = sheet(dir.path());
+        let id = "Parts:TestPoints/TP-001";
+        for (tool, arguments) in [
+            ("search_symbols", json!({"query": "OTHER"})),
+            (
+                "add_schematic_component",
+                json!({"schematic": sheet, "lib_id": id, "reference": "TP1", "x": 50.8, "y": 50.8}),
+            ),
+            // Another symbol: one the sheet holds is placed without the database.
+            (
+                "batch_place_components",
+                json!({"schematic": sheet, "components": [
+                    {"lib_id": "Parts:VoltageRegulators/33", "reference": "TP2", "x": 76.2, "y": 50.8},
+                ]}),
+            ),
+            (
+                "replace_component",
+                json!({"schematic": sheet, "reference": "TP2", "new_lib_id": "Parts:TestPoints/TP_002"}),
+            ),
+            ("update_symbols_from_library", json!({"schematic": sheet})),
+        ] {
+            let sources = [("Parts", other)];
+            let (is_error, body) = call_with(&sources, tool, dir.path(), arguments).await;
+            assert!(!is_error, "{tool}: {body}");
+            for problem in ["errors", "failures", "warnings"] {
+                let none = body[problem].as_array().is_none_or(Vec::is_empty);
+                assert!(none, "{tool}: {body}");
+            }
+            if tool == "search_symbols" {
+                assert!(ids(&body).contains(&id), "{body}");
+            }
+        }
+        assert!(holds(&sheet, "\"OTHER\"") && holds(&sheet, "TestPoints/TP_002"));
+
+        for (source, kind, reason) in [
+            (
+                "a=b.sqlite",
+                "plan_blocked",
+                "its database path is relative",
+            ),
+            ("Driver=SQLite3", "plan_blocked", "names no Database file"),
+            (
+                "Database=/other.sqlite",
+                "plan_blocked",
+                "names no SQLite Driver",
+            ),
+            ("${CWD}/gone.sqlite", "file_not_found", "is missing"),
+            (
+                "Driver=PostgreSQL;Database=parts",
+                "plan_blocked",
+                "not a SQLite one",
+            ),
+        ] {
+            let (is_error, body) = get(source, "Parts").await;
+            assert!(is_error, "{body}");
+            assert_eq!(body["error"]["kind"], kind, "{body}");
+            let message = body["message"].as_str().unwrap();
+            assert!(message.contains(reason), "{message}");
+            // It names the setting as the place of the fault, not as a way out.
+            assert_eq!(message.matches("dblib_sources").count(), 1, "{message}");
+            assert!(!message.contains("the user can"), "{message}");
         }
     }
 
