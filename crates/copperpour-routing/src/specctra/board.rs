@@ -715,7 +715,7 @@ pub(super) fn footprints(
         // the router mirrors back about the image's Y axis.
         let place_degrees = match side {
             Side::Front => rotation_degrees,
-            Side::Back => pin_rotation(rotation_degrees + 180.0, 0.0),
+            Side::Back => back_place_degrees(rotation_degrees),
         };
         let image_name = format!("copperpour_image_{reference}");
 
@@ -1319,6 +1319,19 @@ pub(super) fn pin_rotation(pad_degrees: f64, footprint_degrees: f64) -> f64 {
         .parse::<f64>()
         .expect("a formatted finite number parses")
         % 360.0
+}
+
+/// A back footprint's `(place ...)` angle, KiCad's rotation plus 180 in [0, 360). KiCad
+/// prints it to ten significant digits or, at 1e-4 and under, sixteen decimals
+/// (`FormatDouble2Str`), unlike the six of a pin's turn.
+pub(super) fn back_place_degrees(rotation_degrees: f64) -> f64 {
+    let turn = (rotation_degrees + 180.0).rem_euclid(360.0);
+    let text = if turn <= 1e-4 {
+        format!("{turn:.16}")
+    } else {
+        format!("{turn:.9e}")
+    };
+    text.parse().expect("a formatted finite number parses")
 }
 
 pub(super) fn top_level_net_table(tree: &SexpNode) -> BTreeMap<String, String> {

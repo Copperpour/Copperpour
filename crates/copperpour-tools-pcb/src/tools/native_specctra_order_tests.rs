@@ -133,6 +133,13 @@ const CUSTOM_PADS_DSN: &str = include_str!(
 const CUSTOM_PADS_SES: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_custom_pads.native-kicad-10.freerouting-2.6.0.ses"
 );
+/// Stock resistors on the back at angles of more than six digits, and KiCad's native DSN
+/// of them (#1917).
+const BACK_ANGLES: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_back_angles.kicad_pcb");
+const BACK_ANGLES_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_back_angles.native-kicad-10.dsn"
+);
 /// Stock Knowles LGA-5 microphone, whose 0.725 x 0.522 mm pads KiCad's
 /// native DSN writes with half-micrometre corners (#1592).
 const ODD_RECT_PADS: &str =
@@ -1546,6 +1553,24 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 .unwrap();
                 assert!(!plan.tracks.is_empty());
             }
+            "back-angles" => {
+                for (mode, method, calls) in [
+                    ("require", "kicad10_native_actionplugin", 1),
+                    ("disable", "kicad_ipc_snapshot", 0),
+                ] {
+                    let label = format!("back-angles-{mode}");
+                    let (error, body, count, dsn, manifest) = scenario(
+                        &root, &label, BACK_ANGLES, Some(BACK_ANGLES_DSN), mode, None, false,
+                    )
+                    .await;
+                    assert!(!error, "{body}");
+                    assert_eq!(body["method"], method, "{body}");
+                    assert_eq!(count, calls);
+                    assert!(dsn && manifest);
+                    let written = std::fs::read_to_string(root.join(&label).join("board.dsn")).unwrap();
+                    assert!(written.contains("(place R4 112000 -40000 back 192.3456789"), "{written}");
+                }
+            }
             "custom-pads" => {
                 // KiCad's padstack for each custom pad, from its native DSN.
                 let ring = "Cust[T]Pad_300.000000x300.000000_1625.002000x1625.002000_35_um_E46537D40370FB5E1C38ED69ADFEA023";
@@ -1843,6 +1868,13 @@ fn native_profile_slotted_pads_export_natively() {
         "native_profile_slotted_pads_export_natively",
         "slotted-pads",
     );
+}
+
+/// Back footprints at finely divided angles export natively, and the Rust writer places
+/// them as KiCad does (#1917).
+#[test]
+fn native_profile_back_angles_export_natively() {
+    run_isolated_native_profile("native_profile_back_angles_export_natively", "back-angles");
 }
 
 /// Custom-shape pads export through KiCad's native exporter and are an
