@@ -376,6 +376,42 @@ fn one_drill_hit_shared_by_two_pads_is_not_an_overlap() {
     assert_eq!(overlap.findings.len(), 2, "{:?}", overlap.findings);
 }
 
+/// Only two vias take the smaller via limit. A via beside a pad's hole takes
+/// the pad's, whichever of the two comes first.
+#[test]
+fn a_via_beside_a_pad_hole_takes_the_pad_hole_limit() {
+    let drilled = |owner: &str, x: f64, plated: bool, via: bool| Hole {
+        plated,
+        via,
+        ..hole(owner, (x, 0.0), 0.4)
+    };
+    // Webs of 0.3 mm: between the 0.2 mm via limit and the 0.45 mm pad limit.
+    let close = |a: Hole, b: Hole| {
+        let board = Board {
+            copper_layers: 2,
+            holes: vec![a, b],
+            ..Board::default()
+        };
+        check_holes(&board).1.findings
+    };
+    for plated in [true, false] {
+        for (via_x, pad_x) in [(0.0, 0.7), (0.7, 0.0)] {
+            let found = close(
+                drilled("via", via_x, true, true),
+                drilled("J1:1", pad_x, plated, false),
+            );
+            assert_eq!(found.len(), 1, "plated {plated}, via at {via_x}: {found:?}");
+            assert_eq!(found[0]["detail"]["web_mm"], 0.3);
+            assert_eq!(found[0]["detail"]["limit_mm"], 0.45);
+        }
+    }
+    let vias = close(
+        drilled("via", 0.0, true, true),
+        drilled("via", 0.7, true, true),
+    );
+    assert!(vias.is_empty(), "{vias:?}");
+}
+
 #[test]
 fn pads_whose_copper_touches_share_one_opening() {
     let pad = |number: &str, x: f64| {
