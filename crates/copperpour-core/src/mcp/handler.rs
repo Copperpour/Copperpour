@@ -4251,6 +4251,78 @@ mod component_properties_dispatch_tests {
         assert_eq!(u1["properties"]["MPN"], "MPN-679-U1", "{u1}");
     }
 
+    /// `verbose` adds each unit's own field placements; the answer without it
+    /// is compared whole above.
+    #[tokio::test]
+    async fn get_reports_each_units_field_placements_when_verbose() {
+        let handler = handler().await;
+        let dir = tempfile::tempdir().unwrap();
+        let schematic = schematic(&dir);
+
+        let r1 = call(
+            &handler,
+            "get_schematic_component",
+            json!({ "schematic": schematic, "reference": "R1", "verbose": true }),
+        )
+        .await;
+        let placement = |x: f64, rotation: f64, drawn: &str, hide: bool| {
+            json!({
+                "x": x,
+                "y": 76.2,
+                "rotation": rotation,
+                "drawn_orientation": drawn,
+                "hide": hide,
+                "size": 1.27,
+                "width": 1.27,
+                "justify": { "horizontal": "center", "vertical": "center" },
+                "bold": false,
+                "italic": false
+            })
+        };
+        let hidden = placement(101.6, 0.0, "horizontal", true);
+        assert_eq!(
+            r1["units"][0]["field_placements"],
+            json!({
+                "Reference": placement(103.632, 90.0, "vertical", false),
+                "Value": placement(101.6, 90.0, "vertical", false),
+                "Footprint": hidden,
+                "Datasheet": hidden,
+                "Description": hidden,
+                "LCSC": hidden,
+                "MPN": hidden
+            })
+        );
+
+        let u1 = call(
+            &handler,
+            "get_schematic_component",
+            json!({ "schematic": schematic, "reference": "U1", "verbose": true }),
+        )
+        .await;
+        let references: Vec<_> = u1["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|unit| {
+                let field = &unit["field_placements"]["Reference"];
+                json!([
+                    unit["unit"],
+                    field["x"],
+                    field["y"],
+                    field["justify"]["horizontal"]
+                ])
+            })
+            .collect();
+        assert_eq!(
+            json!(references),
+            json!([
+                [2, 139.7, 96.52, "left"],
+                [3, 165.1, 83.82, "left"],
+                [1, 139.7, 71.12, "left"]
+            ])
+        );
+    }
+
     /// The same through `list_schematic_components`, one object on each placed
     /// unit's row.
     #[tokio::test]

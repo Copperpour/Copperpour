@@ -1207,6 +1207,47 @@ async fn field_placement_hides_then_shows_a_field() {
     }
 }
 
+/// KiCad 6 and 7 hid a field with a bare `hide` in its `(effects …)`. The fields
+/// shown are the ones KiCad 10 shows on this sheet (the fixture's README).
+/// The edit does not take that form out, so showing a field hidden by it is
+/// refused rather than reported done.
+#[tokio::test]
+async fn an_older_files_bare_hide_reads_as_hidden() {
+    let source = include_str!("../../../../copperpour-core/tests/fixtures/bare_hide.kicad_sch");
+    let (_directory, path) =
+        copperpour_tool_api::test_support::temp_file("bare_hide.kicad_sch", source);
+
+    let component = body(
+        handle_get_schematic_component(
+            &json!({ "schematic": path, "reference": "R129", "verbose": true }),
+            &context(),
+        )
+        .await
+        .unwrap(),
+    );
+    let shown: Vec<_> = component["units"][0]["field_placements"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, placement)| placement["hide"] == false)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(shown, ["Reference", "Tolerance", "Val"], "{component}");
+
+    let edited = handle_edit_schematic_component(
+        &json!({
+            "schematic": path,
+            "reference": "R129",
+            "field_placements": { "Value": { "hide": false } }
+        }),
+        &context(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(extract_error_kind(&edited).as_deref(), Some("stale_target"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+}
+
 /// KiCad nests a *placement's* hidden flag inside the property's
 /// `(effects …)`; the property-level token is what `lib_symbols`
 /// definitions carry. Reading only the property's direct children
@@ -3006,7 +3047,7 @@ async fn get_reads_the_lowest_unit_and_list_reads_each_unit() {
 #[tokio::test]
 async fn a_repeated_property_reads_its_first_value() {
     let property = "    (property \"Value\" \"OLD\" (at 100 102 0))\n";
-    let repeated = property.replace("OLD", "NEW");
+    let repeated = property.replace("OLD", "NEW").replace("102", "104");
     let source = SCHEMATIC.replacen(property, &format!("{property}{repeated}"), 1);
     assert_ne!(source, SCHEMATIC);
     let (_directory, path) = fixture();
@@ -3014,7 +3055,7 @@ async fn a_repeated_property_reads_its_first_value() {
 
     let component = body(
         handle_get_schematic_component(
-            &json!({ "schematic": path, "reference": "U1" }),
+            &json!({ "schematic": path, "reference": "U1", "verbose": true }),
             &context(),
         )
         .await
@@ -3022,6 +3063,8 @@ async fn a_repeated_property_reads_its_first_value() {
     );
     assert_eq!(component["properties"]["Value"], "OLD", "{component}");
     assert_eq!(component["value"], "OLD", "{component}");
+    let unit = &component["units"][0];
+    assert_eq!(unit["field_placements"]["Value"]["y"], 102.0, "{component}");
     let listed = body(
         handle_list_schematic_components(
             &json!({ "schematic": path, "verbose": true }),

@@ -504,6 +504,52 @@ pub(super) fn component_target_from_source(
     })
 }
 
+/// Where each field's text sits on a placed unit, and its style, as the file
+/// holds them. A repeated name keeps its first placement.
+pub(super) fn field_placements(symbol: &cse::Symbol) -> serde_json::Map<String, serde_json::Value> {
+    let symbol_rotation = symbol.at.rotation.unwrap_or(0.0);
+    let mut placements = serde_json::Map::new();
+    for property in &symbol.properties {
+        let Some(at) = property
+            .sub_nodes
+            .iter()
+            .filter(|node| node.tag() == Some("at"))
+            .find_map(cse::At::from_sexp)
+        else {
+            continue;
+        };
+        let field_rotation = at.rotation.unwrap_or(0.0);
+        // The text style (#919), read as KiCad reads it.
+        let effects = property
+            .sub_nodes
+            .iter()
+            .find(|node| node.tag() == Some("effects"))
+            .and_then(|node| copperpour_sexp::parse_sexp(&cse::sexp::writer::write(node)).ok());
+        let style = super::field_style::observe(effects.as_ref());
+        placements.entry(property.name.as_str()).or_insert_with(|| {
+            json!({
+                "x": at.x,
+                "y": at.y,
+                "rotation": field_rotation,
+                "drawn_orientation": copperpour_sexp::text_bounds::field_drawn_orientation(
+                    field_rotation,
+                    symbol_rotation,
+                ),
+                "hide": property.is_hidden(),
+                "size": style.height,
+                "width": style.width,
+                "justify": {
+                    "horizontal": style.horizontal,
+                    "vertical": style.vertical
+                },
+                "bold": style.bold,
+                "italic": style.italic
+            })
+        });
+    }
+    placements
+}
+
 pub(super) fn component_mutation_readback_from_schematic(
     path: &std::path::Path,
     committed: &cse::Schematic,
@@ -662,66 +708,6 @@ pub(super) fn component_mutation_readback_from_schematic(
         // `checked_instance_paths` above has held these to the property.
         instance_references.sort();
         instance_references.dedup();
-        // Where each field's text actually sits in the observed schematic, so
-        // a move can be checked rather than taken on trust.
-        let mut field_placements = serde_json::Map::new();
-        for property in &symbol.properties {
-            // KiCad writes a *placement's* hidden flag inside the property's
-            // `(effects …)`; the property-level token is what `lib_symbols`
-            // definitions carry. Reading only direct children therefore
-            // reports every field KiCad itself hid as visible — and, because
-            // the writer's own check is textual and does see the nested
-            // token, it also turned "hide an already-hidden field" into a
-            // post-write refusal over a file that was already correct.
-            // Both forms render identically in KiCad 10.0.6, and a file may
-            // hold either, so accept both.
-            fn hide_yes(node: &cse::sexp::SexpNode) -> bool {
-                node.tag() == Some("hide") && node.value() == Some("yes")
-            }
-            let hidden = property.sub_nodes.iter().any(|node| {
-                hide_yes(node)
-                    || (node.tag() == Some("effects") && node.children().iter().any(hide_yes))
-            });
-            if let Some(at) = property
-                .sub_nodes
-                .iter()
-                .filter(|node| node.tag() == Some("at"))
-                .find_map(cse::At::from_sexp)
-            {
-                let field_rotation = at.rotation.unwrap_or(0.0);
-                let symbol_rotation = symbol.at.rotation.unwrap_or(0.0);
-                // The text style (#919), read as KiCad reads it.
-                let effects = property
-                    .sub_nodes
-                    .iter()
-                    .find(|node| node.tag() == Some("effects"))
-                    .and_then(|node| {
-                        copperpour_sexp::parse_sexp(&cse::sexp::writer::write(node)).ok()
-                    });
-                let style = super::field_style::observe(effects.as_ref());
-                field_placements.insert(
-                    property.name.clone(),
-                    json!({
-                        "x": at.x,
-                        "y": at.y,
-                        "rotation": field_rotation,
-                        "drawn_orientation": copperpour_sexp::text_bounds::field_drawn_orientation(
-                            field_rotation,
-                            symbol_rotation,
-                        ),
-                        "hide": hidden,
-                        "size": style.height,
-                        "width": style.width,
-                        "justify": {
-                            "horizontal": style.horizontal,
-                            "vertical": style.vertical
-                        },
-                        "bold": style.bold,
-                        "italic": style.italic
-                    }),
-                );
-            }
-        }
         let unit_mirror = symbol.mirror.as_deref().unwrap_or("");
         units.push(json!({
             "uuid": symbol.uuid,
@@ -739,7 +725,7 @@ pub(super) fn component_mutation_readback_from_schematic(
             "in_pos_files": symbol.in_pos_files.unwrap_or(true),
             "lib_id": symbol.lib_id,
             "fields": fields,
-            "field_placements": field_placements,
+            "field_placements": field_placements(symbol),
             "instance_paths": instance_paths,
             "instance_references": instance_references
         }));

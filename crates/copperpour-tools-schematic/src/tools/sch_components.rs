@@ -304,12 +304,13 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "get_schematic_component",
-            "Get a component's shared properties, its DNP state (the lowest placed unit's at the top level; each placed unit's under units) and every placed unit's position. Use get_schematic_pin_locations for pins.",
+            "Get a component's shared properties, its DNP state (the lowest placed unit's at the top level; each placed unit's under units) and every placed unit's position. verbose: true adds where each unit's field texts sit. Use get_schematic_pin_locations for pins.",
             json!({
                 "type": "object",
                 "properties": {
                     "schematic": { "type": "string" },
-                    "reference": { "type": "string" }
+                    "reference": { "type": "string" },
+                    "verbose": { "type": "boolean", "description": "Add field_placements to each unit: every field's position, rotation, visibility and text style, as edit_schematic_component reports them. Default false." }
                 },
                 "required": ["schematic", "reference"]
             }),
