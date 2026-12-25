@@ -430,7 +430,7 @@ const FILL_ONLY_NATIVE_11: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_fill_only_rule_area.native-kicad-11.dsn"
 );
 
-fn adopt_11(
+fn adopt_native_source(
     source: &str,
     rules: &IpcEffectiveRoutingRules,
     native: String,
@@ -448,7 +448,7 @@ fn kicad_11_native_dsns_are_adopted_as_written() {
         (ZONES, native_fixture_rules(), ZONES_NATIVE_11),
         (FILL_ONLY, native_fixture_rules(), FILL_ONLY_NATIVE_11),
     ] {
-        let adopted = adopt_11(source, &rules, native.to_string()).unwrap();
+        let adopted = adopt_native_source(source, &rules, native.to_string()).unwrap();
         assert_eq!(adopted.dsn, native);
         assert_eq!(adopted.native_keepouts_dropped, 0);
     }
@@ -526,7 +526,7 @@ fn a_kicad_11_dsn_with_other_zones_is_refused() {
     ] {
         let edited = native.replacen(from, to, 1);
         assert_ne!(edited, native, "{label}");
-        let error = adopt_11(source, &native_fixture_rules(), edited)
+        let error = adopt_native_source(source, &native_fixture_rules(), edited)
             .unwrap_err()
             .to_string();
         assert!(error.contains(expected), "{label}: {error}");
@@ -584,7 +584,7 @@ fn a_kicad_11_window_of_a_rule_area_on_another_layer_is_adopted() {
     let source = format!("{board}{area}");
     assert!(FILL_ONLY_NATIVE_11.contains("(window (polygon B.Cu"));
     let native = FILL_ONLY_NATIVE_11.to_string();
-    let export = adopt_11(&source, &native_fixture_rules(), native).unwrap();
+    let export = adopt_native_source(&source, &native_fixture_rules(), native).unwrap();
     assert_eq!(export.dsn, FILL_ONLY_NATIVE_11);
     let manifest: Manifest = serde_json::from_str(&export.manifest).unwrap();
     assert_eq!(manifest.rule_areas[0].layers, ["F.Cu"]);
@@ -598,7 +598,7 @@ fn a_kicad_11_zone_off_the_micrometre_grid_is_adopted() {
     assert_ne!(board, ZONES);
     let native = ZONES_NATIVE_11.replace("82000 -60000", "82000.4 -60000.4");
     assert_ne!(native, ZONES_NATIVE_11);
-    adopt_11(&board, &native_fixture_rules(), native).unwrap();
+    adopt_native_source(&board, &native_fixture_rules(), native).unwrap();
 }
 
 #[test]
@@ -2989,6 +2989,166 @@ fn native_fractional_rules_are_matched() {
             "{width} {clearance}: {error}"
         );
     }
+}
+
+/// KiCad 10.0.9's DSN of a board whose GND and VCC are in net classes `GND` and
+/// `PWR_LOGIC` with the Default class's rules, and of one stock capacitor at four
+/// angles on each side. See its README.
+const IDENTICAL_CLASSES: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_identical_classes.kicad_pcb");
+const IDENTICAL_CLASSES_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.native-kicad-10.dsn"
+);
+
+fn adopt_identical_classes(native: String) -> Result<ExportBundle> {
+    adopt_native_source(IDENTICAL_CLASSES, &native_fixture_rules(), native)
+}
+
+/// KiCad writes a class per net class where Copperpour groups nets by their rules, and
+/// its empty default class; each net takes the class KiCad put it in (#1880).
+#[test]
+fn native_classes_of_identical_rules_are_adopted() {
+    assert!(IDENTICAL_CLASSES_NATIVE.contains("(class kicad_default\n"));
+    assert_eq!(native_baseline(IDENTICAL_CLASSES).class_count, 1);
+
+    let adopted = adopt_identical_classes(IDENTICAL_CLASSES_NATIVE.to_string()).unwrap();
+    assert_eq!(adopted.dsn, IDENTICAL_CLASSES_NATIVE);
+    assert_eq!(adopted.class_count, 2);
+    let manifest: Manifest = serde_json::from_str(&adopted.manifest).unwrap();
+    let classes = manifest
+        .nets
+        .iter()
+        .map(|net| (net.name.as_str(), net.class_name.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(classes, [("GND", "GND"), ("VCC", "PWR_LOGIC")]);
+}
+
+/// KiCad lists its empty default class's via, Freerouting repeats it in its session, and
+/// the import would refuse that session after the routing is done (#1880).
+#[test]
+fn a_native_via_of_only_an_empty_class_is_refused() {
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_identical_classes.other_via.native-kicad-10.dsn"
+    );
+    let mut rules = native_fixture_rules();
+    for rule in rules.values_mut() {
+        rule.via_diameter_mm = Some(0.8);
+        rule.via_drill_mm = Some(0.4);
+    }
+    let error = adopt_native_source(IDENTICAL_CLASSES, &rules, native.to_string())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "native DSN lists via 'Via[0-1]_600:300_um' of class 'kicad_default', which holds no net"
+    );
+}
+
+/// Each class of identical rules is held to the board's rules, not only the first.
+#[test]
+fn native_classes_of_identical_rules_are_each_checked() {
+    let (before, gnd) = IDENTICAL_CLASSES_NATIVE.split_once("(class GND").unwrap();
+    let (head, logic) = before.split_once("(class PWR_LOGIC").unwrap();
+    let native = |logic: &str, gnd: &str| format!("{head}(class PWR_LOGIC{logic}(class GND{gnd}");
+    assert_eq!(native(logic, gnd), IDENTICAL_CLASSES_NATIVE);
+
+    let wide = |class: &str| class.replacen("(width 200)", "(width 250)", 1);
+    let close = |class: &str| class.replacen("(clearance 200)", "(clearance 150)", 1);
+    let rules = "native DSN changed width or clearance for class";
+    for (dsn, expected) in [
+        (
+            native(&wide(logic), gnd),
+            format!("{rules} 'PWR_LOGIC' of net 'VCC'"),
+        ),
+        (
+            native(logic, &wide(gnd)),
+            format!("{rules} 'GND' of net 'GND'"),
+        ),
+        (
+            native(logic, &close(gnd)),
+            format!("{rules} 'GND' of net 'GND'"),
+        ),
+        (
+            native(&logic.replacen(" VCC", " VCC GND", 1), gnd),
+            "native DSN puts net 'GND' in two classes".to_string(),
+        ),
+        (
+            native(&logic.replacen(" VCC", "", 1), gnd),
+            "native DSN has no class for net 'VCC'".to_string(),
+        ),
+        (
+            native(&logic.replacen(" VCC", " VCC NOPE", 1), gnd),
+            "DSN contains an invalid or duplicate class 'PWR_LOGIC'".to_string(),
+        ),
+    ] {
+        assert_ne!(dsn, IDENTICAL_CLASSES_NATIVE);
+        let error = adopt_identical_classes(dsn).unwrap_err().to_string();
+        assert_eq!(error, expected);
+    }
+}
+
+/// Two classes of one rule set must use the via of the board's rules, under one name.
+#[test]
+fn native_vias_of_identical_rules_are_checked_per_net() {
+    let from = IDENTICAL_CLASSES_NATIVE
+        .find("    (padstack \"Via[0-1]_600:300_um\"")
+        .unwrap();
+    let end = "      (attach off)\n    )\n";
+    let to = from + IDENTICAL_CLASSES_NATIVE[from..].find(end).unwrap() + end.len();
+    let via = &IDENTICAL_CLASSES_NATIVE[from..to];
+    // The last class, GND, uses a second via padstack.
+    let other_via = |padstack: String| {
+        let (before, gnd) = IDENTICAL_CLASSES_NATIVE.split_once("(class GND").unwrap();
+        let before = before.replacen(via, &format!("{via}{padstack}"), 1);
+        let gnd = gnd.replacen("Via[0-1]_600:300_um", "other", 1);
+        format!("{before}(class GND{gnd}")
+    };
+    let renamed = via.replacen("Via[0-1]_600:300_um", "other", 1);
+    let smaller = renamed.replace(" 600)", " 500)");
+    assert_ne!(smaller, renamed);
+    for (padstack, expected) in [
+        (
+            smaller,
+            "native DSN changed via geometry for class 'GND' of net 'GND'",
+        ),
+        (
+            renamed,
+            "native DSN maps one via rule to inconsistent padstacks",
+        ),
+    ] {
+        let error = adopt_identical_classes(other_via(padstack))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, expected);
+    }
+}
+
+/// KiCad names an image per way it writes a turned footprint's courtyard. The pads are
+/// the same, C108's included, whose turn is a whole one: -90 less 270 (#1880).
+#[test]
+fn native_images_of_a_turned_footprint_are_adopted() {
+    let adopted = adopt_identical_classes(IDENTICAL_CLASSES_NATIVE.to_string()).unwrap();
+    let manifest: Manifest = serde_json::from_str(&adopted.manifest).unwrap();
+    let capacitors = manifest
+        .components
+        .iter()
+        .filter(|component| component.reference.starts_with('C'))
+        .collect::<Vec<_>>();
+    assert_eq!(capacitors.len(), 8);
+    let images = capacitors
+        .iter()
+        .map(|component| component.image_name.as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(images.len(), 6, "{images:?}");
+    let padstacks = capacitors
+        .iter()
+        .flat_map(|component| &component.pads)
+        .map(|pad| pad.padstack_name.as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        padstacks,
+        BTreeSet::from(["RoundRect[T]Pad_900.000000x950.000000_225.000000_um_0.000000_0"])
+    );
 }
 
 #[test]
