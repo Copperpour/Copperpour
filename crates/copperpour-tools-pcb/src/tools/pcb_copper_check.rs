@@ -1108,6 +1108,31 @@ impl PlannedCheck {
     }
 }
 
+/// Each pair of `planned` items on different nets whose copper touches on a
+/// layer both have, in words. Neither [`check_planned`] nor a DRC is sure to
+/// find these: KiCad moves one that reaches no pad onto the other's net as it
+/// loads the copy, and then there is nothing to report.
+pub(crate) fn planned_contacts(planned: &[PlannedCopper]) -> Vec<String> {
+    let mut contacts = Vec::new();
+    for (index, item) in planned.iter().enumerate() {
+        for other in &planned[index + 1..] {
+            let layer = (item.span.0 as i32).max(other.span.0 as i32);
+            if layer > (item.span.1 as i32).min(other.span.1 as i32)
+                || same_net(&item.net, &other.net)
+                || !item.capsule.touches(&other.capsule)
+            {
+                continue;
+            }
+            let layer = BoardLayer::try_from(layer).map_or_else(|_| layer.to_string(), layer_label);
+            contacts.push(format!(
+                "{} ({} on {}) touches {} ({} on {}) on {layer}",
+                item.item, item.kind, item.net, other.item, other.kind, other.net
+            ));
+        }
+    }
+    contacts
+}
+
 /// Test `planned` against the board KiCad holds: each item against the pads
 /// of other nets on its layers, with KiCad's own outlines, and against the
 /// vias, tracks and arcs of other nets. Reads only. A check that cannot

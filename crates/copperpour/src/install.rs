@@ -2904,7 +2904,11 @@ mod tests {
                 "{tool_name} must be in the live-only Claude hook class"
             );
         }
-        for tool_name in ["plan_specctra_ses_import", "apply_specctra_ses"] {
+        for tool_name in [
+            "plan_specctra_ses_import",
+            "apply_specctra_ses",
+            "plan_routed_board_import",
+        ] {
             assert_eq!(
                 registered.get(tool_name),
                 Some(&copperpour_core::tools::BoardAccess::LiveOnly),

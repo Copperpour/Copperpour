@@ -1,11 +1,13 @@
 //! Specctra DSN/SES lowering and import, Java runtime discovery, Freerouting
-//! headless MCP routing, and the native KiCad Specctra export bridge.
+//! headless MCP routing, the native KiCad Specctra export bridge, and the
+//! comparison of a board routed elsewhere.
 
 #[cfg(feature = "freerouting")]
 pub mod autorouting;
 #[cfg(feature = "freerouting")]
 pub mod java_runtime;
 pub mod native_specctra_bridge;
+pub mod routed_board;
 pub mod specctra;
 pub mod specctra_ses;
 

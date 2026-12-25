@@ -1489,7 +1489,7 @@ The dry run and the apply test every item against the board's copper: one that w
 Contact only: not clearance, holes, zones, copper graphic shapes or text, or rule areas, nor the batch's items against each other.
 With `drc: true` the dry run also runs kicad-cli's DRC on a copy of the board KiCad holds with the plan added, under the rules in the project's saved files with the zones refilled and no schematic parity (`skip_creepage` as in `run_drc`), and lists in `drc` each finding that names a planned item, at most 50, the item by its label (`planned`) for its copy-only UUID, and `rules_at_kicad_limit`; `drc.open_nets` counts the connections each net of the plan would still be missing, and an unlisted net is finished only when `open_nets_complete` is true (`open_nets_diagnostic` says why not); KiCad can move an item touching another net's copper onto that net and check it there, so that contact is `copper_check`'s.
 A DRC that cannot run fails the call; `drc` on an apply, or `skip_creepage` without it, is `invalid_argument`.
-An apply that omits `tracks` and `vias` takes that dry run's plan from the server process, which keeps its last 8 dry runs, and checks it against the board again.
+An apply that omits `tracks` and `vias` takes that dry run's plan from the server process, which keeps its last 8 dry runs, and checks it against the board again; a plan of `plan_routed_board_import` is applied the same way, but is `stale_target` after any change of the board, its net classes or the project's saved rules, and its answer counts the items without listing them.
 Before contacting KiCad, a kept plan for a different board path is `stale_target`, and a revision the server does not hold is `invalid_argument`.
 One commit plus a read-back by UUID, not an atomic transaction: a batch KiCad stores partly on other nets is removed again in a second commit and refused with `plan_blocked`; a partial create is dropped; an unconfirmed removal is `mutation_outcome_uncertain` with the UUIDs.
 An unresolved commit can block the live write with `ipc_outcome_unknown`.
@@ -1662,7 +1662,8 @@ Refuses with `file_not_found` if the project is missing and `stale_target` if th
 
 ### `autorouting` · 5 tools
 **Purpose:** Specctra round trip for a live board: export a revision-bound DSN, route it with a
-local Freerouting, plan and apply the SES.
+local Freerouting, plan and apply the SES; or import the tracks and vias of a board another
+program routed.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/autorouting.rs`](crates/copperpour-tools-pcb/src/tools/autorouting.rs); the Freerouting
 code in [`crates/copperpour-routing/src/autorouting/freerouting/`](crates/copperpour-routing/src/autorouting/freerouting/)
 
@@ -1730,6 +1731,15 @@ Preserve the manifest-bound locked straight tracks and through vias, apply a val
 Returns `editor_unavailable` when no PCB editor answers at the IPC endpoint (`AS_UNHANDLED` or `AS_UNIMPLEMENTED`), and `plan_blocked` when a busy or not-ready reply arrives before any change stands.
 A manifest or session it cannot use returns `malformed_file` on that file, and a manifest the live board or its project no longer matches `stale_target`, before any change.
 A pending commit can block import with `ipc_outcome_unknown` before any candidate items are sent.
+
+#### `plan_routed_board_import`
+Read-only: take the tracks and vias a `.kicad_pcb` routed by a script or another router (`routed_board_path`) adds to the live board, and grade them as a plan for `apply_copper`.
+The file is compared by geometry (UUIDs, locks and zone fills ignored) and refused (`plan_blocked`) unless it is the board plus straight tracks and vias.
+The new copper is tested against the board's and its own, and kicad-cli's DRC runs on copies of the board without and with it under the board's saved project, zones refilled: a new error, or a net with more missing connections between items the board already had, is `plan_blocked` with the findings; so are a missing `.kicad_pro` and net class sizes in KiCad that differ from it.
+Answers each net's status, open connections before and after, and copper below its class sizes (`narrowed`), and the new findings.
+`success` needs every net with new copper connected, nothing `narrowed`, and `unproven` empty: it lists what the checks could not vouch for.
+Apply the returned `plan_revision` with `apply_copper` (`dry_run: false`, no `tracks` or `vias`); a board, net classes or saved rules changed since are `stale_target`.
+Other Board Setup changes count only once saved: KiCad does not tell of them.
 
 ---
 

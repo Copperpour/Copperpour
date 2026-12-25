@@ -219,10 +219,9 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
 
 /// What this build's `autorouting` toolset holds.
 #[cfg(feature = "freerouting")]
-const AUTOROUTING_DESCRIPTION: &str = "Specctra round trip for a live board: export a DSN, route it with a local Freerouting, plan and apply the SES";
+const AUTOROUTING_DESCRIPTION: &str = "Specctra round trip for a live board: export a DSN, route it with a local Freerouting, plan and apply the SES; or import the tracks and vias of a board routed elsewhere";
 #[cfg(not(feature = "freerouting"))]
-const AUTOROUTING_DESCRIPTION: &str =
-    "Specctra round trip for a live board: export a DSN, plan and apply a routed SES";
+const AUTOROUTING_DESCRIPTION: &str = "Specctra round trip for a live board: export a DSN, plan and apply a routed SES; or import the tracks and vias of a board routed elsewhere";
 
 static TOOL_CATALOGUE: OnceLock<HashMap<&'static str, Vec<ToolDef>>> = OnceLock::new();
 

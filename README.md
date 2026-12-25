@@ -513,6 +513,10 @@ Copperpour can autoroute a board with [Freerouting](https://freerouting.org):
 `route_specctra_dsn` → `plan_specctra_ses_import` → `apply_specctra_ses` exports
 the board, routes it, and imports the result.
 
+A board routed by a script or another program needs no session file:
+`plan_routed_board_import` compares that `.kicad_pcb` with the open board, checks its new
+tracks and vias with KiCad's DRC, and `apply_copper` adds them in one undo step.
+
 Fixed straight tracks and through vias are preserved. Netted copper zones export
 as planes, and [supported rule areas](docs/API_MIGRATIONS.md#the-specctra-round-trip-keeps-rule-areas-as-keep-outs-minor-release)
 export as keep-outs with whole-micrometre vertices. Routed arcs, unlocked routing

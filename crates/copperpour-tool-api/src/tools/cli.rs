@@ -1345,6 +1345,10 @@ pub enum ExcludedFindings {
     Only,
     /// Reports them among the others.
     Include,
+    /// As [`Self::Include`], and reports each error of a track: KiCad
+    /// otherwise stops at a track's first, and which one that is depends on the
+    /// copper around it.
+    IncludeWithEachTrackError,
 }
 
 /// Run DRC on a PCB and return parsed violations.
@@ -1964,6 +1968,9 @@ fn drc_args<'a>(
         ExcludedFindings::Only => args.push("--severity-exclusions"),
         // Errors and warnings, the default, and the excluded findings.
         ExcludedFindings::Include => args.push("--severity-all"),
+        ExcludedFindings::IncludeWithEachTrackError => {
+            args.extend(["--severity-all", "--all-track-errors"]);
+        }
     }
     args.push(pcb);
     args
@@ -3481,6 +3488,11 @@ mod drc_parse_tests {
             (true, ExcludedFindings::Omit, None),
             (false, ExcludedFindings::Only, Some("--severity-exclusions")),
             (true, ExcludedFindings::Include, Some("--severity-all")),
+            (
+                true,
+                ExcludedFindings::IncludeWithEachTrackError,
+                Some("--severity-all"),
+            ),
         ] {
             let args = drc_args(
                 "/out/board.drc.json",
@@ -3499,6 +3511,10 @@ mod drc_parse_tests {
             assert_eq!(args.contains(&"--refill-zones"), refill);
             let asked = args.iter().find(|arg| arg.starts_with("--severity"));
             assert_eq!(asked.copied(), severity);
+            assert_eq!(
+                args.contains(&"--all-track-errors"),
+                excluded == ExcludedFindings::IncludeWithEachTrackError
+            );
             assert_eq!(&args[..2], ["pcb", "drc"]);
         }
         let args = drc_args(
