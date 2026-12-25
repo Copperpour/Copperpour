@@ -317,6 +317,8 @@ use std::sync::Arc;
 use copperpour_tools_schematic::tools::bound_parse_reason;
 
 #[cfg(test)]
+mod board_selection_tests;
+#[cfg(test)]
 mod erc_severity;
 #[cfg(test)]
 mod kicad10_schematic_identity_tests;
