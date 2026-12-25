@@ -62,6 +62,21 @@ commit = "119962927dfe431dd4f1f5cd3bd637b726817410"
 commit_date = "2026-12-15"
 synced = "2026-12-24"
 
+# The selectable schematic items (#1884)
+[newer."schematic/schematic_items.proto"]
+excerpt_of = "schematic/schematic_types.proto"
+tag = "11.0.0-rc1"
+commit = "119962927dfe431dd4f1f5cd3bd637b726817410"
+commit_date = "2026-12-15"
+synced = "2026-12-25"
+
+[newer."common/types/item_attributes.proto"]
+excerpt_of = "common/types/base_types.proto"
+tag = "11.0.0-rc1"
+commit = "119962927dfe431dd4f1f5cd3bd637b726817410"
+commit_date = "2026-12-15"
+synced = "2026-12-25"
+
 [files]
 "board/board.proto" = "cd2f0cc7e58d232296d4b93d1e408278e1a83c6c33a5a22daa565e2a347367ba"
 "board/board_commands.proto" = "662c14f4a701fa542c906e75e0a3ab4f2b5d4cdc116c178c6b0e39c5a9acb716"
@@ -76,9 +91,11 @@ synced = "2026-12-24"
 "common/types/base_types.proto" = "a4b1cc365cce89ee4b9823f985ae41d1e677dbe34636243ee53f365ffd47462e"
 "common/types/embedded_files.proto" = "595d9c2a2be963709f8302a7cce877f0756bc71da6736b0cfb91e8d02d606868"
 "common/types/enums.proto" = "18338434b703f96844cc40ea964382ebf5a4d949d8678324768557d64e6bdacd"
+"common/types/item_attributes.proto" = "6da7d97eca0991c797aa29eb890d2d33c2efccc54a5775c3952b3d98723c85fa"
 "common/types/jobs.proto" = "1d6ecf1c0d543196c2ed072b0481d2d1e4e9b8d44460b0513daa7650f2e0ce4d"
 "common/types/page_settings.proto" = "0f3de64f3ef2e72f1b3ee0313c54a0db0e8f55331a273cc12b7cd3d245ab0f2e"
 "common/types/project_settings.proto" = "4552846e15cc07645a681034026018b4fb1186f39ac0b9a8cb0c2c893226b0ca"
 "common/types/variants.proto" = "d94c3de12c5f161d4f23719de75d6be41a76506d7eff26c61bc9f675bd7e8ed9"
 "schematic/schematic_commands.proto" = "bf59e513a9b28db917dac442b1a1317be910bb3265251e231cd29b1bec32744d"
+"schematic/schematic_items.proto" = "e4cb79a2df125796d37f2076b6d488265cf605d74b7b00a458cd9126ac65f2d0"
 "schematic/schematic_types.proto" = "37f55edd4274a814c32926f19233c90a4ab9c8c664226d63c0ef9b90a1690988"

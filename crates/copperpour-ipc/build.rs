@@ -103,6 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "proto/common/envelope.proto",
         "proto/common/types/base_types.proto",
         "proto/common/types/enums.proto",
+        "proto/common/types/item_attributes.proto",
         "proto/common/types/jobs.proto",
         "proto/common/types/page_settings.proto",
         "proto/common/types/project_settings.proto",
@@ -114,6 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "proto/board/board_commands.proto",
         "proto/board/board_types.proto",
         "proto/board/specctra_jobs.proto",
+        "proto/schematic/schematic_items.proto",
         "proto/schematic/schematic_types.proto",
     ];
 
