@@ -46,13 +46,16 @@ mod transport;
 
 // Re-exports keep every public path on `client::` exactly where it was before
 // the module split (issue #742): nothing caller-visible moves.
-pub use commit::{CommitBlocked, IpcBatchRecovered, UnexpectedCommitReply};
+pub use commit::{
+    CommitBlocked, CommitDropped, IpcBatchRecovered, UnconfirmedCommit, UnexpectedCommitReply,
+};
 pub use errors::{
     ApiStatusError, BoardTargetError, CommitGateTimeout, CreateItemRejection, DeleteItemRejection,
     FootprintTargetError, IpcDocumentObservationError, IpcEditorIdentityUnsupported, IpcFailure,
     IpcOutcomeUnknown, ItemRejection, ItemRejectionRollback, MalformedReply, PreflightCause,
     PreflightRefusal, TransportUnreachable, UnreachableReason, ambiguous_endpoint_message,
-    is_commit_gate_timeout, is_transport_unreachable, unreachable_candidates, unreachable_reason,
+    dropped_commit_refusal, is_commit_gate_timeout, is_explicit_refusal, is_transport_unreachable,
+    unreachable_candidates, unreachable_reason,
 };
 pub use footprint_read::MANDATORY_FOOTPRINT_FIELDS;
 pub use items::{GET_ITEMS_BY_ID_NONE_FOUND, IpcItemCreation};
@@ -67,7 +70,7 @@ use errors::{
     ItemRejectionDropped, missing_footprint, unreachable_error, unreachable_error_with_candidates,
 };
 use footprints::is_cardinal_rotation;
-use items::{ItemStatusError, ensure_item_request_ok};
+use items::{ItemStatusError, ensure_item_read_ok};
 use transport::{BoundBoardTarget, Listed, unpack_health_response};
 
 /// How long the per-layer name lookups behind `get_enabled_layers_with_names_in`

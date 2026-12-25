@@ -395,7 +395,9 @@ impl KiCadIpcClient {
 
     /// As [`Self::set_footprint_placements`], running `then` in the same
     /// commit once the footprints are updated, so one undo step reverses
-    /// both.
+    /// both. A readback that fails after the commit is published is an
+    /// [`IpcOutcomeUnknown`] under [`UnconfirmedCommit`]. Changes may remain
+    /// after any [`IpcOutcomeUnknown`]; any other error means nothing was kept.
     pub fn set_footprint_placements_then<T>(
         &self,
         placements: &[IpcFootprintPlacement],
@@ -411,7 +413,7 @@ impl KiCadIpcClient {
             }
         }
 
-        let then_value = self.run_commit("Set component placements", |client| {
+        let (document, then_value) = self.run_commit("Set component placements", |client| {
             let items = client.get_items(kiapi::common::types::KiCadObjectType::KotPcbFootprint)?;
             let mut matched = std::collections::HashSet::new();
             let mut updates = Vec::with_capacity(placements.len());
@@ -487,11 +489,28 @@ impl KiCadIpcClient {
                 .into());
             }
 
-            client.update_items(updates)?;
-            then(client)
+            let document = client.get_board_document()?;
+            client.update_items_in(document.clone(), updates)?;
+            Ok((document, then(client)?))
         })?;
 
-        // Post-commit read-back: report what the board holds, in request order.
+        let references: Vec<_> = placements
+            .iter()
+            .map(|placement| format!("'{}'", placement.reference))
+            .collect();
+        let target = format!("footprint {}", references.join(", "));
+        let readback = self.held_placements(placements);
+        let applied = verify_after_write("EndCommit", &document, &target, readback)
+            .context(UnconfirmedCommit)?;
+        Ok((applied, then_value))
+    }
+
+    /// The placements the board holds for the footprints of `placements`, in
+    /// their order.
+    fn held_placements(
+        &self,
+        placements: &[IpcFootprintPlacement],
+    ) -> Result<Vec<IpcFootprintPlacement>> {
         let items = self.get_items(kiapi::common::types::KiCadObjectType::KotPcbFootprint)?;
         let mut held = std::collections::HashMap::new();
         for item in &items {
@@ -525,8 +544,7 @@ impl KiCadIpcClient {
                     )
                 })
             })
-            .collect::<Result<_>>()
-            .map(|applied| (applied, then_value))
+            .collect()
     }
 
     /// Delete a footprint by reference.

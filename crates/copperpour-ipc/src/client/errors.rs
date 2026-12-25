@@ -626,6 +626,38 @@ impl IpcFailure {
     }
 }
 
+/// Whether an API `status` says that KiCad refused the request instead of
+/// handling it. `AS_TIMEOUT` and `AS_UNKNOWN` do not say that, and a busy or
+/// not-ready KiCad has its own handling.
+pub fn is_explicit_refusal(status: &str) -> bool {
+    matches!(
+        status,
+        "AS_BAD_REQUEST" | "AS_UNHANDLED" | "AS_UNIMPLEMENTED" | "AS_TOKEN_MISMATCH"
+    )
+}
+
+/// The status with which KiCad refused a batch whose commit it then dropped
+/// ([`CommitDropped`]), so nothing was applied. `None` for any other error: a
+/// refused read, before or inside the commit, a failure whose reply does not
+/// explain it, or Copperpour's own refusal, which refuses no write. An
+/// [`IpcOutcomeUnknown`] is never marked as dropped.
+pub fn dropped_commit_refusal(error: &anyhow::Error) -> Option<&str> {
+    if !error.is::<CommitDropped>() {
+        return None;
+    }
+    match ApiStatusError::from_error(error) {
+        Some(status) => (!transport::is_read_command(&status.command)
+            && is_explicit_refusal(&status.code_name))
+        .then_some(status.code_name.as_str()),
+        None => {
+            error
+                .downcast_ref::<ItemStatusError>()
+                .filter(|status| !status.read)?
+                .code_name
+        }
+    }
+}
+
 /// Explicit per-item statuses from a failed create or delete request. These
 /// describe KiCad's reply, not what persisted on the board.
 #[derive(Debug, Clone)]
@@ -845,6 +877,7 @@ impl std::error::Error for IpcOutcomeUnknown {}
 #[cfg(test)]
 mod preflight_refusal_tests {
     use super::*;
+    use crate::client::items::ensure_item_request_ok;
 
     fn refusal() -> PreflightRefusal {
         PreflightRefusal::new(
@@ -870,6 +903,25 @@ mod preflight_refusal_tests {
             IpcFailure::Preflight(found).message(),
             "cannot rotate footprint 'Y1' by a non-90° angle"
         );
+    }
+
+    /// #1882: a dropped commit is a refused batch only when KiCad refused a
+    /// write in it, not a read.
+    #[test]
+    fn a_refused_item_read_in_a_dropped_commit_is_not_a_refused_batch() {
+        let status = kiapi::common::types::ItemRequestStatus::IrsDocumentNotFound as i32;
+        let dropped = |result: Result<()>| {
+            result
+                .unwrap_err()
+                .context(CommitDropped("KiCad batch failed"))
+        };
+        let write = dropped(ensure_item_request_ok(status, "item update"));
+        assert_eq!(
+            dropped_commit_refusal(&write),
+            Some("IRS_DOCUMENT_NOT_FOUND")
+        );
+        let read = dropped(ensure_item_read_ok(status, "item retrieval"));
+        assert_eq!(dropped_commit_refusal(&read), None);
     }
 
     #[test]

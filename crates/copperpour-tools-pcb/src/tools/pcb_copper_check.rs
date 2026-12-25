@@ -4616,11 +4616,31 @@ mod served_tests {
         }
     }
 
-    /// The control: KiCad itself refusing the batch's `UpdateItems` with an
-    /// error status is still KiCad's rejection, worded as before and with no
-    /// error kind, and the commit is dropped.
-    #[tokio::test]
-    async fn kicads_own_rejection_keeps_its_wording() {
+    /// An `UpdateItems` reply that gives its one item `code`.
+    fn update_answer(code: kiapi::common::commands::ItemStatusCode) -> prost_types::Any {
+        pack_any(
+            &kiapi::common::commands::UpdateItemsResponse {
+                header: None,
+                status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                updated_items: vec![kiapi::common::commands::ItemUpdateResult {
+                    status: Some(kiapi::common::commands::ItemStatus {
+                        code: code as i32,
+                        error_message: "mock refusal".to_string(),
+                    }),
+                    item: None,
+                }],
+            },
+            "kiapi.common.commands.UpdateItemsResponse",
+        )
+    }
+
+    /// A KiCad holding the repro board that answers `refused` with `refusal`:
+    /// an API status, or the message of an `AS_OK` reply. `GetItems` is
+    /// refused only once a commit is open.
+    async fn kicad_refusing(
+        refused: &'static str,
+        refusal: Result<prost_types::Any, (kiapi::common::ApiStatusCode, &'static str)>,
+    ) -> Kicad {
         use crate::tools::pcb_board::board_mock::board_document;
         use kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
 
@@ -4660,14 +4680,19 @@ mod served_tests {
                         )),
                     );
                 }
-                "UpdateItems" => {
-                    log.lock().unwrap().push(name);
-                    return answer(
-                        ApiStatusCode::AsBadRequest,
-                        "mock KiCad refuses this update",
-                        None,
-                    );
+                name if name == refused
+                    && (name != "GetItems"
+                        || log.lock().unwrap().iter().any(|sent| sent == "BeginCommit")) =>
+                {
+                    log.lock().unwrap().push(name.to_string());
+                    return match &refusal {
+                        Err((status, error)) => answer(*status, error, None),
+                        Ok(message) => answer(ApiStatusCode::AsOk, "", Some(message.clone())),
+                    };
                 }
+                "UpdateItems" => Some(update_answer(
+                    kiapi::common::commands::ItemStatusCode::IscOk,
+                )),
                 "BeginCommit" => Some(pack_any(
                     &kiapi::common::commands::BeginCommitResponse {
                         id: Some(kiapi::common::types::Kiid {
@@ -4708,7 +4733,7 @@ mod served_tests {
         })
         .await
         .unwrap();
-        let kicad = Kicad {
+        Kicad {
             _dir: dir,
             board,
             board_text: ISSUE_96.board,
@@ -4716,27 +4741,143 @@ mod served_tests {
             sent,
             handler,
             _server: server,
-        };
+        }
+    }
 
-        let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
+    /// #1882: KiCad itself refusing the batch's `UpdateItems` is still worded
+    /// as KiCad's rejection. The commit is dropped, so an answer that says the
+    /// request was refused is `plan_blocked` with nothing applied; one that
+    /// does not explain itself stays a reported `handler_error`.
+    #[tokio::test]
+    async fn kicads_own_rejection_is_typed_and_keeps_its_wording() {
+        use kiapi::common::ApiStatusCode::{AsBadRequest, AsTimeout, AsUnhandled};
+        use kiapi::common::commands::ItemStatusCode::{IscImmutable, IscUnknown};
+
+        for (refusal, status, cause) in [
+            (
+                Err((AsBadRequest, "mock KiCad refuses this update")),
+                Some("AS_BAD_REQUEST"),
+                "KiCad IPC error: mock KiCad refuses this update (AS_BAD_REQUEST)",
+            ),
+            (
+                Err((AsUnhandled, "no handler")),
+                Some("AS_UNHANDLED"),
+                "KiCad IPC error: no handler (AS_UNHANDLED)",
+            ),
+            (
+                Ok(update_answer(IscImmutable)),
+                Some("ISC_IMMUTABLE"),
+                "KiCad item update failed: mock refusal (ISC_IMMUTABLE)",
+            ),
+            (Err((AsTimeout, "timed out")), None, "(AS_TIMEOUT)"),
+            (Ok(update_answer(IscUnknown)), None, "(ISC_UNKNOWN)"),
+        ] {
+            let kicad = kicad_refusing("UpdateItems", refusal).await;
+            let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
+            let (is_error, body) = kicad
+                .call("set_component_placements", r1_to(110.0, 90.0))
+                .await;
+            assert!(is_error, "{cause}: {body:#}");
+            let recovery = &body["recovery"];
+            assert_eq!(recovery["retry_safe"], false, "{cause}: {body:#}");
+            if let Some(status) = status {
+                let reason = format!("KiCad batch failed; changes dropped: {cause}");
+                assert_eq!(
+                    body["error"],
+                    json!({
+                        "kind": "plan_blocked",
+                        "operation": "set_component_placements",
+                        "reasons": [reason],
+                    }),
+                    "{body:#}"
+                );
+                assert_eq!(
+                    body["message"],
+                    format!(
+                        "KiCAD rejected the component placement batch over IPC: {reason}. The \
+                         board file was not modified — KiCAD is reachable and may hold this board \
+                         open, so editing the file directly could be silently overwritten."
+                    )
+                );
+                assert_eq!(recovery["mutation_outcome"], "none", "{body:#}");
+                assert_eq!(recovery["evidence"]["status"], status, "{body:#}");
+                assert!(reporter.captured().is_empty(), "{body:#}");
+            } else {
+                assert_eq!(body["error"]["kind"], "handler_error", "{cause}: {body:#}");
+                assert!(
+                    body["message"].as_str().unwrap().contains(cause),
+                    "{body:#}"
+                );
+                assert_eq!(recovery["mutation_outcome"], "unknown", "{body:#}");
+                assert_eq!(reporter.captured().len(), 1, "{body:#}");
+            }
+            assert_eq!(kicad.commits(), DROPPED, "{:?}", kicad.sent.lock().unwrap());
+            assert!(kicad.sent("UpdateItems"));
+            assert_eq!(std::fs::read_to_string(&kicad.board).unwrap(), BOARD);
+        }
+    }
+
+    /// A read KiCad refuses, before the commit or inside it, or a commit it
+    /// does not open, is not a refusal of the batch: the update was not sent,
+    /// and the failure stays reported (#1882).
+    #[tokio::test]
+    async fn a_refusal_before_the_update_is_not_a_refused_batch() {
+        let refused = Err((kiapi::common::ApiStatusCode::AsBadRequest, "refused"));
+        let no_document = Ok(pack_any(
+            &kiapi::common::commands::GetItemsResponse {
+                header: None,
+                status: kiapi::common::types::ItemRequestStatus::IrsDocumentNotFound as i32,
+                items: vec![],
+            },
+            "kiapi.common.commands.GetItemsResponse",
+        ));
+        for (command, refusal, commits) in [
+            ("SaveDocumentToString", refused.clone(), &[][..]),
+            ("BeginCommit", refused.clone(), &["BeginCommit"][..]),
+            ("GetItems", refused, DROPPED),
+            ("GetItems", no_document, DROPPED),
+        ] {
+            let kicad = kicad_refusing(command, refusal).await;
+            let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
+            let (is_error, body) = kicad
+                .call("set_component_placements", r1_to(110.0, 90.0))
+                .await;
+            assert!(is_error, "{command}: {body:#}");
+            assert_eq!(
+                body["error"]["kind"], "handler_error",
+                "{command}: {body:#}"
+            );
+            assert_eq!(reporter.captured().len(), 1, "{command}: {body:#}");
+            assert_eq!(kicad.commits(), commits, "{command}");
+            assert!(!kicad.sent("UpdateItems"), "{command}");
+        }
+    }
+
+    /// KiCad refusing to publish the batch, then dropping it, keeps nothing of
+    /// it either (#1882).
+    #[tokio::test]
+    async fn a_refused_publish_that_is_dropped_is_a_refused_batch() {
+        let refusal = Err((kiapi::common::ApiStatusCode::AsBadRequest, "no publish"));
+        let kicad = kicad_refusing("EndCommit(commit)", refusal).await;
         let (is_error, body) = kicad
             .call("set_component_placements", r1_to(110.0, 90.0))
             .await;
         assert!(is_error, "{body:#}");
-        assert_eq!(body["error"]["kind"], "handler_error", "{body:#}");
-        // The sink the refusals above find empty does capture a failure.
-        assert_eq!(reporter.captured().len(), 1, "{body:#}");
-        assert!(body["recovery"].is_object(), "{body:#}");
         assert_eq!(
-            body["message"],
-            "KiCAD rejected the component placement batch over IPC: KiCad batch failed; changes \
-             dropped: KiCad IPC error: mock KiCad refuses this update (AS_BAD_REQUEST). The board \
-             file was not modified — KiCAD is reachable and may hold this board open, so editing \
-             the file directly could be silently overwritten."
+            body["error"],
+            json!({
+                "kind": "plan_blocked",
+                "operation": "set_component_placements",
+                "reasons": ["failed to publish KiCad commit; changes dropped: KiCad IPC error: \
+                             no publish (AS_BAD_REQUEST)"],
+            }),
+            "{body:#}"
         );
-        assert_eq!(kicad.commits(), DROPPED, "{:?}", kicad.sent.lock().unwrap());
-        assert!(kicad.sent("UpdateItems"));
-        assert_eq!(std::fs::read_to_string(&kicad.board).unwrap(), BOARD);
+        assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body:#}");
+        assert_eq!(
+            kicad.commits(),
+            ["BeginCommit", "EndCommit(commit)", "EndCommit(drop)"]
+        );
     }
 
     /// #1287: right after KiCad's native flip, presence still calls R1's

@@ -13,6 +13,7 @@ use super::footprint_data::{
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::pcb_board::{
     BoardWrite, NoLiveBoard, attempt_ipc_write, attempt_ipc_write_in, attempt_ipc_write_naming,
+    refused_commit_result,
 };
 use crate::tools::pcb_copper_check::{self, CheckOptions, Checked, PoseRequest};
 use crate::tools::{
@@ -716,23 +717,26 @@ pub(super) async fn handle_set_component_placements(
         Err(error) => return Ok(error),
     };
 
+    const TOOL: &str = "set_component_placements";
+    const WHAT: &str = "component placement batch";
     let placements_ipc = placements.clone();
     let requests: Vec<_> = placements.iter().cloned().map(PoseRequest::Set).collect();
     let named = requests.clone();
     match attempt_ipc_write_naming(
         ctx,
         &board,
-        "component placement batch",
-        move |refusal| pcb_copper_check::refusal_kind("set_component_placements", &named, refusal),
+        WHAT,
+        move |refusal| pcb_copper_check::refusal_kind(TOOL, &named, refusal),
         move |client, document| {
             pcb_copper_check::check_then_apply(
                 client,
                 document,
-                "set_component_placements",
+                TOOL,
                 &requests,
                 options,
                 |client| client.set_footprint_placements(&placements_ipc),
             )
+            .or_else(|error| refused_commit_result(TOOL, WHAT, error).map(Checked::Refused))
         },
     )
     .await?
@@ -743,9 +747,7 @@ pub(super) async fn handle_set_component_placements(
             "source": "ipc",
             "undo": "One KiCad undo step reverses the whole placement batch."
         }))),
-        BoardWrite::Ipc(Checked::Blocked(check)) => {
-            Ok(check.blocked_result("set_component_placements"))
-        }
+        BoardWrite::Ipc(Checked::Blocked(check)) => Ok(check.blocked_result(TOOL)),
         BoardWrite::Ipc(Checked::DryRun(check)) => Ok(check.dry_run_result()),
         BoardWrite::Ipc(Checked::Refused(refused)) => Ok(refused),
         BoardWrite::Refused(result) => Ok(result),
@@ -1062,7 +1064,6 @@ fn delete_failure_result(reference: &str, failure: copperpour_ipc::IpcFailure) -
 
     const TOOL: &str = "delete_component";
     let message = failure.message().to_string();
-    let mut recovery = crate::tools::ipc_recovery::for_ipc_failure(&failure);
     let blocked = || ToolErrorKind::PlanBlocked {
         operation: TOOL.to_string(),
         reasons: vec![message.clone()],
@@ -1086,35 +1087,22 @@ fn delete_failure_result(reference: &str, failure: copperpour_ipc::IpcFailure) -
             }
             _ => blocked(),
         },
-        // Statuses KiCad gives instead of handling the request. `AS_TIMEOUT`
-        // and `AS_UNKNOWN` do not say that.
         IpcFailure::Rejected {
             status: Some(status),
             ..
-        } if matches!(
-            status.as_str(),
-            "AS_BAD_REQUEST"
-                | "AS_UNHANDLED"
-                | "AS_UNIMPLEMENTED"
-                | "AS_TOKEN_MISMATCH"
-                | "IRS_DOCUMENT_NOT_FOUND"
-        ) =>
+        } if copperpour_ipc::client::is_explicit_refusal(status)
+            || status == "IRS_DOCUMENT_NOT_FOUND" =>
         {
             blocked()
         }
         _ => return crate::tools::ipc_failure_result(failure),
     };
-    recovery.observed = format!("KiCad refused to delete footprint '{reference}'.");
-    recovery.mutation_outcome = "none".to_string();
-    recovery.retry_prerequisites =
-        vec!["Address KiCad's reason, or list the board's footprints again.".to_string()];
-    recovery.next_steps = vec![crate::mcp::error::RecoveryStep {
-        actor: "agent".to_string(),
-        action: "List the live board's footprints to see whether this one is still there. \
-                 Nothing was applied by this call."
-            .to_string(),
-        tool: Some("get_component_list".to_string()),
-    }];
+    let recovery = crate::tools::ipc_recovery::for_refused_footprint_write(
+        &failure,
+        format!("KiCad refused to delete footprint '{reference}'."),
+        "Address KiCad's reason, or list the board's footprints again.",
+        "List the live board's footprints to see whether this one is still there.",
+    );
     CallToolResult::error_kind_with_recovery(kind, message, recovery)
 }
 

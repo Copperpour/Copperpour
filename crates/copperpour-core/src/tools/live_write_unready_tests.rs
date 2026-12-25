@@ -243,7 +243,7 @@ fn r1() -> prost_types::Any {
 
 /// KiCad going busy once `set_component_placements` published its commit:
 /// the read-back it refuses leaves the batch applied but unconfirmed, which
-/// is not a refusal and stays reported, naming what KiCad had accepted.
+/// is not a refusal: an unknown outcome, still reported (#1882).
 #[tokio::test]
 async fn a_busy_readback_after_a_published_placement_stays_reported() {
     let dir = tempfile::tempdir().unwrap();
@@ -295,13 +295,13 @@ async fn a_busy_readback_after_a_published_placement_stays_reported() {
     )
     .await;
 
-    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
-    let message = body["message"].as_str().unwrap();
+    assert_eq!(body["error"]["kind"], "ipc_outcome_unknown", "{body}");
+    let reason = body["error"]["reason"].as_str().unwrap();
     assert!(
-        message.starts_with("The live component placement batch failed: ")
-            && message
-                .contains("with AS_BUSY after it had accepted a published commit in this call"),
-        "{message}"
+        reason.contains("KiCad accepted the write, but readback failed")
+            && reason.contains("footprint 'R1'")
+            && reason.contains("AS_BUSY"),
+        "{reason}"
     );
     assert_eq!(body["recovery"]["mutation_outcome"], "unknown", "{body}");
     assert_eq!(body["recovery"]["retry_safe"], false, "{body}");

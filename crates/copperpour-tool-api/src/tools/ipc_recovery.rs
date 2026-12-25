@@ -578,6 +578,26 @@ pub fn for_preflight_refusal(refusal: &copperpour_ipc::PreflightRefusal) -> Reco
     }
 }
 
+/// KiCad refused a write, `failure`, and nothing of it was applied: the caller
+/// has the evidence for that. `action` names what to do about the footprints.
+pub fn for_refused_footprint_write(
+    failure: &IpcFailure,
+    observed: String,
+    prerequisite: &str,
+    action: &str,
+) -> RecoveryGuidance {
+    RecoveryGuidance {
+        observed,
+        mutation_outcome: "none".to_string(),
+        retry_prerequisites: vec![prerequisite.to_string()],
+        next_steps: vec![agent_step(
+            "get_component_list",
+            format!("{action} Nothing was applied by this call."),
+        )],
+        ..for_ipc_failure(failure)
+    }
+}
+
 /// KiCad answered `status`, one of [`super::UNREADY_STATUSES`], before the
 /// call had any change accepted, with `message` (#1282).
 pub fn for_unready(status: &str, message: &str) -> RecoveryGuidance {

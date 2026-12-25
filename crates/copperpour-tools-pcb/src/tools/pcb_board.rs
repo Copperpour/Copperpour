@@ -38,7 +38,7 @@ pub use write_gate::{
 };
 pub(crate) use write_gate::{
     FILE_ONLY_EDIT_WARNING, NoLiveBoard, attempt_ipc_write_in, preflight_refusal_result,
-    refuse_if_project_locked_by_kicad, write_board_edits,
+    refuse_if_project_locked_by_kicad, refused_commit_result, write_board_edits,
 };
 pub(crate) use zones::{
     IslandRemoval, MAX_MIN_ISLAND_AREA_MM2, PadConnection, add_zone_impl, zone_schema,

@@ -66,6 +66,8 @@ pub const GET_ITEMS_BY_ID_NONE_FOUND: &str = "none of the requested IDs were fou
 #[derive(Debug)]
 pub(super) struct ItemStatusError {
     pub(super) code_name: Option<&'static str>,
+    /// The refused request only reads items.
+    pub(super) read: bool,
     message: String,
 }
 
@@ -83,11 +85,13 @@ pub(super) fn ensure_item_request_ok(status: i32, operation: &str) -> Result<()>
         Ok(ItemRequestStatus::IrsOk) => Ok(()),
         Ok(ItemRequestStatus::IrsUnknown) | Err(_) => Err(ItemStatusError {
             code_name: None,
+            read: false,
             message: format!("KiCad {operation} request failed with IRS_UNKNOWN"),
         }
         .into()),
         Ok(status) => Err(ItemStatusError {
             code_name: Some(status.as_str_name()),
+            read: false,
             message: format!(
                 "KiCad {operation} request failed with {}",
                 status.as_str_name()
@@ -95,6 +99,20 @@ pub(super) fn ensure_item_request_ok(status: i32, operation: &str) -> Result<()>
         }
         .into()),
     }
+}
+
+/// As [`ensure_item_request_ok`], for a request that only reads items.
+pub(super) fn ensure_item_read_ok(status: i32, operation: &str) -> Result<()> {
+    ensure_item_request_ok(status, operation).map_err(|error| {
+        match error.downcast::<ItemStatusError>() {
+            Ok(status) => ItemStatusError {
+                read: true,
+                ..status
+            }
+            .into(),
+            Err(error) => error,
+        }
+    })
 }
 
 impl KiCadIpcClient {
@@ -348,7 +366,7 @@ impl KiCadIpcClient {
             let resp: kiapi::common::commands::GetItemsResponse = unpack_any(&any)?;
             // Without this a failed request is indistinguishable from an empty
             // board, and one failure now zeroes every type in the batch.
-            ensure_item_request_ok(resp.status, "item retrieval")?;
+            ensure_item_read_ok(resp.status, "item retrieval")?;
             Ok(resp.items)
         } else {
             Ok(vec![])
@@ -367,7 +385,7 @@ impl KiCadIpcClient {
         let reply = self.get_items_response_in(document.clone(), item_types)?;
         let response: kiapi::common::commands::GetItemsResponse =
             unpack_typed(reply, "GetItems", "kiapi.common.commands.GetItemsResponse")?;
-        ensure_item_request_ok(response.status, "item retrieval")?;
+        ensure_item_read_ok(response.status, "item retrieval")?;
         if let Some(observed) = response.header.and_then(|header| header.document) {
             anyhow::ensure!(
                 observed == document
@@ -416,7 +434,7 @@ impl KiCadIpcClient {
             "GetConnectedItems",
             "kiapi.common.commands.GetItemsResponse",
         )?;
-        ensure_item_request_ok(response.status, "connected item retrieval")?;
+        ensure_item_read_ok(response.status, "connected item retrieval")?;
         Ok(response.items)
     }
 
@@ -499,7 +517,7 @@ impl KiCadIpcClient {
         };
         let response =
             unpack_required::<kiapi::common::commands::GetItemsResponse>(response, "GetItemsById")?;
-        ensure_item_request_ok(response.status, "item lookup")?;
+        ensure_item_read_ok(response.status, "item lookup")?;
         if let Some(observed) = response.header.and_then(|header| header.document) {
             anyhow::ensure!(
                 observed == document
@@ -745,6 +763,7 @@ impl KiCadIpcClient {
                 Ok(code) => {
                     return Err(ItemStatusError {
                         code_name: Some(code.as_str_name()),
+                        read: false,
                         message: format!(
                             "KiCad item update failed: {} ({})",
                             status.error_message,

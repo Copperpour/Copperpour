@@ -8,6 +8,18 @@ use kiapi::common::commands::CommitAction::{CmaCommit, CmaDrop};
 #[error("unexpected KiCad commit reply")]
 pub struct UnexpectedCommitReply;
 
+/// KiCad acknowledged dropping the commit after a failure, so nothing of the
+/// batch was kept. Not attached to an [`ItemRejection`], which has its own
+/// [`ItemRejectionDropped`]. Holds what failed.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}; changes dropped")]
+pub struct CommitDropped(pub(super) &'static str);
+
+/// KiCad published the commit, but reading the result back failed.
+#[derive(Debug, thiserror::Error)]
+#[error("the published commit could not be read back")]
+pub struct UnconfirmedCommit;
+
 /// An earlier transaction prevented this batch from sending its edits.
 #[derive(Debug, thiserror::Error)]
 #[error("the new edit was not sent")]
@@ -659,7 +671,7 @@ impl KiCadIpcClient {
                         return Err(failed_drop(commit_error, "publish", rollback_error));
                     }
                     return Err(commit_error)
-                        .context("failed to publish KiCad commit; changes dropped");
+                        .context(CommitDropped("failed to publish KiCad commit"));
                 }
                 Ok(value)
             }
@@ -687,7 +699,7 @@ impl KiCadIpcClient {
                 if operation_error.is::<ItemRejection>() {
                     return Err(operation_error).context(ItemRejectionDropped { commit_id });
                 }
-                Err(operation_error).context("KiCad batch failed; changes dropped")
+                Err(operation_error).context(CommitDropped("KiCad batch failed"))
             }
         }
     }
