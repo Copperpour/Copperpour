@@ -1036,6 +1036,10 @@ async fn handle_place_decoupling(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
+    // An empty reference names no footprint, though a board can hold some (#1926).
+    if ic_reference.is_empty() {
+        return Ok(invalid_arg("ic_reference", "must not be empty"));
+    }
     // No inference: the caller names exactly which capacitors to place. A
     // shared net — GND above all — is not evidence of which IC a cap
     // decouples, so this tool no longer discovers candidates itself (#596).
@@ -1065,6 +1069,12 @@ async fn handle_place_decoupling(
             ));
         }
     };
+    if let Some(index) = requested_refs.iter().position(String::is_empty) {
+        return Ok(invalid_arg(
+            &format!("capacitor_references[{index}]"),
+            "must not be empty",
+        ));
+    }
     let side = args["side"].as_str().unwrap_or("auto");
     if !["auto", "left", "right", "top", "bottom"].contains(&side) {
         return Ok(CallToolResult::error_kind(
@@ -1312,6 +1322,10 @@ async fn handle_bga_fanout(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
+    // An empty one would pool the pads of every footprint without a reference.
+    if reference.is_empty() {
+        return Ok(invalid_arg("reference", "must not be empty"));
+    }
     let strategy = args["strategy"].as_str().unwrap_or("dogbone");
     if !["dogbone", "inline"].contains(&strategy) {
         return Ok(CallToolResult::error_kind(
@@ -1869,6 +1883,15 @@ async fn handle_force_directed(
             .filter_map(|v| v.as_str().map(str::to_string))
             .collect()
     });
+    if let Some(index) = args["references"]
+        .as_array()
+        .and_then(|a| a.iter().position(|v| v.as_str() == Some("")))
+    {
+        return Ok(invalid_arg(
+            &format!("references[{index}]"),
+            "must not be empty",
+        ));
+    }
 
     let content = copperpour_sexp::writer::read_consistent(&board)?;
     let tree = copperpour_sexp::parse_sexp(&content)?;
