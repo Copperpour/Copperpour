@@ -3354,14 +3354,9 @@ fn selection_observation_is_bound_to_the_exact_board_and_returns_stable_kiids() 
     );
 }
 
-#[test]
-fn schematic_selection_preserves_the_exact_sheet_instance_and_label_kiid() {
-    let label = kiapi::schematic::types::LocalLabel {
-        id: Some(kiid("label-kiid")),
-        ..Default::default()
-    };
-    let selected = builders::pack_any(&label, "kiapi.schematic.types.LocalLabel");
-    let mock = spawn_mock(move |request| {
+/// A schematic editor on the child sheet with only `item` selected.
+fn spawn_schematic_selection_mock(item: prost_types::Any) -> MockKicad {
+    spawn_mock(move |request| {
         let message = request.message.expect("command");
         if message.type_url.ends_with("GetOpenDocuments") {
             return Some(open_navigation_documents_response(vec![
@@ -3369,10 +3364,22 @@ fn schematic_selection_preserves_the_exact_sheet_instance_and_label_kiid() {
             ]));
         }
         if message.type_url.ends_with("GetSelection") {
-            return Some(selection_response(vec![selected.clone()]));
+            return Some(selection_response(vec![item.clone()]));
         }
         panic!("unexpected request {}", message.type_url);
-    });
+    })
+}
+
+#[test]
+fn schematic_selection_preserves_the_exact_sheet_instance_and_label_kiid() {
+    let label = kiapi::schematic::types::LocalLabel {
+        id: Some(kiid("label-kiid")),
+        ..Default::default()
+    };
+    let mock = spawn_schematic_selection_mock(builders::pack_any(
+        &label,
+        "kiapi.schematic.types.LocalLabel",
+    ));
     let target = navigation_sheet_target(&["root", "child"]);
     let observation = KiCadIpcClient::new(&mock.url)
         .observe_selection(&target)
@@ -3383,6 +3390,102 @@ fn schematic_selection_preserves_the_exact_sheet_instance_and_label_kiid() {
         "schematic_label"
     );
     assert_eq!(observation.sheet_instance_path, target.sheet_instance_path);
+}
+
+fn observe_selected_schematic_item(
+    item: prost_types::Any,
+) -> anyhow::Result<copperpour_ipc::IpcSelectedObject> {
+    let mock = spawn_schematic_selection_mock(item);
+    let mut observation = KiCadIpcClient::new(&mock.url)
+        .observe_selection(&navigation_sheet_target(&["root", "child"]))?;
+    assert_eq!(observation.selected_objects.len(), 1);
+    Ok(observation.selected_objects.remove(0))
+}
+
+#[test]
+fn schematic_selection_decodes_every_kicad_11_item_with_a_kiid() {
+    use kiapi::schematic::types;
+
+    macro_rules! case {
+        ($message:ident, $object_type:literal) => {
+            (
+                $object_type,
+                builders::pack_any(
+                    &types::$message {
+                        id: Some(kiid($object_type)),
+                        ..Default::default()
+                    },
+                    concat!("kiapi.schematic.types.", stringify!($message)),
+                ),
+            )
+        };
+    }
+    let cell = types::SchematicTableCell {
+        text_box: Some(types::SchematicTextBox {
+            id: Some(kiid("schematic_table_cell")),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    // Each item's KIID is its expected object type.
+    let cases = [
+        case!(Line, "schematic_line"),
+        case!(SchematicLine, "schematic_line"),
+        case!(SchematicSymbolInstance, "schematic_symbol"),
+        case!(SchematicPin, "schematic_pin"),
+        case!(SheetSymbol, "schematic_sheet"),
+        case!(SheetPin, "schematic_sheet_pin"),
+        case!(Junction, "schematic_junction"),
+        case!(NoConnectMarker, "schematic_no_connect"),
+        case!(BusEntry, "schematic_bus_entry"),
+        case!(SchematicText, "schematic_text"),
+        case!(SchematicTextBox, "schematic_text_box"),
+        case!(SchematicTable, "schematic_table"),
+        case!(SchematicGraphicShape, "schematic_shape"),
+        case!(SchematicImage, "schematic_image"),
+        case!(SchematicRuleArea, "schematic_rule_area"),
+        case!(Group, "schematic_group"),
+        (
+            "schematic_table_cell",
+            builders::pack_any(&cell, "kiapi.schematic.types.SchematicTableCell"),
+        ),
+    ];
+    for (object_type, item) in cases {
+        let protocol_type = builders::any_type_name(&item).to_string();
+        let object = observe_selected_schematic_item(item.clone())
+            .unwrap_or_else(|error| panic!("{protocol_type}: {error:#}"));
+        assert_eq!(object.kiid, object_type, "{protocol_type}");
+        assert_eq!(object.object_type, object_type, "{protocol_type}");
+        assert_eq!(object.protocol_type, protocol_type);
+
+        let error = observe_selected_schematic_item(prost_types::Any {
+            value: Vec::new(),
+            ..item
+        })
+        .expect_err("an item without a KIID must fail closed");
+        assert_eq!(
+            selection_kind(&error),
+            IpcSelectionObservationErrorKind::MalformedSelectedObject,
+            "{protocol_type}: {error:#}"
+        );
+    }
+}
+
+#[test]
+fn a_selected_schematic_field_is_unsupported_because_kicad_sends_no_kiid() {
+    let error = observe_selected_schematic_item(builders::pack_any(
+        &kiapi::schematic::types::SchematicField {
+            name: "Reference".to_string(),
+            ..Default::default()
+        },
+        "kiapi.schematic.types.SchematicField",
+    ))
+    .expect_err("a field cannot be identified");
+    assert_eq!(
+        selection_kind(&error),
+        IpcSelectionObservationErrorKind::UnsupportedObjectType,
+        "{error:#}"
+    );
 }
 
 #[test]

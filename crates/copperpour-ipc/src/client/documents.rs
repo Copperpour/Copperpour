@@ -213,6 +213,8 @@ fn decode_selected_object(
     editor: IpcEditorKind,
     item: &prost_types::Any,
 ) -> Result<IpcSelectedObject> {
+    use kiapi::schematic::types as sch;
+
     let protocol_type = crate::builders::any_type_name(item);
     macro_rules! selected {
         ($message:ty, $kind:literal, $id:expr) => {{
@@ -221,6 +223,9 @@ fn decode_selected_object(
             })?;
             selected_object_from_id(editor, protocol_type, $kind, $id(&decoded))
         }};
+        ($message:ty, $kind:literal) => {
+            selected!($message, $kind, |value: &$message| value.id.clone())
+        };
     }
 
     match protocol_type {
@@ -340,6 +345,40 @@ fn decode_selected_object(
             "schematic_directive_label",
             |value: &kiapi::schematic::types::DirectiveLabel| value.id.clone()
         ),
+        // KiCad 11 sends these; a `SchematicField` or `ErcMarker` has no KIID to report.
+        "kiapi.schematic.types.SchematicLine" => selected!(sch::SchematicLine, "schematic_line"),
+        "kiapi.schematic.types.SchematicSymbolInstance" => {
+            selected!(sch::SchematicSymbolInstance, "schematic_symbol")
+        }
+        "kiapi.schematic.types.SchematicPin" => selected!(sch::SchematicPin, "schematic_pin"),
+        "kiapi.schematic.types.SheetSymbol" => selected!(sch::SheetSymbol, "schematic_sheet"),
+        "kiapi.schematic.types.SheetPin" => selected!(sch::SheetPin, "schematic_sheet_pin"),
+        "kiapi.schematic.types.Junction" => selected!(sch::Junction, "schematic_junction"),
+        "kiapi.schematic.types.NoConnectMarker" => {
+            selected!(sch::NoConnectMarker, "schematic_no_connect")
+        }
+        "kiapi.schematic.types.BusEntry" => selected!(sch::BusEntry, "schematic_bus_entry"),
+        "kiapi.schematic.types.SchematicText" => selected!(sch::SchematicText, "schematic_text"),
+        "kiapi.schematic.types.SchematicTextBox" => {
+            selected!(sch::SchematicTextBox, "schematic_text_box")
+        }
+        "kiapi.schematic.types.SchematicTable" => selected!(sch::SchematicTable, "schematic_table"),
+        "kiapi.schematic.types.SchematicTableCell" => selected!(
+            sch::SchematicTableCell,
+            "schematic_table_cell",
+            |value: &sch::SchematicTableCell| value
+                .text_box
+                .as_ref()
+                .and_then(|text_box| text_box.id.clone())
+        ),
+        "kiapi.schematic.types.SchematicGraphicShape" => {
+            selected!(sch::SchematicGraphicShape, "schematic_shape")
+        }
+        "kiapi.schematic.types.SchematicImage" => selected!(sch::SchematicImage, "schematic_image"),
+        "kiapi.schematic.types.SchematicRuleArea" => {
+            selected!(sch::SchematicRuleArea, "schematic_rule_area")
+        }
+        "kiapi.schematic.types.Group" => selected!(sch::Group, "schematic_group"),
         _ => Err(anyhow::Error::new(IpcSelectionObservationError {
             kind: IpcSelectionObservationErrorKind::UnsupportedObjectType,
             editor,

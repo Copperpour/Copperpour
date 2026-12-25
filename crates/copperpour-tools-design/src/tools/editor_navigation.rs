@@ -1234,6 +1234,33 @@ mod tests {
     }
 
     #[test]
+    fn selected_schematic_item_without_a_kiid_is_a_stale_target() {
+        let requested = "kiapi.schematic.types.SchematicSymbolInstance";
+        let result = selection_error_result(anyhow::Error::new(
+            copperpour_ipc::IpcSelectionObservationError {
+                kind: IpcSelectionObservationErrorKind::MalformedSelectedObject,
+                editor: IpcEditorKind::Schematic,
+                requested: requested.to_string(),
+                candidates: Vec::new(),
+                reason: "selected object has no stable KIID".to_string(),
+            },
+        ));
+        assert!(result.is_error);
+        let ToolContent::Text { text } = &result.content[0] else {
+            panic!("expected text result");
+        };
+        let body: serde_json::Value = serde_json::from_str(text).expect("json result");
+        assert_eq!(
+            body["error"],
+            json!({
+                "kind": "stale_target",
+                "target": requested,
+                "reason": "selected object has no stable KIID"
+            })
+        );
+    }
+
+    #[test]
     fn resolver_parser_requires_exactly_one_identifier() {
         let base = json!({
             "editor": "pcb",

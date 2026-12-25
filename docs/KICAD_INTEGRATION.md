@@ -85,10 +85,12 @@ from that observation, matches it before issuing `GetSelection`, and repeats
 the open-document read afterward because KiCad's `SelectionResponse` carries
 no response header. Every returned item is dispatched by its full protobuf
 type URL and must contain a non-empty KIID; an unknown or malformed selected
-item fails the entire observation rather than being dropped. The vendored
-schematic protobuf currently decodes line and label selections. Schematic
-symbols and other unmodelled types remain explicitly unsupported until KiCad
-provides stable typed serialization for them.
+item fails the entire observation rather than being dropped. Every KiCad 11
+schematic item with a KIID is decoded: symbols, pins, lines (wires, buses and
+graphic lines), labels, sheets, sheet pins, junctions, no-connects, bus entries,
+text, text boxes, tables, table cells, shapes, images, rule areas and groups. A
+selected symbol, sheet or label field, or a selected ERC marker, stays
+unsupported, because KiCad sends it without a KIID of its own.
 
 Navigation target resolution keeps two evidence channels in the same result
 without merging them. `GetOpenDocuments` proves that the exact requested live

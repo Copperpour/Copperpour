@@ -35,6 +35,8 @@ const PROJECT: &str = "placement_fixture";
 const ROOT_SHEET: &str = "274835a9-5c23-4a9e-a000-24d0710ee122";
 /// R1's symbol UUID in the fixture schematic.
 const R1_SYMBOL: &str = "bea3fdee-e8c9-4d40-a48d-ba4ee9b5242d";
+/// A wire's UUID in the fixture schematic.
+const WIRE: &str = "e199f1b2-5b84-4ae7-b2d7-03ffbf328160";
 
 /// What the mock KiCad answers. `None` is `AS_UNHANDLED`, as KiCad answers a
 /// command no open frame handles.
@@ -45,6 +47,15 @@ struct Endpoint {
 }
 
 fn spawn(endpoint: Endpoint) -> MockIpcServer {
+    spawn_with_items(endpoint, Vec::new())
+}
+
+/// `spawn`, with items by KIID that `AddToSelection` can select.
+fn spawn_with_items(
+    endpoint: Endpoint,
+    items: Vec<(&'static str, prost_types::Any)>,
+) -> MockIpcServer {
+    let selected = std::sync::Mutex::new(Vec::new());
     MockIpcServer::spawn("kicad10-schematic-identity", move |request| {
         let command = request.message.expect("command");
         let answer = if command.type_url.ends_with("GetVersion") {
@@ -77,9 +88,25 @@ fn spawn(endpoint: Endpoint) -> MockIpcServer {
             })
         } else if command.type_url.ends_with("GetSelection")
             || command.type_url.ends_with("ClearSelection")
+            || command.type_url.ends_with("AddToSelection")
         {
+            let mut selected = selected.lock().unwrap();
+            if command.type_url.ends_with("ClearSelection") {
+                selected.clear();
+            } else if command.type_url.ends_with("AddToSelection") {
+                let add = kiapi::common::commands::AddToSelection::decode(command.value.as_slice())
+                    .expect("add to selection");
+                selected.extend(
+                    items
+                        .iter()
+                        .filter(|(kiid, _)| add.items.iter().any(|id| id.value == *kiid))
+                        .map(|(_, item)| item.clone()),
+                );
+            }
             Some(builders::pack_any(
-                &kiapi::common::commands::SelectionResponse { items: Vec::new() },
+                &kiapi::common::commands::SelectionResponse {
+                    items: selected.clone(),
+                },
                 "kiapi.common.commands.SelectionResponse",
             ))
         } else {
@@ -404,6 +431,71 @@ async fn a_complete_kicad_11_schematic_identity_is_addressable() {
     .await;
     assert!(!selection.is_error, "{:#}", body(&selection));
     assert_eq!(body(&selection)["selected_objects"], json!([]));
+}
+
+/// KiCad 11's symbols and wires can be selected and read back (#1884). Both
+/// tools used to refuse them, `mutate_editor_selection` after KiCad had
+/// already changed the selection.
+#[tokio::test]
+async fn a_kicad_11_symbol_and_wire_are_selected_and_read_back() {
+    use kiapi::schematic::types::{SchematicLine, SchematicSymbolInstance};
+
+    let project = Project::new();
+    let id = |value: &str| {
+        Some(Kiid {
+            value: value.to_string(),
+        })
+    };
+    let symbol = builders::pack_any(
+        &SchematicSymbolInstance {
+            id: id(R1_SYMBOL),
+            ..Default::default()
+        },
+        "kiapi.schematic.types.SchematicSymbolInstance",
+    );
+    let wire = builders::pack_any(
+        &SchematicLine {
+            id: id(WIRE),
+            ..Default::default()
+        },
+        "kiapi.schematic.types.SchematicLine",
+    );
+    let kicad = spawn_with_items(
+        Endpoint {
+            version: Some((11, 0, 0)),
+            schematic: Some(vec![kicad_11_schematic(&project)]),
+            pcb: None,
+        },
+        vec![(R1_SYMBOL, symbol), (WIRE, wire)],
+    );
+    let expected = json!([
+        {
+            "kiid": R1_SYMBOL,
+            "object_type": "schematic_symbol",
+            "protocol_type": "kiapi.schematic.types.SchematicSymbolInstance"
+        },
+        {
+            "kiid": WIRE,
+            "object_type": "schematic_line",
+            "protocol_type": "kiapi.schematic.types.SchematicLine"
+        }
+    ]);
+
+    let mut add = schematic_selection(&project);
+    add["operation"] = json!("add");
+    add["document_path"] = json!(project.file("kicad_sch").to_string_lossy());
+    add["object_kiids"] = json!([R1_SYMBOL, WIRE]);
+    let mutation = call(&kicad, "mutate_editor_selection", add).await;
+    assert!(!mutation.is_error, "{:#}", body(&mutation));
+
+    let selection = call(
+        &kicad,
+        "get_editor_selection",
+        schematic_selection(&project),
+    )
+    .await;
+    assert!(!selection.is_error, "{:#}", body(&selection));
+    assert_eq!(body(&selection)["selected_objects"], expected);
 }
 
 /// A malformed identity on a supported path is still a `stale_target`: a PCB

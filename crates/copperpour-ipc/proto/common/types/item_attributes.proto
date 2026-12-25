@@ -1,0 +1,59 @@
+/*
+ * This program source code file is part of KiCad, a free EDA CAD application.
+ *
+ * Copyright (C) 2024 KiCad Developers, see AUTHORS.txt for contributors.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the
+ * Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+// The item attributes of KiCad 11.0.0-rc1's common/types/base_types.proto that
+// schematic/schematic_items.proto uses, verbatim. See proto-manifest.toml.
+
+syntax = "proto3";
+
+package kiapi.common.types;
+
+import "common/types/base_types.proto";
+
+enum LineEndingStyle
+{
+  LES_UNKNOWN    = 0;
+  LES_NONE       = 1;
+  LES_ARROW      = 2;
+  LES_CIRCLE     = 3;
+  LES_SQUARE     = 4;
+  LES_ARROW_OPEN = 5;
+}
+
+message LineEnding
+{
+  LineEndingStyle style = 1;
+
+  // Size in the same direction as the line.  If omitted, auto width (5x line width)
+  optional kiapi.common.types.Distance length = 2;
+
+  // Perpendicular size.  If omitted, auto width (matches length, or 5x line width)
+  optional kiapi.common.types.Distance width = 3;
+
+  optional kiapi.common.types.StrokeAttributes stroke = 4;
+}
+
+// A single arbitrary user-defined string property attached to an item.
+// Keys and values are free-form strings whose meanings are defined by the user.
+// Since: 11.0
+message CustomProperty
+{
+  string key = 1;
+  string value = 2;
+}
