@@ -287,6 +287,34 @@ fn decode_selected_object(
                 .as_ref()
                 .and_then(|text| text.id.clone())
         ),
+        "kiapi.board.types.Barcode" => selected!(
+            kiapi::board::types::Barcode,
+            "pcb_barcode",
+            |value: &kiapi::board::types::Barcode| value.id.clone()
+        ),
+        "kiapi.board.types.ReferenceImage" => selected!(
+            kiapi::board::types::ReferenceImage,
+            "pcb_reference_image",
+            |value: &kiapi::board::types::ReferenceImage| value.id.clone()
+        ),
+        "kiapi.board.types.ReferencePoint" => selected!(
+            kiapi::board::types::ReferencePoint,
+            "pcb_reference_point",
+            |value: &kiapi::board::types::ReferencePoint| value.id.clone()
+        ),
+        "kiapi.board.types.Table" => selected!(
+            kiapi::board::types::Table,
+            "pcb_table",
+            |value: &kiapi::board::types::Table| value.id.clone()
+        ),
+        "kiapi.board.types.TableCell" => selected!(
+            kiapi::board::types::TableCell,
+            "pcb_table_cell",
+            |value: &kiapi::board::types::TableCell| value
+                .text_box
+                .as_ref()
+                .and_then(|text_box| text_box.id.clone())
+        ),
         "kiapi.schematic.types.Line" => selected!(
             kiapi::schematic::types::Line,
             "schematic_line",

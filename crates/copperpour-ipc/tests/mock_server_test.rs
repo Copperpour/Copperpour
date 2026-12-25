@@ -3446,7 +3446,7 @@ fn malformed_or_unsupported_selected_objects_fail_the_whole_observation() {
             "kiapi.board.types.FootprintInstance",
         ),
         prost_types::Any {
-            type_url: "type.googleapis.com/kiapi.board.types.ReferenceImage".to_string(),
+            type_url: "type.googleapis.com/kiapi.board.types.NoSuchItem".to_string(),
             value: Vec::new(),
         },
     ];
@@ -3468,6 +3468,83 @@ fn malformed_or_unsupported_selected_objects_fail_the_whole_observation() {
             .observe_selection(&navigation_board_target())
             .expect_err("unverifiable selected object must fail closed");
         assert_eq!(selection_kind(&error), expected, "{error:#}");
+    }
+}
+
+/// A barcode, reference image, reference point, table or table cell used to fail
+/// the whole selection (#1914).
+#[test]
+fn board_selection_decodes_barcodes_images_points_tables_and_table_cells() {
+    use kiapi::board::types;
+
+    macro_rules! case {
+        ($message:ident, $object_type:literal) => {
+            (
+                $object_type,
+                builders::pack_any(
+                    &types::$message {
+                        id: Some(kiid($object_type)),
+                        ..Default::default()
+                    },
+                    concat!("kiapi.board.types.", stringify!($message)),
+                ),
+            )
+        };
+    }
+    let cell = types::TableCell {
+        text_box: Some(types::BoardTextBox {
+            id: Some(kiid("pcb_table_cell")),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    // Each item's KIID is its expected object type.
+    let cases = [
+        case!(FootprintInstance, "pcb_footprint"),
+        case!(Barcode, "pcb_barcode"),
+        case!(ReferenceImage, "pcb_reference_image"),
+        case!(ReferencePoint, "pcb_reference_point"),
+        case!(Table, "pcb_table"),
+        (
+            "pcb_table_cell",
+            builders::pack_any(&cell, "kiapi.board.types.TableCell"),
+        ),
+    ];
+    let observe = |items: Vec<prost_types::Any>| {
+        let mock = spawn_mock(move |request| {
+            let message = request.message.expect("command");
+            if message.type_url.ends_with("GetOpenDocuments") {
+                return Some(open_navigation_documents_response(vec![
+                    navigation_board_document(),
+                ]));
+            }
+            Some(selection_response(items.clone()))
+        });
+        KiCadIpcClient::new(&mock.url).observe_selection(&navigation_board_target())
+    };
+
+    let items = cases.iter().map(|(_, item)| item.clone()).collect();
+    let selected = observe(items)
+        .expect("a mixed selection is read")
+        .selected_objects;
+    assert_eq!(selected.len(), cases.len());
+    for (object, (object_type, item)) in selected.iter().zip(&cases) {
+        assert_eq!(object.kiid, *object_type);
+        assert_eq!(object.object_type, *object_type);
+        assert_eq!(object.protocol_type, builders::any_type_name(item));
+    }
+
+    for (object_type, item) in cases {
+        let error = observe(vec![prost_types::Any {
+            value: Vec::new(),
+            ..item
+        }])
+        .expect_err("an item without a KIID must fail closed");
+        assert_eq!(
+            selection_kind(&error),
+            IpcSelectionObservationErrorKind::MalformedSelectedObject,
+            "{object_type}: {error:#}"
+        );
     }
 }
 
