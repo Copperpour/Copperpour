@@ -11,18 +11,19 @@ use super::wires::insert_wire_with_uuids;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::NamedPin;
 use crate::tools::sch_connectivity::{
-    COINCIDENT_TOLERANCE as TOLERANCE, NetGraph, schematic_mm, schematic_pin_endpoint,
+    COINCIDENT_TOLERANCE as TOLERANCE, NetGraph, drawn_net_graph_for, schematic_mm,
+    schematic_pin_endpoint, schematic_point,
 };
-use crate::tools::sch_layout_score::collinear_overlap;
+use crate::tools::sch_layout_score::{WireCrossings, collinear_overlap};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::{
     geometry::round6,
     parser::parse_sexp,
     schematic::{
-        SymbolBounds, SymbolGeometry, Wire, extract_buses, extract_junctions,
-        extract_symbol_instances, extract_wires, find_lib_symbol, symbol_geometry_for_instance,
+        SymbolBounds, SymbolGeometry, Wire, extract_buses, extract_junctions, extract_wires,
+        find_lib_symbol, symbol_body_style, symbol_geometry_for_body_style, symbol_instance,
     },
-    text_bounds::text_extents,
+    text_bounds::{TextExtent, text_extents},
 };
 use std::collections::HashSet;
 
@@ -160,13 +161,19 @@ pub(crate) fn route_between_pins<'a>(
     if saved_wire_point(from_raw) != from_tip || saved_wire_point(to_raw) != to_tip {
         return Ok(Err(ConnectionRefusal::MissedPin));
     }
-    let routed = route_on_sheet(content, tree, from_raw, to_raw, true, detour, |_| true)?;
+    let options = RouteOptions {
+        verify_saved_pins: true,
+        detour,
+        stop_at_wires: true,
+    };
+    let routed = route_on_sheet(content, tree, from_raw, to_raw, options, |_| true)?;
     Ok(routed.map(PinRoute::Drawn))
 }
 
 /// Route a straight wire when aligned, otherwise try the two elbows in order
-/// of readability. Each candidate still goes through T-junction detection and
-/// can join only the two endpoints' own nets (#887).
+/// of readability, stopping at wires already drawn to either point. Each
+/// candidate still goes through T-junction detection and can join only the two
+/// endpoints' own nets (#887).
 ///
 /// The inner `Err` holds one reason per bend in horizontal-first, vertical-first
 /// order, or why no candidate could be drawn or checked.
@@ -177,7 +184,12 @@ pub(crate) fn route_between(
     x2: f64,
     y2: f64,
 ) -> anyhow::Result<Result<Routed, ConnectionRefusal>> {
-    route_between_where(content, (x1, y1), (x2, y2), |_| true)
+    let tree = parse_sexp(content)?;
+    let options = RouteOptions {
+        stop_at_wires: true,
+        ..Default::default()
+    };
+    route_on_sheet(content, &tree, (x1, y1), (x2, y2), options, |_| true)
 }
 
 pub(crate) fn route_between_where(
@@ -187,7 +199,34 @@ pub(crate) fn route_between_where(
     allows_path: impl Fn(&[(f64, f64)]) -> bool,
 ) -> anyhow::Result<Result<Routed, ConnectionRefusal>> {
     let tree = parse_sexp(content)?;
-    route_on_sheet(content, &tree, from, to, false, false, allows_path)
+    route_on_sheet(
+        content,
+        &tree,
+        from,
+        to,
+        RouteOptions::default(),
+        allows_path,
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct RouteOptions {
+    verify_saved_pins: bool,
+    /// Rank three-leg routes with the straight wire or the elbows.
+    detour: bool,
+    /// End a route at the first wire already drawn to its far end, and start it
+    /// at the last one drawn to its near end.
+    stop_at_wires: bool,
+}
+
+type Path = Vec<(f64, f64)>;
+
+/// A route to try. `bend` is its place in the refusal's reasons, for the routes
+/// that have one.
+struct Candidate {
+    bend: Option<usize>,
+    name: &'static str,
+    path: Path,
 }
 
 pub(super) fn route_on_sheet(
@@ -195,8 +234,7 @@ pub(super) fn route_on_sheet(
     before: &copperpour_sexp::SexpNode,
     from: (f64, f64),
     to: (f64, f64),
-    verify_saved_pins: bool,
-    detour: bool,
+    options: RouteOptions,
     allows_path: impl Fn(&[(f64, f64)]) -> bool,
 ) -> anyhow::Result<Result<Routed, ConnectionRefusal>> {
     let (start, end) = (saved_wire_point(from), saved_wire_point(to));
@@ -213,7 +251,7 @@ pub(super) fn route_on_sheet(
             "cannot check what a diagonal straight route would join; align its endpoints in saved coordinates".into(),
         ])));
     }
-    let guard = if verify_saved_pins {
+    let guard = if options.verify_saved_pins {
         RouteGuard::for_saved_pins(before, from, to)
     } else {
         RouteGuard::new(before, from, &[to])
@@ -225,38 +263,155 @@ pub(super) fn route_on_sheet(
         )])));
     };
     guard.kicad_11 = Some(Box::new(guard.in_kicad_11(before)));
-    let (bends, prefer_vertical) = ordered_route_paths(before, from, to);
+    // No route can be checked on such a sheet, a detour included.
+    let checkable = !extract_wires(before).iter().any(is_near_axis_diagonal);
+    let detour = options.detour && checkable;
+    let ends = options
+        .stop_at_wires
+        .then(|| DrawnEnds::new(before, start, end));
+    let stop_at_wires = |path: &Path| ends.as_ref().and_then(|ends| ends.shorten(path));
+
+    let mut candidates = Vec::new();
     let mut refused = Vec::new();
-    for (bend, points) in bends {
-        if !allows_path(&points) {
-            refused.push(format!("{bend} route overlaps a retained wire"));
+    for (bend, (name, path)) in route_paths(from, to).into_iter().enumerate() {
+        if !allows_path(&path) {
+            refused.push((bend, format!("{name} route overlaps a retained wire")));
             continue;
         }
-        match guard.draw(content, before, &format!("{bend} route"), points)? {
-            Ok(routed) => return Ok(Ok(routed)),
-            Err(reason) => refused.push(reason),
+        // The whole route stays a candidate, in case the shortened one is refused.
+        candidates.extend(stop_at_wires(&path).map(|path| Candidate {
+            bend: None,
+            name,
+            path,
+        }));
+        candidates.push(Candidate {
+            bend: Some(bend),
+            name,
+            path,
+        });
+    }
+    let clutter = SheetClutter::new(before);
+    let bounds = if detour {
+        SymbolGeometry::envelope
+    } else {
+        symbol_body
+    };
+    if detour {
+        candidates.extend(clear_detours(before, start, end, stop_at_wires));
+    }
+    candidates.sort_by_cached_key(|candidate| {
+        // Whole micrometres, so equal lengths tie and keep the order above.
+        let length = candidate
+            .path
+            .windows(2)
+            .map(|leg| (leg[1].0 - leg[0].0).hypot(leg[1].1 - leg[0].1))
+            .sum::<f64>();
+        let score = clutter.score(&candidate.path, bounds);
+        // Going around a crossing costs a straight wire more than the crossing does.
+        let keep = candidate.name == "straight" && score.0 == 0;
+        (!keep, score, (length * 1000.0).round() as i64)
+    });
+    for Candidate { bend, name, path } in candidates {
+        match guard.draw(content, before, &format!("{name} route"), path, end)? {
+            Ok(mut routed) => {
+                let crossed = clutter.symbols_crossed(&routed.path, symbol_body);
+                routed.symbols_crossed = crossed.map(str::to_owned).collect();
+                routed.symbols_crossed.sort_unstable();
+                routed.symbols_crossed.dedup();
+                return Ok(Ok(routed));
+            }
+            Err(reason) => refused.extend(bend.map(|bend| (bend, reason))),
         }
     }
-    if prefer_vertical {
-        refused.reverse();
-    }
-    // No route can be checked on such a sheet, a detour included.
-    if extract_wires(before).iter().any(is_near_axis_diagonal) {
-        return Ok(Err(ConnectionRefusal::Unsafe(refused)));
-    }
-    if !detour {
+    refused.sort_by_key(|&(bend, _)| bend);
+    let mut refused: Vec<_> = refused.into_iter().map(|(_, reason)| reason).collect();
+    if checkable && !options.detour {
         return Ok(Err(ConnectionRefusal::Blocked(refused)));
     }
-    for points in clear_detours(before, start, end) {
-        if let Ok(routed) = guard.draw(content, before, "detour", points)? {
-            return Ok(Ok(routed));
+    if detour {
+        refused.push(format!(
+            "no three-leg detour within {} mm of either pin avoids other nets and existing wires",
+            fmt_f64(f64::from(DETOUR_STEPS) * DETOUR_STEP)
+        ));
+    }
+    Ok(Err(ConnectionRefusal::Unsafe(refused)))
+}
+
+/// The wires already drawn to each end of a route. Islands KiCad joins by name
+/// alone count as separate.
+struct DrawnEnds {
+    from: Vec<[(i64, i64); 2]>,
+    to: Vec<[(i64, i64); 2]>,
+}
+
+impl DrawnEnds {
+    fn new(before: &copperpour_sexp::SexpNode, from: (f64, f64), to: (f64, f64)) -> Self {
+        let wires = extract_wires(before);
+        let labels = copperpour_sexp::schematic::extract_labels(before);
+        let mut graph = drawn_net_graph_for(before, &wires, &labels);
+        let (from, to) = (graph.root_at(from.0, from.1), graph.root_at(to.0, to.1));
+        let mut drawn_to = |root| {
+            wires
+                .iter()
+                .filter(|wire| graph.root_at(wire.x1, wire.y1) == root)
+                .map(|wire| wire.ends().map(|(x, y)| schematic_point(x, y)))
+                .filter(|[a, b]| a.0 == b.0 || a.1 == b.1)
+                .collect()
+        };
+        Self {
+            from: drawn_to(from),
+            to: drawn_to(to),
         }
     }
-    refused.push(format!(
-        "no three-leg detour within {} mm of either pin avoids other nets and existing wires",
-        fmt_f64(f64::from(DETOUR_STEPS) * DETOUR_STEP)
-    ));
-    Ok(Err(ConnectionRefusal::Unsafe(refused)))
+
+    /// The part of `path` between the wires drawn to its two ends, or `None` when
+    /// it meets none on the way or nothing would be left to draw.
+    fn shorten(&self, path: &[(f64, f64)]) -> Option<Path> {
+        let saved = path.iter().map(|&point| saved_wire_point(point));
+        let points: Vec<_> = saved.map(|(x, y)| schematic_point(x, y)).collect();
+        let span = |a: (i64, i64), b: (i64, i64)| (a.0 - b.0).abs() + (a.1 - b.1).abs();
+        // Where the path touches the wires: how far along it, and the point.
+        let touches = |wires: &[[(i64, i64); 2]]| {
+            let mut touches = Vec::new();
+            let mut walked = 0;
+            for leg in points.windows(2) {
+                let clamp = |p: (i64, i64), [a, b]: [(i64, i64); 2]| {
+                    let within = |p: i64, a: i64, b: i64| p.clamp(a.min(b), a.max(b));
+                    (within(p.0, a.0, b.0), within(p.1, a.1, b.1))
+                };
+                for &wire in wires {
+                    let near = clamp(leg[0], wire);
+                    let far = clamp(leg[1], wire);
+                    for at in [near, far] {
+                        if clamp(at, [leg[0], leg[1]]) == at {
+                            touches.push((walked + span(leg[0], at), at));
+                        }
+                    }
+                }
+                walked += span(leg[0], leg[1]);
+            }
+            (touches, walked)
+        };
+        let (at_end, length) = touches(&self.to);
+        let stop = at_end.into_iter().min();
+        let (stop_at, _) = stop.unwrap_or((length, points[points.len() - 1]));
+        let (at_start, _) = touches(&self.from);
+        let start = at_start.into_iter().filter(|&(at, _)| at < stop_at).max();
+        let (start_at, _) = start.unwrap_or((0, points[0]));
+        if start_at == 0 && stop_at == length {
+            return None;
+        }
+        let mut walked = 0;
+        let mut shortened = vec![start.map_or(path[0], |(_, at)| schematic_mm(at))];
+        for (leg, &corner) in points.windows(2).zip(&path[1..]) {
+            walked += span(leg[0], leg[1]);
+            if start_at < walked && walked < stop_at {
+                shortened.push(corner);
+            }
+        }
+        shortened.push(stop.map_or(path[path.len() - 1], |(_, at)| schematic_mm(at)));
+        (start_at < stop_at).then_some(shortened)
+    }
 }
 
 /// Detour lanes sit on whole grid steps from either end, this many each way.
@@ -298,66 +453,53 @@ fn detour_paths(from: (f64, f64), to: (f64, f64)) -> Vec<Vec<(f64, f64)>> {
     paths
 }
 
-/// The [`detour_paths`] that lie along no wire or bus, the clearest first and
-/// then the shortest. KiCad 11 joins overlapping wires. KiCad 10 keeps them
-/// apart with nothing to show it, as does the net graph the guard reads, so the
-/// guard would let them through.
+/// The [`detour_paths`], and their shortened versions, that lie along no wire or
+/// bus. KiCad 11 joins overlapping wires. KiCad 10 keeps them apart with nothing
+/// to show it, as does the net graph the guard reads, so the guard would let them
+/// through.
 fn clear_detours(
     before: &copperpour_sexp::SexpNode,
     from: (f64, f64),
     to: (f64, f64),
-) -> Vec<Vec<(f64, f64)>> {
+    shorten: impl Fn(&Path) -> Option<Path>,
+) -> impl Iterator<Item = Candidate> {
     let mut drawn = extract_wires(before);
     drawn.extend(extract_buses(before));
-    let clutter = route_clutter(before, SymbolGeometry::envelope);
-    let mut paths: Vec<_> = detour_paths(from, to)
+    detour_paths(from, to)
         .into_iter()
-        .filter_map(|path| {
-            let legs: Vec<Wire> = path
-                .windows(2)
-                .map(|ends| Wire {
+        .flat_map(move |path| [shorten(&path), Some(path)])
+        .flatten()
+        .filter(move |path| {
+            !path.windows(2).any(|ends| {
+                let leg = Wire {
                     x1: ends[0].0,
                     y1: ends[0].1,
                     x2: ends[1].0,
                     y2: ends[1].1,
                     uuid: None,
-                })
-                .collect();
-            if legs
-                .iter()
-                .any(|leg| drawn.iter().any(|wire| collinear_overlap(leg, wire)))
-            {
-                return None;
-            }
-            // Whole micrometres, so equal lengths tie and keep the smaller step.
-            let length = legs.iter().map(Wire::length).sum::<f64>() * 1000.0;
-            Some(((clutter(&path), length.round() as i64), path))
+                };
+                drawn.iter().any(|wire| collinear_overlap(&leg, wire))
+            })
         })
-        .collect();
-    paths.sort_by_key(|(rank, _)| *rank);
-    paths.into_iter().map(|(_, path)| path).collect()
+        .map(|path| Candidate {
+            bend: None,
+            name: "detour",
+            path,
+        })
 }
 
 pub(super) type RoutePaths = Vec<(&'static str, Vec<(f64, f64)>)>;
 
+/// The straight wire, or both elbows with the clearer one first.
 pub(crate) fn ordered_route_paths(
     tree: &copperpour_sexp::SexpNode,
     from: (f64, f64),
     to: (f64, f64),
-) -> (RoutePaths, bool) {
+) -> RoutePaths {
     let mut bends = route_paths(from, to);
-    let prefer_vertical = match bends.as_slice() {
-        [(_, horizontal), (_, vertical)] => vertical_elbow_is_clearer(
-            tree,
-            [horizontal[0], horizontal[1], horizontal[2]],
-            [vertical[0], vertical[1], vertical[2]],
-        ),
-        _ => false,
-    };
-    if prefer_vertical {
-        bends.reverse();
-    }
-    (bends, prefer_vertical)
+    let clutter = SheetClutter::new(tree);
+    bends.sort_by_cached_key(|(_, path)| clutter.score(path, symbol_body));
+    bends
 }
 
 pub(super) fn route_uses_straight_wire(from: (f64, f64), to: (f64, f64)) -> bool {
@@ -419,62 +561,87 @@ pub(crate) fn draw_route_with_drawn_pins(
     Ok(content)
 }
 
-pub(super) fn vertical_elbow_is_clearer(
-    tree: &copperpour_sexp::SexpNode,
-    horizontal: [(f64, f64); 3],
-    vertical: [(f64, f64); 3],
-) -> bool {
-    let score = route_clutter(tree, |symbol| symbol.body);
-    score(&vertical) < score(&horizontal)
+fn symbol_body(symbol: &SymbolGeometry) -> Option<SymbolBounds> {
+    symbol.body
 }
 
-/// Scores a route by the symbols whose `bounds` it enters, then by the text
-/// runs it crosses.
-fn route_clutter(
-    tree: &copperpour_sexp::SexpNode,
-    bounds: impl Fn(&SymbolGeometry) -> Option<SymbolBounds>,
-) -> impl Fn(&[(f64, f64)]) -> (usize, usize) {
-    let libraries = tree
-        .find("lib_symbols")
-        .map(|node| node.find_all("symbol"))
-        .unwrap_or_default();
-    let symbols: Vec<_> = extract_symbol_instances(tree)
-        .iter()
-        .filter_map(|instance| {
-            let library = find_lib_symbol(&libraries, instance)?;
-            symbol_geometry_for_instance(library, instance)
-        })
-        .collect();
-    let texts = text_extents(tree);
-    move |points: &[(f64, f64)]| {
-        // Score the coordinates format_wire will write, using the same body
-        // interior and outward pin-tip rule as check_schematic_overlaps.
-        let points: Vec<_> = points
-            .iter()
-            .map(|&(x, y)| (round6(x), round6(y)))
+/// What a route can cross on a sheet.
+struct SheetClutter {
+    symbols: Vec<(String, SymbolGeometry)>,
+    texts: Vec<TextExtent>,
+    wires: WireCrossings,
+}
+
+impl SheetClutter {
+    fn new(tree: &copperpour_sexp::SexpNode) -> Self {
+        let libraries = tree
+            .find("lib_symbols")
+            .map(|node| node.find_all("symbol"))
+            .unwrap_or_default();
+        let symbols = tree
+            .find_all("symbol")
+            .into_iter()
+            .filter_map(|placed| {
+                let instance = symbol_instance(placed)?;
+                let library = find_lib_symbol(&libraries, &instance)?;
+                let style = symbol_body_style(placed);
+                let geometry = symbol_geometry_for_body_style(library, &instance, style)?;
+                Some((instance.reference, geometry))
+            })
             .collect();
-        let bodies = symbols
+        Self {
+            symbols,
+            texts: text_extents(tree),
+            wires: WireCrossings::new(tree),
+        }
+    }
+
+    /// The symbols whose `bounds` the route enters, by the body interior and
+    /// outward pin-tip rule of `check_schematic_overlaps`.
+    fn symbols_crossed<'a>(
+        &'a self,
+        path: &[(f64, f64)],
+        bounds: fn(&SymbolGeometry) -> Option<SymbolBounds>,
+    ) -> impl Iterator<Item = &'a str> {
+        let path = written(path);
+        self.symbols
             .iter()
-            .filter(|symbol| {
+            .filter(move |(_, symbol)| {
                 bounds(symbol).is_some_and(|body| {
-                    points.windows(2).any(|leg| {
+                    path.windows(2).any(|leg| {
                         body.segment_enters(leg[0], leg[1])
                             && !symbol.wire_leaves_pin(leg[0], leg[1])
                     })
                 })
             })
-            .count();
-        let text_runs = texts
+            .map(|(reference, _)| reference.as_str())
+    }
+
+    /// The symbols whose `bounds` a route enters, then the text runs and then the
+    /// wires it crosses.
+    fn score(
+        &self,
+        path: &[(f64, f64)],
+        bounds: fn(&SymbolGeometry) -> Option<SymbolBounds>,
+    ) -> (usize, usize, usize) {
+        let symbols = self.symbols_crossed(path, bounds).count();
+        let path = written(path);
+        let texts = self
+            .texts
             .iter()
             .filter(|text| {
                 let bounds = text.wire_crossing_bounds();
-                points
-                    .windows(2)
+                path.windows(2)
                     .any(|leg| bounds.segment_enters(leg[0], leg[1]))
             })
             .count();
-        (bodies, text_runs)
+        (symbols, texts, self.wires.count(&path))
     }
+}
+
+/// The coordinates `format_wire` will write.
+fn written(path: &[(f64, f64)]) -> Path {
+    path.iter().map(|&(x, y)| (round6(x), round6(y))).collect()
 }
 
 /// The refusal for a route that [`route_between`] could not draw.
@@ -717,14 +884,15 @@ impl RouteGuard {
         }
     }
 
-    /// Draw `points` on the sheet `before` was parsed from, or say what the
-    /// `candidate` route would join.
+    /// Draw `points`, a route to `to`, on the sheet `before` was parsed from, or
+    /// say what the `candidate` route would join.
     fn draw(
         &self,
         content: &str,
         before: &copperpour_sexp::SexpNode,
         candidate: &str,
         points: Vec<(f64, f64)>,
+        to: (f64, f64),
     ) -> anyhow::Result<Result<Routed, String>> {
         let routed = draw_route(content, &points);
         let after = parse_sexp(&routed)?;
@@ -735,6 +903,17 @@ impl RouteGuard {
         if let Some(reason) = kicad_11.and_then(|guard| guard.refusal_in(candidate, &after)) {
             let why = "in KiCad 11, which needs no junction dot";
             return Ok(Err(format!("{reason} {why}")));
+        }
+        // A route that stops at a wire needs a dot there, and the writer leaves one
+        // out beside an existing dot KiCad 10 reads as another point. Two islands of
+        // one name are not joined by it.
+        let drawn_ends = [points[0], points[points.len() - 1]].map(saved_wire_point);
+        if drawn_ends != [self.a, to] {
+            let labels = copperpour_sexp::schematic::extract_labels(&after);
+            let mut graph = drawn_net_graph_for(&after, &extract_wires(&after), &labels);
+            if graph.root_at(self.a.0, self.a.1) != graph.root_at(to.0, to.1) {
+                return Ok(Err(format!("the {candidate} would not reach its end")));
+            }
         }
         // A sheet can hold wires and dots after the ones the writer inserts. New
         // wires have fresh UUIDs, and no dot is written where one already was.
@@ -749,6 +928,7 @@ impl RouteGuard {
             path: points,
             wires,
             junctions,
+            symbols_crossed: Vec::new(),
         }))
     }
 
@@ -828,6 +1008,8 @@ impl RouteGuard {
     }
 }
 
+#[cfg(test)]
+mod clean_route_tests;
 #[cfg(test)]
 mod coincident_route_tests;
 #[cfg(test)]

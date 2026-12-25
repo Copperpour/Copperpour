@@ -328,16 +328,17 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "batch_connect_pins",
-            "Connect multiple component pin pairs by reference and pin number, in a single \
-             file read/write cycle. Routes as connect_pins does; a pair whose route would \
-             join another net, miss a pin or draw a zero-length segment is skipped and listed \
-             in errors. Repeated position records on any placed symbol block routes. \
-             Verified contacts on the saved sheet, including hidden pins, are listed in \
-             already_connected, not counted as drawn routes. detour applies to every pair, \
-             as in connect_pins; hint names it when a pair was blocked without it. Each drawn \
-             route is listed in routes with its pair, path, wires and junctions_added. If every pair fails, the call \
-             is refused as plan_blocked with one reason per pair and writes nothing; a \
-             missing schematic is file_not_found, a directory given as the schematic is \
+            "Connect multiple component pin pairs by reference and pin number, in a single file \
+             read/write cycle. Routes as connect_pins does; a pair whose route would join \
+             another net, miss a pin or draw a zero-length segment is skipped and listed in \
+             errors. Repeated position records on any placed symbol block routes. Verified \
+             contacts on the saved sheet, including hidden pins, are listed in \
+             already_connected, not counted as drawn routes. detour applies to every pair, as in \
+             connect_pins; hint names it when a pair was blocked without it. Each drawn route is \
+             listed in routes with its pair, path (which can start or end on an existing wire), \
+             wires, junctions_added, and symbols_crossed. If every pair fails, the call is \
+             refused as plan_blocked with one reason per pair and writes nothing; a missing \
+             schematic is file_not_found, a directory given as the schematic is \
              invalid_argument, and a non-UTF-8, unparseable or non-`kicad_sch` file is \
              malformed_file.",
             json!({
@@ -357,7 +358,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     },
                     "detour": {
                         "type": "boolean", "default": false,
-                        "description": "When the straight wire or both elbows of a pair are refused, also try three-leg routes around the obstacles"
+                        "description": "For each pair, also rank three-leg routes alongside the elbows to route around symbols and blocked paths"
                     }
                 },
                 "required": ["schematic", "connections"]

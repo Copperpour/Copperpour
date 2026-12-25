@@ -60,16 +60,17 @@ async fn a_route_joins_and_dots_only_its_own_pins() {
             &[(165.1, 156.21), (165.1, 168.91), (190.5, 168.91)],
             &[],
         ),
+        // R10's wire runs down through the corner, so the route starts there.
         // KiCad 11 alone already joins R10 to R11, through that T.
         (
             [("R10", "2", (170.18, 49.535)), ("R8", "2", (165.1, 54.61))],
-            &[(170.18, 49.535), (170.18, 54.61), (165.1, 54.61)],
+            &[(170.18, 54.61), (165.1, 54.61)],
             &[(170.18, 54.61)],
         ),
-        // The wires of R10 and R11 form a T 0.005 mm below the first leg.
+        // The other elbow crosses R10's wire.
         (
             [("R8", "2", (165.1, 54.61)), ("R9", "1", (190.5, 67.31))],
-            &[(165.1, 54.61), (190.5, 54.61), (190.5, 67.31)],
+            &[(165.1, 54.61), (165.1, 67.31), (190.5, 67.31)],
             &[],
         ),
         // R18's wire ends as R3's does, on the net of the pair.
@@ -93,6 +94,14 @@ async fn a_route_joins_and_dots_only_its_own_pins() {
             assert_eq!(saved_dots.as_deref(), Some(dots), "{tool}: {body}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_route_beside_a_t_of_another_net_writes_no_dot() {
+    // The wires of R10 and R11 form the T 0.005 mm below the route.
+    let ends = [("R8", "2", (165.1, 54.61)), ("", "", (190.5, 54.61))];
+    let (body, saved_dots) = draw("add_schematic_connection", ends, false).await;
+    assert_eq!(saved_dots.as_deref(), Some(&[][..]), "{body}");
 }
 
 #[tokio::test]

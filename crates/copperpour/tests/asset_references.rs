@@ -1064,6 +1064,9 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         "zones_refilled",
         // Nested `batch_place_components` entry argument, not a callable tool (#1789).
         "anchor_pin",
+        // `connect_pins`'s response field naming the symbols the wire runs through,
+        // not a callable tool (#1865).
+        "symbols_crossed",
     ];
 
     let mut phantom = Vec::new();

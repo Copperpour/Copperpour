@@ -452,8 +452,8 @@ pub(super) async fn handle_connect_pins(
         return Ok(refused(result));
     }
 
-    let (x1, y1) = routed.path[0];
-    let (x2, y2) = *routed.path.last().expect("a drawn route has an endpoint");
+    // The route can stop at a wire short of either pin.
+    let ((x1, y1), (x2, y2)) = (from.endpoint(), to.endpoint());
     let mut body = routed.report();
     body["connected"] = json!({
         "from": { "ref": ref1, "pin": pin1, "x": x1, "y": y1 },
@@ -507,6 +507,7 @@ pub(super) async fn handle_add_schematic_connection(
     write_atomic_if_unchanged(&sch_path, &content, &routed.content)?;
     Ok(CallToolResult::json(&json!({
         "connected": { "from": [x1, y1], "to": [x2, y2] },
-        "path": routed.path
+        "path": routed.path,
+        "symbols_crossed": routed.symbols_crossed
     })))
 }

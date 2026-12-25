@@ -8,8 +8,8 @@ use super::collinear_overlap;
 use copperpour_sexp::SexpNode;
 use copperpour_sexp::geometry::{round6, segment_distance};
 use copperpour_sexp::schematic::{
-    SymbolBounds, SymbolGeometry, SymbolInstance, Wire, extract_junctions, find_lib_symbol,
-    symbol_body_style, symbol_geometry_for_body_style, symbol_instance,
+    SymbolBounds, SymbolGeometry, SymbolInstance, Wire, extract_junctions, extract_wires,
+    find_lib_symbol, symbol_body_style, symbol_geometry_for_body_style, symbol_instance,
     symbol_parts_for_body_style,
 };
 use serde_json::{Value, json};
@@ -135,6 +135,40 @@ fn span_reaches([from, to]: Span, (x, y): (f64, f64)) -> bool {
     let within =
         |a: i64, b: i64, at: f64| (a.min(b) as f64 - 1e-3..=a.max(b) as f64 + 1e-3).contains(&at);
     within(from.0, to.0, x) && within(from.1, to.1, y)
+}
+
+/// A sheet's drawn wires, to count the ones a proposed route would cross.
+pub(in crate::tools) struct WireCrossings {
+    spans: Vec<(Line, Span)>,
+    dots: BTreeSet<GridPoint>,
+}
+
+impl WireCrossings {
+    pub(in crate::tools) fn new(tree: &SexpNode) -> Self {
+        Self {
+            spans: straight_spans(&extract_wires(tree)),
+            dots: junction_points(tree),
+        }
+    }
+
+    pub(in crate::tools) fn count(&self, path: &[(f64, f64)]) -> usize {
+        path.windows(2)
+            .map(|leg| {
+                let leg = [leg[0], leg[1]].map(|(x, y)| schematic_point(x, y));
+                self.spans
+                    .iter()
+                    .filter(|&&(_, wire)| undotted_crossing(leg, wire, &self.dots))
+                    .count()
+            })
+            .sum()
+    }
+}
+
+fn junction_points(tree: &SexpNode) -> BTreeSet<GridPoint> {
+    extract_junctions(tree)
+        .into_iter()
+        .map(|(x, y)| schematic_point(x, y))
+        .collect()
 }
 
 fn close_to_body(body: SymbolBounds, [from, to]: Span) -> bool {
@@ -267,10 +301,7 @@ pub(super) struct WireHazards {
 
 impl WireHazards {
     pub(super) fn measure(tree: &SexpNode, wires: &[Wire]) -> Self {
-        let dots = extract_junctions(tree)
-            .into_iter()
-            .map(|(x, y)| schematic_point(x, y))
-            .collect();
+        let dots = junction_points(tree);
         let library = tree
             .find("lib_symbols")
             .map(|node| node.find_all("symbol"))

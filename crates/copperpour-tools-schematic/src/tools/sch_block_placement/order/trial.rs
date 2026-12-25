@@ -150,7 +150,7 @@ fn route(
     let guard = RouteGuard::new(before, a, &[b]).ok_or("cannot check route joins")?;
     let content = to_source(before);
     let retained = items_by_uuid(before);
-    let (paths, _) = ordered_route_paths(before, a, b);
+    let paths = ordered_route_paths(before, a, b);
     let mut blocker = "no compact orthogonal route".to_owned();
     for (_, path) in paths {
         if path.windows(2).any(|p| {
