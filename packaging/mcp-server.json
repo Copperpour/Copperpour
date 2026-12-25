@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Copperpour/copperpour",
+  "title": "Copperpour",
+  "description": "AI-assisted KiCad 10 schematic and PCB design via the Model Context Protocol.",
+  "websiteUrl": "https://github.com/Copperpour/Copperpour",
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/Copperpour/Copperpour/main/packaging/resources/icon.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "64x64"
+      ]
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/Copperpour/Copperpour",
+    "source": "github",
+    "id": "1430729321"
+  },
+  "version": "0.21.1"
+}

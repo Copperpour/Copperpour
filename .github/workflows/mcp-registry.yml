@@ -1,0 +1,136 @@
+name: Publish to MCP Registry
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag to publish (for example v0.21.1)
+        required: true
+        type: string
+      dry_run:
+        description: Render and validate server.json without logging in or publishing
+        required: false
+        default: true
+        type: boolean
+
+# Least privilege at workflow level; id-token: write is isolated strictly to
+# the publish job below (never on dry runs or while Python packages are installed).
+permissions:
+  contents: read
+
+# Serialize releases without dropping a queued run.
+concurrency:
+  group: mcp-registry
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare and validate server.json
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.repository == 'Copperpour/Copperpour' &&
+       !github.event.release.draft &&
+       !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Python validation dependency
+        run: |
+          python -m pip install --only-binary :all: --require-hashes -r packaging/mcp-registry-requirements.txt
+
+      - name: Fetch release metadata and .mcpb assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Tag must be a stable semver tag vX.Y.Z (got '$RELEASE_TAG')"
+            exit 1
+          fi
+          gh release view "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --json tagName,isDraft,isPrerelease,assets > release.json
+          mkdir -p mcpb
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir mcpb \
+            --pattern "copperpour-${RELEASE_TAG}-*.mcpb"
+
+      - name: Render and locally validate server.json
+        run: |
+          set -euo pipefail
+          python packaging/mcp-registry-server.py from-release \
+            --release-json release.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --bundles-dir mcpb \
+            --out server.json
+
+      - name: Install mcp-publisher
+        uses: ./.github/actions/install-mcp-publisher
+
+      - name: Validate server.json against the Official MCP Registry
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if timeout 30s mcp-publisher validate server.json; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Validation attempt $attempt failed; retrying in $((attempt * 5))s..." >&2
+            sleep $((attempt * 5))
+          done
+
+      - name: Upload validated server.json
+        uses: actions/upload-artifact@v7
+        with:
+          name: mcp-registry-server-json
+          path: server.json
+          retention-days: 1
+
+  publish:
+    name: Publish to Official MCP Registry
+    needs: prepare
+    if: >-
+      github.repository == 'Copperpour/Copperpour' &&
+      (github.event_name == 'release' ||
+       (!inputs.dry_run &&
+        (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: mcp-registry-server-json
+          path: .
+
+      - name: Install mcp-publisher
+        uses: ./.github/actions/install-mcp-publisher
+
+      - name: Authenticate via GitHub OIDC and publish
+        run: |
+          set -euo pipefail
+          mcp-publisher login github-oidc
+          mcp-publisher publish --skip-existing server.json

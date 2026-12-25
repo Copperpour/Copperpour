@@ -1,0 +1,46 @@
+name: Install mcp-publisher
+description: >-
+  Install the pinned Official MCP Registry mcp-publisher CLI on Linux with
+  SHA-256 verification.
+
+runs:
+  using: composite
+  steps:
+    - name: Install mcp-publisher v1.8.42
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "$(uname -s)" != "Linux" ]; then
+          echo "::error::install-mcp-publisher supports Linux runners only (got $(uname -s))"
+          exit 1
+        fi
+        version="v1.8.42"
+        case "$(uname -m)" in
+          x86_64)
+            arch="amd64"
+            expected_sha256="f4d61a0bff64fb829bb9be5baaa09e9d1fa3f63ada3f25d2017ce3a4109ba694"
+            ;;
+          aarch64|arm64)
+            arch="arm64"
+            expected_sha256="832e55bf3f7c85ea1a7c07a478d4ec55eb4e45a19479f8a05383b2ff2d7278a4"
+            ;;
+          *)
+            echo "::error::unsupported Linux architecture $(uname -m) for mcp-publisher"
+            exit 1
+            ;;
+        esac
+
+        archive="mcp-publisher_linux_${arch}.tar.gz"
+        url="https://github.com/modelcontextprotocol/registry/releases/download/${version}/${archive}"
+        dest="${RUNNER_TEMP}/mcp-publisher-${version}"
+        mkdir -p "$dest"
+
+        curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+          --retry 3 --retry-delay 5 --retry-all-errors \
+          --output "${dest}/${archive}" "$url"
+        printf '%s  %s\n' "$expected_sha256" "${dest}/${archive}" | sha256sum --check -
+        tar -xzf "${dest}/${archive}" -C "$dest" mcp-publisher
+        rm -f "${dest}/${archive}"
+        chmod +x "${dest}/mcp-publisher"
+        printf '%s\n' "$dest" >> "$GITHUB_PATH"
+        "${dest}/mcp-publisher" --help >/dev/null

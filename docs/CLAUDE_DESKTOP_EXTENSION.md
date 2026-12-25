@@ -122,11 +122,47 @@ the manual fallback:
 
 3. Restart Claude Desktop and run the verification steps above.
 
+## Official MCP Registry and Claude Directory
+
+Each stable GitHub Release is published to the Official MCP Registry
+(`registry.modelcontextprotocol.io`) as `io.github.Copperpour/copperpour`,
+declaring `registryType: "mcpb"` entries for all four release `.mcpb` bundles
+with verified `fileSha256` digests. Clients that query the Official MCP Registry
+can discover Copperpour and verify downloaded `.mcpb` bundles against those
+hashes automatically.
+
+To inspect the live registry entry for Copperpour:
+
+```bash
+curl -fsSL "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.Copperpour/copperpour"
+```
+
+Anthropic deprecated standalone `.mcpb` listings in the public Claude Directory
+(`claude.ai/directory/manage`), which now requires a plugin bundle for public
+directory submission. Standalone `.mcpb` bundles remain supported for manual
+installation (double-click, drag-and-drop, or **Install Extension…**) and for
+Team/Enterprise distribution; a separate Claude Directory plugin bundle is
+tracked in [#1924](https://github.com/Copperpour/Copperpour/issues/1924),
+independently from Official MCP Registry publishing.
+
 ## Building and validating locally
 
 ```bash
 python packaging/build-mcpb.py --binary target/release/copperpour --platform linux --out dist
 python packaging/validate-mcpb.py --bundle dist/copperpour-v<version>-linux-x86_64.mcpb --smoke-test
+python packaging/mcp-registry-server.py validate --template packaging/mcp-server.json
+```
+
+When all four release `.mcpb` bundles are built, render and validate the
+Official MCP Registry `server.json` locally and against `mcp-publisher`:
+
+```bash
+python packaging/mcp-registry-server.py render --version <version> --out dist/server.json \
+  dist/copperpour-v<version>-windows-x86_64.mcpb \
+  dist/copperpour-v<version>-macos-universal.mcpb \
+  dist/copperpour-v<version>-linux-x86_64.mcpb \
+  dist/copperpour-v<version>-linux-aarch64.mcpb
+mcp-publisher validate dist/server.json
 ```
 
 On an aarch64 machine, pass `--platform linux-aarch64` to the build instead
