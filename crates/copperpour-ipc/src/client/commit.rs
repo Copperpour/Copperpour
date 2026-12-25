@@ -298,6 +298,10 @@ impl KiCadIpcClient {
     /// alone ended the wait while a zone refill was still running, and the
     /// `SaveDocument` after it failed with AS_BUSY. Dimensions are asked for
     /// because a board has few of them, so the probe stays cheap.
+    ///
+    /// The error keeps the last probe's cause. When KiCad was still busy at
+    /// the end, it names `timeout` and not the time measured, so that equal
+    /// failures read the same.
     pub fn wait_for_board_ready(&self, timeout: std::time::Duration) -> Result<()> {
         let deadline = std::time::Instant::now() + timeout;
         loop {
@@ -313,8 +317,18 @@ impl KiCadIpcClient {
                     let busy = ApiStatusError::from_error(&error).is_some_and(|status| {
                         status.code == kiapi::common::ApiStatusCode::AsBusy as i32
                     });
-                    if !busy || std::time::Instant::now() >= deadline {
+                    if !busy {
                         return Err(error.context("board readiness could not be established"));
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        // A zero timeout asks once and waits for nothing.
+                        let limit = if timeout.is_zero() {
+                            String::new()
+                        } else {
+                            format!(": KiCad was still busy when the {timeout:?} limit ran out")
+                        };
+                        return Err(error
+                            .context(format!("board readiness could not be established{limit}")));
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }

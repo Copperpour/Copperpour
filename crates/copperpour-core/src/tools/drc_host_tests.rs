@@ -1180,7 +1180,21 @@ fn readiness_deadline_does_not_replay_refill() {
     let client = copperpour_ipc::KiCadIpcClient::new(server.address());
     client.find_open_board(&board).unwrap();
     client.refill_zones().unwrap();
-    assert!(client.wait_for_board_ready(Duration::ZERO).is_err());
+    // One probe without a wait names no limit; a wait names the one it was given.
+    let error = |timeout| format!("{:#}", client.wait_for_board_ready(timeout).unwrap_err());
+    let once = error(Duration::ZERO);
+    assert!(
+        once.starts_with("board readiness could not be established: KiCad IPC error: "),
+        "{once}"
+    );
+    let waited = error(Duration::from_millis(60));
+    assert!(
+        waited.starts_with(
+            "board readiness could not be established: KiCad was still busy when the 60ms limit \
+             ran out: KiCad IPC error: "
+        ),
+        "{waited}"
+    );
     assert_eq!(
         commands
             .lock()
