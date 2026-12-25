@@ -105,7 +105,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     "board": { "type": "string", "description": "Path to .kicad_pcb file" },
                     "fab_house": {
                         "type": "string",
-                        "description": "Target manufacturer, in any case: 'jlcpcb' (default), 'pcbway', 'oshpark'. Any other value, 'generic' included, uses the generic profile's minimum track width, and `summary` says so",
+                        "description": "Target manufacturer, in any case: 'jlcpcb' (default), 'pcbway', 'oshpark'. JLCPCB's minimum track width is its 1 oz figure for the board's copper layer count; heavier copper needs wider tracks. Any other value, 'generic' included, uses the generic profile's minimum track width, and `summary` says so",
                         "default": "jlcpcb"
                     },
                     "limit": { "type": "integer", "minimum": 0, "description": "Maximum issues to list; the verdict and issues_count cover them all", "default": 50 },
@@ -1394,7 +1394,7 @@ async fn handle_validate_for_manufacturing(
 
     // Fab-specific checks
     let profile = crate::fab::profile(fab_house);
-    let min_trace = profile.min_trace_mm;
+    let min_trace = profile.min_trace_mm(copper_layers);
     let generic_note = profile.generic_note(fab_house);
     let minimum_owner = if generic_note.is_some() {
         "the generic profile"
@@ -3832,7 +3832,7 @@ mod readiness_evidence_tests {
         assert_eq!(missing[0]["severity"], "warning");
         let text = missing[0]["issue"].as_str().unwrap();
         assert!(
-            text.contains("was not compared with jlcpcb's minimum (0.127mm)")
+            text.contains("was not compared with jlcpcb's minimum (0.100mm)")
                 && text.contains("could not be read"),
             "{missing:?}"
         );
@@ -3846,7 +3846,7 @@ mod readiness_evidence_tests {
         assert_eq!(source, "project_file");
         assert!(
             within.is_empty(),
-            "KiCad's 0.2mm is within 0.127mm: {within:?}"
+            "KiCad's 0.2mm is within 0.100mm: {within:?}"
         );
 
         project["board"]["design_settings"]["rules"]["min_track_width"] = json!(0.05);
@@ -3856,7 +3856,7 @@ mod readiness_evidence_tests {
         assert_eq!(below[0]["severity"], "error");
         assert_eq!(
             below[0]["issue"],
-            "Configured minimum track width 0.05mm is below jlcpcb's minimum (0.127mm)"
+            "Configured minimum track width 0.05mm is below jlcpcb's minimum (0.100mm)"
         );
 
         let rules = project["board"]["design_settings"]["rules"]
@@ -3874,6 +3874,56 @@ mod readiness_evidence_tests {
                 .contains("has no numeric board.design_settings.rules.min_track_width"),
             "{unset:?}"
         );
+    }
+
+    /// JLCPCB's 1 oz minimum is 0.10 mm up to two copper layers and 0.09 mm above.
+    #[tokio::test]
+    async fn jlcpcbs_track_minimum_follows_the_boards_copper_layers() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        let mut project: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
+        ))
+        .unwrap();
+        let two = include_str!(
+            "../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"
+        );
+        let four =
+            include_str!("../../../copperpour-core/tests/fixtures/specctra_four_layers.kicad_pcb");
+        for (content, configured, limit) in [
+            (two, 0.1, None),
+            (two, 0.095, Some("(0.100mm)")),
+            (four, 0.09, None),
+            (four, 0.085, Some("(0.090mm)")),
+        ] {
+            std::fs::write(&board, content).unwrap();
+            project["board"]["design_settings"]["rules"]["min_track_width"] = json!(configured);
+            std::fs::write(board.with_extension("kicad_pro"), project.to_string()).unwrap();
+            let report = copperpour_tool_api::test_support::result_json(
+                &handle_validate_for_manufacturing(
+                    &json!({ "board": board }),
+                    &ctx_without_kicad_cli(),
+                )
+                .await
+                .unwrap(),
+            );
+            let issues: Vec<&str> = report["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|item| item["issue"].as_str())
+                .filter(|issue| issue.contains("minimum track width"))
+                .collect();
+            assert_eq!(
+                issues.len(),
+                usize::from(limit.is_some()),
+                "{configured}: {report}"
+            );
+            assert!(
+                limit.is_none_or(|limit| issues[0].ends_with(limit)),
+                "{configured}: {report}"
+            );
+        }
     }
 
     /// #1370: `validate_for_manufacturing` matches `fab_house` in any case,
@@ -3923,11 +3973,11 @@ mod readiness_evidence_tests {
         };
         let expected_note = " fab_house 'Acme' uses the generic fab profile: only jlcpcb, oshpark, pcbway have profiles of their own.";
 
-        // Without `.kicad_pro`, "JLCPCB" uses JLCPCB's 0.127mm limit with no generic note,
+        // Without `.kicad_pro`, "JLCPCB" uses JLCPCB's 0.100mm limit with no generic note,
         // while "Acme" attributes the 0.150mm limit to the generic profile and notes it in summary.
         let jlcpcb = check("JLCPCB").await;
         assert!(
-            track_issues(&jlcpcb)[0].contains("was not compared with JLCPCB's minimum (0.127mm)"),
+            track_issues(&jlcpcb)[0].contains("was not compared with JLCPCB's minimum (0.100mm)"),
             "{jlcpcb}"
         );
         assert!(
