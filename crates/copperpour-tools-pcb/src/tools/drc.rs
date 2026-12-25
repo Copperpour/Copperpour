@@ -21,7 +21,11 @@ use std::{
     time::Duration,
 };
 
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
+const READY_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(60)
+};
 const DRC_CATEGORIES: usize = 3;
 const KICAD_ERROR_LIMIT: usize = 199;
 const KICAD_EXTENDED_ERROR_LIMIT: usize = 499;
@@ -500,12 +504,15 @@ fn report_write_failure(
     )
 }
 
+/// The alternate form of an `anyhow::Error` is its whole chain; the plain one
+/// is only the outermost context, without the cause.
 fn uncertain(board: &Path, operation: &str, reason: impl std::fmt::Display) -> CallToolResult {
+    let reason = format!("{reason:#}");
     CallToolResult::error_kind(
         ToolErrorKind::MutationOutcomeUncertain {
             operation: operation.into(),
             path: board.display().to_string(),
-            reason: reason.to_string(),
+            reason: reason.clone(),
         },
         format!(
             "{operation}: {reason}. The operation was not accepted as verified. Inspect the requested board in KiCad and its saved file before retrying; do not repeat possibly applied work blindly."
@@ -1112,6 +1119,90 @@ mod tests {
         }
         normalize_snapshot_metadata(&mut b);
         assert_ne!(a, b);
+    }
+
+    /// Every wait for KiCad after a refill or a save says why it ended: the
+    /// limit ran out while KiCad was busy, or the probe failed.
+    #[tokio::test]
+    async fn a_failed_readiness_wait_names_its_cause_on_every_path() {
+        use copperpour_ipc::proto::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
+        use copperpour_tool_api::test_support::{
+            board_mock::spawn_kicad_holding_board_with_reply_override, ctx_talking_to,
+        };
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // The command after which KiCad stops answering reads, and the call.
+        let paths = [
+            ("RefillZones", "refill_zones", None),
+            (
+                "RefillZones",
+                "synchronize_drc_source",
+                Some(json!({"sync_live_board": true, "refill_zones": true})),
+            ),
+            (
+                "SaveDocument",
+                "synchronize_drc_source",
+                Some(json!({"sync_live_board": true})),
+            ),
+        ];
+        let causes = [
+            (
+                ApiStatusCode::AsBusy,
+                "board readiness could not be established: KiCad was still busy when the 200ms \
+                 limit ran out: KiCad IPC error: probe answer (AS_BUSY)",
+            ),
+            (
+                ApiStatusCode::AsBadRequest,
+                "board readiness could not be established: KiCad IPC error: probe answer \
+                 (AS_BAD_REQUEST)",
+            ),
+        ];
+        for (after, operation, drc_args) in &paths {
+            for (status, reason) in causes {
+                let case = format!("{operation} after {after}, {status:?}");
+                let dir = tempfile::tempdir().unwrap();
+                let board = dir.path().join("clock.kicad_pcb");
+                std::fs::write(&board, OLD).unwrap();
+                let sent = AtomicBool::new(false);
+                let after = *after;
+                let server = spawn_kicad_holding_board_with_reply_override(
+                    &board,
+                    Vec::new(),
+                    move |command| {
+                        if command.type_url.ends_with(&format!(".{after}")) {
+                            sent.store(true, Ordering::SeqCst);
+                        }
+                        (sent.load(Ordering::SeqCst) && command.type_url.ends_with(".GetItems"))
+                            .then(|| ApiResponse {
+                                status: Some(ApiResponseStatus {
+                                    status: status as i32,
+                                    error_message: "probe answer".into(),
+                                }),
+                                header: None,
+                                message: None,
+                            })
+                    },
+                    |_| None,
+                );
+                let ctx = ctx_talking_to(server.address());
+                let failure = match drc_args {
+                    None => refill(&ctx, &board).await.unwrap().err(),
+                    Some(args) => run_check(&ctx, &board, args, false).await.unwrap().err(),
+                };
+                let body = body_of(&failure.unwrap_or_else(|| panic!("{case}: accepted")));
+                assert_eq!(
+                    body["error"]["kind"], "mutation_outcome_uncertain",
+                    "{case}"
+                );
+                assert_eq!(body["error"]["operation"], *operation, "{case}");
+                assert_eq!(body["error"]["reason"], reason, "{case}");
+                let message = body["message"].as_str().unwrap();
+                assert!(
+                    message.starts_with(&format!("{operation}: {reason}. The operation")),
+                    "{case}: {message}"
+                );
+            }
+        }
     }
 
     #[test]

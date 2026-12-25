@@ -32,7 +32,9 @@ KiCad explicitly acknowledges `RefillZones` immediately and returns `AS_BUSY`
 to subsequent requests while filling. Only that typed status is retried (read
 requests, never refill/save). The readiness polling budget is 60 seconds, with
 50 ms between busy responses; a pending transport receive retains the client's
-existing 30-second per-request timeout. Other errors fail immediately.
+existing 30-second per-request timeout. Other errors fail immediately. The error
+says which it was: KiCad was still busy when the limit ran out, or the probe's
+own error.
 
 Native snapshot comparison uses parsed S-expressions, not byte formatting or
 requested values echoed as proof. Only direct footprint `version`, `generator`
