@@ -26,8 +26,11 @@ pub(crate) struct BomFootprint {
 pub struct FabProfile {
     /// The `fab_house` value that selects this profile.
     pub id: &'static str,
-    /// The narrowest trace the fab house builds, in mm.
-    pub min_trace_mm: f64,
+    /// The narrowest trace the fab house builds in 1 oz copper, in mm.
+    min_trace_mm: f64,
+    /// The same for more than two copper layers, where the fab house publishes
+    /// a figure of its own.
+    multilayer_min_trace_mm: Option<f64>,
     /// How `estimate_cost` prices an order.
     pub(crate) cost_model: &'static CostModel,
     /// What `export_manufacturing_package` writes for assembly.
@@ -161,19 +164,25 @@ const GENERIC_COSTS: CostModel = CostModel {
 const PROFILES: &[FabProfile] = &[
     FabProfile {
         id: "jlcpcb",
-        min_trace_mm: 0.127,
+        // JLCPCB's PCB capabilities page, "Min. track width and spacing
+        // (1 oz)", read on 2026-12-25: 0.10 mm for 1- and 2-layer boards and
+        // 0.09 mm for multilayer ones.
+        min_trace_mm: 0.1,
+        multilayer_min_trace_mm: Some(0.09),
         cost_model: &JLCPCB_COSTS,
         assembly: AssemblyFormat::Jlcpcb,
     },
     FabProfile {
         id: "oshpark",
         min_trace_mm: 0.152,
+        multilayer_min_trace_mm: None,
         cost_model: &GENERIC_COSTS,
         assembly: AssemblyFormat::KicadNative,
     },
     FabProfile {
         id: "pcbway",
         min_trace_mm: 0.1,
+        multilayer_min_trace_mm: None,
         cost_model: &PCBWAY_COSTS,
         assembly: AssemblyFormat::KicadNative,
     },
@@ -183,6 +192,7 @@ const PROFILES: &[FabProfile] = &[
 const GENERIC: FabProfile = FabProfile {
     id: "generic",
     min_trace_mm: 0.15,
+    multilayer_min_trace_mm: None,
     cost_model: &GENERIC_COSTS,
     assembly: AssemblyFormat::KicadNative,
 };
@@ -197,6 +207,14 @@ pub fn profile(fab_house: &str) -> &'static FabProfile {
 }
 
 impl FabProfile {
+    /// The narrowest trace the fab house builds in 1 oz copper on a board with
+    /// `copper_layers` copper layers, in mm.
+    pub fn min_trace_mm(&self, copper_layers: usize) -> f64 {
+        self.multilayer_min_trace_mm
+            .filter(|_| copper_layers > 2)
+            .unwrap_or(self.min_trace_mm)
+    }
+
     /// The note for a response that names `fab_house` but used the generic
     /// profile, or `None` for a profile of its own.
     pub fn generic_note(&self, fab_house: &str) -> Option<String> {
@@ -387,23 +405,28 @@ impl AssemblyFormat {
 mod tests {
     use super::*;
 
-    /// Each fab house's limits and prices. The first entries are the numbers
-    /// the `match fab_house` tables held before #209, so moving them into
-    /// profiles changed no limit and no price.
+    /// Each fab house's limits and prices. The prices are the numbers the
+    /// `match fab_house` tables held before #209.
     #[test]
     fn profiles_hold_each_fab_houses_limits_and_prices() {
-        for (fab_house, min_trace) in [
-            ("jlcpcb", 0.127),
-            ("oshpark", 0.152),
-            ("pcbway", 0.1),
-            ("generic", 0.15),
-            ("unknown", 0.15),
+        // (fab house, up to two copper layers, more)
+        for (fab_house, min_trace, multilayer) in [
+            ("jlcpcb", 0.1, 0.09),
+            ("oshpark", 0.152, 0.152),
+            ("pcbway", 0.1, 0.1),
+            ("generic", 0.15, 0.15),
+            ("unknown", 0.15, 0.15),
             // Upper- and mixed-case ids (#1370).
-            ("JLCPCB", 0.127),
-            ("OSHPark", 0.152),
-            ("PCBWay", 0.1),
+            ("JLCPCB", 0.1, 0.09),
+            ("OSHPark", 0.152, 0.152),
+            ("PCBWay", 0.1, 0.1),
         ] {
-            assert_eq!(profile(fab_house).min_trace_mm, min_trace, "{fab_house}");
+            let limits = [1, 2, 3, 4, 6].map(|layers| profile(fab_house).min_trace_mm(layers));
+            assert_eq!(
+                limits,
+                [min_trace, min_trace, multilayer, multilayer, multilayer],
+                "{fab_house}"
+            );
         }
 
         // (fab house, layers, quantity) → PCB price, as computed before.
