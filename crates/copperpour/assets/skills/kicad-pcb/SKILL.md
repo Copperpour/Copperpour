@@ -81,7 +81,7 @@ Load additional toolsets as needed:
 load_toolset('config')           # design rule storage: add_design_rule, list_design_rules
 load_toolset('editor_navigation') # open_board, check_kicad_ui
 load_toolset('pcb_rules')        # design rules, custom rules, predefined sizes, netclasses
-load_toolset('autorouting')      # export_specctra_dsn, route_specctra_dsn, SES import
+load_toolset('autorouting')      # export_specctra_dsn, route_specctra_dsn, SES import, plan_routed_board_import
 load_toolset('verification')     # run_drc, check_clearance (explicit anchor/courtyard mode)
 ```
 
@@ -300,6 +300,7 @@ geometry field is unavailable evidence, not a zero-size pad.
 | `route_differential_pair` | Matched-length USB/LVDS/Ethernet pairs      |
 | `add_via`                 | Layer transition                            |
 | `apply_copper` (`pcb_copper`) | Planned batch of tracks and vias, one undo |
+| `plan_routed_board_import` (`autorouting`) | Grade the new copper of a `.kicad_pcb` routed elsewhere; apply the revision it returns with `apply_copper` (`expected_plan_revision`, `dry_run: false`, no `tracks` or `vias`) |
 | `set_teardrop_settings` (`pcb_copper`) | Native pad and via teardrops, one undo |
 | `create_netclass`         | Define width/clearance rules for net groups |
 
@@ -351,7 +352,8 @@ apply_copper(board, tracks?: [{start, end, width, layer, net}], vias?: [{positio
 - Dry run first (the default), then apply with `dry_run: false` and the revision
   it returned as `expected_plan_revision`. The apply can omit `tracks` and `vias`:
   the server keeps its last 8 dry-run plans. If it does not hold the plan, the
-  apply is refused before anything is sent to KiCad; send the arrays again
+  apply is refused before anything is sent to KiCad; send the arrays again, or
+  for a plan of `plan_routed_board_import` run that tool again
 - The dry run lists each item that would touch a pad, via, track or arc of another
   net, and the apply refuses those with `plan_blocked` unless
   `allow_copper_conflicts: true`. Only contact is checked: `drc: true` on the dry
