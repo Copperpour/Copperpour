@@ -1,0 +1,154 @@
+(session board
+  (base_design board)
+  (placement
+    (resolution um 10)
+    (component "copperpour_image_R1"
+      (place R1 1000000 -500000 front 0)
+    )
+    (component "copperpour_image_R2"
+      (place R2 1100000 -500000 front 0)
+    )
+    (component "copperpour_image_R3"
+      (place R3 1040000 -400000 front 12.346)
+    )
+    (component "copperpour_image_R4"
+      (place R4 1120000 -400000 back 192.346)
+    )
+    (component "copperpour_image_R5"
+      (place R5 1200000 -400000 back 185.673)
+    )
+  )
+  (was_is
+  )
+  (routes 
+    (resolution um 10)
+    (parser
+      (host_cad Copperpour)
+      (host_version "0.21.1")
+    )
+    (library_out 
+      (padstack "copperpour_via_0001"
+        (shape
+          (circle F.Cu 6000 0 0)
+        )
+        (shape
+          (circle B.Cu 6000 0 0)
+        )
+        (attach off)
+      )
+    )
+    (network_out 
+      (net GND
+        (wire
+          (path F.Cu 2000
+            1089339 -431924
+            1054287 -396873
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            1095000 -494483
+            1095000 -437586
+            1089339 -431924
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            1118720 -402543
+            1089339 -431924
+          )
+        )
+        (via "copperpour_via_0001" 1118720 -402543
+        )
+        (wire
+          (path B.Cu 2000
+            1134287 -396873
+            1124390 -396873
+            1118720 -402543
+          )
+        )
+        (wire
+          (path B.Cu 2000
+            1214553 -398554
+            1205345 -389346
+            1141814 -389346
+            1134287 -396873
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            1095000 -500000
+            1095000 -494483
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            1095000 -500000
+            1005000 -500000
+          )
+        )
+      )
+      (net VCC
+        (wire
+          (path F.Cu 2000
+            995000 -500000
+            995000 -433840
+            1025713 -403127
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            995000 -500000
+            995000 -505517
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            1105000 -500000
+            1105000 -505517
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            1105000 -505517
+            995000 -505517
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            1105000 -494483
+            1107212 -492271
+            1112099 -492271
+          )
+        )
+        (wire
+          (path B.Cu 2000
+            1112099 -409513
+            1112099 -492271
+          )
+        )
+        (wire
+          (path B.Cu 2000
+            1112099 -409513
+            1105713 -403127
+          )
+        )
+        (wire
+          (path B.Cu 2000
+            1185447 -401446
+            1177380 -409513
+            1112099 -409513
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            1105000 -500000
+            1105000 -494483
+          )
+        )
+        (via "copperpour_via_0001" 1112099 -492271
+        )
+      )
+    )
+  )
+)

@@ -944,13 +944,16 @@ fn validate_placement(node: &SexpNode, manifest: &Manifest) -> Result<()> {
     Ok(())
 }
 
+/// Freerouting before 2.6.0 rounds a session's placement angles to three decimals: half of
+/// the last one, and float noise.
+const ANGLE_TOLERANCE_DEGREES: f64 = 0.000_500_001;
+
 /// Whether two placement angles name the same direction. KiCad writes a
 /// footprint's angle in (-180, 180] and Freerouting returns it in [0, 360):
-/// KiCad's -90 comes back as 270. The tolerance is the one the comparison
-/// already had.
+/// KiCad's -90 comes back as 270.
 fn same_angle(a: f64, b: f64) -> bool {
     let turn = (a - b).rem_euclid(360.0);
-    turn <= 1e-9 || 360.0 - turn <= 1e-9
+    turn <= ANGLE_TOLERANCE_DEGREES || 360.0 - turn <= ANGLE_TOLERANCE_DEGREES
 }
 
 fn validate_parser(node: &SexpNode) -> Result<()> {
@@ -2860,14 +2863,19 @@ mod tests {
             (0.0, -720.0),
             (-90.0, 269.999_999_999_9),
             (-90.0, 270.000_000_000_1),
+            (12.3456789, 12.346),
+            (-12.3456789, 347.654),
+            (12.3455, 12.346),
+            (359.9999, 0.0),
         ] {
             assert!(same_angle(a, b), "{a} {b}");
         }
         for (a, b) in [
             (90.0, 180.0),
             (-90.0, 90.0),
-            (0.0, 1e-6),
-            (0.0, 359.999_999),
+            (0.0, 0.001),
+            (0.0, 359.999),
+            (12.3454, 12.346),
             (-45.0, 45.0),
         ] {
             assert!(!same_angle(a, b), "{a} {b}");

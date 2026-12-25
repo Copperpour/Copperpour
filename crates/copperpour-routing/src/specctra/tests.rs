@@ -1,5 +1,6 @@
 use super::board::{
-    exact_rule_area_um, hole_inside_copper, pin_rotation, roundrect_corner_radius_um,
+    back_place_degrees, exact_rule_area_um, hole_inside_copper, pin_rotation,
+    roundrect_corner_radius_um,
 };
 use super::native::{
     DsnShapeIdentity, OrderedF64, dsn_identity, normalize_courtyard_outline_polygons,
@@ -6106,6 +6107,100 @@ fn bottom_side_board() -> (tempfile::TempDir, std::path::PathBuf, ExportBundle) 
     let baseline = export_dsn(&board, BOTTOM_SIDE, &native_fixture_rules()).unwrap();
     let adopted = adopt_native_dsn(baseline, bottom_side_native()).unwrap();
     (temp, board, adopted)
+}
+
+/// Stock resistors at angles of more than six digits, one on the front and two on the
+/// back, with KiCad 10.0.9's native DSN. See its README.
+const BACK_ANGLES: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_back_angles.kicad_pcb");
+const BACK_ANGLES_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_back_angles.native-kicad-10.dsn"
+);
+const BACK_ANGLES_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_back_angles.freerouting-2.5.0.ses"
+);
+
+/// KiCad writes a `(place ...)` angle to ten digits, or sixteen decimals when tiny, not to
+/// the six of a pin's `(rotate ...)` (#1917).
+#[test]
+fn finely_turned_back_footprints_are_placed_as_kicad_places_them() {
+    let export = native_baseline(BACK_ANGLES);
+    for (reference, place) in [
+        ("R3", "front 12.3456789"),
+        ("R4", "back 192.3456789"),
+        ("R5", "back 185.6730183"),
+    ] {
+        for (writer, dsn) in [("KiCad", BACK_ANGLES_NATIVE), ("Copperpour", &export.dsn)] {
+            let line = dsn
+                .lines()
+                .find(|line| line.contains(&format!("(place {reference} ")))
+                .unwrap();
+            assert!(line.contains(&format!(" {place}")), "{writer}: {line}");
+        }
+    }
+    let adopted = adopt_back_angles(BACK_ANGLES_NATIVE.to_string()).unwrap();
+    assert_eq!(adopted.dsn, BACK_ANGLES_NATIVE);
+}
+
+fn adopt_back_angles(native: String) -> Result<ExportBundle> {
+    prepare_export(
+        Path::new("board.kicad_pcb"),
+        BACK_ANGLES,
+        &native_fixture_rules(),
+    )?
+    .adopt_native(native)
+}
+
+/// Each saved angle with the `(place ... back ...)` angle KiCad 10.0.9 and 11.0.0-rc1
+/// write for it, from the README's table.
+#[test]
+fn back_place_angles_are_the_ones_kicad_writes() {
+    for (saved, placed) in [
+        (0.0, 180.0),
+        (180.0, 0.0),
+        (-90.0, 90.0),
+        (-12.3456789, 167.6543211),
+        (-167.6543211, 12.3456789),
+        (-33.33333333, 146.6666667),
+        (179.9999999, 359.9999999),
+        (-179.9999999, 0.000_000_099_999_994_1),
+    ] {
+        assert_eq!(back_place_degrees(saved), placed, "{saved}");
+    }
+}
+
+/// Freerouting 2.5.0's session for the Rust writer's DSN has angles rounded to three
+/// decimals: that is not a moved footprint, one thousandth further is.
+#[test]
+fn a_session_of_rounded_placement_angles_is_accepted() {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("specctra_back_angles.kicad_pcb");
+    std::fs::write(&board, BACK_ANGLES).unwrap();
+    let export = export_dsn(&board, BACK_ANGLES, &native_fixture_rules()).unwrap();
+    let plan = |ses: &str| {
+        crate::specctra_ses::parse_import_plan(&board, BACK_ANGLES, &export.manifest, ses)
+    };
+
+    assert!(BACK_ANGLES_SES.contains("(place R4 1120000 -400000 back 192.346)"));
+    assert_eq!(plan(BACK_ANGLES_SES).unwrap().vias.len(), 2);
+
+    let turned = BACK_ANGLES_SES.replacen("back 192.346)", "back 192.347)", 1);
+    assert_eq!(
+        plan(&turned).unwrap_err().to_string(),
+        "SES changes placement of component 'R4'"
+    );
+}
+
+/// The placement check stays exact: a back angle KiCad did not write is refused.
+#[test]
+fn a_native_dsn_that_turns_a_back_footprint_is_refused() {
+    let turned = BACK_ANGLES_NATIVE.replacen("back 192.3456789", "back 192.346", 1);
+    assert_ne!(turned, BACK_ANGLES_NATIVE);
+    let error = adopt_back_angles(turned).unwrap_err().to_string();
+    assert!(
+        error.contains("native DSN changed placement or pins for component 'R4'"),
+        "{error}"
+    );
 }
 
 /// A bottom footprint is written as KiCad writes it: its front image,
