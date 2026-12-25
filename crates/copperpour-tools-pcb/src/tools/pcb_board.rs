@@ -277,7 +277,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     },
                     "types": {
                         "type": "array",
-                        "description": "Only graphics of these kinds",
+                        "description": "Only graphics of these kinds; 'shape' is a KiCad 11 ellipse or elliptical arc",
                         "items": { "type": "string", "enum": GRAPHIC_KINDS }
                     },
                     "dry_run": {

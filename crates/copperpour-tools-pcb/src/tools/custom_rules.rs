@@ -85,9 +85,10 @@ use copperpour_tool_api::tools::dru_rules::{DISALLOW_ITEMS, SEVERITIES, UNITLESS
 /// every item, so kicad-cli reports it when, and only when, it loaded the file.
 const PROBE_RULE: &str = "copperpour_probe";
 
-/// A board's top-level nodes that KiCad 10's DRC tests rules against
-/// (`DRC_TEST_PROVIDER::forEachGeometryItem`). A board with none of them gives
-/// the probe nothing to report, and no rule anything to act on yet.
+/// A board's top-level nodes that KiCad's DRC tests rules against
+/// (`DRC_TEST_PROVIDER::forEachGeometryItem`), KiCad 11's ellipses included. A
+/// board with none of them gives the probe nothing to report, and no rule
+/// anything to act on yet.
 const DRC_ITEMS: &[&str] = &[
     "arc",
     "barcode",
@@ -96,6 +97,8 @@ const DRC_ITEMS: &[&str] = &[
     "gr_arc",
     "gr_circle",
     "gr_curve",
+    "gr_ellipse",
+    "gr_ellipse_arc",
     "gr_line",
     "gr_poly",
     "gr_rect",

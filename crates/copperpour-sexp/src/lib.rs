@@ -2,6 +2,7 @@ pub mod board;
 pub mod bounds;
 pub mod command;
 pub mod drawing_sheet;
+pub mod ellipse;
 pub mod error;
 pub mod geometry;
 pub mod hex;

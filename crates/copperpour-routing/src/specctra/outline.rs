@@ -200,7 +200,10 @@ fn read_shapes(tree: &SexpNode) -> Result<(Vec<Footprint<'_>>, Vec<Shape>)> {
 fn is_edge_cuts_shape(node: &SexpNode, prefix: &str) -> bool {
     node.head().is_some_and(|head| {
         head.strip_prefix(prefix).is_some_and(|kind| {
-            matches!(kind, "line" | "arc" | "circle" | "rect" | "poly" | "curve")
+            matches!(
+                kind,
+                "line" | "arc" | "circle" | "rect" | "poly" | "curve" | "ellipse" | "ellipse_arc"
+            )
         })
     }) && node.find_str("layer") == Some("Edge.Cuts")
 }
@@ -321,6 +324,11 @@ fn read_shape(node: &SexpNode, placement: Option<Placement>) -> Result<Shape> {
                 end: (0, 0),
                 kind: Kind::Polygon(polygon),
             }
+        }
+        "ellipse" | "ellipse_arc" => {
+            return Err(only_native(format!(
+                "Edge.Cuts {kind}, which only KiCad 11's native Specctra exporter converts"
+            )));
         }
         _ => {
             let curve = |tag: &str| -> Result<Nm> {

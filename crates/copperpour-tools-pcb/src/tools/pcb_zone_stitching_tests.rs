@@ -2216,6 +2216,31 @@ fn a_custom_pads_arc_primitive_bulges_past_its_three_points() {
     }
 }
 
+/// KiCad 11's ellipse primitives have a centre and radii, no points on them.
+#[test]
+fn a_custom_pads_ellipse_primitives_reach_their_extremes() {
+    let half = |primitive: &str| {
+        let pad = parse_sexp(&format!(
+            "(pad \"1\" smd custom (at 0 0) (size 0.2 0.2) (layers \"F.Cu\") (primitives {primitive}))"
+        ))
+        .unwrap();
+        let (_, (w, h)) = custom_pad_extent(&pad, (0.2, 0.2));
+        (w / 2.0, h / 2.0)
+    };
+    let near = |got: (f64, f64), want: (f64, f64)| {
+        assert!(
+            (got.0 - want.0).abs() < 1e-9 && (got.1 - want.1).abs() < 1e-9,
+            "{got:?}, not {want:?}"
+        );
+    };
+    // Turned 90°, the 2 mm radius lies along y.
+    let whole = "(gr_ellipse (center 0.5 0) (major_radius 2) (minor_radius 1) (rotation_angle 90) (width 0.1))";
+    near(half(whole), (1.55, 2.05));
+    // Its half from 90° to 270° is the left one.
+    let left = "(gr_ellipse_arc (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (start_angle 90) (end_angle 270) (width 0.1))";
+    near(half(left), (2.05, 1.05));
+}
+
 #[test]
 fn clearance_to_an_arc_track_is_measured_from_the_arc() {
     // A 0.25 mm SIG arc track on In1.Cu, a semicircle of radius 20 about

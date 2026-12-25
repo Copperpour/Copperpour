@@ -122,9 +122,8 @@ pub fn board_item_bounds(tree: &SexpNode) -> BoardItemBounds {
                 ItemClass::Footprint,
                 footprint_bbox(child, footprint_frame, &mut out),
             )),
-            "gr_line" | "gr_rect" | "gr_circle" | "gr_arc" | "gr_poly" | "gr_curve" => {
-                Some((ItemClass::Shape, shape_bbox(child, None)))
-            }
+            "gr_line" | "gr_rect" | "gr_circle" | "gr_arc" | "gr_poly" | "gr_curve"
+            | "gr_ellipse" | "gr_ellipse_arc" => Some((ItemClass::Shape, shape_bbox(child, None))),
             "segment" => Some((ItemClass::Track, track_bbox(child))),
             "arc" => Some((ItemClass::Arc, arc_track_bbox(child))),
             "via" => Some((ItemClass::Via, via_bbox(child))),
@@ -227,6 +226,7 @@ pub(crate) fn shape_bbox(
             place(point(node, "end")?),
         ),
         "poly" | "curve" => pts_bbox(node.find("pts")?, to_board)?,
+        "ellipse" | "ellipse_arc" => crate::ellipse::Ellipse::read(node)?.placed(place).bbox(),
         "text_box" => match node.find("pts") {
             Some(pts) => pts_bbox(pts, to_board)?,
             None => {
@@ -331,7 +331,7 @@ pub fn board_page_bounds(tree: &SexpNode) -> BoardItemBounds {
                 Some("dimension" | "image" | "barcode" | "table") => "footprint_annotations",
                 Some(
                     "fp_line" | "fp_rect" | "fp_circle" | "fp_arc" | "fp_poly" | "fp_curve"
-                    | "fp_text_box",
+                    | "fp_ellipse" | "fp_ellipse_arc" | "fp_text_box",
                 ) if layer.is_some_and(|l| ANNOTATION_LAYERS.contains(&l)) => {
                     let class = match node.head() {
                         Some("fp_text_box") => ItemClass::TextBox,
@@ -376,7 +376,7 @@ fn footprint_bbox(fp: &SexpNode, footprint_frame: bool, out: &mut BoardItemBound
         let Some(head) = child.head() else { continue };
         let bb = match head {
             "fp_line" | "fp_rect" | "fp_circle" | "fp_arc" | "fp_poly" | "fp_curve"
-            | "fp_text_box" => {
+            | "fp_ellipse" | "fp_ellipse_arc" | "fp_text_box" => {
                 geometry = true;
                 let layer = child.find_str("layer");
                 if layer.is_some_and(|l| ANNOTATION_LAYERS.contains(&l) || private.contains(&l)) {

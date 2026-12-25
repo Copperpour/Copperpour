@@ -134,7 +134,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "plan_edge_stitching",
         "Propose a fence of stitching vias along the board edge, without changing the board. \
-         The path is the board outline (Edge.Cuts lines, arcs, circles, rectangles and polygons, \
+         The path is the board outline (Edge.Cuts lines, arcs, circles, rectangles, polygons and ellipses, \
          the board's and footprints') moved inside by inset_mm: corners into the board stay \
          sharp, corners into the outline become arcs, and a neck narrower than twice the inset \
          splits the path into loops. Cut-outs get no fence of their own. When an Edge.Cuts \

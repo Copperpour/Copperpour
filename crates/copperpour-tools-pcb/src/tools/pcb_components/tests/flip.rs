@@ -1161,6 +1161,34 @@ async fn unsupported_flip_geometry_returns_zero_writes() {
     let text = result_text(&refusal);
     assert!(text.contains("custom pads"), "{text}");
     assert!(text.contains("not modified"), "{text}");
+    // The board is valid; only the flip is missing (#1901).
+    let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{text}");
+    assert_eq!(std::fs::read_to_string(board).unwrap(), before);
+}
+
+/// KiCad writes a polygon side that is an arc as `(arc …)` among its points
+/// (ROT1 of this KiCad-saved board), which the closed-board flip does not mirror.
+#[tokio::test]
+async fn a_polygon_with_an_arc_is_a_blocked_flip() {
+    let before = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/specctra_outline_turned_footprints.kicad_pcb"
+    );
+    let (_dir, board) =
+        copperpour_tool_api::test_support::temp_file("polygon-arc.kicad_pcb", before);
+    let (is_error, body, _) = crate::test_support::served_tool(
+        "flip_component",
+        json!({ "board": board, "reference": "ROT1", "layer": "B.Cu" }),
+    )
+    .await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
+    assert_eq!(body["error"]["operation"], "flip_component", "{body:#}");
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        message.contains("unsupported point block 'arc'"),
+        "{message}"
+    );
     assert_eq!(std::fs::read_to_string(board).unwrap(), before);
 }
 

@@ -19,6 +19,7 @@ use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::rotate_point;
 use copperpour_sexp::board::footprint_reference;
+use copperpour_sexp::ellipse::Ellipse;
 use copperpour_sexp::parser::{SexpNode, parse_sexp};
 use copperpour_sexp::writer::{
     SexpEdit, apply_edits, as_written_into, find_block_with_leading_whitespace,
@@ -57,16 +58,19 @@ const CHORD_ERROR_NM: f64 = 1_000.0;
 const ARC_MID_TOLERANCE_NM: i64 = 10;
 
 /// The graphic kinds KiCad builds a board outline from.
-const SHAPE_KINDS: [&str; 6] = ["line", "rect", "arc", "circle", "poly", "curve"];
+/// `shape` is KiCad 11's ellipses (`graphic_kind`).
+const SHAPE_KINDS: [&str; 7] = ["line", "rect", "arc", "circle", "poly", "curve", "shape"];
 
 /// The footprint-owned shapes KiCad also reads on Edge.Cuts.
-const FOOTPRINT_SHAPE_TAGS: [&str; 6] = [
+const FOOTPRINT_SHAPE_TAGS: [&str; 8] = [
     "fp_line",
     "fp_rect",
     "fp_arc",
     "fp_circle",
     "fp_poly",
     "fp_curve",
+    "fp_ellipse",
+    "fp_ellipse_arc",
 ];
 
 pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
@@ -1079,26 +1083,33 @@ fn footprint_edge(
     })
 }
 
-/// A footprint's Edge.Cuts curve by its ends, the first and last of its four
-/// `pts` (`parsePCB_SHAPE`), where KiCad places them. `None` for another
-/// shape.
+/// A footprint's Edge.Cuts curve by its ends, where KiCad places them: the
+/// first and last of a Bézier's four `pts` (`parsePCB_SHAPE`), or an
+/// elliptical arc's. `None` for another shape.
 fn footprint_curve(
     footprint: &SexpNode,
     shape: &SexpNode,
     place: &impl Fn(Point) -> Point,
 ) -> Option<FootprintCurve> {
-    if shape.head()? != "fp_curve" {
-        return None;
-    }
-    let pts = shape.find("pts")?.find_all("xy");
-    let &[start, _, _, end] = pts.as_slice() else {
-        return None;
+    let ends = match shape.head()? {
+        "fp_curve" => {
+            let pts = shape.find("pts")?.find_all("xy");
+            let &[start, _, _, end] = pts.as_slice() else {
+                return None;
+            };
+            let point = |xy: &SexpNode| Some((mm_to_nm(xy.get_f64(1)?), mm_to_nm(xy.get_f64(2)?)));
+            [point(start)?, point(end)?]
+        }
+        "fp_ellipse_arc" => {
+            let (start, end) = Ellipse::read(shape)?.ends();
+            [start, end].map(|(x, y)| (mm_to_nm(x), mm_to_nm(y)))
+        }
+        _ => return None,
     };
-    let point = |xy: &SexpNode| Some((mm_to_nm(xy.get_f64(1)?), mm_to_nm(xy.get_f64(2)?)));
     Some(FootprintCurve {
         reference: footprint_reference(footprint).unwrap_or_default(),
         uuid: shape.find_str("uuid").unwrap_or_default().to_string(),
-        ends: [place(point(start)?), place(point(end)?)],
+        ends: ends.map(place),
     })
 }
 
@@ -2593,6 +2604,36 @@ mod tests {
             "{}",
             fault.reason
         );
+    }
+
+    /// MECH1 draws a line and half an ellipse between the same two points, so a
+    /// contour that ends on the line ends on the arc too (#1901).
+    #[test]
+    fn a_footprints_elliptical_arc_on_the_way_on_is_refused() {
+        let footprints = read_edge_cuts(include_str!(
+            "../../../copperpour-sexp/tests/fixtures/elliptical_outline_kicad11/footprint_ellipses.kicad_pcb"
+        ));
+        let [edge] = footprints.footprint_edges.as_slice() else {
+            panic!("MECH1's line alone is an edge");
+        };
+        let (start, end) = (edge.geometry.start(), edge.geometry.end());
+        for (from, to) in [(start, end), (end, start)] {
+            let contours = vec![vec![Primitive::Line {
+                start: from,
+                end: to,
+            }]];
+            let fault = check_contours(
+                &contours,
+                &footprints.footprint_edges,
+                &footprints.footprint_curves,
+            )
+            .expect_err("the elliptical arc meets the way on");
+            assert!(
+                fault.reason.contains("MECH1's Edge.Cuts curve"),
+                "{}",
+                fault.reason
+            );
+        }
     }
 
     /// A plan footprints close goes stale when a curve of theirs moves, as

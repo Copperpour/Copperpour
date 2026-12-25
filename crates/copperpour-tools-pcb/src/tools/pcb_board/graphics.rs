@@ -18,8 +18,9 @@ use serde_json::json;
 /// and the file reader answer in.
 ///
 /// `shape` is the live path's fallback for a shape KiCad sends with no
-/// geometry (`copperpour_ipc::client::shape_kind_and_origin`); it is in the list
-/// so that everything the tool can *report* is also something a `types` filter
+/// geometry it knows (`copperpour_ipc::client::shape_kind_and_origin`), as it
+/// reads KiCad 11's ellipses; the file reader names those the same. It is in the
+/// list so that everything the tool can *report* is also something a `types` filter
 /// can *select* — otherwise such an item would be undeletable by kind.
 pub(super) const GRAPHIC_KINDS: [&str; 10] = [
     "line",
@@ -47,6 +48,7 @@ pub(in crate::tools) fn graphic_kind(tag: &str) -> Option<&'static str> {
         "gr_circle" => "circle",
         "gr_poly" => "poly",
         "gr_curve" => "curve",
+        "gr_ellipse" | "gr_ellipse_arc" => "shape",
         "gr_text" => "text",
         "gr_text_box" => "textbox",
         "dimension" => "dimension",

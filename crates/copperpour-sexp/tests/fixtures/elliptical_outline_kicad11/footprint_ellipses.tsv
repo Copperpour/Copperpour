@@ -1,0 +1,6 @@
+# KiCad 11.0.0-rc1 GetBoundingBox (BBM_ITEM_ONLY) for every item of elliptical_outline_kicad11/footprint_ellipses.kicad_pcb
+# board sha256 b4515b39208f53d870d78a2d31fffa43b4608b9aa60fa7a0bf77c9c6e3716b3f
+# class	uuid	x_nm	y_nm	w_nm	h_nm
+footprint	12f2dd59-b87f-56f7-a2d6-364f749528db	103113768	86671573	5214659	4592709
+footprint	7801d7d3-fcf2-5415-819f-7390e5401ccc	89603291	89603291	4793418	4793418
+footprint	bdd681d7-565c-5278-a253-a1e7f28438fe	73994237	64975000	53869585	37962879

@@ -5000,6 +5000,20 @@ mod board_outline_size_tests {
         assert_size(&report, (25.0, 25.0));
     }
 
+    /// KiCad 11's save of two lines joined by half ellipses, which its own
+    /// board statistics give as 80 x 40 mm (#1901).
+    #[tokio::test]
+    async fn an_elliptical_outline_reports_its_size() {
+        let report = estimate(
+            include_str!(
+                "../../../copperpour-sexp/tests/fixtures/elliptical_outline_kicad11/ellipse_arcs.kicad_pcb"
+            ),
+            json!({}),
+        )
+        .await;
+        assert_size(&report, (80.0, 40.0));
+    }
+
     /// pcbnew 10's save of a concave 12-vertex `gr_poly` outline spanning
     /// (103.42, 78.96)..(154.48, 116.96).
     #[tokio::test]
