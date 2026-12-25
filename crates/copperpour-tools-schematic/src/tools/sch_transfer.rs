@@ -2489,7 +2489,7 @@ async fn verify_with_kicad(plan: &Plan, cli_path: &str) -> Result<Option<Verifie
         {
             destination_sheet = Some(pcb_destination_sheet(netlist, plan)?);
         }
-        let (partitions, names) = netlist_partitions(netlist)?;
+        let (partitions, names) = netlist_partitions(netlist, RepeatedPads::Refuse)?;
         net_names.push(names);
         for (reference, uuids) in &plan.netlist_identities {
             ensure!(
@@ -2771,8 +2771,16 @@ type PinPartition = BTreeSet<(String, String)>;
 type NetNames = BTreeMap<PinPartition, String>;
 type NetlistPartitions = (BTreeMap<(String, String), Vec<String>>, NetNames);
 
+/// KiCad 11 writes a pad once per symbol pin that its pin map puts there.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum RepeatedPads {
+    Refuse,
+    WithinNet,
+}
+
 pub(super) fn netlist_partitions(
     tree: roxmltree::Node<'_, '_>,
+    repeated: RepeatedPads,
 ) -> Result<(NetlistPartitions, NetNames)> {
     ensure!(tree.has_tag_name("export"), "Unexpected KiCad netlist root");
     let mut components = BTreeMap::new();
@@ -2855,11 +2863,12 @@ pub(super) fn netlist_partitions(
                 references.contains(reference) && !pin.is_empty(),
                 "KiCad net node refers to an unknown component or empty pin"
             );
+            let new_in_net = nodes.insert((reference.into(), pin.into()));
             ensure!(
-                seen_pins.insert((reference, pin)),
-                "Repeated pin in KiCad netlist"
+                seen_pins.insert((reference, pin))
+                    || repeated == RepeatedPads::WithinNet && !new_in_net,
+                "Repeated pin in KiCad netlist: {reference}.{pin}"
             );
-            nodes.insert((reference.into(), pin.into()));
         }
         ensure!(!nodes.is_empty(), "KiCad net has no pin records");
         let class = net
@@ -4131,7 +4140,7 @@ mod tests {
 
     fn parse_netlist(source: &str) -> Result<NetlistPartitions> {
         let doc = roxmltree::Document::parse(source)?;
-        Ok(netlist_partitions(doc.root_element())?.0)
+        Ok(netlist_partitions(doc.root_element(), RepeatedPads::Refuse)?.0)
     }
 
     #[test]
@@ -4566,7 +4575,7 @@ mod tests {
         let net = r#"<net name="A" class="Default"><node ref="R1" pin="1"/></net>"#;
         let read = |xml: String| {
             let document = roxmltree::Document::parse(&xml).unwrap();
-            netlist_partitions(document.root_element()).map(|_| ())
+            netlist_partitions(document.root_element(), RepeatedPads::Refuse).map(|_| ())
         };
         read(netlist("", net)).unwrap();
         for (components, nets, refusal) in [
@@ -4587,10 +4596,41 @@ mod tests {
                 r#"<net name="A" class="Default"><node ref="R9" pin="1"/></net>"#,
                 "unknown component",
             ),
+            (
+                "",
+                r#"<net name="A" class="Default"><node ref="R1" pin="1"/><node ref="R1" pin="1"/></net>"#,
+                "Repeated pin in KiCad netlist: R1.1",
+            ),
         ] {
             let error = read(netlist(components, nets)).unwrap_err();
             assert!(error.to_string().contains(refusal), "{refusal}: {error:#}");
         }
+    }
+
+    /// KiCad 11 repeats a pad's node when several symbol pins map to it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transfer_refuses_a_pad_repeated_within_one_net() {
+        let (dir, request) = fixture();
+        let control = tempfile::tempdir().unwrap();
+        let (script, _) = prepare_transfer(Served::Apply, &request, &control);
+        let cli = script.to_str().unwrap();
+        let plan = Plan::prepare(&request).unwrap();
+        let before = snapshot(dir.path());
+        assert!(verify_with_kicad(&plan, cli).await.unwrap().is_some());
+
+        let source = std::fs::read_to_string(&script).unwrap();
+        let node = r#"<node ref="R1" pin="$pin"/>"#;
+        assert_eq!(source.matches(node).count(), 1);
+        std::fs::write(&script, source.replace(node, &node.repeat(2))).unwrap();
+        let error = verify_with_kicad(&plan, cli).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Repeated pin in KiCad netlist: R1.1"),
+            "{error:#}"
+        );
+        assert_eq!(snapshot(dir.path()), before);
     }
 
     #[test]

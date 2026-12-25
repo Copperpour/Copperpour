@@ -355,36 +355,41 @@ async fn ambiguous_and_unknown_selectors_never_pick_a_first_match() {
 fn stacked_pin_numbers_keep_their_sheet_and_require_every_exported_node() {
     // J2 GND in pin_net_names_kicad10.README.md, plus a prefixed range.
     let key = |number: &str| ("J2".to_owned(), number.to_owned());
-    let saved =
-        |number: &str| super::PinPaths::from([(key(number), [format!("{ROOT}/{LEFT}")].into())]);
+    let sheets = || [format!("{ROOT}/{LEFT}")].into();
+    let saved = |number: &str| {
+        let placed = super::Placed {
+            sheets: sheets(),
+            pads: [number.to_owned()].into(),
+        };
+        super::PinPaths::from([(key(number), placed)])
+    };
     for (number, pins) in [
         ("[2,5,8,11,16]", &["2", "5", "8", "11", "16"][..]),
         ("[A1-A3]", &["A1", "A2", "A3"][..]),
     ] {
         let expected = pins.iter().map(|n| key(n)).collect::<Vec<_>>();
-        let paths = super::verified_pin_paths(saved(number), expected.iter().collect()).unwrap();
+        let mut exported = expected.iter().map(|pin| (pin.clone(), 1)).collect();
+        let pads = super::verified_pad_pins(saved(number), &exported).unwrap();
         for pin in &expected {
-            assert_eq!(paths[pin], [format!("{ROOT}/{LEFT}")].into());
+            assert_eq!(pads[pin], [(pin.1.clone(), sheets())].into());
         }
-        let incomplete = expected[..expected.len() - 1].iter().collect();
-        let err = super::verified_pin_paths(saved(number), incomplete).unwrap_err();
-        assert!(err.to_string().contains("pin coverage"));
+        exported.remove(expected.last().unwrap());
+        let err = super::verified_pad_pins(saved(number), &exported).unwrap_err();
+        assert!(err.to_string().contains("pad coverage"));
     }
 }
 
 #[test]
 fn a_pin_drawn_on_multiple_sheets_has_no_unique_path() {
     let key = ("U1".to_string(), "5".to_string());
-    let paths = super::PinPaths::from([(
-        key.clone(),
-        [ROOT.to_owned(), format!("{ROOT}/{GATE}")].into(),
-    )]);
+    let sheets = [ROOT.to_owned(), format!("{ROOT}/{GATE}")].into();
+    let pads = super::PadPins::from([(key.clone(), [("5".to_owned(), sheets)].into())]);
     let nets = super::ProjectNets {
-        paths,
+        pads,
         nets: Default::default(),
         no_connect: Default::default(),
     };
-    assert_eq!(nets.pin(&key).get("sheet_path"), Some(&Value::Null));
+    assert_eq!(nets.row(&key, "5").get("sheet_path"), Some(&Value::Null));
 }
 
 #[tokio::test]
@@ -479,7 +484,15 @@ async fn unavailable_and_partial_exports_are_not_empty_findings() {
         ),
         (
             r#"sed '/node ref="U1" pin="3"/d' "$dir/before.xml" > "$5""#,
-            "pin coverage",
+            "pad coverage",
+        ),
+        (
+            r#"sed '/node ref="U1" pin="3"/p' "$dir/before.xml" > "$5""#,
+            "pad coverage",
+        ),
+        (
+            r#"sed '/node ref="U1" pin="3"/{p;s/pin="3"/pin="99"/}' "$dir/before.xml" > "$5""#,
+            "pad coverage",
         ),
         (
             r#"sed 's|name="/A"|name="B"|' "$dir/before.xml" > "$5""#,
@@ -593,5 +606,321 @@ async fn concurrent_save_cannot_mix_old_paths_with_new_connectivity() {
         assert!(body["message"].as_str().unwrap().contains("gate.kicad_sch"));
         assert_eq!(snapshot(dir.path()), expected);
         assert!(reports.captured().is_empty());
+    }
+}
+
+const PIN_MAP_ROOT: &str = "/0be6c6e0-e61c-422f-a92c-ad136054f11e";
+
+fn pin_map_project(dir: &Path, edit: impl FnOnce(String) -> String) -> PathBuf {
+    let fixture = core_fixture("project_pin_map_kicad11");
+    let root = dir.join("pin_map.kicad_sch");
+    let source = fs::read_to_string(fixture.join("pin_map.kicad_sch")).unwrap();
+    fs::write(&root, edit(source)).unwrap();
+    fs::copy(fixture.join("pin_map.xml"), dir.join("pin_map.xml")).unwrap();
+    root
+}
+
+// The pads come from project_pin_map_kicad11/README.md, which KiCad 11.0.0-rc1
+// exported; every pin has a label named after its symbol pin.
+#[tokio::test]
+async fn kicad_11_pin_maps_answer_symbol_pins_and_name_their_pads() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = pin_map_project(dir.path(), |source| source);
+    let h = handler(dir.path(), r#"cp "$dir/pin_map.xml" "$5""#).await;
+    let cases = [
+        ("R1", "1", Some("3")),
+        ("R1", "2", Some("4")),
+        ("R2", "1", Some("2")),
+        ("R2", "2", Some("1")),
+        ("R3", "1", None),
+        ("R3", "2", None),
+        ("R4", "1", None),
+        ("R4", "2", None),
+        ("R5", "1", Some("2")),
+        ("R5", "2", Some("7")),
+        ("U1", "1", Some("7")),
+        ("U1", "7", Some("1")),
+        ("U1", "2", None),
+        ("U1", "8", None),
+    ];
+    for (reference, number, pad) in cases {
+        let mut row = json!({"reference":reference, "pin":number, "sheet_path":PIN_MAP_ROOT});
+        if let Some(pad) = pad {
+            row["pad"] = json!(pad);
+        }
+        let label = format!("{reference}_P{number}");
+        let args = json!({"reference":reference, "pin_number":number});
+        let sheet = ok_json(
+            &served_call(
+                &h,
+                "get_pin_net_name",
+                json!({"schematic":root, "reference":reference, "pin_number":number}),
+            )
+            .await,
+        );
+        assert_eq!(sheet["net"], label, "sheet scope {reference}.{number}");
+        let answer = ask(&h, &root, "get_pin_net_name", args).await;
+        assert_eq!(answer["net"], format!("/{label}"), "{reference}.{number}");
+        assert_eq!(answer["pins"], json!([row.clone()]), "{reference}.{number}");
+        let net = ask(&h, &root, "get_net_connections", json!({"net":label})).await;
+        assert_eq!(net["pins"], json!([row]), "{reference}.{number}");
+    }
+    let component = ask(&h, &root, "get_component_nets", json!({"reference":"U1"})).await;
+    let rows = component["pins"].as_array().unwrap();
+    assert_eq!(rows.len(), 8);
+    for row in rows {
+        let label = format!("/U1_P{}", row["pin"].as_str().unwrap());
+        assert_eq!(row["net"], label, "{row}");
+    }
+    let singles = ask(&h, &root, "find_single_pin_nets", json!({})).await;
+    assert_eq!(singles["single_pin_net_count"], 18);
+    for net in singles["nets"].as_array().unwrap() {
+        let row = &net["pins"][0];
+        let label = format!(
+            "/{}_P{}",
+            row["reference"].as_str().unwrap(),
+            row["pin"].as_str().unwrap()
+        );
+        assert_eq!(net["net"], label, "{net}");
+    }
+}
+
+#[tokio::test]
+async fn unknown_or_unresolvable_pin_maps_are_refused() {
+    // R2 maps through its footprint, which a text variable now hides.
+    const R2: &str = "866b72ca-e753-4963-aec1-c08755e36930";
+    let hidden = |source: String| {
+        let (head, tail) = source.split_once(R2).unwrap();
+        let tail = tail.replacen("Resistor_SMD:R_0402_1005Metric", "${FP}", 1);
+        format!("{head}{R2}{tail}")
+    };
+    let unknown = |source: String| source.replacen("(mode identity)", "(mode sideways)", 1);
+    let broken = |source: String| source.replacen("(edit \"2\" \"7\")", "(edit \"2\")", 1);
+    let short = |source: String| source.replacen("(entry \"2\" \"4\")", "(entry \"2\")", 1);
+    for (edit, kind, reason) in [
+        (
+            hidden as fn(String) -> String,
+            "plan_blocked",
+            "text variable",
+        ),
+        (unknown, "malformed_file", "unknown pin map mode 'sideways'"),
+        (broken, "malformed_file", "malformed pin map edit"),
+        (short, "malformed_file", "malformed pin map entry"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = pin_map_project(dir.path(), edit);
+        let h = handler(dir.path(), r#"cp "$dir/pin_map.xml" "$5""#).await;
+        let reports = RecordingCaptureSink::install(&h);
+        let args = json!({"reference":"R2", "pin_number":"1"});
+        refused(&h, &root, "get_pin_net_name", args, kind, reason).await;
+        assert!(reports.captured().is_empty());
+    }
+}
+
+/// Map both R1 pins to pad 3, as project_pin_map_kicad11/README.md describes.
+fn share_pad(source: String) -> String {
+    source.replacen("(entry \"2\" \"4\")", "(entry \"2\" \"3\")", 1)
+}
+
+#[tokio::test]
+async fn kicad_11_pins_sharing_a_pad_each_get_a_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = pin_map_project(dir.path(), |source| {
+        share_pad(source).replacen("(label \"R1_P2\"", "(label \"R1_P1\"", 1)
+    });
+    fs::copy(
+        core_fixture("project_pin_map_kicad11/shared_pad.xml"),
+        dir.path().join("pin_map.xml"),
+    )
+    .unwrap();
+    let h = handler(dir.path(), r#"cp "$dir/pin_map.xml" "$5""#).await;
+    let row = |number: &str| json!({"reference":"R1", "pin":number, "sheet_path":PIN_MAP_ROOT, "pad":"3"});
+    let rows = json!([row("1"), row("2")]);
+    for number in ["1", "2"] {
+        for tool in ["get_pin_connections", "get_pin_net_name"] {
+            let args = json!({"reference":"R1", "pin_number":number});
+            let answer = ask(&h, &root, tool, args).await;
+            assert_eq!(answer["net"], "/R1_P1");
+            assert_eq!(answer["pin"], number);
+            assert_eq!(answer["pad"], "3");
+            assert_eq!(answer["pins"], rows);
+        }
+    }
+    let net = ask(&h, &root, "get_net_connections", json!({"net":"R1_P1"})).await;
+    assert_eq!(net["pins"], rows);
+    let groups = ask(&h, &root, "get_net_components", json!({"net":"R1_P1"})).await;
+    assert_eq!(
+        groups["components"],
+        json!([{"reference":"R1", "pins":rows}])
+    );
+    let component = ask(&h, &root, "get_component_nets", json!({"reference":"R1"})).await;
+    let pins = component["pins"].as_array().unwrap();
+    assert_eq!(pins.len(), 2);
+    assert!(pins.iter().all(|pin| pin["net"] == "/R1_P1"));
+    // One exported pad, whichever symbol pins reach it.
+    let singles = ask(&h, &root, "find_single_pin_nets", json!({})).await;
+    assert_eq!(singles["single_pin_net_count"], 17);
+    assert_eq!(
+        singles["nets"][0],
+        json!({"net":"/R1_P1", "pin_count":2, "pins":rows})
+    );
+}
+
+#[tokio::test]
+async fn a_pad_shared_across_nets_blocks_every_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = pin_map_project(dir.path(), share_pad);
+    // KiCad 11.0.0-rc1 changes only this node when the labels stay apart.
+    let script = r#"sed 's|ref="R1" pin="4"|ref="R1" pin="3"|' "$dir/pin_map.xml" > "$5""#;
+    let h = handler(dir.path(), script).await;
+    let reports = RecordingCaptureSink::install(&h);
+    for (tool, args) in [
+        (
+            "get_pin_connections",
+            json!({"reference":"R1","pin_number":"1"}),
+        ),
+        (
+            "get_pin_net_name",
+            json!({"reference":"R1","pin_number":"2"}),
+        ),
+        ("get_component_nets", json!({"reference":"U1"})),
+        ("get_net_connections", json!({"net":"R3_P1"})),
+        ("get_net_components", json!({"net":"R3_P1"})),
+        ("find_single_pin_nets", json!({})),
+    ] {
+        refused(&h, &root, tool, args, "plan_blocked", "R1.3").await;
+    }
+    assert!(reports.captured().is_empty());
+}
+
+/// The resolved pads of a placed unit in an edited copy of the KiCad 11 fixture.
+fn resolved_pads(
+    edit: impl FnOnce(String) -> String,
+    reference: &str,
+    unit: u32,
+) -> std::collections::BTreeMap<String, String> {
+    use copperpour_sexp::schematic::{find_lib_symbol, symbol_instance};
+    let fixture = core_fixture("project_pin_map_kicad11/pin_map.kicad_sch");
+    let tree = copperpour_sexp::parse_sexp(&edit(fs::read_to_string(fixture).unwrap())).unwrap();
+    let library = tree.find("lib_symbols").unwrap().find_all("symbol");
+    let symbols: Vec<_> = tree
+        .find_all("symbol")
+        .into_iter()
+        .map(|node| (node, symbol_instance(node).unwrap()))
+        .collect();
+    let over = |reference: &str, unit: u32| {
+        symbols
+            .iter()
+            .find(|(_, placed)| placed.reference == reference && placed.unit == unit)
+            .map(|(node, placed)| {
+                (
+                    super::pin_map::Override::of(node).ok().unwrap(),
+                    node,
+                    placed,
+                )
+            })
+    };
+    let unit_one = over(reference, 1).map(|(over, _, _)| over);
+    let (own, _, placed) = over(reference, unit).unwrap();
+    let lib = find_lib_symbol(&library, placed).unwrap();
+    let own = own.delegated(unit_one.as_ref());
+    super::pin_map::pin_pads(lib, &placed.footprint, &own)
+        .ok()
+        .unwrap()
+}
+
+#[test]
+fn pin_maps_resolve_like_eeschema() {
+    let pads = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(pin, pad)| (pin.to_string(), pad.to_string()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let same = |source: String| source;
+    assert_eq!(
+        resolved_pads(same, "R1", 1),
+        pads(&[("1", "3"), ("2", "4")])
+    );
+    assert_eq!(resolved_pads(same, "R4", 1), pads(&[]));
+    assert_eq!(
+        resolved_pads(same, "R5", 1),
+        pads(&[("1", "2"), ("2", "7")])
+    );
+    assert_eq!(
+        resolved_pads(same, "U1", 2),
+        pads(&[("1", "7"), ("7", "1")])
+    );
+    assert_eq!(resolved_pads(same, "U1", 3), pads(&[]));
+    // A named map that is gone falls back to the footprint's map.
+    let gone = |source: String| source.replacen("(map \"far\")", "(map \"gone\")", 1);
+    assert_eq!(
+        resolved_pads(gone, "R1", 1),
+        pads(&[("1", "2"), ("2", "1")])
+    );
+    // A later entry for a pin replaces the earlier one; the first edit wins.
+    let entries = |source: String| {
+        source
+            .replacen(
+                "(entry \"2\" \"1\")",
+                "(entry \"2\" \"1\")\n(entry \"2\" \"5\")",
+                1,
+            )
+            .replacen(
+                "(edit \"2\" \"7\")",
+                "(edit \"2\" \"7\")\n(edit \"2\" \"8\")",
+                1,
+            )
+    };
+    assert_eq!(
+        resolved_pads(entries, "R2", 1),
+        pads(&[("1", "2"), ("2", "5")])
+    );
+    assert_eq!(
+        resolved_pads(entries, "R5", 1),
+        pads(&[("1", "2"), ("2", "7")])
+    );
+    // A repeated map name replaces the earlier map.
+    let repeated = |source: String| {
+        source.replacen(
+            "(pin_map \"far\"",
+            "(pin_map \"far\"\n(entry \"1\" \"6\"))\n(pin_map \"far\"",
+            1,
+        )
+    };
+    assert_eq!(
+        resolved_pads(repeated, "R1", 1),
+        pads(&[("1", "3"), ("2", "4")])
+    );
+    // Unit 1 delegating to itself, or a delegating unit 1, is the library default.
+    let delegating = |source: String| {
+        source.replacen(
+            "(mode named_map)\n\t\t\t(map \"alt\")",
+            "(mode delegate)",
+            1,
+        )
+    };
+    assert_eq!(resolved_pads(delegating, "U1", 1), pads(&[]));
+    assert_eq!(resolved_pads(delegating, "U1", 2), pads(&[]));
+}
+
+#[test]
+fn a_pin_mapped_to_a_stacked_pad_answers_on_each_pad() {
+    let placed = super::Placed {
+        sheets: [ROOT.to_owned()].into(),
+        pads: ["[4,9]".to_owned()].into(),
+    };
+    let paths = super::PinPaths::from([(("U1".to_owned(), "4".to_owned()), placed)]);
+    let exported = [
+        (("U1".to_owned(), "4".to_owned()), 1),
+        (("U1".to_owned(), "9".to_owned()), 1),
+    ]
+    .into();
+    let pads = super::verified_pad_pins(paths, &exported).unwrap();
+    for pad in exported.keys() {
+        assert_eq!(
+            pads[pad],
+            [("4".to_owned(), [ROOT.to_owned()].into())].into()
+        );
     }
 }
