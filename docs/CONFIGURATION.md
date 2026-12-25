@@ -108,6 +108,39 @@ only, and `eager_toolsets` affects `2025-06-18` clients only. Restart the server
 after changing either setting. See [MCP `2026-07-28`](TOOL_SYSTEM.md#mcp-2026-07-28)
 for how unlisted tools are reached when `startup_tools` is set.
 
+## Database library SQLite files
+
+Set `dblib_sources` to point a KiCad database library (`.kicad_dbl`) directly at its
+SQLite file, for example on headless or CI machines, under Flatpak, or when Copperpour
+cannot find or refuses the library's ODBC data source. Keys are exact, case-sensitive
+nicknames from KiCad's symbol library table. Each value is an absolute file path, or an
+ODBC connection string with a SQLite `Driver` and `Database=<file>` (values with a
+`Driver` or `Database` option count as connection strings; all others count as paths).
+
+```toml
+[dblib_sources]
+"KC-dblib" = "/srv/parts/KC.sqlite"
+```
+
+```json
+{ "dblib_sources": { "KC-dblib": "C:/parts/KC.sqlite" } }
+```
+
+Paths must be absolute; `${CWD}` (the `.kicad_dbl` folder), `${KIPRJMOD}`, and KiCad path
+variables work. On Windows, write TOML paths in single quotes (`'C:\parts\KC.sqlite'`) or
+with forward slashes; in JSON, double the backslashes or use forward slashes.
+
+With `dblib_sources`, you choose which file Copperpour reads. Copperpour does not compare
+it with the database KiCad opens: if it names a different file, symbols are read and
+placed from that file and may differ from what KiCad shows. KiCad never reads this
+setting. It overrides where the database is without falling back to `.kicad_dbl`'s
+`source`, while `.kicad_dbl` is still read for tables, keys, fields, and number format.
+
+Databases open read-only and only SQLite is supported. Values never appear in tool
+answers, errors, logs, or `get_installation_info`; SQLite needs no login, so leave user
+names and passwords out. Copperpour reads `dblib_sources` at startup, so restart after
+editing; the Settings page has no field for it and keeps what the file holds.
+
 ## Override the home directory
 
 Set `COPPERPOUR_HOME` to an absolute directory to make Copperpour use it as the

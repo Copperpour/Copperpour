@@ -12,7 +12,7 @@ use crate::tools::{ToolContext, get_path, require_str};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::parser::{SexpNode, direct_child_names, parse_sexp};
 use copperpour_tool_api::outcome;
-use copperpour_tool_api::tools::dblib::DbLibProvider;
+use copperpour_tool_api::tools::dblib::Databases;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -550,7 +550,7 @@ pub(super) async fn handle_search_symbols<F: crate::tools::ContextFlavor>(
     let (database_hits, warnings) = search_databases(
         &libraries,
         project_dir.as_deref(),
-        F::dblib_provider(),
+        &Databases::of(ctx),
         &query,
         limit,
     );
@@ -579,7 +579,7 @@ pub(super) async fn handle_search_symbols<F: crate::tools::ContextFlavor>(
 fn search_databases(
     libraries: &[serde_json::Value],
     project_dir: Option<&Path>,
-    provider: &dyn DbLibProvider,
+    databases: &Databases,
     query: &str,
     limit: usize,
 ) -> (HashMap<String, Vec<serde_json::Value>>, Vec<String>) {
@@ -587,7 +587,7 @@ fn search_databases(
     let mut warnings = Vec::new();
     for lib in libraries.iter().filter(|lib| is_database(lib)) {
         let nickname = lib["nickname"].as_str().unwrap_or_default();
-        let names = DatabaseLibrary::open(lib, project_dir, provider)
+        let names = DatabaseLibrary::open(lib, project_dir, databases)
             .and_then(|database| database.search(query, limit.saturating_add(1)))
             .unwrap_or_else(|refusal| {
                 warnings.push(refusal.message);
@@ -1209,7 +1209,7 @@ pub(super) async fn handle_get_symbol_info<F: crate::tools::ContextFlavor>(
                 row,
                 project_dir.as_deref(),
                 &tables,
-                F::dblib_provider(),
+                &Databases::of(ctx),
             ));
         }
 
@@ -1294,9 +1294,9 @@ fn database_symbol_info(
     row: &serde_json::Value,
     project_dir: Option<&Path>,
     tables: &KiCadSymbolSource,
-    provider: &dyn DbLibProvider,
+    databases: &Databases,
 ) -> CallToolResult {
-    let symbol = DatabaseLibrary::open(row, project_dir, provider)
+    let symbol = DatabaseLibrary::open(row, project_dir, databases)
         .and_then(|database| database.symbol(sym_name, tables));
     let library = row["nickname"].as_str().unwrap_or_default();
     let symbol = match symbol {

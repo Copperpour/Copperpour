@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 const USER: &str = "zq-user";
 const PASSWORD: &str = "zq-password";
 /// The libraries whose database is read.
-const READ: [&str; 2] = ["reads", "source_reads"];
+const READ: [&str; 3] = ["reads", "source_reads", "configured_reads"];
 /// A database that cannot be opened: SQLite's error names it.
 const UNREADABLE: &str = "a zq-password";
 
@@ -63,6 +63,31 @@ impl Drop for Registered {
             let _ = user.delete_subkey_all(format!("{ODBC_INI}{name}"));
         }
     }
+}
+
+/// The `dblib_sources` of the server configuration, each with a login.
+fn configured(project: &Path) -> String {
+    let login = format!("Uid={USER};Pwd={PASSWORD}");
+    let reads = project.join("parts.sqlite").display().to_string();
+    let mut text = String::from("auto_load_toolsets = true\n[dblib_sources]\n");
+    for (name, source) in [
+        (
+            "configured_reads",
+            format!("Driver=SQLite3;Database={reads};{login}"),
+        ),
+        (
+            "configured_other_driver",
+            format!("Driver=PostgreSQL;Server=db;{login}"),
+        ),
+        ("configured_relative", login.clone()),
+        (
+            "configured_missing",
+            format!("${{CWD}}/gone.sqlite;{login}"),
+        ),
+    ] {
+        text += &format!("{name} = {}\n", json!(source));
+    }
+    text
 }
 
 /// The `source` of each library, all refused but those of `READ`.
@@ -131,6 +156,10 @@ fn sources() -> Vec<(&'static str, Value)> {
             "kicad_11_missing",
             json!({"type": "sqlite", "path": format!("/gone.sqlite;{login}")}),
         ),
+        ("configured_reads", entry_of("absent")),
+        ("configured_other_driver", entry_of("absent")),
+        ("configured_relative", entry_of("absent")),
+        ("configured_missing", entry_of("absent")),
         ("source_reads", entry_of("source_reads")),
         ("source_other_driver", entry_of("source_other_driver")),
         ("source_missing", entry_of("source_missing")),
@@ -218,14 +247,17 @@ fn a_database_librarys_login_reaches_no_answer_log_or_report() {
     // Holds the log and the state folder with any stored report.
     let home = tempfile::tempdir().unwrap();
     write_project(project.path());
-    let config = home.path().join("copperpour.toml");
-    std::fs::write(config, "auto_load_toolsets = true\n").unwrap();
     let log = home.path().join("stderr.log");
-    // Outside the folders whose files must hold no login.
+    // Outside the folders whose files must hold no login. It also holds the
+    // server's configuration.
     let odbc = tempfile::tempdir().unwrap();
     let ini = odbc.path().join("odbc.ini");
+    let config = odbc.path().join("copperpour.toml");
+    std::fs::write(&config, configured(project.path())).unwrap();
     let _registered = register(project.path(), &ini);
     let mut server = Command::new(env!("CARGO_BIN_EXE_copperpour"))
+        .arg("--config")
+        .arg(config)
         .current_dir(home.path())
         .env("HOME", home.path())
         .env("COPPERPOUR_HOME", home.path())
@@ -269,11 +301,13 @@ fn a_database_librarys_login_reaches_no_answer_log_or_report() {
     );
     let mut call = |tool: &str, mut arguments: Value| {
         // Placement finds the project from its schematic.
-        if tool != "add_schematic_component" {
+        if !["add_schematic_component", "get_installation_info"].contains(&tool) {
             arguments["project_dir"] = json!(project.path());
         }
         request("tools/call", json!({"name": tool, "arguments": arguments}))
     };
+    let installation = call("get_installation_info", json!({}));
+    assert_ne!(installation["isError"], true, "{installation}");
     call("list_symbol_libraries", json!({}));
     let missing = call("get_symbol_info", json!({"lib_id": "reads:R/2"}));
     assert_eq!(missing["isError"], true, "{missing}");

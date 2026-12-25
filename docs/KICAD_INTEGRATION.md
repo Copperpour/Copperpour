@@ -468,10 +468,12 @@ their first tool list; see
 `startup_tools` (shortens the fixed startup list for MCP `2026-07-28` clients from the
 full catalogue to the starter kit plus the named tools or toolsets; see
 [Startup tool list](CONFIGURATION.md#startup-tool-list)), `call_tool_allow_writes` (lets
-the `call_tool` meta-tool run tools that are not read-only; see `docs/TOOL_SYSTEM.md`), and `kicad_cli_timeout_seconds` (timeout of
-long kicad-cli operations such as DRC, default 600 s, 0 read as 1 s; a timed-out kicad-cli is
-killed). The legacy `ipc_socket_path` alias is accepted by the serde definition
-in `config.rs`.
+the `call_tool` meta-tool run tools that are not read-only; see `docs/TOOL_SYSTEM.md`),
+`kicad_cli_timeout_seconds` (timeout of long kicad-cli operations such as DRC, default
+600 s, 0 read as 1 s; a timed-out kicad-cli is killed), and `dblib_sources` (maps a
+database library nickname to its SQLite file or connection string; see
+[Database library SQLite files](CONFIGURATION.md#database-library-sqlite-files)). The
+legacy `ipc_socket_path` alias is accepted by the serde definition in `config.rs`.
 
 A blank or whitespace-only configured `jlcpcb_db_path` means unset for all
 JLCPCB database tools. They use the platform default (`%APPDATA%/copperpour/jlcpcb.db`

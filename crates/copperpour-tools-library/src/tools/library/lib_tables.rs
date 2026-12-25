@@ -11,7 +11,7 @@ use copperpour_sexp::writer::{
     SexpEdit, apply_edits, as_written_into, find_balanced_block, find_block_starts,
     find_direct_child_blocks, write_atomic_if_unchanged, write_new_atomic,
 };
-use copperpour_tool_api::tools::dblib::DbLibProvider;
+use copperpour_tool_api::tools::dblib::Databases;
 use serde_json::json;
 use std::path::{Component, Path, PathBuf};
 
@@ -155,7 +155,7 @@ pub struct KiCadSymbolSource {
     global_table: Option<PathBuf>,
     /// What reads the databases of database libraries, for a tool that places
     /// their symbols.
-    databases: Option<&'static dyn DbLibProvider>,
+    databases: Option<Databases>,
     tables: std::sync::OnceLock<Vec<serde_json::Value>>,
     install_dirs: std::sync::OnceLock<Vec<PathBuf>>,
 }
@@ -190,9 +190,10 @@ impl KiCadSymbolSource {
     /// libraries (#139).
     pub fn for_placement<F: crate::tools::ContextFlavor>(
         file: &Path,
+        ctx: &ToolContext<F>,
     ) -> Result<Self, crate::tools::SchematicTargetError> {
         let mut source = Self::for_file(file)?;
-        source.databases = Some(F::dblib_provider());
+        source.databases = Some(Databases::of(ctx));
         Ok(source)
     }
 
@@ -307,7 +308,7 @@ impl copperpour_schematic_editor::library::SymbolLibrarySource for KiCadSymbolSo
     }
 
     fn built_symbol(&self, lib_id: &str) -> Option<Result<VersionedSymbol, SymbolRefusal>> {
-        let provider = self.databases?;
+        let databases = self.databases.as_ref()?;
         let (nickname, _) = lib_id.split_once(':')?;
         let row = self.row(nickname)?;
         if !is_database(row) || row["disabled"] == true {
@@ -317,7 +318,7 @@ impl copperpour_schematic_editor::library::SymbolLibrarySource for KiCadSymbolSo
         // here, where KiCad guards against the loop it would make.
         let files = |nickname: &str| self.candidates(nickname);
         let project_dir = self.project_dir.as_deref();
-        Some(embedded_symbol(lib_id, row, project_dir, &files, provider))
+        Some(embedded_symbol(lib_id, row, project_dir, &files, databases))
     }
 
     fn candidates(&self, nickname: &str) -> Vec<PathBuf> {

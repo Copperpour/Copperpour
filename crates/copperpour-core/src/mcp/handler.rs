@@ -182,6 +182,13 @@ impl McpHandler {
         self.inner.allow_call_tool_writes();
     }
 
+    /// The databases the `dblib_sources` setting names.
+    pub fn set_dblib_sources(&self, sources: std::collections::HashMap<String, String>) {
+        use copperpour_tool_api::tools::{ContextInternals, dblib::DbLibSources};
+        let sources = std::sync::Arc::new(DbLibSources(sources));
+        self.inner.context().set_extension(sources);
+    }
+
     /// See the kernel's `set_startup_tools`.
     pub fn set_startup_tools(&mut self, names: &[String]) -> anyhow::Result<()> {
         self.inner.set_startup_tools(names)

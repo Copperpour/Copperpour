@@ -1,5 +1,6 @@
 use copperpour_core::config_resolution::{ConfigResolution, ConfigSource};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
@@ -166,6 +167,12 @@ pub struct Config {
     /// would fail every call before kicad-cli could answer.
     #[serde(default = "default_kicad_cli_timeout_seconds")]
     pub kicad_cli_timeout_seconds: u64,
+
+    /// By the nickname of a KiCad database library, the SQLite file to read
+    /// instead of the one its `.kicad_dbl` names: a path, or an ODBC connection
+    /// string, which can hold a password (#139).
+    #[serde(default, deserialize_with = "dblib_sources")]
+    pub dblib_sources: HashMap<String, String>,
 
     /// Sentry issue reporting and local crash/error capture settings (#824).
     #[serde(default)]
@@ -342,6 +349,7 @@ impl Config {
         if let Some(names) = &self.startup_tools {
             handler.set_startup_tools(names)?;
         }
+        handler.set_dblib_sources(self.dblib_sources.clone());
         if self.call_tool_allow_writes {
             handler.allow_call_tool_writes();
             warn!(
@@ -355,6 +363,30 @@ impl Config {
             handler.set_issue_reporter(reporter);
         }
         Ok(())
+    }
+}
+
+/// The error for a value of the wrong type would quote it, and it can be a
+/// connection string.
+fn dblib_sources<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<HashMap<String, String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    serde_json::from_value(value).map_err(|_| {
+        serde::de::Error::custom(
+            "dblib_sources must be a table that gives each library's nickname a path or a \
+             connection string",
+        )
+    })
+}
+
+/// What is wrong with the TOML `content`, and where. The error's own text shows
+/// the line, which can hold a password.
+fn toml_error(content: &str, error: &toml::de::Error) -> String {
+    let before = error.span().and_then(|span| content.get(..span.start));
+    match before {
+        Some(before) => format!("line {}: {}", before.split('\n').count(), error.message()),
+        None => error.message().to_owned(),
     }
 }
 
@@ -518,7 +550,7 @@ impl Config {
             _ => toml::from_str(&content).map_err(|err| ConfigLoadError::MalformedToml {
                 origin,
                 path: path.to_path_buf(),
-                detail: err.to_string(),
+                detail: toml_error(&content, &err),
             }),
         }?;
         if let Some(names) = &config.startup_tools {
@@ -551,6 +583,7 @@ impl Default for Config {
             call_tool_allow_writes: false,
             startup_tools: None,
             kicad_cli_timeout_seconds: default_kicad_cli_timeout_seconds(),
+            dblib_sources: HashMap::new(),
             issue_reporting: copperpour_core::issue_reporting::IssueReportingConfig::default(),
         }
     }
@@ -805,6 +838,83 @@ mod tests {
             long_timeout(),
             Duration::from_secs(DEFAULT_LONG_TIMEOUT_SECS)
         );
+    }
+
+    /// Any line can hold a password, so an error in one gives its number and the
+    /// reason only, whatever the setting.
+    #[test]
+    fn malformed_toml_names_the_line_without_printing_it() {
+        for (content, line, reason) in [
+            (
+                "\n[dblib_sources]\na = \"Pwd=secret\n",
+                "line 3: ",
+                "string",
+            ),
+            (
+                "log_level = \"info\"\nkicad_cli = secret\n",
+                "line 2: ",
+                "string",
+            ),
+            (
+                "\n\n\nauto_load_toolsets = 1 # secret\n",
+                "line 4: ",
+                "expected a boolean",
+            ),
+        ] {
+            let error = Config::load_from(write_temp("toml", content).path()).unwrap_err();
+            let error = error.to_string();
+            let (_, detail) = error.split_once("is not valid TOML: ").unwrap();
+            assert!(detail.starts_with(line), "{error}");
+            assert!(detail.contains(reason), "{error}");
+            assert!(!error.contains("secret"), "{error}");
+        }
+    }
+
+    /// Its values can hold a password, so an error quotes none.
+    #[test]
+    fn dblib_sources_is_read_and_never_quoted() {
+        let source = "Driver=SQLite3;Database=/a.sqlite;Pwd=secret";
+        for (ext, content) in [
+            (
+                "toml",
+                format!("[dblib_sources]\n\"KC dblib\" = \"{source}\"\n"),
+            ),
+            (
+                "json",
+                format!("{{\"dblib_sources\": {{\"KC dblib\": \"{source}\"}}}}"),
+            ),
+        ] {
+            let c = Config::load_from(write_temp(ext, &content).path()).unwrap();
+            assert_eq!(c.dblib_sources["KC dblib"], source);
+        }
+        for (ext, content, reason) in [
+            (
+                "toml",
+                format!("dblib_sources = \"{source}\""),
+                "must be a table",
+            ),
+            (
+                "json",
+                format!("{{\"dblib_sources\": \"{source}\"}}"),
+                "must be a table",
+            ),
+            (
+                "json",
+                format!("{{\"dblib_sources\": {{\"KC dblib\": [\"{source}\"]}}}}"),
+                "must be a table",
+            ),
+            // The file cannot be read at all: where, as for any setting.
+            (
+                "json",
+                "{\"dblib_sources\": {\"KC dblib\": \"C:\\secret\"}}".to_owned(),
+                "invalid escape at line 1 column",
+            ),
+        ] {
+            let error = Config::load_from(write_temp(ext, &content).path()).unwrap_err();
+            let error = format!("{error} {error:?}");
+            assert!(error.contains(reason), "{error}");
+            assert!(!error.contains("secret"), "{error}");
+        }
     }
 
     #[test]
