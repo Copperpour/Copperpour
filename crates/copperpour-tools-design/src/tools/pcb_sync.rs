@@ -2158,17 +2158,19 @@ fn sync_commit_failure(
                 ToolFailureCapture::Default,
             );
         }
-        _ if update_started => (
-            crate::tools::ipc_uncertain_result(failure.message()),
-            OutcomeStatus::Uncertain,
-            ToolFailureCapture::ReportUncertain,
-        ),
+        // Copperpour refused before sending the update, and KiCad acknowledged
+        // the drop, so nothing of the commit stands (#1899).
         IpcFailure::Preflight(refusal) => {
             return (
                 sync_refused(ipc_preflight_refusal(refusal), board, SYNC_LIVE_SOURCE),
                 ToolFailureCapture::Default,
             );
         }
+        _ if update_started => (
+            crate::tools::ipc_uncertain_result(failure.message()),
+            OutcomeStatus::Uncertain,
+            ToolFailureCapture::ReportUncertain,
+        ),
         _ => {
             return (
                 sync_refused(

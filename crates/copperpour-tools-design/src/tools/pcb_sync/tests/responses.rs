@@ -1127,6 +1127,39 @@ async fn sync_captures_started_update_rejections() {
     }
 }
 
+/// An update that would erase data of a newer KiCad is refused before it is
+/// sent, so the dropped commit leaves nothing uncertain (#1899).
+#[tokio::test]
+async fn sync_refuses_a_footprint_with_data_of_a_newer_kicad() {
+    let mut held = held_with_footprints_without_symbols(false);
+    for item in &mut held.footprints {
+        // A field no KiCad has yet.
+        prost::encoding::uint32::encode(999, &1, &mut item.value);
+    }
+    let served = ServedSync::holding(held).await;
+    let reporter = isolated_sync_reporter(&served);
+    let netlist = r1_on_beside_c1(STOCK_0603);
+    let plan = served.dry_run(&netlist).await;
+    assert_eq!(plan["status"], "ready", "{plan:#}");
+    let (is_error, reply) = served
+        .sync(
+            &netlist,
+            json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+
+    assert!(is_error, "{reply:#}");
+    assert_eq!(reply["error"]["kind"], "plan_blocked", "{reply:#}");
+    let message = reply.to_string();
+    assert!(
+        message.contains("footprint 'R1'") && message.contains("newer KiCad"),
+        "{reply:#}"
+    );
+    assert_eq!(served.sent("UpdateItems"), 0);
+    assert_eq!(served.sent("EndCommit"), 1);
+    assert!(reporter.captured().is_empty(), "{reply:#}");
+}
+
 #[tokio::test]
 async fn sync_captures_a_copper_update_rejection_after_create() {
     let served = served_with_gnd_copper().await;

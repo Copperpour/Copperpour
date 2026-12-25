@@ -702,6 +702,11 @@ impl KiCadIpcClient {
     /// ([`keep_repeated_closing_points`]), so a move, rotation or any other
     /// update that resends a whole footprint or polygon keeps the points it did
     /// not edit (#1326, #1362).
+    ///
+    /// Data from a newer KiCad that decoding an item dropped is put back, or
+    /// the update is refused with a [`PreflightRefusal`] before it is sent
+    /// (#1899). Read the items through this client, not another one: it
+    /// compares them with what it read.
     pub fn update_items_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
@@ -711,6 +716,7 @@ impl KiCadIpcClient {
             return Ok(());
         }
         keep_repeated_closing_points(&mut items);
+        self.keep_unread_fields_in(&mut items)?;
         let expected_count = items.len();
         let header = header_for(document);
         let cmd = kiapi::common::commands::UpdateItems {

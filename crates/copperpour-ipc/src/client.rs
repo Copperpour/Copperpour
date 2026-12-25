@@ -43,6 +43,7 @@ mod gate;
 mod items;
 mod tracks;
 mod transport;
+mod unread_fields;
 
 // Re-exports keep every public path on `client::` exactly where it was before
 // the module split (issue #742): nothing caller-visible moves.
