@@ -1580,6 +1580,8 @@ mod tests {
     /// the `field_style` tests.
     #[derive(Default)]
     pub(super) struct Held {
+        /// `GetItems` also lists a footprint that does not decode.
+        unreadable_footprint: bool,
         pub(super) texts: Vec<kiapi::board::types::BoardText>,
         texts_before_commit: Vec<kiapi::board::types::BoardText>,
         pub(super) footprints: Vec<kiapi::board::types::FootprintInstance>,
@@ -1743,6 +1745,14 @@ mod tests {
                                     "kiapi.board.types.FootprintInstance",
                                 )
                             }));
+                            if held.unreadable_footprint {
+                                items.push(prost_types::Any {
+                                    type_url: "type.googleapis.com/\
+                                               kiapi.board.types.FootprintInstance"
+                                        .to_string(),
+                                    value: vec![0xff],
+                                });
+                            }
                         }
                     }
                     Some(copperpour_ipc::builders::pack_any(
@@ -2421,6 +2431,44 @@ mod tests {
         }
     }
 
+    /// A footprint with an empty reference does not stop the field tools from
+    /// reaching another one, and an empty `reference` does not name it (#1881).
+    #[tokio::test]
+    async fn an_unreferenced_footprint_does_not_block_the_field_tools() {
+        let scene = LiveScene::new(false).await;
+        let unreferenced = held_footprint("fp-logo", "");
+        scene
+            .held
+            .lock()
+            .unwrap()
+            .footprints
+            .insert(0, unreferenced.clone());
+
+        let (is_error, body) = scene
+            .call("list_footprint_fields", json!({"reference": "R1"}))
+            .await;
+        assert!(!is_error, "{body}");
+        let (is_error, body) = scene
+            .call(
+                "edit_footprint_field",
+                json!({"reference": "R1", "visible": false}),
+            )
+            .await;
+        assert!(!is_error, "{body}");
+        assert_eq!(body["status"], "applied", "{body}");
+
+        let (is_error, body) = scene
+            .call(
+                "edit_footprint_field",
+                json!({"reference": "", "visible": false}),
+            )
+            .await;
+        assert!(is_error, "{body}");
+        let held = scene.held.lock().unwrap();
+        assert_eq!(held.updates, 1, "{body}");
+        assert_eq!(held.footprints[0], unreferenced);
+    }
+
     /// Copperpour's own preflight refusals — a footprint inventory it cannot
     /// read, a footprint with no KIID to read back by — are expected
     /// refusals: `plan_blocked` naming the tool, nothing applied, no report
@@ -2435,22 +2483,7 @@ mod tests {
             ),
         ] {
             let scene = LiveScene::new(false).await;
-            {
-                let mut held = scene.held.lock().unwrap();
-                // No readable reference: the inventory read refuses (#1566).
-                held.footprints[0]
-                    .reference_field
-                    .as_mut()
-                    .unwrap()
-                    .text
-                    .as_mut()
-                    .unwrap()
-                    .text
-                    .as_mut()
-                    .unwrap()
-                    .text
-                    .clear();
-            }
+            scene.held.lock().unwrap().unreadable_footprint = true;
             let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
             let (is_error, body) = scene.call(tool, args.clone()).await;
             assert!(is_error, "{tool}: {body}");
@@ -2460,7 +2493,7 @@ mod tests {
                 body["error"]["reasons"][0]
                     .as_str()
                     .unwrap()
-                    .contains("footprint has no readable reference"),
+                    .contains("Cannot read footprint inventory"),
                 "{body}"
             );
             assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");

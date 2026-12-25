@@ -99,6 +99,15 @@ impl SelectedTarget<'_> {
     }
 }
 
+/// Refuse an edit target named by an empty `reference` alone: it names no
+/// footprint, so it must not pick one whose reference is empty. A `kiid` does.
+fn refuse_unnamed_target(reference: &str, kiid: Option<&str>) -> Result<()> {
+    if reference.is_empty() && kiid.is_none() {
+        return Err(PreflightRefusal::missing_footprint(reference).into());
+    }
+    Ok(())
+}
+
 pub(super) fn select_footprint_target<'a>(
     inventory: &'a [board::FootprintInstance],
     reference: &str,
@@ -323,6 +332,7 @@ impl KiCadIpcClient {
         reference: &str,
         kiid: Option<&str>,
     ) -> Result<IpcFootprintLookupOutcome> {
+        refuse_unnamed_target(reference, kiid)?;
         let inventory = self.footprint_inventory_in(document)?;
         Ok(select_footprint_target(&inventory, reference, kiid)?.lookup(footprint_state))
     }
@@ -362,6 +372,7 @@ impl KiCadIpcClient {
         edit: &IpcFootprintEdit,
     ) -> Result<IpcFootprintEditOutcome> {
         anyhow::ensure!(!edit.is_empty(), "the edit names no property to change");
+        refuse_unnamed_target(reference, kiid)?;
         let inventory = self.footprint_inventory_in(document.clone())?;
         let footprint = match select_footprint_target(&inventory, reference, kiid)? {
             SelectedTarget::Found(footprint) => footprint,

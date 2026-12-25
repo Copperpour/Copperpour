@@ -527,6 +527,67 @@ fn closed_board_read_refusals_do_not_swallow_writer_errors() {
     );
 }
 
+/// #1881: every tool that reads one placed footprint through the shared
+/// inventory works beside a footprint with an empty reference. That read
+/// follows a live placement too, so `place_component` answered that nothing
+/// was written after KiCad had placed the part.
+#[tokio::test]
+async fn an_unreferenced_footprint_does_not_block_placement_or_later_edits() {
+    use crate::test_support::{ok_json, result_json, served_call};
+    use crate::tools::pcb_board::board_mock::{ItemStore, listed_item, spawn_kicad_holding_items};
+    use copperpour_ipc::proto::kiapi::common::types::KiCadObjectType;
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let board = super::tests::fallback_fixture(dir.path());
+    let unreferenced = listed_item(KiCadObjectType::KotPcbFootprint, "logo-kiid");
+    let store = Arc::new(Mutex::new(ItemStore {
+        items: vec![unreferenced.clone()],
+        ..Default::default()
+    }));
+    let server = spawn_kicad_holding_items(&board, vec![], store.clone(), |_| {}, |_, _| None);
+    let handler = crate::test_handler(crate::tools::ServerConfig {
+        ipc_address: server.address().to_string(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    for (tool, mut arguments) in [
+        (
+            "place_component",
+            json!({ "footprint": "Resistor_SMD:R_0805_2012Metric", "x": 10.0, "y": 20.0 }),
+        ),
+        ("set_placed_footprint_models", json!({ "mode": "inspect" })),
+        (
+            "set_footprint_field",
+            json!({ "name": "MPN", "value": "X-1" }),
+        ),
+        ("set_pad_net", json!({ "pad_number": "1", "net_name": "" })),
+    ] {
+        arguments["board"] = json!(board);
+        arguments["reference"] = json!("R1");
+        ok_json(&served_call(&handler, tool, arguments).await);
+    }
+    // An empty reference picks no footprint, not the unreferenced one.
+    for (tool, arguments) in [
+        (
+            "set_footprint_field",
+            json!({ "board": board, "reference": "", "name": "MPN", "value": "X-1" }),
+        ),
+        (
+            "set_pad_net",
+            json!({ "board": board, "reference": "", "pad_number": "1", "net_name": "" }),
+        ),
+    ] {
+        let body = result_json(&served_call(&handler, tool, arguments).await);
+        assert_eq!(body["message"], "Footprint '' not found", "{tool}: {body}");
+    }
+    let held = store.lock().unwrap();
+    assert_eq!(held.items.len(), 2);
+    assert_eq!(held.items[0], unreferenced);
+}
+
 /// #1794: what Copperpour refuses on a live board is typed and names the
 /// argument at fault, changes nothing, and is no issue report.
 #[tokio::test]
