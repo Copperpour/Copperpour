@@ -140,6 +140,12 @@ const ODD_RECT_PADS: &str =
 const ODD_RECT_PADS_DSN: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_odd_rect_pads.native-kicad-10.dsn"
 );
+/// Nets in two net classes of the same rules, with no net left in Default (#1880).
+const IDENTICAL_CLASSES: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_identical_classes.kicad_pcb");
+const IDENTICAL_CLASSES_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.native-kicad-10.dsn"
+);
 /// A four-layer board with a stock BGA, and KiCad's native DSN of it (#1579).
 const PROTECTED_WIRING: &str =
     include_str!("../../../copperpour-core/tests/fixtures/specctra_protected_wiring.kicad_pcb");
@@ -1673,6 +1679,23 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     assert!(dsn && manifest);
                 }
             }
+            "identical-classes" => {
+                let (error, body, count, dsn, manifest) = scenario(
+                    &root,
+                    "identical-classes",
+                    IDENTICAL_CLASSES,
+                    Some(IDENTICAL_CLASSES_DSN),
+                    "require",
+                    None,
+                    false,
+                )
+                .await;
+                assert!(!error, "{body}");
+                assert_eq!(body["method"], "kicad10_native_actionplugin", "{body}");
+                assert_eq!(body["routing_class_count"], 2, "{body}");
+                assert_eq!(count, 1);
+                assert!(dsn && manifest);
+            }
             "protected-wiring" => {
                 let (error, body, count, dsn, manifest) = scenario(
                     &root,
@@ -1835,6 +1858,15 @@ fn native_profile_odd_rect_pads_export_natively() {
     run_isolated_native_profile(
         "native_profile_odd_rect_pads_export_natively",
         "odd-rect-pads",
+    );
+}
+
+/// Net classes of the same rules export natively as the classes KiCad wrote (#1880).
+#[test]
+fn native_profile_identical_classes_export_natively() {
+    run_isolated_native_profile(
+        "native_profile_identical_classes_export_natively",
+        "identical-classes",
     );
 }
 

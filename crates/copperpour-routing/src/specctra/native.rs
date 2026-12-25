@@ -221,6 +221,7 @@ impl RoutingSnapshot {
                     )
                 })
                 .collect(),
+            empty_class_vias: Vec::new(),
             padstacks,
             planes,
             keepouts,
@@ -270,7 +271,7 @@ fn adopt_native_with_identity(
     let pin_renames = correlate_repeated_pins(&manifest, &baseline_identity, &native_identity)?;
 
     let layer_names = correlate_layers(&baseline_identity, &native_identity)?;
-    let (class_names, via_names) = correlate_classes(&baseline_identity, &native_identity)?;
+    let (net_classes, via_names) = correlate_classes(&baseline_identity, &native_identity)?;
     let pad_models = manifest
         .padstacks
         .iter()
@@ -326,8 +327,8 @@ fn adopt_native_with_identity(
             }
         }
         net.pins.sort();
-        net.class_name = class_names
-            .get(&net.class_name)
+        net.class_name = net_classes
+            .get(&net.name)
             .with_context(|| format!("native DSN omitted class mapping for '{}'", net.name))?
             .clone();
     }
@@ -351,6 +352,7 @@ fn adopt_native_with_identity(
     if !pin_renames.is_empty() {
         manifest.dsn_pin_names = DsnPinNames::Kicad;
     }
+    baseline.class_count = native_identity.classes.len();
     baseline.manifest =
         serde_json::to_string_pretty(&manifest).context("serialize native routing manifest")?;
     baseline.dsn = native_dsn;
@@ -386,7 +388,8 @@ impl OrderedF64 {
         if !value.is_finite() {
             bail!("DSN contains a non-finite number");
         }
-        Ok(Self(value.to_bits()))
+        // `-0.0 + 0.0` is `0.0`, so both zeros compare equal.
+        Ok(Self((value + 0.0).to_bits()))
     }
 
     fn value(self) -> f64 {
@@ -440,6 +443,8 @@ pub(super) struct DsnIdentity {
     components: BTreeMap<String, DsnPlacementIdentity>,
     nets: BTreeMap<String, BTreeSet<String>>,
     classes: BTreeMap<String, DsnClassIdentity>,
+    /// `(class, via)` of each class that holds no net.
+    empty_class_vias: Vec<(String, String)>,
     pub(super) padstacks: BTreeMap<String, Vec<DsnShapeIdentity>>,
     /// Every `plane`, sorted: the two exporters need not list them in the
     /// same order.
@@ -855,10 +860,11 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
         }
     }
     let mut classes = BTreeMap::new();
+    let mut empty_class_vias = Vec::new();
     for class in network.find_all("class") {
         let name = dsn_atom(class, 1, "class name")?.to_string();
         let children = class.children().context("DSN class is not a list")?;
-        let nets = children
+        let class_nets = children
             .iter()
             .skip(2)
             .take_while(|child| child.as_str().is_some())
@@ -871,6 +877,11 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
             .and_then(SexpNode::as_str)
             .context("DSN class has no use_via")?
             .to_string();
+        // KiCad writes its default class even when every net is in another one.
+        if class_nets.is_empty() {
+            empty_class_vias.push((name, via_name));
+            continue;
+        }
         let rule = class.find("rule").context("DSN class has no rule")?;
         let width = rule.find("width").context("DSN class has no width")?;
         let clearance = rule
@@ -878,18 +889,12 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
             .context("DSN class has no clearance")?;
         let width_nm = dsn_resolution_nm(dsn_number(width, 1, "class width")?);
         let clearance_nm = dsn_resolution_nm(dsn_number(clearance, 1, "class clearance")?);
-        if nets.is_empty()
-            || !nets.iter().all(|net| {
-                network
-                    .find_all("net")
-                    .iter()
-                    .any(|node| node.get(1).and_then(SexpNode::as_str) == Some(net))
-            })
+        if !class_nets.iter().all(|net| nets.contains_key(net))
             || classes
                 .insert(
                     name.clone(),
                     DsnClassIdentity {
-                        nets,
+                        nets: class_nets,
                         via_name,
                         width_nm,
                         clearance_nm,
@@ -906,6 +911,7 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
         components,
         nets,
         classes,
+        empty_class_vias,
         padstacks,
         planes,
         keepouts,
@@ -1269,53 +1275,68 @@ fn validate_native_nets(
     Ok(())
 }
 
+/// The native class of each net, and the native padstack of each baseline via.
+/// The baseline has one class per set of rules, while KiCad writes one per
+/// netclass, so several native classes may share a baseline class's rules (#1880).
 fn correlate_classes(
     baseline: &DsnIdentity,
     native: &DsnIdentity,
 ) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>)> {
-    if baseline.classes.len() != native.classes.len() {
-        bail!("native DSN changed the routing-class count");
+    // Freerouting repeats every listed via in its session, and the import refuses one that
+    // the manifest does not have.
+    if let Some((name, via)) = native
+        .empty_class_vias
+        .iter()
+        .find(|(_, via)| !native.classes.values().any(|class| class.via_name == *via))
+    {
+        bail!("native DSN lists via '{via}' of class '{name}', which holds no net");
     }
-    let mut class_names = BTreeMap::new();
+    let mut native_classes = BTreeMap::new();
+    for (name, class) in &native.classes {
+        for net in &class.nets {
+            if native_classes.insert(net, (name, class)).is_some() {
+                bail!("native DSN puts net '{net}' in two classes");
+            }
+        }
+    }
+    let mut net_classes = BTreeMap::new();
     let mut via_names = BTreeMap::new();
-    for (baseline_name, baseline_class) in &baseline.classes {
-        let matches = native
-            .classes
-            .iter()
-            .filter(|(_, native_class)| native_class.nets == baseline_class.nets)
-            .collect::<Vec<_>>();
-        if matches.len() != 1 {
-            bail!("native DSN has no unique class for '{baseline_name}'");
-        }
-        let (native_name, native_class) = matches[0];
-        if baseline_class.width_nm != native_class.width_nm
-            || baseline_class.clearance_nm != native_class.clearance_nm
-        {
-            bail!("native DSN changed width or clearance for class '{baseline_name}'");
-        }
+    for baseline_class in baseline.classes.values() {
         let baseline_via = baseline
             .padstacks
             .get(&baseline_class.via_name)
             .with_context(|| format!("baseline DSN omitted via '{}'", baseline_class.via_name))?;
-        let native_via = native
-            .padstacks
-            .get(&native_class.via_name)
-            .with_context(|| format!("native DSN omitted via '{}'", native_class.via_name))?;
-        if baseline_via != native_via {
-            bail!("native DSN changed via geometry for class '{baseline_name}'");
-        }
-        class_names.insert(baseline_name.clone(), native_name.clone());
-        if via_names
-            .insert(
-                baseline_class.via_name.clone(),
-                native_class.via_name.clone(),
-            )
-            .is_some_and(|previous| previous != native_class.via_name)
-        {
-            bail!("native DSN maps one via rule to inconsistent padstacks");
+        for net in &baseline_class.nets {
+            let (native_name, native_class) = native_classes
+                .get(net)
+                .with_context(|| format!("native DSN has no class for net '{net}'"))?;
+            if baseline_class.width_nm != native_class.width_nm
+                || baseline_class.clearance_nm != native_class.clearance_nm
+            {
+                bail!(
+                    "native DSN changed width or clearance for class '{native_name}' of net '{net}'"
+                );
+            }
+            let native_via = native
+                .padstacks
+                .get(&native_class.via_name)
+                .with_context(|| format!("native DSN omitted via '{}'", native_class.via_name))?;
+            if baseline_via != native_via {
+                bail!("native DSN changed via geometry for class '{native_name}' of net '{net}'");
+            }
+            if via_names
+                .insert(
+                    baseline_class.via_name.clone(),
+                    native_class.via_name.clone(),
+                )
+                .is_some_and(|previous| previous != native_class.via_name)
+            {
+                bail!("native DSN maps one via rule to inconsistent padstacks");
+            }
+            net_classes.insert(net.clone(), (*native_name).clone());
         }
     }
-    Ok((class_names, via_names))
+    Ok((net_classes, via_names))
 }
 
 fn dsn_polygon(geometry: &SexpNode) -> Result<DsnShapeIdentity> {
