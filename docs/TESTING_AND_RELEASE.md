@@ -19,6 +19,7 @@ See [build requirements](../DEV.md#build-requirements) for Protobuf setup.
 | Python plugin | `plugin/tests` and the plugin CI job |
 | PCM package | `packaging/validate-pcm.py` and packaging CI jobs |
 | Claude Desktop extension (`.mcpb`) | `packaging/build-mcpb.py`, `packaging/validate-mcpb.py`, `packaging/tests/test_mcpb.py`, and packaging/release CI jobs |
+| Official MCP Registry (`server.json`) | `packaging/mcp-server.json`, `packaging/mcp-registry-server.py`, `packaging/tests/test_mcp_registry.py`, `ci.yml`, `release.yml`, and `mcp-registry.yml` |
 
 Run the engine tests without GUI prerequisites using
 `cargo test -p copperpour-viewer --locked`. Workspace commands compile the
@@ -116,13 +117,22 @@ and aarch64, Windows and both macOS release binaries, the four PCM packages and
 Claude Desktop extensions (`.mcpb`), validates them (the Linux aarch64 binary
 must need no glibc newer than GLIBC_2.36, the x86_64 release's floor), merges
 the Linux x86_64 and aarch64 PCM zips into `copperpour-pcm-v<version>-linux.zip`,
-writes the per-OS addon repository metadata for Linux, macOS, and Windows, and
-runs the real-KiCad job. It publishes nothing.
+writes the per-OS addon repository metadata for Linux, macOS, and Windows,
+renders and validates the Official MCP Registry `server.json`, and runs the
+real-KiCad job. It publishes nothing. The offline `server.json` checks are
+mandatory; the live `mcp-publisher validate` call only warns, so a registry
+outage can't block a release. Resolve that warning before publishing the draft.
 
 Pushing the tag runs the same graph on the tagged commit. When every job
 passes, it creates a draft release with all the assets. A failure in any job
 means no draft, so no partial set of assets is published. A maintainer replaces
-the generated notes with written ones and publishes the draft.
+the generated notes with written ones and publishes the draft. Publishing a
+stable release triggers `.github/workflows/mcp-registry.yml`, which downloads
+the four `.mcpb` release assets, verifies their SHA-256 digests against the
+GitHub Release metadata and MCPB validators, validates the rendered
+`server.json` with `mcp-publisher validate`, authenticates via GitHub Actions
+OIDC, and publishes `io.github.Copperpour/copperpour` to
+`registry.modelcontextprotocol.io`.
 
 Include a short **"Which asset should I download?"** table near the top of the
 written GitHub Release notes so first-time users pick one artifact instead of
@@ -191,6 +201,26 @@ request to <https://gitlab.com/kicad/addons/metadata>. The keep rule preserves
 the existing plugin `settings.json` across the upgrade. The macOS and Windows
 PR checks run `packaging/smoke-pcm-settings.py` to verify the installed
 launcher and a settings save against a simulated upgrade.
+
+Official MCP Registry publishing follows the same template-and-hash split:
+`packaging/mcp-server.json` stays a template without hardcoded `packages`
+entries, because `fileSha256` digests only exist once the four `.mcpb` bundles
+are built. The server name keeps `io.github.Copperpour/copperpour` to match the
+case-sensitive `repository_owner` claim issued by GitHub Actions OIDC
+(`modelcontextprotocol/registry#689`). On `release: types: [published]` (or a
+manual `workflow_dispatch` on `.github/workflows/mcp-registry.yml`, which
+defaults to `dry_run: true`), `packaging/mcp-registry-server.py from-release`
+verifies the published release's four `.mcpb` assets and renders `server.json`,
+then `mcp-publisher` validates it against `registry.modelcontextprotocol.io`
+and publishes with `--skip-existing` so reruns for an identical active version
+stay idempotent. That live validation is mandatory: if the registry was down,
+rerun the workflow. Its Python dependencies are installed from the hash-locked
+`packaging/mcp-registry-requirements.txt`, whose header says how to regenerate
+it. Verify a published entry via:
+
+```bash
+curl -fsSL "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.Copperpour/copperpour"
+```
 
 For the first release with the browser settings action, smoke-test the candidate
 PCM archive with Debian's packaged KiCad 10. Use a fresh KiCad profile, select

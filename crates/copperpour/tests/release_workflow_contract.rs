@@ -21,6 +21,20 @@ fn workflow(name: &str) -> serde_json::Value {
 }
 
 #[test]
+fn every_workflow_is_valid_yaml() {
+    // mcp-registry.yml runs only on a release, so PR CI can't show that it's broken.
+    let directory = repository_root().join(".github/workflows");
+    for entry in std::fs::read_dir(directory).expect("workflows directory must be readable") {
+        let name = entry.expect("workflow entry must be readable").file_name();
+        let name = name.to_str().expect("workflow names must be UTF-8");
+        assert!(
+            workflow(name)["jobs"].is_object(),
+            "{name} must define jobs"
+        );
+    }
+}
+
+#[test]
 fn release_publication_requires_real_kicad_acceptance() {
     let release = workflow("release.yml");
 
@@ -35,7 +49,8 @@ fn release_publication_requires_real_kicad_acceptance() {
             "doc-counts",
             "build",
             "pcm-package",
-            "pcm-submission-metadata"
+            "pcm-submission-metadata",
+            "mcp-registry-metadata"
         ]),
         "the release publication job must require real-KiCad acceptance, current doc counts and every artifact job"
     );
@@ -476,6 +491,95 @@ fn pcm_submission_metadata_uses_the_effective_release_version() {
     assert!(
         script.contains("version=\"${RELEASE_VERSION#v}\""),
         "submission metadata must name the version the zips were built with"
+    );
+}
+
+#[test]
+fn release_validates_mcp_registry_server_json_without_publishing() {
+    let release = workflow("release.yml");
+    let job = &release["jobs"]["mcp-registry-metadata"];
+
+    assert_eq!(
+        job["needs"], "pcm-package",
+        "MCP Registry metadata hashes the built .mcpb bundles"
+    );
+    assert_eq!(
+        job["permissions"],
+        serde_json::json!({"contents": "read"}),
+        "release.yml validation job must stay read-only and never hold id-token: write"
+    );
+    let steps = job["steps"]
+        .as_array()
+        .expect("mcp-registry-metadata steps must be an array");
+    let render = steps
+        .iter()
+        .find(|step| step["name"] == "Render and locally validate server.json")
+        .and_then(|step| step["run"].as_str())
+        .expect("release workflow must render server.json");
+    assert!(
+        render.contains("version=\"${RELEASE_VERSION#v}\""),
+        "server.json rendering must use the effective release version shared with dry runs"
+    );
+    for expected in [
+        "\"dist-mcpb/copperpour-v$version-windows-x86_64.mcpb\"",
+        "\"dist-mcpb/copperpour-v$version-macos-universal.mcpb\"",
+        "\"dist-mcpb/copperpour-v$version-linux-x86_64.mcpb\"",
+        "\"dist-mcpb/copperpour-v$version-linux-aarch64.mcpb\"",
+    ] {
+        assert!(
+            render.contains(expected),
+            "server.json render step must explicitly reference {expected}"
+        );
+    }
+    assert!(
+        !render.contains("-*.mcpb"),
+        "a glob could mix unexpected .mcpb files"
+    );
+    let validate = steps
+        .iter()
+        .find(|step| step["name"] == "Validate server.json with mcp-publisher")
+        .and_then(|step| step["run"].as_str())
+        .expect("release workflow must run mcp-publisher validate");
+    assert!(
+        validate.contains("mcp-publisher validate mcp-registry/server.json"),
+        "release workflow must validate the rendered server.json with mcp-publisher"
+    );
+    assert!(
+        validate.contains("::warning::") && !validate.contains("exit 1"),
+        "a registry outage must warn, not block the release"
+    );
+    assert_ne!(
+        job["continue-on-error"], true,
+        "the offline server.json checks must block a release"
+    );
+    for step in steps {
+        let optional = step["name"] == "Install mcp-publisher";
+        assert_eq!(
+            step["continue-on-error"] == true,
+            optional,
+            "only the live registry check may fail without blocking a release: {step}"
+        );
+        assert!(
+            !optional || step["timeout-minutes"].is_u64(),
+            "a stalled download must not use up the job's own timeout"
+        );
+    }
+    for step in steps {
+        if let Some(script) = step["run"].as_str() {
+            assert!(
+                !script.contains("mcp-publisher login")
+                    && !script.contains("mcp-publisher publish"),
+                "release.yml must never authenticate or publish to the MCP Registry"
+            );
+        }
+    }
+    let upload = steps
+        .iter()
+        .find(|step| step["name"] == "Upload validated server.json artifact")
+        .expect("mcp-registry-metadata must upload server.json under a staging artifact name");
+    assert_eq!(
+        upload["with"]["name"], "staging-mcp-registry-server-json",
+        "server.json staging artifact must stay outside copperpour-* release assets"
     );
 }
 

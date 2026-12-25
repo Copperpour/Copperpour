@@ -200,11 +200,14 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: python -m pip install jsonschema
+      # The lock mcp-registry.yml publishes with, so a broken one fails here first.
+      - run: |
+          python -m pip install --only-binary :all: --require-hashes -r packaging/mcp-registry-requirements.txt
       - name: Validate repository metadata
         run: |
           python packaging/validate-pcm.py --metadata packaging/metadata.json
           python packaging/validate-mcpb.py --manifest packaging/mcpb-manifest.json
+          python packaging/mcp-registry-server.py validate --template packaging/mcp-server.json
       - name: Test the packaging validators
         run: python -m unittest discover -s packaging/tests -v
 
@@ -320,12 +323,16 @@ jobs:
             --platform macos --out dist-mcpb
           python packaging/build-mcpb.py --version 0.0.0 --binary stub-copperpour \
             --platform linux --out dist-mcpb
+          python packaging/build-mcpb.py --version 0.0.0 --binary stub-copperpour-arm64 \
+            --platform linux-aarch64 --out dist-mcpb
           python packaging/validate-mcpb.py --expected-version 0.0.0 \
             --bundle dist-mcpb/copperpour-v0.0.0-windows-x86_64.mcpb
           python packaging/validate-mcpb.py --expected-version 0.0.0 \
             --bundle dist-mcpb/copperpour-v0.0.0-macos-universal.mcpb
           python packaging/validate-mcpb.py --expected-version 0.0.0 \
             --bundle dist-mcpb/copperpour-v0.0.0-linux-x86_64.mcpb
+          python packaging/validate-mcpb.py --expected-version 0.0.0 \
+            --bundle dist-mcpb/copperpour-v0.0.0-linux-aarch64.mcpb
           python packaging/build-mcpb.py --version 0.0.0 --binary stub-copperpour-win \
             --platform linux --out dist-mcpb-bad
           if python packaging/validate-mcpb.py --expected-version 0.0.0 \
@@ -334,3 +341,53 @@ jobs:
             exit 1
           fi
           echo "OK: mismatched MCPB binary/platform correctly rejected"
+
+      - name: Render and locally validate MCP Registry server.json
+        run: |
+          set -euo pipefail
+          win_mcpb=dist-mcpb/copperpour-v0.0.0-windows-x86_64.mcpb
+          mac_mcpb=dist-mcpb/copperpour-v0.0.0-macos-universal.mcpb
+          lin_x64_mcpb=dist-mcpb/copperpour-v0.0.0-linux-x86_64.mcpb
+          lin_arm64_mcpb=dist-mcpb/copperpour-v0.0.0-linux-aarch64.mcpb
+          if python packaging/mcp-registry-server.py render --version 0.0.0 \
+              --out dist-mcpb/partial.json "$win_mcpb" "$mac_mcpb" "$lin_x64_mcpb"; then
+            echo "::error::MCP Registry renderer accepted incomplete bundle set"
+            exit 1
+          fi
+          python packaging/mcp-registry-server.py render --version 0.0.0 \
+            --repo Copperpour/Copperpour \
+            --out dist-mcpb/server.json \
+            "$win_mcpb" "$mac_mcpb" "$lin_x64_mcpb" "$lin_arm64_mcpb"
+          python packaging/mcp-registry-server.py validate \
+            --expected-version 0.0.0 \
+            --repo Copperpour/Copperpour \
+            --server dist-mcpb/server.json
+          jq -e \
+            --arg win_sha "$(sha256sum "$win_mcpb" | cut -d' ' -f1)" \
+            --arg mac_sha "$(sha256sum "$mac_mcpb" | cut -d' ' -f1)" \
+            --arg x64_sha "$(sha256sum "$lin_x64_mcpb" | cut -d' ' -f1)" \
+            --arg arm64_sha "$(sha256sum "$lin_arm64_mcpb" | cut -d' ' -f1)" \
+            '(.name == "io.github.Copperpour/copperpour") and
+             (.version == "0.0.0") and
+             (.packages | length == 4) and
+             (.packages[0].fileSha256 == $win_sha) and
+             (.packages[1].fileSha256 == $mac_sha) and
+             (.packages[2].fileSha256 == $x64_sha) and
+             (.packages[3].fileSha256 == $arm64_sha)' dist-mcpb/server.json
+
+      - name: Install mcp-publisher
+        uses: ./.github/actions/install-mcp-publisher
+
+      - name: Validate server.json with mcp-publisher
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if timeout 30s mcp-publisher validate dist-mcpb/server.json; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Validation attempt $attempt failed; retrying in $((attempt * 5))s..." >&2
+            sleep $((attempt * 5))
+          done

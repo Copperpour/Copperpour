@@ -380,10 +380,74 @@ jobs:
           name: copperpour-pcm-linux
           path: merged/*.zip
 
+  # Render and validate the Official MCP Registry server.json against the four
+  # built .mcpb bundles and live mcp-publisher validate (#1703). Runs on both
+  # release tags and workflow_dispatch dry runs without publishing.
+  mcp-registry-metadata:
+    name: MCP Registry server.json validation
+    needs: pcm-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: copperpour-mcpb-*
+          path: dist-mcpb
+          merge-multiple: true
+
+      - name: Render and locally validate server.json
+        run: |
+          set -euo pipefail
+          python -m pip install jsonschema
+          version="${RELEASE_VERSION#v}"
+          python packaging/mcp-registry-server.py render \
+            --version "$version" \
+            --repo "$GITHUB_REPOSITORY" \
+            --out "mcp-registry/server.json" \
+            "dist-mcpb/copperpour-v$version-windows-x86_64.mcpb" \
+            "dist-mcpb/copperpour-v$version-macos-universal.mcpb" \
+            "dist-mcpb/copperpour-v$version-linux-x86_64.mcpb" \
+            "dist-mcpb/copperpour-v$version-linux-aarch64.mcpb"
+
+      # The checks above are mandatory. The live registry call only warns, so an
+      # outage there can't block a release; mcp-registry.yml repeats it as a hard
+      # requirement before publishing.
+      - name: Install mcp-publisher
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: ./.github/actions/install-mcp-publisher
+
+      - name: Validate server.json with mcp-publisher
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if timeout 30s mcp-publisher validate mcp-registry/server.json; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::warning::mcp-publisher could not validate server.json against the MCP Registry. Check it before publishing the draft: mcp-registry.yml requires this validation."
+              exit 0
+            fi
+            echo "Validation attempt $attempt failed; retrying in $((attempt * 5))s..." >&2
+            sleep $((attempt * 5))
+          done
+
+      - name: Upload validated server.json artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: staging-mcp-registry-server-json
+          path: mcp-registry/server.json
+
   release:
     name: Create Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [real-kicad-acceptance, doc-counts, build, pcm-package, pcm-submission-metadata]
+    needs: [real-kicad-acceptance, doc-counts, build, pcm-package, pcm-submission-metadata, mcp-registry-metadata]
     concurrency:
       group: release-${{ github.ref }}
       cancel-in-progress: false
