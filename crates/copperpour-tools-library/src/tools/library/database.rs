@@ -4,6 +4,7 @@
 //! `SCH_IO_DATABASE::loadSymbolFromRow` builds it
 //! (`eeschema/sch_io/database/sch_io_database.cpp`, 10.0.8).
 
+use super::data_source;
 use super::lib_tables::expand_lib_uri;
 use crate::tools::positioned_property;
 use copperpour_schematic_editor::Property;
@@ -36,13 +37,15 @@ struct Meta {
 }
 
 /// Where the database is. A connection string can hold a password, so no
-/// refusal quotes any part of the source.
+/// refusal quotes any part of the source but the name of a data source.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct Source {
     /// `odbc`, or KiCad 11's `sqlite`, which reads the file at `path`.
     r#type: String,
     path: String,
+    /// An ODBC data source, which KiCad uses when `connection_string` is empty.
+    dsn: String,
     connection_string: String,
 }
 
@@ -186,18 +189,18 @@ impl DatabaseLibrary {
                 file.display()
             ),
         };
-        let (database, native) = sqlite_file(&settings.source, &file, project_dir)
+        let (database, native, named) = sqlite_file(&settings.source, &file, project_dir)
             .map_err(|reason| unusable(Cause::Blocked, reason))?;
         let connection = provider
             .open(&database, native)
             .map_err(|error| match error.kind() {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => unusable(
                     Cause::NoFile(file.clone()),
-                    "its database file is missing".to_owned(),
+                    format!("its database file{named} is missing"),
                 ),
                 _ => unusable(
                     Cause::Blocked,
-                    format!("its database cannot be opened: {error}"),
+                    format!("its database{named} cannot be opened: {error}"),
                 ),
             })?;
         Ok(Self {
@@ -356,25 +359,27 @@ fn legal_name(key: &str) -> String {
     key.replace([':', '\t', '\n', '\r', '\\', '<', '>', '"'], "_")
 }
 
-/// The SQLite file `source` names, for the `.kicad_dbl` at `file`, and whether
-/// KiCad 11 reads it itself instead of through ODBC.
+/// The SQLite file `source` names, for the `.kicad_dbl` at `file`, whether
+/// KiCad 11 reads it itself instead of through ODBC, and for a refusal, which
+/// data source names it.
 fn sqlite_file(
     source: &Source,
     file: &Path,
     project_dir: Option<&Path>,
-) -> Result<(PathBuf, bool), String> {
+) -> Result<(PathBuf, bool, String), String> {
     let folder = file.parent().unwrap_or(Path::new("")).to_string_lossy();
     if source.r#type == "sqlite" {
         let database = database_path(&source.path.replace("${CWD}", &folder), project_dir)?;
-        return Ok((database, true));
+        return Ok((database, true, String::new()));
     }
     if source.connection_string.is_empty() {
-        return Err(
-            "its connection_string is empty, as when it names an ODBC data source, and Copperpour \
-             reads only a library whose connection_string names a SQLite driver and its Database \
-             file"
-                .to_owned(),
-        );
+        if source.dsn.is_empty() {
+            return Err(
+                "it names no database: both its dsn and its connection_string are empty".to_owned(),
+            );
+        }
+        let (database, data_source) = data_source::sqlite_file(&source.dsn)?;
+        return Ok((database, false, format!(", which {data_source} names,")));
     }
     let options = connection_options(&source.connection_string.replace("${CWD}", &folder));
     let option = |name: &str| {
@@ -397,7 +402,7 @@ fn sqlite_file(
     let Some(database) = option("Database") else {
         return Err("its connection_string names no Database file".to_owned());
     };
-    Ok((database_path(database, project_dir)?, false))
+    Ok((database_path(database, project_dir)?, false, String::new()))
 }
 
 /// The absolute path of the database file `database`.

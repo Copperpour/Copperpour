@@ -26,10 +26,13 @@ impl DbLibProvider for SqliteDbLibProvider {
             }
         };
         let open = || {
+            // A name that is no text would become another file's in the URI.
+            let path = database.to_str();
+            let uri = || path.ok_or_else(|| rusqlite::Error::InvalidPath(database.clone()));
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
             let connection = match immutable {
                 true => Connection::open_with_flags(
-                    immutable_uri(&database.to_string_lossy()),
+                    immutable_uri(uri()?),
                     flags | OpenFlags::SQLITE_OPEN_URI,
                 )?,
                 false => Connection::open_with_flags(database, flags)?,
@@ -372,6 +375,24 @@ mod tests {
         let connection = Connection::open(&database).unwrap();
         connection.execute_batch("CREATE TABLE T (A)").unwrap();
         assert!(matches!(write_ahead_log(&database), WriteAheadLog::Unused));
+    }
+
+    /// A link may lead to a name that is no text. macOS allows no such name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_database_whose_name_is_no_text_opens_no_other() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join(std::ffi::OsStr::from_bytes(b"\xff"));
+        for file in [&real, &dir.path().join("\u{fffd}")] {
+            let database = Connection::open(file).unwrap();
+            database.pragma_update(None, "journal_mode", "WAL").unwrap();
+            database.execute_batch("CREATE TABLE t (a)").unwrap();
+        }
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(real, &link).unwrap();
+        let refused = SqliteDbLibProvider.open(&link, false).err().unwrap();
+        assert_eq!(refused.to_string(), "SQLite cannot use its path");
     }
 
     /// Opened as immutable, a database is read without noticing changes.

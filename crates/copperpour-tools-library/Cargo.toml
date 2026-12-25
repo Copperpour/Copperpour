@@ -22,6 +22,13 @@ thiserror.workspace = true
 tracing.workspace = true
 tempfile = "3"
 
+# The home folder and the registry's data sources of a database library.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
+
 [features]
 default = []
 # Exposes test-only fixture helpers (such as `library_footprint::test_margins`)
