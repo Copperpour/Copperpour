@@ -5,6 +5,7 @@
 //! Operations are file-based (S-expression manipulation + directory scanning).
 //! No IPC or kicad-cli is required for most tools.
 
+mod data_source;
 mod database;
 mod footprint_ops;
 mod lib_tables;

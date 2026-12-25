@@ -13,9 +13,9 @@ nested tables; `get_symbol_info` still reads hidden libraries by `lib_id`.
 
 `list_symbol_libraries` and `list_footprint_libraries` rows now include `hidden` beside
 `disabled`. Supported sources are read-only SQLite files via `connection_string` (SQLite
-`Driver` and `Database`) or KiCad 11's `"type": "sqlite"` with `path`. No refusal,
-warning, or log line quotes `source`; messages name the library and its `.kicad_dbl` file
-instead.
+`Driver` and `Database`), an ODBC data source (`dsn`), or KiCad 11's `"type": "sqlite"`
+with `path`. No refusal, warning, or log line quotes `source` except a data source name
+without `=`, `;`, or `@`; messages name the library and its `.kicad_dbl` file instead.
 
 The database file is never written, and no file is created unless a writing program closes
 in the brief window between the check and the first read, in which case SQLite can leave
@@ -33,14 +33,13 @@ change discards the read and is refused (`plan_blocked` in `get_symbol_info`, a 
 Refusal kinds in `get_symbol_info`: `file_not_found` for a missing or unreadable
 `.kicad_dbl`, or a missing database file (with `error.path` naming the `.kicad_dbl` file
 so the database path is never shown); `malformed_file` for an invalid `.kicad_dbl`;
-`plan_blocked` for an unreadable database file, DSN-only, other drivers, missing
-table/column/base symbol, `;`-separated KiCad 11 multi-symbol rows, unmerged `-wal`
-without `-shm`, a concurrent change during an immutable read, or builds without `dblib`;
-`invalid_argument` for a missing key.
+`plan_blocked` for an unreadable database file, an unusable ODBC data source, other
+drivers, missing table/column/base symbol, `;`-separated KiCad 11 multi-symbol rows,
+unmerged `-wal` without `-shm`, a concurrent change during an immutable read, or builds
+without `dblib`; `invalid_argument` for a missing key.
 
-Limits: DSN-only libraries, other databases, and builds
-without the default `dblib` feature are not supported yet; KiCad 11 pin-map columns are
-ignored.
+Limits: other databases and builds without the default `dblib` feature are not supported
+yet; KiCad 11 pin-map columns are ignored.
 
 Callers should treat `revision` in `get_symbol_info` as optional, check `warnings` in
 `search_symbols` when present, and call `get_symbol_info` by `lib_id` for hidden

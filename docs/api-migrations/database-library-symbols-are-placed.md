@@ -27,12 +27,17 @@ placing valid entries (writing nothing when every entry is refused); and
 `update_symbols_from_library` lists it in `errors` while refreshing other symbols and
 keeping the refused symbol's embedded definition.
 
+When the sheet already embeds `lib_id`, `add_schematic_component`,
+`batch_place_components`, and `replace_component` reuse that embedded copy without reading
+the database, as for ordinary libraries (the first two still refuse a disabled library).
+They therefore still place it even when the database is unavailable or the row changed;
+call `update_symbols_from_library` to read the row again.
+
 Limits: if a table maps `footprint_filters` and a row's cell is empty, the symbol is
 placed, but KiCad 10.0.9 and 11.0.0-rc1 ERC reports `lib_symbol_mismatch` because KiCad
 keeps an empty filter entry a saved sheet cannot hold; fill the cell or leave the column
-unmapped to avoid it. ODBC DSN-only libraries, other databases, `copy_symbol` and
-`add_power_symbol` with a database `lib_id`, and builds without `dblib` remain
-unsupported.
+unmapped to avoid it. Other databases, `copy_symbol` and `add_power_symbol` with a
+database `lib_id`, and builds without `dblib` remain unsupported.
 
 Callers inspecting placement failures should handle `file_not_found`, `malformed_file`,
 and `plan_blocked` for database-library `lib_id` values: `add_schematic_component` and

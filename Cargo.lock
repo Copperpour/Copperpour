@@ -422,6 +422,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
+ "winreg",
 ]
 
 [[package]]
@@ -623,6 +624,7 @@ dependencies = [
  "copperpour-sexp",
  "copperpour-tool-api",
  "jsonschema",
+ "libc",
  "prost",
  "regex",
  "serde",
@@ -631,6 +633,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "winreg",
 ]
 
 [[package]]

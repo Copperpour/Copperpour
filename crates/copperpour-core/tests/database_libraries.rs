@@ -5,6 +5,10 @@ use copperpour_core::{mcp::handler::McpHandler, tools::ServerConfig};
 use serde_json::{Value, json};
 use std::path::Path;
 
+/// Holds the `odbc.ini` files of `a_data_source_names_the_database`: the user's,
+/// `user.ini`, and the system's.
+const ODBC_FOLDER: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/odbc");
+
 /// The fixture project, with the database `parts.sql` makes.
 fn project() -> tempfile::TempDir {
     // No test of this binary reads the user's KiCad settings once a folder
@@ -13,7 +17,12 @@ fn project() -> tempfile::TempDir {
     NO_SETTINGS.call_once(|| {
         let nowhere = tempfile::tempdir().unwrap().path().join("kicad");
         // SAFETY: every test calls this first and waits here until it is done.
-        unsafe { std::env::set_var("KICAD_CONFIG_HOME", nowhere) };
+        unsafe {
+            std::env::set_var("ODBCINI", format!("{ODBC_FOLDER}/user.ini"));
+            std::env::set_var("ODBCSYSINI", ODBC_FOLDER);
+            std::env::remove_var("ODBCSEARCH");
+            std::env::set_var("KICAD_CONFIG_HOME", nowhere);
+        }
     });
     let dir = tempfile::tempdir().unwrap();
     let fixture =
@@ -287,16 +296,30 @@ mod sqlite {
     #[tokio::test]
     async fn an_unusable_library_says_why() {
         type Break = fn(&Path);
-        let cases: [(&str, &str, Break); 7] = [
+        let cases: [(&str, &str, Break); 9] = [
             ("file_not_found", "cannot be read", |project| {
                 std::fs::remove_file(project.join("parts.kicad_dbl")).unwrap();
             }),
             ("malformed_file", "not a valid .kicad_dbl", |project| {
                 std::fs::write(project.join("parts.kicad_dbl"), "{").unwrap();
             }),
-            ("plan_blocked", "names an ODBC data source", |project| {
+            (
+                "plan_blocked",
+                "'copperpour test' was not found",
+                |project| {
+                    edit(project, |settings| {
+                        settings["source"] = json!({"type": "odbc", "dsn": "copperpour test"});
+                    });
+                },
+            ),
+            ("plan_blocked", "not valid Unicode text", |project| {
                 edit(project, |settings| {
-                    settings["source"] = json!({"type": "odbc", "dsn": "Parts DB"});
+                    settings["source"] = json!({"type": "odbc", "dsn": "\u{fffd}"});
+                });
+            }),
+            ("plan_blocked", "it names no database", |project| {
+                edit(project, |settings| {
+                    settings["source"] = json!({"type": "odbc"})
                 });
             }),
             ("plan_blocked", "not a SQLite one", |project| {
@@ -360,6 +383,66 @@ mod sqlite {
             .collect();
         files.sort();
         files
+    }
+
+    /// A library that names a data source reads the file of the user's entry,
+    /// else the system's, and a refusal says whose entry to mend.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_data_source_names_the_database() {
+        let dir = project();
+        edit(dir.path(), |settings| {
+            settings["source"] = json!({"type": "odbc", "dsn": "Parts"});
+        });
+        let write = |file: &str, driver: &str, database: &str| {
+            let text = format!("[Parts]\nDriver={driver}\nDatabase={database}\nPWD=secret\n");
+            std::fs::create_dir_all(ODBC_FOLDER).unwrap();
+            std::fs::write(Path::new(ODBC_FOLDER).join(file), text).unwrap();
+        };
+        let good = dir.path().join("parts.sqlite");
+        let good = good.to_str().unwrap();
+        let driver = "/usr/lib/odbc/libsqlite3odbc.so";
+        write("user.ini", driver, good);
+        write("odbc.ini", driver, "/gone.sqlite");
+        let (is_error, body) = info(dir.path(), "TestPoints/TP-001").await;
+        assert!(!is_error, "{body}");
+        let place = json!({
+            "schematic": sheet(dir.path()), "lib_id": "Parts:TestPoints/TP-001",
+            "reference": "TP1", "x": 50.8, "y": 50.8,
+        });
+        let (is_error, body) = call("add_schematic_component", dir.path(), place).await;
+        assert!(!is_error, "{body}");
+
+        for (kind, reason, (driver, database)) in [
+            ("file_not_found", "is missing", (driver, "/gone.sqlite")),
+            ("plan_blocked", "cannot be opened", (driver, "/")),
+            ("plan_blocked", "not a SQLite one", ("PostgreSQL", good)),
+            ("plan_blocked", "names no Driver", ("", good)),
+            ("plan_blocked", "names no Database", (driver, "")),
+            ("plan_blocked", "the whole path", (driver, "parts.sqlite")),
+            // As a byte that is not UTF-8 is read.
+            ("plan_blocked", "not valid Unicode", (driver, "/\u{fffd}")),
+        ] {
+            write("user.ini", driver, database);
+            for owner in ["user", "system"] {
+                write("odbc.ini", "SQLite3", good);
+                if owner == "system" {
+                    write("odbc.ini", driver, database);
+                    std::fs::remove_file(Path::new(ODBC_FOLDER).join("user.ini")).unwrap();
+                }
+                let (is_error, body) = info(dir.path(), "TestPoints/TP-001").await;
+                assert!(is_error, "{reason}: {body}");
+                assert_eq!(body["error"]["kind"], kind, "{body}");
+                let found = search(dir.path(), "TP-001").await;
+                for message in [&body["message"], &found["warnings"][0]] {
+                    let message = message.as_str().unwrap();
+                    assert!(message.contains(reason), "{reason}: {message}");
+                    let whose = format!("the {owner} ODBC data source 'Parts'");
+                    assert!(message.contains(&whose), "{message}");
+                    assert!(!message.contains("sqlite"), "{message}");
+                }
+            }
+        }
     }
 
     /// Reading changes no file and creates none, also beside a database in

@@ -9,18 +9,72 @@ use std::process::{Command, Stdio};
 
 const USER: &str = "zq-user";
 const PASSWORD: &str = "zq-password";
+/// The libraries whose database is read.
+const READ: [&str; 2] = ["reads", "source_reads"];
 /// A database that cannot be opened: SQLite's error names it.
 const UNREADABLE: &str = "a zq-password";
 
-/// The `source` of each library, all but the first refused.
+/// The name of a data source, unlike any the computer has.
+fn dsn(name: &str) -> String {
+    format!("copperpour-test-{}-{name}", std::process::id())
+}
+
+/// The user's registered ODBC data sources, until dropped.
+struct Registered(#[cfg_attr(unix, allow(dead_code))] Vec<String>);
+
+/// Register the user's data sources, each with a login: on Windows in the
+/// registry, elsewhere in the file `ini`.
+fn register(project: &Path, ini: &Path) -> Registered {
+    let login = format!("Uid={USER} Pwd={PASSWORD}");
+    let file = |name: &str| project.join(name).display().to_string();
+    let mut text = String::new();
+    let mut registered = Registered(Vec::new());
+    for (name, driver, database) in [
+        ("source_reads", "SQLite3", file("parts.sqlite")),
+        ("source_other_driver", &login, login.clone()),
+        ("source_missing", "SQLite3", file(&login)),
+        ("source_relative", "SQLite3", login.clone()),
+    ] {
+        registered.0.push(dsn(name));
+        let settings =
+            format!("Driver={driver}\nDatabase={database}\nUID={USER}\nPWD={PASSWORD}\n");
+        #[cfg(windows)]
+        for (setting, value) in settings.lines().filter_map(|line| line.split_once('=')) {
+            let user = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+            let (key, _) = user
+                .create_subkey(format!("{ODBC_INI}{}", dsn(name)))
+                .unwrap();
+            key.set_value(setting, &value).unwrap();
+        }
+        text += &format!("[{}]\n{settings}", dsn(name));
+    }
+    std::fs::write(ini, text).unwrap();
+    registered
+}
+
+#[cfg(windows)]
+const ODBC_INI: &str = r"Software\ODBC\ODBC.INI\";
+
+#[cfg(windows)]
+impl Drop for Registered {
+    fn drop(&mut self) {
+        let user = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        for name in &self.0 {
+            let _ = user.delete_subkey_all(format!("{ODBC_INI}{name}"));
+        }
+    }
+}
+
+/// The `source` of each library, all refused but those of `READ`.
 fn sources() -> Vec<(&'static str, Value)> {
     let login = format!("Uid={USER};Pwd={PASSWORD}");
     let unseparated = format!("Uid={USER} Pwd={PASSWORD}");
+    let entry_of = |name| json!({"type": "odbc", "dsn": dsn(name), "password": PASSWORD});
     let odbc = |text: String| json!({"type": "odbc", "connection_string": text});
     let mut reads = odbc(format!(
         "Driver=SQLite3;Database=${{CWD}}/parts.sqlite;{login}"
     ));
-    let mut data_source = json!({"type": "odbc", "dsn": "parts"});
+    let mut data_source = json!({"type": "odbc", "dsn": dsn("absent")});
     for source in [&mut reads, &mut data_source] {
         source["username"] = json!(USER);
         source["password"] = json!(PASSWORD);
@@ -31,6 +85,10 @@ fn sources() -> Vec<(&'static str, Value)> {
         (
             "data_source_with_login",
             json!({"type": "odbc", "dsn": format!("parts;{login}")}),
+        ),
+        (
+            "data_source_url",
+            json!({"type": "odbc", "dsn": format!("postgres://{USER}:{PASSWORD}@db/parts")}),
         ),
         (
             "other_driver",
@@ -73,6 +131,10 @@ fn sources() -> Vec<(&'static str, Value)> {
             "kicad_11_missing",
             json!({"type": "sqlite", "path": format!("/gone.sqlite;{login}")}),
         ),
+        ("source_reads", entry_of("source_reads")),
+        ("source_other_driver", entry_of("source_other_driver")),
+        ("source_missing", entry_of("source_missing")),
+        ("source_relative", entry_of("source_relative")),
         ("source_is_text", json!(format!("Driver=SQLite3;{login}"))),
         (
             "text_is_a_list",
@@ -159,6 +221,10 @@ fn a_database_librarys_login_reaches_no_answer_log_or_report() {
     let config = home.path().join("copperpour.toml");
     std::fs::write(config, "auto_load_toolsets = true\n").unwrap();
     let log = home.path().join("stderr.log");
+    // Outside the folders whose files must hold no login.
+    let odbc = tempfile::tempdir().unwrap();
+    let ini = odbc.path().join("odbc.ini");
+    let _registered = register(project.path(), &ini);
     let mut server = Command::new(env!("CARGO_BIN_EXE_copperpour"))
         .current_dir(home.path())
         .env("HOME", home.path())
@@ -166,6 +232,9 @@ fn a_database_librarys_login_reaches_no_answer_log_or_report() {
         .env("APPDATA", home.path())
         .env("KICAD_CONFIG_HOME", home.path().join("kicad"))
         .env("COPPERPOUR_STATE_DIR", home.path().join("state"))
+        .env("ODBCINI", ini)
+        .env("ODBCSYSINI", odbc.path().join("none"))
+        .env_remove("ODBCSEARCH")
         .env("RUST_LOG", "trace")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -212,7 +281,7 @@ fn a_database_librarys_login_reaches_no_answer_log_or_report() {
     for (name, _) in sources() {
         let lib_id = format!("{name}:R/1");
         let info = call("get_symbol_info", json!({"lib_id": lib_id}));
-        let reads = cfg!(feature = "dblib") && name == "reads";
+        let reads = cfg!(feature = "dblib") && READ.contains(&name);
         assert_eq!(info["isError"] == true, !reads, "{name}: {info}");
         let warned = found.contains(&format!("library '{name}'"));
         assert_eq!(warned, !reads, "{name}: {found}");
@@ -230,7 +299,7 @@ fn a_database_librarys_login_reaches_no_answer_log_or_report() {
             "add_schematic_component",
             json!({
                 "schematic": project.path().join("a.kicad_sch"),
-                "lib_id": lib_id, "reference": "R1", "value": "1", "x": 100.0, "y": 100.0,
+                "lib_id": lib_id, "value": "1", "x": 100.0, "y": 100.0,
             }),
         );
         assert_eq!(placed["isError"] == true, !reads, "{name}: {placed}");
