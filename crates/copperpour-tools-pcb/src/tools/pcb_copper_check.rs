@@ -20,7 +20,7 @@
 //! (#652), so [`check_live_with_copper`] also tests the pads of the footprints
 //! that stay against that copper where it is planned to go.
 //!
-//! `apply_copper` plans tracks and vias that are not on the board yet (#1699):
+//! `apply_copper` plans tracks, arcs and vias that are not on the board yet (#1699):
 //! [`check_planned`] tests each against the same pad outlines of other nets on
 //! its layers, and against the vias, tracks and arcs of other nets. Again only
 //! contact counts: not clearance, holes, zones or rule areas, and the items of
@@ -926,7 +926,7 @@ fn footprints_meeting<'a>(
     Ok(near)
 }
 
-/// A track or via `apply_copper` plans: the request's name for it
+/// A track, arc or via `apply_copper` plans: the request's name for it
 /// (`tracks[1]`), its net, the copper layers it spans and its copper there. A
 /// via's pad is its planned size on every layer of its drill span.
 pub(crate) struct PlannedCopper {
@@ -936,7 +936,7 @@ pub(crate) struct PlannedCopper {
     /// The first and last copper layer it has copper on, in KiCad's order
     /// (`BL_F_Cu`, `BL_In1_Cu` … `BL_In30_Cu`, `BL_B_Cu` ascend).
     span: (BoardLayer, BoardLayer),
-    capsule: Capsule,
+    capsules: Vec<Capsule>,
 }
 
 impl PlannedCopper {
@@ -953,11 +953,28 @@ impl PlannedCopper {
             kind: "track",
             net: net.to_string(),
             span: (layer, layer),
-            capsule: Capsule {
+            capsules: vec![Capsule {
                 a: (start.0 as f64, start.1 as f64),
                 b: (end.0 as f64, end.1 as f64),
                 radius_nm: width_nm as f64 / 2.0,
-            },
+            }],
+        }
+    }
+
+    /// An arc track through `points`: its start, middle and end.
+    pub(crate) fn arc(
+        item: String,
+        points: [(i64, i64); 3],
+        width_nm: i64,
+        layer: BoardLayer,
+        net: &str,
+    ) -> Self {
+        Self {
+            item,
+            kind: "arc",
+            net: net.to_string(),
+            span: (layer, layer),
+            capsules: arc_capsules(points.map(|(x, y)| (x as f64, y as f64)), width_nm),
         }
     }
 
@@ -975,11 +992,11 @@ impl PlannedCopper {
             kind: "via",
             net: net.to_string(),
             span,
-            capsule: Capsule {
+            capsules: vec![Capsule {
                 a: center,
                 b: center,
                 radius_nm: size_nm as f64 / 2.0,
-            },
+            }],
         }
     }
 
@@ -1011,7 +1028,7 @@ struct Touched {
     pad: Option<String>,
 }
 
-/// A planned track or via that would touch copper of another net. `item_*`
+/// A planned track, arc or via that would touch copper of another net. `item_*`
 /// is the board's copper, as in [`CopperConflict`]; for a pad, its footprint's
 /// reference and its number too.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1163,7 +1180,10 @@ fn test_planned(
         |arc| arc.id.as_ref(),
     )?;
 
-    let capsules: Vec<Capsule> = planned.iter().map(|item| item.capsule).collect();
+    let capsules: Vec<Capsule> = planned
+        .iter()
+        .flat_map(|item| item.capsules.iter().copied())
+        .collect();
     let mut pads = Vec::new();
     for footprint in footprints_meeting(client, &document, footprints.iter().collect(), &capsules)?
     {
@@ -1211,7 +1231,7 @@ fn test_planned(
             }
             tested_pads.insert(pad.kiid.clone());
             for &(index, item) in &on_layer {
-                if same_net(&pad.net, &item.net) || !region.touches(&item.capsule) {
+                if same_net(&pad.net, &item.net) || !region.touches_any(&item.capsules) {
                     continue;
                 }
                 let with = Touched {
@@ -1239,11 +1259,7 @@ fn test_planned(
         }
         for &(index, item) in &on_layer {
             for obstacle in &obstacles {
-                let touches = obstacle
-                    .capsules
-                    .iter()
-                    .any(|capsule| capsule.touches(&item.capsule));
-                if same_net(&obstacle.net, &item.net) || !touches {
+                if same_net(&obstacle.net, &item.net) || !obstacle.touches_any(&item.capsules) {
                     continue;
                 }
                 let with = Touched {
@@ -1612,6 +1628,14 @@ struct Obstacle {
     capsules: Vec<Capsule>,
 }
 
+impl Obstacle {
+    fn touches_any(&self, capsules: &[Capsule]) -> bool {
+        self.capsules
+            .iter()
+            .any(|own| capsules.iter().any(|capsule| own.touches(capsule)))
+    }
+}
+
 /// The points within `radius_nm` of the segment `a`-`b`. A via is one with
 /// `a == b`.
 #[derive(Clone, Copy, Debug)]
@@ -1726,8 +1750,6 @@ fn track_obstacle(track: &kiapi::board::types::Track) -> anyhow::Result<Obstacle
     })
 }
 
-/// An arc track as chords, each widened by the chord error as well as half
-/// the width, so the chords cover all the copper the arc has.
 fn arc_obstacle(arc: &kiapi::board::types::Arc) -> anyhow::Result<Obstacle> {
     let uuid = kiid(&arc.id);
     let (Some(start), Some(mid), Some(end)) = (arc.start, arc.mid, arc.end) else {
@@ -1737,21 +1759,28 @@ fn arc_obstacle(arc: &kiapi::board::types::Arc) -> anyhow::Result<Obstacle> {
         .width
         .with_context(|| format!("arc {uuid} has no width"))?
         .value_nm;
-    let radius_nm = width as f64 / 2.0 + ARC_CHORD_ERROR_NM;
-    let chords = flatten_arc(point(start), point(mid), point(end));
     Ok(Obstacle {
         kind: "arc",
         net: net_name(&arc.net),
-        capsules: chords
-            .windows(2)
-            .map(|pair| Capsule {
-                a: pair[0],
-                b: pair[1],
-                radius_nm,
-            })
-            .collect(),
+        capsules: arc_capsules([start, mid, end].map(point), width),
         uuid,
     })
+}
+
+/// The copper of an arc track through `points`, its start, middle and end, as
+/// chords, each widened by the chord error as well as half the width, so the
+/// chords cover all the copper the arc has.
+fn arc_capsules(points: [Point; 3], width_nm: i64) -> Vec<Capsule> {
+    let [start, mid, end] = points;
+    let radius_nm = width_nm as f64 / 2.0 + ARC_CHORD_ERROR_NM;
+    flatten_arc(start, mid, end)
+        .windows(2)
+        .map(|pair| Capsule {
+            a: pair[0],
+            b: pair[1],
+            radius_nm,
+        })
+        .collect()
 }
 
 /// The points of the arc from `start` through `mid` to `end`, chords no
@@ -1764,8 +1793,14 @@ pub(crate) fn flatten_arc(start: Point, mid: Point, end: Point) -> Vec<Point> {
     let (cx, cy) = (end.0 - start.0, end.1 - start.1);
     let closed = cx == 0.0 && cy == 0.0;
     let chord_len = cx.hypot(cy);
-    // Nearly straight: start-mid-end is already within the chord error.
-    if !closed && (bx * cy - by * cx).abs() / chord_len <= ARC_CHORD_ERROR_NM {
+    // Where `mid` stands along the line of the ends: 0 at `start`, 1 at `end`.
+    let along = (bx * cx + by * cy) / (chord_len * chord_len);
+    // Nearly straight: an arc `offset` off that line at `along` bulges at most
+    // offset / (4 along (1 - along)), so start-mid-end is already within the
+    // chord error. Never so with `mid` past an end: that arc is the long way
+    // round.
+    let offset = (bx * cy - by * cx).abs() / chord_len;
+    if !closed && offset <= ARC_CHORD_ERROR_NM * 4.0 * along * (1.0 - along) {
         return vec![start, mid, end];
     }
     let (ux, uy, radius) = if closed {
@@ -1777,7 +1812,12 @@ pub(crate) fn flatten_arc(start: Point, mid: Point, end: Point) -> Vec<Point> {
         let (ux, uy) = ((cy * b2 - by * c2) / d, (bx * c2 - cx * b2) / d);
         (ux, uy, ux.hypot(uy))
     };
-    if !radius.is_finite() || radius == 0.0 {
+    // The long way round a circle too large for KiCad's integers: KiCad 10.0.6
+    // tests it as these two segments (`SHAPE_ARC::Collide`,
+    // `libs/kimath/src/geometry/shape_arc.cpp:268`).
+    let past_an_end = !closed && !(0.0..=1.0).contains(&along);
+    if !radius.is_finite() || radius == 0.0 || (past_an_end && radius >= f64::from(i32::MAX) / 2.0)
+    {
         return vec![start, mid, end];
     }
     let angle = |x: f64, y: f64| (y - uy).atan2(x - ux);
@@ -2248,6 +2288,31 @@ mod geometry_tests {
             .map(|pair| point_segment_distance(mid, pair[0], pair[1]))
             .fold(f64::INFINITY, f64::min);
         assert!(nearest_to_mid <= ARC_CHORD_ERROR_NM);
+    }
+
+    /// Each `mid` is within 100 nm of the line through the ends, but only one
+    /// halfway along makes a flat arc.
+    #[test]
+    fn a_mid_near_the_line_of_the_ends_does_not_hide_the_bulge() {
+        let bulge = |mid: Point, end: Point| {
+            let points = flatten_arc((0.0, 0.0), mid, end);
+            assert_eq!((points[0], points[points.len() - 1]), ((0.0, 0.0), end));
+            let bulge = points.iter().map(|point| point.1.abs()).fold(0.0, f64::max);
+            (bulge, points.len())
+        };
+        let mm = 1_000_000.0;
+        assert_eq!(bulge((5.0 * mm, 90.0), (10.0 * mm, 0.0)), (90.0, 3));
+        // Beside `start`: a radius of 55.5 mm, 0.23 mm off the line at halfway.
+        let (beside_start, _) = bulge((1_000.0, 90.0), (10.0 * mm, 0.0));
+        assert!(
+            (0.22..0.24).contains(&(beside_start / mm)),
+            "{beside_start}"
+        );
+        // Past `end`: the long way round a circle of 100 mm radius.
+        let (past_end, _) = bulge((0.2 * mm, 100.0), (0.1 * mm, 0.0));
+        assert!((199.0..201.0).contains(&(past_end / mm)), "{past_end}");
+        // The same on a circle of 1 km radius: as KiCad tests it.
+        assert_eq!(bulge((20.0 * mm, 100.0), (10.0 * mm, 0.0)), (100.0, 3));
     }
 
     /// A round pad made of two arc nodes: a via touching the true circle
