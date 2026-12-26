@@ -767,10 +767,9 @@ pub(super) async fn handle_get_footprint_info<F: crate::tools::ContextFlavor>(
         .filter(|node| node.head() == Some("pad"))
         .count();
     let has_courtyard = footprint.children().unwrap_or(&[]).iter().any(|node| {
-        matches!(
-            node.head(),
-            Some("fp_line" | "fp_rect" | "fp_circle" | "fp_arc" | "fp_poly" | "fp_curve")
-        ) && matches!(node.find_str("layer"), Some("B.CrtYd" | "F.CrtYd"))
+        node.head()
+            .is_some_and(|tag| crate::tools::FOOTPRINT_SHAPES.contains(&tag))
+            && matches!(node.find_str("layer"), Some("B.CrtYd" | "F.CrtYd"))
     });
     let has_3d = footprint.find("model").is_some();
 
