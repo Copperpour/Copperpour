@@ -366,6 +366,8 @@ pub struct SymbolInstance {
     /// Selected unit of a multi-unit symbol (`(unit N)`, 1-based). Defaults
     /// to 1 when the instance carries no unit — eeschema always writes one.
     pub unit: u32,
+    /// The one body style KiCad draws, by [`symbol_body_style`].
+    pub body_style: u32,
 }
 
 impl SymbolInstance {
@@ -866,12 +868,12 @@ impl SymbolGeometry {
     }
 }
 
-/// Place a selected library unit's drawings and pins for one instance.
+/// Place the drawings and pins of the instance's own unit and body style.
 pub fn symbol_geometry_for_instance(
     sym_node: &SexpNode,
     instance: &SymbolInstance,
 ) -> Option<SymbolGeometry> {
-    place_geometry(local_geometry_for_unit(sym_node, instance.unit), instance)
+    symbol_geometry_for_body_style(sym_node, instance, instance.body_style)
 }
 
 /// Place only the drawings and pins from the active unit and body style.
@@ -983,6 +985,7 @@ mod symbol_bounds_tests {
             mirror_y: false,
             uuid: None,
             unit: 1,
+            body_style: 1,
         }
     }
 
@@ -1004,6 +1007,54 @@ mod symbol_bounds_tests {
                 max_y: 3.81,
             }
         );
+    }
+
+    #[test]
+    fn the_placed_body_style_defaults_to_the_first_as_in_kicad() {
+        let tall = r#"(symbol "R_0_2" (rectangle (start -1 9) (end 1 -9)))"#;
+        let library = DEVICE_R.trim_end().strip_suffix(')').unwrap();
+        let library = parse_sexp(&format!("{library}{tall})")).unwrap();
+        for (style, height) in [
+            ("", 5.08),
+            ("(body_style 1)", 5.08),
+            ("(body_style 2)", 18.0),
+            ("(convert 2)", 18.0),
+        ] {
+            let placed = format!(r#"(symbol (lib_id "Device:R") (at 0 0 0) (unit 1) {style})"#);
+            let instance = symbol_instance(&parse_sexp(&placed).unwrap()).unwrap();
+            let body = symbol_geometry_for_instance(&library, &instance)
+                .and_then(|geometry| geometry.body)
+                .unwrap();
+            assert_close(body.height(), height);
+        }
+        let mut undrawn = resistor_instance(0.0);
+        undrawn.body_style = 3;
+        assert_eq!(symbol_bounds_for_instance(&library, &undrawn), None);
+    }
+
+    #[test]
+    fn a_part_with_one_body_style_measures_as_its_whole_unit() {
+        for (sheet, units) in [
+            (
+                include_str!("../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch"),
+                3,
+            ),
+            (
+                include_str!("../../copperpour-core/tests/fixtures/route_elbows_kicad10.kicad_sch"),
+                1,
+            ),
+        ] {
+            let tree = parse_sexp(sheet).unwrap();
+            let libraries = tree.find("lib_symbols").unwrap().find_all("symbol");
+            let instances = extract_symbol_instances(&tree);
+            assert_eq!(instances.iter().map(|part| part.unit).max(), Some(units));
+            for part in instances {
+                let library = find_lib_symbol(&libraries, &part).unwrap();
+                let unit = symbol_local_bounds_for_unit(library, part.unit)
+                    .map(|bounds| bounds.placed(part.pin_transform()));
+                assert_eq!(symbol_bounds_for_instance(library, &part), unit);
+            }
+        }
     }
 
     #[test]
@@ -1269,6 +1320,7 @@ pub fn symbol_instance(node: &SexpNode) -> Option<SymbolInstance> {
         mirror_y,
         uuid,
         unit,
+        body_style: symbol_body_style(node),
     })
 }
 
