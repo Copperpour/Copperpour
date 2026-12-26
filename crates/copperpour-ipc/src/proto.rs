@@ -16,6 +16,10 @@ pub mod kiapi {
         pub mod project {
             include!(concat!(env!("OUT_DIR"), "/kiapi.common.project.rs"));
         }
+
+        pub mod tasks {
+            include!(concat!(env!("OUT_DIR"), "/kiapi.common.tasks.rs"));
+        }
     }
 
     pub mod board {
@@ -31,6 +35,10 @@ pub mod kiapi {
 
         pub mod jobs {
             include!(concat!(env!("OUT_DIR"), "/kiapi.board.jobs.rs"));
+        }
+
+        pub mod tasks {
+            include!(concat!(env!("OUT_DIR"), "/kiapi.board.tasks.rs"));
         }
     }
 

@@ -94,6 +94,13 @@ fn arguments_for(tool: &str) -> Value {
         "set_predefined_sizes" => json!({ "track_widths": [0.3] }),
         // A class `project_for` adds.
         "delete_netclass" => json!({ "name": "Power" }),
+        "add_drc_exclusion" => json!({
+            "rule": "clearance",
+            "description": "Clearance violation",
+            "item_uuids": ["0e2937a2-3a1d-4500-820f-66413c730b12"],
+            "comment": "reviewed"
+        }),
+        "remove_drc_exclusion" => json!({ "exclusion": {} }),
         other => panic!("no arguments for {other}"),
     }
 }
@@ -162,6 +169,12 @@ async fn delete_netclass_refuses_while_kicad_holds_the_board() {
     assert_refused_while_kicad_holds_the_board("delete_netclass").await;
 }
 
+#[tokio::test]
+async fn drc_exclusion_edits_refuse_while_kicad_holds_the_board() {
+    assert_refused_while_kicad_holds_the_board("add_drc_exclusion").await;
+    assert_refused_while_kicad_holds_the_board("remove_drc_exclusion").await;
+}
+
 /// The control: a KiCad holding some other board does not own this project
 /// file, so each writer still writes, and the file says so.
 #[tokio::test]
@@ -218,7 +231,8 @@ async fn each_writer_still_writes_while_kicad_holds_a_different_board() {
     }
 }
 
-/// Every tool that writes the board's project file.
+/// Every tool that writes the board's project file, but for the two that edit
+/// DRC exclusions, which first need a KiCad 11 kicad-cli.
 const PROJECT_FILE_WRITERS: [&str; 5] = [
     "set_design_rules",
     "set_predefined_sizes",
@@ -301,6 +315,12 @@ async fn assign_net_to_class_refuses_while_kicad_holds_the_project() {
 #[tokio::test]
 async fn delete_netclass_refuses_while_kicad_holds_the_project() {
     assert_refused_while_kicad_holds_the_project("delete_netclass").await;
+}
+
+#[tokio::test]
+async fn drc_exclusion_edits_refuse_while_kicad_holds_the_project() {
+    assert_refused_while_kicad_holds_the_project("add_drc_exclusion").await;
+    assert_refused_while_kicad_holds_the_project("remove_drc_exclusion").await;
 }
 
 /// The control: the same project with no lock and no KiCad is written by

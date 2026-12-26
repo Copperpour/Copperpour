@@ -1,0 +1,49 @@
+/*
+ * This program source code file is part of KiCad, a free EDA CAD application.
+ *
+ * Copyright (C) 2024 KiCad Developers, see AUTHORS.txt for contributors.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the
+ * Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+// The marker types of KiCad 11.0.0-rc1's common/types/base_types.proto that
+// board/board_rules.proto uses, verbatim. See proto-manifest.toml.
+
+syntax = "proto3";
+
+package kiapi.common.types;
+
+enum RuleSeverity
+{
+  RS_UNKNOWN = 0;
+  RS_WARNING = 1;
+  RS_ERROR = 2;
+  RS_EXCLUSION = 3;
+  RS_IGNORE = 4;
+  RS_INFO = 5;
+  RS_ACTION = 6;
+  RS_DEBUG = 7;
+  RS_UNDEFINED = 8;
+}
+
+enum MarkerType
+{
+  MT_UNKNOWN       = 0;
+  MT_ERC           = 1;
+  MT_DRC           = 2;
+  MT_DRAWING_SHEET = 3;
+  MT_RATSNEST      = 4;
+  MT_PARITY        = 5;
+  MT_SIMULATION    = 6;
+}

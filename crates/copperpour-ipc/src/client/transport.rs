@@ -502,8 +502,12 @@ impl KiCadIpcClient {
             .status
             .as_ref()
             .ok_or_else(|| malformed("KiCad IPC response is missing its status".to_string()))?;
-        let code = kiapi::common::ApiStatusCode::try_from(status.status)
-            .map_err(|_| malformed("unknown response status code".to_string()))?;
+        let code = kiapi::common::ApiStatusCode::try_from(status.status).map_err(|_| {
+            malformed(format!(
+                "unknown response status code {}: {:?}",
+                status.status, status.error_message
+            ))
+        })?;
         if let Some(header) = response.header.filter(|h| !h.kicad_token.is_empty()) {
             gate.observe_instance(&header.kicad_token, before_begin.as_deref());
         }

@@ -210,6 +210,8 @@ mod tests {
                         "apply_template/properties/net_mappings" |
                         "set_erc_severity/properties/severities" |
                         "set_drc_severity/properties/severities" |
+                        // A marker as the project stores it, compared whole.
+                        "remove_drc_exclusion/properties/exclusion" |
                         // Passed through to Freerouting; what it does not
                         // apply is read back and refused before routing.
                         "route_specctra_dsn/properties/router_settings" |

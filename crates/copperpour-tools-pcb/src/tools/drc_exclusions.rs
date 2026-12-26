@@ -24,22 +24,26 @@
 //!
 //! KiCad 11 stores `{"marker": ..., "comment": ...}` objects instead, the
 //! ProtoJSON of `kiapi.board.DrcExclusion` (`pcbnew/drc/drc_exclusion.cpp`),
-//! and migrates older entries when it saves. It matches them on the whole
+//! and converts older entries when it loads. It matches them on the whole
 //! marker, `unconnected_items` included (apart from the layer), so each names
-//! the items of the finding it excludes. No tool writes them: in 11.0.0-rc1 the
-//! DRC that follows `SetBoardDesignRules` drops the exclusions it added and
-//! restores the ones it removed.
+//! the items of the finding it excludes. On a board that KiCad 11 saved, KiCad
+//! 10's keys are therefore matched on their items as well. `drc_exclusion_edit`
+//! adds and removes exclusions there.
 
 use super::drc_severity::{LINE_WIDTH, file_key};
 use super::{ToolContext, ToolDef, board_source, drc, get_path};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
-use crate::tools::cli::DrcViolation;
+use crate::tools::cli::{DrcReport, DrcViolation};
 use anyhow::Context;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const UNCONNECTED: &str = "unconnected_items";
+
+/// KiCad 10's board format. KiCad 10 opens no newer one (10.0.6,
+/// `PCB_IO_KICAD_SEXPR_PARSER::parseBOARD_unchecked`).
+const KICAD_10_BOARD: u64 = 20260206;
 
 pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
@@ -52,9 +56,9 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          recording that check at its per-check limit first; true when that is provable, and null when KiCad's report \
          cannot tell which exclusion or custom rule excluded a finding; `finding_indexes` \
          lists the excluded findings it can be. Refuses a project or custom rules file that changes \
-         while DRC runs. It does not change exclusions: KiCad 10 has no supported API to add or remove an \
-         exclusion, and KiCad 11.0.0-rc1 loses such a change at its next DRC, so do that in \
-         KiCad's DRC dialog. Reads the saved files, so exclusions \
+         while DRC runs. It does not change exclusions: add_drc_exclusion and \
+         remove_drc_exclusion do for a board saved by KiCad 11; KiCad 10 has no supported API \
+         for it, so there use KiCad's DRC dialog. Reads the saved files, so exclusions \
          KiCad has not saved yet are not seen.",
         json!({
             "type": "object",
@@ -73,7 +77,7 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 /// KiCad 11's `kiapi.board.DrcErrorType` names and the checks they are, from
 /// 11.0.0-rc1's `pcbnew/api/api_pcb_enums.cpp` and `pcbnew/drc/drc_item.cpp`.
-const KICAD_11_CHECKS: &[(&str, &str)] = &[
+pub(super) const KICAD_11_CHECKS: &[(&str, &str)] = &[
     ("DRCET_ALLOWED_ITEMS", "items_not_allowed"),
     ("DRCET_ANNULAR_WIDTH", "annular_width"),
     ("DRCET_ASSERTION_FAILURE", "assertion_failure"),
@@ -195,10 +199,10 @@ const KICAD_11_CHECKS: &[(&str, &str)] = &[
     ("DRCET_VIA_DIAMETER", "via_diameter"),
 ];
 
-struct Exclusion {
+pub(super) struct Exclusion {
     /// As the project stores it: KiCad 10's key or KiCad 11's marker.
-    stored: Value,
-    comment: Option<String>,
+    pub(super) stored: Value,
+    pub(super) comment: Option<String>,
     /// `None` when the marker does not name a check in `KICAD_11_CHECKS`.
     check: Option<String>,
     items: Vec<String>,
@@ -207,14 +211,14 @@ struct Exclusion {
 }
 
 impl Exclusion {
-    fn from_key(key: &str, comment: Option<String>) -> Self {
+    fn from_key(key: &str, comment: Option<String>, kicad_11_board: bool) -> Self {
         let check = key.split('|').next().unwrap_or_default();
         Self {
             stored: json!(key),
             comment,
             check: Some(check.to_owned()),
             items: key.split('|').skip(1).map(str::to_owned).collect(),
-            any_items: check == UNCONNECTED,
+            any_items: !kicad_11_board && check == UNCONNECTED,
         }
     }
 
@@ -248,7 +252,7 @@ impl Exclusion {
     }
 
     /// Whether KiCad could have excluded `finding` by this exclusion.
-    fn can_be(&self, finding: &DrcViolation) -> bool {
+    pub(super) fn can_be(&self, finding: &DrcViolation) -> bool {
         self.check
             .as_ref()
             .is_none_or(|check| file_key(check, finding.rule == LINE_WIDTH) == finding.rule)
@@ -261,7 +265,7 @@ impl Exclusion {
     }
 }
 
-fn stored_exclusions(project: &Value) -> anyhow::Result<Vec<Exclusion>> {
+fn stored_exclusions(project: &Value, kicad_11_board: bool) -> anyhow::Result<Vec<Exclusion>> {
     let Some(entries) = project.pointer("/board/design_settings/drc_exclusions") else {
         return Ok(Vec::new());
     };
@@ -271,10 +275,11 @@ fn stored_exclusions(project: &Value) -> anyhow::Result<Vec<Exclusion>> {
     entries
         .iter()
         .map(|entry| match entry {
-            Value::String(key) => Ok(Exclusion::from_key(key, None)),
+            Value::String(key) => Ok(Exclusion::from_key(key, None, kicad_11_board)),
             Value::Array(pair) => match pair.as_slice() {
                 [Value::String(key), Value::String(comment)] => {
-                    Ok(Exclusion::from_key(key, Some(comment.clone())))
+                    let comment = Some(comment.clone());
+                    Ok(Exclusion::from_key(key, comment, kicad_11_board))
                 }
                 _ => anyhow::bail!("unrecognized DRC exclusion {entry}"),
             },
@@ -323,7 +328,7 @@ fn match_exclusions(
         .collect()
 }
 
-async fn read_if_present(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+pub(super) async fn read_if_present(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
     match tokio::fs::read(path).await {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -331,42 +336,98 @@ async fn read_if_present(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
     }
 }
 
-async fn handle_list_drc_exclusions(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
-    let board = get_path(args, "board")?;
-    let project_path = board.with_extension("kicad_pro");
-    let rules_path = board.with_extension("kicad_dru");
-    let Some(text) = read_if_present(&project_path).await? else {
-        return Ok(CallToolResult::error_kind(
-            ToolErrorKind::file_not_found(&project_path),
+/// The project file beside a board.
+pub(super) struct Project {
+    pub(super) path: PathBuf,
+    pub(super) text: String,
+    pub(super) json: Value,
+    pub(super) exclusions: Vec<Exclusion>,
+    /// Whether KiCad 11 saved the board, so that KiCad 10 cannot open it.
+    pub(super) kicad_11_board: bool,
+}
+
+async fn saved_by_kicad_11(board: &Path) -> bool {
+    let text = tokio::fs::read_to_string(board).await.unwrap_or_default();
+    copperpour_sexp::parse_sexp(&text)
+        .ok()
+        .and_then(|tree| tree.find_str("version")?.parse::<u64>().ok())
+        .is_some_and(|version| version > KICAD_10_BOARD)
+}
+
+pub(super) async fn read_project(board: &Path) -> anyhow::Result<Result<Project, CallToolResult>> {
+    let path = board.with_extension("kicad_pro");
+    let Some(text) = read_if_present(&path).await? else {
+        return Ok(Err(CallToolResult::error_kind(
+            ToolErrorKind::file_not_found(&path),
             format!(
                 "No project file at {}. KiCad stores DRC exclusions in the .kicad_pro \
                  beside the board. No DRC was run.",
-                project_path.display()
+                path.display()
             ),
-        ));
+        )));
+    };
+    let kicad_11_board = saved_by_kicad_11(board).await;
+    let read = || -> anyhow::Result<_> {
+        let text = String::from_utf8(text)?;
+        let json = serde_json::from_str(&text)?;
+        let exclusions = stored_exclusions(&json, kicad_11_board)?;
+        Ok((text, json, exclusions))
+    };
+    Ok(match read() {
+        Ok((text, json, exclusions)) => Ok(Project {
+            path,
+            text,
+            json,
+            exclusions,
+            kicad_11_board,
+        }),
+        Err(error) => Err(CallToolResult::error_kind(
+            ToolErrorKind::MalformedFile {
+                path: path.display().to_string(),
+                reason: format!("{error:#}"),
+            },
+            format!(
+                "Cannot read DRC exclusions from {}: {error:#}. No DRC was run.",
+                path.display()
+            ),
+        )),
+    })
+}
+
+/// A project and the findings that a fresh kicad-cli DRC excludes with it.
+pub(super) struct Observed {
+    pub(super) project: Project,
+    /// Whether a custom rule can exclude a finding too.
+    pub(super) rules_exclude: bool,
+    pub(super) report: DrcReport,
+    evidence: drc::DrcSourceEvidence,
+    snapshot: Vec<u8>,
+}
+
+impl Observed {
+    pub(super) fn provenance(
+        &self,
+        body: &mut Value,
+        ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+        board: &Path,
+    ) {
+        let parity_checked = self.report.schematic_parity.is_some();
+        self.evidence
+            .provenance(body, ctx, board, &self.snapshot, parity_checked);
+        body["sources"]["exclusions"] = json!(board_source::FROM_PROJECT_FILE);
+    }
+}
+
+pub(super) async fn observe(
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    board: &Path,
+) -> anyhow::Result<Result<Observed, CallToolResult>> {
+    let rules_path = board.with_extension("kicad_dru");
+    let project = match read_project(board).await? {
+        Ok(project) => project,
+        Err(refusal) => return Ok(Err(refusal)),
     };
     let rules = read_if_present(&rules_path).await?;
-    let exclusions = match serde_json::from_slice(&text)
-        .map_err(anyhow::Error::from)
-        .and_then(|project: Value| stored_exclusions(&project))
-    {
-        Ok(exclusions) => exclusions,
-        Err(error) => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::MalformedFile {
-                    path: project_path.display().to_string(),
-                    reason: format!("{error:#}"),
-                },
-                format!(
-                    "Cannot read DRC exclusions from {}: {error:#}. No DRC was run.",
-                    project_path.display()
-                ),
-            ));
-        }
-    };
     // A custom rule of severity `exclusion` excludes findings without a stored
     // key (`MARKER_BASE::IsTreatedAsExcluded`, `include/marker_base.h`).
     let rules_exclude = rules.as_deref().is_some_and(|rules| {
@@ -380,29 +441,55 @@ async fn handle_list_drc_exclusions(
             .any(|pair| pair == ["severity", "exclusion"])
     });
 
-    let (report, evidence, snapshot) = match drc::run_check(ctx, &board, &json!({}), true).await? {
+    let (report, evidence, snapshot) = match drc::run_check(ctx, board, &json!({}), true).await? {
         Ok(check) => check,
-        Err(refusal) => return Ok(refusal),
+        Err(refusal) => return Ok(Err(refusal)),
     };
-    if read_if_present(&project_path).await?.as_ref() != Some(&text)
+    if read_if_present(&project.path).await?.as_deref() != Some(project.text.as_bytes())
         || read_if_present(&rules_path).await? != rules
     {
-        return Ok(CallToolResult::error_kind(
+        return Ok(Err(CallToolResult::error_kind(
             ToolErrorKind::Conflict {
                 paths: vec![
-                    project_path.display().to_string(),
+                    project.path.display().to_string(),
                     rules_path.display().to_string(),
                 ],
             },
             "The project or custom rules file changed while DRC ran. No result was accepted. \
              Retry when they are stable.",
-        ));
+        )));
     }
-    let findings: Vec<&DrcViolation> = report.all().collect();
-    let matches = match_exclusions(&exclusions, &findings, rules_exclude);
+    Ok(Ok(Observed {
+        project,
+        rules_exclude,
+        report,
+        evidence,
+        snapshot,
+    }))
+}
+
+/// An excluded finding with the comment of its exclusion.
+pub(super) fn excluded_finding_json(finding: &DrcViolation) -> Value {
+    let mut json = drc::drc_finding_json(finding);
+    json["comment"] = json!(finding.exclusion_comment);
+    json
+}
+
+async fn handle_list_drc_exclusions(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
+    let board = get_path(args, "board")?;
+    let observed = match observe(ctx, &board).await? {
+        Ok(observed) => observed,
+        Err(refusal) => return Ok(refusal),
+    };
+    let exclusions = &observed.project.exclusions;
+    let findings: Vec<&DrcViolation> = observed.report.all().collect();
+    let matches = match_exclusions(exclusions, &findings, observed.rules_exclude);
     let mut body = json!({
         "board": board,
-        "project": project_path,
+        "project": observed.project.path,
         "count": exclusions.len(),
         "exclusions": exclusions.iter().zip(matches).map(|(exclusion, (matches, found))| json!({
             "exclusion": exclusion.stored,
@@ -410,21 +497,10 @@ async fn handle_list_drc_exclusions(
             "matches_current_finding": matches,
             "finding_indexes": found,
         })).collect::<Vec<_>>(),
-        "excluded_findings": findings.iter().map(|finding| {
-            let mut json = drc::drc_finding_json(finding);
-            json["comment"] = json!(finding.exclusion_comment);
-            json
-        }).collect::<Vec<_>>(),
-        "ignored_checks": drc::ignored_check_keys(&report),
+        "excluded_findings": findings.iter().copied().map(excluded_finding_json).collect::<Vec<_>>(),
+        "ignored_checks": drc::ignored_check_keys(&observed.report),
     });
-    evidence.provenance(
-        &mut body,
-        ctx,
-        &board,
-        &snapshot,
-        report.schematic_parity.is_some(),
-    );
-    body["sources"]["exclusions"] = json!(board_source::FROM_PROJECT_FILE);
+    observed.provenance(&mut body, ctx, &board);
     Ok(CallToolResult::json(&body))
 }
 
@@ -634,6 +710,24 @@ mod tests {
         assert_eq!(
             body["excluded_findings"][0]["comment"],
             "reviewed and accepted"
+        );
+    }
+
+    /// KiCad 10's keys beside a board KiCad 11 saved, against the four findings
+    /// of a KiCad 11 report. Each `unconnected_items` key is matched on its
+    /// items too, so only two of the seven can be one of them.
+    #[tokio::test]
+    async fn the_keys_of_kicad_10_are_matched_on_their_items_by_kicad_11() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = board(dir.path(), "issue17429");
+        let saved_by_kicad_11 = fixture("rule_area_settings_kicad11/before.kicad_pcb");
+        std::fs::copy(saved_by_kicad_11, &board).unwrap();
+        let cli = fake_kicad_cli(dir.path(), &report("kicad11"), ["", ""]);
+        let body = call(&cli, &board).await;
+        assert_ne!(body["is_error"], true, "{body:#}");
+        assert_eq!(
+            finding_indexes(&body),
+            json!([[], [1], [], [], [2], [], [3], [], [], []])
         );
     }
 

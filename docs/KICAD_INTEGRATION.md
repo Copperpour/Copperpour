@@ -226,6 +226,14 @@ have read, rather than as zero. With the root present, KiCad's English
 statement still marks an empty array as unchecked. A non-empty parity array is
 kept as KiCad's evidence regardless.
 
+KiCad 11's `kicad-cli api-server` serves the IPC API on a board without an editor.
+`crates/copperpour-tool-api/src/tools/cli/api_server.rs` runs one for what that API can
+do and no kicad-cli command does: so far, `add_drc_exclusion` has it write the exclusion.
+Each run has a socket of its own and ends with the call, unless Copperpour itself is
+killed or `kicad_cli` is a script that does not `exec` KiCad. The board it opens is a
+private copy, so it neither saves the user's files nor leaves KiCad's project lock beside
+them.
+
 Copperpour's Freerouting bridge keeps the KiCad and routing responsibilities
 separate: `export_specctra_dsn` snapshots the live board and writes a
 revision-bound DSN job, `route_specctra_dsn` drives the discovered local JAR

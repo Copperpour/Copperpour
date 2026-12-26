@@ -2170,7 +2170,20 @@ Refuses while KiCad holds the project.
 List the DRC exclusions stored in the board's saved `.kicad_pro`, each key (KiCad 10) or marker object (KiCad 11) and comment as KiCad stored them, and the findings a fresh kicad-cli DRC of the saved board reports as excluded.
 For each exclusion, `matches_current_finding` is false when this DRC excluded no finding it can be (the finding is gone, its check did not run, or KiCad stopped recording that check at its per-check limit), true when that is provable, and null when KiCad's report cannot tell which exclusion or `exclusion`-severity custom rule excluded a finding.
 Refuses a project or `.kicad_dru` that changes while DRC runs.
-It does not change exclusions: KiCad 10 has no supported API to add or remove one, and KiCad 11.0.0-rc1 drops or reverts API exclusion changes at its next DRC.
+It does not change exclusions: `add_drc_exclusion` and `remove_drc_exclusion` do for a board saved by KiCad 11, and KiCad 10 has no supported API for it.
+
+#### `add_drc_exclusion`
+Exclude one finding of the saved board's DRC, with the user's own reason as its `comment`.
+The finding is named by its `rule`, `description` and item uuids as `run_drc` returns them; one KiCad no longer reports is `stale_target`, and several alike that are not excluded yet are `ambiguous_target` until `candidate` names one.
+KiCad's headless API server writes the exclusion in a private copy of the project, the entry goes into the `.kicad_pro` unchanged, and a fresh kicad-cli DRC has to report the finding as newly excluded, or the result is `mutation_outcome_uncertain`.
+A finding without items, one KiCad cannot tell from another and one whose exclusion KiCad cannot read back from its project are refused.
+Needs KiCad 11's kicad-cli and a board saved by KiCad 11, and refuses while KiCad holds the board or the project.
+
+#### `remove_drc_exclusion`
+Remove one DRC exclusion from the board's `.kicad_pro`, passed as `list_drc_exclusions` returns it; one the project does not store is `stale_target`.
+A fresh kicad-cli DRC then has to exclude no finding that only this exclusion explains, or the result is `mutation_outcome_uncertain`.
+`still_excluded_findings` lists the findings on the same items that another exclusion or a custom rule can explain.
+Needs KiCad 11's kicad-cli and a board saved by KiCad 11, and refuses while KiCad holds the board or the project.
 
 #### `list_net_lengths`
 Report the routed length of named nets (`length_mm`) as KiCad's DRC measures it for a `length` rule, the skew of each differential pair among them (`skew_mm`, positive less negative) and the spread of named groups (`spread_mm`, longest less shortest).
