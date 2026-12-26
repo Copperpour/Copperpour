@@ -139,6 +139,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "get_solder_mask_settings",
     "list_custom_rules",
     // autorouting
+    "plan_routed_board_import",
     "plan_specctra_ses_import",
     // placement
     "get_placement_overview",

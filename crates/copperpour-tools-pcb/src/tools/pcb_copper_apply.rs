@@ -46,6 +46,12 @@
 //! refused; if KiCad created only some of the items, the commit is dropped.
 //! Either way the items are then looked up once more, and a removal that
 //! cannot be confirmed is reported as uncertain, naming the KIIDs to inspect.
+//!
+//! `plan_routed_board_import` ([`routed_board_import`]) keeps its plans here
+//! too. Such a plan was graded against the whole board and the project's
+//! rules, so its revision covers both, and any change to them since makes the
+//! apply stale. Its answer counts the items instead of listing them: a routed
+//! board has thousands.
 
 use crate::hex::encode_hex;
 use crate::mcp::error::ToolErrorKind;
@@ -67,6 +73,7 @@ use copperpour_ipc::{IpcEnabledLayers, IpcNet};
 use copperpour_sexp::text_bounds::unescape;
 use copperpour_sexp::title_block::quote;
 use kiapi::board::types::{BoardLayer, ViaType};
+use kiapi::common::project::NetClass;
 use kiapi::common::types::{DocumentSpecifier, Vector2};
 use prost::Message;
 use serde_json::{Value, json};
@@ -74,6 +81,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+
+pub(crate) mod routed_board_import;
 
 const TRACK: &str = "kiapi.board.types.Track";
 const VIA: &str = "kiapi.board.types.Via";
@@ -146,7 +155,10 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          that dry run, which this server process keeps for its last 8 dry runs, and is refused \
          as invalid_argument before anything is sent to KiCad when it does not hold it. A \
          kept plan for a different board path is refused as stale_target before contacting \
-         KiCad. The plan is checked against the board again before any edit. Refused before \
+         KiCad. The plan is checked against the board again before any edit. It applies a plan of \
+         plan_routed_board_import by its plan_revision the same way; that one is stale_target \
+         after any change of the board, its net classes or the saved rules, and the answer \
+         counts the items without listing them. Refused before \
          anything is written: a net the board does not have (an empty net is refused, never bound to no \
          net), a layer that is not a copper layer of the board, a width, drill or size of zero \
          or less, a drill not smaller than its via, a via span that is not its via_type's, a \
@@ -205,7 +217,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 },
                 "expected_plan_revision": {
                     "type": "string",
-                    "description": "Required when dry_run is false: the plan_revision of a current dry run. With tracks and vias omitted, the apply takes that dry run's plan from this server process"
+                    "description": "Required when dry_run is false: the plan_revision of a current dry run, or of plan_routed_board_import. With tracks and vias omitted, as they must be for an import, the apply takes that plan from this server process"
                 },
                 "allow_copper_conflicts": {
                     "type": "boolean",
@@ -799,6 +811,78 @@ fn plan_revision(
     format!("sha256:{}", encode_hex(&digest.finalize()))
 }
 
+/// What a plan of `plan_routed_board_import` is graded against, all of which
+/// must be the same when it is applied.
+#[derive(PartialEq)]
+struct GradedOn {
+    /// KiCad's text of the board.
+    board_text: String,
+    /// The rules the project's saved files hold ([`saved_rules`]).
+    rules: String,
+    /// The effective net class of each net in KiCad. A class changed there is
+    /// in neither of the others until the project is saved.
+    classes: BTreeMap<String, NetClass>,
+}
+
+impl GradedOn {
+    fn read(
+        client: &KiCadIpcClient,
+        document: DocumentSpecifier,
+        project_board: &Path,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            rules: saved_rules(project_board),
+            classes: client.get_effective_net_classes_in(document.clone())?,
+            board_text: client.save_document_to_string_in(document)?,
+        })
+    }
+}
+
+/// The revision of a plan graded against the whole board: `revision` and what
+/// it was graded on.
+fn graded_revision(revision: &str, on: &GradedOn) -> String {
+    let classes = format!("{:?}", on.classes);
+    let mut digest = Sha256::new();
+    for part in [
+        "routed_board_import/1",
+        revision,
+        &on.board_text,
+        &on.rules,
+        &classes,
+    ] {
+        digest.update((part.len() as u64).to_le_bytes());
+        digest.update(part.as_bytes());
+    }
+    format!("sha256:{}", encode_hex(&digest.finalize()))
+}
+
+/// What the project's saved files say of the rules a DRC of `board_path`
+/// applies: the project's design settings, net and component classes and tuning
+/// profiles, and its custom rules. The rest of a `.kicad_pro` is KiCad's own state, which it rewrites
+/// without a rule having changed. A file that cannot be read says so here, so
+/// that it is a change.
+fn saved_rules(board_path: &Path) -> String {
+    let read = |extension: &str| {
+        std::fs::read_to_string(board_path.with_extension(extension))
+            .map_err(|error| format!("unreadable: {:?}", error.kind()))
+    };
+    let project = read("kicad_pro").map_or_else(
+        |error| error,
+        |text| match serde_json::from_str::<Value>(&text) {
+            Ok(project) => json!([
+                project["board"]["design_settings"],
+                project["net_settings"],
+                project["component_class_settings"],
+                project["tuning_profiles"],
+            ])
+            .to_string(),
+            Err(_) => text,
+        },
+    );
+    let custom = read("kicad_dru").unwrap_or_else(|error| error);
+    json!([project, custom]).to_string()
+}
+
 /// The dry run's answer: the plan as it will be sent.
 fn plan_json(plan: &Plan, revision: &str) -> Value {
     json!({
@@ -841,16 +925,21 @@ struct KeptPlans(Mutex<VecDeque<(String, KeptPlan)>>);
 struct KeptPlan {
     board_path: PathBuf,
     request: Request,
+    /// For a plan whose revision is a [`graded_revision`], the board's path as
+    /// the caller gave it: the project is beside it, where a link's target can
+    /// have another or none.
+    graded: Option<PathBuf>,
 }
 
 impl KeptPlans {
-    fn keep(&self, revision: String, board_path: &Path, request: &Request) {
+    fn keep(&self, revision: String, board_path: &Path, request: &Request, graded: Option<&Path>) {
         let mut plans = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         plans.push_back((
             revision,
             KeptPlan {
                 board_path: board_path.to_path_buf(),
                 request: request.clone(),
+                graded: graded.map(Path::to_path_buf),
             },
         ));
         if plans.len() > KEPT_PLANS {
@@ -913,11 +1002,12 @@ impl Plan {
         tracks.chain(vias).collect()
     }
 
-    /// The items as the copper check tests them, in the order they are sent.
-    fn planned_copper(&self) -> Vec<PlannedCopper> {
+    /// The items as the copper check tests them, in the order they are sent,
+    /// each under the name `name` gives its label.
+    fn planned_copper(&self, name: impl Fn(String) -> String) -> Vec<PlannedCopper> {
         let tracks = self.tracks.iter().enumerate().map(|(index, (track, _))| {
             PlannedCopper::track(
-                format!("tracks[{index}]"),
+                name(format!("tracks[{index}]")),
                 track.start,
                 track.end,
                 track.width,
@@ -927,7 +1017,7 @@ impl Plan {
         });
         let vias = self.vias.iter().enumerate().map(|(index, (via, _))| {
             PlannedCopper::via(
-                format!("vias[{index}]"),
+                name(format!("vias[{index}]")),
                 via.position,
                 via.size,
                 via.span(),
@@ -1245,6 +1335,10 @@ const STALE_PLAN: &str = "The plan revision is stale: the plan, the board's nets
      holds changed since the dry run. Nothing was written; run the dry run again and apply \
      its plan_revision.";
 
+const STALE_GRADED_PLAN: &str = "The plan revision is stale: the board KiCad holds or its project's rules changed since \
+     plan_routed_board_import graded the routed board against them. Nothing was written; plan \
+     the import again and apply its plan_revision.";
+
 fn no_kept_plan() -> CallToolResult {
     CallToolResult::error_kind(
         ToolErrorKind::InvalidArgument {
@@ -1383,12 +1477,16 @@ fn candidate_text(board: &str, plan: &Plan) -> Option<(String, HashMap<String, S
 
 /// kicad-cli's DRC of `text`, written to a temporary file removed when the
 /// check ends, under the rules of `board_path`'s project, with the zones
-/// refilled and no schematic parity test.
+/// refilled and no schematic parity test. `findings` is
+/// [`cli::ExcludedFindings::Include`] or its variant for each track error: a
+/// connection the project excludes is missing all the same, and KiCad counts
+/// it towards its limit.
 async fn check_copy(
     cli_path: &str,
     board_path: &Path,
     text: &str,
     skip_creepage: bool,
+    findings: cli::ExcludedFindings,
 ) -> anyhow::Result<cli::DrcReport> {
     let dir = tempfile::tempdir().context("create a directory for the board's copy")?;
     let copy = dir
@@ -1396,15 +1494,13 @@ async fn check_copy(
         .join(board_path.file_name().unwrap_or("board.kicad_pcb".as_ref()));
     std::fs::write(&copy, text)
         .with_context(|| format!("write the board's copy {}", copy.display()))?;
-    // The excluded findings too: a connection the project excludes is missing
-    // all the same, and KiCad counts it towards its limit.
     cli::run_drc_as_project_with(
         cli_path,
         &copy,
         board_path,
         skip_creepage,
         true,
-        cli::ExcludedFindings::Include,
+        findings,
         false,
     )
     .await
@@ -1427,7 +1523,8 @@ async fn checked_on_copy(
     let (text, planned) = candidate_text(&board_text, &plan).with_context(|| {
         format!("{NOT_RUN}: KiCad's text of the board does not end in a parenthesis")
     })?;
-    let report = check_copy(cli_path, board_path, &text, skip_creepage)
+    let findings = cli::ExcludedFindings::Include;
+    let report = check_copy(cli_path, board_path, &text, skip_creepage, findings)
         .await
         .context(NOT_RUN)?;
     let mut drc = drc_json(&report, &planned);
@@ -1465,21 +1562,11 @@ fn drc_json(report: &cli::DrcReport, planned: &HashMap<String, String>) -> Value
         "finding_count": bounded.count,
         "shown": bounded.shown,
         "truncated": bounded.truncated,
-        "findings": bounded.items.iter().map(|finding| {
-            let mut listed = crate::tools::drc::drc_finding_json(finding);
-            for item in listed["items"].as_array_mut().into_iter().flatten() {
-                let Some(item) = item.as_object_mut() else { continue };
-                let label = item
-                    .get("uuid")
-                    .and_then(Value::as_str)
-                    .and_then(|uuid| planned.get(uuid));
-                if let Some(label) = label {
-                    item.remove("uuid");
-                    item.insert("planned".to_string(), json!(label));
-                }
-            }
-            listed
-        }).collect::<Vec<_>>(),
+        "findings": bounded
+            .items
+            .iter()
+            .map(|finding| finding_json(finding, planned))
+            .collect::<Vec<_>>(),
         "rules_at_kicad_limit": crate::tools::drc::rules_at_kicad_limit(report),
         "zones_refilled": true,
         "project_rules_applied": true,
@@ -1487,13 +1574,37 @@ fn drc_json(report: &cli::DrcReport, planned: &HashMap<String, String>) -> Value
     })
 }
 
-/// The plan's nets KiCad's DRC of the copy still finds missing connections of.
+/// A finding, each planned item in it named by its label in place of the UUID
+/// it has on the copy alone.
+fn finding_json(finding: &cli::DrcViolation, planned: &HashMap<String, String>) -> Value {
+    let mut listed = crate::tools::drc::drc_finding_json(finding);
+    for item in listed["items"].as_array_mut().into_iter().flatten() {
+        let Some(item) = item.as_object_mut() else {
+            continue;
+        };
+        let label = item
+            .get("uuid")
+            .and_then(Value::as_str)
+            .and_then(|uuid| planned.get(uuid));
+        if let Some(label) = label {
+            item.remove("uuid");
+            item.insert("planned".to_string(), json!(label));
+        }
+    }
+    listed
+}
+
+/// The nets KiCad's DRC of a copy still finds missing connections of.
 #[derive(Debug, PartialEq)]
 struct OpenNets {
     /// How many missing connections of each such net the report lists.
     counts: BTreeMap<String, usize>,
-    /// Why another of the plan's nets, or more connections of these, can be
-    /// missing from `counts`; `None` when the report accounts for all of them.
+    /// The names among those the report counts that KiCad shows for two nets
+    /// of the board, as `/a/b` for `/a/b` and `/a{slash}b`: which of the two
+    /// misses the connection is not known.
+    shared: BTreeSet<String>,
+    /// Why another net, or more connections of these, can be missing from
+    /// `counts`; `None` when the report accounts for all of them.
     incomplete: Option<String>,
 }
 
@@ -1510,9 +1621,47 @@ struct OpenNets {
 /// Where items of the plan on two nets touch, a via or track with no pad can
 /// move away with its gap; an apply finds that and removes the batch.
 fn open_nets(report: &cli::DrcReport, plan: &Plan, text: &str) -> OpenNets {
+    let mut open = missing_connections(report, text);
+    let unclear = open.shared_of(plan);
+    open.counts = plan
+        .net_names()
+        .into_iter()
+        .filter(|net| !unclear.contains(&unescape(net)))
+        .filter_map(|net| Some((net.to_string(), *open.counts.get(&unescape(net))?)))
+        .collect();
+    open.incomplete = open.incomplete.or_else(|| shown_alike(&unclear));
+    open
+}
+
+impl OpenNets {
+    /// The [`shared`](Self::shared) names that nets of the plan have.
+    fn shared_of(&self, plan: &Plan) -> BTreeSet<String> {
+        plan.net_names()
+            .into_iter()
+            .map(unescape)
+            .filter(|shown| self.shared.contains(shown))
+            .collect()
+    }
+}
+
+/// Why a gap on these names is on no known net; `None` when there are none.
+fn shown_alike(names: &BTreeSet<String>) -> Option<String> {
+    let names: Vec<String> = names.iter().map(|net| format!("'{net}'")).collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "KiCad shows two nets of the board as {}, so which one misses a connection is not known",
+            names.join(" and as ")
+        )
+    })
+}
+
+/// Every net of `text` the DRC of it finds unconnected, as [`open_nets`] reads
+/// them but named as KiCad shows a net, `/a/b` for `/a{slash}b`.
+fn missing_connections(report: &cli::DrcReport, text: &str) -> OpenNets {
     const CHECK: &str = "unconnected_items";
     let unknown = |reason: &str| OpenNets {
         counts: BTreeMap::new(),
+        shared: BTreeSet::new(),
         incomplete: Some(reason.to_string()),
     };
     let Some(missing) = &report.unconnected_items else {
@@ -1531,7 +1680,6 @@ fn open_nets(report: &cli::DrcReport, plan: &Plan, text: &str) -> OpenNets {
         return unknown("KiCad's text of the board could not be parsed to read its nets");
     };
     let mut nets = BTreeSet::new();
-    // Names KiCad shows for two nets, as `/a/b` for `/a/b` and `/a{slash}b`.
     let mut shared = BTreeSet::new();
     for net in copperpour_sexp::net::collect_net_keys(&copy) {
         let shown = unescape(&net);
@@ -1539,27 +1687,15 @@ fn open_nets(report: &cli::DrcReport, plan: &Plan, text: &str) -> OpenNets {
             shared.insert(shown);
         }
     }
-    let mut found: HashMap<&str, usize> = HashMap::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut unread = 0;
     for connection in missing {
         match connection_net(connection, &nets) {
-            Some(net) => *found.entry(net).or_default() += 1,
+            Some(net) => *counts.entry(net.to_string()).or_default() += 1,
             None => unread += 1,
         }
     }
-    let mut counts = BTreeMap::new();
-    let mut unclear = BTreeSet::new();
-    for net in plan.net_names() {
-        let shown = unescape(net);
-        let Some(count) = found.get(shown.as_str()) else {
-            continue;
-        };
-        if shared.contains(&shown) {
-            unclear.insert(shown);
-        } else {
-            counts.insert(net.to_string(), *count);
-        }
-    }
+    shared.retain(|net| counts.contains_key(net));
     let incomplete = if crate::tools::drc::rules_at_kicad_limit(report).contains_key(CHECK) {
         Some("KiCad stopped recording unconnected_items at its limit".to_string())
     } else if unread > 0 {
@@ -1567,16 +1703,14 @@ fn open_nets(report: &cli::DrcReport, plan: &Plan, text: &str) -> OpenNets {
             "the net of {unread} missing connection{} could not be read",
             if unread == 1 { "" } else { "s" }
         ))
-    } else if !unclear.is_empty() {
-        let unclear: Vec<String> = unclear.iter().map(|net| format!("'{net}'")).collect();
-        Some(format!(
-            "KiCad shows two nets of the board as {}, so which one misses a connection is not known",
-            unclear.join(" and as ")
-        ))
     } else {
         None
     };
-    OpenNets { counts, incomplete }
+    OpenNets {
+        counts,
+        shared,
+        incomplete,
+    }
 }
 
 /// The one net, of the board's `nets` as KiCad shows them, that the items of a
@@ -1660,6 +1794,7 @@ async fn handle_apply_copper(
         ));
     }
     let kept = ctx.get_or_init_extension::<KeptPlans>();
+    let mut graded = None;
     let (request, live_path) = match expected.as_deref() {
         Some(revision)
             if !dry_run && args.get("tracks").is_none() && args.get("vias").is_none() =>
@@ -1675,6 +1810,7 @@ async fn handle_apply_copper(
                      run the dry run for this board and apply its plan_revision.",
                 ));
             }
+            graded = plan.graded;
             (plan.request, live_path)
         }
         _ => match parse_request(args) {
@@ -1692,16 +1828,26 @@ async fn handle_apply_copper(
 
     let bound_path = live_path.clone();
     let outcome = with_bound_board_ipc_classified(ctx, &bound_path, move |client, document| {
-        apply_live(
-            client,
-            document,
-            &live_path,
-            &request,
-            expected.as_deref().filter(|_| !dry_run),
-            dry_run.then_some(&*kept),
-            allow_copper_conflicts,
-            drc,
-        )
+        let apply = |client: &KiCadIpcClient| {
+            apply_live(
+                client,
+                document,
+                &live_path,
+                &request,
+                expected.as_deref().filter(|_| !dry_run),
+                dry_run.then_some(&*kept),
+                allow_copper_conflicts,
+                drc,
+                graded.as_deref(),
+            )
+        };
+        match graded {
+            // A second apply must see the first one's copper, or it would lay
+            // the whole import again on top. An edit made in KiCad between the
+            // last read and the write stays possible.
+            Some(_) => client.run_exclusive("CreateItems", apply),
+            None => apply(client),
+        }
     })
     .await?;
     Ok(match outcome {
@@ -1712,17 +1858,23 @@ async fn handle_apply_copper(
         Ok(BoardBinding::Unserved { absence, message }) => {
             crate::tools::ipc_unserved_result(absence, &message)
         }
+        Err(failure) => failed("apply_copper", failure),
+    })
+}
+
+/// The answer of `operation` when its work with KiCad failed.
+fn failed(operation: &str, failure: copperpour_ipc::IpcFailure) -> CallToolResult {
+    match failure {
         // Copperpour's own refusal: the copper check could not complete.
-        Err(copperpour_ipc::IpcFailure::Preflight(refusal)) => {
-            let kind = crate::tools::pcb_board::preflight_refusal_kind(
-                "apply_copper",
-                &refusal,
-                |_, name| name.to_string(),
-            );
+        copperpour_ipc::IpcFailure::Preflight(refusal) => {
+            let kind =
+                crate::tools::pcb_board::preflight_refusal_kind(operation, &refusal, |_, name| {
+                    name.to_string()
+                });
             crate::tools::pcb_board::preflight_refusal_result("copper batch", &refusal, Some(kind))
         }
-        Err(failure) => ipc_failure_result(failure),
-    })
+        failure => ipc_failure_result(failure),
+    }
 }
 
 /// The plan on the board KiCad holds, with its copper check, for a dry run,
@@ -1740,22 +1892,58 @@ fn apply_live(
     keep_in: Option<&KeptPlans>,
     allow_copper_conflicts: bool,
     drc: bool,
+    graded: Option<&Path>,
 ) -> anyhow::Result<Live> {
     let nets = client.get_nets_in(document.clone())?;
     let enabled = client.get_enabled_layers_in(document.clone())?;
     let plan = match resolve(request, &nets, &enabled) {
         Ok(plan) => plan,
+        // The board had each net and layer of a graded plan, and the caller
+        // never saw the items a fault would name.
+        Err(_) if graded.is_some() => {
+            return Ok(Live::Done(crate::tools::stale_plan_result(
+                board_path,
+                STALE_GRADED_PLAN,
+            )));
+        }
         Err(faults) => return Ok(Live::Done(refusal(&faults))),
     };
-    let revision = plan_revision(&document, &nets, &enabled, &plan);
+    let copper = plan.planned_copper(|label| label);
+    let check = |client: &KiCadIpcClient| {
+        pcb_copper_check::check_planned(client, document.clone(), &copper)
+    };
+    let mut revision = plan_revision(&document, &nets, &enabled, &plan);
+    if let Some(project_board) = graded {
+        // The check first, so that what the plan is bound to is read last.
+        let check = check(client)?;
+        let on = GradedOn::read(client, document.clone(), project_board)?;
+        revision = graded_revision(&revision, &on);
+        if expected != Some(revision.as_str()) {
+            return Ok(Live::Done(crate::tools::stale_plan_result(
+                board_path,
+                STALE_GRADED_PLAN,
+            )));
+        }
+        return apply_checked(
+            client,
+            document,
+            board_path,
+            &plan,
+            revision,
+            &check,
+            allow_copper_conflicts,
+            false,
+        )
+        .map(Live::Done);
+    }
     if keep_in.is_none() && expected != Some(revision.as_str()) {
         return Ok(Live::Done(crate::tools::stale_plan_result(
             board_path, STALE_PLAN,
         )));
     }
-    let check = pcb_copper_check::check_planned(client, document.clone(), &plan.planned_copper())?;
+    let check = check(client)?;
     if let Some(kept) = keep_in {
-        kept.keep(revision.clone(), board_path, request);
+        kept.keep(revision.clone(), board_path, request, None);
         let mut answer = plan_json(&plan, &revision);
         answer["copper_check"] = check.report();
         if drc {
@@ -1776,12 +1964,15 @@ fn apply_live(
         revision,
         &check,
         allow_copper_conflicts,
+        true,
     )
     .map(Live::Done)
 }
 
 /// The batch in one commit, read back and guarded, when the copper check finds
-/// no conflict or `allow_copper_conflicts` lets one through.
+/// no conflict or `allow_copper_conflicts` lets one through. The answer lists
+/// every item as read back when `list_items` is set, and counts them always.
+#[allow(clippy::too_many_arguments)]
 fn apply_checked(
     client: &KiCadIpcClient,
     document: DocumentSpecifier,
@@ -1790,6 +1981,7 @@ fn apply_checked(
     revision: String,
     check: &PlannedCheck,
     allow_copper_conflicts: bool,
+    list_items: bool,
 ) -> anyhow::Result<CallToolResult> {
     if check.has_conflicts() && !allow_copper_conflicts {
         return Ok(conflicts_refused(check));
@@ -1870,8 +2062,6 @@ fn apply_checked(
         "plan_revision": revision,
         "track_count": tracks.len(),
         "via_count": vias.len(),
-        "tracks": tracks.iter().map(|stored| &stored.report).collect::<Vec<_>>(),
-        "vias": vias.iter().map(|stored| &stored.report).collect::<Vec<_>>(),
         "source": "ipc_readback",
         "undo": format!(
             "One KiCad undo step ('{UNDO_DESCRIPTION}') removes the whole batch. The board \
@@ -1879,6 +2069,11 @@ fn apply_checked(
         ),
         "copper_check": check.report(),
     });
+    if list_items {
+        let reports = |items: &[&Stored]| items.iter().map(|item| item.report.clone()).collect();
+        answer["tracks"] = reports(&tracks);
+        answer["vias"] = reports(&vias);
+    }
     if check.has_conflicts() {
         let count = check.conflict_count();
         answer["warning"] = json!(format!(
@@ -2226,6 +2421,7 @@ mod plan_tests {
                 format!("r{index}"),
                 Path::new("board.kicad_pcb"),
                 &Request::default(),
+                None,
             );
         }
         assert!(kept.get("r0").is_none());
@@ -3020,6 +3216,9 @@ mod served_tests {
         read_back_as_requested: bool,
     }
 
+    #[cfg(unix)]
+    mod routed_board_import;
+
     #[derive(Default)]
     struct Board {
         /// Every command received, `EndCommit` with its action.
@@ -3028,8 +3227,8 @@ mod served_tests {
         on_board: BTreeSet<String>,
         created: Vec<command::CreateItems>,
         deleted: Vec<Vec<String>>,
-        /// `GetNets` answers with NET_B renamed NET_B2.
-        net_b_renamed: bool,
+        /// What KiCad now calls NET_B.
+        net_b_name: Option<&'static str>,
         /// A different board opened on the same socket.
         open_path: Option<String>,
         /// `GetPadShapeAsPolygon` is refused, so the copper check cannot
@@ -3044,6 +3243,24 @@ mod served_tests {
         /// `CheckPadstackPresenceOnLayers` answers the NET_C via at
         /// (120, 100) `PspNotPresent` on B.Cu.
         lone_via_off_b_cu: bool,
+        /// KiCad's text of the board, when not `BOARD_TEXT`.
+        text: Option<String>,
+        /// What that text becomes when a commit goes through.
+        text_after_commit: Option<String>,
+        /// The clearance KiCad gives each net, when not 0.2 mm.
+        clearance_mm: Option<f64>,
+    }
+
+    impl Board {
+        fn nets(&self) -> kiapi::board::commands::NetsResponse {
+            let mut nets = kiapi::board::commands::NetsResponse::decode(NETS).unwrap();
+            for net in &mut nets.nets {
+                if net.name == "NET_B" {
+                    net.name = self.net_b_name.unwrap_or("NET_B").to_string();
+                }
+            }
+            nets
+        }
     }
 
     fn reply(code: ApiStatusCode, error: &str, message: Option<prost_types::Any>) -> ApiResponse {
@@ -3329,14 +3546,8 @@ mod served_tests {
                 },
                 "kiapi.common.commands.GetOpenDocumentsResponse",
             )),
-            "GetNets" if board.net_b_renamed => {
-                let mut nets = kiapi::board::commands::NetsResponse::decode(NETS).unwrap();
-                for net in &mut nets.nets {
-                    if net.name == "NET_B" {
-                        net.name = "NET_B2".to_string();
-                    }
-                }
-                ok(pack_any(&nets, "kiapi.board.commands.NetsResponse"))
+            "GetNets" if board.net_b_name.is_some() => {
+                ok(pack_any(&board.nets(), "kiapi.board.commands.NetsResponse"))
             }
             "GetNets" => ok(recorded("kiapi.board.commands.NetsResponse", NETS)),
             "GetBoardEnabledLayers" => ok(recorded(
@@ -3349,9 +3560,23 @@ mod served_tests {
                 ok(pack_any(
                     &command::SavedDocumentResponse {
                         document: asked.document,
-                        contents: BOARD_TEXT.to_string(),
+                        contents: board.text.clone().unwrap_or_else(|| BOARD_TEXT.to_string()),
                     },
                     "kiapi.common.commands.SavedDocumentResponse",
+                ))
+            }
+            "GetNetClassForNets" => {
+                let nets = board.nets();
+                let class = net_class(board.clearance_mm.unwrap_or(0.2));
+                ok(pack_any(
+                    &kiapi::board::commands::NetClassForNetsResponse {
+                        classes: nets
+                            .nets
+                            .into_iter()
+                            .map(|net| (net.name, class.clone()))
+                            .collect(),
+                    },
+                    "kiapi.board.commands.NetClassForNetsResponse",
                 ))
             }
             "BeginCommit" => ok(pack_any(
@@ -3428,6 +3653,9 @@ mod served_tests {
                 let staged = std::mem::take(&mut board.staged);
                 if end.action == command::CommitAction::CmaCommit as i32 {
                     board.sent.push("EndCommit:commit".to_string());
+                    if let Some(text) = board.text_after_commit.take() {
+                        board.text = Some(text);
+                    }
                     board.on_board.extend(staged);
                 } else {
                     board.sent.push("EndCommit:drop".to_string());
@@ -3526,6 +3754,36 @@ mod served_tests {
         }
     }
 
+    /// The class KiCad's API gives every net: 0.2 mm tracks, 0.6/0.3 mm vias.
+    fn net_class(clearance_mm: f64) -> kiapi::common::project::NetClass {
+        use kiapi::board::types::{DrillProperties, PadStack, PadStackLayer};
+        use kiapi::common::types::{Distance, Vector2};
+        let distance = |mm: f64| Distance {
+            value_nm: copperpour_ipc::builders::mm_to_nm(mm),
+        };
+        let square = |nm: i64| Vector2 { x_nm: nm, y_nm: nm };
+        kiapi::common::project::NetClass {
+            name: "Default".to_string(),
+            board: Some(kiapi::common::project::NetClassBoardSettings {
+                clearance: Some(distance(clearance_mm)),
+                track_width: Some(distance(0.2)),
+                via_stack: Some(PadStack {
+                    copper_layers: vec![PadStackLayer {
+                        size: Some(square(600_000)),
+                        ..Default::default()
+                    }],
+                    drill: Some(DrillProperties {
+                        diameter: Some(square(300_000)),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
     /// `item` read back on the net of the item requested at its place.
     fn as_requested(item: prost_types::Any, asked: &[prost_types::Any]) -> prost_types::Any {
         let requested = asked
@@ -3605,15 +3863,21 @@ mod served_tests {
     }
 
     impl Kicad {
-        async fn call(&self, mut arguments: Value) -> (bool, Value) {
-            arguments["board"] = json!(self.board_path.to_string_lossy());
+        async fn call(&self, arguments: Value) -> (bool, Value) {
+            self.call_tool("apply_copper", arguments).await
+        }
+
+        async fn call_tool(&self, tool: &str, mut arguments: Value) -> (bool, Value) {
+            if arguments.get("board").is_none() {
+                arguments["board"] = json!(self.board_path.to_string_lossy());
+            }
             let response = self
                 .handler
                 .handle_message(json!({
                     "jsonrpc": "2.0",
                     "id": 95,
                     "method": "tools/call",
-                    "params": { "name": "apply_copper", "arguments": arguments }
+                    "params": { "name": tool, "arguments": arguments }
                 }))
                 .await
                 .unwrap();
@@ -4029,7 +4293,7 @@ mod served_tests {
     async fn a_net_renamed_after_the_dry_run_makes_the_apply_stale() {
         let kicad = kicad().await;
         let revision = kicad.plan(&clear_batch()).await;
-        kicad.board.lock().unwrap().net_b_renamed = true;
+        kicad.board.lock().unwrap().net_b_name = Some("NET_B2");
         let mut arguments = clear_batch();
         arguments["dry_run"] = json!(false);
         arguments["expected_plan_revision"] = json!(revision);
@@ -4103,7 +4367,7 @@ mod served_tests {
     async fn a_kept_plan_is_checked_against_the_board_again() {
         let kicad = kicad().await;
         let revision = kicad.plan(&clear_batch()).await;
-        kicad.board.lock().unwrap().net_b_renamed = true;
+        kicad.board.lock().unwrap().net_b_name = Some("NET_B2");
         kicad.board.lock().unwrap().sent.clear();
         let (is_error, answer) = kicad.call(by_revision(&revision)).await;
         assert!(is_error, "{answer}");
@@ -4132,7 +4396,7 @@ mod served_tests {
         {
             let mut board = kicad.board.lock().unwrap();
             board.open_path = Some(kicad.board_path.to_string_lossy().into_owned());
-            board.net_b_renamed = true;
+            board.net_b_name = Some("NET_B2");
             board.sent.clear();
         }
 

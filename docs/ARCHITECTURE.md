@@ -55,6 +55,9 @@ domain modules.
 - `copperpour-routing/src/autorouting/freerouting`: Freerouting discovery, the
   Java checks and the headless routing session, for the `autorouting` toolset's
   `check_freerouting` and `route_specctra_dsn`.
+- `copperpour-routing/src/routed_board.rs`: what a board file routed elsewhere adds
+  to the board KiCad holds, for `plan_routed_board_import`. The handler lives beside
+  `apply_copper`, whose checks and kept plans it uses.
 - `copperpour-tools-fab/src/fab`: each fab house as a `FabProfile`, with its
   design-rule limits, price model and assembly format. `fab/jlcpcb` holds
   JLCPCB's assembly output (the CPL from native pad midpoints, its rotation

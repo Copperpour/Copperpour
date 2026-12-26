@@ -110,6 +110,9 @@ async fn unserved_pcb_editor_returns_editor_unavailable_without_issue_report() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (board, ses, manifest) = setup_temp_project(dir.path());
+        let routed = dir.path().join("routed.kicad_pcb");
+        std::fs::write(&routed, TWO_RESISTORS_PCB).unwrap();
+        std::fs::write(board.with_extension("kicad_pro"), "{}").unwrap();
         let board_before = std::fs::read(&board).unwrap();
 
         let commands = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -186,6 +189,10 @@ async fn unserved_pcb_editor_returns_editor_unavailable_without_issue_report() {
                     "manifest_path": manifest,
                     "candidate_output_path": dir.path().join("candidate.kicad_pcb")
                 }),
+            ),
+            (
+                "plan_routed_board_import",
+                json!({ "board": board, "routed_board_path": routed }),
             ),
         ];
 

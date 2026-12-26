@@ -235,6 +235,18 @@ through one KiCad undo transaction. Board data stays local, output files are
 created without replacement, and the Freerouting child process is bounded and
 owned by Copperpour.
 
+`plan_routed_board_import` takes a board another program routed, as a whole
+`.kicad_pcb`. It reads the file only to find the tracks and vias KiCad's board
+lacks, and refuses it when anything else that holds copper, a zone or the outline
+differs. kicad-cli's DRC runs on two temporary copies of the board KiCad holds,
+without and with the new copper, under that board's saved project; a new error, or
+a net the copper cuts apart, refuses the plan, and a new warning of a check copper
+can fail keeps `success` false, but for a dangling end, which is only reported.
+`apply_copper` applies it by its
+`plan_revision`, in one undo step, while the board, its net classes and the
+project's saved rules are unchanged. Constraints and severities changed in Board
+Setup count only once saved, as KiCad's API does not give them.
+
 With `native_bridge_mode` set to `prefer` or `require`, `export_specctra_dsn` first
 asks the connected KiCad 11 PCB Editor to run its own exporter over IPC
 (`RunBoardJobExportSpecctraDsn`). The editor exports the board it holds, including
