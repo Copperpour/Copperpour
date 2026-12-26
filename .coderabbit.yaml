@@ -123,15 +123,15 @@ reviews:
           say N/A only with a reason. Pass when the table is complete, or when
           the change is documentation, tests, CI or refactoring with no
           caller-visible effect.
-      - name: Tool directory row
+      - name: Tool directory entry
         mode: error
         instructions: >-
           When the diff adds, removes or renames an MCP tool, or changes what a
           tool does, tool-directory.md must gain, lose or update that tool's
-          row in the same PR. Pass when a cross-cutting shared-reader or
+          entry in the same PR. Pass when a cross-cutting shared-reader or
           shared-contract change is documented once in the top-of-file note of
-          tool-directory.md plus any row whose existing wording contradicted
-          it, or when the PR changes no claim in any tool's row. Fail if the PR
+          tool-directory.md plus any entry whose existing wording contradicted
+          it, or when the PR changes no claim in any tool's entry. Fail if the PR
           edits the documented tool counts (they move at release). Pass
           otherwise.
       - name: Validation results

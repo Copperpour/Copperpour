@@ -104,7 +104,7 @@ uncertain outcome evidence in the mutation/recovery rows.
   [failure reporting contract](https://github.com/Copperpour/Copperpour/blob/main/docs/RELIABILITY_CONTRACT.md#failure-classification-and-reporting).
 - [ ] File mutations are atomic and preserve unrelated content.
 - [ ] IPC mutations verify the requested board; atomic/partial behavior and safe recovery are explicit under the reliability contract.
-- [ ] If tools were added/removed: `tool-directory.md` rows updated; tool counts left for the release (CONTRIBUTING.md).
+- [ ] If tools were added/removed: `tool-directory.md` entries updated; tool counts left for the release (CONTRIBUTING.md).
 
 ## Maintainer merge state
 
