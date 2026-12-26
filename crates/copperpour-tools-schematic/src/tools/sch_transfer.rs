@@ -2286,7 +2286,7 @@ fn pcb_netlist(source: &str) -> Result<BoardNetExport> {
         let name = net
             .find_str("name")
             .context("Missing native PCB net name")?;
-        let mut pins = BTreeSet::new();
+        let mut pins = PinPartition::new();
         for node in net.find_all("node") {
             let reference = node
                 .find_str("ref")
@@ -2295,10 +2295,9 @@ fn pcb_netlist(source: &str) -> Result<BoardNetExport> {
                 .find_str("pin")
                 .context("Missing native PCB pin number")?;
             ensure!(
-                paths.contains_key(reference) && used.insert((reference, pin)),
+                paths.contains_key(reference) && count_node(&mut pins, &mut used, (reference, pin)),
                 "Ambiguous native PCB pin"
             );
-            pins.insert((reference.to_owned(), pin.to_owned()));
         }
         ensure!(
             !pins.is_empty() && names.insert(pins, name.to_owned()).is_none(),
@@ -2361,7 +2360,7 @@ fn verify_pcb_pad_membership(
                 .split_last()
                 .context("Affected PCB pad has an empty path")?;
             ensure!(
-                partition.contains(&(reference.to_owned(), pin.to_owned()))
+                partition.contains_key(&(reference.to_owned(), pin.to_owned()))
                     && evidence
                         .paths
                         .get(reference)
@@ -2489,7 +2488,7 @@ async fn verify_with_kicad(plan: &Plan, cli_path: &str) -> Result<Option<Verifie
         {
             destination_sheet = Some(pcb_destination_sheet(netlist, plan)?);
         }
-        let (partitions, names) = netlist_partitions(netlist, RepeatedPads::Refuse)?;
+        let (partitions, names) = netlist_partitions(netlist)?;
         net_names.push(names);
         for (reference, uuids) in &plan.netlist_identities {
             ensure!(
@@ -2530,10 +2529,10 @@ async fn verify_with_kicad(plan: &Plan, cli_path: &str) -> Result<Option<Verifie
     );
     for (names, pins) in &plan.split_global_pins {
         for (stage, net_names) in ["original", "finished"].into_iter().zip(&net_names) {
-            let observed: PinPartition = net_names
+            let observed: BTreeSet<_> = net_names
                 .iter()
                 .filter(|(_, observed)| names.contains(*observed))
-                .flat_map(|(partition, _)| partition.iter().cloned())
+                .flat_map(|(partition, _)| partition.keys().cloned())
                 .collect();
             ensure!(
                 observed.is_superset(pins),
@@ -2767,20 +2766,27 @@ fn xml_child<'a, 'input>(
     node.children().find(|child| child.has_tag_name(name))
 }
 
-type PinPartition = BTreeSet<(String, String)>;
+/// The (reference, pad) pairs on one net, with the netlist nodes of each.
+/// KiCad 11 writes a pad once per symbol pin that its pin map puts there, so
+/// comparing the counts notices a lost pin whose pad stays on the net.
+type PinPartition = BTreeMap<(String, String), usize>;
 type NetNames = BTreeMap<PinPartition, String>;
 type NetlistPartitions = (BTreeMap<(String, String), Vec<String>>, NetNames);
 
-/// KiCad 11 writes a pad once per symbol pin that its pin map puts there.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum RepeatedPads {
-    Refuse,
-    WithinNet,
+/// Count one node of `net`, or return false if its pad is already on another net.
+/// `seen` holds the pads of every net read so far.
+fn count_node<'a>(
+    net: &mut PinPartition,
+    seen: &mut BTreeSet<(&'a str, &'a str)>,
+    pad: (&'a str, &'a str),
+) -> bool {
+    let nodes = net.entry((pad.0.into(), pad.1.into())).or_default();
+    *nodes += 1;
+    seen.insert(pad) || *nodes > 1
 }
 
 pub(super) fn netlist_partitions(
     tree: roxmltree::Node<'_, '_>,
-    repeated: RepeatedPads,
 ) -> Result<(NetlistPartitions, NetNames)> {
     ensure!(tree.has_tag_name("export"), "Unexpected KiCad netlist root");
     let mut components = BTreeMap::new();
@@ -2854,7 +2860,7 @@ pub(super) fn netlist_partitions(
         .filter(roxmltree::Node::is_element)
     {
         ensure!(net.has_tag_name("net"), "Unexpected netlist net record");
-        let mut nodes = BTreeSet::new();
+        let mut nodes = PinPartition::new();
         for node in net.children().filter(roxmltree::Node::is_element) {
             ensure!(node.has_tag_name("node"), "Unexpected netlist pin record");
             let reference = node.attribute("ref").context("Net node lacks ref")?;
@@ -2863,10 +2869,8 @@ pub(super) fn netlist_partitions(
                 references.contains(reference) && !pin.is_empty(),
                 "KiCad net node refers to an unknown component or empty pin"
             );
-            let new_in_net = nodes.insert((reference.into(), pin.into()));
             ensure!(
-                seen_pins.insert((reference, pin))
-                    || repeated == RepeatedPads::WithinNet && !new_in_net,
+                count_node(&mut nodes, &mut seen_pins, (reference, pin)),
                 "Repeated pin in KiCad netlist: {reference}.{pin}"
             );
         }
@@ -3067,7 +3071,7 @@ pub mod test_support {
         let netlist = format!(
             r#"<export><design><sheet tstamps="/"><title_block><source>component_fields_kicad10.kicad_sch</source></title_block></sheet>
                 <sheet name="/Logic regulator/" tstamps="/{SHEET_UUID}/"><title_block><source>logic.kicad_sch</source></title_block></sheet></design>
-                <components><comp ref="R1"><tstamps>{RESISTOR}</tstamps><sheetpath names="/Logic regulator/" tstamps="/{SHEET_UUID}/"/><property name="Sheetfile" value="logic.kicad_sch"/></comp></components><nets><net name="$net" class="Default"><node ref="R1" pin="$pin"/></net></nets></export>"#
+                <components><comp ref="R1"><tstamps>{RESISTOR}</tstamps><sheetpath names="/Logic regulator/" tstamps="/{SHEET_UUID}/"/><property name="Sheetfile" value="logic.kicad_sch"/></comp></components><nets><net name="$net" class="Default"><node ref="R1" pin="$pin"/>$xml_nodes</net></nets></export>"#
         );
         let old_net = match mode {
             Served::PcbPathsOnly | Served::SheetRules => "/not-on-the-board",
@@ -3080,7 +3084,7 @@ pub mod test_support {
             "1"
         };
         let command = format!(
-            "#!/bin/sh\ntrigger=\"$(dirname \"$0\")/late-input\"\nif [ -f \"$trigger\" ]; then printf 'late input' > \"$(cat \"$trigger\")\" || exit 1; fi\nif [ \"$2\" = erc ]; then\ncat > \"$4\" <<'ERC'\n{report}\nERC\nelse\nnet='{old_net}'\npin='{pin}'\nsheet=/\nif grep -q '{RESISTOR}' \"$(dirname \"$8\")/logic.kicad_sch\"; then net='/Logic regulator/MID'; sheet='/{SHEET_UUID}/'; fi\nif [ \"$7\" = kicadsexpr ]; then\ncat > \"$5\" <<PCB\n(export (components (comp (ref \"R1\") (sheetpath (tstamps \"$sheet\")) (tstamps \"{RESISTOR}\"))) (nets (net (name \"$net\") (node (ref \"R1\") (pin \"$pin\")))))\nPCB\nelse\ncat > \"$5\" <<NETLIST\n{netlist}\nNETLIST\nfi\nfi\n"
+            "#!/bin/sh\ntrigger=\"$(dirname \"$0\")/late-input\"\nif [ -f \"$trigger\" ]; then printf 'late input' > \"$(cat \"$trigger\")\" || exit 1; fi\nif [ \"$2\" = erc ]; then\ncat > \"$4\" <<'ERC'\n{report}\nERC\nelse\nnet='{old_net}'\npin='{pin}'\nsheet=/\nif grep -q '{RESISTOR}' \"$(dirname \"$8\")/logic.kicad_sch\"; then net='/Logic regulator/MID'; sheet='/{SHEET_UUID}/'; fi\nif [ \"$7\" = kicadsexpr ]; then\ncat > \"$5\" <<PCB\n(export (components (comp (ref \"R1\") (sheetpath (tstamps \"$sheet\")) (tstamps \"{RESISTOR}\"))) (nets (net (name \"$net\") (node (ref \"R1\") (pin \"$pin\")) $native_nodes)))\nPCB\nelse\ncat > \"$5\" <<NETLIST\n{netlist}\nNETLIST\nfi\nfi\n"
         );
         let script =
             cli::test_support::write_script(control.path(), "fake-transfer-cli", &command, "");
@@ -4136,11 +4140,21 @@ mod tests {
             parse_netlist(a).unwrap(),
             parse_netlist(&b.replace("Default", "Fast")).unwrap()
         );
+        // KiCad 11 wrote R1.3 twice in one net, once per symbol pin.
+        let shared = include_str!(
+            "../../../copperpour-core/tests/fixtures/project_pin_map_kicad11/shared_pad.xml"
+        );
+        let lost = shared.replacen(r#"<node ref="R1" pin="3" pintype="passive"/>"#, "", 1);
+        assert_ne!(shared, lost);
+        assert_ne!(
+            parse_netlist(shared).unwrap(),
+            parse_netlist(&lost).unwrap()
+        );
     }
 
     fn parse_netlist(source: &str) -> Result<NetlistPartitions> {
         let doc = roxmltree::Document::parse(source)?;
-        Ok(netlist_partitions(doc.root_element(), RepeatedPads::Refuse)?.0)
+        Ok(netlist_partitions(doc.root_element())?.0)
     }
 
     #[test]
@@ -4575,7 +4589,7 @@ mod tests {
         let net = r#"<net name="A" class="Default"><node ref="R1" pin="1"/></net>"#;
         let read = |xml: String| {
             let document = roxmltree::Document::parse(&xml).unwrap();
-            netlist_partitions(document.root_element(), RepeatedPads::Refuse).map(|_| ())
+            netlist_partitions(document.root_element()).map(|_| ())
         };
         read(netlist("", net)).unwrap();
         for (components, nets, refusal) in [
@@ -4598,7 +4612,7 @@ mod tests {
             ),
             (
                 "",
-                r#"<net name="A" class="Default"><node ref="R1" pin="1"/><node ref="R1" pin="1"/></net>"#,
+                r#"<net name="A" class="Default"><node ref="R1" pin="1"/></net><net name="B" class="Default"><node ref="R1" pin="1"/></net>"#,
                 "Repeated pin in KiCad netlist: R1.1",
             ),
         ] {
@@ -4607,30 +4621,102 @@ mod tests {
         }
     }
 
-    /// KiCad 11 repeats a pad's node when several symbol pins map to it.
+    #[test]
+    fn transfer_pcb_netlist_reader_counts_a_repeated_node_in_kicad_11s_export() {
+        let shared = include_str!(
+            "../../../copperpour-core/tests/fixtures/project_pin_map_kicad11/shared_pad.net"
+        );
+        let (names, _) = pcb_netlist(shared).unwrap();
+        let (pins, _) = names.iter().find(|(_, name)| *name == "/R1_P1").unwrap();
+        assert_eq!(*pins, BTreeMap::from([(("R1".into(), "3".into()), 2)]));
+    }
+
+    /// KiCad 11 repeats a pad's node, in both exports, when several symbol pins
+    /// map to it.
     #[cfg(unix)]
     #[tokio::test]
-    async fn transfer_refuses_a_pad_repeated_within_one_net() {
-        let (dir, request) = fixture();
-        let control = tempfile::tempdir().unwrap();
-        let (script, _) = prepare_transfer(Served::Apply, &request, &control);
-        let cli = script.to_str().unwrap();
-        let plan = Plan::prepare(&request).unwrap();
-        let before = snapshot(dir.path());
-        assert!(verify_with_kicad(&plan, cli).await.unwrap().is_some());
-
-        let source = std::fs::read_to_string(&script).unwrap();
-        let node = r#"<node ref="R1" pin="$pin"/>"#;
-        assert_eq!(source.matches(node).count(), 1);
-        std::fs::write(&script, source.replace(node, &node.repeat(2))).unwrap();
-        let error = verify_with_kicad(&plan, cli).await.unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("Repeated pin in KiCad netlist: R1.1"),
-            "{error:#}"
-        );
-        assert_eq!(snapshot(dir.path()), before);
+    async fn transfer_accepts_a_pad_repeated_in_one_net_only_if_every_node_stays() {
+        use crate::test_support::{body_of as body, served_call};
+        const XML: &str = r#"<node ref="R1" pin="1"/>"#;
+        const NATIVE: &str = r#"(node (ref "R1") (pin "1"))"#;
+        let xml_net = format!(r#"</net><net name="other" class="Default">{XML}"#);
+        let native_net = format!(r#") (net (name "other") {NATIVE}"#);
+        // What each export adds to R1.1's net: XML, then native, before and after.
+        for (xml, native, refusal) in [
+            ([XML, XML], [NATIVE, NATIVE], None),
+            (
+                [XML, ""],
+                [NATIVE, NATIVE],
+                Some("Before/after KiCad netlists differ"),
+            ),
+            (
+                [XML, XML],
+                [NATIVE, ""],
+                Some("Native PCB pin partitions changed"),
+            ),
+            (
+                [xml_net.as_str(); 2],
+                [NATIVE, NATIVE],
+                Some("Repeated pin in KiCad netlist: R1.1"),
+            ),
+            (
+                [XML, XML],
+                [native_net.as_str(); 2],
+                Some("Ambiguous native PCB pin"),
+            ),
+        ] {
+            let (dir, request) = fixture();
+            let control = tempfile::tempdir().unwrap();
+            let (script, _) = prepare_transfer(Served::Pcb, &request, &control);
+            let mut source = std::fs::read_to_string(&script).unwrap();
+            for (from, to) in [
+                (
+                    "\nsheet=/\n",
+                    format!(
+                        "\nsheet=/\nxml_nodes='{}'\nnative_nodes='{}'\n",
+                        xml[0], native[0]
+                    ),
+                ),
+                (
+                    "; then net=",
+                    format!(
+                        "; then xml_nodes='{}'; native_nodes='{}'; net=",
+                        xml[1], native[1]
+                    ),
+                ),
+            ] {
+                assert_eq!(source.matches(from).count(), 1, "{from}");
+                source = source.replace(from, &to);
+            }
+            std::fs::write(&script, source).unwrap();
+            let handler = crate::test_handler(super::super::ServerConfig {
+                kicad_cli: script.to_str().unwrap().into(),
+                ipc_address: String::new(),
+                eager_toolsets: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let before = snapshot(dir.path());
+            let arguments = json!({
+                "schematic":request.schematic,
+                "source_sheet_instance":request.source_sheet_instance,
+                "destination_sheet_instance":request.destination_sheet_instance,
+                "object_uuids":request.object_uuids,
+                "offset_x_mm":request.offset_x_mm,
+                "offset_y_mm":request.offset_y_mm
+            });
+            let result = body(&served_call(&handler, OPERATION, arguments).await);
+            match refusal {
+                Some(reason) => {
+                    assert_eq!(result["error"]["kind"], "plan_blocked", "{result}");
+                    let message = result["message"].as_str().unwrap();
+                    assert!(message.contains(reason), "{reason}: {result}");
+                }
+                None => assert_eq!(result["verification"]["status"], "passed", "{result}"),
+            }
+            assert_eq!(snapshot(dir.path()), before);
+        }
     }
 
     #[test]

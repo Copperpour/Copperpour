@@ -57,7 +57,8 @@ and as it would be after the move. The move goes ahead only if, in what KiCad re
 
 - component UUIDs, references, component classes and assembly settings, such as inherited
   DNP and BOM exclusions, are the same;
-- every pin connects to the same set of pins as before;
+- every pin connects to the same set of pins as before, and a pad that a KiCad 11 pin map
+  gives to several pins of one net is listed as many times as before;
 - no ERC finding appears with a new combination of rule, severity and items, and no
   existing finding appears more often.
 

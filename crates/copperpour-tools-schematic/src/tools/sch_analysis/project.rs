@@ -7,7 +7,7 @@ use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tools::saved_hierarchy::{
     SavedHierarchy, SavedHierarchyError, StagedHierarchyError, load_saved_hierarchy_with_stage,
 };
-use crate::tools::sch_transfer::{RepeatedPads, netlist_partitions, verify_netlist_sheet_coverage};
+use crate::tools::sch_transfer::{netlist_partitions, verify_netlist_sheet_coverage};
 use crate::tools::symbol_pins::{Stacked, stacked};
 use crate::tools::{
     ContextFlavor, ToolContext, cli, resolve_schematic_ownership, revision_conflict_result,
@@ -380,26 +380,26 @@ fn project_nets(
         .map(|s| (s.path.clone(), hierarchy.files[s.file].path.clone()))
         .collect();
     verify_netlist_sheet_coverage(tree, &instances)?;
-    let (_, names) = netlist_partitions(tree, RepeatedPads::WithinNet)?;
+    let (_, names) = netlist_partitions(tree)?;
     let mut nets = BTreeMap::new();
+    let mut exported = BTreeMap::<Pin, usize>::new();
     for (pins, name) in names {
         ensure!(!name.is_empty(), "KiCad exported an empty net name");
         ensure!(
-            nets.insert(name.clone(), pins).is_none(),
+            nets.insert(name.clone(), pins.keys().cloned().collect())
+                .is_none(),
             "Repeated KiCad net name {name}"
         );
-    }
-    let nodes = || tree.descendants().filter(|n| n.has_tag_name("node"));
-    let mut exported = BTreeMap::<Pin, usize>::new();
-    for node in nodes() {
-        let field = |name| node.attribute(name).unwrap_or_default().to_owned();
-        *exported.entry((field("ref"), field("pin"))).or_default() += 1;
+        // No pad is on two nets, so this never overwrites a count.
+        exported.extend(pins);
     }
     let pads = verified_pad_pins(paths, &exported)?;
-    let no_connect = nodes()
+    let no_connect = tree
+        .descendants()
         .filter(|n| {
-            n.attribute("pintype")
-                .is_some_and(|s| s.contains("no_connect"))
+            n.has_tag_name("node")
+                && n.attribute("pintype")
+                    .is_some_and(|s| s.contains("no_connect"))
         })
         .filter_map(|n| n.parent()?.attribute("name"))
         .map(str::to_owned)
