@@ -3452,6 +3452,36 @@ fn native_classes_of_identical_rules_are_each_checked() {
     }
 }
 
+/// KiCad keeps the user's net class names. One named exactly like an unrouted class is
+/// refused, as routing would leave its nets out; one that only starts like it is adopted
+/// (#1939).
+#[test]
+fn a_native_class_named_like_an_unrouted_one_is_refused() {
+    let named = |class: &str| {
+        adopt_identical_classes(
+            IDENTICAL_CLASSES_NATIVE
+                .replace("(class PWR_LOGIC VCC", &format!("(class {class} VCC")),
+        )
+    };
+    let error = named("copperpour_unrouted_0001").unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "native DSN class 'copperpour_unrouted_0001' has a name Copperpour reserves for nets \
+         left out of routing; rename that net class"
+    );
+
+    let adopted = named("copperpour_unrouted_signals").unwrap();
+    let manifest: Manifest = serde_json::from_str(&adopted.manifest).unwrap();
+    assert!(
+        manifest
+            .nets
+            .iter()
+            .any(|net| net.name == "VCC" && net.class_name == "copperpour_unrouted_signals"),
+        "{}",
+        adopted.manifest
+    );
+}
+
 /// Two classes of one rule set must use the via of the board's rules, under one name.
 #[test]
 fn native_vias_of_identical_rules_are_checked_per_net() {

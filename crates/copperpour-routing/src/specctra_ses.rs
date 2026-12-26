@@ -1933,6 +1933,17 @@ mod tests {
         }
     }
 
+    /// A native export's manifest has KiCad's net class names, and one that
+    /// only starts like an unrouted class leaves no net out (#1939).
+    #[test]
+    fn a_net_class_with_the_unrouted_prefix_imports() {
+        let (_dir, board, source, manifest) = fixture();
+        let named = manifest.replace("copperpour_class_0001", "copperpour_unrouted_signals");
+        assert_ne!(named, manifest);
+        let plan = parse_import_plan(&board, &source, &named, sample_ses()).unwrap();
+        assert_eq!(plan.tracks.len(), 2);
+    }
+
     /// A pad-only rules file, as `export_specctra_dsn` accepts it.
     const PAD_ONLY_RULES: &str = "(version 1)\n(rule \"silk\" (condition \"A.Type == 'Pad'\") \
                                   (constraint silk_clearance (min 0.15mm)))\n";

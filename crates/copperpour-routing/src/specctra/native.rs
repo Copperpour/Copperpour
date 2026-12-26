@@ -1349,6 +1349,14 @@ fn correlate_classes(
 ) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>)> {
     let mut native_classes = BTreeMap::new();
     for (name, class) in &native.classes {
+        // KiCad keeps the user's net class names, and routing would leave out the nets of
+        // one named so (#1939).
+        if super::names_unrouted_class(name) {
+            bail!(
+                "native DSN class '{name}' has a name Copperpour reserves for nets left out of \
+                 routing; rename that net class"
+            );
+        }
         for net in &class.nets {
             if native_classes.insert(net, (name, class)).is_some() {
                 bail!("native DSN puts net '{net}' in two classes");

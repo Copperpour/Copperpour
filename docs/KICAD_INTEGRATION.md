@@ -277,13 +277,15 @@ checks. Neither exporter writes custom rules into the DSN.
 
 With `nets_to_route` or `nets_not_to_route`, the Rust writer leaves the other
 nets in the DSN with their pins, planes and locked copper, in
-`copperpour_unrouted_*` classes with their rule group's rules.
+`copperpour_unrouted_NNNN` classes with their rule group's rules.
 `route_specctra_dsn` adds those classes to Freerouting's
 `autorouter.ignore_net_classes`, and the import refuses a session that adds
 copper on one of those nets (manifest `unrouted_nets`, schema 11). Freerouting
 still counts their open connections in its unrouted count. Freerouting before
 2.6.0 routes ignored classes in its fanout and optimizer, so such a DSN is
-refused on those releases.
+refused on those releases. Names of that form are reserved: native adoption
+refuses a KiCad DSN with a class of exactly such a name, as routing would leave
+its nets out.
 
 No route can break a rules file whose every rule binds only pads. Each rule must
 have only `annular_width`, `hole_size` or `silk_clearance` constraints, no layer
