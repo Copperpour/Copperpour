@@ -222,6 +222,33 @@ it. Verify a published entry via:
 curl -fsSL "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.Copperpour/copperpour"
 ```
 
+WinGet publishing renders its manifests from the published release.
+`.github/workflows/winget.yml` runs `packaging/render-winget-manifest.py`, which checks
+the Windows archive against the release's SHA-256, then `winget validate`, then
+`wingetcreate submit`, which opens the `Copperpour.Copperpour` PR on
+`microsoft/winget-pkgs`. The first version and later ones use the same path. A manual
+`workflow_dispatch` defaults to `dry_run: true`, which stops after validation. A rerun
+skips a version whose PR is open or merged. Microsoft reviews and merges the PR.
+
+To set it up once, create a bot account with no access to this repository. Fork
+`microsoft/winget-pkgs` there, create a classic token with the `public_repo` scope
+(wingetcreate rejects fine-grained tokens), and store it:
+
+```bash
+gh secret set WINGET_TOKEN --repo Copperpour/Copperpour --env winget
+```
+
+The bot must accept Microsoft's contributor license agreement on its first PR, by the
+comment that PR's CLA check asks for.
+
+WinGet unpacks to `%LOCALAPPDATA%\Microsoft\WinGet\Packages\<package>_<source>\`, with
+no version in the path. `install.rs::winget_package_exe` registers that path instead of
+the `WinGet\Links` symlink, because an upgrade without the right to create symlinks
+deletes the link. An upgrade also fails with `Access is denied` while a client still
+runs `copperpour.exe`. To check a manifest on Windows, run
+`winget settings --enable LocalManifestFiles` as administrator, then
+`winget install --manifest <dir>`.
+
 For the first release with the browser settings action, smoke-test the candidate
 PCM archive with Debian's packaged KiCad 10. Use a fresh KiCad profile, select
 `/usr/bin/python3`, enable the KiCad API, and install the archive through PCM.
