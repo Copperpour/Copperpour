@@ -1,0 +1,122 @@
+(pcb board.dsn
+  (parser
+    (string_quote ")
+    (space_in_quoted_tokens on)
+    (host_cad "KiCad's Pcbnew")
+    (host_version "10.0.9-1.fc45")
+  )
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu
+      (type signal)
+      (property
+        (index 0)
+      )
+    )
+    (layer B.Cu
+      (type signal)
+      (property
+        (index 1)
+      )
+    )
+    (boundary
+      (path pcb 0  130000 -70000  80000 -70000  80000 -30000  130000 -30000
+            130000 -70000)
+    )
+    (via "Via[0-1]_600:300_um")
+    (rule
+      (width 200)
+      (clearance 200)
+      (clearance 50 (type smd_smd))
+    )
+  )
+  (placement
+    (component Resistor_SMD:R_0402
+      (place R1 100000 -50000 front 0 (PN 10k))
+      (place R2 110000 -50000 front 0 (PN 4.7k))
+    )
+    (component R_1206_3216Metric
+      (place R3 104000 -40000 front -91.33542135 (PN R_1206_3216Metric))
+    )
+    (component R_1206_3216Metric::1
+      (place R5 116000 -40000 back 105.815371 (PN R_1206_3216Metric))
+    )
+    (component R_1206_3216Metric::2
+      (place R6 122000 -40000 back 352.1603207 (PN R_1206_3216Metric))
+    )
+    (component R_1206_3216Metric::3
+      (place R4 110000 -40000 back 83.24071546 (PN R_1206_3216Metric))
+    )
+  )
+  (library
+    (image Resistor_SMD:R_0402
+      (pin Rect[T]Pad_600.000000x500.000000_um 1 -500 0)
+      (pin Rect[T]Pad_600.000000x500.000000_um 2 500 0)
+    )
+    (image R_1206_3216Metric
+      (outline (polygon signal 0  -2275 1125  2275 1125  2275 -1125  -2275 -1125))
+      (outline (path signal 120  -727.064 -910  727.064 -910))
+      (outline (path signal 120  -727.064 910  727.064 910))
+      (pin RoundRect[T]Pad_1125.000000x1750.000000_250.000000_um_0.000000_0 (rotate 360) 1 -1462.5 0)
+      (pin RoundRect[T]Pad_1125.000000x1750.000000_250.000000_um_0.000000_0 (rotate 360) 2 1462.5 0)
+    )
+    (image R_1206_3216Metric::1
+      (outline (polygon signal 0  2275 -1125  -2275 -1125  -2275 1125  2275 1125))
+      (outline (path signal 120  -727.064 910  727.064 910))
+      (outline (path signal 120  -727.064 -910  727.064 -910))
+      (pin RoundRect[T]Pad_1125.000000x1750.000000_250.000000_um_0.000000_0 (rotate 9.99998e-09) 1 -1462.5 0)
+      (pin RoundRect[T]Pad_1125.000000x1750.000000_250.000000_um_0.000000_0 (rotate 9.99998e-09) 2 1462.5 0)
+    )
+    (image R_1206_3216Metric::2
+      (outline (polygon signal 0  -2275 1125  2275 1125  2275 -1125  -2275 -1125))
+      (outline (path signal 120  -727.064 -910  727.064 -910))
+      (outline (path signal 120  -727.064 910  727.064 910))
+      (pin RoundRect[T]Pad_1125.000000x1750.000000_250.000000_um_0.000000_0 (rotate 100) 1 -1462.5 0)
+      (pin RoundRect[T]Pad_1125.000000x1750.000000_250.000000_um_0.000000_0 (rotate 100) 2 1462.5 0)
+    )
+    (image R_1206_3216Metric::3
+      (outline (polygon signal 0  -2275 -1125  -2275 1125  2275 1125  2275 -1125))
+      (outline (path signal 120  -727.064 910  727.064 910))
+      (outline (path signal 120  -727.064 -910  727.064 -910))
+      (pin RoundRect[T]Pad_1125.000000x1750.000000_250.000000_um_0.000000_0 (rotate 360) 1 -1462.5 0)
+      (pin RoundRect[T]Pad_1125.000000x1750.000000_250.000000_um_0.000000_0 (rotate 360) 2 1462.5 0)
+    )
+    (padstack RoundRect[T]Pad_1125.000000x1750.000000_250.000000_um_0.000000_0
+      (shape (polygon F.Cu 0  -562.5 649.624  -547.995 722.545  -492.74 805.24  -410.045 860.495
+            -337.124 875  337.124 875  410.045 860.495  492.74 805.24  547.995 722.545
+            562.5 649.624  562.5 -649.624  547.995 -722.545  492.74 -805.24
+            410.045 -860.495  337.124 -875  -337.124 -875  -410.045 -860.495
+            -492.74 -805.24  -547.995 -722.545  -562.5 -649.624  -562.5 649.624))
+      (attach off)
+    )
+    (padstack Rect[T]Pad_600.000000x500.000000_um
+      (shape (rect F.Cu -300 -250 300 250))
+      (attach off)
+    )
+    (padstack "Via[0-1]_600:300_um"
+      (shape (circle F.Cu 600))
+      (shape (circle B.Cu 600))
+      (attach off)
+    )
+  )
+  (network
+    (net VCC
+      (pins R1-1 R2-2 R3-1 R5-1 R6-1 R4-1)
+    )
+    (net GND
+      (pins R1-2 R2-1 R3-2 R5-2 R6-2 R4-2)
+    )
+    (class kicad_default GND VCC
+      (circuit
+        (use_via "Via[0-1]_600:300_um")
+      )
+      (rule
+        (width 200)
+        (clearance 200)
+      )
+    )
+  )
+  (wiring
+  )
+)

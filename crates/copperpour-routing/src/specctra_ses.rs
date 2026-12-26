@@ -962,8 +962,7 @@ const ANGLE_TOLERANCE_DEGREES: f64 = 0.000_500_001;
 /// footprint's angle in (-180, 180] and Freerouting returns it in [0, 360):
 /// KiCad's -90 comes back as 270.
 fn same_angle(a: f64, b: f64) -> bool {
-    let turn = (a - b).rem_euclid(360.0);
-    turn <= ANGLE_TOLERANCE_DEGREES || 360.0 - turn <= ANGLE_TOLERANCE_DEGREES
+    crate::specctra::same_direction(a, b, ANGLE_TOLERANCE_DEGREES)
 }
 
 fn validate_parser(node: &SexpNode) -> Result<()> {

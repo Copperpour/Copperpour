@@ -6736,6 +6736,80 @@ fn a_session_of_rounded_placement_angles_is_accepted() {
     );
 }
 
+/// Stock resistors whose pins turn by rounding noise, with KiCad 10.0.9's native DSN and
+/// Freerouting 2.6.0's session for it. See its README.
+const TURN_RESIDUE: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_pin_turn_residue.kicad_pcb");
+const TURN_RESIDUE_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_pin_turn_residue.native-kicad-10.dsn"
+);
+const TURN_RESIDUE_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_pin_turn_residue.native-kicad-10.freerouting-2.6.0.ses"
+);
+
+fn adopt_turn_residue(board: &Path, native: String) -> Result<ExportBundle> {
+    prepare_export(board, TURN_RESIDUE, &native_fixture_rules())?.adopt_native(native)
+}
+
+/// The rounding of the saved angles leaves KiCad and Copperpour with other pin turns, a full
+/// turn or one printed digit apart: they are the same turn (#1933).
+#[test]
+fn pin_turns_apart_by_rounding_noise_are_adopted() {
+    let kicad = pin_rotations(TURN_RESIDUE_NATIVE);
+    let ours = pin_rotations(&native_baseline(TURN_RESIDUE).dsn);
+    for (reference, native_turn, turn) in [
+        ("R3", "360", "0"),
+        ("R4", "360", "0"),
+        ("R5", "9.99998e-09", "0.00000001"),
+        ("R6", "100", "100.001"),
+    ] {
+        for pin in ["1", "2"] {
+            let key = (reference.to_string(), pin.to_string());
+            assert_eq!(kicad[&key], native_turn, "KiCad {reference}-{pin}");
+            assert_eq!(ours[&key], turn, "Copperpour {reference}-{pin}");
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("specctra_pin_turn_residue.kicad_pcb");
+    std::fs::write(&board, TURN_RESIDUE).unwrap();
+    let adopted = adopt_turn_residue(&board, TURN_RESIDUE_NATIVE.to_string()).unwrap();
+    assert_eq!(adopted.dsn, TURN_RESIDUE_NATIVE);
+
+    let plan = crate::specctra_ses::parse_import_plan(
+        &board,
+        TURN_RESIDUE,
+        &adopted.manifest,
+        TURN_RESIDUE_SES,
+    )
+    .unwrap();
+    assert!(!plan.tracks.is_empty());
+}
+
+/// Two printed digits apart is another turn, on either side of a full one.
+#[test]
+fn native_pin_turns_two_printed_digits_apart_are_refused() {
+    for (from, to, reference) in [
+        ("(rotate 100) 1", "(rotate 99.999) 1", "R6"),
+        ("(rotate 100) 1", "(rotate 100.003) 1", "R6"),
+        ("(rotate 9.99998e-09) 2", "(rotate 0.002) 2", "R5"),
+        ("(rotate 9.99998e-09) 2", "(rotate 359.998) 2", "R5"),
+        ("(rotate 9.99998e-09) 2", "(rotate 180) 2", "R5"),
+    ] {
+        let turned = TURN_RESIDUE_NATIVE.replacen(from, to, 1);
+        assert_ne!(turned, TURN_RESIDUE_NATIVE, "{from}");
+        let error = adopt_turn_residue(Path::new("board.kicad_pcb"), turned)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!(
+                "native DSN changed pin rotation for component '{reference}'"
+            )),
+            "{to}: {error}"
+        );
+    }
+}
+
 /// The placement check stays exact: a back angle KiCad did not write is refused.
 #[test]
 fn a_native_dsn_that_turns_a_back_footprint_is_refused() {
