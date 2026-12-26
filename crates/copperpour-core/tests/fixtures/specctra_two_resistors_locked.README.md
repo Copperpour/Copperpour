@@ -16,3 +16,11 @@ exports prove that KiCad represents locked straight tracks and vias as
 Specctra `type fix`, while lowering the locked arc to its straight start/end
 chord. Copperpour's fail-closed Rust profile therefore rejects locked arcs rather
 than silently approximating their geometry.
+
+`specctra_two_resistors_locked_other_via.kicad_pcb` is the locked board with its via set to
+0.7 / 0.35 mm, a size of no net class, and saved with KiCad 10.0.9's `pcbnew`. Its
+`.native-kicad-10.dsn` is that KiCad's `ExportSpecctraDSN` output with only the `pcb` atom
+normalized: the structure's `(via ...)` lists `"Via[0-1]_700:350_um"` beside the class's
+via. The `.freerouting-2.6.0.ses` is Freerouting 2.6.0's unedited session for it (`-mp 5`),
+which repeats that via in `library_out` and leaves the locked via out of the routes
+([#1918](https://github.com/Copperpour/Copperpour/issues/1918)).

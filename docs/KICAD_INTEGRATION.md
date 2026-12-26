@@ -360,6 +360,12 @@ gives the manifest KiCad's names with `dsn_pin_names: "kicad"` (schema 8).
 SES planning then checks such pins by pad UUID, number and net, and each
 number's names together (#386).
 
+KiCad lists its Default class's via in the native DSN even when no net uses it, and each
+locked via's size. Freerouting repeats every listed via in its session. Adoption records
+one that no net's class uses in the manifest with the `purpose` `unused_via` and no
+drill (schema 12). SES planning accepts it in the session's library and refuses a
+session that routes with it.
+
 ## Multilayer Boards
 
 This sequence takes a two-layer board to a routed four-layer board. It was run as one

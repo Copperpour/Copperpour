@@ -9,10 +9,8 @@ these cases, which it now accepts:
   `native DSN changed the routing-class count`.
 - Every net is in a net class other than Default. KiCad still writes an empty
   `kicad_default` class, and the reason was
-  `DSN contains an invalid or duplicate class 'kicad_default'`. When no other class
-  uses the Default class's via, the DSN is still refused, now with
-  `native DSN lists via ... of class 'kicad_default', which holds no net`: the session
-  would repeat that via and could not be imported.
+  `DSN contains an invalid or duplicate class 'kicad_default'`. This includes boards on
+  which no other class uses the Default class's via, which KiCad lists all the same.
 - A footprint on the back is saved at -90 degrees. The reason was
   `native DSN changed pin rotation for component ...`.
 

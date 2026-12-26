@@ -5,6 +5,7 @@
 //! via geometry, and every route primitive before returning an apply plan.
 
 use crate::hex::sha256_hex;
+use crate::specctra::UNUSED_VIA;
 use anyhow::{Context, Result, bail};
 use copperpour_sexp::geometry::point_segment_distance;
 use copperpour_sexp::{SexpNode, parse_sexp};
@@ -760,6 +761,15 @@ fn validate_manifest_relations(manifest: &Manifest) -> Result<()> {
     if padstack_names.len() != manifest.padstacks.len() || padstack_names.contains("") {
         bail!("manifest contains an empty or duplicate padstack name");
     }
+    if manifest.schema_version < 12
+        && let Some(via) = manifest.padstacks.iter().find(|p| p.purpose == UNUSED_VIA)
+    {
+        bail!(
+            "manifest records unused via '{}' under schema {}, before 12",
+            via.name,
+            manifest.schema_version
+        );
+    }
     let with_uuids = manifest.schema_version >= 2;
     let mut references = BTreeSet::new();
     let mut dsn_pins = BTreeSet::new();
@@ -978,7 +988,7 @@ fn validate_library(node: &SexpNode, resolution: f64, manifest: &Manifest) -> Re
     let vias = manifest
         .padstacks
         .iter()
-        .filter(|padstack| padstack.purpose == "via")
+        .filter(|padstack| matches!(padstack.purpose.as_str(), "via" | UNUSED_VIA))
         .map(|padstack| (padstack.name.as_str(), padstack))
         .collect::<BTreeMap<_, _>>();
     let mut observed = BTreeSet::new();
@@ -990,7 +1000,7 @@ fn validate_library(node: &SexpNode, resolution: f64, manifest: &Manifest) -> Re
             .with_context(|| format!("SES library contains unknown via padstack '{name}'"))?;
         if expected.shape != "circle"
             || expected.size_x_um != expected.size_y_um
-            || expected.drill_um.is_none()
+            || (expected.purpose == "via" && expected.drill_um.is_none())
         {
             refuse!(
                 Manifest,
@@ -1063,7 +1073,7 @@ fn parse_network(
     let vias_by_name = manifest
         .padstacks
         .iter()
-        .filter(|padstack| padstack.purpose == "via")
+        .filter(|padstack| matches!(padstack.purpose.as_str(), "via" | UNUSED_VIA))
         .map(|padstack| (padstack.name.as_str(), padstack))
         .collect::<BTreeMap<_, _>>();
     let mut tracks = Vec::new();
@@ -1238,6 +1248,11 @@ fn parse_network(
             let padstack = vias_by_name
                 .get(padstack_name)
                 .with_context(|| format!("SES via uses unknown padstack '{padstack_name}'"))?;
+            if padstack.purpose == UNUSED_VIA {
+                bail!(
+                    "SES via on net '{net_name}' uses padstack '{padstack_name}', which no net's class uses"
+                );
+            }
             // KiCad's SES writer repeats `(net ...)` on a via; Freerouting's
             // native MCP output omits it because the via is already nested in
             // `network_out/net`. Inherit only that validated enclosing net.
