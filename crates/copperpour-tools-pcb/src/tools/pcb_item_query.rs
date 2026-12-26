@@ -105,7 +105,11 @@
 //!   1341-1393); its crossing selection tests the outline of a rectangle or
 //!   polygon, the edge of a circle, an arc as the edge of its circle within
 //!   the arc's box (a filled arc by its two radii too) and a Bézier curve by
-//!   the chords of its stored points, filled or not.
+//!   the chords of its stored points, filled or not. A graphic whose geometry
+//!   the vendored protocol lacks, an ellipse or elliptical arc of KiCad 11
+//!   (#1900), goes by KiCad's box of it, as a text does: exact under
+//!   `contained`; under `intersecting` a region in a corner of the box or
+//!   inside an unfilled ellipse lists it too. Its row has a null `shape`.
 //! - a text and a text box (cites in this bullet at KiCad 10.0.8): KiCad's box
 //!   of it, by which KiCad selects both (`PCB_TEXT::TextHitTest`,
 //!   `pcbnew/pcb_text.cpp:436-446`; `PCB_TEXTBOX::HitTest`,
@@ -249,7 +253,9 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          along its sweep is taken to reach up to about 200 nm past its copper; a zone (kind \
          copper, graphical or rule_area) its outline less its cutouts, never the cached fill \
          (teardrop zones go with their copper, unlisted); a graphic its shape widened by half \
-         its stroke, a hatch counting as filled; a text or a text box KiCad's box of it. Under \
+         its stroke, a hatch counting as filled; a text, a text box or a graphic with \
+         a null shape (one Copperpour cannot read, as a KiCad 11 ellipse, which \
+         transform_pcb_items refuses) KiCad's box of it. Under \
          intersecting, a footprint matches when KiCad's box of it (without text) meets the \
          region, so it can be listed even though none of its copper or graphics lies inside; \
          KiCad's own crossing selection tests each child. An oblique text or text box can be \
@@ -627,6 +633,15 @@ fn stroke_of(shape: &GraphicShape, hatch: bool) -> (i64, bool) {
     (width, filled || hatch)
 }
 
+/// Whether KiCad's message has a shape whose geometry the vendored protocol
+/// does not know, as an ellipse of KiCad 11.
+fn has_unread_geometry(graphic: &BoardGraphicShape) -> bool {
+    graphic
+        .shape
+        .as_ref()
+        .is_some_and(|shape| shape.geometry.is_none())
+}
+
 /// A graphic's own shape, widened by half its stroke, against the region: a
 /// segment, an arc and a Bézier curve are their stroke; a circle, rectangle
 /// or polygon is its outline stroke alone unless it is filled, and then its
@@ -635,10 +650,9 @@ fn against_graphic(
     region: &Region,
     id: &str,
     shape: &GraphicShape,
+    geometry: &Geometry,
     hatch: bool,
 ) -> anyhow::Result<Option<Relation>> {
-    let missing = || anyhow::anyhow!("KiCad gave graphic '{id}' no geometry");
-    let geometry = shape.geometry.as_ref().ok_or_else(missing)?;
     let (width, filled) = stroke_of(shape, hatch);
     let half = width as f64 / 2.0;
     Ok(match geometry {
@@ -688,7 +702,10 @@ fn against_graphic(
                 .map(Ring::of)
                 .collect::<anyhow::Result<Vec<_>>>()
                 .map_err(|error| anyhow::anyhow!("graphic '{id}': {error}"))?;
-            anyhow::ensure!(rings.iter().any(|ring| !ring.points.is_empty()), missing());
+            anyhow::ensure!(
+                rings.iter().any(|ring| !ring.points.is_empty()),
+                "KiCad gave graphic '{id}' no geometry"
+            );
             region.against_rings(&rings, half, filled)
         }
     })
@@ -883,7 +900,8 @@ struct Read {
     contents: String,
     items: BTreeMap<String, Item>,
     /// KiCad's box of every footprint, text and text box, of every graphic
-    /// under `geometry`, and of every item of `not_covered`.
+    /// under `geometry` or without a readable one, and of every item of
+    /// `not_covered`.
     boxes: BTreeMap<String, Box2>,
     /// Each other item's class, by KIID; `None` when `kinds` was given.
     others: Option<Vec<(String, String)>>,
@@ -1003,12 +1021,13 @@ fn read(
         );
     }
     // A footprint, a text and a text box are held by KiCad's box of them; a
-    // graphic by its own shape, its box only for `geometry`.
+    // graphic by its own shape, its box only for `geometry` or when KiCad's
+    // message has no geometry this protocol knows.
     let mut measured: Vec<String> = items
         .iter()
         .filter(|(_, item)| match item {
             Item::Footprint(_) | Item::Text(_) | Item::TextBox(_) => true,
-            Item::Graphic(_) => query.geometry,
+            Item::Graphic(graphic) => query.geometry || has_unread_geometry(graphic),
             _ => false,
         })
         .map(|(id, _)| id.clone())
@@ -1463,7 +1482,15 @@ fn row_of(id: &str, item: &Item, read: &Read, query: &Query) -> anyhow::Result<O
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("KiCad gave graphic '{id}' no shape"))?;
             let hatch = read.is_hatched(id)?;
-            let relation = against_graphic(&query.region, id, shape, hatch)?;
+            let kicad_box = || {
+                read.boxes
+                    .get(id)
+                    .ok_or_else(|| anyhow::anyhow!("KiCad gave no box for graphic '{id}'"))
+            };
+            let relation = match &shape.geometry {
+                Some(geometry) => against_graphic(&query.region, id, shape, geometry, hatch)?,
+                None => query.region.against_box(kicad_box()?),
+            };
             if let Value::Object(points) = graphic_row(graphic) {
                 row.extend(points);
             }
@@ -1486,11 +1513,7 @@ fn row_of(id: &str, item: &Item, read: &Read, query: &Query) -> anyhow::Result<O
                     }
                     _ => {}
                 }
-                let bounds = read
-                    .boxes
-                    .get(id)
-                    .ok_or_else(|| anyhow::anyhow!("KiCad gave no box for graphic '{id}'"))?;
-                row.insert("box".into(), box_json(bounds));
+                row.insert("box".into(), box_json(kicad_box()?));
             }
             (7, (String::new(), id.to_string()), relation)
         }

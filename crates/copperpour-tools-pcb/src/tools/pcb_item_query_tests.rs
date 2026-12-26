@@ -3588,14 +3588,241 @@ async fn graphic_read_fails(kicad: Kicad, says: &str) {
     assert_eq!(reporter.captured().len(), 1, "{body}");
 }
 
+/// A board of KiCad 11's `gr_ellipse` or `gr_ellipse_arc` (#1901), with KiCad
+/// 11.0.0-rc1's `GetItems` and `GetBoundingBox` answers for it and the table of
+/// those boxes; see the README beside them.
+struct EllipseBoard {
+    text: &'static str,
+    items: &'static [u8],
+    boxes: &'static [u8],
+    table: &'static str,
+}
+
+macro_rules! ellipse_board {
+    ($name:literal) => {{
+        macro_rules! file {
+            ($suffix:literal) => {
+                concat!(
+                    "../../../copperpour-sexp/tests/fixtures/elliptical_outline_kicad11/",
+                    $name,
+                    $suffix
+                )
+            };
+        }
+        EllipseBoard {
+            text: include_str!(file!(".kicad_pcb")),
+            items: include_bytes!(file!(".items.ipc.bin")),
+            boxes: include_bytes!(file!(".boxes.ipc.bin")),
+            table: include_str!(file!(".tsv")),
+        }
+    }};
+}
+
+const ELLIPSES: EllipseBoard = ellipse_board!("ellipse");
+const ELLIPSE_ARCS: EllipseBoard = ellipse_board!("ellipse_arcs");
+/// The cut-out of [`ELLIPSES`]: centre (110, 80), radii 4 and 2 mm, turned 100°.
+const ELLIPSE_CUTOUT: &str = "7343a7d7-143f-5e57-b23e-7741918bd7d9";
+
+impl EllipseBoard {
+    fn kicad(&self) -> Kicad {
+        Kicad {
+            items: commands::GetItemsResponse::decode(self.items)
+                .unwrap()
+                .items,
+            groups: Vec::new(),
+            captured_boxes: self.boxes,
+            texts: vec![self.text.to_string()],
+            ..Kicad::board()
+        }
+    }
+
+    /// The UUIDs of its ellipses and elliptical arcs, sorted.
+    fn ellipses(&self) -> Vec<String> {
+        ellipse_ids(self.text)
+    }
+
+    /// KiCad's box of each item, as `geometry` gives one.
+    fn kicad_boxes(&self) -> BTreeMap<&str, Value> {
+        let rows = self.table.lines().filter(|line| !line.starts_with('#'));
+        rows.map(|line| {
+            let columns: Vec<&str> = line.split('\t').collect();
+            let nm = |index: usize| columns[index].parse::<i64>().unwrap();
+            let (x, y) = (nm(2), nm(3));
+            let bounds = json!({"x_min": x as f64 / 1e6, "y_min": y as f64 / 1e6,
+                "x_max": (x + nm(4)) as f64 / 1e6, "y_max": (y + nm(5)) as f64 / 1e6});
+            (columns[1], bounds)
+        })
+        .collect()
+    }
+}
+
+/// The UUIDs of the ellipses and elliptical arcs in a board's text, sorted.
+fn ellipse_ids(text: &str) -> Vec<String> {
+    let tree = copperpour_sexp::parse_sexp(text).unwrap();
+    let mut ids: Vec<String> = ["gr_ellipse", "gr_ellipse_arc"]
+        .iter()
+        .flat_map(|head| tree.find_all(head))
+        .map(|node| node.find_str("uuid").unwrap().to_string())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// A graphic whose geometry the vendored protocol lacks is listed by KiCad's
+/// box of it, and the rest of the region with it (#1900).
 #[tokio::test]
-async fn a_graphic_with_no_geometry_fails_the_call_instead_of_vanishing() {
-    // A shape KiCad could send without any geometry; no tool can write one.
-    let mut kicad = Kicad::board();
-    change_graphic(&mut kicad, GRAPHIC_SEGMENT, |g| {
-        g.shape.as_mut().unwrap().geometry = None;
-    });
-    graphic_read_fails(kicad, "no geometry").await;
+async fn kicad_11s_ellipses_are_listed_by_kicads_box_with_the_rest() {
+    for board in [ELLIPSES, ELLIPSE_ARCS] {
+        let scene = Scene::new(board.kicad()).await;
+        let whole = region([50.0, 45.0, 150.0, 115.0]);
+        let body = scene.query(json!({"region": whole})).await;
+        let graphics = body["graphics"].as_array().unwrap();
+        let unread: Vec<&str> = graphics
+            .iter()
+            .filter(|row| row["shape"].is_null())
+            .map(|row| row["uuid"].as_str().unwrap())
+            .collect();
+        assert_eq!(unread, board.ellipses(), "{body}");
+        let mut listed = listed(&body);
+        listed.sort();
+        let boxes = board.kicad_boxes();
+        assert_eq!(listed, boxes.keys().copied().collect::<Vec<_>>(), "{body}");
+        assert_eq!(body["complete"], true, "{body}");
+
+        let body = scene
+            .query(json!({"region": whole, "kinds": ["graphic"], "geometry": true}))
+            .await;
+        for row in body["graphics"].as_array().unwrap() {
+            assert_eq!(row["box"], boxes[row["uuid"].as_str().unwrap()], "{row}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_ellipse_meets_a_region_by_kicads_box_of_it() {
+    // KiCad's box of the cut-out: (107.886497, 76.020489) to (112.113503,
+    // 83.979511) mm.
+    let scene = Scene::new(ELLIPSES.kicad()).await;
+    for (area, matching, listed, crossing) in [
+        ([107.88, 76.02, 112.12, 83.98], "contained", true, 0),
+        ([107.89, 76.02, 112.12, 83.98], "contained", false, 1),
+        ([107.0, 75.0, 107.89, 77.0], "intersecting", true, 1),
+        ([107.0, 75.0, 107.88, 77.0], "intersecting", false, 0),
+    ] {
+        let body = scene
+            .query(
+                json!({"region": region(area), "kinds": ["graphic"], "match": matching,
+                "layers": ["Edge.Cuts"]}),
+            )
+            .await;
+        // The outline around it all holds each region in its box.
+        let of_outline = 1;
+        assert_eq!(
+            uuids(&body, "graphics").contains(&ELLIPSE_CUTOUT.to_string()),
+            listed,
+            "{area:?} {matching}: {body}"
+        );
+        assert_eq!(
+            body["crossing_count"],
+            crossing + of_outline,
+            "{area:?} {matching}: {body}"
+        );
+    }
+}
+
+/// Run only on a disposable copy of `ellipse.kicad_pcb` or
+/// `ellipse_arcs.kicad_pcb` open in KiCad 11, `kicad-cli api-server` included:
+/// `query_pcb_items` lists every ellipse and `transform_pcb_items` refuses each
+/// and leaves the board as it was. With `COPPERPOUR_CAPTURE_IPC_FIXTURE` set to
+/// a directory, first writes the captures there.
+/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_ELLIPSE_FIXTURE=... cargo test
+/// -p copperpour-tools-pcb --locked live_kicad_11_ellipses -- --ignored
+#[tokio::test]
+#[ignore = "requires a disposable copy of an ellipse board open in KiCad 11 and its API socket"]
+async fn live_kicad_11_ellipses_are_listed_and_not_moved() {
+    let path = std::path::PathBuf::from(
+        std::env::var("COPPERPOUR_LIVE_ELLIPSE_FIXTURE").expect("name the open copy"),
+    );
+    let address = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET");
+    if let Ok(dir) = std::env::var("COPPERPOUR_CAPTURE_IPC_FIXTURE") {
+        capture_ellipse_board(&address, &path, Path::new(&dir));
+    }
+    let ellipses = ellipse_ids(&std::fs::read_to_string(&path).unwrap());
+    let handler = crate::test_handler(crate::tools::ServerConfig {
+        ipc_address: address,
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let call = |name: &str, mut args: Value| {
+        args["board"] = json!(path);
+        let message = json!({"jsonrpc": "2.0", "id": 1900, "method": "tools/call",
+            "params": {"name": name, "arguments": args}});
+        let handler = &handler;
+        async move {
+            let response = handler.handle_message(message).await.unwrap();
+            let result = response.result.unwrap();
+            let text = result["content"][0]["text"].as_str().unwrap();
+            let body: Value = serde_json::from_str(text).unwrap();
+            (result["isError"] == true, body)
+        }
+    };
+    let all = json!({"region": region([50.0, 45.0, 150.0, 115.0])});
+    let (error, found) = call("query_pcb_items", all.clone()).await;
+    assert!(!error, "{found}");
+    let graphics = found["graphics"].as_array().unwrap();
+    let unread = graphics.iter().filter(|row| row["shape"].is_null());
+    let unread: Vec<&str> = unread.map(|row| row["uuid"].as_str().unwrap()).collect();
+    assert_eq!(unread, ellipses);
+    assert_eq!(uuids(&found, "vias").len(), 1);
+    for id in &ellipses {
+        let args = json!({"uuids": [id], "offset": {"x": 1, "y": 0}});
+        let (error, refused) = call("transform_pcb_items", args).await;
+        assert!(error, "{refused}");
+        assert_eq!(refused["error"]["kind"], "plan_blocked", "{refused}");
+    }
+    let (_, after) = call("query_pcb_items", all).await;
+    assert_eq!(after["revision"], found["revision"]);
+}
+
+/// Write KiCad's items of the open board, and its boxes of them, as
+/// `<board>.items.ipc.bin` and `<board>.boxes.ipc.bin`.
+fn capture_ellipse_board(address: &str, board: &Path, dir: &Path) {
+    let client = KiCadIpcClient::new(address);
+    let document = client.get_open_documents().unwrap().remove(0);
+    let classes = [Kot::KotPcbFootprint, Kot::KotPcbVia, Kot::KotPcbShape];
+    let items = client
+        .get_items_of_types_in(document.clone(), &classes)
+        .unwrap();
+    let id_of = |any: &prost_types::Any| {
+        let bytes = any.value.as_slice();
+        let id = match any_type_name(any) {
+            FOOTPRINT => FootprintInstance::decode(bytes).unwrap().id,
+            VIA => Via::decode(bytes).unwrap().id,
+            _ => BoardGraphicShape::decode(bytes).unwrap().id,
+        };
+        id.unwrap().value
+    };
+    let ids: Vec<String> = items.iter().map(id_of).collect();
+    let (ids, boxes): (Vec<_>, Vec<_>) = client
+        .get_item_boxes_in(document, &ids)
+        .unwrap()
+        .into_iter()
+        .map(|(value, bounds)| (Kiid { value }, bounds))
+        .unzip();
+    let stem = board.file_stem().unwrap().to_str().unwrap();
+    let write = |what: &str, bytes: Vec<u8>| {
+        std::fs::write(dir.join(format!("{stem}.{what}.ipc.bin")), bytes).unwrap();
+    };
+    let items = commands::GetItemsResponse {
+        status: ItemRequestStatus::IrsOk as i32,
+        items,
+        ..Default::default()
+    };
+    write("items", items.encode_to_vec());
+    let boxes = commands::GetBoundingBoxResponse { items: ids, boxes };
+    write("boxes", boxes.encode_to_vec());
 }
 
 /// A graphic without its shape, built here: KiCad never sends one.
@@ -3607,7 +3834,7 @@ async fn a_graphic_with_no_shape_fails_the_call_instead_of_vanishing() {
 }
 
 #[tokio::test]
-async fn a_polygon_with_no_rings_fails_the_call_like_one_with_no_geometry() {
+async fn a_polygon_with_no_rings_fails_the_call_instead_of_vanishing() {
     // A polygon KiCad sends without a ring has nothing to hold or meet; no
     // tool can write one.
     let mut kicad = Kicad::board();

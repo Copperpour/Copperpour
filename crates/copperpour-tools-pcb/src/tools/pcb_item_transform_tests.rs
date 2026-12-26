@@ -3615,6 +3615,50 @@ async fn targets_kicad_sent_without_a_position_refuse() {
         .await;
 }
 
+/// KiCad 11's ellipses and elliptical arcs decode without a geometry, so a move
+/// would leave them in place (#1900). The items are KiCad 11.0.0-rc1's own; see
+/// the README beside them.
+#[tokio::test]
+async fn an_ellipse_of_kicad_11_refuses_and_nothing_moves() {
+    for (capture, id) in [
+        (
+            &include_bytes!(
+                "../../../copperpour-sexp/tests/fixtures/elliptical_outline_kicad11/ellipse.items.ipc.bin"
+            )[..],
+            "7343a7d7-143f-5e57-b23e-7741918bd7d9",
+        ),
+        (
+            &include_bytes!(
+                "../../../copperpour-sexp/tests/fixtures/elliptical_outline_kicad11/ellipse_arcs.items.ipc.bin"
+            )[..],
+            "b4883158-2d2d-5a1e-a72b-49eb8afaba45",
+        ),
+    ] {
+        let mut state = State::of(&KINDS);
+        let held = commands::GetItemsResponse::decode(capture).unwrap().items;
+        let is_it = |item: &prost_types::Any| item_kiid(item).as_deref() == Some(id);
+        state.items.push(held.into_iter().find(is_it).unwrap());
+        let scene = Scene::new(state).await;
+        let refusal = format!(
+            "graphic '{id}': Copperpour cannot read its geometry, as with an ellipse of KiCad \
+             11; move it in KiCad"
+        );
+        for motion in [
+            json!({"offset": {"x": 1, "y": 0}}),
+            json!({"rotation": 90, "origin": {"x": 100, "y": 100}}),
+        ] {
+            // Alone, and beside an item that could move.
+            for uuids in [json!([id]), json!([id, K_SEGMENT])] {
+                let mut args = motion.clone();
+                args["uuids"] = uuids;
+                scene
+                    .assert_blocked(args, std::slice::from_ref(&refusal))
+                    .await;
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_off_axis_turn_a_child_cannot_follow_refuses() {
     let scene = Scene::new(State::of(&ISSUE_240)).await;

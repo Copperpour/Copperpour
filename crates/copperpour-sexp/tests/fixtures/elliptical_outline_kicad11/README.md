@@ -46,3 +46,29 @@ KiCad 11.0.0-rc1 answers for both.
 | `footprint_ellipses` | 53.8196 | 37.9128 |
 
 `kicad-cli pcb drc` reports no `invalid_outline` on any of them.
+
+## IPC captures
+
+`ellipse` and `ellipse_arcs` also have KiCad 11.0.0-rc1's answers over the IPC API
+(#1900), taken with `kicad-cli api-server` holding a copy of the board. Copperpour's
+KiCad 10 protocol does not know an ellipse's geometry.
+
+- `<name>.items.ipc.bin`: a `GetItemsResponse` with the footprint, the via and the shapes,
+  each item as KiCad sent it.
+- `<name>.boxes.ipc.bin`: a `GetBoundingBoxResponse` with their boxes, the same as in
+  `<name>.tsv`.
+
+To write them again, with the copy open in KiCad 11:
+
+```bash
+KICAD_API_SOCKET=<socket> COPPERPOUR_LIVE_ELLIPSE_FIXTURE=<copy>/<name>.kicad_pcb \
+COPPERPOUR_CAPTURE_IPC_FIXTURE=<this directory> cargo test -p copperpour-tools-pcb \
+  --locked live_kicad_11_ellipses -- --ignored
+```
+
+| File | sha256 (16) |
+|---|---|
+| `ellipse.items.ipc.bin` | `c62ef2fbfc3e33aa` |
+| `ellipse.boxes.ipc.bin` | `6c048bb94c2f7e3e` |
+| `ellipse_arcs.items.ipc.bin` | `6935e270edc605b1` |
+| `ellipse_arcs.boxes.ipc.bin` | `23c24eb8dab29589` |
