@@ -358,6 +358,7 @@ fn stacked_pin_numbers_keep_their_sheet_and_require_every_exported_node() {
     let sheets = || [format!("{ROOT}/{LEFT}")].into();
     let saved = |number: &str| {
         let placed = super::Placed {
+            name: "GND".to_owned(),
             sheets: sheets(),
             pads: [number.to_owned()].into(),
         };
@@ -371,7 +372,11 @@ fn stacked_pin_numbers_keep_their_sheet_and_require_every_exported_node() {
         let mut exported = expected.iter().map(|pin| (pin.clone(), 1)).collect();
         let pads = super::verified_pad_pins(saved(number), &exported).unwrap();
         for pin in &expected {
-            assert_eq!(pads[pin], [(pin.1.clone(), sheets())].into());
+            let drawn = super::DrawnPin {
+                name: "GND".to_owned(),
+                sheets: sheets(),
+            };
+            assert_eq!(pads[pin], [(pin.1.clone(), drawn)].into());
         }
         exported.remove(expected.last().unwrap());
         let err = super::verified_pad_pins(saved(number), &exported).unwrap_err();
@@ -383,13 +388,89 @@ fn stacked_pin_numbers_keep_their_sheet_and_require_every_exported_node() {
 fn a_pin_drawn_on_multiple_sheets_has_no_unique_path() {
     let key = ("U1".to_string(), "5".to_string());
     let sheets = [ROOT.to_owned(), format!("{ROOT}/{GATE}")].into();
-    let pads = super::PadPins::from([(key.clone(), [("5".to_owned(), sheets)].into())]);
+    let drawn = super::DrawnPin {
+        name: String::new(),
+        sheets,
+    };
+    let pads = super::PadPins::from([(key.clone(), [("5".to_owned(), drawn)].into())]);
     let nets = super::ProjectNets {
+        parts: Default::default(),
         pads,
         nets: Default::default(),
         no_connect: Default::default(),
     };
     assert_eq!(nets.row(&key, "5").get("sheet_path"), Some(&Value::Null));
+}
+
+/// KiCad's own marks have no value, unlike a field of the same name.
+#[test]
+fn a_part_is_left_out_only_by_kicads_own_marks() {
+    let export = fs::read_to_string(fixture().join("before.xml")).unwrap();
+    let marks = |property: &str| {
+        let sheet = r#"<property name="Sheetname" value="Left"/>"#;
+        let export = export.replace(sheet, &format!("{sheet}{property}"));
+        let tree = roxmltree::Document::parse(&export).unwrap();
+        let parts = super::exported_parts(tree.root_element());
+        assert_eq!(parts["U1"].value, "74LVC2G04");
+        assert!(!parts["R2"].dnp && !parts["R2"].exclude_from_board);
+        (parts["R1"].dnp, parts["R1"].exclude_from_board)
+    };
+    assert_eq!(marks(""), (false, false));
+    assert_eq!(marks(r#"<property name="dnp"/>"#), (true, false));
+    assert_eq!(
+        marks(r#"<property name="dnp" value="no"/>"#),
+        (false, false)
+    );
+    let excluded = marks(r#"<property name="exclude_from_board"/>"#);
+    assert_eq!(excluded, (false, true));
+}
+
+#[test]
+fn a_pin_is_open_only_when_nothing_else_is_on_its_net() {
+    let pad = |number: &str| ("U1".to_owned(), number.to_owned());
+    let nets = [
+        ("/LONE", vec!["1"]),
+        ("/FLAGGED", vec!["2"]),
+        ("/FLAGGED_AND_WIRED", vec!["3", "4"]),
+        ("unconnected-(U1-NC-Pad5)", vec!["5"]),
+        ("unconnected-(U1-NC-Pad6)", vec!["6", "7"]),
+    ];
+    let pads = nets.iter().flat_map(|(_, numbers)| numbers).map(|number| {
+        let drawn = super::DrawnPin {
+            name: format!("P{number}"),
+            sheets: [ROOT.to_owned()].into(),
+        };
+        (pad(number), [((*number).to_owned(), drawn)].into())
+    });
+    let read = super::ProjectNets {
+        parts: Default::default(),
+        pads: pads.collect(),
+        nets: nets
+            .iter()
+            .map(|(net, numbers)| ((*net).to_owned(), numbers.iter().map(|n| pad(n)).collect()))
+            .collect(),
+        no_connect: ["/FLAGGED".to_owned(), "/FLAGGED_AND_WIRED".to_owned()].into(),
+    };
+    let parts = read.into_parts();
+    let mut pins: Vec<_> = parts["U1"]
+        .pins
+        .iter()
+        .map(|pin| (pin.number.as_str(), pin.name.as_str(), pin.net.as_deref()))
+        .collect();
+    pins.sort_unstable();
+    let shared = Some("unconnected-(U1-NC-Pad6)");
+    assert_eq!(
+        pins,
+        [
+            ("1", "P1", Some("/LONE")),
+            ("2", "P2", None),
+            ("3", "P3", Some("/FLAGGED_AND_WIRED")),
+            ("4", "P4", Some("/FLAGGED_AND_WIRED")),
+            ("5", "P5", None),
+            ("6", "P6", shared),
+            ("7", "P7", shared),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -907,6 +988,7 @@ fn pin_maps_resolve_like_eeschema() {
 #[test]
 fn a_pin_mapped_to_a_stacked_pad_answers_on_each_pad() {
     let placed = super::Placed {
+        name: "OUT".to_owned(),
         sheets: [ROOT.to_owned()].into(),
         pads: ["[4,9]".to_owned()].into(),
     };
@@ -918,9 +1000,10 @@ fn a_pin_mapped_to_a_stacked_pad_answers_on_each_pad() {
     .into();
     let pads = super::verified_pad_pins(paths, &exported).unwrap();
     for pad in exported.keys() {
-        assert_eq!(
-            pads[pad],
-            [("4".to_owned(), [ROOT.to_owned()].into())].into()
-        );
+        let drawn = super::DrawnPin {
+            name: "OUT".to_owned(),
+            sheets: [ROOT.to_owned()].into(),
+        };
+        assert_eq!(pads[pad], [("4".to_owned(), drawn)].into());
     }
 }

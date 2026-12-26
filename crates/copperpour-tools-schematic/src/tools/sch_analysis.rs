@@ -5,6 +5,7 @@
 
 mod project;
 use project::Query;
+pub use project::{ProjectPart, ProjectPin};
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
@@ -31,8 +32,18 @@ use copperpour_sexp::{
     text_bounds::{LabelRatios, TextExtent, TextOwner, text_extents},
 };
 use serde_json::json;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
+
+/// The parts of the saved project under `root` by reference, from KiCad's own
+/// netlist, or the refusal to serve.
+pub async fn read_project_parts(
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    root: &Path,
+) -> anyhow::Result<Result<BTreeMap<String, ProjectPart>, CallToolResult>> {
+    let nets = project::read(ctx, root).await?;
+    Ok(nets.map(project::ProjectNets::into_parts))
+}
 
 pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     let mut tools = vec![
