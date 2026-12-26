@@ -846,8 +846,8 @@ pub(super) fn orphan_findings(index: &ConnectivityIndex<'_>) -> Vec<serde_json::
     }
 
     // Labels connect anywhere along a wire, not only at its endpoint, or
-    // directly on a bare symbol pin. Only real labels are reported: a power
-    // symbol that connects to nothing is an unconnected pin, below, and
+    // directly on a bare symbol or sheet pin. Only real labels are reported: a
+    // power symbol that connects to nothing is an unconnected pin, below, and
     // reporting it twice would be a second answer to one question.
     for label in index
         .labels()
@@ -857,6 +857,7 @@ pub(super) fn orphan_findings(index: &ConnectivityIndex<'_>) -> Vec<serde_json::
         if !index.on_wire(label.x, label.y)
             && !index.on_bus(label.x, label.y)
             && !index.has_pin(label.x, label.y)
+            && !index.has_sheet_pin(label.x, label.y)
         {
             all.push(json!({
                 "type": "floating_label",
@@ -3286,6 +3287,18 @@ mod orphan_item_tests {
             of_type(&items, "dangling_wire_end").is_empty(),
             "both ends terminate: {items:?}"
         );
+    }
+
+    /// KiCad joins `A` and `B`, each drawn directly on a sheet pin, to the pins
+    /// inside those sheets (`before.xml`, beside the fixture).
+    #[tokio::test]
+    async fn a_label_on_a_sheet_pin_is_not_floating() {
+        let sheet = include_str!(
+            "../../../copperpour-core/tests/fixtures/project_connectivity_kicad10/channels.kicad_sch"
+        );
+        let body = call(sheet, json!({})).await;
+        let floating = of_type(body["orphans"].as_array().unwrap(), "floating_label");
+        assert!(floating.is_empty(), "{floating:?}");
     }
 
     #[tokio::test]
