@@ -1408,7 +1408,7 @@ An item is copied when all of its points (segment start/end, arc start/mid/end, 
 Copies keep every attribute and get fresh UUIDs.
 
 ### `pcb_copper` · 11 tools
-**Purpose:** Copper edits on the board open in KiCad: create tracks and vias, add inner copper layers, batch-move existing vias, list the footprints, vias, tracks, arcs, zones, texts, text boxes and graphics in a region, move or turn board items and groups as one rigid block, and read or set native pad and via teardrops.
+**Purpose:** Copper edits on the board open in KiCad: create tracks, arcs and vias, add inner copper layers, batch-move existing vias, list the footprints, vias, tracks, arcs, zones, texts, text boxes and graphics in a region, move or turn board items and groups as one rigid block, and read or set native pad and via teardrops.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_copper.rs`](crates/copperpour-tools-pcb/src/tools/pcb_copper.rs)
 
 #### `set_via_positions`
@@ -1436,7 +1436,7 @@ An unresolved commit can make even an unchanged apply uncertain (`ipc_outcome_un
 Delete existing tracks, arcs and vias selected by `uuids`, by `nets` or with `all: true`, optionally narrowed by `item_types`.
 Locked items need `include_locked: true`.
 Live only, dry run by default; apply requires `expected_plan_revision`.
-Reports the deleted copper per net (track, arc and via counts, length per layer) and `restore_plan`, the deleted tracks and vias in `apply_copper`'s argument shape (no lock state); arcs, copper on no net, and vias without a padstack, of unknown type or whose copper differs by layer are listed in `not_restorable`.
+Reports the deleted copper per net (track, arc and via counts, length per layer) and `restore_plan`, the deleted tracks, arcs and vias in `apply_copper`'s argument shape (no lock state); copper on no net, arcs whose three points lie in line, and vias without a padstack, of unknown type or whose copper differs by layer are listed in `not_restorable`.
 `deleted_uuids` and `not_restorable` list up to `limit` items each (default 50), with `changed_count`, `changed_shown`/`changed_truncated` and `not_restorable_count`, `not_restorable_shown`/`not_restorable_truncated`.
 One commit plus readback proving every UUID absent; a refused commit is `plan_blocked` once every item reads back present, an unconfirmed one `mutation_outcome_uncertain` naming the UUIDs.
 No save or refill.
@@ -1483,13 +1483,13 @@ A board that changes while it is read is a `conflict`.
 Reads only.
 
 #### `apply_copper`
-Create a batch of straight tracks and vias (through, blind, buried or micro, with `start_layer` and `end_layer`) on the live board in one KiCad commit (one undo step), without saving.
-Dry run by default: checks every item (nets and copper layers the board has, sizes above zero, drill smaller than size, a via span that is its type's, no zero-length track) and returns the plan rounded to the nanometre with a `plan_revision`; apply needs it as `expected_plan_revision`.
+Create a batch of straight tracks, `arcs` (each through `start`, `mid` and `end`) and vias (through, blind, buried or micro, with `start_layer` and `end_layer`) on the live board in one KiCad commit (one undo step), without saving.
+Dry run by default: checks every item (nets and copper layers the board has, sizes above zero, drill smaller than size, a via span that is its type's, no zero-length track, no arc whose three points lie in line) and returns the plan rounded to the nanometre with a `plan_revision`; apply needs it as `expected_plan_revision`.
 The dry run and the apply test every item against the board's copper: one that would touch a pad, via, track or arc of another net is listed in `copper_check`, and the apply refuses it (`plan_blocked`) before writing; `allow_copper_conflicts` overrides conflicts but not a check that cannot complete (`plan_blocked`).
 Contact only: not clearance, holes, zones, copper graphic shapes or text, or rule areas, nor the batch's items against each other.
 With `drc: true` the dry run also runs kicad-cli's DRC on a copy of the board KiCad holds with the plan added, under the rules in the project's saved files with the zones refilled and no schematic parity (`skip_creepage` as in `run_drc`), and lists in `drc` each finding that names a planned item, at most 50, the item by its label (`planned`) for its copy-only UUID, and `rules_at_kicad_limit`; `drc.open_nets` counts the connections each net of the plan would still be missing, and an unlisted net is finished only when `open_nets_complete` is true (`open_nets_diagnostic` says why not); KiCad can move an item touching another net's copper onto that net and check it there, so that contact is `copper_check`'s.
 A DRC that cannot run fails the call; `drc` on an apply, or `skip_creepage` without it, is `invalid_argument`.
-An apply that omits `tracks` and `vias` takes that dry run's plan from the server process, which keeps its last 8 dry runs, and checks it against the board again.
+An apply that omits `tracks`, `arcs` and `vias` takes that dry run's plan from the server process, which keeps its last 8 dry runs, and checks it against the board again.
 Before contacting KiCad, a kept plan for a different board path is `stale_target`, and a revision the server does not hold is `invalid_argument`.
 One commit plus a read-back by UUID, not an atomic transaction: a batch KiCad stores partly on other nets is removed again in a second commit and refused with `plan_blocked`; a partial create is dropped; an unconfirmed removal is `mutation_outcome_uncertain` with the UUIDs.
 An unresolved commit can block the live write with `ipc_outcome_unknown`.

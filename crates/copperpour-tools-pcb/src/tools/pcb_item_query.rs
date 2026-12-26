@@ -19,12 +19,9 @@
 //! - an arc: its copper, the arc through start, mid and end with its width
 //!   (`PCB_ARC::GetEffectiveShape`, `pcbnew/pcb_track.cpp:2885-2898`, at
 //!   10.0.8), as `pcb_copper_check` holds it: the chords of `flatten_arc`,
-//!   each widened by half the width plus the 100 nm chord error. For an arc
-//!   whose stored mid lies halfway along its sweep, the chords lie within
-//!   100 nm of it, so it is taken to reach up to about 200 nm past its
-//!   copper. `flatten_arc` keeps an arc whose mid lies within 100 nm of the
-//!   line through its ends as three points, so an arc with another point as
-//!   its mid can bulge further. KiCad's box of an arc reaches about a full
+//!   each widened by half the width plus the 100 nm chord error. The chords
+//!   lie within 100 nm of the arc, so it is taken to reach up to about 200 nm
+//!   past its copper. KiCad's box of an arc reaches about a full
 //!   width past its centreline (1053-1095), and its window selection tests
 //!   the box of the three points widened by half the width (2647-2662), which
 //!   can miss copper between them.

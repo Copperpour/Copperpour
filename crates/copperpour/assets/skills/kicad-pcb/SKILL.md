@@ -68,7 +68,7 @@ Before any PCB work, load the required toolsets:
 load_toolset('pcb_board')        # board outline, layers, setup, stackup
 load_toolset('pcb_components')   # place, refresh, move, rotate, align footprints
 load_toolset('pcb_routing')      # traces, vias, differential pairs
-load_toolset('pcb_copper')       # apply_copper: a planned batch of tracks and vias; teardrops
+load_toolset('pcb_copper')       # apply_copper: a planned batch of tracks, arcs and vias; teardrops
 load_toolset('pcb_zones')        # add_zone, list_zones, refill_zones, stitching plans
 load_toolset('sch_export')       # update PCB from the saved schematic hierarchy
 ```
@@ -299,7 +299,7 @@ geometry field is unavailable evidence, not a zero-size pad.
 | `route_trace`             | Manual segment-by-segment routing           |
 | `route_differential_pair` | Matched-length USB/LVDS/Ethernet pairs      |
 | `add_via`                 | Layer transition                            |
-| `apply_copper` (`pcb_copper`) | Planned batch of tracks and vias, one undo |
+| `apply_copper` (`pcb_copper`) | Planned batch of tracks, arcs and vias, one undo |
 | `set_teardrop_settings` (`pcb_copper`) | Native pad and via teardrops, one undo |
 | `create_netclass`         | Define width/clearance rules for net groups |
 
@@ -341,16 +341,16 @@ route_trace(board, net_name, layer, x1, y1, x2, y2, width?)
 
 ### apply_copper
 
-In the `pcb_copper` toolset. A planned batch of straight tracks and through vias,
-created in one KiCad commit.
+In the `pcb_copper` toolset. A planned batch of straight tracks, arc tracks and through
+vias, created in one KiCad commit.
 
 ```
-apply_copper(board, tracks?: [{start, end, width, layer, net}], vias?: [{position, drill, size, net}], dry_run?, expected_plan_revision?, allow_copper_conflicts?, drc?, skip_creepage?)
+apply_copper(board, tracks?: [{start, end, width, layer, net}], arcs?: [{start, mid, end, width, layer, net}], vias?: [{position, drill, size, net}], dry_run?, expected_plan_revision?, allow_copper_conflicts?, drc?, skip_creepage?)
 ```
 
 - Dry run first (the default), then apply with `dry_run: false` and the revision
-  it returned as `expected_plan_revision`. The apply can omit `tracks` and `vias`:
-  the server keeps its last 8 dry-run plans. If it does not hold the plan, the
+  it returned as `expected_plan_revision`. The apply can omit `tracks`, `arcs` and
+  `vias`: the server keeps its last 8 dry-run plans. If it does not hold the plan, the
   apply is refused before anything is sent to KiCad; send the arrays again
 - The dry run lists each item that would touch a pad, via, track or arc of another
   net, and the apply refuses those with `plan_blocked` unless

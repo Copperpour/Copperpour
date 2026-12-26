@@ -1,11 +1,11 @@
-//! `apply_copper`: create a batch of tracks and vias on the live board
+//! `apply_copper`: create a batch of tracks, arcs and vias on the live board
 //! in one KiCad commit (#95).
 //!
 //! The plan is checked before anything is written: every length rounded to the
 //! nanometre as KiCad's board reader rounds, each layer a copper layer the
 //! board has, each net one the board has (never net 0, no net), no size of zero
 //! or less, no drill as large as its via, no via span that is not its type's,
-//! no zero-length track. A dry run, the
+//! no zero-length track, no arc whose three points lie in line. A dry run, the
 //! default, returns that normalized plan and a `plan_revision` bound to it, to
 //! the document KiCad named for the board, and to the board's net table and
 //! enabled layers, so a renamed net makes the revision stale. An apply needs
@@ -13,8 +13,8 @@
 //! few dry runs' plans (#1018).
 //!
 //! The dry run and the apply alike then test every item against the copper on
-//! the board (#1699, [`pcb_copper_check::check_planned`]): a track or via that
-//! would touch a pad, via, track or arc of another net is reported, and an
+//! the board (#1699, [`pcb_copper_check::check_planned`]): a track, arc or via
+//! that would touch a pad, via, track or arc of another net is reported, and an
 //! apply with any is refused before anything is sent unless the caller allows
 //! it. Only contact counts; clearance, holes, zones and rule areas are DRC's.
 //!
@@ -55,19 +55,20 @@ use crate::tools::cli;
 use crate::tools::footprint_graphics::point_schema;
 use crate::tools::pcb_board_outline::{beyond_board_limit, board_coordinate_nm, mm_text};
 use crate::tools::pcb_copper_check::{self, PlannedCheck, PlannedCopper};
+use crate::tools::pcb_routing_items::Item;
 use crate::tools::{
     BoardAccess, BoardBinding, ContextInternals, ToolContext, ToolDef, get_path, invalid_arg,
     ipc_failure_result, with_bound_board_ipc_classified,
 };
 use anyhow::Context as _;
-use copperpour_ipc::builders::{self, any_is, nm_to_mm, pack_any};
+use copperpour_ipc::builders::{self, nm_to_mm, pack_any};
 use copperpour_ipc::client::{IpcItemCreation, IpcOutcomeUnknown, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::{IpcEnabledLayers, IpcNet};
 use copperpour_sexp::text_bounds::unescape;
 use copperpour_sexp::title_block::quote;
 use kiapi::board::types::{BoardLayer, ViaType};
-use kiapi::common::types::{DocumentSpecifier, Vector2};
+use kiapi::common::types::{Distance, DocumentSpecifier, Vector2};
 use prost::Message;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -76,7 +77,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 const TRACK: &str = "kiapi.board.types.Track";
+const ARC: &str = "kiapi.board.types.Arc";
 const VIA: &str = "kiapi.board.types.Via";
+
+/// The arguments that hold a plan's items.
+const PLAN_FIELDS: [&str; 3] = ["tracks", "arcs", "vias"];
 
 /// What KiCad's Edit > Undo names the batch.
 const UNDO_DESCRIPTION: &str = "Apply copper";
@@ -103,6 +108,8 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "net".to_string(),
         json!({ "type": "string", "description": "Name of a net the board has" }),
     );
+    let mut arc = track.clone();
+    arc.insert("mid".to_string(), point_schema());
     let mut via = serde_json::Map::new();
     via.insert("position".to_string(), point_schema());
     via.insert(
@@ -138,11 +145,11 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
     tool!(
         "apply_copper",
-        "Create a batch of straight tracks and vias on the board KiCad holds open, in \
+        "Create a batch of straight tracks, arc tracks and vias on the board KiCad holds open, in \
          one KiCad commit (one undo step), without saving. A dry run, the default, checks every \
          item and returns the normalized plan (millimetres rounded to the nanometre, layers and \
          nets resolved) and a plan_revision; apply with dry_run=false and that plan_revision as \
-         expected_plan_revision. The apply may omit tracks and vias: it then takes the plan from \
+         expected_plan_revision. The apply may omit tracks, arcs and vias: it then takes the plan from \
          that dry run, which this server process keeps for its last 8 dry runs, and is refused \
          as invalid_argument before anything is sent to KiCad when it does not hold it. A \
          kept plan for a different board path is refused as stale_target before contacting \
@@ -150,8 +157,9 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          anything is written: a net the board does not have (an empty net is refused, never bound to no \
          net), a layer that is not a copper layer of the board, a width, drill or size of zero \
          or less, a drill not smaller than its via, a via span that is not its via_type's, a \
-         zero-length track, an empty plan, a missing or stale revision. Then the dry run and \
-         the apply test every item against the copper on the board: a track or via that would \
+         zero-length track, an arc whose three points coincide or lie in line, an empty plan, a \
+         missing or stale revision. Then the dry run and \
+         the apply test every item against the copper on the board: a track, arc or via that would \
          touch a pad (KiCad's own outline), via, track or arc of another net is listed in \
          copper_check, and an apply with any is refused as plan_blocked before anything is \
          sent, unless allow_copper_conflicts is true; a check that cannot complete is \
@@ -175,7 +183,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          and the call fails with plan_blocked naming each item and the net KiCad chose; if \
          KiCad created only some items, the commit is dropped and the call fails. A removal \
          that cannot be confirmed returns mutation_outcome_uncertain with the UUIDs to inspect. \
-         An item equal to copper already on the board is not matched or skipped; no arcs.",
+         An item equal to copper already on the board is not matched or skipped.",
         json!({
             "type": "object",
             "properties": {
@@ -187,6 +195,15 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                         "type": "object",
                         "properties": track,
                         "required": ["start", "end", "width", "layer", "net"]
+                    }
+                },
+                "arcs": {
+                    "type": "array",
+                    "description": "Arc tracks to create, each from start through mid to end; points {x, y} in mm",
+                    "items": {
+                        "type": "object",
+                        "properties": arc,
+                        "required": ["start", "mid", "end", "width", "layer", "net"]
                     }
                 },
                 "vias": {
@@ -205,7 +222,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 },
                 "expected_plan_revision": {
                     "type": "string",
-                    "description": "Required when dry_run is false: the plan_revision of a current dry run. With tracks and vias omitted, the apply takes that dry run's plan from this server process"
+                    "description": "Required when dry_run is false: the plan_revision of a current dry run. With tracks, arcs and vias omitted, the apply takes that dry run's plan from this server process"
                 },
                 "allow_copper_conflicts": {
                     "type": "boolean",
@@ -239,13 +256,23 @@ type Point = (i64, i64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Track,
+    Arc,
     Via,
 }
 
 impl Kind {
+    fn of(item: &Item) -> Self {
+        match item {
+            Item::Track(_) => Self::Track,
+            Item::Arc(_) => Self::Arc,
+            Item::Via(_) => Self::Via,
+        }
+    }
+
     fn noun(self) -> &'static str {
         match self {
             Self::Track => "track",
+            Self::Arc => "arc",
             Self::Via => "via",
         }
     }
@@ -258,6 +285,28 @@ struct TrackRequest {
     width: i64,
     layer: BoardLayer,
     net: String,
+}
+
+/// An arc track to create: `track` bent through `mid`, a point of the arc
+/// between its ends.
+#[derive(Debug, Clone, PartialEq)]
+struct ArcRequest {
+    track: TrackRequest,
+    mid: Point,
+}
+
+/// Whether one arc runs through the three points: they are not all on one line
+/// and no two are the same.
+pub(super) fn is_arc(start: Point, mid: Point, end: Point) -> bool {
+    // Relative to the start; as i128 the products cannot overflow.
+    let from_start = |(x, y): Point| {
+        (
+            i128::from(x) - i128::from(start.0),
+            i128::from(y) - i128::from(start.1),
+        )
+    };
+    let ((mx, my), (ex, ey)) = (from_start(mid), from_start(end));
+    mx * ey != my * ex
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -289,6 +338,7 @@ impl ViaRequest {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Request {
     tracks: Vec<TrackRequest>,
+    arcs: Vec<ArcRequest>,
     vias: Vec<ViaRequest>,
 }
 
@@ -355,7 +405,7 @@ pub(super) fn request_faults(args: &Value) -> Vec<String> {
 fn parse_request(args: &Value) -> Result<Request, Vec<Fault>> {
     let mut faults = Vec::new();
     let mut request = Request::default();
-    for key in ["tracks", "vias"] {
+    for key in PLAN_FIELDS {
         let items = match &args[key] {
             Value::Null => continue,
             Value::Array(items) => items,
@@ -370,19 +420,19 @@ fn parse_request(args: &Value) -> Result<Request, Vec<Fault>> {
                 faults.push(Fault::new(field, "must be an object"));
                 continue;
             }
-            if key == "tracks" {
-                if let Some(track) = parse_track(item, &field, &mut faults) {
-                    request.tracks.push(track);
-                }
-            } else if let Some(via) = parse_via(item, &field, &mut faults) {
-                request.vias.push(via);
+            match key {
+                "tracks" => request
+                    .tracks
+                    .extend(parse_track(item, &field, &mut faults)),
+                "arcs" => request.arcs.extend(parse_arc(item, &field, &mut faults)),
+                _ => request.vias.extend(parse_via(item, &field, &mut faults)),
             }
         }
     }
-    if faults.is_empty() && request.tracks.is_empty() && request.vias.is_empty() {
+    if faults.is_empty() && request == Request::default() {
         faults.push(Fault::new(
             "tracks",
-            "tracks and vias are both empty, so there is nothing to create",
+            "tracks, arcs and vias are all empty, so there is nothing to create",
         ));
     }
     if faults.is_empty() {
@@ -393,6 +443,37 @@ fn parse_request(args: &Value) -> Result<Request, Vec<Fault>> {
 }
 
 fn parse_track(value: &Value, field: &str, faults: &mut Vec<Fault>) -> Option<TrackRequest> {
+    parse_line(value, field, "a track of zero length", faults)
+}
+
+fn parse_arc(value: &Value, field: &str, faults: &mut Vec<Fault>) -> Option<ArcRequest> {
+    let track = parse_line(value, field, "an arc that ends where it starts", faults);
+    let mid = point(&value["mid"], &format!("{field}.mid"), faults);
+    let (track, mid) = (track?, mid?);
+    if !is_arc(track.start, mid, track.end) {
+        faults.push(Fault::new(
+            format!("{field}.mid"),
+            format!(
+                "{} is in line with the start {} and the end {} once rounded to the nanometre: \
+                 no arc runs through them",
+                point_text(mid),
+                point_text(track.start),
+                point_text(track.end)
+            ),
+        ));
+        return None;
+    }
+    Some(ArcRequest { track, mid })
+}
+
+/// What a track and an arc have in common; `closed` names one whose end is its
+/// start.
+fn parse_line(
+    value: &Value,
+    field: &str,
+    closed: &str,
+    faults: &mut Vec<Fault>,
+) -> Option<TrackRequest> {
     let before = faults.len();
     let start = point(&value["start"], &format!("{field}.start"), faults);
     let end = point(&value["end"], &format!("{field}.end"), faults);
@@ -405,7 +486,7 @@ fn parse_track(value: &Value, field: &str, faults: &mut Vec<Fault>) -> Option<Tr
         faults.push(Fault::new(
             format!("{field}.end"),
             format!(
-                "is the start point {} once rounded to the nanometre: a track of zero length",
+                "is the start point {} once rounded to the nanometre: {closed}",
                 point_text(start)
             ),
         ));
@@ -657,6 +738,7 @@ fn layer_text(layer: BoardLayer) -> &'static str {
 #[derive(Debug, Clone, PartialEq)]
 struct Plan {
     tracks: Vec<(TrackRequest, i32)>,
+    arcs: Vec<(ArcRequest, i32)>,
     vias: Vec<(ViaRequest, i32)>,
 }
 
@@ -681,23 +763,36 @@ fn resolve(
             None
         }
     };
-    let mut plan = Plan {
-        tracks: Vec::with_capacity(request.tracks.len()),
-        vias: Vec::with_capacity(request.vias.len()),
-    };
-    for (index, track) in request.tracks.iter().enumerate() {
-        if !layers.contains(&(track.layer as i32)) {
+    let check_layer = |layer: BoardLayer, field: String, faults: &mut Vec<Fault>| {
+        if !layers.contains(&(layer as i32)) {
             faults.push(Fault::new(
-                format!("tracks[{index}].layer"),
+                field,
                 format!(
                     "the board has no layer {}: its copper layers are {}",
-                    layer_text(track.layer),
+                    layer_text(layer),
                     copper_layers_text(&layers)
                 ),
             ));
         }
-        if let Some(code) = lookup(&track.net, format!("tracks[{index}].net"), &mut faults) {
+    };
+    // A track's or arc's layer and net.
+    let line = |track: &TrackRequest, field: String, faults: &mut Vec<Fault>| {
+        check_layer(track.layer, format!("{field}.layer"), faults);
+        lookup(&track.net, format!("{field}.net"), faults)
+    };
+    let mut plan = Plan {
+        tracks: Vec::with_capacity(request.tracks.len()),
+        arcs: Vec::with_capacity(request.arcs.len()),
+        vias: Vec::with_capacity(request.vias.len()),
+    };
+    for (index, track) in request.tracks.iter().enumerate() {
+        if let Some(code) = line(track, format!("tracks[{index}]"), &mut faults) {
             plan.tracks.push((track.clone(), code));
+        }
+    }
+    for (index, arc) in request.arcs.iter().enumerate() {
+        if let Some(code) = line(&arc.track, format!("arcs[{index}]"), &mut faults) {
+            plan.arcs.push((arc.clone(), code));
         }
     }
     for (index, via) in request.vias.iter().enumerate() {
@@ -705,16 +800,7 @@ fn resolve(
             ("start_layer", via.start_layer),
             ("end_layer", via.end_layer),
         ] {
-            if !layers.contains(&(layer as i32)) {
-                faults.push(Fault::new(
-                    format!("vias[{index}].{key}"),
-                    format!(
-                        "the board has no layer {}: its copper layers are {}",
-                        layer_text(layer),
-                        copper_layers_text(&layers)
-                    ),
-                ));
-            }
+            check_layer(layer, format!("vias[{index}].{key}"), &mut faults);
         }
         if let Some(code) = lookup(&via.net, format!("vias[{index}].net"), &mut faults) {
             plan.vias.push((via.clone(), code));
@@ -750,6 +836,20 @@ fn plan_revision(
         digest.update((bytes.len() as u64).to_le_bytes());
         digest.update(bytes);
     }
+    fn line(digest: &mut Sha256, track: &TrackRequest, code: i32) {
+        for value in [
+            track.start.0,
+            track.start.1,
+            track.end.0,
+            track.end.1,
+            track.width,
+        ] {
+            digest.update(value.to_le_bytes());
+        }
+        digest.update((track.layer as i32).to_le_bytes());
+        field(digest, track.net.as_bytes());
+        digest.update(code.to_le_bytes());
+    }
     let mut digest = Sha256::new();
     field(&mut digest, b"apply_copper/1");
     field(&mut digest, &document.encode_to_vec());
@@ -771,18 +871,13 @@ fn plan_revision(
     digest.update(enabled.copper_layer_count.to_le_bytes());
     digest.update((plan.tracks.len() as u64).to_le_bytes());
     for (track, code) in &plan.tracks {
-        for value in [
-            track.start.0,
-            track.start.1,
-            track.end.0,
-            track.end.1,
-            track.width,
-        ] {
-            digest.update(value.to_le_bytes());
-        }
-        digest.update((track.layer as i32).to_le_bytes());
-        field(&mut digest, track.net.as_bytes());
-        digest.update(code.to_le_bytes());
+        line(&mut digest, track, *code);
+    }
+    digest.update((plan.arcs.len() as u64).to_le_bytes());
+    for (arc, code) in &plan.arcs {
+        line(&mut digest, &arc.track, *code);
+        digest.update(arc.mid.0.to_le_bytes());
+        digest.update(arc.mid.1.to_le_bytes());
     }
     digest.update((plan.vias.len() as u64).to_le_bytes());
     for (via, code) in &plan.vias {
@@ -801,19 +896,29 @@ fn plan_revision(
 
 /// The dry run's answer: the plan as it will be sent.
 fn plan_json(plan: &Plan, revision: &str) -> Value {
-    json!({
-        "dry_run": true,
-        "plan_revision": revision,
-        "track_count": plan.tracks.len(),
-        "via_count": plan.vias.len(),
-        "tracks": plan.tracks.iter().map(|(track, code)| json!({
+    let line = |track: &TrackRequest, code: i32| {
+        json!({
             "start": point_json(track.start),
             "end": point_json(track.end),
             "width": nm_to_mm(track.width),
             "layer": layer_text(track.layer),
             "net": track.net,
             "net_code": code,
-        })).collect::<Vec<_>>(),
+        })
+    };
+    let arc = |(arc, code): &(ArcRequest, i32)| {
+        let mut row = line(&arc.track, *code);
+        row["mid"] = point_json(arc.mid);
+        row
+    };
+    json!({
+        "dry_run": true,
+        "plan_revision": revision,
+        "track_count": plan.tracks.len(),
+        "arc_count": plan.arcs.len(),
+        "via_count": plan.vias.len(),
+        "tracks": plan.tracks.iter().map(|(track, code)| line(track, *code)).collect::<Vec<_>>(),
+        "arcs": plan.arcs.iter().map(arc).collect::<Vec<_>>(),
         "vias": plan.vias.iter().map(|(via, code)| json!({
             "position": point_json(via.position),
             "drill": nm_to_mm(via.drill),
@@ -879,11 +984,12 @@ impl Plan {
     /// Every net the plan puts copper on.
     fn net_names(&self) -> BTreeSet<&str> {
         let tracks = self.tracks.iter().map(|(track, _)| track.net.as_str());
+        let arcs = self.arcs.iter().map(|(arc, _)| arc.track.net.as_str());
         let vias = self.vias.iter().map(|(via, _)| via.net.as_str());
-        tracks.chain(vias).collect()
+        tracks.chain(arcs).chain(vias).collect()
     }
 
-    /// The items in the order they are sent: tracks, then vias.
+    /// The items in the order they are sent: tracks, arcs, then vias.
     fn requested(&self) -> Vec<Requested> {
         let tracks = self
             .tracks
@@ -900,6 +1006,22 @@ impl Plan {
                     layer_text(track.layer)
                 ),
             });
+        let arcs = self
+            .arcs
+            .iter()
+            .enumerate()
+            .map(|(index, (arc, _))| Requested {
+                label: format!("arcs[{index}]"),
+                kind: Kind::Arc,
+                net: arc.track.net.clone(),
+                place: format!(
+                    "{}-{}-{} on {}",
+                    point_text(arc.track.start),
+                    point_text(arc.mid),
+                    point_text(arc.track.end),
+                    layer_text(arc.track.layer)
+                ),
+            });
         let vias = self
             .vias
             .iter()
@@ -910,7 +1032,7 @@ impl Plan {
                 net: via.net.clone(),
                 place: format!("at {}", point_text(via.position)),
             });
-        tracks.chain(vias).collect()
+        tracks.chain(arcs).chain(vias).collect()
     }
 
     /// The items as the copper check tests them, in the order they are sent.
@@ -925,6 +1047,15 @@ impl Plan {
                 &track.net,
             )
         });
+        let arcs = self.arcs.iter().enumerate().map(|(index, (arc, _))| {
+            PlannedCopper::arc(
+                format!("arcs[{index}]"),
+                [arc.track.start, arc.mid, arc.track.end],
+                arc.track.width,
+                arc.track.layer,
+                &arc.track.net,
+            )
+        });
         let vias = self.vias.iter().enumerate().map(|(index, (via, _))| {
             PlannedCopper::via(
                 format!("vias[{index}]"),
@@ -934,25 +1065,39 @@ impl Plan {
                 &via.net,
             )
         });
-        tracks.chain(vias).collect()
+        tracks.chain(arcs).chain(vias).collect()
     }
 
-    /// Each item's label and its text as KiCad 10 writes a track or via
+    /// Each item's label and its text as KiCad 10 writes a track, arc or via
     /// (`PCB_IO_KICAD_SEXPR::format( const PCB_TRACK* )`), up to its UUID: a
     /// via with the normal padstack it is created with, whose type token
     /// KiCad leaves out for a through via.
     fn item_texts(&self) -> Vec<(String, String)> {
         let point = |(x, y): Point| format!("{} {}", mm_text(x), mm_text(y));
+        // What a track and an arc end in alike.
+        let rest = |track: &TrackRequest| {
+            format!(
+                "(end {}) (width {}) (layer {}) (net {})",
+                point(track.end),
+                mm_text(track.width),
+                quote(layer_text(track.layer)),
+                quote(&track.net)
+            )
+        };
         let tracks = self.tracks.iter().enumerate().map(|(index, (track, _))| {
             (
                 format!("tracks[{index}]"),
+                format!("(segment (start {}) {}", point(track.start), rest(track)),
+            )
+        });
+        let arcs = self.arcs.iter().enumerate().map(|(index, (arc, _))| {
+            (
+                format!("arcs[{index}]"),
                 format!(
-                    "(segment (start {}) (end {}) (width {}) (layer {}) (net {})",
-                    point(track.start),
-                    point(track.end),
-                    mm_text(track.width),
-                    quote(layer_text(track.layer)),
-                    quote(&track.net)
+                    "(arc (start {}) (mid {}) {}",
+                    point(arc.track.start),
+                    point(arc.mid),
+                    rest(&arc.track)
                 ),
             )
         });
@@ -978,7 +1123,7 @@ impl Plan {
                 ),
             )
         });
-        tracks.chain(vias).collect()
+        tracks.chain(arcs).chain(vias).collect()
     }
 
     /// The `CreateItems` payload, in exact nanometres: the builders take
@@ -987,16 +1132,26 @@ impl Plan {
     fn items(&self) -> Vec<prost_types::Any> {
         let vector = |(x_nm, y_nm): Point| Some(Vector2 { x_nm, y_nm });
         let square = |nm: i64| Some(Vector2 { x_nm: nm, y_nm: nm });
+        let width = |nm: i64| Some(Distance { value_nm: nm });
         let tracks = self.tracks.iter().map(|(track, code)| {
             let mut item =
                 builders::build_track(&track.net, *code, "F.Cu", 0.0, 0.0, 0.0, 0.0, 0.0);
             item.start = vector(track.start);
             item.end = vector(track.end);
-            item.width = Some(kiapi::common::types::Distance {
-                value_nm: track.width,
-            });
+            item.width = width(track.width);
             item.layer = track.layer as i32;
             pack_any(&item, TRACK)
+        });
+        let arcs = self.arcs.iter().map(|(ArcRequest { track, mid }, code)| {
+            let mut item = builders::build_track_arc(
+                &track.net, *code, "F.Cu", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            );
+            item.start = vector(track.start);
+            item.mid = vector(*mid);
+            item.end = vector(track.end);
+            item.width = width(track.width);
+            item.layer = track.layer as i32;
+            pack_any(&item, ARC)
         });
         let vias = self.vias.iter().map(|(via, code)| {
             let mut item = builders::build_via(&via.net, *code, 0.0, 0.0, 0.0, 0.0);
@@ -1018,7 +1173,7 @@ impl Plan {
             }
             pack_any(&item, VIA)
         });
-        tracks.chain(vias).collect()
+        tracks.chain(arcs).chain(vias).collect()
     }
 }
 
@@ -1026,20 +1181,9 @@ impl Plan {
 
 /// The KIID of an item KiCad handed back, when it is the kind requested.
 fn created_kiid(item: &prost_types::Any, kind: Kind) -> Option<String> {
-    let id = match kind {
-        Kind::Track if any_is(item, TRACK) => {
-            kiapi::board::types::Track::decode(item.value.as_slice())
-                .ok()?
-                .id
-        }
-        Kind::Via if any_is(item, VIA) => {
-            kiapi::board::types::Via::decode(item.value.as_slice())
-                .ok()?
-                .id
-        }
-        _ => None,
-    };
-    id.map(|id| id.value).filter(|value| !value.is_empty())
+    let item = Item::decode(item).ok()??;
+    let kiid = item.id().filter(|id| !id.is_empty())?;
+    (Kind::of(&item) == kind).then(|| kiid.to_string())
 }
 
 /// A `CreateItems` answer that did not create the batch as planned.
@@ -1114,60 +1258,55 @@ struct Stored {
 }
 
 fn stored_item(item: &prost_types::Any) -> Option<Stored> {
-    if any_is(item, TRACK) {
-        let track = kiapi::board::types::Track::decode(item.value.as_slice()).ok()?;
-        let kiid = track.id?.value;
-        let net = track.net.map(|net| net.name).unwrap_or_default();
-        let layer = BoardLayer::try_from(track.layer)
-            .ok()
-            .and_then(builders::layer_name);
-        let point =
-            |vector: Option<Vector2>| vector.map_or(Value::Null, |v| point_json((v.x_nm, v.y_nm)));
-        let report = json!({
+    let item = Item::decode(item).ok()??;
+    let kiid = item.id()?.to_string();
+    let net = item.net().to_string();
+    let layer = |id: i32| BoardLayer::try_from(id).ok().and_then(builders::layer_name);
+    let point =
+        |vector: Option<Vector2>| vector.map_or(Value::Null, |v| point_json((v.x_nm, v.y_nm)));
+    let line = |start, end, width: Option<Distance>, layer_id| {
+        json!({
             "uuid": kiid,
-            "start": point(track.start),
-            "end": point(track.end),
-            "width": track.width.map(|width| nm_to_mm(width.value_nm)),
-            "layer": layer,
+            "start": point(start),
+            "end": point(end),
+            "width": width.map(|width| nm_to_mm(width.value_nm)),
+            "layer": layer(layer_id),
             "net": net,
-        });
-        Some(Stored {
-            kiid,
-            kind: Kind::Track,
-            net,
-            report,
         })
-    } else if any_is(item, VIA) {
-        let via = kiapi::board::types::Via::decode(item.value.as_slice()).ok()?;
-        let kiid = via.id?.value;
-        let net = via.net.map(|net| net.name).unwrap_or_default();
-        let stack = via.pad_stack.as_ref();
-        let drill = stack.and_then(|stack| stack.drill.as_ref());
-        let layer = |id: i32| BoardLayer::try_from(id).ok().and_then(builders::layer_name);
-        let report = json!({
-            "uuid": kiid,
-            "position": via.position.map_or(Value::Null, |v| point_json((v.x_nm, v.y_nm))),
-            "drill": drill
-                .and_then(|drill| drill.diameter)
-                .map(|diameter| nm_to_mm(diameter.x_nm)),
-            "size": stack
-                .and_then(|stack| stack.copper_layers.first())
-                .and_then(|layer| layer.size)
-                .map(|size| nm_to_mm(size.x_nm)),
-            "net": net,
-            "via_type": ViaType::try_from(via.r#type).ok().and_then(via_type_name),
-            "start_layer": drill.and_then(|drill| layer(drill.start_layer)),
-            "end_layer": drill.and_then(|drill| layer(drill.end_layer)),
-        });
-        Some(Stored {
-            kiid,
-            kind: Kind::Via,
-            net,
-            report,
-        })
-    } else {
-        None
-    }
+    };
+    let report = match &item {
+        Item::Track(track) => line(track.start, track.end, track.width, track.layer),
+        Item::Arc(arc) => {
+            let mut report = line(arc.start, arc.end, arc.width, arc.layer);
+            report["mid"] = point(arc.mid);
+            report
+        }
+        Item::Via(via) => {
+            let stack = via.pad_stack.as_ref();
+            let drill = stack.and_then(|stack| stack.drill.as_ref());
+            json!({
+                "uuid": kiid,
+                "position": point(via.position),
+                "drill": drill
+                    .and_then(|drill| drill.diameter)
+                    .map(|diameter| nm_to_mm(diameter.x_nm)),
+                "size": stack
+                    .and_then(|stack| stack.copper_layers.first())
+                    .and_then(|layer| layer.size)
+                    .map(|size| nm_to_mm(size.x_nm)),
+                "net": net,
+                "via_type": ViaType::try_from(via.r#type).ok().and_then(via_type_name),
+                "start_layer": drill.and_then(|drill| layer(drill.start_layer)),
+                "end_layer": drill.and_then(|drill| layer(drill.end_layer)),
+            })
+        }
+    };
+    Some(Stored {
+        kind: Kind::of(&item),
+        kiid,
+        net,
+        report,
+    })
 }
 
 /// The read-back of every created item, in request order, or why it does
@@ -1182,7 +1321,7 @@ fn read_back(
     for item in items {
         let stored = stored_item(item).ok_or_else(|| {
             format!(
-                "KiCad read back an item that is not a readable track or via ({})",
+                "KiCad read back an item that is not a readable track, arc or via ({})",
                 item.type_url
             )
         })?;
@@ -1210,7 +1349,7 @@ fn read_back(
             })?;
             if stored.kind != request.kind {
                 return Err(format!(
-                    "{} ({kiid}) reads back as a {}, not a {}",
+                    "{} ({kiid}) reads back as {}, not {}",
                     request.label,
                     stored.kind.noun(),
                     request.kind.noun()
@@ -1250,14 +1389,14 @@ fn no_kept_plan() -> CallToolResult {
         ToolErrorKind::InvalidArgument {
             field: "expected_plan_revision".to_string(),
             reason: format!(
-                "names no plan this server keeps: tracks and vias were omitted, and only the \
+                "names no plan this server keeps: tracks, arcs and vias were omitted, and only the \
                  last {KEPT_PLANS} dry runs of this server process are kept"
             ),
         },
         "apply_copper has no dry-run plan with that revision: the server may have restarted, \
          the plan may have given way to newer dry runs, or the dry run went to another server \
-         process. Nothing was sent to KiCad; send tracks and vias with the revision, or dry-run \
-         again.",
+         process. Nothing was sent to KiCad; send tracks, arcs and vias with the revision, or \
+         dry-run again.",
     )
 }
 
@@ -1288,7 +1427,7 @@ fn uncertain(board_path: &Path, reason: String, kiids: &[String]) -> CallToolRes
         format!(
             "apply_copper could not confirm what the board KiCad holds now contains: {reason}. \
              Do not repeat the call: inspect those UUIDs on the live board (query_traces, \
-             query_vias), remove or keep them, then dry-run again."
+             query_vias, and query_pcb_items for arcs), remove or keep them, then dry-run again."
         ),
     )
 }
@@ -1300,7 +1439,7 @@ fn conflicts_refused(check: &PlannedCheck) -> CallToolResult {
     let more = reasons.len().saturating_sub(LISTED_FAULTS);
     let message = format!(
         "apply_copper refused: {count} copper conflict{plural}: {listed}{more}. Nothing was \
-         written. KiCad can store a track or via that touches a pad on the pad's net, and copper \
+         written. KiCad can store an item that touches a pad on the pad's net, and copper \
          of two nets that touch is one short. Move those items clear, or pass \
          allow_copper_conflicts: true to apply anyway and remove that copper next.",
         count = reasons.len(),
@@ -1507,8 +1646,8 @@ struct OpenNets {
 /// `ignored_checks` tells, and stops recording at its limit.
 ///
 /// A pad keeps its net, so a gap between two pads is always on the right one.
-/// Where items of the plan on two nets touch, a via or track with no pad can
-/// move away with its gap; an apply finds that and removes the batch.
+/// Where items of the plan on two nets touch, a via, track or arc with no pad
+/// can move away with its gap; an apply finds that and removes the batch.
 fn open_nets(report: &cli::DrcReport, plan: &Plan, text: &str) -> OpenNets {
     const CHECK: &str = "unconnected_items";
     let unknown = |reason: &str| OpenNets {
@@ -1661,9 +1800,7 @@ async fn handle_apply_copper(
     }
     let kept = ctx.get_or_init_extension::<KeptPlans>();
     let (request, live_path) = match expected.as_deref() {
-        Some(revision)
-            if !dry_run && args.get("tracks").is_none() && args.get("vias").is_none() =>
-        {
+        Some(revision) if !dry_run && PLAN_FIELDS.iter().all(|key| args.get(*key).is_none()) => {
             let Some(plan) = kept.get(revision) else {
                 return Ok(no_kept_plan());
             };
@@ -1863,15 +2000,23 @@ fn apply_checked(
         return Ok(remove_batch(client, document, board_path, &kiids, moved));
     }
 
-    let (tracks, vias): (Vec<&Stored>, Vec<&Stored>) =
-        stored.iter().partition(|stored| stored.kind == Kind::Track);
+    let of = |kind| {
+        stored
+            .iter()
+            .filter(|stored| stored.kind == kind)
+            .map(|stored| &stored.report)
+            .collect::<Vec<_>>()
+    };
+    let (tracks, arcs, vias) = (of(Kind::Track), of(Kind::Arc), of(Kind::Via));
     let mut answer = json!({
         "dry_run": false,
         "plan_revision": revision,
         "track_count": tracks.len(),
+        "arc_count": arcs.len(),
         "via_count": vias.len(),
-        "tracks": tracks.iter().map(|stored| &stored.report).collect::<Vec<_>>(),
-        "vias": vias.iter().map(|stored| &stored.report).collect::<Vec<_>>(),
+        "tracks": tracks,
+        "arcs": arcs,
+        "vias": vias,
         "source": "ipc_readback",
         "undo": format!(
             "One KiCad undo step ('{UNDO_DESCRIPTION}') removes the whole batch. The board \
@@ -2103,6 +2248,19 @@ mod plan_tests {
 
     fn fields(faults: &[Fault]) -> Vec<&str> {
         faults.iter().map(|fault| fault.field.as_str()).collect()
+    }
+
+    /// A NET_C arc 0.25 mm wide.
+    fn arc(start: (f64, f64), mid: (f64, f64), end: (f64, f64), layer: &str) -> Value {
+        let mut item = track(start, end, 0.25, layer, "NET_C");
+        item["mid"] = json!({ "x": mid.0, "y": mid.1 });
+        item
+    }
+
+    /// The four-layer board's NET_C arc on F.Cu, `37d64abc`
+    /// (`tests/fixtures/issue_96_layers_ipc.README.md`).
+    fn recorded_arc() -> Value {
+        arc((153.5, 91.0), (155.0, 90.0), (156.5, 91.0), "F.Cu")
     }
 
     fn plan_of(args: &Value) -> Plan {
@@ -2500,6 +2658,74 @@ mod plan_tests {
         );
     }
 
+    /// Three points on one line, two of them the same, or a full circle's have
+    /// no arc through them; the points are judged as they are sent, rounded to
+    /// the nanometre.
+    #[test]
+    fn an_arc_needs_three_points_off_one_line() {
+        let faults_of = |mid, end| {
+            let args = json!({ "arcs": [arc((1.0, 2.0), mid, end, "F.Cu")] });
+            parse_request(&args).err().unwrap_or_default()
+        };
+        assert_eq!(faults_of((2.0, 2.000001), (3.0, 2.0)), []);
+        for (mid, end, field) in [
+            ((2.0, 2.0), (3.0, 2.0), "arcs[0].mid"),
+            ((2.0, 2.0000004), (3.0, 2.0), "arcs[0].mid"),
+            ((1.0, 2.0), (3.0, 4.0), "arcs[0].mid"),
+            ((3.0, 4.0), (3.0, 4.0), "arcs[0].mid"),
+            ((2.0, 3.0), (1.0, 2.0), "arcs[0].end"),
+        ] {
+            assert_eq!(fields(&faults_of(mid, end)), [field], "{mid:?} {end:?}");
+        }
+    }
+
+    /// The rest of an arc is checked as a track is, on its own and against the
+    /// board.
+    #[test]
+    fn an_arcs_width_layer_and_net_are_checked_as_a_tracks_are() {
+        let mut bad = arc((1.0, 2.0), (2.0, 3.0), (3.0, 2.0), "F.SilkS");
+        bad["width"] = json!(0);
+        bad["net"] = json!("");
+        bad["mid"] = json!(7);
+        let faults = parse_request(&json!({ "arcs": [bad] })).unwrap_err();
+        assert_eq!(
+            fields(&faults),
+            [
+                "arcs[0].width",
+                "arcs[0].layer",
+                "arcs[0].net",
+                "arcs[0].mid"
+            ]
+        );
+        let mut elsewhere = arc((1.0, 2.0), (2.0, 3.0), (3.0, 2.0), "In1.Cu");
+        elsewhere["net"] = json!("NET_Z");
+        let request = parse_request(&json!({ "arcs": [elsewhere] })).unwrap();
+        let faults = resolve(&request, &nets(), &enabled()).unwrap_err();
+        assert_eq!(fields(&faults), ["arcs[0].layer", "arcs[0].net"]);
+    }
+
+    /// An arc is sent as KiCad 10.0.8 itself holds the recorded one, but for
+    /// the KIID, which KiCad gives.
+    #[test]
+    fn an_arc_is_sent_as_kicad_holds_its_own() {
+        const ARCS: &[u8] =
+            include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_arcs.ipc.bin");
+        let decoded = |item: &prost_types::Any| {
+            kiapi::board::types::Arc::decode(item.value.as_slice()).unwrap()
+        };
+        let sent = decoded(&plan_of(&json!({ "arcs": [recorded_arc()] })).items()[0]);
+        let recorded = kiapi::common::commands::GetItemsResponse::decode(ARCS).unwrap();
+        let held = recorded
+            .items
+            .iter()
+            .map(decoded)
+            .find(|held| held.start == sent.start)
+            .expect("KiCad holds an arc there");
+        assert_eq!((sent.mid, sent.end), (held.mid, held.end));
+        assert_eq!((sent.width, sent.layer), (held.width, held.layer));
+        assert_eq!(sent.net.unwrap().name, held.net.unwrap().name);
+    }
+
     /// What is sent for a blind via is what KiCad 10.0.8 itself holds for
     /// the two on the four-layer board: the type, the drill's ends, front
     /// first, and the one copper entry on F.Cu.
@@ -2735,6 +2961,12 @@ mod plan_tests {
         let mut larger = batch();
         larger["vias"][0]["size"] = json!(0.8);
         assert_ne!(base, revision_of(&larger, &nets(), &enabled()));
+        let mut bent = batch();
+        bent["arcs"] = json!([recorded_arc()]);
+        let with_arc = revision_of(&bent, &nets(), &enabled());
+        assert_ne!(base, with_arc);
+        bent["arcs"][0]["mid"]["y"] = json!(90.000001);
+        assert_ne!(with_arc, revision_of(&bent, &nets(), &enabled()));
 
         let plan = plan_of(&batch());
         assert_ne!(
@@ -2900,6 +3132,29 @@ mod plan_tests {
         );
         assert!(candidate_text("(kicad_pcb", &plan).is_none());
     }
+
+    /// The recorded arc, planned again on the board that holds it, is the node
+    /// KiCad wrote for it, but for the UUID.
+    #[test]
+    fn the_copy_holds_an_arc_as_kicad_writes_it() {
+        const HELD: &str = "37d64abc-9509-4951-b192-03a717da9b67";
+        let plan = plan_of(&json!({ "arcs": [recorded_arc()] }));
+        let board =
+            include_str!("../../../copperpour-core/tests/fixtures/issue_96_layers.kicad_pcb");
+        let (text, planned) = candidate_text(board, &plan).unwrap();
+        let (uuid, label) = planned.iter().next().unwrap();
+        assert_eq!(label, "arcs[0]");
+        let copy = copperpour_sexp::parse_sexp(&text.replace(uuid.as_str(), HELD)).unwrap();
+        let arcs: Vec<_> = copy
+            .children()
+            .unwrap()
+            .iter()
+            .filter(|node| node.head() == Some("arc"))
+            .filter(|node| node.find_str("uuid") == Some(HELD))
+            .collect();
+        assert_eq!(arcs.len(), 2, "{text}");
+        assert_eq!(arcs[0], arcs[1]);
+    }
 }
 
 /// `apply_copper` through served `tools/call`, against a KiCad double that
@@ -2912,6 +3167,7 @@ mod served_tests {
     use crate::mcp::handler::McpHandler;
     use crate::test_support::MockIpcServer;
     use crate::tools::pcb_board::board_mock::board_document;
+    use crate::tools::pcb_routing_items::Item;
     use copperpour_ipc::builders::{any_is, any_type_name, pack_any};
     use copperpour_ipc::client::GET_ITEMS_BY_ID_NONE_FOUND;
     use copperpour_ipc::proto::kiapi;
@@ -2945,6 +3201,10 @@ mod served_tests {
         include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_arcs.ipc.bin");
     const PRESENCE: &[u8] =
         include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_presence.ipc.bin");
+    /// The four-layer board's arcs (`issue_96_layers_ipc.README.md`): how
+    /// KiCad holds [`A1`] once it is created.
+    const HELD_ARCS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_arcs.ipc.bin");
     const OUTLINES: [(kiapi::board::types::BoardLayer, &[u8]); 2] = [
         (
             kiapi::board::types::BoardLayer::BlFCu,
@@ -2995,6 +3255,8 @@ mod served_tests {
     const V1: &str = "97fb9c73-15ec-4507-bd0d-27f94c7eb709";
     const T2: &str = "e0932d42-fcee-4f81-893e-ef4682d0809b";
     const V2: &str = "e13233db-0e62-41e4-848f-0368fd3948ee";
+    /// The KIID KiCad recorded for the arc [`a1`] asks for.
+    const A1: &str = "37d64abc-9509-4951-b192-03a717da9b67";
 
     /// Departures from the recorded KiCad, one per failure path.
     #[derive(Clone, Copy, Default)]
@@ -3068,34 +3330,27 @@ mod served_tests {
         }
     }
 
-    /// A track's ends or a via's position, in nm: how the double matches a
-    /// requested item to the one KiCad created for it.
+    fn routed(item: &prost_types::Any) -> Item {
+        Item::decode(item).unwrap().expect("a track, arc or via")
+    }
+
+    /// A track's ends, an arc's three points or a via's position, in nm: how
+    /// the double matches a requested item to the one KiCad created for it.
     fn place(item: &prost_types::Any) -> Option<Vec<i64>> {
-        if any_is(item, "kiapi.board.types.Track") {
-            let track = kiapi::board::types::Track::decode(item.value.as_slice()).ok()?;
-            let (start, end) = (track.start?, track.end?);
-            Some(vec![start.x_nm, start.y_nm, end.x_nm, end.y_nm])
-        } else if any_is(item, "kiapi.board.types.Via") {
-            let position = kiapi::board::types::Via::decode(item.value.as_slice())
-                .ok()?
-                .position?;
-            Some(vec![position.x_nm, position.y_nm])
-        } else {
-            None
-        }
+        let points = match routed(item) {
+            Item::Track(track) => vec![track.start?, track.end?],
+            Item::Arc(arc) => vec![arc.start?, arc.mid?, arc.end?],
+            Item::Via(via) => vec![via.position?],
+        };
+        Some(points.iter().flat_map(|at| [at.x_nm, at.y_nm]).collect())
     }
 
     fn kiid(item: &prost_types::Any) -> String {
-        let id = if any_is(item, "kiapi.board.types.Track") {
-            kiapi::board::types::Track::decode(item.value.as_slice())
-                .unwrap()
-                .id
-        } else {
-            kiapi::board::types::Via::decode(item.value.as_slice())
-                .unwrap()
-                .id
-        };
-        id.unwrap().value
+        routed(item).id().unwrap().to_string()
+    }
+
+    fn held_arcs() -> Vec<prost_types::Any> {
+        command::GetItemsResponse::decode(HELD_ARCS).unwrap().items
     }
 
     /// The document a board command names, for the commands that name one.
@@ -3364,7 +3619,20 @@ mod served_tests {
             )),
             "CreateItems" => {
                 let asked = command::CreateItems::decode(command.value.as_slice()).unwrap();
-                let kicad = command::CreateItemsResponse::decode(CREATED).unwrap();
+                let mut kicad = command::CreateItemsResponse::decode(CREATED).unwrap();
+                kicad
+                    .created_items
+                    .extend(
+                        held_arcs()
+                            .into_iter()
+                            .map(|arc| command::ItemCreationResult {
+                                status: Some(command::ItemStatus {
+                                    code: command::ItemStatusCode::IscOk as i32,
+                                    error_message: String::new(),
+                                }),
+                                item: Some(arc),
+                            }),
+                    );
                 let mut results = Vec::new();
                 let mut via_seen = false;
                 for item in &asked.items {
@@ -3447,7 +3715,8 @@ mod served_tests {
                     return reply(code, error, None);
                 }
                 let asked = command::GetItemsById::decode(command.value.as_slice()).unwrap();
-                let kicad = command::GetItemsResponse::decode(READ_BACK).unwrap();
+                let mut kicad = command::GetItemsResponse::decode(READ_BACK).unwrap();
+                kicad.items.extend(held_arcs());
                 let items: Vec<_> = asked
                     .items
                     .iter()
@@ -3688,6 +3957,14 @@ mod served_tests {
 
     fn v2() -> Value {
         json!({ "position": { "x": 109.175, "y": 95 }, "drill": 0.3, "size": 0.6, "net": "NET_D" })
+    }
+
+    /// The arc KiCad recorded as [`A1`], clear of other nets' copper here.
+    fn a1() -> Value {
+        json!({
+            "start": { "x": 153.5, "y": 91 }, "mid": { "x": 155, "y": 90 },
+            "end": { "x": 156.5, "y": 91 }, "width": 0.25, "layer": "F.Cu", "net": "NET_C"
+        })
     }
 
     /// T1 and V1: clear of other nets' copper.
@@ -4039,7 +4316,7 @@ mod served_tests {
         kicad.assert_untouched();
     }
 
-    /// An apply that omits tracks and vias, by the revision alone.
+    /// An apply that omits tracks, arcs and vias, by the revision alone.
     fn by_revision(revision: &str) -> Value {
         json!({ "dry_run": false, "expected_plan_revision": revision })
     }
@@ -4056,7 +4333,7 @@ mod served_tests {
             .await;
         assert!(is_error, "{answer}");
         assert_eq!(answer["error"]["field"], "tracks", "{answer}");
-        for (key, item) in [("tracks", t1()), ("vias", v1())] {
+        for (key, item) in [("tracks", t1()), ("arcs", a1()), ("vias", v1())] {
             let mut one_array = by_revision(&revision);
             one_array[key] = json!([item]);
             let (is_error, answer) = kicad.call(one_array).await;
@@ -4092,7 +4369,8 @@ mod served_tests {
         let message = answer["message"].as_str().unwrap();
         assert!(
             message.contains("no dry-run plan with that revision")
-                && message.contains("send tracks and vias with the revision, or dry-run again"),
+                && message
+                    .contains("send tracks, arcs and vias with the revision, or dry-run again"),
             "{message}"
         );
         assert!(kicad.sent().is_empty(), "{:?}", kicad.sent());
@@ -4202,6 +4480,63 @@ mod served_tests {
         let stack = via.pad_stack.unwrap();
         assert_eq!(stack.drill.unwrap().diameter, nm(300_000, 300_000));
         assert_eq!(stack.copper_layers[0].size, nm(600_000, 600_000));
+    }
+
+    #[tokio::test]
+    async fn an_arc_is_created_between_the_tracks_and_the_vias_and_read_back() {
+        let kicad = kicad().await;
+        let batch = json!({ "tracks": [t1()], "arcs": [a1()], "vias": [v1()] });
+        let (is_error, plan) = kicad.call(batch.clone()).await;
+        assert!(!is_error, "{plan}");
+        assert_eq!(plan["arc_count"], 1);
+        assert_eq!(plan["arcs"][0]["mid"], json!({ "x": 155.0, "y": 90.0 }));
+        assert_eq!(plan["arcs"][0]["net"], "NET_C");
+        assert_eq!(plan["copper_check"]["status"], "clear", "{plan:#}");
+        kicad.assert_untouched();
+
+        let (is_error, answer) = kicad.apply(&batch).await;
+        assert!(!is_error, "{answer}");
+        assert_eq!(answer["arc_count"], 1);
+        assert_eq!(
+            answer["arcs"],
+            json!([{
+                "uuid": A1,
+                "start": { "x": 153.5, "y": 91.0 },
+                "mid": { "x": 155.0, "y": 90.0 },
+                "end": { "x": 156.5, "y": 91.0 },
+                "width": 0.25,
+                "layer": "F.Cu",
+                "net": "NET_C",
+            }])
+        );
+        assert_eq!(
+            kicad.on_board(),
+            BTreeSet::from([T1, A1, V1].map(String::from))
+        );
+        let sent = kicad.board.lock().unwrap().created[0].items.clone();
+        let kinds: Vec<&str> = sent.iter().map(|item| routed(item).kind()).collect();
+        assert_eq!(kinds, ["track", "arc", "via"]);
+    }
+
+    /// The arc bends into R1 pad 1 (NET_A) between ends that stay clear of it,
+    /// as the straight track between them does.
+    #[tokio::test]
+    async fn an_arc_is_tested_along_its_curve() {
+        let kicad = kicad().await;
+        let mut arc = t1();
+        arc["start"] = json!({ "x": 107.675, "y": 96 });
+        arc["end"] = json!({ "x": 110.675, "y": 96 });
+        let straight = arc.clone();
+        arc["mid"] = json!({ "x": 109.175, "y": 95 });
+        let (is_error, answer) = kicad
+            .call(json!({ "tracks": [straight], "arcs": [arc] }))
+            .await;
+        assert!(!is_error, "{answer}");
+        let conflicts = answer["copper_check"]["conflicts"].as_array().unwrap();
+        assert_eq!(conflicts.len(), 1, "{answer:#}");
+        assert_eq!(conflicts[0]["planned"], "arcs[0]");
+        assert_eq!(conflicts[0]["planned_kind"], "arc");
+        assert_eq!(conflicts[0]["item_uuid"], json!(pad_kiid("R1", "1")));
     }
 
     #[tokio::test]
@@ -4402,6 +4737,27 @@ mod served_tests {
             "{reason}"
         );
         assert_eq!(kicad.count("DeleteItems"), 0);
+    }
+
+    #[tokio::test]
+    async fn an_uncertain_arc_is_named_with_the_tool_that_finds_it() {
+        let kicad = kicad_with(Quirks {
+            omit_from_read_back: Some(A1),
+            ..Default::default()
+        })
+        .await;
+        let (is_error, answer) = kicad.apply(&json!({ "arcs": [a1()] })).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "mutation_outcome_uncertain");
+        let reason = answer["error"]["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("arcs[0]") && reason.contains(A1),
+            "{reason}"
+        );
+        assert!(
+            answer.to_string().contains("query_pcb_items for arcs"),
+            "{answer}"
+        );
     }
 
     #[tokio::test]
@@ -4662,6 +5018,26 @@ mod served_tests {
             "{drc:#}"
         );
         assert_eq!(drc["open_nets_complete"], true, "{drc:#}");
+    }
+
+    /// A net the plan has only an arc on is one of the plan's nets.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_net_with_only_a_planned_arc_is_listed_as_open() {
+        let mut batch = checked_batch();
+        batch["arcs"] = json!([{
+            "start": { "x": 125, "y": 100 }, "mid": { "x": 126.5, "y": 100.5 },
+            "end": { "x": 128, "y": 100 }, "width": 0.25, "layer": "F.Cu", "net": "NET_C"
+        }]);
+        let drc = drc_answering(batch, PLANNED_DRC).await;
+        assert_eq!(
+            drc["open_nets"],
+            json!([
+                { "net": "NET_C", "unconnected_count": 2 },
+                { "net": "NET_D", "unconnected_count": 2 },
+            ]),
+            "{drc:#}"
+        );
     }
 
     /// A NET_D track that ends on the board's NET_C stub, which KiCad moves onto
