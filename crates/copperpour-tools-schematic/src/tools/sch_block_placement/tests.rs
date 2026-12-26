@@ -321,7 +321,14 @@ async fn preview_carries_the_moved_connectors_no_connect() {
         0,
     )
     .unwrap();
-    let candidate = candidate::build(&sheet.tree, &inventory, &topology, &changes).unwrap();
+    let candidate = candidate::build(
+        &sheet.tree,
+        &inventory,
+        &topology,
+        &changes,
+        Default::default(),
+    )
+    .unwrap();
     let moved = candidate.find("no_connect").unwrap();
     assert_eq!(moved.find_str("uuid"), Some(marker));
     let at = moved.find("at").unwrap();
@@ -2836,7 +2843,7 @@ async fn feedback_uses_the_other_lane_when_a_fixed_note_blocks_its_lane() {
     let result = sheet.serve(request).await;
     assert_eq!(result["status"], "improved", "{result}");
     assert!(pose(&result).1 < center, "{result}");
-    let score = super::super::sch_layout_score::measure;
+    let score = |tree| super::super::sch_layout_score::measure(tree, Default::default());
     let replay = sheet.replay(&result["plan"]);
     assert_eq!(
         score(&replay).added_wire_hazard(&score(&sheet.tree)),
@@ -3046,7 +3053,14 @@ fn custom_rail_route_refuses_to_pick_up_an_unrelated_label() {
     let changes = (0..MAX_TRIALS)
         .find_map(|trial| {
             let changes = place(anchor, &inventory, &topology, &members, &request, trial).ok()?;
-            candidate::build(&sheet.tree, &inventory, &topology, &changes).ok()?;
+            candidate::build(
+                &sheet.tree,
+                &inventory,
+                &topology,
+                &changes,
+                Default::default(),
+            )
+            .ok()?;
             Some(changes)
         })
         .expect("at least one baseline trial can route");
@@ -3072,7 +3086,8 @@ fn custom_rail_route_refuses_to_pick_up_an_unrelated_label() {
     let inventory = Inventory::new(&tree).unwrap();
     let labels = extract_labels(&tree);
     let topology = topology::Topology::new(&tree, &inventory, &labels);
-    let error = candidate::build(&tree, &inventory, &topology, &changes).unwrap_err();
+    let error =
+        candidate::build(&tree, &inventory, &topology, &changes, Default::default()).unwrap_err();
     assert!(
         error.contains("local rail route would join label DO_NOT_JOIN"),
         "{error}"
@@ -3144,12 +3159,12 @@ fn the_preservation_gate_requires_the_removal_uuid_even_on_a_good_drawing() {
     let sheet = Sheet::fixture("opamp_stage");
     let args = sheet.opamp();
     let request = Request::parse(&args).unwrap();
-    let (_, status, reasons, _, plan) = preview(&sheet.tree, &request).unwrap();
+    let (_, status, reasons, _, plan) = preview(&sheet.tree, &request, Default::default()).unwrap();
     assert_eq!(status, "improved", "{reasons:?}");
     let after = sheet.replay(&plan);
     let removed = vec![sheet.id("#PWR06")["uuid"].as_str().unwrap().to_owned()];
-    assert!(accept_candidate(&sheet.tree, &after, &removed).is_ok());
-    let Err(reasons) = accept_candidate(&sheet.tree, &after, &[]) else {
+    assert!(accept_candidate(&sheet.tree, &after, &removed, Default::default()).is_ok());
+    let Err(reasons) = accept_candidate(&sheet.tree, &after, &[], Default::default()) else {
         panic!("the same candidate passed without declaring the removed supply");
     };
     assert!(
@@ -3162,8 +3177,12 @@ fn the_preservation_gate_requires_the_removal_uuid_even_on_a_good_drawing() {
 fn the_preservation_gate_rejects_a_severed_bypass_even_with_the_correct_removal_uuid() {
     let sheet = Sheet::fixture("opamp_stage");
     let args = sheet.opamp();
-    let (_, status, reasons, _, plan) =
-        preview(&sheet.tree, &Request::parse(&args).unwrap()).unwrap();
+    let (_, status, reasons, _, plan) = preview(
+        &sheet.tree,
+        &Request::parse(&args).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
     assert_eq!(status, "improved", "{reasons:?}");
     let mut after = sheet.replay(&plan);
     let inventory = Inventory::new(&after).unwrap();
@@ -3187,7 +3206,7 @@ fn the_preservation_gate_rejects_a_severed_bypass_even_with_the_correct_removal_
     items.retain(|node| node.find_str("uuid") != Some(&branch));
     let removed: Vec<String> =
         serde_json::from_value(plan["removed_power_symbol_uuids"].clone()).unwrap();
-    let Err(blockers) = accept_candidate(&sheet.tree, &after, &removed) else {
+    let Err(blockers) = accept_candidate(&sheet.tree, &after, &removed, Default::default()) else {
         panic!("the preview accepted a severed supply branch");
     };
     assert!(

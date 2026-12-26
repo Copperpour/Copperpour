@@ -46,9 +46,12 @@ async fn only_preview_comparison_excludes_mandatory_lead_length() {
         .unwrap()
         .remove("wire_hazard_locations");
     assert!(locations.is_some(), "{baseline}");
-    let shared = super::compare_layout(&tree, Some(&tree), &[], [&all; 2]).json();
+    // Nor does a preview's comparison say which text ratios it was given.
+    baseline.as_object_mut().unwrap().remove("text_ratios");
+    let ratios = Default::default();
+    let shared = super::compare_layout(&tree, Some(&tree), &[], [&all; 2], ratios).json();
     assert_eq!(shared, baseline);
-    let preview = super::compare_layout(&tree, Some(&tree), &[], [&all, &omitted]).json();
+    let preview = super::compare_layout(&tree, Some(&tree), &[], [&all, &omitted], ratios).json();
     let mut expected = baseline;
     expected["score"]["wire_length_mm"] = json!(495.30);
     expected["delta"]["wire_length_mm"] = json!(-2.54);

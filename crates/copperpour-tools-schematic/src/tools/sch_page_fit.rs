@@ -1307,6 +1307,10 @@ impl SheetBounds {
         Ok(Self { area: area?, plot })
     }
 
+    pub fn label_ratios(&self) -> LabelRatios {
+        self.plot.label_ratios
+    }
+
     pub fn item(
         &self,
         node: &SexpNode,
@@ -1327,18 +1331,6 @@ impl SheetBounds {
             (f64::INFINITY, f64::INFINITY),
             (f64::INFINITY, f64::INFINITY),
         );
-        // The preview compares labels with notes at the default ratios.
-        let (ratios, default) = (self.plot.label_ratios, LabelRatios::default());
-        let moved = ratios.text_offset != default.text_offset;
-        let respaced = match kind {
-            "global_label" => ratios != default,
-            "label" | "hierarchical_label" => moved,
-            "sheet" => moved && node.find("pin").is_some(),
-            _ => false,
-        };
-        if respaced {
-            return Err("project_label_ratios_not_measured");
-        }
         let measured = measure_layout_item(node, kind, library, frame, title, &self.plot);
         if let Some(reason) = measured.missing.first() {
             return Err(reason);

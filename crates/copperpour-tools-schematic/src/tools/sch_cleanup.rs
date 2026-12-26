@@ -8,6 +8,7 @@ use super::sch_connectivity::{
 };
 use super::sch_layout_score::{self, Score, collinear_overlap};
 use super::sch_pin_contacts::{WireChain, touches, touches_interior, wire_chains};
+use super::sch_project_text::{disclose_assumed_ratios, saved_label_ratios};
 use super::sch_wiring::{
     RouteGuard, apply_no_connect_carries, library_power_clearance_reason, ordered_route_paths,
     plan_drawn_no_connect_carry, route_paths, select_power_symbol_rotation,
@@ -24,6 +25,7 @@ use copperpour_sexp::schematic::{
     Label, LabelKind, SymbolInstance, Wire, extract_all_net_labels, extract_buses,
     extract_sheet_pins, extract_wires, parse_at, pin_outward_direction,
 };
+use copperpour_sexp::text_bounds::LabelRatios;
 use copperpour_sexp::writer::find_direct_child_blocks;
 use copperpour_sexp::{DocumentRevision, SexpEdit, SexpNode, apply_edits, parse_sexp};
 use serde_json::{Value, json};
@@ -106,9 +108,17 @@ fn plan_cleanup(args: &Value, step_limit: usize) -> anyhow::Result<CallToolResul
         Ok(sheet) => sheet,
         Err(refusal) => return Ok(refusal),
     };
-    let Some((steps, skipped, _)) =
-        plan_with_candidate(&source, &sheet, region, &movable, step_limit, |_, _| {})?
-    else {
+    let (ratios, text_ratios) = saved_label_ratios(&path);
+    let planned = plan_with_candidate(
+        &source,
+        &sheet,
+        region,
+        &movable,
+        step_limit,
+        ratios,
+        |_, _| {},
+    )?;
+    let Some((steps, skipped, _)) = planned else {
         let reason = format!("the region still has cleanup steps after {step_limit} edits");
         return Ok(CallToolResult::error_kind(
             ToolErrorKind::PlanBlocked {
@@ -120,13 +130,24 @@ fn plan_cleanup(args: &Value, step_limit: usize) -> anyhow::Result<CallToolResul
             ),
         ));
     };
-    Ok(CallToolResult::json(&json!({
+    let mut body = json!({
         "schematic": path,
         "source": "saved_schematic",
-        "revision": DocumentRevision::of(&source).to_string(),
+        "revision": plan_revision(DocumentRevision::of(&source).to_string(), ratios),
         "steps": steps,
         "skipped": skipped,
-    })))
+    });
+    disclose_assumed_ratios(&mut body, &text_ratios);
+    Ok(CallToolResult::json(&body))
+}
+
+/// What a plan was made for: the saved sheet's revision and, unless they are
+/// KiCad's defaults, the project's text ratios.
+fn plan_revision(sheet: String, ratios: LabelRatios) -> String {
+    if ratios == LabelRatios::default() {
+        return sheet;
+    }
+    format!("{sheet}@{}/{}", ratios.text_offset, ratios.label_size)
 }
 
 struct Sheet<'a> {
@@ -351,8 +372,13 @@ fn location(node: &SexpNode) -> Point {
     (x, y)
 }
 
-fn check_clearance(before: &SexpNode, after: &SexpNode, changed: &[&str]) -> Result<(), String> {
-    let report = added_clearance_findings(before, after, changed);
+fn check_clearance(
+    before: &SexpNode,
+    after: &SexpNode,
+    changed: &[&str],
+    ratios: LabelRatios,
+) -> Result<(), String> {
+    let report = added_clearance_findings(before, after, changed, ratios);
     if !report.bounds_unresolved.is_empty() {
         return Err(format!(
             "cannot check clearance for {}",
@@ -483,6 +509,7 @@ struct Planner<'a> {
     sheet: &'a Sheet<'a>,
     index: &'a ConnectivityIndex<'a>,
     score: Score,
+    ratios: LabelRatios,
     region: Region,
 }
 
@@ -598,7 +625,7 @@ impl Planner<'_> {
             .chain(&new_wires)
             .map(String::as_str)
             .collect::<Vec<_>>();
-        if let Err(reason) = check_clearance(self.sheet.tree, &tree, &changed) {
+        if let Err(reason) = check_clearance(self.sheet.tree, &tree, &changed, self.ratios) {
             return Ok(Err(reason));
         }
         let length_after = path_length(route);
@@ -609,13 +636,13 @@ impl Planner<'_> {
         }
         if length_after >= length_before
             && edit.removed_power.is_none()
-            && added_clearance_findings(&tree, self.sheet.tree, &changed)
+            && added_clearance_findings(&tree, self.sheet.tree, &changed, self.ratios)
                 .findings
                 .is_empty()
         {
             return Ok(Err("the run would not improve".into()));
         }
-        let candidate_score = sch_layout_score::measure(&tree);
+        let candidate_score = sch_layout_score::measure(&tree, self.ratios);
         if let Some(hazard) = candidate_score.added_wire_hazard(&self.score) {
             return Ok(Err(format!("would add a layout finding: {hazard}")));
         }
@@ -792,7 +819,8 @@ impl Planner<'_> {
                 }
                 Ok(())
             };
-        for (bend, path) in ordered_route_paths(self.sheet.tree, rounded(a.at), rounded(b.at)) {
+        let (from, to) = (rounded(a.at), rounded(b.at));
+        for (bend, path) in ordered_route_paths(self.sheet.tree, from, to, self.ratios) {
             consider(Edit::new(self.sheet, &run.indices), bend, &path, &run.ends)?;
         }
         for (moving, fixed) in [(a, b), (b, a)] {
@@ -1080,6 +1108,7 @@ impl Planner<'_> {
                 &candidate,
                 uuid,
                 tip,
+                self.ratios,
             ))
         })?;
         edit.symbols.push((uuid.to_owned(), origin, angle));
@@ -1374,6 +1403,7 @@ fn plan_with_candidate(
     region: Region,
     movable: &BTreeSet<String>,
     step_limit: usize,
+    ratios: LabelRatios,
     mut check_route: impl FnMut(&str, &RouteGuard),
 ) -> anyhow::Result<Option<Plan>> {
     let mut allocated = initial
@@ -1417,7 +1447,8 @@ fn plan_with_candidate(
             source: &current,
             sheet,
             index: &index,
-            score: sch_layout_score::measure(sheet.tree),
+            score: sch_layout_score::measure(sheet.tree, ratios),
+            ratios,
             region,
         };
         let runs = sheet.chains(&index);

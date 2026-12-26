@@ -764,7 +764,8 @@ async fn block_order_improves_reversed_chain_without_writing() {
     assert_eq!((after.len(), round6(length(&after))), (31, 215.9));
     for tree in [&sheet.tree, &replayed] {
         let wires = extract_wires(tree);
-        let (overlaps, _, unresolved) = overlap_findings(tree, &wires, OVERLAP_TOLERANCE);
+        let (overlaps, _, unresolved) =
+            overlap_findings(tree, &wires, OVERLAP_TOLERANCE, Default::default());
         assert_eq!((overlaps, unresolved), (vec![], vec![]));
         let (contacts, _) = pin_contact_findings(tree, &wires, MIN_WIRE).unwrap();
         assert_eq!(contacts, Vec::<Value>::new());
@@ -967,6 +968,34 @@ async fn block_order_refuses_a_route_through_a_foreign_label() {
         &report,
         &format!(
             "U1 to U2: foreign_joins: label F at (107.95, 88.9) on net F; retained attachments: {attachments}"
+        ),
+    );
+}
+
+#[tokio::test]
+async fn block_order_keeps_clear_of_labels_at_the_projects_ratios() {
+    let sheet = checked_two_blocks();
+    let args = request(&sheet);
+    // At KiCad's default offset its text stays below the new U1-to-U2 lane. At
+    // 2.0 the text is on the lane.
+    let label = copperpour_sexp::schematic::format_net_label("F", 107.95, 92.71, 0.0);
+    let mut tree = sheet.tree.clone();
+    let SexpNode::List(items) = &mut tree else {
+        unreachable!()
+    };
+    items.push(copperpour_sexp::parse_sexp(&label).unwrap());
+    let sheet = sheet.with_tree(tree);
+    let report = served(&sheet, args.clone()).await;
+    assert_eq!(report["status"], "improved", "{report}");
+
+    let project = json!({"schematic": {"drawing": {"text_offset_ratio": 2.0}}});
+    std::fs::write(sheet.path.with_extension("kicad_pro"), project.to_string()).unwrap();
+    let report = served(&sheet, args).await;
+    let attachments = json!([{"at_mm": [180.34, 88.9], "kind": "junction"}]);
+    assert_blocked(
+        &report,
+        &format!(
+            "U1 to U2: route would cross or overlap retained geometry, or its clearance could not be checked; retained attachments: {attachments}"
         ),
     );
 }
