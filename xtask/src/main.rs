@@ -13,9 +13,14 @@
 //!
 //! `cargo xtask check-fixtures [--fix]` finds fixtures whose working copy went
 //! stale on an old checkout; see `fixtures`.
+//!
+//! `cargo xtask kicad-drift <kicad-checkout> <tag> [<since>]` reports what a KiCad
+//! release changes in the vendored protocol, and what is new or gone in KiCad; see
+//! `kicad_drift`.
 
 mod api_migrations;
 mod fixtures;
+mod kicad_drift;
 mod markdown_links;
 
 use copperpour_core::router::{meta_tools, registry};
@@ -30,11 +35,13 @@ fn main() {
         Some("fix-doc-counts") => fix_doc_counts(),
         Some("collect-api-migrations") => api_migrations::collect(args.get(2).map(String::as_str)),
         Some("check-fixtures") => fixtures::check(&args[2..]),
+        Some("kicad-drift") => kicad_drift::run(&args[2..]),
         other => {
             eprintln!("unknown task: {other:?}");
             eprintln!("usage: cargo xtask fix-doc-counts");
             eprintln!("       cargo xtask collect-api-migrations vMAJOR.MINOR.PATCH");
             eprintln!("       cargo xtask check-fixtures [--fix]");
+            eprintln!("       cargo xtask kicad-drift <kicad-checkout> <tag> [<since>]");
             std::process::exit(2);
         }
     }

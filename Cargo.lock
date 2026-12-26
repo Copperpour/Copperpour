@@ -4466,6 +4466,10 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "copperpour-core",
+ "prost-build",
+ "prost-types",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

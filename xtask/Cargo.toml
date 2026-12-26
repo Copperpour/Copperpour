@@ -6,3 +6,7 @@ publish = false
 
 [dependencies]
 copperpour-core = { path = "../crates/copperpour-core" }
+prost-build = { version = "0.13", default-features = false }
+prost-types.workspace = true
+tempfile = "3"
+toml.workspace = true
