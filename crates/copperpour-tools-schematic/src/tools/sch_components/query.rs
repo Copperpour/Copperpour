@@ -1,6 +1,6 @@
 //! Schematic component inspection, listing, pin locations, annotation, and SVG rendering.
 
-use super::readback::wants_verbose;
+use super::readback::{field_placements, wants_verbose};
 use super::{component_not_found_error, malformed_schematic_error};
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::{ToolContext, get_path, require_array, require_str};
@@ -50,12 +50,13 @@ pub(super) async fn handle_get_schematic_component(
     let (x, y) = anchor.position();
     let rotation = anchor.at.rotation.unwrap_or(0.0);
     let mirror = anchor.mirror.as_deref().unwrap_or("");
+    let verbose = wants_verbose(args);
     let units: Vec<_> = placed
         .iter()
         .map(|symbol| {
             let (unit_x, unit_y) = symbol.position();
             let unit_mirror = symbol.mirror.as_deref().unwrap_or("");
-            json!({
+            let mut unit = json!({
                 "unit": symbol.unit,
                 "x": unit_x,
                 "y": unit_y,
@@ -64,7 +65,11 @@ pub(super) async fn handle_get_schematic_component(
                 "mirror_y": unit_mirror.contains('y'),
                 "dnp": symbol.dnp,
                 "uuid": symbol.uuid
-            })
+            });
+            if verbose {
+                unit["field_placements"] = json!(field_placements(symbol));
+            }
+            unit
         })
         .collect();
     Ok(CallToolResult::json(&json!({
