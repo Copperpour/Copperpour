@@ -4,7 +4,7 @@ use super::outline::closed_outline;
 use super::writer::{kicad_text, offset_um, oval_spine, roundrect_outline};
 use super::{
     DsnPinNames, ExportBundle, I64_UPPER_EXCLUSIVE, Manifest, ManifestPadstack,
-    PIN_POSITION_TOLERANCE_UM, PadShape, RoutingSnapshot, RuleAreaKind, class_name,
+    PIN_POSITION_TOLERANCE_UM, PadShape, RoutingSnapshot, RuleAreaKind, UNUSED_VIA, class_name,
     dsn_resolution_nm,
 };
 use anyhow::{Context, Result, bail};
@@ -221,7 +221,7 @@ impl RoutingSnapshot {
                     )
                 })
                 .collect(),
-            empty_class_vias: Vec::new(),
+            listed_vias: self.via_names.values().cloned().collect(),
             padstacks,
             planes,
             keepouts,
@@ -272,6 +272,7 @@ fn adopt_native_with_identity(
 
     let layer_names = correlate_layers(&baseline_identity, &native_identity)?;
     let (net_classes, via_names) = correlate_classes(&baseline_identity, &native_identity)?;
+    let unused_vias = unused_vias(&baseline_identity, &native_identity)?;
     let pad_models = manifest
         .padstacks
         .iter()
@@ -343,6 +344,7 @@ fn adopt_native_with_identity(
             .with_context(|| format!("native DSN omitted padstack '{}'", padstack.name))?
             .clone();
     }
+    manifest.padstacks.extend(unused_vias);
     manifest
         .padstacks
         .sort_by(|left, right| left.name.cmp(&right.name));
@@ -443,8 +445,8 @@ pub(super) struct DsnIdentity {
     components: BTreeMap<String, DsnPlacementIdentity>,
     nets: BTreeMap<String, BTreeSet<String>>,
     classes: BTreeMap<String, DsnClassIdentity>,
-    /// `(class, via)` of each class that holds no net.
-    empty_class_vias: Vec<(String, String)>,
+    /// The vias of the structure's `(via ...)`, which a session repeats.
+    listed_vias: Vec<String>,
     pub(super) padstacks: BTreeMap<String, Vec<DsnShapeIdentity>>,
     /// Every `plane`, sorted: the two exporters need not list them in the
     /// same order.
@@ -691,6 +693,15 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
         bail!("Specctra export root is not 'pcb'");
     }
     let structure = root.find("structure").context("DSN has no structure")?;
+    let listed_vias = structure
+        .find("via")
+        .and_then(SexpNode::children)
+        .into_iter()
+        .flatten()
+        .skip(1)
+        .filter_map(SexpNode::as_str)
+        .map(str::to_string)
+        .collect();
     let mut layers = BTreeMap::new();
     let mut layer_types = BTreeMap::new();
     for layer in structure.find_all("layer") {
@@ -860,7 +871,6 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
         }
     }
     let mut classes = BTreeMap::new();
-    let mut empty_class_vias = Vec::new();
     for class in network.find_all("class") {
         let name = dsn_atom(class, 1, "class name")?.to_string();
         let children = class.children().context("DSN class is not a list")?;
@@ -879,7 +889,6 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
             .to_string();
         // KiCad writes its default class even when every net is in another one.
         if class_nets.is_empty() {
-            empty_class_vias.push((name, via_name));
             continue;
         }
         let rule = class.find("rule").context("DSN class has no rule")?;
@@ -911,7 +920,7 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
         components,
         nets,
         classes,
-        empty_class_vias,
+        listed_vias,
         padstacks,
         planes,
         keepouts,
@@ -1282,15 +1291,6 @@ fn correlate_classes(
     baseline: &DsnIdentity,
     native: &DsnIdentity,
 ) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>)> {
-    // Freerouting repeats every listed via in its session, and the import refuses one that
-    // the manifest does not have.
-    if let Some((name, via)) = native
-        .empty_class_vias
-        .iter()
-        .find(|(_, via)| !native.classes.values().any(|class| class.via_name == *via))
-    {
-        bail!("native DSN lists via '{via}' of class '{name}', which holds no net");
-    }
     let mut native_classes = BTreeMap::new();
     for (name, class) in &native.classes {
         for net in &class.nets {
@@ -1337,6 +1337,54 @@ fn correlate_classes(
         }
     }
     Ok((net_classes, via_names))
+}
+
+/// The listed vias that no net's class uses. KiCad lists its Default class's via even when
+/// every net is in another class, and a locked via's own size. Freerouting repeats every
+/// listed via in its session, so the import has to know it (#1918).
+fn unused_vias(baseline: &DsnIdentity, native: &DsnIdentity) -> Result<Vec<ManifestPadstack>> {
+    let mut vias = BTreeMap::new();
+    for name in &native.listed_vias {
+        if native.classes.values().any(|used| used.via_name == *name) {
+            continue;
+        }
+        let shapes = native
+            .padstacks
+            .get(name)
+            .with_context(|| format!("native DSN omitted via '{name}'"))?;
+        let diameter = match shapes.first() {
+            Some(DsnShapeIdentity::Circle { diameter, .. }) if *diameter > 0 => *diameter,
+            _ => bail!("native DSN via '{name}' is not a round through via"),
+        };
+        let round_through = baseline
+            .layers
+            .values()
+            .map(|layer| DsnShapeIdentity::Circle {
+                layer: layer.clone(),
+                diameter,
+                offset: (OrderedF64::ZERO, OrderedF64::ZERO),
+            })
+            .collect::<Vec<_>>();
+        if *shapes != round_through {
+            bail!("native DSN via '{name}' is not a round through via");
+        }
+        vias.insert(
+            name,
+            ManifestPadstack {
+                name: name.clone(),
+                purpose: UNUSED_VIA.to_string(),
+                shape: PadShape::Circle,
+                layers: baseline.layers.values().cloned().collect(),
+                size_x_um: diameter,
+                size_y_um: diameter,
+                corner_radius_um: None,
+                offset_x_nm: None,
+                offset_y_nm: None,
+                drill_um: None,
+            },
+        );
+    }
+    Ok(vias.into_values().collect())
 }
 
 fn dsn_polygon(geometry: &SexpNode) -> Result<DsnShapeIdentity> {

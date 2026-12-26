@@ -3024,24 +3024,168 @@ fn native_classes_of_identical_rules_are_adopted() {
     assert_eq!(classes, [("GND", "GND"), ("VCC", "PWR_LOGIC")]);
 }
 
-/// KiCad lists its empty default class's via, Freerouting repeats it in its session, and
-/// the import would refuse that session after the routing is done (#1880).
-#[test]
-fn a_native_via_of_only_an_empty_class_is_refused() {
-    let native = include_str!(
-        "../../../copperpour-core/tests/fixtures/specctra_identical_classes.other_via.native-kicad-10.dsn"
-    );
+/// The same board with a 0.8 / 0.4 mm via in both classes, which leaves the Default
+/// class's 0.6 / 0.3 mm one unused, and Freerouting 2.6.0's session for it.
+const UNUSED_VIA_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.other_via.native-kicad-10.dsn"
+);
+const UNUSED_VIA_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.other_via.native-kicad-10.freerouting-2.6.0.ses"
+);
+
+fn adopt_with_unused_via(native: String) -> Result<ExportBundle> {
     let mut rules = native_fixture_rules();
     for rule in rules.values_mut() {
         rule.via_diameter_mm = Some(0.8);
         rule.via_drill_mm = Some(0.4);
     }
-    let error = adopt_native_source(IDENTICAL_CLASSES, &rules, native.to_string())
-        .unwrap_err()
-        .to_string();
+    adopt_native_source(IDENTICAL_CLASSES, &rules, native)
+}
+
+/// KiCad lists its empty default class's via and Freerouting repeats it in its session, so
+/// the manifest records it, without the drill that only a routed via needs (#1918).
+#[test]
+fn a_native_via_of_only_an_empty_class_is_recorded_as_unused() {
+    let adopted = adopt_with_unused_via(UNUSED_VIA_NATIVE.to_string()).unwrap();
+    assert_eq!(adopted.dsn, UNUSED_VIA_NATIVE);
+    assert_eq!(adopted.class_count, 2);
+    let manifest: serde_json::Value = serde_json::from_str(&adopted.manifest).unwrap();
+    let vias = manifest["padstacks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|padstack| padstack["purpose"] != "pad")
+        .cloned()
+        .collect::<Vec<_>>();
+    let via = |name: &str, purpose: &str, size: i64, drill: Option<i64>| {
+        serde_json::json!({
+            "name": name, "purpose": purpose, "shape": "circle", "layers": ["F.Cu", "B.Cu"],
+            "size_x_um": size, "size_y_um": size, "drill_um": drill,
+        })
+    };
     assert_eq!(
-        error,
-        "native DSN lists via 'Via[0-1]_600:300_um' of class 'kicad_default', which holds no net"
+        vias,
+        [
+            via("Via[0-1]_600:300_um", "unused_via", 600, None),
+            via("Via[0-1]_800:400_um", "via", 800, Some(400)),
+        ]
+    );
+}
+
+/// KiCad also lists a locked via whose size is no class's. Its session imports, and the
+/// via, which Freerouting leaves out of the routes, is not created again (#1918).
+#[test]
+fn a_native_locked_via_of_no_class_is_recorded_as_unused() {
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked_other_via.kicad_pcb"
+    );
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked_other_via.native-kicad-10.dsn"
+    );
+    let ses = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked_other_via.native-kicad-10.freerouting-2.6.0.ses"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::write(&board, source).unwrap();
+    let adopted = prepare_export(&board, source, &native_fixture_rules())
+        .and_then(|snapshot| snapshot.adopt_native(native.to_string()))
+        .unwrap();
+    let manifest: Manifest = serde_json::from_str(&adopted.manifest).unwrap();
+    let unused = manifest
+        .padstacks
+        .iter()
+        .filter(|padstack| padstack.purpose == UNUSED_VIA)
+        .map(|padstack| (padstack.name.as_str(), padstack.size_x_um))
+        .collect::<Vec<_>>();
+    assert_eq!(unused, [("Via[0-1]_700:350_um", 700)]);
+
+    let plan =
+        crate::specctra_ses::parse_import_plan(&board, source, &adopted.manifest, ses).unwrap();
+    assert_eq!((plan.tracks.len(), plan.vias.len()), (6, 0));
+}
+
+/// An unused via must still be the round through via the import can check.
+#[test]
+fn an_unused_native_via_of_another_shape_is_refused() {
+    let from = UNUSED_VIA_NATIVE
+        .find("(padstack \"Via[0-1]_600:300_um\"")
+        .unwrap();
+    let (head, via) = UNUSED_VIA_NATIVE.split_at(from);
+    let not_round = "native DSN via 'Via[0-1]_600:300_um' is not a round through via";
+    for (old, new, expected) in [
+        ("(circle B.Cu 600)", "(circle B.Cu 500)", not_round),
+        ("(circle B.Cu 600)", "(circle F.Cu 600)", not_round),
+        (
+            "(circle F.Cu 600)",
+            "(rect F.Cu -300 -300 300 300)",
+            not_round,
+        ),
+        (
+            "Via[0-1]_600:300_um",
+            "other",
+            "native DSN omitted via 'Via[0-1]_600:300_um'",
+        ),
+    ] {
+        let edited = via.replacen(old, new, 1);
+        assert_ne!(edited, via);
+        let error = adopt_with_unused_via(format!("{head}{edited}"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, expected, "{new}");
+    }
+}
+
+/// Freerouting's session with the unused via in its library imports; one that routes with
+/// that via, or gives it another size, is refused, as is the record under an older schema.
+#[test]
+fn a_session_repeating_the_unused_via_imports_without_using_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::write(&board, IDENTICAL_CLASSES).unwrap();
+    let adopted = adopt_with_unused_via(UNUSED_VIA_NATIVE.to_string()).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_str(&adopted.manifest).unwrap();
+    manifest["board_path"] = board.display().to_string().into();
+    let plan = |manifest: &serde_json::Value, ses: &str| {
+        crate::specctra_ses::parse_import_plan(
+            &board,
+            IDENTICAL_CLASSES,
+            &manifest.to_string(),
+            ses,
+        )
+    };
+
+    let planned = plan(&manifest, UNUSED_VIA_SES).unwrap();
+    let vias = planned
+        .vias
+        .iter()
+        .map(|via| (via.padstack_name.as_str(), via.size_mm, via.drill_mm))
+        .collect::<Vec<_>>();
+    assert_eq!(vias, [("Via[0-1]_800:400_um", 0.8, 0.4); 2]);
+
+    for (old, new, expected) in [
+        (
+            "(via \"Via[0-1]_800:400_um\" 1023135",
+            "(via \"Via[0-1]_600:300_um\" 1023135",
+            "SES via on net 'GND' uses padstack 'Via[0-1]_600:300_um', which no net's class uses",
+        ),
+        (
+            "(circle B.Cu 6000 0 0)",
+            "(circle B.Cu 5000 0 0)",
+            "SES via padstack 'Via[0-1]_600:300_um' geometry differs from the manifest",
+        ),
+    ] {
+        let edited = UNUSED_VIA_SES.replacen(old, new, 1);
+        assert_ne!(edited, UNUSED_VIA_SES);
+        let error = plan(&manifest, &edited).unwrap_err();
+        assert_eq!(format!("{error:#}"), expected);
+    }
+
+    manifest["schema_version"] = 11.into();
+    let error = plan(&manifest, UNUSED_VIA_SES).unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "manifest records unused via 'Via[0-1]_600:300_um' under schema 11, before 12"
     );
 }
 

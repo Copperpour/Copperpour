@@ -153,6 +153,15 @@ const IDENTICAL_CLASSES: &str =
 const IDENTICAL_CLASSES_DSN: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_identical_classes.native-kicad-10.dsn"
 );
+const UNUSED_VIA_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.other_via.native-kicad-10.dsn"
+);
+const UNUSED_VIA_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.other_via.native-kicad-10.freerouting-2.6.0.ses"
+);
+const UNUSED_VIA_APPLIED: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.other_via.native-kicad-10.applied.kicad_pcb"
+);
 /// A four-layer board with a stock BGA, and KiCad's native DSN of it (#1579).
 const PROTECTED_WIRING: &str =
     include_str!("../../../copperpour-core/tests/fixtures/specctra_protected_wiring.kicad_pcb");
@@ -294,6 +303,8 @@ enum Snapshot {
     MissingLayers,
     MissingNet,
     MissingWidth,
+    /// Every net's class has a 0.8 / 0.4 mm via.
+    WideVias,
 }
 
 async fn serve_export(
@@ -405,6 +416,12 @@ async fn serve_export_with(
                                 let mut class = default_class();
                                 if matches!(snapshot, Snapshot::MissingWidth) && n == "VCC" {
                                     class.board.as_mut().unwrap().track_width = None;
+                                }
+                                if matches!(snapshot, Snapshot::WideVias) {
+                                    let settings = class.board.as_mut().unwrap();
+                                    let via = settings.via_stack.as_mut().unwrap();
+                                    via.drill.as_mut().unwrap().diameter = Some(vec2(0.4, 0.4));
+                                    via.copper_layers[0].size = Some(vec2(0.8, 0.8));
                                 }
                                 (n.into(), class)
                             })
@@ -1721,6 +1738,22 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 assert_eq!(count, 1);
                 assert!(dsn && manifest);
             }
+            "unused-via" => {
+                let ((error, body, count, dsn, manifest), captured) = serve_export(
+                    &root,
+                    "unused-via",
+                    IDENTICAL_CLASSES,
+                    Some(UNUSED_VIA_DSN),
+                    "require",
+                    None,
+                    Snapshot::WideVias,
+                )
+                .await;
+                assert!(!error, "{body}");
+                assert_eq!(body["method"], "kicad10_native_actionplugin", "{body}");
+                assert_eq!((count, captured), (1, 0));
+                assert!(dsn && manifest);
+            }
             "protected-wiring" => {
                 let (error, body, count, dsn, manifest) = scenario(
                     &root,
@@ -1902,6 +1935,15 @@ fn native_profile_identical_classes_export_natively() {
     );
 }
 
+/// A via that only the empty Default class uses does not stop the export (#1918).
+#[test]
+fn native_profile_unused_default_via_exports_natively() {
+    run_isolated_native_profile(
+        "native_profile_unused_default_via_exports_natively",
+        "unused-via",
+    );
+}
+
 /// A session Freerouting 2.6.0 wrote for KiCad's native DSN imports whole,
 /// the wires it marks `(type protect)` included (#1579).
 #[test]
@@ -1955,6 +1997,8 @@ struct ApplyCase {
     ses: &'static str,
     applied: &'static str,
     created: usize,
+    /// The diameter and drill of both nets' via, in mm.
+    via: (f64, f64),
 }
 
 const CIRCLE_CASE: ApplyCase = ApplyCase {
@@ -1964,6 +2008,7 @@ const CIRCLE_CASE: ApplyCase = ApplyCase {
     ses: SES,
     applied: APPLIED,
     created: 5,
+    via: (0.6, 0.3),
 };
 
 /// The repeated-pad board, whose native pin names differ from Copperpour's
@@ -1975,6 +2020,7 @@ const DUPLICATE_MP_CASE: ApplyCase = ApplyCase {
     ses: DUPLICATE_MP_SES,
     applied: DUPLICATE_MP_APPLIED,
     created: 12,
+    via: (0.6, 0.3),
 };
 
 /// Same stock TO-252-2 on front (`TO-252-2`) and back (`TO-252-2::1`),
@@ -1986,6 +2032,19 @@ const SAME_FP_BOTH_SIDES_CASE: ApplyCase = ApplyCase {
     ses: SAME_FP_BOTH_SIDES_SES,
     applied: SAME_FP_BOTH_SIDES_APPLIED,
     created: 27,
+    via: (0.6, 0.3),
+};
+
+/// Both nets in classes with a 0.8 / 0.4 mm via, so that the Default class's via, which
+/// KiCad's DSN and Freerouting 2.6.0's session list, is on no net (#1918).
+const UNUSED_VIA_CASE: ApplyCase = ApplyCase {
+    name: "unused_via",
+    board: IDENTICAL_CLASSES,
+    dsn: UNUSED_VIA_DSN,
+    ses: UNUSED_VIA_SES,
+    applied: UNUSED_VIA_APPLIED,
+    created: 60,
+    via: (0.8, 0.4),
 };
 
 /// KiCad's default netclass on `GND` and `VCC`, the nets of the native fixtures.
@@ -2012,7 +2071,10 @@ async fn apply_with_manifest(case: &ApplyCase, cli: Option<&str>) {
     let temp = tempfile::tempdir().unwrap();
     let board = temp.path().join("board.kicad_pcb");
     std::fs::write(&board, case.board).unwrap();
-    let rules = gnd_vcc_rules();
+    let mut rules = gnd_vcc_rules();
+    for rule in rules.values_mut() {
+        (rule.via_diameter_mm, rule.via_drill_mm) = (Some(case.via.0), Some(case.via.1));
+    }
     let export = crate::specctra::prepare_export(&board, case.board, &rules)
         .unwrap()
         .adopt_native(case.dsn.into())
@@ -2203,6 +2265,13 @@ async fn native_profile_repeated_pad_manifest_applies_its_native_session() {
 #[tokio::test]
 async fn native_profile_same_footprint_both_sides_applies_its_native_session() {
     apply_with_manifest(&SAME_FP_BOTH_SIDES_CASE, None).await;
+}
+
+/// A session that lists the Default class's via, which no net uses, applies through the
+/// served `apply_specctra_ses` handler and matches KiCad's own import (#1918).
+#[tokio::test]
+async fn native_profile_unused_via_manifest_applies_its_native_session() {
+    apply_with_manifest(&UNUSED_VIA_CASE, None).await;
 }
 
 /// A Freerouting 2.5.0-style session collapsing `TO-252-2::1` onto `TO-252-2`

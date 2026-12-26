@@ -21,6 +21,28 @@ so `GND` and `VCC` are one class there.
 0.8 / 0.4 mm via in `GND` and `PWR_LOGIC`. KiCad still lists the Default class's
 `"Via[0-1]_600:300_um"`, which no net uses, in the structure's `(via ...)`.
 
+`specctra_identical_classes.other_via.native-kicad-10.freerouting-2.6.0.ses` is Freerouting
+2.6.0's unedited session for that DSN (release jar SHA-256
+`a2929fe37767a71d119f52ac99a1615a9aa2b0538742fa514ddafd72a7785729`, OpenJDK 25.0.5.1), with
+the DSN copied to `board.dsn`:
+
+```text
+java -Djava.awt.headless=true -jar freerouting-2.6.0.jar \
+  --gui.enabled=false --api_server.enabled=false \
+  -de board.dsn -do board.ses -mp 5 -da
+```
+
+It routes every connection. Its `library_out` repeats the unused via, and its 2 vias are
+both `"Via[0-1]_800:400_um"`
+([#1918](https://github.com/Copperpour/Copperpour/issues/1918)). Freerouting 2.5.0
+also repeats the unused via and routes only with the other one.
+
+`specctra_identical_classes.other_via.native-kicad-10.applied.kicad_pcb` is KiCad 10.0.9's
+own import of that session into `specctra_identical_classes.kicad_pcb`, with
+`pcbnew.ImportSpecctraSES` and `pcbnew.SaveBoard`: 58 track segments and 2 vias of
+0.8 / 0.4 mm. `kicad-cli pcb drc --severity-all` reports 18 unconnected items before the
+import and 0 after it, and the same two `lib_footprint_issues` warnings on both.
+
 The board adds eight stock `C_0603_1608Metric` capacitors to
 `specctra_two_resistors.kicad_pcb`:
 

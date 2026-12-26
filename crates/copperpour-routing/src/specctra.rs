@@ -418,7 +418,13 @@ type NetClassNames = BTreeMap<String, String>;
 /// `route_specctra_dsn` hands to Freerouting, and the file's hash,
 /// `custom_rules_for_router`.
 /// 11 adds the nets the export left out of routing, `unrouted_nets` (#1654).
-pub const MANIFEST_SCHEMA_VERSION: u32 = 11;
+/// 12 adds padstacks of the purpose `UNUSED_VIA` (#1918).
+pub const MANIFEST_SCHEMA_VERSION: u32 = 12;
+
+/// The `purpose` of a via padstack that an adopted native DSN lists and no net's class
+/// uses. Freerouting repeats it in the session's library, but a route may not use it, so
+/// it has no drill.
+pub(crate) const UNUSED_VIA: &str = "unused_via";
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Manifest {
@@ -609,8 +615,8 @@ struct ManifestPadstack {
     /// The same along y.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     offset_y_nm: Option<i64>,
-    /// A via's drill. A pad's is on its pin from schema 9, as one padstack
-    /// serves pads of different drills.
+    /// A via's drill; absent for an `UNUSED_VIA`. A pad's is on its pin from schema 9,
+    /// as one padstack serves pads of different drills.
     drill_um: Option<i64>,
 }
 
