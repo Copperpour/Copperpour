@@ -17,7 +17,7 @@ use copperpour_sexp::{
         symbol_instance, symbol_parts_for_body_style,
     },
     text_bounds::{
-        LabelPlacement, LabelRatios, PinNameChoice, TextExtent, check_text_extent,
+        LabelPlacement, LabelRatios, PinNameChoice, PinTextRole, TextExtent, check_text_extent,
         free_note_bounds, label_placement, library_text_bounds, pin_text_bounds,
         saved_field_bounds, symbol_field_extent, unwrapped_text_box_bounds,
     },
@@ -32,10 +32,10 @@ pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "check_schematic_page_fit",
         "Check one saved schematic against its inner frame and title block without changing it. \
          Includes labels at the project's text offset and label size ratios, pin graphic \
-         styles, visible no-connect pins and selected pin alternates at the default pin symbol \
-         size and line width, single-line quarter-turn library-symbol graphic text, and the X \
-         over a do-not-populate symbol whose visible pins are plain lines and whose body has \
-         no text. \
+         styles, visible no-connect pins, stacked pin numbers and selected pin alternates at \
+         the default pin symbol size and line width, single-line quarter-turn library-symbol \
+         graphic text, and the X over a do-not-populate symbol whose visible pins are plain \
+         lines and whose body has no text. \
          Reports per-item overflow and intrusion in millimetres. fits is null when there is \
          no known conflict but the drawing area or some item bounds could not be checked.",
         json!({
@@ -772,7 +772,30 @@ fn measure_symbol(
                 },
                 plot.overbar_ratio == 1.23,
             ) {
-                let result = text.and_then(|text| measured.include_box(text.run, title));
+                let result = text.and_then(|text| {
+                    if let Some(stacked) = text.stacked {
+                        plot.default_text_pen()?;
+                        for line in stacked.lines {
+                            measured.include_box(line, title)?;
+                        }
+                        for segment in stacked.braces {
+                            measured.include_stroked_segment(
+                                segment,
+                                stacked.brace_stroke / 2.0,
+                                title,
+                            );
+                        }
+                        Ok(())
+                    } else {
+                        if text.role == PinTextRole::Number
+                            && text.text.starts_with('[')
+                            && text.text.ends_with(']')
+                        {
+                            plot.default_text_pen()?;
+                        }
+                        measured.include_box(text.run, title)
+                    }
+                });
                 measured.record(result);
             }
         } else {

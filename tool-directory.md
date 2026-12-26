@@ -34,6 +34,14 @@ mounting holes have none. `move_component`, `rotate_component`, `flip_component`
 `place_decoupling_caps` and `refine_placement_force_directed` refuse one as
 `invalid_argument` naming the field, before anything is read or written.
 
+`check_schematic_page_fit`, `check_schematic_overlaps`, `check_placement`,
+`compare_schematic_layout`, `autoplace_schematic_fields` and `preview_block_order` measure
+KiCad 10 stacked pin numbers such as `[1-3]` and `[1,3,5-7]`, including lists that wrap
+into lines with braces. Malformed ones stay `unsupported_stacked_pin_number`. Page fit and
+`preview_block_order` measure stacked numbers only at KiCad's default 6 mil line
+thickness; the other four assume that thickness for all pin text, whatever the project
+sets ([migration note](docs/api-migrations/schematic-page-fit-stacked-pin-numbers.md)).
+
 ## Overview
 
 - **33 toolsets** organized into 10 categories
@@ -580,7 +588,7 @@ Name symbols checked using the origin fallback, symbols whose pin text could not
 Places labels and pin text at the owning project's text offset and label size ratios, given in `text_ratios`, which says when defaults were assumed.
 
 #### `check_schematic_page_fit`
-Check a saved schematic against its inner frame and title block, including labels at the project's text offset and label size ratios, pin graphic styles, visible no-connect pins and selected pin alternates at the default pin symbol size and line width, single-line quarter-turn library-symbol graphic text, and the X over a do-not-populate symbol whose visible pins are plain lines and whose body has no text.
+Check a saved schematic against its inner frame and title block, including labels at the project's text offset and label size ratios, pin graphic styles, visible no-connect pins, stacked pin numbers and selected pin alternates at the default pin symbol size and line width, single-line quarter-turn library-symbol graphic text, and the X over a do-not-populate symbol whose visible pins are plain lines and whose body has no text.
 Report per-item overflow, intrusion and missing coverage without editing the schematic or changing paper size.
 
 #### `check_schematic_wire_runs`
