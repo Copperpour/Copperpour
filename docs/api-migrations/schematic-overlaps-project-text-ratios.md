@@ -14,6 +14,4 @@ their `source`:
   `unresolved_project_owner` or `unreadable_project`. Fix the project and run the check
   again before relying on overlaps of labels or pin text.
 
-Arguments are unchanged. Text is still measured at KiCad's default line thickness, and
-`compare_schematic_layout` and the tools that place or route items still use
-the default ratios.
+Arguments are unchanged. Text is still measured at KiCad's default line thickness.

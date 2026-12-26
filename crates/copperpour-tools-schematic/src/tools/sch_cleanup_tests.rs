@@ -619,6 +619,7 @@ async fn power_lead_shortens_and_the_cleaned_sheet_has_no_second_step() {
         Region::new(0.0, 0.0, 200.0, 200.0),
         &BTreeSet::from(["#PWR03".into()]),
         MAX_CLEANUP_STEPS,
+        Default::default(),
         |_, _| {},
     )
     .unwrap()
@@ -905,6 +906,7 @@ async fn zero_length_lead_gets_a_stub_that_removes_one_pin_contact() {
         Region::new(0.0, 0.0, 200.0, 200.0),
         &BTreeSet::from(["#PWR05".into()]),
         MAX_CLEANUP_STEPS,
+        Default::default(),
         |_, _| {},
     )
     .unwrap()
@@ -1142,9 +1144,12 @@ fn clearance_counts_a_removed_collinear_overlap_but_an_overlapped_run_is_not_iso
         .uuid
         .as_deref()
         .unwrap();
-    assert_eq!(check_clearance(before.tree, after.tree, &[id]), Ok(()));
     assert_eq!(
-        check_clearance(after.tree, before.tree, &[id]),
+        check_clearance(before.tree, after.tree, &[id], Default::default()),
+        Ok(())
+    );
+    assert_eq!(
+        check_clearance(after.tree, before.tree, &[id], Default::default()),
         Err("would add a collinear_overlap finding".into())
     );
 }
@@ -1158,7 +1163,7 @@ fn clearance_refuses_a_new_wire_through_a_symbol_body() {
     let added = after.wires.last().unwrap().uuid.as_deref().unwrap();
     assert!(sch_layout_score::cleanup_gate(&before_tree, &after_tree, &[]).is_empty());
     assert_eq!(
-        check_clearance(&before_tree, &after_tree, &[added]),
+        check_clearance(&before_tree, &after_tree, &[added], Default::default()),
         Err("would add a wire_overlap finding".into())
     );
 }

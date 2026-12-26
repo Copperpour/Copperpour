@@ -150,7 +150,7 @@ fn route(
     let guard = RouteGuard::new(before, a, &[b]).ok_or("cannot check route joins")?;
     let content = to_source(before);
     let retained = items_by_uuid(before);
-    let paths = ordered_route_paths(before, a, b);
+    let paths = ordered_route_paths(before, a, b, page.label_ratios());
     let mut blocker = "no compact orthogonal route".to_owned();
     for (_, path) in paths {
         if path.windows(2).any(|p| {
@@ -206,7 +206,7 @@ fn route(
             continue;
         }
         let changed: Vec<_> = new_ids.iter().copied().collect();
-        let clearance = added_clearance_findings(before, &trial, &changed);
+        let clearance = added_clearance_findings(before, &trial, &changed, page.label_ratios());
         if !clearance.findings.is_empty() || !clearance.bounds_unresolved.is_empty() {
             blocker = "route would cross or overlap retained geometry, or its clearance could not be checked".into();
             continue;

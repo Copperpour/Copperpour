@@ -356,7 +356,8 @@ fn handle_preview_block_order(args: &Value) -> anyhow::Result<CallToolResult> {
         }).collect::<Vec<_>>());
         let (candidate, plan) = trial::build(&tree, &selection, &drawing, &placement, &page)
             .map_err(|reason| vec![reason])?;
-        let (comparison, exclusions) = accept_candidate(&tree, &candidate, &[])?;
+        let (comparison, exclusions) =
+            accept_candidate(&tree, &candidate, &[], page.label_ratios())?;
         report["comparison"] = comparison.json();
         report["comparison"]["excluded_supply_stubs"] = exclusions;
         if candidate != tree && comparison.verdict != Some("improved") {

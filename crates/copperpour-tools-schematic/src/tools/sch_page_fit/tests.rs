@@ -91,10 +91,10 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 }
 
 fn copy_fixture(dir: &Path, name: &str) -> PathBuf {
-    let path = dir.join(name);
     let source = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
         .join("tests/fixtures")
         .join(name);
+    let path = dir.join(source.file_name().unwrap());
     fs::copy(source, &path).unwrap();
     path
 }
@@ -1651,46 +1651,6 @@ async fn project_label_ratios_can_push_labels_across_the_frame() {
             near(&row["frame_overflow_mm"][side], expected);
         }
     }
-}
-
-#[tokio::test]
-async fn block_order_previews_still_refuse_project_label_ratios() {
-    let sheet = Sheet::new(LABELS).await;
-    let (_, tree) = read_schematic(&sheet.path).unwrap();
-    let labels = || {
-        ["label", "global_label", "hierarchical_label"]
-            .into_iter()
-            .flat_map(|tag| tree.find_all(tag))
-    };
-    let page = SheetBounds::new(&sheet.path, &tree).unwrap();
-    assert!(labels().all(|label| page.item(label, &[]).is_ok()));
-    sheet.set_project(json!({"drawing": {"text_offset_ratio": 0.3}}));
-    let page = SheetBounds::new(&sheet.path, &tree).unwrap();
-    for label in labels() {
-        assert_eq!(
-            page.item(label, &[]).unwrap_err(),
-            "project_label_ratios_not_measured"
-        );
-    }
-    // Only global labels have an outline that the label size moves.
-    sheet.set_project(json!({"drawing": {"label_size_ratio": 0.6}}));
-    let page = SheetBounds::new(&sheet.path, &tree).unwrap();
-    for label in labels() {
-        let refused = page.item(label, &[]).is_err();
-        assert_eq!(refused, label.head() == Some("global_label"));
-    }
-
-    // A sheet's pins are spaced as hierarchical labels are.
-    let sheet = Sheet::new(GATE).await;
-    let (_, tree) = read_schematic(&sheet.path).unwrap();
-    let child = tree.find("sheet").unwrap();
-    let measure = || {
-        let page = SheetBounds::new(&sheet.path, &tree).unwrap();
-        page.item(child, &[])
-    };
-    assert!(measure().is_ok());
-    sheet.set_project(json!({"drawing": {"text_offset_ratio": 0.3}}));
-    assert_eq!(measure().unwrap_err(), "project_label_ratios_not_measured");
 }
 
 #[tokio::test]

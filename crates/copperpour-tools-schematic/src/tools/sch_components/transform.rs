@@ -16,6 +16,7 @@ use crate::tools::sch_connectivity::same_schematic_point;
 use crate::tools::sch_field_autoplace::{
     RotationFields, field_preview_conflict, read_preview_source, rotation_fields,
 };
+use crate::tools::sch_project_text::{disclose_assumed_ratios, saved_label_ratios};
 use crate::tools::sch_wiring::{
     carry_no_connects, observed_no_connect_moves, reconcile_junctions_for_placement,
     route_between_where,
@@ -31,7 +32,7 @@ use copperpour_sexp::{
     schematic::extract_wires,
     writer::{read_consistent, write_atomic_if_unchanged},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) async fn handle_move_schematic_component(
@@ -233,7 +234,10 @@ pub(super) async fn handle_rotate_schematic_component(
     };
     let candidate = sch.to_source();
     let (candidate, added, pruned) = reconcile_junctions_for_placement(&before_source, candidate);
+    let mut text_ratios = Value::Null;
     let (candidate, field_readback) = if let Some(authorization) = authorization {
+        let (ratios, report) = saved_label_ratios(&sch_path);
+        text_ratios = report;
         match rotation_fields(
             args,
             &before_source,
@@ -241,8 +245,12 @@ pub(super) async fn handle_rotate_schematic_component(
             candidate,
             &selected,
             rotation,
+            ratios,
         )? {
-            Ok(RotationFields::Preview(preview)) => return Ok(preview),
+            Ok(RotationFields::Preview(mut preview)) => {
+                disclose_assumed_ratios(&mut preview, &text_ratios);
+                return Ok(CallToolResult::json(&preview));
+            }
             Ok(RotationFields::Apply(candidate, observe)) => (candidate, Some(observe)),
             Err(error) => return Ok(error),
         }
@@ -310,6 +318,7 @@ pub(super) async fn handle_rotate_schematic_component(
             Ok((fields, withdrawn)) => {
                 result["approved_field_placements"] = json!(fields);
                 result["withdrawn_offers"] = json!(withdrawn);
+                disclose_assumed_ratios(&mut result, &text_ratios);
             }
             Err(error) => {
                 return Ok(crate::outcome::extend(
@@ -599,12 +608,14 @@ pub(super) async fn handle_move_connected(
     let dots = |source: &str| anyhow::Ok(parse_sexp(source)?.find_all("junction").len());
     let dots_before = dots(&candidate)?;
     let mut drawn = Vec::new();
+    let (ratios, text_ratios) = saved_label_ratios(&sch_path);
     for &(from, to) in &plan.bridges {
         // add_schematic_connection's guarded route, straight or by one elbow,
         // and never along a wire already there.
         let wires = extract_wires(&parse_sexp(&candidate)?);
-        let route =
-            route_between_where(&candidate, from, to, |path| !stacks_on_wire(path, &wires))?;
+        let route = route_between_where(&candidate, from, to, ratios, |path| {
+            !stacks_on_wire(path, &wires)
+        })?;
         match route {
             Ok(route) => {
                 drawn.extend(route.path.windows(2).map(|leg| [leg[0], leg[1]]));
@@ -681,6 +692,9 @@ pub(super) async fn handle_move_connected(
         "no_connects_moved": moved_markers
     });
     copy_component_observation(&mut result, &observed);
+    if !drawn.is_empty() {
+        disclose_assumed_ratios(&mut result, &text_ratios);
+    }
     Ok(CallToolResult::json(&result))
 }
 

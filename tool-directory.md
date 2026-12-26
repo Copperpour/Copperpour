@@ -28,6 +28,11 @@ properties and copper thieving settings. One that would erase such data, such as
 tools with `plan_blocked`
 ([migration note](docs/api-migrations/live-updates-keep-newer-kicad-data.md)).
 
+Schematic tools that keep clear of labels and pin text when they place or route measure it
+at the owning project's text offset and label size ratios. They return `text_ratios` only
+when they had to assume KiCad's defaults
+([the tools](docs/api-migrations/schematic-placement-project-text-ratios.md)).
+
 An empty footprint reference names no footprint, even on a board whose logos or
 mounting holes have none. `move_component`, `rotate_component`, `flip_component` (without
 `kiid`), `align_components`, `duplicate_component`, `delete_component`, `plan_bga_fanout`,
@@ -597,6 +602,7 @@ Compare pin connectivity, which bus sheet pins and bus labels the drawn buses jo
 Accepts proven export-neutral edits to unplaced pins or unused secondary-alias unit names.
 Refuses different schematic format versions for retained symbols and edits that could affect unresolved exports or Netclass assignments.
 Unchanged literal `${KIPRJMOD}/` paths can compare when both revisions prove the same saved project and text-variable context.
+Places labels and pin text of both sheets at the text ratios of the project that owns `schematic`, given in `text_ratios`.
 Does not write or run KiCad.
 
 #### `exchange_schematic_wires_and_labels`
@@ -611,7 +617,7 @@ Read-only drawing check on one saved sheet.
 #### `plan_schematic_cleanup`
 Preview net-preserving reroutes and permitted symbol moves on one saved schematic.
 Skips edits that introduce undotted wire crossings or wire-to-symbol clearance violations.
-Returns a revision, ordered steps and skip reasons without writing.
+Returns a revision, which also covers text ratios the project changes, ordered steps and skip reasons without writing.
 
 #### `plan_schematic_split`
 Report which nets an explicit block of placed symbol UUIDs and units would hide or expose on one saved sheet.

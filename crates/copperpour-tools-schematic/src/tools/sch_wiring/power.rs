@@ -8,6 +8,7 @@ use super::wires::new_wire_junctions;
 use super::wires::pins_mid_segment;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::sch_connectivity::{COINCIDENT_TOLERANCE as TOLERANCE, schematic_pin_endpoint};
+use crate::tools::sch_project_text::{disclose_assumed_ratios, saved_label_ratios};
 use crate::tools::{PlacedPins, ToolContext, get_path, require_array, require_f64, require_str};
 use copperpour_schematic_editor as cse;
 use copperpour_schematic_editor::types::fmt_f64;
@@ -638,6 +639,7 @@ impl PinPowerPlacement {
         observed: &mut serde_json::Value,
         before: &copperpour_sexp::SexpNode,
         tree: &copperpour_sexp::SexpNode,
+        ratios: LabelRatios,
     ) -> Result<(), String> {
         let wires = extract_wires(tree);
         let wire = match (&self.wire_uuid, self.segment) {
@@ -668,7 +670,8 @@ impl PinPowerPlacement {
             .ok_or_else(|| "the saved power symbol's UUID could not be read".to_string())?;
         let mut changed = vec![uuid];
         changed.extend(self.wire_uuid.as_deref());
-        let report = crate::tools::sch_analysis::added_clearance_findings(before, tree, &changed);
+        let report =
+            crate::tools::sch_analysis::added_clearance_findings(before, tree, &changed, ratios);
         let mut findings = report.findings;
         if let Some((anchor, _)) = self.segment {
             for crossing in power_corridor_crossings(before, tree, uuid, anchor) {
@@ -731,6 +734,7 @@ pub(super) fn power_corridor_crossings(
     else {
         return Vec::new();
     };
+    // Only the symbol's Value is read, and the ratios move no field.
     let texts = text_extents(tree, LabelRatios::default());
     let value = texts.iter().find(|text| {
         matches!(&text.owner, TextOwner::Field { field, symbol_uuid: uuid, .. }
@@ -813,14 +817,19 @@ pub(crate) fn library_power_clearance_reason(
     candidate: &copperpour_sexp::SexpNode,
     symbol_uuid: &str,
     source_pin: (f64, f64),
+    ratios: LabelRatios,
 ) -> Option<String> {
     if let Some(crossing) =
         power_corridor_crossings(before, candidate, symbol_uuid, source_pin).first()
     {
         return crossing["message"].as_str().map(str::to_owned);
     }
-    let report =
-        crate::tools::sch_analysis::added_clearance_findings(before, candidate, &[symbol_uuid]);
+    let report = crate::tools::sch_analysis::added_clearance_findings(
+        before,
+        candidate,
+        &[symbol_uuid],
+        ratios,
+    );
     report.findings.first().map(|finding| {
         format!(
             "the library direction would leave a {}",
@@ -842,6 +851,7 @@ pub(super) fn add_power_on_pin(
     wire: Option<(Segment, String)>,
     requested_rotation: Option<f64>,
     before: &copperpour_sexp::SexpNode,
+    ratios: LabelRatios,
 ) -> anyhow::Result<(
     String,
     crate::tools::sch_components::ComponentTargetUnit,
@@ -879,6 +889,7 @@ pub(super) fn add_power_on_pin(
                 &tree,
                 &trial_uuid,
                 endpoint,
+                ratios,
             ))
         })?
     };
@@ -1037,6 +1048,7 @@ pub(super) async fn handle_add_power_symbol(
     ) {
         return Ok(refusal);
     }
+    let (ratios, text_ratios) = saved_label_ratios(&sch_path);
     let mut numbering = PwrNumbering::for_sheet(&sch_path, &sch, &lib_id, &context);
     let (pwr_ref, placement, pin_placement) = match site {
         // Snap like `place_one_component` does for the other two placers. Wires
@@ -1094,6 +1106,7 @@ pub(super) async fn handle_add_power_symbol(
                 wire,
                 requested_rotation,
                 &tree,
+                ratios,
             )?;
             (reference, placement, Some(pin))
         }
@@ -1206,7 +1219,7 @@ pub(super) async fn handle_add_power_symbol(
                 "a new junction was not found in the saved file".to_string(),
             ));
         }
-        if let Err(reason) = pin.disclose(&mut observed, &tree, &committed_tree) {
+        if let Err(reason) = pin.disclose(&mut observed, &tree, &committed_tree, ratios) {
             return Ok(uncertain(reason));
         }
     } else {
@@ -1214,6 +1227,7 @@ pub(super) async fn handle_add_power_symbol(
             &tree,
             &committed_tree,
             &[placement.uuid.as_str()],
+            ratios,
         );
         observed["text_overlaps"] = json!(report.findings);
         observed["bounds_unresolved"] = json!(report.bounds_unresolved);
@@ -1222,6 +1236,7 @@ pub(super) async fn handle_add_power_symbol(
     if !merged_nets.is_empty() {
         observed["merged_nets"] = json!(merged_nets);
     }
+    disclose_assumed_ratios(&mut observed, &text_ratios);
 
     Ok(CallToolResult::json(&observed))
 }
@@ -1804,6 +1819,7 @@ pub(crate) async fn handle_batch_add_power_symbol(
     };
 
     let existing_wires = cse_wires_to_sexp(&sch);
+    let (ratios, text_ratios) = saved_label_ratios(&sch_path);
     let mut numbering = PwrNumbering::for_sheet(&sch_path, &sch, &lib_id, &context);
     let mut placed = Vec::new();
     let mut new_wires: Vec<copperpour_sexp::schematic::Wire> = Vec::new();
@@ -1845,6 +1861,7 @@ pub(crate) async fn handle_batch_add_power_symbol(
                 Some((plan.wires[0], wire_uuids[0].clone())),
                 point.rotation,
                 &tree,
+                ratios,
             )?;
             placed.push((index, (placement, wire_uuids, Some(pin))));
             continue;
@@ -1993,7 +2010,8 @@ pub(crate) async fn handle_batch_add_power_symbol(
             "wire_uuids": wire_uuids,
         });
         if let Some(pin) = pin {
-            if let Err(reason) = pin.disclose(&mut group["symbol"], &tree, &committed_tree) {
+            let symbol = &mut group["symbol"];
+            if let Err(reason) = pin.disclose(symbol, &tree, &committed_tree, ratios) {
                 return uncertain(reason);
             }
         } else {
@@ -2040,6 +2058,7 @@ pub(crate) async fn handle_batch_add_power_symbol(
     if !merged_nets.is_empty() {
         reply["merged_nets"] = json!(merged_nets);
     }
+    disclose_assumed_ratios(&mut reply, &text_ratios);
     Ok(CallToolResult::json(&reply))
 }
 
