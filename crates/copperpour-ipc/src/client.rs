@@ -56,7 +56,7 @@ pub use errors::{
     IpcOutcomeUnknown, ItemRejection, ItemRejectionRollback, MalformedReply, PreflightCause,
     PreflightRefusal, TransportUnreachable, UnreachableReason, ambiguous_endpoint_message,
     dropped_commit_refusal, is_commit_gate_timeout, is_explicit_refusal, is_transport_unreachable,
-    unreachable_candidates, unreachable_reason,
+    unreachable_candidates, unreachable_reason, write_refusal,
 };
 pub use footprint_read::MANDATORY_FOOTPRINT_FIELDS;
 pub use items::{GET_ITEMS_BY_ID_NONE_FOUND, IpcItemCreation};

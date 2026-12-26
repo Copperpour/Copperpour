@@ -35,7 +35,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::pcb_board::{
-    BoardWrite, attempt_ipc_write_naming, block_tag, preflight_refusal_kind,
+    BoardWrite, attempt_ipc_write_naming, block_tag, preflight_refusal_kind, refused_commit_result,
 };
 use crate::tools::pcb_board_outline::mm_text;
 use crate::tools::pcb_components::{
@@ -1740,6 +1740,9 @@ async fn handle_repeat_layout(
                 options,
                 |client| apply_live(client, &document, &layout.placements, removed, copies),
             )
+            .or_else(|error| {
+                refused_commit_result(OPERATION, "repeat layout", error).map(Checked::Refused)
+            })
             .map(|checked| Live::Planned(checked, Box::new(layout)))
         },
     )

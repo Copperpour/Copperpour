@@ -2048,6 +2048,72 @@ async fn a_copy_kicad_refuses_drops_the_whole_commit() {
     );
 }
 
+/// #1922: KiCad refusing a write of the layout's commit, here the copies'
+/// `CreateItems` as a whole, is `plan_blocked`: the commit is dropped, the
+/// footprints' update before it included.
+#[tokio::test]
+async fn a_write_kicad_refuses_is_a_refused_layout() {
+    use kiapi::common::commands;
+    let kicad = Kicad::routed(
+        ROUTED,
+        |_| {},
+        |_, _| {
+            Some(pack_any(
+                &commands::CreateItemsResponse {
+                    header: None,
+                    status: kiapi::common::types::ItemRequestStatus::IrsDocumentNotFound as i32,
+                    created_items: vec![],
+                },
+                "kiapi.common.commands.CreateItemsResponse",
+            ))
+        },
+    )
+    .await;
+    let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
+    let original = std::fs::read_to_string(&kicad.board).unwrap();
+    let (is_error, body) = call_with(
+        &kicad.handler,
+        &kicad.board,
+        json!({ "anchor_reference": "R1" }),
+    )
+    .await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(
+        body["error"],
+        json!({
+            "kind": "plan_blocked",
+            "operation": "repeat_layout",
+            "reasons": ["KiCad batch failed; changes dropped: KiCad item creation request failed \
+                         with IRS_DOCUMENT_NOT_FOUND"],
+        }),
+        "{body:#}"
+    );
+    assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body:#}");
+    assert!(reporter.captured().is_empty(), "{body:#}");
+    // The commit holds the three writes, and nothing follows its drop.
+    let sent = kicad.sent();
+    let commit: Vec<_> = sent
+        .iter()
+        .skip_while(|name| *name != "BeginCommit")
+        .filter(|name| *name != "GetItems")
+        .collect();
+    assert_eq!(
+        commit,
+        [
+            "BeginCommit",
+            "UpdateItems",
+            "DeleteItems",
+            "CreateItems",
+            "EndCommit(drop)"
+        ],
+        "{sent:?}"
+    );
+    assert!(
+        std::fs::read_to_string(&kicad.board).unwrap() == original,
+        "a refused layout must not write the file"
+    );
+}
+
 #[tokio::test]
 async fn a_copy_kicad_gives_no_kiid_for_is_named() {
     // KiCad may answer a created item without echoing it; the copy is made

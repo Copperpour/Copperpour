@@ -4744,12 +4744,19 @@ mod served_tests {
         }
     }
 
-    /// #1882: KiCad itself refusing the batch's `UpdateItems` is still worded
-    /// as KiCad's rejection. The commit is dropped, so an answer that says the
-    /// request was refused is `plan_blocked` with nothing applied; one that
-    /// does not explain itself stays a reported `handler_error`.
-    #[tokio::test]
-    async fn kicads_own_rejection_is_typed_and_keeps_its_wording() {
+    /// #1882, #1922: KiCad itself refusing the `UpdateItems` of `tool`'s
+    /// `what` is worded as KiCad's rejection. Its commit, if it opens one, is
+    /// dropped, so an answer that says the request was refused is
+    /// `plan_blocked` with nothing applied; one that does not explain itself
+    /// stays a reported `handler_error`. `context` precedes KiCad's reason,
+    /// and `commits` are the commit commands KiCad received.
+    async fn assert_kicads_rejection_is_typed(
+        tool: &str,
+        arguments: Value,
+        what: &str,
+        context: &str,
+        commits: &[&str],
+    ) {
         use kiapi::common::ApiStatusCode::{AsBadRequest, AsTimeout, AsUnhandled};
         use kiapi::common::commands::ItemStatusCode::{IscImmutable, IscUnknown};
 
@@ -4774,19 +4781,17 @@ mod served_tests {
         ] {
             let kicad = kicad_refusing("UpdateItems", refusal).await;
             let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
-            let (is_error, body) = kicad
-                .call("set_component_placements", r1_to(110.0, 90.0))
-                .await;
+            let (is_error, body) = kicad.call(tool, arguments.clone()).await;
             assert!(is_error, "{cause}: {body:#}");
             let recovery = &body["recovery"];
             assert_eq!(recovery["retry_safe"], false, "{cause}: {body:#}");
             if let Some(status) = status {
-                let reason = format!("KiCad batch failed; changes dropped: {cause}");
+                let reason = format!("{context}{cause}");
                 assert_eq!(
                     body["error"],
                     json!({
                         "kind": "plan_blocked",
-                        "operation": "set_component_placements",
+                        "operation": tool,
                         "reasons": [reason],
                     }),
                     "{body:#}"
@@ -4794,9 +4799,9 @@ mod served_tests {
                 assert_eq!(
                     body["message"],
                     format!(
-                        "KiCAD rejected the component placement batch over IPC: {reason}. The \
-                         board file was not modified — KiCAD is reachable and may hold this board \
-                         open, so editing the file directly could be silently overwritten."
+                        "KiCAD rejected the {what} over IPC: {reason}. The board file was not \
+                         modified — KiCAD is reachable and may hold this board open, so editing \
+                         the file directly could be silently overwritten."
                     )
                 );
                 assert_eq!(recovery["mutation_outcome"], "none", "{body:#}");
@@ -4811,15 +4816,53 @@ mod served_tests {
                 assert_eq!(recovery["mutation_outcome"], "unknown", "{body:#}");
                 assert_eq!(reporter.captured().len(), 1, "{body:#}");
             }
-            assert_eq!(kicad.commits(), DROPPED, "{:?}", kicad.sent.lock().unwrap());
+            assert_eq!(kicad.commits(), commits, "{:?}", kicad.sent.lock().unwrap());
             assert!(kicad.sent("UpdateItems"));
             assert_eq!(std::fs::read_to_string(&kicad.board).unwrap(), BOARD);
         }
     }
 
+    #[tokio::test]
+    async fn kicads_own_rejection_is_typed_and_keeps_its_wording() {
+        let dropped = "KiCad batch failed; changes dropped: ";
+        for (tool, arguments, what, context, commits) in [
+            (
+                "set_component_placements",
+                r1_to(110.0, 90.0),
+                "component placement batch",
+                dropped,
+                DROPPED,
+            ),
+            (
+                "align_components",
+                json!({ "references": ["R1"], "axis": "y", "value": 90.0 }),
+                "alignment",
+                dropped,
+                DROPPED,
+            ),
+            (
+                "move_component",
+                json!({ "reference": "R1", "x": 110.0, "y": 90.0 }),
+                "move",
+                "",
+                &[],
+            ),
+            (
+                "rotate_component",
+                json!({ "reference": "R1", "rotation": 90.0 }),
+                "rotation",
+                "",
+                &[],
+            ),
+        ] {
+            assert_kicads_rejection_is_typed(tool, arguments, what, context, commits).await;
+        }
+    }
+
     /// A read KiCad refuses, before the commit or inside it, or a commit it
     /// does not open, is not a refusal of the batch: the update was not sent,
-    /// and the failure stays reported (#1882).
+    /// and the failure stays reported (#1882). Nor is a read a refusal of a
+    /// move, which opens no commit (#1922).
     #[tokio::test]
     async fn a_refusal_before_the_update_is_not_a_refused_batch() {
         let refused = Err((kiapi::common::ApiStatusCode::AsBadRequest, "refused"));
@@ -4831,17 +4874,21 @@ mod served_tests {
             },
             "kiapi.common.commands.GetItemsResponse",
         ));
-        for (command, refusal, commits) in [
-            ("SaveDocumentToString", refused.clone(), &[][..]),
-            ("BeginCommit", refused.clone(), &["BeginCommit"][..]),
-            ("GetItems", refused, DROPPED),
-            ("GetItems", no_document, DROPPED),
+        let batch = ("set_component_placements", r1_to(110.0, 90.0));
+        let single = (
+            "move_component",
+            json!({ "reference": "R1", "x": 110.0, "y": 90.0 }),
+        );
+        for ((tool, arguments), command, refusal, commits) in [
+            (&single, "SaveDocumentToString", refused.clone(), &[][..]),
+            (&batch, "SaveDocumentToString", refused.clone(), &[][..]),
+            (&batch, "BeginCommit", refused.clone(), &["BeginCommit"][..]),
+            (&batch, "GetItems", refused, DROPPED),
+            (&batch, "GetItems", no_document, DROPPED),
         ] {
             let kicad = kicad_refusing(command, refusal).await;
             let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
-            let (is_error, body) = kicad
-                .call("set_component_placements", r1_to(110.0, 90.0))
-                .await;
+            let (is_error, body) = kicad.call(tool, arguments.clone()).await;
             assert!(is_error, "{command}: {body:#}");
             assert_eq!(
                 body["error"]["kind"], "handler_error",

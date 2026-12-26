@@ -313,7 +313,31 @@ pub(crate) fn refused_commit_result(
     what: &str,
     error: anyhow::Error,
 ) -> anyhow::Result<CallToolResult> {
-    let Some(status) = copperpour_ipc::client::dropped_commit_refusal(&error) else {
+    refused_write_result(
+        tool,
+        what,
+        error,
+        copperpour_ipc::client::dropped_commit_refusal,
+    )
+}
+
+/// As [`refused_commit_result`], for a `tool` whose only write is one update
+/// of one item outside a commit: KiCad refusing it applied nothing.
+pub(crate) fn refused_update_result(
+    tool: &str,
+    what: &str,
+    error: anyhow::Error,
+) -> anyhow::Result<CallToolResult> {
+    refused_write_result(tool, what, error, copperpour_ipc::client::write_refusal)
+}
+
+fn refused_write_result(
+    tool: &str,
+    what: &str,
+    error: anyhow::Error,
+    refusal: fn(&anyhow::Error) -> Option<&str>,
+) -> anyhow::Result<CallToolResult> {
+    let Some(status) = refusal(&error) else {
         return Err(error);
     };
     let message = format!("{error:#}");
