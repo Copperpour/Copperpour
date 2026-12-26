@@ -6,7 +6,7 @@ use super::{
     CopperZoneModel, DSN_RESOLUTION, DsnPinNames, ExportRefusal, FootprintModel, LockedRouting,
     MANIFEST_SCHEMA_VERSION, Manifest, ManifestComponent, ManifestHole, ManifestLayer, ManifestNet,
     ManifestNonCopperPad, ManifestPadstack, ManifestPin, NM_PER_UM, PadShape, PadstackKey,
-    RuleAreaModel, RuleKey, Side, SupportedProfile, class_name, unrouted_class_name,
+    RuleAreaModel, RuleKey, Side, SupportedProfile, class_name, rounded_um, unrouted_class_name,
 };
 use anyhow::{Context, Result, bail};
 use specctra::read::{ListTokenizer, ReadDsn};
@@ -384,15 +384,24 @@ pub(super) fn offset_um(key: &PadstackKey) -> (f64, f64) {
     )
 }
 
+/// A pad's size in DSN micrometres, fraction kept.
+pub(super) fn size_um(key: &PadstackKey) -> (f64, f64) {
+    (
+        key.size_x_nm as f64 / NM_PER_UM,
+        key.size_y_nm as f64 / NM_PER_UM,
+    )
+}
+
 fn padstack(name: &str, key: &PadstackKey) -> dsn::Padstack {
     let (offset_x, offset_y) = offset_um(key);
+    let (size_x, size_y) = size_um(key);
     let shapes = key
         .layers
         .iter()
         .map(|layer| match key.shape {
             PadShape::Circle => dsn::Shape::Circle(dsn::Circle {
                 layer: layer.clone(),
-                diameter: key.size_x_um as f64,
+                diameter: kicad_text(size_x),
                 offset: (key.offset_x_nm != 0 || key.offset_y_nm != 0).then_some(dsn::Point {
                     x: kicad_text(offset_x),
                     y: kicad_text(offset_y),
@@ -400,15 +409,15 @@ fn padstack(name: &str, key: &PadstackKey) -> dsn::Padstack {
             }),
             PadShape::Rect => dsn::Shape::Rect(dsn::Rect {
                 layer: layer.clone(),
-                x1: kicad_text(-(key.size_x_um as f64) / 2.0 + offset_x),
-                y1: kicad_text(-(key.size_y_um as f64) / 2.0 + offset_y),
-                x2: kicad_text(key.size_x_um as f64 / 2.0 + offset_x),
-                y2: kicad_text(key.size_y_um as f64 / 2.0 + offset_y),
+                x1: kicad_text(-size_x / 2.0 + offset_x),
+                y1: kicad_text(-size_y / 2.0 + offset_y),
+                x2: kicad_text(size_x / 2.0 + offset_x),
+                y2: kicad_text(size_y / 2.0 + offset_y),
             }),
             PadShape::Oval => dsn::Shape::Path(dsn::Path {
                 layer: layer.clone(),
-                width: key.size_x_um.min(key.size_y_um) as f64,
-                coords: oval_spine(key.size_x_um, key.size_y_um)
+                width: kicad_text(size_x.min(size_y)),
+                coords: oval_spine(size_x, size_y)
                     .into_iter()
                     .map(|(x, y)| dsn::Point {
                         x: kicad_text(x + offset_x),
@@ -420,17 +429,13 @@ fn padstack(name: &str, key: &PadstackKey) -> dsn::Padstack {
             PadShape::RoundRect => dsn::Shape::Polygon(dsn::Polygon {
                 layer: layer.clone(),
                 width: 0.0,
-                coords: roundrect_outline(
-                    key.size_x_um,
-                    key.size_y_um,
-                    key.corner_radius_um.unwrap_or(0),
-                )
-                .into_iter()
-                .map(|(x, y)| dsn::Point {
-                    x: kicad_text(x + offset_x),
-                    y: kicad_text(y + offset_y),
-                })
-                .collect(),
+                coords: roundrect_outline(size_x, size_y, key.corner_radius_um.unwrap_or(0))
+                    .into_iter()
+                    .map(|(x, y)| dsn::Point {
+                        x: kicad_text(x + offset_x),
+                        y: kicad_text(y + offset_y),
+                    })
+                    .collect(),
             }),
             PadShape::Custom => unreachable!("export_rust refuses a custom pad before writing"),
         })
@@ -463,11 +468,11 @@ fn via_padstack(name: &str, diameter_um: i64, copper_layers: &[String]) -> dsn::
 /// An oval pad's spine, as KiCad's Specctra export writes it: the segment a
 /// round pen of the shorter side's width sweeps to cover the pad, along the
 /// longer axis and centred on the pad; zero length for an equal-sided one.
-pub(super) fn oval_spine(size_x_um: i64, size_y_um: i64) -> [(f64, f64); 2] {
-    let half = (size_x_um - size_y_um).abs() as f64 / 2.0;
-    if size_y_um > size_x_um {
+pub(super) fn oval_spine(size_x: f64, size_y: f64) -> [(f64, f64); 2] {
+    let half = (size_x - size_y).abs() / 2.0;
+    if size_y > size_x {
         [(0.0, -half), (0.0, half)]
-    } else if size_x_um > size_y_um {
+    } else if size_x > size_y {
         [(-half, 0.0), (half, 0.0)]
     } else {
         [(0.0, 0.0), (0.0, 0.0)]
@@ -481,11 +486,11 @@ const ROUNDRECT_MAX_ERROR_UM: f64 = 1.0;
 /// origin. Each corner's edges are tangent to its arc, so the outline encloses
 /// it and stands at most `ROUNDRECT_MAX_ERROR_UM` outside, before rounding to
 /// the DSN's 0.1 um resolution.
-pub(super) fn roundrect_outline(size_x_um: i64, size_y_um: i64, radius_um: i64) -> Vec<(f64, f64)> {
+pub(super) fn roundrect_outline(size_x: f64, size_y: f64, radius_um: i64) -> Vec<(f64, f64)> {
     use std::f64::consts::FRAC_PI_2;
     let radius = radius_um as f64;
-    let half_x = size_x_um as f64 / 2.0 - radius;
-    let half_y = size_y_um as f64 / 2.0 - radius;
+    let half_x = size_x / 2.0 - radius;
+    let half_y = size_y / 2.0 - radius;
     let segments = if radius_um == 0 {
         1
     } else {
@@ -645,8 +650,8 @@ pub(super) fn build_manifest(
             purpose: "pad".to_string(),
             shape: key.shape,
             layers: key.layers.clone(),
-            size_x_um: key.size_x_um,
-            size_y_um: key.size_y_um,
+            size_x_um: rounded_um(key.size_x_nm),
+            size_y_um: rounded_um(key.size_y_nm),
             corner_radius_um: key.corner_radius_um,
             offset_x_nm: (key.offset_x_nm != 0 || key.offset_y_nm != 0).then_some(key.offset_x_nm),
             offset_y_nm: (key.offset_x_nm != 0 || key.offset_y_nm != 0).then_some(key.offset_y_nm),

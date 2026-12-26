@@ -162,6 +162,12 @@ const UNUSED_VIA_SES: &str = include_str!(
 const UNUSED_VIA_APPLIED: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_identical_classes.other_via.native-kicad-10.applied.kicad_pcb"
 );
+/// Pads whose sizes are not whole micrometres, and KiCad's native DSN of them (#1916).
+const FRACTIONAL_PAD_SIZES: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_fractional_pad_sizes.kicad_pcb");
+const FRACTIONAL_PAD_SIZES_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_fractional_pad_sizes.native-kicad-10.dsn"
+);
 /// A four-layer board with a stock BGA, and KiCad's native DSN of it (#1579).
 const PROTECTED_WIRING: &str =
     include_str!("../../../copperpour-core/tests/fixtures/specctra_protected_wiring.kicad_pcb");
@@ -1754,6 +1760,22 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 assert_eq!((count, captured), (1, 0));
                 assert!(dsn && manifest);
             }
+            "fractional-pad-sizes" => {
+                let (error, body, count, dsn, manifest) = scenario(
+                    &root,
+                    "fractional-pad-sizes",
+                    FRACTIONAL_PAD_SIZES,
+                    Some(FRACTIONAL_PAD_SIZES_DSN),
+                    "require",
+                    None,
+                    false,
+                )
+                .await;
+                assert!(!error, "{body}");
+                assert_eq!(body["method"], "kicad10_native_actionplugin", "{body}");
+                assert_eq!(count, 1);
+                assert!(dsn && manifest);
+            }
             "protected-wiring" => {
                 let (error, body, count, dsn, manifest) = scenario(
                     &root,
@@ -1941,6 +1963,15 @@ fn native_profile_unused_default_via_exports_natively() {
     run_isolated_native_profile(
         "native_profile_unused_default_via_exports_natively",
         "unused-via",
+    );
+}
+
+/// Pads whose sizes are not whole micrometres export natively (#1916).
+#[test]
+fn native_profile_fractional_pad_sizes_export_natively() {
+    run_isolated_native_profile(
+        "native_profile_fractional_pad_sizes_export_natively",
+        "fractional-pad-sizes",
     );
 }
 

@@ -1,7 +1,7 @@
 //! Adopt KiCad-generated DSN by correlating it with the validated board.
 
 use super::outline::closed_outline;
-use super::writer::{kicad_text, offset_um, oval_spine, roundrect_outline};
+use super::writer::{kicad_text, offset_um, oval_spine, roundrect_outline, size_um};
 use super::{
     DsnPinNames, ExportBundle, I64_UPPER_EXCLUSIVE, Manifest, ManifestPadstack,
     PIN_POSITION_TOLERANCE_UM, PadShape, RoutingSnapshot, RuleAreaKind, UNUSED_VIA, class_name,
@@ -50,6 +50,7 @@ impl RoutingSnapshot {
         let mut padstacks = BTreeMap::new();
         for (key, name) in &self.padstack_names {
             let (offset_x, offset_y) = offset_um(key);
+            let (size_x, size_y) = size_um(key);
             padstacks.insert(
                 name.clone(),
                 key.layers
@@ -58,28 +59,24 @@ impl RoutingSnapshot {
                         Ok(match key.shape {
                             PadShape::Circle => DsnShapeIdentity::Circle {
                                 layer: layer.clone(),
-                                diameter: key.size_x_um,
-                                offset: (
-                                    OrderedF64::new(kicad_text(offset_x))?,
-                                    OrderedF64::new(kicad_text(offset_y))?,
-                                ),
+                                diameter: OrderedF64::new(size_x)?,
+                                offset: (OrderedF64::new(offset_x)?, OrderedF64::new(offset_y)?),
                             },
                             PadShape::Rect => {
-                                let (x, y) =
-                                    (key.size_x_um as f64 / 2.0, key.size_y_um as f64 / 2.0);
+                                let (x, y) = (size_x / 2.0, size_y / 2.0);
                                 DsnShapeIdentity::Rect {
                                     layer: layer.clone(),
-                                    x1: OrderedF64::new(kicad_text(-x + offset_x))?,
-                                    y1: OrderedF64::new(kicad_text(-y + offset_y))?,
-                                    x2: OrderedF64::new(kicad_text(x + offset_x))?,
-                                    y2: OrderedF64::new(kicad_text(y + offset_y))?,
+                                    x1: OrderedF64::new(-x + offset_x)?,
+                                    y1: OrderedF64::new(-y + offset_y)?,
+                                    x2: OrderedF64::new(x + offset_x)?,
+                                    y2: OrderedF64::new(y + offset_y)?,
                                 }
                             }
                             PadShape::RoundRect => DsnShapeIdentity::Polygon {
                                 layer: layer.clone(),
                                 points: roundrect_outline(
-                                    key.size_x_um,
-                                    key.size_y_um,
+                                    size_x,
+                                    size_y,
                                     key.corner_radius_um.unwrap_or(0),
                                 )
                                 .into_iter()
@@ -93,13 +90,13 @@ impl RoutingSnapshot {
                             },
                             PadShape::Oval => DsnShapeIdentity::Path {
                                 layer: layer.clone(),
-                                width: OrderedF64::new(key.size_x_um.min(key.size_y_um) as f64)?,
-                                points: oval_spine(key.size_x_um, key.size_y_um)
+                                width: OrderedF64::new(size_x.min(size_y))?,
+                                points: oval_spine(size_x, size_y)
                                     .into_iter()
                                     .map(|(x, y)| {
                                         Ok((
-                                            OrderedF64::new(kicad_text(x + offset_x))?,
-                                            OrderedF64::new(kicad_text(y + offset_y))?,
+                                            OrderedF64::new(x + offset_x)?,
+                                            OrderedF64::new(y + offset_y)?,
                                         ))
                                     })
                                     .collect::<Result<_>>()?,
@@ -119,12 +116,14 @@ impl RoutingSnapshot {
                 name.clone(),
                 self.copper_layers
                     .iter()
-                    .map(|layer| DsnShapeIdentity::Circle {
-                        layer: layer.clone(),
-                        diameter: rule.via_diameter_um,
-                        offset: (OrderedF64::ZERO, OrderedF64::ZERO),
+                    .map(|layer| {
+                        Ok(DsnShapeIdentity::Circle {
+                            layer: layer.clone(),
+                            diameter: OrderedF64::new(rule.via_diameter_um as f64)?,
+                            offset: (OrderedF64::ZERO, OrderedF64::ZERO),
+                        })
                     })
-                    .collect(),
+                    .collect::<Result<_>>()?,
             );
         }
         let mut components = BTreeMap::new();
@@ -234,8 +233,8 @@ impl RoutingSnapshot {
 /// Compatibility test entry point for the existing Rust/native differential
 /// corpus. Production adopts against RoutingSnapshot::identity, without first
 /// generating a Rust DSN or checking its outline.
-/// Its baseline is read from the Rust DSN text, whose coordinates the writer prints through
-/// `kicad_text` as KiCad does, so the six-figure snapping reaches it there and not here.
+/// Its baseline is read from the Rust DSN text, whose numbers `kicad_text` has rounded to six
+/// figures.
 #[cfg(any(test, feature = "test-support"))]
 pub fn adopt_native_dsn(baseline: ExportBundle, native_dsn: String) -> Result<ExportBundle> {
     let tree = parse_dsn_sexp(&baseline.dsn).context("parse Copperpour baseline DSN")?;
@@ -411,12 +410,10 @@ struct DsnClassIdentity {
 pub(super) enum DsnShapeIdentity {
     Circle {
         layer: String,
-        diameter: i64,
+        diameter: OrderedF64,
         /// The centre's offset in the padstack; zero when KiCad writes none.
         offset: (OrderedF64, OrderedF64),
     },
-    /// An odd-micrometre side or an offset puts the corners off whole micrometres; they are
-    /// compared as KiCad prints them, to six figures.
     Rect {
         layer: String,
         x1: OrderedF64,
@@ -435,6 +432,39 @@ pub(super) enum DsnShapeIdentity {
         width: OrderedF64,
         points: Vec<(OrderedF64, OrderedF64)>,
     },
+}
+
+impl DsnShapeIdentity {
+    /// The shape's keyword, layer and numbers.
+    fn parts(&self) -> (&'static str, &str, Vec<OrderedF64>) {
+        let flat = |points: &[(OrderedF64, OrderedF64)]| {
+            points.iter().flat_map(|&(x, y)| [x, y]).collect::<Vec<_>>()
+        };
+        match self {
+            Self::Circle {
+                layer,
+                diameter,
+                offset: (x, y),
+            } => ("circle", layer, vec![*diameter, *x, *y]),
+            Self::Rect {
+                layer,
+                x1,
+                y1,
+                x2,
+                y2,
+            } => ("rect", layer, vec![*x1, *y1, *x2, *y2]),
+            Self::Polygon { layer, points } => ("polygon", layer, flat(points)),
+            Self::Path {
+                layer,
+                width,
+                points,
+            } => {
+                let mut numbers = flat(points);
+                numbers.push(*width);
+                ("path", layer, numbers)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -778,8 +808,6 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
             bail!("DSN repeats image '{name}'");
         }
     }
-    // The baseline has these coordinates as KiCad 10 prints them, to six figures;
-    // KiCad 11 prints them to the nanometre.
     let mut padstacks = BTreeMap::new();
     for padstack in library.find_all("padstack") {
         let name = dsn_atom(padstack, 1, "padstack name")?.to_string();
@@ -791,13 +819,13 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
                 match geometry.head() {
                     Some("circle") => Ok(DsnShapeIdentity::Circle {
                         layer: dsn_atom(geometry, 1, "circle layer")?.to_string(),
-                        diameter: dsn_integer(geometry, 2, "circle diameter")?,
+                        diameter: OrderedF64::new(dsn_number(geometry, 2, "circle diameter")?)?,
                         // The centre is optional; the Specctra parser has refused any other
                         // number of items already.
                         offset: if geometry.children().map_or(0, <[SexpNode]>::len) > 3 {
                             (
-                                OrderedF64::new(kicad_text(dsn_number(geometry, 3, "circle x")?))?,
-                                OrderedF64::new(kicad_text(dsn_number(geometry, 4, "circle y")?))?,
+                                OrderedF64::new(dsn_number(geometry, 3, "circle x")?)?,
+                                OrderedF64::new(dsn_number(geometry, 4, "circle y")?)?,
                             )
                         } else {
                             (OrderedF64::ZERO, OrderedF64::ZERO)
@@ -805,10 +833,10 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
                     }),
                     Some("rect") => Ok(DsnShapeIdentity::Rect {
                         layer: dsn_atom(geometry, 1, "rect layer")?.to_string(),
-                        x1: OrderedF64::new(kicad_text(dsn_number(geometry, 2, "rect x1")?))?,
-                        y1: OrderedF64::new(kicad_text(dsn_number(geometry, 3, "rect y1")?))?,
-                        x2: OrderedF64::new(kicad_text(dsn_number(geometry, 4, "rect x2")?))?,
-                        y2: OrderedF64::new(kicad_text(dsn_number(geometry, 5, "rect y2")?))?,
+                        x1: OrderedF64::new(dsn_number(geometry, 2, "rect x1")?)?,
+                        y1: OrderedF64::new(dsn_number(geometry, 3, "rect y1")?)?,
+                        x2: OrderedF64::new(dsn_number(geometry, 4, "rect x2")?)?,
+                        y2: OrderedF64::new(dsn_number(geometry, 5, "rect y2")?)?,
                     }),
                     Some("polygon") => dsn_polygon(geometry),
                     Some("path") => dsn_path(geometry),
@@ -1241,8 +1269,7 @@ pub(super) fn refuse_repeated_padstack_names(padstacks: &[ManifestPadstack]) -> 
 
 /// A rounded rectangle is judged against its pad. A custom pad's copper comes
 /// from primitives the board model does not draw, so it needs one polygon on
-/// each of the pad's layers (#1465). Every other shape must be the one
-/// Copperpour wrote.
+/// each of the pad's layers (#1465). Every other shape must be the board's.
 fn pad_geometry_matches(
     baseline: &[DsnShapeIdentity],
     native: &[DsnShapeIdentity],
@@ -1258,8 +1285,37 @@ fn pad_geometry_matches(
             .collect::<Option<Vec<_>>>()
             .is_some_and(|layers| layers.into_iter().eq(&model.layers)),
         Some(model) => polygons_trace_roundrect(native, model),
-        None => baseline == native,
+        None => {
+            baseline.len() == native.len()
+                && baseline
+                    .iter()
+                    .zip(native)
+                    .all(|(baseline, native)| shape_matches(baseline, native))
+        }
     }
+}
+
+/// Whether KiCad's text of a shape is the board's shape.
+fn shape_matches(board: &DsnShapeIdentity, native: &DsnShapeIdentity) -> bool {
+    let (board_kind, board_layer, board_numbers) = board.parts();
+    let (native_kind, native_layer, native_numbers) = native.parts();
+    board_kind == native_kind
+        && board_layer == native_layer
+        && board_numbers.len() == native_numbers.len()
+        && board_numbers
+            .iter()
+            .zip(&native_numbers)
+            .all(|(board, native)| kicad_prints(board.value(), native.value()))
+}
+
+/// Whether KiCad prints `board` as `native`: KiCad 11 with every digit, KiCad 10 with six
+/// figures, a tie going either way.
+pub(super) fn kicad_prints(board: f64, native: f64) -> bool {
+    // Float noise, a thousandth of KiCad's nanometre.
+    const NOISE_UM: f64 = 1e-6;
+    let off = (board - native).abs();
+    let sixth_figure = 10_f64.powf(board.abs().log10().floor() - 5.0);
+    off <= NOISE_UM || (native == kicad_text(native) && off <= sixth_figure / 2.0 + NOISE_UM)
 }
 
 fn validate_native_nets(
@@ -1352,8 +1408,15 @@ fn unused_vias(baseline: &DsnIdentity, native: &DsnIdentity) -> Result<Vec<Manif
             .padstacks
             .get(name)
             .with_context(|| format!("native DSN omitted via '{name}'"))?;
-        let diameter = match shapes.first() {
-            Some(DsnShapeIdentity::Circle { diameter, .. }) if *diameter > 0 => *diameter,
+        // The manifest holds a via's size in whole micrometres.
+        let (diameter, diameter_um) = match shapes.first() {
+            Some(DsnShapeIdentity::Circle { diameter, .. })
+                if diameter.value() > 0.0
+                    && diameter.value().fract() == 0.0
+                    && diameter.value() < I64_UPPER_EXCLUSIVE =>
+            {
+                (*diameter, diameter.value() as i64)
+            }
             _ => bail!("native DSN via '{name}' is not a round through via"),
         };
         let round_through = baseline
@@ -1375,8 +1438,8 @@ fn unused_vias(baseline: &DsnIdentity, native: &DsnIdentity) -> Result<Vec<Manif
                 purpose: UNUSED_VIA.to_string(),
                 shape: PadShape::Circle,
                 layers: baseline.layers.values().cloned().collect(),
-                size_x_um: diameter,
-                size_y_um: diameter,
+                size_x_um: diameter_um,
+                size_y_um: diameter_um,
                 corner_radius_um: None,
                 offset_x_nm: None,
                 offset_y_nm: None,
@@ -1429,8 +1492,8 @@ fn dsn_path(geometry: &SexpNode) -> Result<DsnShapeIdentity> {
         .step_by(2)
         .map(|index| {
             Ok((
-                OrderedF64::new(kicad_text(dsn_number(geometry, index, "path x")?))?,
-                OrderedF64::new(kicad_text(dsn_number(geometry, index + 1, "path y")?))?,
+                OrderedF64::new(dsn_number(geometry, index, "path x")?)?,
+                OrderedF64::new(dsn_number(geometry, index + 1, "path y")?)?,
             ))
         })
         .collect::<Result<Vec<_>>>()?;

@@ -138,8 +138,10 @@ enum PadShape {
 struct PadstackKey {
     shape: PadShape,
     layers: Vec<String>,
-    size_x_um: i64,
-    size_y_um: i64,
+    /// KiCad writes the size as it is and keeps pads of any two sizes on
+    /// separate padstacks, so whole micrometres would merge some (#1916).
+    size_x_nm: i64,
+    size_y_nm: i64,
     corner_radius_um: Option<i64>,
     /// The copper's offset from the pad's position, in the padstack's frame
     /// (DSN axes, in the pad's own turn). KiCad names the padstack by it, so
@@ -1350,6 +1352,16 @@ fn dsn_resolution_nm(value_um: f64) -> i64 {
 
 fn positive_um(value: Option<f64>, label: &str) -> Result<i64> {
     positive(finite_um(value, label)?, label)
+}
+
+fn positive_nm(value: Option<f64>, label: &str) -> Result<i64> {
+    positive(finite_nm(value, label)?, label)
+}
+
+/// Whole nanometres rounded to the micrometre as `finite_um` rounds the board's
+/// millimetres, for the manifest.
+fn rounded_um(value_nm: i64) -> i64 {
+    (copperpour_ipc::builders::nm_to_mm(value_nm) * UM_PER_MM).round() as i64
 }
 
 fn positive(value: i64, label: &str) -> Result<i64> {
