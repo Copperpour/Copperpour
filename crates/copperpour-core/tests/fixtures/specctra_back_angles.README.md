@@ -31,9 +31,8 @@ to three decimals.
 
 `back_place_angles_are_the_ones_kicad_writes` pins angles this board leaves out. They come
 from one board with the same footprint on the back at 321 angles: KiCad 10.0.9's
-`ExportSpecctraDSN` and 11.0.0-rc1's `kicad-cli` write the same place angle for each. A
-back footprint at a negative angle has its pins refused for reasons of their own (#1880,
-#1933), so none is on this board.
+`ExportSpecctraDSN` and 11.0.0-rc1's `kicad-cli` write the same place angle for each. Pin
+turns at negative angles are covered by `specctra_pin_turn_residue.README.md` (#1933).
 
 | Angle in the board | KiCad's DSN `place` |
 |---|---|

@@ -1331,6 +1331,17 @@ fn finite_nm(value: Option<f64>, label: &str) -> Result<i64> {
 /// nanometre-accurate pad offsets.
 const PIN_POSITION_TOLERANCE_UM: f64 = 1.0 / DSN_RESOLUTION as f64 + 1e-9;
 
+/// Pin-turn tolerance: one step of the last digit KiCad's `%.6g` prints at 100 degrees and
+/// over, plus float noise. The saved angles' own rounding can tip the two prints to either
+/// side of a step, or of a full turn (#1933).
+const PIN_TURN_TOLERANCE_DEGREES: f64 = 0.001 + 1e-9;
+
+/// Whether two angles are within `tolerance` degrees of each other, modulo a full turn.
+pub(crate) fn same_direction(a: f64, b: f64, tolerance: f64) -> bool {
+    let turn = (a - b).rem_euclid(360.0);
+    turn <= tolerance || 360.0 - turn <= tolerance
+}
+
 fn snap_nm_um(value_um: f64) -> f64 {
     // `+ 0.0` turns `-0.0` into `0.0` so DSN writes `0` and `OrderedF64` matches.
     (value_um * 1000.0).round() / 1000.0 + 0.0

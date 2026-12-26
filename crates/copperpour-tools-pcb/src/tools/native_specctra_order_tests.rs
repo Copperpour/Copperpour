@@ -140,6 +140,12 @@ const BACK_ANGLES: &str =
 const BACK_ANGLES_DSN: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_back_angles.native-kicad-10.dsn"
 );
+/// Stock resistors whose pin turns are rounding noise, and KiCad's native DSN of them (#1933).
+const TURN_RESIDUE: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_pin_turn_residue.kicad_pcb");
+const TURN_RESIDUE_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_pin_turn_residue.native-kicad-10.dsn"
+);
 /// Stock Knowles LGA-5 microphone, whose 0.725 x 0.522 mm pads KiCad's
 /// native DSN writes with half-micrometre corners (#1592).
 const ODD_RECT_PADS: &str =
@@ -1594,6 +1600,26 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     assert!(written.contains("(place R4 112000 -40000 back 192.3456789"), "{written}");
                 }
             }
+            "turn-residue" => {
+                let (error, body, count, dsn, manifest) = scenario(
+                    &root,
+                    "turn-residue",
+                    TURN_RESIDUE,
+                    Some(TURN_RESIDUE_DSN),
+                    "require",
+                    None,
+                    false,
+                )
+                .await;
+                assert!(!error, "{body}");
+                assert_eq!(body["method"], "kicad10_native_actionplugin", "{body}");
+                assert_eq!(count, 1);
+                assert!(dsn && manifest);
+                assert_eq!(
+                    std::fs::read_to_string(root.join("turn-residue").join("board.dsn")).unwrap(),
+                    TURN_RESIDUE_DSN
+                );
+            }
             "custom-pads" => {
                 // KiCad's padstack for each custom pad, from its native DSN.
                 let ring = "Cust[T]Pad_300.000000x300.000000_1625.002000x1625.002000_35_um_E46537D40370FB5E1C38ED69ADFEA023";
@@ -1930,6 +1956,16 @@ fn native_profile_slotted_pads_export_natively() {
 #[test]
 fn native_profile_back_angles_export_natively() {
     run_isolated_native_profile("native_profile_back_angles_export_natively", "back-angles");
+}
+
+/// Footprints whose pins turn by the rounding noise of their saved angles export natively
+/// (#1933).
+#[test]
+fn native_profile_turn_residue_exports_natively() {
+    run_isolated_native_profile(
+        "native_profile_turn_residue_exports_natively",
+        "turn-residue",
+    );
 }
 
 /// Custom-shape pads export through KiCad's native exporter and are an

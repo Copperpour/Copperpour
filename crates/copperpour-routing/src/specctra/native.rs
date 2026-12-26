@@ -4,8 +4,8 @@ use super::outline::closed_outline;
 use super::writer::{kicad_text, offset_um, oval_spine, roundrect_outline, size_um};
 use super::{
     DsnPinNames, ExportBundle, I64_UPPER_EXCLUSIVE, Manifest, ManifestPadstack,
-    PIN_POSITION_TOLERANCE_UM, PadShape, RoutingSnapshot, RuleAreaKind, UNUSED_VIA, class_name,
-    dsn_resolution_nm,
+    PIN_POSITION_TOLERANCE_UM, PIN_TURN_TOLERANCE_DEGREES, PadShape, RoutingSnapshot, RuleAreaKind,
+    UNUSED_VIA, class_name, dsn_resolution_nm, same_direction,
 };
 use anyhow::{Context, Result, bail};
 use copperpour_sexp::geometry::point_segment_distance;
@@ -1213,7 +1213,11 @@ fn correlate_components(
             {
                 bail!("native DSN changed pin position for component '{reference}' pin '{pin}'");
             }
-            if baseline_pin.rotation != native_pin.rotation {
+            if !same_direction(
+                baseline_pin.rotation.value(),
+                native_pin.rotation.value(),
+                PIN_TURN_TOLERANCE_DEGREES,
+            ) {
                 bail!("native DSN changed pin rotation for component '{reference}' pin '{pin}'");
             }
             let baseline_shape = baseline
