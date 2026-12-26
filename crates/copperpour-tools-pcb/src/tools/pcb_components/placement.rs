@@ -340,13 +340,22 @@ pub(super) async fn handle_place_component(
     }
 }
 
+/// The `reference` of the footprint a write names. An empty one names none,
+/// though a board can hold footprints without a reference (#1926).
+fn require_reference(args: &serde_json::Value) -> Result<String, CallToolResult> {
+    match require_str(args, "reference")? {
+        "" => Err(invalid_arg("reference", "must not be empty")),
+        reference => Ok(reference.to_string()),
+    }
+}
+
 pub(super) async fn handle_move_component(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
-    let reference = match require_str(args, "reference") {
-        Ok(v) => v.to_string(),
+    let reference = match require_reference(args) {
+        Ok(v) => v,
         Err(e) => return Ok(e),
     };
     let x = match require_f64(args, "x") {
@@ -560,8 +569,8 @@ pub(super) async fn handle_rotate_component(
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
-    let reference = match require_str(args, "reference") {
-        Ok(v) => v.to_string(),
+    let reference = match require_reference(args) {
+        Ok(v) => v,
         Err(e) => return Ok(e),
     };
     let rotation = match require_f64(args, "rotation") {
@@ -813,6 +822,12 @@ pub(super) async fn handle_flip_component(
         Ok(kiid) => kiid,
         Err(error) => return Ok(error),
     };
+    // With its KIID, a footprint that has no reference is named exactly.
+    if kiid.is_none()
+        && let Err(error) = require_reference(args)
+    {
+        return Ok(error);
+    }
     let options = match CheckOptions::from_args(args) {
         Ok(options) => options,
         Err(error) => return Ok(error),
@@ -1004,14 +1019,10 @@ pub(super) async fn handle_delete_component(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
-    let reference = match require_str(args, "reference") {
-        Ok(v) => v.to_string(),
+    let reference = match require_reference(args) {
+        Ok(v) => v,
         Err(e) => return Ok(e),
     };
-    if reference.is_empty() {
-        return Ok(crate::tools::invalid_arg("reference", "must not be empty"));
-    }
-
     let board = get_path(args, "board")?;
     let ref_ipc = reference.clone();
     Ok(
@@ -1317,6 +1328,12 @@ pub(super) async fn handle_align_components(
             ));
         }
     };
+    if let Some(index) = references.iter().position(String::is_empty) {
+        return Ok(invalid_arg(
+            &format!("references[{index}]"),
+            "must not be empty",
+        ));
+    }
     let axis = args["axis"].as_str().unwrap_or("x").to_string();
     if axis != "x" && axis != "y" {
         let message = "'axis' must be either 'x' or 'y'.".to_string();
@@ -1420,8 +1437,8 @@ pub(super) async fn handle_duplicate_component(
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
-    let reference = match require_str(args, "reference") {
-        Ok(v) => v.to_string(),
+    let reference = match require_reference(args) {
+        Ok(v) => v,
         Err(e) => return Ok(e),
     };
     let new_reference = match require_str(args, "new_reference") {

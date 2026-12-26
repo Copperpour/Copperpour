@@ -785,8 +785,14 @@ mod off_axis_rotation_tests {
     use copperpour_ipc::proto::kiapi;
     use kiapi::common::types::graphic_shape::Geometry;
     use prost::Message;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
+
+    /// KiCad's own save of a board with R1 and R2.
+    const TWO_RESISTORS: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+    const R1_UUID: &str = "11111111-1111-4111-8111-111111111111";
+    const R2_UUID: &str = "22222222-2222-4222-8222-222222222222";
 
     /// A courtyard rectangle as KiCad 10 sends it: `corner_radius` is always
     /// set, to 0 for square corners.
@@ -1253,5 +1259,165 @@ mod off_axis_rotation_tests {
         let held = store.lock().unwrap();
         assert_eq!(held.updates, 0, "no footprint may be updated");
         assert!(matches!(held_shape(&held), Some(Geometry::Rectangle(_))));
+    }
+
+    /// Calls of the tools that pick the footprints they change by reference,
+    /// each with an empty one, and the argument at fault.
+    fn unnamed_writes(board: &std::path::Path) -> Vec<(&'static str, &'static str, Value)> {
+        let mut calls = Vec::new();
+        for dry_run in [true, false] {
+            for (tool, field, mut arguments) in [
+                (
+                    "move_component",
+                    "reference",
+                    json!({ "x": 90.0, "y": 90.0 }),
+                ),
+                ("rotate_component", "reference", json!({ "rotation": 90.0 })),
+                ("flip_component", "reference", json!({ "layer": "B.Cu" })),
+                (
+                    "align_components",
+                    "references[1]",
+                    json!({ "references": ["R2", ""], "axis": "x", "value": 90.0 }),
+                ),
+                (
+                    "place_decoupling_caps",
+                    "ic_reference",
+                    json!({ "ic_reference": "", "capacitor_references": ["R2"] }),
+                ),
+                (
+                    "place_decoupling_caps",
+                    "capacitor_references[1]",
+                    json!({ "ic_reference": "R2", "capacitor_references": ["R2", ""] }),
+                ),
+                (
+                    "refine_placement_force_directed",
+                    "references[1]",
+                    json!({ "references": ["R2", ""], "max_displacement_mm": 50.0 }),
+                ),
+            ] {
+                arguments["board"] = json!(board);
+                arguments["dry_run"] = json!(dry_run);
+                if field == "reference" {
+                    arguments["reference"] = json!("");
+                }
+                calls.push((tool, field, arguments));
+            }
+        }
+        for tool in ["duplicate_component", "delete_component"] {
+            let mut arguments = json!({ "board": board, "reference": "" });
+            if tool == "duplicate_component" {
+                arguments["new_reference"] = json!("R9");
+                arguments["x"] = json!(90.0);
+                arguments["y"] = json!(90.0);
+            }
+            calls.push((tool, "reference", arguments));
+        }
+        calls.push((
+            "plan_bga_fanout",
+            "reference",
+            json!({ "board": board, "reference": "", "apply": true }),
+        ));
+        calls
+    }
+
+    /// #1926: an empty `reference` picked the first footprint without one.
+    /// With its `kiid`, `flip_component` still reaches that footprint.
+    #[tokio::test]
+    async fn an_empty_reference_names_no_footprint_on_a_live_board() {
+        use crate::test_support::{ok_json, result_json, served_call};
+
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("target.kicad_pcb");
+        std::fs::write(&board, TWO_RESISTORS).unwrap();
+        let items = vec![
+            footprint("logo", "", vec![]),
+            footprint("hole", "", vec![]),
+            footprint("r2", "R2", vec![]),
+        ];
+        let store = Arc::new(Mutex::new(ItemStore {
+            items: items.clone(),
+            ..Default::default()
+        }));
+        let server = spawn_kicad_holding_items(&board, vec![], store.clone(), |_| {}, |_, _| None);
+        let handler = crate::test_handler(crate::tools::ServerConfig {
+            ipc_address: server.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        for (tool, field, arguments) in unnamed_writes(&board) {
+            let result = served_call(&handler, tool, arguments).await;
+            let body = result_json(&result);
+            assert!(result.is_error, "{tool}: {body}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{tool}: {body}");
+            assert_eq!(body["error"]["field"], field, "{tool}: {body}");
+            assert_eq!(
+                body["error"]["reason"], "must not be empty",
+                "{tool}: {body}"
+            );
+            let held = store.lock().unwrap();
+            assert_eq!(held.items, items, "{tool}");
+            assert_eq!(
+                (held.creates, held.updates, held.deletes),
+                (0, 0, 0),
+                "{tool}"
+            );
+        }
+
+        let by_kiid = json!({
+            "board": board, "reference": "", "kiid": "hole", "layer": "B.Cu", "dry_run": true
+        });
+        ok_json(&served_call(&handler, "flip_component", by_kiid).await);
+    }
+
+    /// The same on a board no KiCad holds, whose one footprint without a
+    /// reference the file edit would have taken.
+    #[tokio::test]
+    async fn an_empty_reference_names_no_footprint_in_a_board_file() {
+        use crate::test_support::{ok_json, result_json, served_call};
+
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("closed.kicad_pcb");
+        let original = TWO_RESISTORS.replacen(
+            "(property \"Reference\" \"R1\"",
+            "(property \"Reference\" \"\"",
+            1,
+        );
+        assert_ne!(original, TWO_RESISTORS);
+        std::fs::write(&board, &original).unwrap();
+        let handler = crate::test_handler(crate::tools::ServerConfig {
+            ipc_address: "ipc:///nonexistent-copperpour-test-1926.sock".to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        for (tool, field, arguments) in unnamed_writes(&board) {
+            let result = served_call(&handler, tool, arguments).await;
+            let body = result_json(&result);
+            assert!(result.is_error, "{tool}: {body}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{tool}: {body}");
+            assert_eq!(body["error"]["field"], field, "{tool}: {body}");
+            assert_eq!(std::fs::read_to_string(&board).unwrap(), original, "{tool}");
+        }
+
+        let by_kiid = json!({
+            "board": board, "reference": "", "kiid": R1_UUID, "layer": "B.Cu"
+        });
+        let body = ok_json(&served_call(&handler, "flip_component", by_kiid).await);
+        assert_eq!(body["changed"], true, "{body}");
+        let saved = copperpour_sexp::parse_sexp(&std::fs::read_to_string(&board).unwrap()).unwrap();
+        let sides: Vec<_> = saved
+            .find_all("footprint")
+            .into_iter()
+            .map(|footprint| (footprint.find_str("uuid"), footprint.find_str("layer")))
+            .collect();
+        assert_eq!(
+            sides,
+            [(Some(R1_UUID), Some("B.Cu")), (Some(R2_UUID), Some("F.Cu"))]
+        );
     }
 }
