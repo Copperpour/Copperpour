@@ -2271,6 +2271,16 @@ The DRC summary names the checks KiCad's report lists as ignored.
 Analyze the BOM for supply-chain risks: parts with no MPN, lifecycle warnings, low stock, unavailable from preferred distributors.
 Defaults to one file; `schematic_scope: hierarchy` covers every reachable sheet instance.
 
+#### `check_design_requirements`
+Check a saved project against a JSON file of written requirements (`requirements_path`), such as what its datasheets demand, using KiCad's own netlist of the whole hierarchy.
+Kinds: `pin_net` and `pin_unconnected` (where a pin must be), `supply_pin` (a pin's rail, and the rail's voltage from the file's `rails` inside the range the pin accepts), `parts_between` (how many fitted two-pin parts of a value join two nets, or with `fitted: false` how many are drawn there and marked Do Not Populate) and `decoupling` (how many fitted capacitors, `C1`, `C2` and so on, of at least a value stand from a pin's net to ground).
+`pin` is a number or a name, and a name covers every pin that has it; nets are KiCad's full names.
+A part excluded from the board is never counted.
+Each requirement is `pass`, `fail` or `not_checked` with what was found and its `citation`; `verdict` is `PASS` only when all pass, `INCOMPLETE` when none fails but some could not be checked.
+Lists up to `limit` (default 50) that do not pass, and those that do with `include_passed`.
+A mistake in the file is `malformed_file`, naming the requirement.
+Pass the root schematic; reads saved files, needs kicad-cli, and checks no placement or copper.
+
 ---
 
 ## Templates

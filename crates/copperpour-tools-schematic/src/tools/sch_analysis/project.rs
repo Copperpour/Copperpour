@@ -54,36 +54,8 @@ pub(super) async fn query(
         Some(scope) if scope == "project" => {}
         _ => return Ok(Some(invalid_arg("scope", "expected 'sheet' or 'project'"))),
     }
-    let hierarchy = match load_saved_hierarchy_with_stage(root) {
-        Ok(hierarchy) => hierarchy,
-        Err(StagedHierarchyError::Resolve { path, error }) => {
-            return read_failure(&path, DocumentReadError::Document(error.into()));
-        }
-        Err(StagedHierarchyError::Read { path, error }) => return read_failure(&path, *error),
-        Err(StagedHierarchyError::Structure(error)) => {
-            return Ok(Some(match error {
-                SavedHierarchyError::Invalid { path, reason } => {
-                    malformed_schematic_error(&path, format!("{}: {reason}", path.display()))
-                }
-                missing @ SavedHierarchyError::Missing { .. } => missing.into_tool_result(),
-            }));
-        }
-    };
-    let result = project_answer(&ctx.config.kicad_cli, root, &hierarchy, query).await;
-    // A save during export can also invalidate a missing-target diagnostic.
-    for file in &hierarchy.files {
-        let current = match copperpour_sexp::read_consistent_with_stage(&file.path) {
-            Ok(content) => content,
-            Err(error) => return read_failure(&file.path, error),
-        };
-        if current != file.content {
-            return Ok(Some(revision_conflict_result(
-                &file.path,
-                "project connectivity",
-            )));
-        }
-    }
-    let mut answer = match result {
+    let answer = read(ctx, root).await?.and_then(|nets| nets.answer(query));
+    let mut answer = match answer {
         Ok(answer) => answer,
         Err(refusal) => return Ok(Some(refusal)),
     };
@@ -93,13 +65,50 @@ pub(super) async fn query(
     Ok(Some(CallToolResult::json(&answer)))
 }
 
-fn read_failure(path: &Path, error: DocumentReadError) -> anyhow::Result<Option<CallToolResult>> {
-    schematic_read_error(path, error)
-        .map(Some)
-        .map_err(|error| {
-            let message = format!("Cannot read schematic '{}': {error}", path.display());
-            error.context(message)
-        })
+/// The saved project's nets as KiCad exports them, or the refusal to serve.
+pub(super) async fn read(
+    ctx: &ToolContext<impl ContextFlavor>,
+    root: &Path,
+) -> anyhow::Result<Result<ProjectNets, CallToolResult>> {
+    let hierarchy = match load_saved_hierarchy_with_stage(root) {
+        Ok(hierarchy) => hierarchy,
+        Err(StagedHierarchyError::Resolve { path, error }) => {
+            return read_failure(&path, DocumentReadError::Document(error.into())).map(Err);
+        }
+        Err(StagedHierarchyError::Read { path, error }) => {
+            return read_failure(&path, *error).map(Err);
+        }
+        Err(StagedHierarchyError::Structure(error)) => {
+            return Ok(Err(match error {
+                SavedHierarchyError::Invalid { path, reason } => {
+                    malformed_schematic_error(&path, format!("{}: {reason}", path.display()))
+                }
+                missing @ SavedHierarchyError::Missing { .. } => missing.into_tool_result(),
+            }));
+        }
+    };
+    let result = exported_nets(&ctx.config.kicad_cli, root, &hierarchy).await;
+    // A save during the export invalidates its refusals too.
+    for file in &hierarchy.files {
+        let current = match copperpour_sexp::read_consistent_with_stage(&file.path) {
+            Ok(content) => content,
+            Err(error) => return read_failure(&file.path, error).map(Err),
+        };
+        if current != file.content {
+            return Ok(Err(revision_conflict_result(
+                &file.path,
+                "project connectivity",
+            )));
+        }
+    }
+    Ok(result)
+}
+
+fn read_failure(path: &Path, error: DocumentReadError) -> anyhow::Result<CallToolResult> {
+    schematic_read_error(path, error).map_err(|error| {
+        let message = format!("Cannot read schematic '{}': {error}", path.display());
+        error.context(message)
+    })
 }
 
 fn unavailable(reason: impl std::fmt::Display) -> CallToolResult {
@@ -112,12 +121,11 @@ fn unavailable(reason: impl std::fmt::Display) -> CallToolResult {
     )
 }
 
-async fn project_answer(
+async fn exported_nets(
     cli_path: &str,
     root: &Path,
     hierarchy: &SavedHierarchy,
-    query: Query<'_>,
-) -> Result<Value, CallToolResult> {
+) -> Result<ProjectNets, CallToolResult> {
     for file in &hierarchy.files {
         if file.tree.head() != Some("kicad_sch") {
             return Err(malformed_schematic_error(
@@ -144,8 +152,7 @@ async fn project_answer(
     };
     let paths = pin_paths(hierarchy, root_uuid)?;
     let xml = export(cli_path, root).await.map_err(unavailable)?;
-    let nets = project_nets(&xml, hierarchy, paths).map_err(unavailable)?;
-    nets.answer(query)
+    project_nets(&xml, hierarchy, paths).map_err(unavailable)
 }
 
 async fn export(cli_path: &str, root: &Path) -> anyhow::Result<String> {
@@ -157,15 +164,22 @@ async fn export(cli_path: &str, root: &Path) -> anyhow::Result<String> {
 
 type Pin = (String, String);
 
-/// The saved sheets and resolved pads of one symbol pin.
+/// The name, saved sheets and resolved pads of one symbol pin.
 #[derive(Default)]
 struct Placed {
+    name: String,
     sheets: BTreeSet<String>,
     pads: BTreeSet<String>,
 }
 type PinPaths = BTreeMap<Pin, Placed>;
-/// The symbol pins on each exported (reference, pad), with their sheets.
-type PadPins = BTreeMap<Pin, BTreeMap<String, BTreeSet<String>>>;
+/// A symbol pin on an exported pad: its name and the sheets that draw it.
+#[derive(Debug, Default, PartialEq)]
+struct DrawnPin {
+    name: String,
+    sheets: BTreeSet<String>,
+}
+/// The symbol pins on each exported (reference, pad), by pin number.
+type PadPins = BTreeMap<Pin, BTreeMap<String, DrawnPin>>;
 
 // XML's component sheetpath and even its tstamps can describe only the first
 // unit. Match the saved unit at each instance instead of using either for pins.
@@ -296,6 +310,7 @@ fn pin_paths(hierarchy: &SavedHierarchy, root_uuid: &str) -> Result<PinPaths, Ca
             let entry = paths
                 .entry((placement.reference.to_owned(), pin.number))
                 .or_default();
+            entry.name = pin.name;
             entry.sheets.insert(placement.path.clone());
             entry.pads.insert(pad);
         }
@@ -332,11 +347,13 @@ fn verified_pad_pins(paths: PinPaths, exported: &BTreeMap<Pin, usize>) -> anyhow
         for pad in &placed.pads {
             let mut add = |number: String| {
                 let label = if *pad == pin { &number } else { &pin };
-                pads.entry((reference.clone(), number.clone()))
+                let drawn = pads
+                    .entry((reference.clone(), number.clone()))
                     .or_default()
                     .entry(label.clone())
-                    .or_default()
-                    .extend(placed.sheets.iter().cloned());
+                    .or_default();
+                drawn.name.clone_from(&placed.name);
+                drawn.sheets.extend(placed.sheets.iter().cloned());
             };
             for part in stacked(pad) {
                 match part {
@@ -361,10 +378,57 @@ fn verified_pad_pins(paths: PinPaths, exported: &BTreeMap<Pin, usize>) -> anyhow
     Ok(pads)
 }
 
-struct ProjectNets {
+pub(super) struct ProjectNets {
+    parts: BTreeMap<String, ProjectPart>,
     pads: PadPins,
     nets: BTreeMap<String, BTreeSet<Pin>>,
     no_connect: BTreeSet<String>,
+}
+
+/// One part of a saved project, as KiCad's netlist gives it.
+#[derive(Debug, Default)]
+pub struct ProjectPart {
+    pub value: String,
+    /// Do Not Populate, on the symbol or on a sheet above it.
+    pub dnp: bool,
+    /// Exclude from board, likewise.
+    pub exclude_from_board: bool,
+    pub pins: Vec<ProjectPin>,
+}
+
+/// One pin of a [`ProjectPart`] on one pad.
+#[derive(Debug)]
+pub struct ProjectPin {
+    pub number: String,
+    pub name: String,
+    /// `None` for a pin wired to nothing.
+    pub net: Option<String>,
+}
+
+/// The parts the export lists, their pins still to be added. A power symbol is
+/// not among them.
+fn exported_parts(tree: roxmltree::Node<'_, '_>) -> BTreeMap<String, ProjectPart> {
+    let parts = tree.descendants().filter(|node| node.has_tag_name("comp"));
+    let part = |node: roxmltree::Node<'_, '_>| {
+        let value = node.children().find(|child| child.has_tag_name("value"));
+        // KiCad's mark has no value; a field someone gave that name has one.
+        let marked = |name| {
+            node.children().any(|child| {
+                child.has_tag_name("property")
+                    && child.attribute("name") == Some(name)
+                    && child.attribute("value").is_none()
+            })
+        };
+        ProjectPart {
+            value: value.and_then(|v| v.text()).unwrap_or_default().to_owned(),
+            dnp: marked("dnp"),
+            exclude_from_board: marked("exclude_from_board"),
+            pins: Vec::new(),
+        }
+    };
+    parts
+        .filter_map(|node| Some((node.attribute("ref")?.to_owned(), part(node))))
+        .collect()
 }
 
 fn project_nets(
@@ -405,6 +469,7 @@ fn project_nets(
         .map(str::to_owned)
         .collect();
     Ok(ProjectNets {
+        parts: exported_parts(tree),
         pads,
         nets,
         no_connect,
@@ -423,8 +488,30 @@ fn missing(target: String) -> CallToolResult {
 }
 
 impl ProjectNets {
+    /// The project's parts by reference, each with its pins and their nets.
+    pub(super) fn into_parts(self) -> BTreeMap<String, ProjectPart> {
+        let mut parts = self.parts;
+        for (net, pads) in &self.nets {
+            // KiCad names the net of a pin wired to nothing `unconnected-(…)`.
+            // A no-connect flag alone does not say so: the pin can be wired.
+            let alone = pads.len() == 1
+                && (net.starts_with("unconnected-") || self.no_connect.contains(net));
+            for pad in pads {
+                let part = parts.entry(pad.0.clone()).or_default();
+                for (number, drawn) in &self.pads[pad] {
+                    part.pins.push(ProjectPin {
+                        number: number.clone(),
+                        name: drawn.name.clone(),
+                        net: (!alone).then(|| net.clone()),
+                    });
+                }
+            }
+        }
+        parts
+    }
+
     fn row(&self, pad: &Pin, pin: &str) -> Value {
-        let paths = &self.pads[pad][pin];
+        let paths = &self.pads[pad][pin].sheets;
         // A common pin drawn on units on different sheets has no single path.
         let path = (paths.len() == 1).then(|| paths.first().unwrap());
         let mut row = json!({"reference":pad.0, "pin":pin, "sheet_path":path});
