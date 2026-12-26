@@ -200,8 +200,6 @@ async fn handle_batch_add_bus(
             errors.push(format!("Segment {i}: must be horizontal or vertical"));
             continue;
         }
-        inserts.push('\n');
-        inserts.push_str("  ");
         inserts.push_str(&format_bus(x1, y1, x2, y2));
         added.push(json!({ "from": {"x": x1, "y": y1}, "to": {"x": x2, "y": y2} }));
     }
@@ -396,14 +394,11 @@ async fn handle_connect_pins_to_bus(
         // Stub from the pin up to the entry's wire-side end. Zero-length when
         // the pin already sits there; KiCad rejects a degenerate wire.
         if (sx - entry_x).abs() > 0.01 || (sy - entry_y).abs() > 0.01 {
-            inserts.push_str("\n  ");
             inserts.push_str(&format_wire(sx, sy, entry_x, entry_y));
         }
-        inserts.push_str("\n  ");
         inserts.push_str(&format_bus_entry(entry_x, entry_y, entry_dir(dx, dy)));
         // The label is what actually puts this stub on the bus.
         let rot = if horizontal { 90.0 } else { 0.0 };
-        inserts.push_str("\n  ");
         inserts.push_str(&format_net_label(net, sx, sy, rot));
 
         added.push(json!({
@@ -852,10 +847,49 @@ mod tests {
         assert!(note.contains("no bus touches"), "{note}");
     }
 
+    /// The sheet is a KiCad save, and stays laid out as one after both tools
+    /// that add several items in one insert.
+    #[tokio::test]
+    async fn several_items_in_one_insert_keep_kicads_layout() {
+        let (_directory, path) = copperpour_tool_api::test_support::temp_file(
+            "bus.kicad_sch",
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/move_connected_kicad10.kicad_sch"
+            ),
+        );
+        let ctx = crate::tools::ToolContext::<crate::tools::Standalone>::new(
+            crate::tools::ServerConfig::default(),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
+        );
+        let buses = json!({ "schematic": path, "buses": [
+            { "x1": 25.4, "y1": 190.5, "x2": 101.6, "y2": 190.5 },
+            { "x1": 25.4, "y1": 195.58, "x2": 101.6, "y2": 195.58 }
+        ] });
+        let result = handle_batch_add_bus(&buses, &ctx).await.unwrap();
+        assert!(!result.is_error, "{result:?}");
+        let pins = json!({ "schematic": path, "bus_y": 190.5, "connections": [
+            { "reference": "R2", "pin_number": "1", "net": "D1" },
+            { "reference": "R2", "pin_number": "2", "net": "D2" }
+        ] });
+        let result = handle_connect_pins_to_bus(&pins, &ctx).await.unwrap();
+        assert!(!result.is_error, "{result:?}");
+
+        let after = std::fs::read_to_string(&path).unwrap();
+        for added in [
+            "(bus\n",
+            "(bus_entry\n",
+            "(label \"D1\"\n",
+            "(label \"D2\"\n",
+        ] {
+            assert!(after.contains(added), "{added:?} was not added");
+        }
+        assert_eq!(copperpour_sexp::prettify(&after), after);
+    }
+
     #[test]
     fn bus_sexp_is_a_bus_node_not_a_wire() {
         let s = format_bus(10.0, 20.0, 50.0, 20.0);
-        assert!(s.starts_with("(bus"), "got {s}");
+        assert!(s.starts_with("\n\t(bus\n"), "got {s}");
         assert!(s.contains("(xy 10 20) (xy 50 20)"));
     }
 

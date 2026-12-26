@@ -203,10 +203,10 @@ pub(super) async fn handle_add_schematic_text(
         }
     }
     let [at_x, at_y, at_rotation] = at;
-    let text_sexp = format!(
-        "\n  (text \"{escaped}\"\n    (at {at_x} {at_y} {at_rotation})\n    \
-         (effects {font_sexp}{justify_sexp})\n    (uuid \"{uuid}\")\n  )"
-    );
+    let text_sexp = copperpour_sexp::schematic::sheet_item(&format!(
+        "(text \"{escaped}\" (exclude_from_sim no) (at {at_x} {at_y} {at_rotation}) \
+         (effects {font_sexp}{justify_sexp}) (uuid \"{uuid}\"))"
+    ));
 
     let content = read_consistent(&sch_path)?;
     let expected = content.clone();

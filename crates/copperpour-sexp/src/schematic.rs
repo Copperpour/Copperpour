@@ -1857,6 +1857,13 @@ fn has_junction_exits(
 // writes. Callers pass f64 sums such as 101.6 - 3.81 = 97.78999999999999,
 // which would otherwise reach the file as they are (#766).
 
+/// `item` as KiCad lays it out on a sheet: a line break, then the item one
+/// level deep, one list to a line. KiCad's next save leaves these lines alone.
+pub fn sheet_item(item: &str) -> String {
+    let sheet = crate::prettify(&format!("(kicad_sch {item})"));
+    sheet["(kicad_sch".len()..sheet.len() - "\n)\n".len()].to_owned()
+}
+
 pub fn format_wire(x1: f64, y1: f64, x2: f64, y2: f64) -> String {
     format_wire_with_uuid(x1, y1, x2, y2, &crate::writer::new_uuid())
 }
@@ -1871,9 +1878,10 @@ pub fn format_bus(x1: f64, y1: f64, x2: f64, y2: f64) -> String {
 
 fn format_schematic_line(kind: &str, x1: f64, y1: f64, x2: f64, y2: f64, uuid: &str) -> String {
     let (x1, y1, x2, y2) = (round6(x1), round6(y1), round6(x2), round6(y2));
-    format!(
-        "({kind}\n\t\t(pts\n\t\t\t(xy {x1} {y1}) (xy {x2} {y2})\n\t\t)\n\t\t(stroke\n\t\t\t(width 0)\n\t\t\t(type default)\n\t\t)\n\t\t(uuid \"{uuid}\")\n\t)"
-    )
+    sheet_item(&format!(
+        "({kind} (pts (xy {x1} {y1}) (xy {x2} {y2})) (stroke (width 0) (type default)) \
+         (uuid \"{uuid}\"))"
+    ))
 }
 
 pub fn format_junction(x: f64, y: f64) -> String {
@@ -1882,15 +1890,15 @@ pub fn format_junction(x: f64, y: f64) -> String {
 
 pub fn format_junction_with_uuid(x: f64, y: f64, uuid: &str) -> String {
     let (x, y) = (round6(x), round6(y));
-    format!(
-        "\n  (junction\n    (at {x} {y})\n    (diameter 0)\n    (color 0 0 0 0)\n    (uuid \"{uuid}\")\n  )"
-    )
+    sheet_item(&format!(
+        "(junction (at {x} {y}) (diameter 0) (color 0 0 0 0) (uuid \"{uuid}\"))"
+    ))
 }
 
 pub fn format_no_connect(x: f64, y: f64) -> String {
     let (x, y) = (round6(x), round6(y));
     let uuid = crate::writer::new_uuid();
-    format!("\n  (no_connect\n    (at {x} {y})\n    (uuid \"{uuid}\")\n  )")
+    sheet_item(&format!("(no_connect (at {x} {y}) (uuid \"{uuid}\"))"))
 }
 
 /// Orientation of a graphical wire-to-bus entry.
@@ -1928,9 +1936,10 @@ pub fn format_bus_entry(x: f64, y: f64, direction: BusEntryDirection) -> String 
     let (x, y) = (round6(x), round6(y));
     let uuid = crate::writer::new_uuid();
     let (width, height) = direction.size();
-    format!(
-        "\n  (bus_entry\n    (at {x} {y})\n    (size {width} {height})\n    (stroke\n      (width 0)\n      (type default)\n    )\n    (uuid \"{uuid}\")\n  )"
-    )
+    sheet_item(&format!(
+        "(bus_entry (at {x} {y}) (size {width} {height}) (stroke (width 0) (type default)) \
+         (uuid \"{uuid}\"))"
+    ))
 }
 
 /// Data required for one parent-side hierarchical sheet reference.
@@ -1958,9 +1967,8 @@ pub fn format_hierarchical_sheet(spec: HierarchicalSheetSpec<'_>) -> String {
     let (width, height) = (round6(spec.width), round6(spec.height));
     let name_y = round6(y - 0.635);
     let file_y = round6(y + height + 0.635);
-    format!(
-        r#"
-  (sheet
+    sheet_item(&format!(
+        r#"(sheet
     (at {x} {y})
     (size {width} {height})
     (exclude_from_sim no)
@@ -1969,7 +1977,7 @@ pub fn format_hierarchical_sheet(spec: HierarchicalSheetSpec<'_>) -> String {
     (dnp no)
     (fields_autoplaced yes)
     (stroke (width 0.1524) (type solid))
-    (fill (color 0 0 0 0.0))
+    (fill (color 0 0 0 0))
     (uuid "{uuid}")
     (property "Sheetname" "{name}"
       (at {x} {name_y} 0)
@@ -1989,7 +1997,7 @@ pub fn format_hierarchical_sheet(spec: HierarchicalSheetSpec<'_>) -> String {
       )
     )
   )"#,
-    )
+    ))
 }
 
 /// Electrical direction of a hierarchical-sheet pin.
@@ -2072,15 +2080,10 @@ pub fn format_net_label(net: &str, x: f64, y: f64, rotation: f64) -> String {
     // whatever the label points at. Plain labels also carry `bottom`, which
     // lifts the text off the wire it annotates.
     let justify = label_justify(rotation);
-    format!(
-        r#"
-  (label "{net}"
-    (at {x} {y} {rotation})
-    (fields_autoplaced yes)
-    (effects (font (size 1.27 1.27)) (justify {justify} bottom))
-    (uuid "{uuid}")
-  )"#
-    )
+    sheet_item(&format!(
+        "(label \"{net}\" (at {x} {y} {rotation}) \
+         (effects (font (size 1.27 1.27)) (justify {justify} bottom)) (uuid \"{uuid}\"))"
+    ))
 }
 
 #[cfg(test)]
@@ -2460,6 +2463,64 @@ mod label_tag_tests {
         assert!(sheet.contains("(at 124.46 97.79)"), "{sheet}");
         assert!(sheet.contains("(at 124.46 97.155 0)"), "{sheet}");
         assert!(sheet.contains("(at 124.46 100.965 0)"), "{sheet}");
+    }
+
+    /// Each item stands in a sheet KiCad saved, as the formatter writes it but
+    /// for its UUID, so KiCad's next save leaves its lines alone.
+    #[test]
+    fn items_are_written_as_kicad_saves_them() {
+        let saved =
+            include_str!("../../copperpour-core/tests/fixtures/move_connected_kicad10.kicad_sch");
+        let hierarchy = include_str!("../tests/fixtures/kicad10_repaired_hierarchy.kicad_sch");
+        let sheet = format_hierarchical_sheet(HierarchicalSheetSpec {
+            name: "Child",
+            file: "child.kicad_sch",
+            x: 50.0,
+            y: 50.0,
+            width: 80.0,
+            height: 50.0,
+            project_name: "hierarchy_repro",
+            parent_instance_path: "/e64b742a-75a3-4d9e-a323-fa15681421b0",
+            page: "2",
+        });
+        for (item, kicads_uuid, source) in [
+            (
+                format_wire(50.8, 38.1, 63.5, 38.1),
+                "1be36b73-0dbf-45a7-8298-8fa6233a8f5d",
+                saved,
+            ),
+            (
+                format_bus(180.34, 160.02, 180.34, 177.8),
+                "5fb38ab7-3f4f-43fa-b96e-09fed6260450",
+                saved,
+            ),
+            (
+                format_junction(58.42, 147.32),
+                "0f2f434c-c793-47d5-80f3-2e9ee5319cc8",
+                saved,
+            ),
+            (
+                format_no_connect(53.34, 149.86),
+                "cc64d901-46c2-4184-8c7c-422fd170c11c",
+                saved,
+            ),
+            (
+                format_bus_entry(177.8, 165.1, BusEntryDirection::DownRight),
+                "504351b9-b35e-4abf-8b04-75734c44c9b7",
+                saved,
+            ),
+            (
+                format_net_label("D0", 170.18, 165.1, 0.0),
+                "31352e25-8cc2-4b5a-bc15-c51e9c7f8997",
+                saved,
+            ),
+            (sheet, "69438399-b031-4c68-b689-4f022e07126c", hierarchy),
+        ] {
+            let (before, rest) = item.split_once("(uuid \"").expect("an item has a UUID");
+            let (_, after) = rest.split_once('"').expect("the UUID ends");
+            let expected = format!("{before}(uuid \"{kicads_uuid}\"{after}\n");
+            assert!(source.contains(&expected), "not as KiCad saved it:{item}");
+        }
     }
 
     #[test]

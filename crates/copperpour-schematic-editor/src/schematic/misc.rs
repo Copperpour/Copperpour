@@ -20,7 +20,8 @@ impl Junction {
             y,
             diameter: 0.0,
             uuid: uuid::Uuid::new_v4().to_string(),
-            raw_color: None,
+            // KiCad writes the default colour too.
+            raw_color: Some(tagged("color", vec![atom("0"); 4])),
         }
     }
 
