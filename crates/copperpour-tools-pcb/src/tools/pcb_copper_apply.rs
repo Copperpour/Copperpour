@@ -25,7 +25,10 @@
 //! refilled, as they would be around that copper, and without the schematic
 //! parity test. Each finding that names a planned item is listed, the item by
 //! its label, as its UUID is the copy's alone; a rule KiCad stopped recording
-//! at its limit is named, as a finding of it may be missing. The board is read
+//! at its limit is named, as a finding of it may be missing. A gap the plan
+//! leaves between two of the board's own items names no planned item, so each
+//! of the plan's nets KiCad still reports a missing connection of is listed
+//! too, and whether that list is known to be whole. The board is read
 //! under KiCad's binding and checked after it is released; a DRC that cannot
 //! run is an error, as it is to `run_drc`. KiCad's connectivity can move a
 //! planned item that touches copper of another net onto that net as it loads
@@ -61,13 +64,14 @@ use copperpour_ipc::builders::{self, any_is, nm_to_mm, pack_any};
 use copperpour_ipc::client::{IpcItemCreation, IpcOutcomeUnknown, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::{IpcEnabledLayers, IpcNet};
+use copperpour_sexp::text_bounds::unescape;
 use copperpour_sexp::title_block::quote;
 use kiapi::board::types::{BoardLayer, ViaType};
 use kiapi::common::types::{DocumentSpecifier, Vector2};
 use prost::Message;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -159,9 +163,11 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          zones refilled, no schematic parity; drc lists each finding that names a planned \
          item, the item by its label (planned) for its copy-only UUID, and names in \
          rules_at_kicad_limit each rule KiCad stopped recording, whose findings may be \
-         missing. KiCad can move an item touching another net's copper onto that net and \
-         check it there, so that contact is copper_check's. A DRC that cannot run fails \
-         the call. KiCad answers per item \
+         missing; drc.open_nets lists each net of the plan that would still be missing \
+         connections, and is whole only when open_nets_complete is true. KiCad can move \
+         an item touching another net's copper onto that net and check it there, so that \
+         contact is copper_check's; pads keep their net, so open_nets has every gap \
+         between two pads. A DRC that cannot run fails the call. KiCad answers per item \
          and can store an item on the net of the copper it touches, so this \
          is one commit plus a read-back, not an atomic transaction: every created item is read \
          back by UUID after the commit and the response comes from that read-back. If KiCad \
@@ -209,7 +215,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 "drc": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Dry run only: also check the plan with kicad-cli's DRC on a copy of the board KiCad holds, as run_drc checks a saved board, and list each finding that names a planned item. Findings are reported, not refused"
+                    "description": "Dry run only: also check the plan with kicad-cli's DRC on a copy of the board KiCad holds, as run_drc checks a saved board, and list each finding that names a planned item and each net of the plan that would still be missing connections. Findings are reported, not refused"
                 },
                 "skip_creepage": {
                     "type": "boolean",
@@ -870,6 +876,13 @@ struct Requested {
 }
 
 impl Plan {
+    /// Every net the plan puts copper on.
+    fn net_names(&self) -> BTreeSet<&str> {
+        let tracks = self.tracks.iter().map(|(track, _)| track.net.as_str());
+        let vias = self.vias.iter().map(|(via, _)| via.net.as_str());
+        tracks.chain(vias).collect()
+    }
+
     /// The items in the order they are sent: tracks, then vias.
     fn requested(&self) -> Vec<Requested> {
         let tracks = self
@@ -1383,7 +1396,18 @@ async fn check_copy(
         .join(board_path.file_name().unwrap_or("board.kicad_pcb".as_ref()));
     std::fs::write(&copy, text)
         .with_context(|| format!("write the board's copy {}", copy.display()))?;
-    cli::run_drc_as_project_with(cli_path, &copy, board_path, skip_creepage, true, false).await
+    // The excluded findings too: a connection the project excludes is missing
+    // all the same, and KiCad counts it towards its limit.
+    cli::run_drc_as_project_with(
+        cli_path,
+        &copy,
+        board_path,
+        skip_creepage,
+        true,
+        cli::ExcludedFindings::Include,
+        false,
+    )
+    .await
 }
 
 /// The dry run's answer with the DRC of a copy of the board with the plan
@@ -1406,7 +1430,16 @@ async fn checked_on_copy(
     let report = check_copy(cli_path, board_path, &text, skip_creepage)
         .await
         .context(NOT_RUN)?;
-    answer["drc"] = drc_json(&report, &planned);
+    let mut drc = drc_json(&report, &planned);
+    let open = open_nets(&report, &plan, &text);
+    drc["open_nets"] = open
+        .counts
+        .iter()
+        .map(|(net, count)| json!({ "net": net, "unconnected_count": count }))
+        .collect();
+    drc["open_nets_complete"] = json!(open.incomplete.is_none());
+    drc["open_nets_diagnostic"] = json!(open.incomplete);
+    answer["drc"] = drc;
     Ok(CallToolResult::json(&answer))
 }
 
@@ -1422,6 +1455,7 @@ fn drc_json(report: &cli::DrcReport, planned: &HashMap<String, String>) -> Value
     };
     let mut findings: Vec<&cli::DrcViolation> = report
         .all()
+        .filter(|finding| finding.exclusion_comment.is_none())
         .filter(|finding| finding.items.iter().any(names_planned))
         .collect();
     findings
@@ -1451,6 +1485,127 @@ fn drc_json(report: &cli::DrcReport, planned: &HashMap<String, String>) -> Value
         "project_rules_applied": true,
         "creepage_skipped": report.creepage_skipped,
     })
+}
+
+/// The plan's nets KiCad's DRC of the copy still finds missing connections of.
+#[derive(Debug, PartialEq)]
+struct OpenNets {
+    /// How many missing connections of each such net the report lists.
+    counts: BTreeMap<String, usize>,
+    /// Why another of the plan's nets, or more connections of these, can be
+    /// missing from `counts`; `None` when the report accounts for all of them.
+    incomplete: Option<String>,
+}
+
+/// Which of the plan's nets the DRC of the copy, `text`, finds unconnected.
+///
+/// A missing connection is counted on the net KiCad's descriptions of its
+/// items name, not the one the copy's text gives them: KiCad can move copper,
+/// planned or already on the board, onto the net of the copper it touches. An
+/// empty list is not proof on its own. KiCad writes the same empty
+/// `unconnected_items` when the project ignores the check, which only
+/// `ignored_checks` tells, and stops recording at its limit.
+///
+/// A pad keeps its net, so a gap between two pads is always on the right one.
+/// Where items of the plan on two nets touch, a via or track with no pad can
+/// move away with its gap; an apply finds that and removes the batch.
+fn open_nets(report: &cli::DrcReport, plan: &Plan, text: &str) -> OpenNets {
+    const CHECK: &str = "unconnected_items";
+    let unknown = |reason: &str| OpenNets {
+        counts: BTreeMap::new(),
+        incomplete: Some(reason.to_string()),
+    };
+    let Some(missing) = &report.unconnected_items else {
+        return unknown("kicad-cli's report has no unconnected_items list");
+    };
+    let Some(ignored) = &report.ignored_checks else {
+        return unknown(
+            "kicad-cli's report does not say which checks the project ignores, so \
+             unconnected_items may have been one of them",
+        );
+    };
+    if ignored.iter().any(|check| check.key == CHECK) {
+        return unknown("the project's rule severities ignore unconnected_items");
+    }
+    let Ok(copy) = copperpour_sexp::parse_sexp(text) else {
+        return unknown("KiCad's text of the board could not be parsed to read its nets");
+    };
+    let mut nets = BTreeSet::new();
+    // Names KiCad shows for two nets, as `/a/b` for `/a/b` and `/a{slash}b`.
+    let mut shared = BTreeSet::new();
+    for net in copperpour_sexp::net::collect_net_keys(&copy) {
+        let shown = unescape(&net);
+        if !nets.insert(shown.clone()) {
+            shared.insert(shown);
+        }
+    }
+    let mut found: HashMap<&str, usize> = HashMap::new();
+    let mut unread = 0;
+    for connection in missing {
+        match connection_net(connection, &nets) {
+            Some(net) => *found.entry(net).or_default() += 1,
+            None => unread += 1,
+        }
+    }
+    let mut counts = BTreeMap::new();
+    let mut unclear = BTreeSet::new();
+    for net in plan.net_names() {
+        let shown = unescape(net);
+        let Some(count) = found.get(shown.as_str()) else {
+            continue;
+        };
+        if shared.contains(&shown) {
+            unclear.insert(shown);
+        } else {
+            counts.insert(net.to_string(), *count);
+        }
+    }
+    let incomplete = if crate::tools::drc::rules_at_kicad_limit(report).contains_key(CHECK) {
+        Some("KiCad stopped recording unconnected_items at its limit".to_string())
+    } else if unread > 0 {
+        Some(format!(
+            "the net of {unread} missing connection{} could not be read",
+            if unread == 1 { "" } else { "s" }
+        ))
+    } else if !unclear.is_empty() {
+        let unclear: Vec<String> = unclear.iter().map(|net| format!("'{net}'")).collect();
+        Some(format!(
+            "KiCad shows two nets of the board as {}, so which one misses a connection is not known",
+            unclear.join(" and as ")
+        ))
+    } else {
+        None
+    };
+    OpenNets { counts, incomplete }
+}
+
+/// The one net, of the board's `nets` as KiCad shows them, that the items of a
+/// missing connection are on; `None` when they name none or disagree.
+fn connection_net<'a>(
+    connection: &cli::DrcViolation,
+    nets: &'a BTreeSet<String>,
+) -> Option<&'a str> {
+    let mut named = connection
+        .items
+        .iter()
+        .filter_map(|item| described_net(&item.description, nets));
+    let net = named.next()?;
+    named.all(|other| other == net).then_some(net)
+}
+
+/// The net a description such as `Pad 1 [/D[0]] of U1 on F.Cu` names. A net
+/// name can hold brackets itself, so it is the longest of `nets` the text has
+/// in brackets, not what stands between the first pair. `None` when another is
+/// named beside it, as in `Zone 'GND [AGND]' [GND] on F.Cu`: the text has more
+/// in it than the net, a zone's own name among them, and does not tell which.
+fn described_net<'a>(description: &str, nets: &'a BTreeSet<String>) -> Option<&'a str> {
+    let names = |text: &str, net: &str| text.contains(&format!("[{net}]"));
+    let net = nets
+        .iter()
+        .filter(|net| names(description, net))
+        .max_by_key(|net| net.len())?;
+    let rest = description.replace(&format!("[{net}]"), " ");
+    (!nets.iter().any(|other| names(&rest, other))).then_some(net)
 }
 
 // ─── The handler ──────────────────────────────────────────────────────────────
@@ -2593,6 +2748,99 @@ mod plan_tests {
         );
     }
 
+    /// The descriptions are as kicad-cli 10.0.9 writes them, for nets whose files spell them
+    /// `/sub/D[0]`, `/a{slash}b` and `~{RST}`.
+    #[test]
+    fn a_description_names_its_net_brackets_and_escapes_included() {
+        let nets = ["0", "/sub/D[0]", "/a{slash}b", "~{RST}"].map(unescape);
+        let nets = BTreeSet::from(nets);
+        for (description, net) in [
+            ("Pad 1 [/sub/D[0]] of N1 on F.Cu", Some("/sub/D[0]")),
+            ("Pad 1 [/a/b] of S1 on F.Cu", Some("/a/b")),
+            ("Pad 1 [~{RST}] of Q1 on F.Cu", Some("~{RST}")),
+            ("Track [OTHER] on F.Cu, length 8.0000 mm", None),
+            ("Zone 'fill [0]' [~{RST}] on F.Cu, priority 0", None),
+        ] {
+            assert_eq!(described_net(description, &nets), net, "{description}");
+        }
+    }
+
+    /// What `open_nets` says of a plan of one via on `/a{slash}b`, given a
+    /// report whose one missing connection is between `items`.
+    fn open_nets_between(items: [&str; 2]) -> OpenNets {
+        open_nets_beside("NET_C", items)
+    }
+
+    /// [`open_nets_between`], with the board's `NET_C` named `other`.
+    fn open_nets_beside(other: &str, items: [&str; 2]) -> OpenNets {
+        let request = json!({
+            "board": "/b.kicad_pcb",
+            "vias": [{
+                "position": { "x": 150, "y": 150 }, "size": 0.6, "drill": 0.3, "net": "/a{slash}b"
+            }]
+        });
+        let nets = [IpcNet {
+            name: "/a{slash}b".to_string(),
+            netcode: 4,
+        }];
+        let plan = resolve(&parse_request(&request).unwrap(), &nets, &enabled()).unwrap();
+        let report = serde_json::from_value(json!({
+            "violations": [],
+            "unconnected_items": [{
+                "severity": "error",
+                "description": "Missing connection between items",
+                "rule": "unconnected_items",
+                "items": items.map(|description| json!({ "description": description })),
+            }],
+            "ignored_checks": [],
+        }))
+        .unwrap();
+        let board = include_str!("../../../copperpour-core/tests/fixtures/issue_96.kicad_pcb")
+            .replace("NET_D", "/a{slash}b")
+            .replace("NET_C", other);
+        open_nets(&report, &plan, &board)
+    }
+
+    /// A net the plan has only a via on is found, though KiCad's report spells
+    /// it `/a/b`. The descriptions are kicad-cli 10.0.9's.
+    #[test]
+    fn a_via_only_net_is_found_as_kicad_spells_it() {
+        let open = open_nets_between(["Pad 2 [/a/b] of R2 on F.Cu", "Via [/a/b] on F.Cu - B.Cu"]);
+        assert_eq!(open.counts, BTreeMap::from([("/a{slash}b".to_string(), 1)]));
+        assert_eq!(open.incomplete, None);
+    }
+
+    /// KiCad shows `/a{slash}b` and `/a/b` alike, so a gap on either is not
+    /// counted on the plan's net, and leaves the list incomplete.
+    #[test]
+    fn a_gap_on_one_of_two_nets_shown_alike_is_not_counted() {
+        let items = ["Pad 1 [/a/b] of R3 on F.Cu", "Pad 2 [/a/b] of R4 on F.Cu"];
+        let open = open_nets_beside("/a/b", items);
+        assert!(open.counts.is_empty(), "{open:?}");
+        let reason = open.incomplete.unwrap();
+        assert!(
+            reason.contains("two nets of the board as '/a/b'"),
+            "{reason}"
+        );
+
+        // With no gap on either, both are finished.
+        let items = ["Pad 1 [NET_A] of R1 on F.Cu", "Pad 1 [NET_A] of R2 on F.Cu"];
+        let open = open_nets_beside("/a/b", items);
+        assert_eq!((open.counts.len(), open.incomplete), (0, None));
+    }
+
+    /// A connection whose items name two nets is counted on neither, and
+    /// leaves the list incomplete.
+    #[test]
+    fn a_connection_that_names_two_nets_is_not_read() {
+        let open = open_nets_between([
+            "Track [NET_C] on F.Cu, length 4.1750 mm",
+            "Via [/a/b] on F.Cu - B.Cu",
+        ]);
+        assert!(open.counts.is_empty(), "{open:?}");
+        assert!(open.incomplete.is_some());
+    }
+
     /// Each planned item is a line before the board's closing parenthesis,
     /// with the UUID that names its label: a track and each type of via as
     /// KiCad 10.0.8 writes them back when it resaves that copy
@@ -2723,6 +2971,19 @@ mod served_tests {
     #[cfg(unix)]
     const PLANNED_DRC: &str =
         include_str!("../../../copperpour-core/tests/fixtures/issue_96_planned.drc.json");
+    /// kicad-cli 10.0.9's DRC of the same copy, in a project that ignores
+    /// `unconnected_items` (`issue_96_planned.README.md`).
+    #[cfg(unix)]
+    const UNCONNECTED_IGNORED_DRC: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/issue_96_planned_unconnected_ignored.drc.json"
+    );
+
+    /// kicad-cli 10.0.9's DRC of the board's copy with `moved_batch` added, in
+    /// a project that excludes both missing connections
+    /// (`issue_96_planned.README.md`).
+    #[cfg(unix)]
+    const MOVED_EXCLUDED_DRC: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/issue_96_moved_excluded.drc.json");
 
     // The board's NET_C copper, as KiCad names it: the track from R2 pad 1,
     // where T2 ends, and the via at (120, 100) with no track.
@@ -4340,6 +4601,12 @@ mod served_tests {
             ("zones_refilled", json!(true)),
             ("project_rules_applied", json!(true)),
             ("creepage_skipped", json!(false)),
+            (
+                "open_nets",
+                json!([{ "net": "NET_D", "unconnected_count": 2 }]),
+            ),
+            ("open_nets_complete", json!(true)),
+            ("open_nets_diagnostic", Value::Null),
         ] {
             assert_eq!(drc[key], value, "{key}: {drc:#}");
         }
@@ -4348,6 +4615,8 @@ mod served_tests {
         assert_eq!(copy, format!("{kept}{PLANNED_LINES})\n"));
         let args = std::fs::read_to_string(seen.path().join("args")).unwrap();
         assert!(args.lines().any(|arg| arg == "--refill-zones"), "{args}");
+        // A missing connection the project excludes is left out without it.
+        assert!(args.lines().any(|arg| arg == "--severity-all"), "{args}");
         assert!(
             !args.lines().any(|arg| arg == "--schematic-parity"),
             "{args}"
@@ -4357,6 +4626,197 @@ mod served_tests {
             assert_eq!(kicad.count(command), 0, "{:?}", kicad.sent());
         }
         assert!(kicad.on_board().is_empty());
+    }
+
+    /// The `drc` block of a dry run of `batch` whose kicad-cli answers `report`.
+    #[cfg(unix)]
+    async fn drc_answering(batch: Value, report: &str) -> Value {
+        let seen = tempfile::tempdir().unwrap();
+        let cli = recording_kicad_cli(seen.path());
+        std::fs::write(seen.path().join("report.json"), report).unwrap();
+        let kicad = kicad_checking_with(&cli).await;
+        let (is_error, mut answer) = kicad.call(batch).await;
+        assert!(!is_error, "{answer}");
+        answer["drc"].take()
+    }
+
+    /// A gap between two of the board's own items names no planned item, so no
+    /// finding of the plan shows it, but the plan's net is still open.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_gap_between_the_boards_own_items_leaves_the_plans_net_open() {
+        // On the stub the board already has, so it closes neither NET_C gap.
+        let mut batch = checked_batch();
+        batch["tracks"].as_array_mut().unwrap().push(json!({
+            "start": { "x": 125, "y": 100 }, "end": { "x": 128, "y": 100 },
+            "width": 0.25, "layer": "F.Cu", "net": "NET_C"
+        }));
+        let drc = drc_answering(batch, PLANNED_DRC).await;
+        assert_eq!(listed(&drc), checked_batch_findings(), "{drc:#}");
+        assert_eq!(
+            drc["open_nets"],
+            json!([
+                { "net": "NET_C", "unconnected_count": 2 },
+                { "net": "NET_D", "unconnected_count": 2 },
+            ]),
+            "{drc:#}"
+        );
+        assert_eq!(drc["open_nets_complete"], true, "{drc:#}");
+    }
+
+    /// A NET_D track that ends on the board's NET_C stub, which KiCad moves onto
+    /// NET_C, and a NET_C track from its lone via, 1 mm short of the first.
+    #[cfg(unix)]
+    fn moved_batch() -> Value {
+        let track = |from: f64, to: f64, net: &str| {
+            json!({
+                "start": { "x": from, "y": 100 }, "end": { "x": to, "y": 100 },
+                "width": 0.25, "layer": "F.Cu", "net": net
+            })
+        };
+        let mut batch = full_batch();
+        batch["tracks"] = json!([track(122.0, 125.0, "NET_D"), track(120.0, 121.0, "NET_C")]);
+        batch["vias"] = json!([]);
+        batch["drc"] = json!(true);
+        batch
+    }
+
+    /// What `drc` says of the moved batch when the project excludes both gaps.
+    #[cfg(unix)]
+    fn assert_moved_and_excluded(drc: &Value) {
+        assert_eq!(
+            drc["open_nets"],
+            json!([{ "net": "NET_C", "unconnected_count": 2 }]),
+            "{drc:#}"
+        );
+        assert_eq!(drc["open_nets_complete"], true, "{drc:#}");
+        // As in `run_drc`, an excluded finding is not listed.
+        let rules: Vec<&Value> = drc["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| &finding["rule"])
+            .collect();
+        assert_eq!(rules, ["track_dangling", "track_dangling"], "{drc:#}");
+    }
+
+    /// A gap is on the net KiCad's DRC finds its copper on, not the one the
+    /// plan asked for, and is still a gap when the project excludes it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_moved_or_excluded_gap_still_leaves_its_net_open() {
+        assert_moved_and_excluded(&drc_answering(moved_batch(), MOVED_EXCLUDED_DRC).await);
+
+        // Excluded findings count towards KiCad's limit, so they do here.
+        let mut many: Value = serde_json::from_str(MOVED_EXCLUDED_DRC).unwrap();
+        let gaps = many["unconnected_items"].as_array_mut().unwrap();
+        assert!(gaps.iter().all(|gap| gap["excluded"] == true), "{gaps:?}");
+        let other = gaps[0].clone();
+        gaps.resize(499, other);
+        let drc = drc_answering(moved_batch(), &many.to_string()).await;
+        assert_eq!(
+            drc["rules_at_kicad_limit"],
+            json!({ "unconnected_items": 499 }),
+            "{drc:#}"
+        );
+        assert_eq!(drc["open_nets_complete"], false, "{drc:#}");
+    }
+
+    /// A real kicad-cli says the same under the recorded project.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "needs a real kicad-cli"]
+    async fn kicad_cli_reports_a_moved_or_excluded_gap() {
+        let cli = std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".into());
+        let cli = crate::tools::cli::resolve_cli_executable(&cli);
+        // An empty profile for the child alone, so it never uses the account's.
+        let dir = tempfile::tempdir().unwrap();
+        let quoted = |path: &std::path::Path| {
+            format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
+        };
+        let cli = crate::tools::cli::test_support::write_script(
+            dir.path(),
+            "kicad-cli",
+            &format!(
+                "#!/bin/sh\nexport KICAD_CONFIG_HOME={}\nexec {} \"$@\"\n",
+                quoted(&dir.path().join("config")),
+                quoted(&cli)
+            ),
+            "",
+        );
+        let kicad = kicad_checking_with(&cli).await;
+        std::fs::write(
+            kicad.board_path.with_extension("kicad_pro"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/issue_96_moved_excluded.kicad_pro"
+            ),
+        )
+        .unwrap();
+        let (is_error, answer) = kicad.call(moved_batch()).await;
+        assert!(!is_error, "{answer}");
+        assert_moved_and_excluded(&answer["drc"]);
+    }
+
+    /// A report that cannot account for every missing connection never reads
+    /// as a finished net. The first is kicad-cli's own, of the same copy with
+    /// the check ignored: its list is there, and empty.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn open_nets_are_not_complete_without_the_whole_list() {
+        let edited = |edit: fn(&mut Value)| {
+            let mut report: Value = serde_json::from_str(PLANNED_DRC).unwrap();
+            edit(&mut report);
+            report.to_string()
+        };
+        let both = json!([{ "net": "NET_D", "unconnected_count": 2 }]);
+        for (report, open, reason) in [
+            (
+                UNCONNECTED_IGNORED_DRC.to_string(),
+                json!([]),
+                "the project's rule severities ignore unconnected_items",
+            ),
+            (
+                edited(|report| {
+                    report.as_object_mut().unwrap().remove("unconnected_items");
+                }),
+                json!([]),
+                "has no unconnected_items list",
+            ),
+            (
+                edited(|report| {
+                    report.as_object_mut().unwrap().remove("ignored_checks");
+                }),
+                json!([]),
+                "does not say which checks the project ignores",
+            ),
+            (
+                edited(|report| {
+                    let missing = report["unconnected_items"].as_array_mut().unwrap();
+                    let other = missing[0].clone();
+                    missing.resize(499, other);
+                }),
+                both.clone(),
+                "stopped recording unconnected_items at its limit",
+            ),
+            (
+                edited(|report| {
+                    for item in report["unconnected_items"][0]["items"]
+                        .as_array_mut()
+                        .unwrap()
+                    {
+                        item["description"] = json!("Track on F.Cu, length 4.1750 mm");
+                    }
+                }),
+                both,
+                "the net of 1 missing connection could not be read",
+            ),
+        ] {
+            let drc = drc_answering(checked_batch(), &report).await;
+            assert_eq!(drc["open_nets"], open, "{reason}: {drc:#}");
+            assert_eq!(drc["open_nets_complete"], false, "{reason}: {drc:#}");
+            let diagnostic = drc["open_nets_diagnostic"].as_str().unwrap();
+            assert!(diagnostic.contains(reason), "{diagnostic}");
+        }
     }
 
     /// With `skip_creepage`, the copy is checked under the project's rules

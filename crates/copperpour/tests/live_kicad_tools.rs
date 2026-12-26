@@ -114,6 +114,40 @@ impl Drop for McpProcess {
     }
 }
 
+/// Send KiCad a command Copperpour itself never sends, and return its answer.
+fn kicad_command(
+    socket: &str,
+    command: &impl Message,
+    type_name: &str,
+) -> kiapi::common::ApiResponse {
+    use nng::options::Options;
+
+    let request = kiapi::common::ApiRequest {
+        header: Some(kiapi::common::ApiRequestHeader {
+            client_name: "copperpour-live-test".into(),
+            ..Default::default()
+        }),
+        message: Some(copperpour_ipc::builders::pack_any(command, type_name)),
+    };
+    let raw = nng::Socket::new(nng::Protocol::Req0).unwrap();
+    let limit = Some(Duration::from_secs(60));
+    raw.set_opt::<nng::options::SendTimeout>(limit).unwrap();
+    raw.set_opt::<nng::options::RecvTimeout>(limit).unwrap();
+    // One request: NNG would otherwise send it again after its resend time.
+    raw.set_opt::<nng::options::protocol::reqrep::ResendTime>(None)
+        .unwrap();
+    raw.dial(socket).unwrap();
+    raw.send(nng::Message::from(request.encode_to_vec().as_slice()))
+        .unwrap();
+    let reply = kiapi::common::ApiResponse::decode(raw.recv().unwrap().as_slice()).unwrap();
+    assert_eq!(
+        reply.status.as_ref().unwrap().status,
+        kiapi::common::ApiStatusCode::AsOk as i32,
+        "{reply:?}"
+    );
+    reply
+}
+
 fn footprint<'a>(tree: &'a SexpNode, reference: &str) -> &'a SexpNode {
     tree.find_all("footprint")
         .into_iter()
@@ -3363,7 +3397,6 @@ fn set_routing_net_round_trips_through_live_kicad() {
 #[ignore = "requires a running KiCad GUI with a disposable live_ipc.kicad_pcb open"]
 fn expand_copper_layers_keeps_content_and_survives_a_reload() {
     use kiapi::board::types::{BoardLayer, Zone};
-    use nng::options::Options;
     let board = test_env("LIVE_KICAD_BOARD")
         .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board");
     let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
@@ -3476,33 +3509,12 @@ fn expand_copper_layers_keeps_content_and_survives_a_reload() {
     );
 
     // Discard the editor's board and load the saved file.
-    let revert = kiapi::common::ApiRequest {
-        header: Some(kiapi::common::ApiRequestHeader {
-            client_name: "copperpour-live-test".into(),
-            ..Default::default()
-        }),
-        message: Some(copperpour_ipc::builders::pack_any(
-            &kiapi::common::commands::RevertDocument {
-                document: Some(document.clone()),
-            },
-            "kiapi.common.commands.RevertDocument",
-        )),
-    };
-    let raw = nng::Socket::new(nng::Protocol::Req0).unwrap();
-    let limit = Some(Duration::from_secs(60));
-    raw.set_opt::<nng::options::SendTimeout>(limit).unwrap();
-    raw.set_opt::<nng::options::RecvTimeout>(limit).unwrap();
-    // One request: NNG would otherwise send it again after its resend time.
-    raw.set_opt::<nng::options::protocol::reqrep::ResendTime>(None)
-        .unwrap();
-    raw.dial(&socket).unwrap();
-    raw.send(nng::Message::from(revert.encode_to_vec().as_slice()))
-        .unwrap();
-    let reply = kiapi::common::ApiResponse::decode(raw.recv().unwrap().as_slice()).unwrap();
-    assert_eq!(
-        reply.status.as_ref().unwrap().status,
-        kiapi::common::ApiStatusCode::AsOk as i32,
-        "{reply:?}"
+    kicad_command(
+        &socket,
+        &kiapi::common::commands::RevertDocument {
+            document: Some(document.clone()),
+        },
+        "kiapi.common.commands.RevertDocument",
     );
 
     open_document();
@@ -3512,5 +3524,107 @@ fn expand_copper_layers_keeps_content_and_survives_a_reload() {
     let kept = content();
     for node in &before {
         assert!(kept.contains(node), "lost after save and reload: {node:?}");
+    }
+}
+
+/// `cells` separate runs of `SIG1` copper on `live_ipc.kicad_pcb`, clear of its
+/// other copper: a track to a via and two more on the back, 4 items each.
+fn copper_batch(board: &std::path::Path, cells: usize) -> Value {
+    let point = |x: f64, y: f64| json!({ "x": x, "y": y });
+    let (mut tracks, mut vias) = (Vec::new(), Vec::new());
+    for cell in 0..cells {
+        let (x, y) = (
+            60.0 + (cell % 25) as f64 * 3.0,
+            82.0 + (cell / 25) as f64 * 2.0,
+        );
+        for (start, end, layer) in [
+            (point(x, y), point(x + 1.0, y), "F.Cu"),
+            (point(x + 1.0, y), point(x + 1.0, y + 1.0), "B.Cu"),
+            (point(x + 1.0, y + 1.0), point(x + 2.0, y + 1.0), "B.Cu"),
+        ] {
+            tracks.push(json!({
+                "start": start, "end": end, "width": 0.25, "layer": layer, "net": "SIG1"
+            }));
+        }
+        vias.push(json!({
+            "position": point(x + 1.0, y), "size": 0.6, "drill": 0.3, "net": "SIG1"
+        }));
+    }
+    json!({ "board": board, "tracks": tracks, "vias": vias, "dry_run": true })
+}
+
+/// A router's whole result goes in as one `apply_copper` batch. On an unedited
+/// board KiCad writes the same text twice; the batch is created and read back
+/// within the IPC time limit, and one Undo restores that text exactly. The dry
+/// run's DRC finds the plan's net open, each run being joined to nothing.
+#[test]
+#[ignore = "requires a running KiCad GUI with a disposable live_ipc.kicad_pcb open"]
+fn a_whole_routing_result_applies_and_undoes_as_one_step() {
+    let board = std::path::PathBuf::from(
+        test_env("LIVE_KICAD_BOARD").expect("COPPERPOUR_LIVE_KICAD_BOARD is required"),
+    );
+    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let ipc = KiCadIpcClient::new(&socket);
+    let document = ipc.find_open_board(&board).unwrap();
+    let text = || ipc.save_document_to_string_in(document.clone()).unwrap();
+    let before = text();
+    assert_eq!(before, text(), "an unedited board read back differently");
+
+    let mut mcp = McpProcess::spawn(&socket);
+    mcp.tool("load_toolset", json!({ "name": "pcb_copper" }));
+    // KiCad records at most 499 missing connections, so the larger count is
+    // not the whole of it.
+    for (cells, unconnected, complete) in [(175_usize, 175, true), (500, 499, false)] {
+        let items = cells * 4;
+        let mut batch = copper_batch(&board, cells);
+        batch["drc"] = json!(true);
+        let started = std::time::Instant::now();
+        let dry_run = tool_body(&mcp.tool("apply_copper", batch.clone()));
+        let checked = started.elapsed();
+        let drc = &dry_run["drc"];
+        assert_eq!(
+            drc["open_nets"],
+            json!([{ "net": "SIG1", "unconnected_count": unconnected }]),
+            "{drc:#}"
+        );
+        assert_eq!(drc["open_nets_complete"], complete, "{drc:#}");
+
+        batch.as_object_mut().unwrap().remove("drc");
+        batch["dry_run"] = json!(false);
+        batch["expected_plan_revision"] = dry_run["plan_revision"].clone();
+        let started = std::time::Instant::now();
+        let applied = tool_body(&mcp.tool("apply_copper", batch));
+        let applying = started.elapsed();
+        assert_eq!(applied["track_count"], cells * 3);
+        assert_eq!(applied["via_count"], cells);
+        assert_ne!(text(), before, "the batch is not on the board");
+
+        let undo = kicad_command(
+            &socket,
+            &kiapi::common::commands::RunAction {
+                action: "common.Interactive.undo".into(),
+            },
+            "kiapi.common.commands.RunAction",
+        );
+        let undo = kiapi::common::commands::RunActionResponse::decode(
+            undo.message.unwrap().value.as_slice(),
+        )
+        .unwrap();
+        assert_eq!(
+            undo.status,
+            kiapi::common::commands::RunActionStatus::RasOk as i32
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while text() != before {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "one Undo did not restore the board's exact text"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        eprintln!(
+            "LIVE PASS: {items} items: dry run with DRC {checked:.1?}, apply {applying:.1?}, \
+             one Undo restored the board"
+        );
     }
 }

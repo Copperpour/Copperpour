@@ -1067,6 +1067,9 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         // `connect_pins`'s response field naming the symbols the wire runs through,
         // not a callable tool (#1865).
         "symbols_crossed",
+        // `apply_copper`'s dry-run DRC answer.
+        "open_nets",
+        "open_nets_complete",
     ];
 
     let mut phantom = Vec::new();
