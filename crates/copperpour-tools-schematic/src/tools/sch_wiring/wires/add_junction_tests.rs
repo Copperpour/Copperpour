@@ -67,7 +67,8 @@ async fn add_junction_on_a_dotted_t_adds_and_writes_nothing() {
     assert_eq!(mtime(&path), aged(), "file rewritten");
 }
 
-/// A new point gets one dot, and a second call at it adds none.
+/// A new point gets one dot, as KiCad saves one, and a second call at it adds
+/// none.
 #[tokio::test]
 async fn add_junction_twice_leaves_one_dot() {
     let (_d, path) = sheet();
@@ -78,6 +79,9 @@ async fn add_junction_twice_leaves_one_dot() {
     let second = call(&handler, "add_junction", args).await;
     assert_eq!(second["already_present"], json!(true), "{second}");
     assert_eq!(dots_at(&path, 190.5, 140.0), 1);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    let dot = "\t(junction\n\t\t(at 190.5 140)\n\t\t(diameter 0)\n\t\t(color 0 0 0 0)\n\t\t(uuid ";
+    assert!(saved.contains(dot), "not as KiCad saves a dot: {saved}");
 }
 
 /// `added` counts the dots written: a point listed twice and one already

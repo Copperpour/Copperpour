@@ -376,14 +376,14 @@ pub(super) fn ensure_hierarchy_root_footer(source: &str) -> anyhow::Result<Strin
             .map(Ok)
             .unwrap_or_else(|| root_close_line(&updated))?;
         let footer = copperpour_sexp::writer::as_written_into(
-            "  (sheet_instances\n    (path \"/\"\n      (page \"1\")\n    )\n  )\n",
+            "\t(sheet_instances\n\t\t(path \"/\"\n\t\t\t(page \"1\")\n\t\t)\n\t)\n",
             &updated,
         );
         updated.insert_str(anchor, &footer);
     }
     if direct_child(&updated, "embedded_fonts").is_none() {
         let anchor = root_close_line(&updated)?;
-        let footer = copperpour_sexp::writer::as_written_into("  (embedded_fonts no)\n", &updated);
+        let footer = copperpour_sexp::writer::as_written_into("\t(embedded_fonts no)\n", &updated);
         updated.insert_str(anchor, &footer);
     }
     Ok(updated)

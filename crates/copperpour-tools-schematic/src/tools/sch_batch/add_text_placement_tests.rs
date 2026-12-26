@@ -125,7 +125,7 @@ async fn add_text_formatted(text: &str, extra: serde_json::Value) -> (String, Ca
 async fn an_unformatted_call_writes_only_the_size() {
     let out = add_text_formatted("plain", json!({})).await.0;
     assert!(
-        out.contains("(effects (font (size 1.27 1.27)) (justify left bottom))"),
+        out.contains("\n\t\t(effects\n\t\t\t(font\n\t\t\t\t(size 1.27 1.27)\n\t\t\t)\n\t\t\t(justify left bottom)\n\t\t)\n"),
         "got:\n{out}"
     );
 }
@@ -143,7 +143,7 @@ async fn the_font_tokens_are_written_in_kicads_order() {
 
     assert!(
         out.contains(
-            "(font (size 1.27 1.27) (thickness 0.4) (bold yes) (italic yes) (color 0 194 194 1))"
+            "(font\n\t\t\t\t(size 1.27 1.27)\n\t\t\t\t(thickness 0.4)\n\t\t\t\t(bold yes)\n\t\t\t\t(italic yes)\n\t\t\t\t(color 0 194 194 1)\n\t\t\t)"
         ),
         "got:\n{out}"
     );
@@ -200,7 +200,7 @@ async fn a_non_positive_thickness_is_refused() {
 async fn text_is_left_aligned_by_default() {
     let out = add_text("hello").await;
     assert!(
-        out.contains("(effects (font (size 1.27 1.27)) (justify left bottom))"),
+        out.contains("\n\t\t(effects\n\t\t\t(font\n\t\t\t\t(size 1.27 1.27)\n\t\t\t)\n\t\t\t(justify left bottom)\n\t\t)\n"),
         "got:\n{out}"
     );
 }
@@ -221,7 +221,7 @@ async fn center_writes_no_justify_token() {
     let out = add_text_justified("hello", "center").await;
     assert!(!out.contains("(justify"), "got:\n{out}");
     assert!(
-        out.contains("(effects (font (size 1.27 1.27)))"),
+        out.contains("\n\t\t(effects\n\t\t\t(font\n\t\t\t\t(size 1.27 1.27)\n\t\t\t)\n\t\t)\n"),
         "got:\n{out}"
     );
 }
@@ -319,13 +319,16 @@ async fn the_served_dispatch_writes_the_coordinates_kicad_writes() {
     let start = after.find("(text \"hi\"").expect("text written");
     let (_, end) = copperpour_sexp::writer::find_balanced_block(&after, start).unwrap();
     assert!(
-        after[start..end].contains("(at 54.61 27.94 90)"),
+        after[start..end]
+            .starts_with("(text \"hi\"\n\t\t(exclude_from_sim no)\n\t\t(at 54.61 27.94 90)\n"),
         "{}",
         &after[start..end]
     );
     // The splice adds a newline and indent before the block.
-    let rest = format!("{}{}", &after[..start - "\n  ".len()], &after[end..]);
+    let rest = format!("{}{}", &after[..start - "\n\t".len()], &after[end..]);
     assert_eq!(rest, KICAD_SHEET, "KiCad's own content is unchanged");
+    // KiCad's next save has nothing to lay out again.
+    assert_eq!(copperpour_sexp::prettify(&after), after);
 }
 
 /// `1.8e303` is finite, but rounding scales it past `f64::MAX`, and the

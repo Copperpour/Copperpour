@@ -406,8 +406,8 @@ fn inserted_lines(before: &str, after: &str) -> Option<Vec<String>> {
 }
 
 /// `batch_connect_to_net` and `connect_passthrough` share the stub helpers that
-/// #772 changed. Their replies and written lines are the ones `main` gave
-/// before it, on the same calls.
+/// #772 changed. Their replies are the ones `main` gave before it, on the same
+/// calls, and the lines they write are laid out as KiCad saves them.
 #[tokio::test]
 async fn shared_stub_tools_keep_their_legacy_answers() {
     let (_dir, path) = fixture();
@@ -480,7 +480,7 @@ async fn shared_stub_tools_keep_their_legacy_answers() {
     assert_eq!(
         inserted_lines(&before, &after).expect("only insertions"),
         [
-            "(wire",
+            "\t(wire",
             "\t\t(pts",
             "\t\t\t(xy 50.8 54.61) (xy 53.34 54.61)",
             "\t\t)",
@@ -490,12 +490,16 @@ async fn shared_stub_tools_keep_their_legacy_answers() {
             "\t\t)",
             "\t\t(uuid \"<new>\")",
             "\t)",
-            "  (label \"P\"",
-            "    (at 53.34 54.61 0)",
-            "    (fields_autoplaced yes)",
-            "    (effects (font (size 1.27 1.27)) (justify left bottom))",
-            "    (uuid \"<new>\")",
-            "  )",
+            "\t(label \"P\"",
+            "\t\t(at 53.34 54.61 0)",
+            "\t\t(effects",
+            "\t\t\t(font",
+            "\t\t\t\t(size 1.27 1.27)",
+            "\t\t\t)",
+            "\t\t\t(justify left bottom)",
+            "\t\t)",
+            "\t\t(uuid \"<new>\")",
+            "\t)",
         ]
     );
 }

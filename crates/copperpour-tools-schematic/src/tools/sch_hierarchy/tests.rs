@@ -158,6 +158,13 @@ fn hierarchy_root_footer_is_idempotent() {
     let twice = ensure_hierarchy_root_footer(&once).unwrap();
 
     assert_eq!(twice, once, "existing footer records must be preserved");
+    // Laid out as KiCad saves the two records.
+    assert!(
+        once.ends_with(
+            "\n\t(sheet_instances\n\t\t(path \"/\"\n\t\t\t(page \"1\")\n\t\t)\n\t)\n\t(embedded_fonts no)\n)\n"
+        ),
+        "{once}"
+    );
     assert_eq!(once.matches("(sheet_instances").count(), 1);
     assert_eq!(once.matches("(embedded_fonts no)").count(), 1);
 }
