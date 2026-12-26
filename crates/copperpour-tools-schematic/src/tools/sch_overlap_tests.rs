@@ -4,7 +4,7 @@ use crate::tools::sch_analysis::legacy_overlaps;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     schematic::{LabelKind, SymbolBounds},
-    text_bounds::{TextOwner, text_extents},
+    text_bounds::{LabelRatios, TextOwner, text_extents},
 };
 use serde_json::json;
 
@@ -390,7 +390,7 @@ mod text_overlap_tests {
     fn every_string_sits_where_kicad_cli_plots_it() {
         let tree = parse_sexp(SHEET).unwrap();
         let plotted = plotted();
-        let extents = text_extents(&tree);
+        let extents = text_extents(&tree, LabelRatios::default());
         let mut used = HashSet::new();
         let near = |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() + (b - d).abs();
         for e in &extents {
@@ -453,7 +453,7 @@ mod text_overlap_tests {
             rest = &rest[at + 3..];
             paths.push((path_points(&rest[..rest.find('"').unwrap()]), half_pen));
         }
-        let extents = text_extents(&tree);
+        let extents = text_extents(&tree, LabelRatios::default());
         let mut checked = 0;
         for (tag, kind, outline) in [
             ("global_label", LabelKind::GlobalLabel, true),

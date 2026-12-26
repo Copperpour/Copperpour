@@ -13,7 +13,7 @@ use copperpour_sexp::schematic::{
     LabelKind, Wire, extract_all_net_labels, extract_buses, extract_labels, extract_wires,
     find_lib_symbol, symbol_instance,
 };
-use copperpour_sexp::{SexpNode, parse_sexp};
+use copperpour_sexp::{SexpNode, parse_sexp, text_bounds::LabelRatios};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -121,7 +121,7 @@ fn measure_with_stub_exclusions(tree: &SexpNode, required_stubs: &BTreeSet<Strin
     let index = ConnectivityIndex::build(tree, &wires, &buses, &labels, ORPHAN_TOLERANCE);
     let pins = resolved_placed_pins_by_reference(tree);
     let (mut overlaps, _, bounds_unresolved) = overlap_findings(tree, &wires, OVERLAP_TOLERANCE);
-    let pin_text = pin_text_findings(tree, &wires);
+    let pin_text = pin_text_findings(tree, &wires, LabelRatios::default());
     overlaps.extend(pin_text.findings);
 
     let mut score: Terms = terms().map(|key| (key, Some(0))).collect();

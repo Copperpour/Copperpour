@@ -16,6 +16,9 @@ const DNP: &str = "schematic_page_fit_dnp_kicad10.kicad_sch";
 const LABELS: &str = "text_overlap_kicad10.kicad_sch";
 const U1: &str = "f4efd464-4a35-4257-8991-7a46a28929dd";
 
+#[path = "../sch_overlap_ratio_tests.rs"]
+mod overlap_ratios;
+
 struct Sheet {
     dir: tempfile::TempDir,
     path: PathBuf,

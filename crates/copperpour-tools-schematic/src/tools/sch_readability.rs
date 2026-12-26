@@ -52,7 +52,10 @@ fn overlap_tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
              geometry could not be resolved and used the origin fallback instead, and in \
              `pin_text_unresolved` any symbol whose pin text could not be measured. \
              `field_own_overlap_unresolved` identifies incomplete own-field checks, and \
-             `notes_unresolved` the notes and text boxes that could not be measured.",
+             `notes_unresolved` the notes and text boxes that could not be measured. \
+             Labels and pin text are placed at the owning project's text offset and label size \
+             ratios; `text_ratios` gives them, with `source` `assumed_defaults` when the \
+             project could not be determined or read.",
         json!({ "type": "object",
                 "properties": {
                     "schematic": { "type": "string" },

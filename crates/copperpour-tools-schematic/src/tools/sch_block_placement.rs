@@ -21,7 +21,7 @@ use copperpour_sexp::SexpNode;
 use copperpour_sexp::schematic::{
     Wire, extract_labels, extract_wires, symbol_geometry_for_instance,
 };
-use copperpour_sexp::text_bounds::free_note_bounds;
+use copperpour_sexp::text_bounds::{LabelRatios, free_note_bounds, text_extents};
 use inventory::{Inventory, Part, Pin, Role, SymbolId};
 use poses::{CONNECTOR_GAP, MAX_CONNECTOR_RUN, MIN_WIRE, Pose, direction, local_poses, span, step};
 use serde::Deserialize;
@@ -1236,7 +1236,7 @@ fn check_fixed_and_notes(
                 .ok_or_else(|| format!("cannot measure geometry of {}", p.inst.reference))
         })
         .collect::<Result<_, _>>()?;
-    let text_extents = copperpour_sexp::text_bounds::text_extents(after);
+    let text_extents = text_extents(after, LabelRatios::default());
     let mut other_notes = Vec::new();
     for note in after.find_all("text") {
         let uuid = note.find_str("uuid").unwrap_or_default();

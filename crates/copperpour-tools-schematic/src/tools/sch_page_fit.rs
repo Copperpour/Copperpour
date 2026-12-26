@@ -1,7 +1,8 @@
 use super::sch_analysis::{PIN_SYMBOL_DIAMETER_MM, pin_symbol_shortens_stem};
 use super::{
-    ToolDef, get_path, invalid_arg, resolve_schematic_ownership,
+    ToolDef, get_path, invalid_arg,
     sch_hierarchy::paper_dimensions,
+    sch_project_text::{ProjectSettings, label_ratios, owning_project},
     sch_shapes::{saved_arc_center, saved_shape_bounds},
 };
 use crate::{mcp::protocol::CallToolResult, tool};
@@ -152,24 +153,18 @@ fn drawing_area(
     paper: Result<(f64, f64), &'static str>,
     plot: &mut PlotSettings,
 ) -> (Value, Result<DrawingArea, &'static str>) {
-    let owner = match resolve_schematic_ownership(path) {
-        Ok(Some(owner)) => owner,
+    let (owner, settings) = match owning_project(path) {
+        Ok(Some(owned)) => owned,
         Ok(None) => {
             return (
                 json!({ "kind": "builtin" }),
                 paper.and_then(DrawingArea::builtin),
             );
         }
-        Err(_) => return unresolved(json!({}), "unresolved_project_owner"),
+        Err((source, reason)) => return unresolved(source, reason),
     };
     let project = owner.project_file;
     let source = json!({ "project": project });
-    let Ok(text) = read_consistent(&project) else {
-        return unresolved(source, "unreadable_project");
-    };
-    let Ok(settings) = serde_json::from_str::<serde_json::Map<String, Value>>(&text) else {
-        return unresolved(source, "unreadable_project");
-    };
     *plot = PlotSettings::from_project(&settings);
     plot.multiple_sheet_placements = owner.instance_paths.len() > 1;
     let setting = match settings.get("schematic") {
@@ -260,7 +255,7 @@ impl Default for PlotSettings {
 }
 
 impl PlotSettings {
-    fn from_project(project: &serde_json::Map<String, Value>) -> Self {
+    fn from_project(project: &ProjectSettings) -> Self {
         let drawing = project.get("schematic").and_then(|s| s.get("drawing"));
         let number = |key, default| {
             drawing
@@ -328,30 +323,6 @@ impl PlotSettings {
         } else {
             Ok(())
         }
-    }
-}
-
-/// The ratios KiCad uses after loading the project's settings.
-fn label_ratios(project: &serde_json::Map<String, Value>) -> LabelRatios {
-    let setting = |path: &str| project.get("schematic").and_then(|s| s.pointer(path));
-    let ratio = |path| setting(path).and_then(Value::as_f64);
-    let text_offset = ratio("/drawing/text_offset_ratio");
-    let mut label_size = ratio("/drawing/label_size_ratio");
-    // Version 0 had one ratio for both, and `SCHEMATIC_SETTINGS` migrates it
-    // so. Without a version, KiCad skips the migration.
-    if setting("/meta/version").and_then(Value::as_i64) == Some(0) {
-        label_size = text_offset.or(label_size);
-    }
-    // KiCad resets a ratio outside this range to its default.
-    let loaded = |ratio: Option<f64>, default| {
-        ratio
-            .filter(|ratio| (0.0..=2.0).contains(ratio))
-            .unwrap_or(default)
-    };
-    let default = LabelRatios::default();
-    LabelRatios {
-        text_offset: loaded(text_offset, default.text_offset),
-        label_size: loaded(label_size, default.label_size),
     }
 }
 
