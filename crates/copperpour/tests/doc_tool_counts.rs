@@ -8,7 +8,7 @@
 //! the same lines in about seven files, so any two such PRs conflicted. The
 //! checks that would fail on a new tool are `#[ignore]`d and run in
 //! `release.yml`; before tagging, `cargo xtask fix-doc-counts` makes them pass.
-//! The directory row, toolset and meta-tool checks still run on every PR.
+//! The directory entry, toolset and meta-tool checks still run on every PR.
 
 use copperpour_core::router::registry;
 use std::path::{Path, PathBuf};
@@ -83,7 +83,7 @@ fn docs_quote_the_registry_tool_counts() {
     );
 }
 
-/// `tool-directory.md` lists every tool in a table, so its row count is a
+/// `tool-directory.md` lists every tool under a heading, so its entry count is a
 /// second, independent statement of the same number. A tool added to the
 /// registry without a directory entry is undocumented; one listed but not
 /// registered is a phantom the LLM will try to call.

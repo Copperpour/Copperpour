@@ -35,8 +35,9 @@ new tool.
 Aim for 90 columns when adding or editing prose in Markdown files. The
 **Markdown prose wrap** CI check annotates added or edited lines as an advisory
 during the trial. It skips headings, tables, code blocks, standalone URLs,
-inline link destinations and code spans, and the released migration history in
-`docs/API_MIGRATIONS.md`. A long bare URL with prose can move to its own line.
+inline link destinations and code spans, the released migration history in
+`docs/API_MIGRATIONS.md`, and `tool-directory.md`, whose tool entries have one sentence
+per line. A long bare URL with prose can move to its own line.
 For a list item containing only a long URL, use Markdown autolink syntax
 (`<https://example.com/...>`).
 
@@ -185,10 +186,10 @@ The `PR shape` CI job checks the items marked **(CI)**.
 7. **Tests.** As in [Tests and fixtures](#tests-and-fixtures), with coverage
    by area in [Testing and Release](docs/TESTING_AND_RELEASE.md).
 8. **Docs.** For a tool change, follow [Developing Tools](docs/DEVELOPING_TOOLS.md).
-   The tool's description and its `tool-directory.md` row match what
+   The tool's description and its `tool-directory.md` entry match what
    it now does. A cross-cutting shared-reader or shared-contract change may be
    documented once in the top-of-file note of `tool-directory.md` plus any
-   row whose existing wording contradicted it. Leave the tool counts alone;
+   entry whose existing wording contradicted it. Leave the tool counts alone;
    `cargo xtask fix-doc-counts` updates them at release.
 9. **Body.** The [PR template](.github/pull_request_template.md), with the
    changed-tool-behavior table for any change a caller can see, the exact

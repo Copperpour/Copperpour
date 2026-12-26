@@ -30,7 +30,7 @@ cargo test --workspace --locked --doc
 Preserve MCP tool and toolset names, arguments, CLI flags, environment variables,
 config keys, JSON keys, and documented paths. For a public rename or repurpose,
 provide an alias or deprecation period and a [migration note](docs/api-migrations/README.md).
-Update tool rows in [tool-directory.md](tool-directory.md) when tools change.
+Update tool entries in [tool-directory.md](tool-directory.md) when tools change.
 Counts move at release.
 
 ## Schematic nets
