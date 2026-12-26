@@ -346,7 +346,7 @@ In the `pcb_copper` toolset. A planned batch of straight tracks, arc tracks and 
 vias, created, and old ones removed, in one KiCad commit.
 
 ```
-apply_copper(board, tracks?: [{start, end, width, layer, net}], arcs?: [{start, mid, end, width, layer, net}], vias?: [{position, drill, size, net}], remove?: [uuid], dry_run?, expected_plan_revision?, allow_copper_conflicts?, drc?, skip_creepage?)
+apply_copper(board, tracks?: [{start, end, width, layer, net}], arcs?: [{start, mid, end, width, layer, net}], vias?: [{position, drill, size, net}], remove?: [uuid | {net, layer, start, end} | {net, position}], dry_run?, expected_plan_revision?, allow_copper_conflicts?, drc?, skip_creepage?)
 ```
 
 - Dry run first (the default), then apply with `dry_run: false` and the revision
@@ -354,8 +354,11 @@ apply_copper(board, tracks?: [{start, end, width, layer, net}], arcs?: [{start, 
   `vias` and `remove`: the server keeps its last 8 dry-run plans. If it does not hold
   the plan, the apply is refused before anything is sent to KiCad; send the arrays
   again, or for a plan of `plan_routed_board_import` run that tool again
-- `remove` takes unlocked tracks, arcs and vias off by UUID, in the same commit as the
-  new copper, which may lie where they lay. A plan may only remove
+- `remove` takes unlocked tracks, arcs and vias off, in the same commit as the new
+  copper, which may lie where they lay. A plan may only remove. Name each by UUID, or
+  by its place: `{net, layer, start, end}` for a track or arc (either end first),
+  `{net, position}` for a via. A place must fit exactly one item within 0.001 mm; when
+  several fit, the refusal lists their UUIDs to pass instead
 - The dry run lists each item that would touch a pad, via, track or arc of another
   net, and the apply refuses those with `plan_blocked` unless
   `allow_copper_conflicts: true`. Only contact is checked: `drc: true` on the dry
