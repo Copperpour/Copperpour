@@ -96,7 +96,8 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          blocks even a preview (plan_blocked). The outline test cannot detect stale outlines \
          for off-centre pads. \
          Refused before any write: other types, a group moved in part, teardrop zones, tuning \
-         patterns and their tracks, a hatch fill or hatch smoothing KiCad's API would drop, and \
+         patterns and their tracks, a hatch fill or hatch smoothing KiCad's API would drop, a \
+         graphic Copperpour cannot read (a KiCad 11 ellipse), and \
          locked, missing or duplicate targets. Dry run by default; apply needs its \
          expected_plan_revision. UUIDs and nets are kept; targets and groups are read back and \
          the board text is compared after the commit; a KiCad net change is undone by a second \

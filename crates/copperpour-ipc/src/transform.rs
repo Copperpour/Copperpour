@@ -639,8 +639,15 @@ pub fn transform_polygon(polygon: &mut common::PolygonWithHoles, xf: &Xform) {
 
 /// A board graphic carried by `xf` as a footprint's graphic is. A rounded
 /// rectangle turned by an angle that is not a multiple of 90° is refused: it
-/// has no exact form there.
+/// has no exact form there. So is a graphic without a geometry, an ellipse of
+/// KiCad 11 say, which would stay where it is (#1900).
 pub fn transform_board_graphic(gs: &mut board::BoardGraphicShape, xf: &Xform) -> Result<()> {
+    anyhow::ensure!(
+        gs.shape
+            .as_ref()
+            .is_some_and(|shape| shape.geometry.is_some()),
+        "Copperpour cannot read its geometry, as with an ellipse of KiCad 11; move it in KiCad"
+    );
     if let Some(layer) = rounded_off_axis(gs, xf) {
         anyhow::bail!(
             "its rounded rectangle on {layer} has no exact form at a turn that is not a \
