@@ -1182,13 +1182,13 @@ The fallback writes it with its mask, and on B.Cu flips it with its mask.
 #### `move_component`
 Move a placed footprint through live KiCAD IPC when reachable, or use a revision-aware closed-board file fallback.
 On a live board it first refuses (`plan_blocked`) a move that would put a pad on a via, track or arc of another net; `allow_copper_conflicts` overrides conflicts but not missing or unreadable inventories or stale outlines detected above, `dry_run` only reports, and the file fallback reports the check as `not_run`.
-A busy or not-ready live editor before the move gives `plan_blocked` without a file fallback.
+A busy or not-ready live editor before the move gives `plan_blocked` without a file fallback, and so does KiCad refusing the move, with nothing applied.
 An unresolved commit can block the live write with `ipc_outcome_unknown`.
 
 #### `rotate_component`
 Set a placed footprint's absolute rotation through live KiCAD IPC when reachable, or use a revision-aware closed-board file fallback that updates child angles.
 On a live board it first refuses (`plan_blocked`) a rotation that would put a pad on a via, track or arc of another net; `allow_copper_conflicts` overrides conflicts but not missing or unreadable inventories or stale outlines detected above, `dry_run` only reports, and the file fallback reports the check as `not_run`.
-A busy or not-ready live editor before rotation gives `plan_blocked` without a file fallback.
+A busy or not-ready live editor before rotation gives `plan_blocked` without a file fallback, and so does KiCad refusing the rotation, with nothing applied.
 An unresolved commit can block the live write with `ipc_outcome_unknown`.
 
 #### `set_component_placements`
@@ -1303,7 +1303,7 @@ Copper whose solder mask is open keeps its mask and own margin in each copy; KiC
 Align multiple footprints along a common X or Y axis via KiCAD IPC.
 It first refuses (`plan_blocked`) an alignment that would put a pad on a via, track or arc of another net; `allow_copper_conflicts` overrides conflicts but not missing or unreadable inventories or stale outlines detected above and `dry_run` only reports.
 Returns `editor_unavailable` when no PCB editor answers at the IPC endpoint (`AS_UNHANDLED` or `AS_UNIMPLEMENTED`).
-With no pending commit, a busy or not-ready editor gives `plan_blocked` before the write.
+With no pending commit, a busy or not-ready editor gives `plan_blocked` before the write, and so does KiCad refusing the alignment once it confirms dropping the commit, with nothing applied; an unconfirmed drop gives `ipc_outcome_unknown`.
 An unresolved commit can block the live write with `ipc_outcome_unknown`.
 
 #### `duplicate_component`
@@ -1770,7 +1770,7 @@ Refuses (`plan_blocked`), moving nothing, a placement whose footprints differ in
 Unless `copy_routing` is false, copies the reference's tracks, arcs and vias inside the area KiCad's Generate Placement Rule Areas would draw around it onto each target, on the nets the matched pads give them there, replacing the routing inside the target's area; refuses a net that does not become one net there, or a net local to the reference that does not become one local to the target.
 Writes through `set_component_placements`' copper check and one live KiCad update, or one revision-aware closed-board write.
 A missing or unreadable inventory or an outline missing a centred pad blocks even a live preview; the outline test cannot detect stale outlines for off-centre pads.
-With no pending commit, a busy or not-ready live editor before the write gives `plan_blocked`.
+With no pending commit, a busy or not-ready live editor before the write gives `plan_blocked`, and so does KiCad refusing the update once it confirms dropping the commit, with nothing applied; an unconfirmed drop gives `ipc_outcome_unknown`.
 An unresolved commit can block the live write with `ipc_outcome_unknown`.
 
 #### `save_pcb_design_block`

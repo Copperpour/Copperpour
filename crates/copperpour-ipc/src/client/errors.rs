@@ -637,14 +637,23 @@ pub fn is_explicit_refusal(status: &str) -> bool {
 }
 
 /// The status with which KiCad refused a batch whose commit it then dropped
-/// ([`CommitDropped`]), so nothing was applied. `None` for any other error: a
-/// refused read, before or inside the commit, a failure whose reply does not
-/// explain it, or Copperpour's own refusal, which refuses no write. An
+/// ([`CommitDropped`]), so nothing was applied. `None` for any other error,
+/// a [`write_refusal`] outside such a commit included. An
 /// [`IpcOutcomeUnknown`] is never marked as dropped.
 pub fn dropped_commit_refusal(error: &anyhow::Error) -> Option<&str> {
     if !error.is::<CommitDropped>() {
         return None;
     }
+    write_refusal(error)
+}
+
+/// The status with which KiCad refused a write. `None` for any other error: a
+/// refused read, a failure whose reply does not explain it, or Copperpour's
+/// own refusal, which refuses no write. It speaks for the refused request
+/// alone, and an [`IpcOutcomeUnknown`] can hold one: nothing was applied only
+/// when that was the call's one write, of one item and outside a commit. For
+/// a commit, ask [`dropped_commit_refusal`].
+pub fn write_refusal(error: &anyhow::Error) -> Option<&str> {
     match ApiStatusError::from_error(error) {
         Some(status) => (!transport::is_read_command(&status.command)
             && is_explicit_refusal(&status.code_name))

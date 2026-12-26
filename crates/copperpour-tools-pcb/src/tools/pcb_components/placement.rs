@@ -13,7 +13,7 @@ use super::footprint_data::{
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::pcb_board::{
     BoardWrite, NoLiveBoard, attempt_ipc_write, attempt_ipc_write_in, attempt_ipc_write_naming,
-    refused_commit_result,
+    refused_commit_result, refused_update_result,
 };
 use crate::tools::pcb_copper_check::{self, CheckOptions, Checked, PoseRequest};
 use crate::tools::{
@@ -469,6 +469,9 @@ pub(super) async fn handle_move_component(
                 options,
                 |c| c.move_footprint_verified_in(document, &ref_ipc, x, y),
             )
+            .or_else(|error| {
+                refused_update_result("move_component", "move", error).map(Checked::Refused)
+            })
         },
     )
     .await?
@@ -679,6 +682,9 @@ pub(super) async fn handle_rotate_component(
                 options,
                 |c| c.rotate_footprint(&ref_ipc, rotation),
             )
+            .or_else(|error| {
+                refused_update_result("rotate_component", "rotation", error).map(Checked::Refused)
+            })
         },
     )
     .await?
@@ -1472,6 +1478,9 @@ pub(super) async fn handle_align_components(
                 })
             },
         )
+        .or_else(|error| {
+            refused_commit_result("align_components", "alignment", error).map(Checked::Refused)
+        })
     })
     .await?
     {
