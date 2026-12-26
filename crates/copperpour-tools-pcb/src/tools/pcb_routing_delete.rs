@@ -11,16 +11,18 @@ use super::pcb_routing_items::{
     read_inside, revision, select, selection_properties, serve, stale,
 };
 use super::pcb_via_positions::uncertain;
-use crate::mcp::protocol::CallToolResult;
+use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
-use crate::tools::{BoardAccess, BoundedList, ToolContext, ToolDef, opt_bool_flag, response_limit};
+use crate::tools::{
+    BoardAccess, BoundedList, ToolContext, ToolDef, invalid_arg, opt_bool_flag, response_limit,
+};
 use copperpour_ipc::builders::{layer_name, nm_to_mm};
 use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, ViaType};
 use copperpour_ipc::proto::kiapi::common::types::{DocumentSpecifier, Vector2};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const OPERATION: &str = "delete_routing";
 
@@ -32,6 +34,8 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "description": "Also delete locked items; otherwise a locked item refuses the request"});
     properties["limit"] = json!({"type": "integer", "minimum": 0, "default": 50,
         "description": "Most UUIDs listed in deleted_uuids and in not_restorable; the plan, its revision and restore_plan stay whole"});
+    properties["output"] = json!({"type": "string", "minLength": 1,
+        "description": "Optional path to write restore_plan to as JSON, on a dry run too and before anything is deleted; the response then gives the path and the plan's counts in its place. A file holding anything but this same plan is refused"});
     tool!(
         "delete_routing",
         "Delete existing tracks, arcs and vias on the board open in KiCad, in one live commit \
@@ -43,7 +47,8 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          changed since the dry run is stale_target. The response gives, per net, the deleted \
          copper (track count and length per layer, arc count, via count) and `restore_plan`, \
          the deleted tracks, arcs and vias in `apply_copper`'s argument shape, so a rejected \
-         re-route can put them back (without lock state: re-lock with set_routing_lock); what \
+         re-route can put them back (without lock state: re-lock with set_routing_lock); `output` \
+         writes a large one to a file instead; what \
          `apply_copper` cannot recreate (copper on no net, arcs whose three points lie in line, \
          vias without a padstack, of unknown type or whose copper differs by layer) is listed in \
          `not_restorable`. \
@@ -68,6 +73,7 @@ struct Request {
     dry: bool,
     expected: Option<String>,
     limit: usize,
+    output: Option<PathBuf>,
 }
 
 fn parse(args: &Value) -> Refusal<Request> {
@@ -75,12 +81,66 @@ fn parse(args: &Value) -> Refusal<Request> {
     let include_locked = opt_bool_flag(args, "include_locked")?.unwrap_or(false);
     let (dry, expected) = parse_mode(args)?;
     let limit = response_limit(args, 50)?;
+    let output = parse_output(args)?;
     Ok(Request {
         picked,
         include_locked,
         dry,
         expected,
         limit,
+        output,
+    })
+}
+
+/// The file for the restore plan, refused where it would be the board, one of
+/// its project files or a schematic.
+fn parse_output(args: &Value) -> Refusal<Option<PathBuf>> {
+    let Some(output) = args["output"].as_str().map(PathBuf::from) else {
+        return Ok(None);
+    };
+    let board = Path::new(args["board"].as_str().unwrap_or_default());
+    match super::drc::report_destination_is_safe(&output, board) {
+        Ok(true) => Ok(Some(output)),
+        Ok(false) => Err(invalid_arg(
+            "output",
+            "destination overlaps the board or its project or custom-rules file, is a \
+             schematic file or a directory, or cannot be resolved safely",
+        )),
+        Err(error) => Err(CallToolResult::error_kind(
+            ToolErrorKind::HandlerError {
+                reason: format!(
+                    "could not resolve report destination {}: {error}",
+                    output.display()
+                ),
+            },
+            "Nothing was deleted.",
+        )),
+    }
+}
+
+/// Write the restore plan before anything is deleted. The file can be the only
+/// record of copper an earlier call deleted, so one that holds another plan is
+/// refused; the apply finds its own dry run's.
+fn write_restore_plan(output: &Path, plan: &Value) -> Refusal<()> {
+    let text = format!("{plan:#}\n");
+    match std::fs::read(output) {
+        Ok(held) if held == text.as_bytes() => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => {
+            return Err(invalid_arg(
+                "output",
+                "the file exists and does not hold this restore plan; nothing was deleted. \
+                 Choose a new path",
+            ));
+        }
+    }
+    super::drc::write_report_blocking(output, &text).map_err(|error| {
+        CallToolResult::error_kind(
+            ToolErrorKind::HandlerError {
+                reason: format!("the restore plan was not written: {error:#}"),
+            },
+            "Nothing was deleted. Choose a writable output path and run the call again.",
+        )
     })
 }
 
@@ -357,8 +417,9 @@ fn apply(
     // and the commit below take every selected item.
     let deleted = BoundedList::new(&ids, request.limit);
     let unrestorable = BoundedList::new(&not_restorable, request.limit);
+    let restorable = |kind: &str| restore_plan[kind].as_array().map_or(0, Vec::len);
     let body = |dry_run: bool, source: &str| {
-        json!({
+        let mut body = json!({
             "dry_run": dry_run,
             "plan_revision": rev,
             "changed_count": ids.len(),
@@ -368,19 +429,33 @@ fn apply(
             "locked_deleted_count": locked.len(),
             "nets": per_net,
             "nets_without_routing": nets_without_routing,
-            "restore_plan": restore_plan,
             "not_restorable_count": unrestorable.count,
             "not_restorable_shown": unrestorable.shown,
             "not_restorable_truncated": unrestorable.truncated,
             "not_restorable": unrestorable.items,
             "source": source,
-        })
+        });
+        match &request.output {
+            None => body["restore_plan"] = restore_plan.clone(),
+            Some(output) => {
+                body["restore_plan_output"] = json!(output);
+                body["restore_plan_tracks"] = json!(restorable("tracks"));
+                body["restore_plan_arcs"] = json!(restorable("arcs"));
+                body["restore_plan_vias"] = json!(restorable("vias"));
+            }
+        }
+        body
     };
+    if !request.dry && request.expected.as_deref() != Some(rev.as_str()) {
+        return Ok(stale(path, "routing deletion"));
+    }
+    if let Some(output) = &request.output
+        && let Err(refusal) = write_restore_plan(output, &restore_plan)
+    {
+        return Ok(refusal);
+    }
     if request.dry {
         return Ok(CallToolResult::json(&body(true, "ipc_plan")));
-    }
-    if request.expected.as_deref() != Some(rev.as_str()) {
-        return Ok(stale(path, "routing deletion"));
     }
     if ids.is_empty() {
         if let Err(error) = client.check_staged_read(OPERATION) {

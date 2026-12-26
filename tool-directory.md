@@ -1451,6 +1451,7 @@ Delete existing tracks, arcs and vias selected by `uuids`, by `nets` or with `al
 Locked items need `include_locked: true`.
 Live only, dry run by default; apply requires `expected_plan_revision`.
 Reports the deleted copper per net (track, arc and via counts, length per layer) and `restore_plan`, the deleted tracks, arcs and vias in `apply_copper`'s argument shape (no lock state); copper on no net, arcs whose three points lie in line, and vias without a padstack, of unknown type or whose copper differs by layer are listed in `not_restorable`.
+`output` writes `restore_plan` to that file instead, before anything is deleted, and the answer gives its path and counts; a file that holds anything but this same plan is refused.
 `deleted_uuids` and `not_restorable` list up to `limit` items each (default 50), with `changed_count`, `changed_shown`/`changed_truncated` and `not_restorable_count`, `not_restorable_shown`/`not_restorable_truncated`.
 One commit plus readback proving every UUID absent; a refused commit is `plan_blocked` once every item reads back present, an unconfirmed one `mutation_outcome_uncertain` naming the UUIDs.
 No save or refill.
