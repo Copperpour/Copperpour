@@ -56,6 +56,11 @@ through publish, drop, or late-reply recovery. Distinct endpoints do not block e
 This gate coordinates one Copperpour server process only; separate processes and manual
 KiCad edits remain external and are caught by per-tool revision checks where supported.
 
+`crates/copperpour-ipc/proto/` vendors the protocol, and `proto-manifest.toml` beside it
+names the KiCad release. `cargo xtask kicad-drift <kicad-checkout> <tag>` lists what
+another release changes in it, and which API commands, `kicad-cli` commands and options,
+file format versions, design rule keywords, and DRC and ERC checks are new or gone.
+
 ### S-expression file editing (schematic, offline)
 
 - Direct `.kicad_sch` read/write; symbols embedded from KiCad 10's `.kicad_symdir`,
