@@ -106,6 +106,9 @@ pub struct KiCadIpcClient {
     /// A later drop can invalidate a payload built from these reads, even
     /// when another tool call performs the drop.
     pub(super) staged_read: std::sync::OnceLock<String>,
+    /// Every item read so far, to compare an update with. A recovering
+    /// commit's scoped client shares it.
+    pub(super) read_items: std::sync::Arc<std::sync::Mutex<unread_fields::ReadItems>>,
 }
 
 /// `kiapi.common.commands.GetItems` → `GetItems`.
@@ -179,6 +182,7 @@ impl KiCadIpcClient {
             accepted_change: Default::default(),
             commit_open: std::sync::atomic::AtomicBool::new(false),
             staged_read: Default::default(),
+            read_items: Default::default(),
         }
     }
 
@@ -549,6 +553,7 @@ impl KiCadIpcClient {
         {
             let _ = self.accepted_change.set(command_kind.to_string());
         }
+        self.remember_read_items(response.message.as_ref());
         Ok(response.message)
     }
     /// Check if KiCAD is reachable.

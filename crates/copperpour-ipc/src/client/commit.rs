@@ -230,6 +230,7 @@ impl KiCadIpcClient {
             accepted_change: self.accepted_change.clone(),
             commit_open: std::sync::atomic::AtomicBool::new(false),
             staged_read: Default::default(),
+            read_items: self.read_items.clone(),
         };
         scoped.run_commit_with_reply_policy(description, operation, checked)
     }

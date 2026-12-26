@@ -367,6 +367,8 @@ struct Faults {
     renet_to: Option<&'static str>,
     /// And again on every later update.
     renet_restore: bool,
+    /// The re-netted copper then holds a field no KiCad has yet.
+    renet_unread: bool,
     /// KiCad holds a group the first update carried changed by this; with
     /// `mangle_on_restore`, a group the later updates carried.
     group_mangle: Option<fn(&mut Group)>,
@@ -990,6 +992,11 @@ fn answer(state: &mut State, command: &prost_types::Any) -> Option<prost_types::
                     Item::Graphic(graphic) => graphic.net = Some(net),
                     _ => panic!("{id} has no net KiCad changes"),
                 });
+                if state.faults.renet_unread {
+                    let mut items = state.items.iter_mut();
+                    let item = items.find(|item| item_kiid(item).as_deref() == Some(id));
+                    prost::encoding::uint32::encode(999, &1, &mut item.unwrap().value);
+                }
             }
             if let Some(id) = state.faults.drift.filter(|_| first) {
                 state.change(id, |item| {
@@ -4517,6 +4524,59 @@ async fn a_dropped_grouped_commit_is_uncertain_once_its_groups_were_sent() {
         );
         assert_eq!(reporter.captured().len(), 1, "{case}: {result}");
     }
+}
+
+/// An update Copperpour refuses itself never reaches KiCad, so its groups
+/// were not sent either (#1899).
+#[tokio::test]
+async fn a_grouped_item_with_data_of_a_newer_kicad_is_a_blocked_plan() {
+    let mut state = State::of(&KINDS);
+    for item in &mut state.items {
+        // A field no KiCad has yet.
+        prost::encoding::uint32::encode(999, &1, &mut item.value);
+    }
+    let before = state.items.clone();
+    let scene = Scene::new(state).await;
+    let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+    let (error, result) = scene
+        .apply(json!({"uuids": [K_FLAT_VIA, K_FLAT_TRACK], "offset": {"x": 1, "y": 0}}))
+        .await;
+    assert!(error, "{result}");
+    assert_eq!(result["error"]["kind"], "plan_blocked", "{result}");
+    let message = result["message"].as_str().unwrap();
+    assert!(
+        message.contains("the board is as it was") && message.contains("newer KiCad"),
+        "{result}"
+    );
+    assert_eq!(scene.items(), before);
+    assert_eq!(scene.state.lock().unwrap().updates, 0);
+    assert!(reporter.captured().is_empty(), "{result}");
+}
+
+/// A restoration Copperpour refuses itself sends no group, so it does not
+/// warn of groups left (#1899).
+#[tokio::test]
+async fn a_restoration_refused_for_data_of_a_newer_kicad_does_not_warn_of_groups() {
+    let mut state = State::of(&KINDS);
+    state.faults.renet = Some(K_LONE_VIA);
+    state.faults.renet_to = Some("GND");
+    state.faults.renet_unread = true;
+    let scene = Scene::new(state).await;
+    let (error, result) = scene
+        .apply(json!({"uuids": [G_FLAT_VIA_TRACK], "offset": {"x": 1, "y": 0}}))
+        .await;
+    assert!(error, "{result}");
+    assert_eq!(
+        result["error"]["kind"], "mutation_outcome_uncertain",
+        "{result}"
+    );
+    let message = result["message"].as_str().unwrap();
+    assert!(
+        message.contains("net changed; restoration failed") && message.contains("newer KiCad"),
+        "{result}"
+    );
+    assert!(!message.contains("check these groups"), "{result}");
+    assert_eq!(scene.state.lock().unwrap().updates, 1);
 }
 
 #[tokio::test]

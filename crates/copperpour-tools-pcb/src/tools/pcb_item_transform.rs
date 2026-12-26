@@ -1695,6 +1695,13 @@ fn update_order(
         .collect()
 }
 
+/// Whether an update was refused before anything of it was sent (#1899).
+fn refused_unsent<T>(updated: &anyhow::Result<T>) -> bool {
+    updated
+        .as_ref()
+        .is_err_and(|error| PreflightRefusal::from_error(error).is_some())
+}
+
 /// Why a commit failed, for an uncertain outcome: a late reply's own text
 /// claims a restored board, which a dropped update that sent a group cannot
 /// show.
@@ -2173,8 +2180,10 @@ fn apply(
         }
         update_attempted = true;
         stage_group_removals(scoped, document, &touched)?;
-        groups_sent = !touched.is_empty();
-        scoped.update_items_in(document.clone(), update_order(&after, Vec::new(), &touched))
+        let updated =
+            scoped.update_items_in(document.clone(), update_order(&after, Vec::new(), &touched));
+        groups_sent = !touched.is_empty() && !refused_unsent(&updated);
+        updated
     });
     let uncertain = |ids: &[String], reason: String| uncertain(TOOL, "item", path, ids, reason);
     if let Err(error) = committed {
@@ -2409,8 +2418,9 @@ fn restore(
                 "the board's copper changed before restoration"
             );
             stage_group_removals(scoped, document, touched)?;
-            *groups_sent = !touched.is_empty();
-            scoped.update_items_in(document.clone(), items)
+            let updated = scoped.update_items_in(document.clone(), items);
+            *groups_sent = !touched.is_empty() && !refused_unsent(&updated);
+            updated
         },
     )?;
     let as_before = |held: Items| {
