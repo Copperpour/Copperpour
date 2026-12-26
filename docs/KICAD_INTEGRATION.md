@@ -107,6 +107,10 @@ explicit saved project/document/sheet. The transport response is not treated
 as success: Copperpour performs a fresh exact-context `GetSelection`, compares the
 entire observed set with the expected before/after transition, and returns a
 structured `readback_mismatch` if KiCad did not make precisely that change.
+When KiCad's answer to the command is lost, or the selection cannot be read
+back, the result is `mutation_outcome_uncertain`: the change may have been made.
+A clear does not need to decode the selection it replaces, because an empty
+readback proves it; its `before` is then null.
 Duplicate or empty KIID requests are rejected before IPC.
 
 `resolve_cross_probe_target` maps an exact schematic symbol to its PCB
