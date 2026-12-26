@@ -281,7 +281,15 @@ pub(super) fn parse_exported_netlist(source: &str) -> Result<ExportedDesign> {
             // type. Alone on its net, such a pin connects nothing. A pin with
             // a no-connect flag that is wired to other pins is still
             // connected, and so is a named net of one pin.
-            if let [node] = nodes.as_slice() {
+            // KiCad 11 writes a node for every symbol pin, so a pad two pins map to
+            // is still alone on its net.
+            let alone = |node: &SexpNode| {
+                nodes.iter().all(|other| {
+                    other.find_str("ref") == node.find_str("ref")
+                        && other.find_str("pin") == node.find_str("pin")
+                })
+            };
+            if let Some(node) = nodes.first().filter(|node| alone(node)) {
                 let no_connect = node
                     .find_str("pintype")
                     .is_some_and(|pin_type| pin_type.contains("no_connect"));
@@ -310,13 +318,18 @@ pub(super) fn parse_exported_netlist(source: &str) -> Result<ExportedDesign> {
                     }
                     bail!("net {net_name} refers to unknown component {reference}");
                 };
-                if components[index]
-                    .pad_nets
-                    .insert(pin.clone(), net_name.clone())
-                    .is_some()
-                {
-                    bail!("component {reference} pad {pin} appears in more than one net");
+                // A pad two pins map to on one net keeps the first one's function
+                // and type, as KiCad reads it (`COMPONENT::GetNet`).
+                match components[index].pad_nets.get(&pin) {
+                    Some(known) if *known == net_name => continue,
+                    Some(_) => {
+                        bail!("component {reference} pad {pin} appears in more than one net")
+                    }
+                    None => {}
                 }
+                components[index]
+                    .pad_nets
+                    .insert(pin.clone(), net_name.clone());
                 // The node's pin function and type, which KiCad's netlist
                 // reader takes with its net (`KICAD_NETLIST_PARSER::parseNet`).
                 components[index].pad_pins.insert(

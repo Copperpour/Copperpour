@@ -99,13 +99,16 @@ fn a_no_connect_pin_wired_to_another_pin_is_still_connected() {
     (comp (ref "R1") (value "1k") (footprint "Resistor_SMD:R_0603_1608Metric")
       (sheetpath (names "/") (tstamps "/")) (tstamps "r1-uuid")))
   (nets
-    (net (code "1") (name "Net-(P1-Pin_2)") (class "Default")
-      (node (ref "P1") (pin "2") (pintype "passive+no_connect"))
+    (net (code "1") (name "Net-(P1-Pin_1)") (class "Default")
+      (node (ref "P1") (pin "1") (pintype "passive+no_connect"))
       (node (ref "R1") (pin "1") (pintype "passive")))
     (net (code "2") (name "TEST_POINT") (class "Default")
       (node (ref "R1") (pin "2") (pintype "passive")))
     (net (code "3") (name "Net-(P1-Pin_3)") (class "Default")
-      (node (ref "P1") (pin "3") (pintype "no_connect")))))
+      (node (ref "P1") (pin "3") (pintype "no_connect")))
+    (net (code "4") (name "Net-(P1-Pin_4)") (class "Default")
+      (node (ref "P1") (pin "4") (pintype "passive+no_connect"))
+      (node (ref "P1") (pin "5") (pintype "passive")))))
 "#,
     )
     .expect("valid netlist");
@@ -115,6 +118,60 @@ fn a_no_connect_pin_wired_to_another_pin_is_still_connected() {
         BTreeSet::from(["3".to_string()])
     );
     assert_eq!(exported(&design, "R1").unconnected_pins, BTreeSet::new());
+}
+
+/// KiCad 11 writes one node per symbol pin, so two pins a pin map puts on one
+/// pad repeat it. On one net the pad is read once, with the first pin's
+/// function and type, as KiCad's `COMPONENT::GetNet` reads it; alone on an
+/// `unconnected-…` net it connects nothing. On two nets it is refused. The
+/// nodes follow KiCad 11's own export, `project_pin_map_kicad11/shared_pad.xml`;
+/// Copperpour has no tool that sets a pin map.
+#[test]
+fn a_pad_two_pins_share_is_read_once_unless_its_nets_differ() {
+    let netlist = |second_net: &str| {
+        format!(
+            r#"(export
+  (components
+    (comp (ref "R1") (value "1k") (footprint "Resistor_SMD:R_0402_1005Metric")
+      (sheetpath (names "/") (tstamps "/")) (tstamps "r1-uuid")))
+  (nets
+    (net (code "1") (name "/R1_P1") (class "Default")
+      (node (ref "R1") (pin "3") (pinfunction "A_3") (pintype "input"))
+      {second_net}
+    (net (code "3") (name "unconnected-(R1-B-Pad5)") (class "Default")
+      (node (ref "R1") (pin "5") (pintype "passive"))
+      (node (ref "R1") (pin "5") (pintype "passive")))))
+"#
+        )
+    };
+    let second = r#"(node (ref "R1") (pin "3") (pinfunction "B_3") (pintype "passive")))"#;
+
+    let design = parse_exported_netlist(&netlist(second)).expect("valid netlist");
+    let r1 = exported(&design, "R1");
+    assert_eq!(r1.pad_nets["3"], "/R1_P1");
+    assert_eq!(r1.pad_pins["3"], pad_pin("A_3", "input"));
+    assert_eq!(r1.unconnected_pins, BTreeSet::from(["5".to_string()]));
+
+    let other_net = format!(r#") (net (code "2") (name "/R1_P2") (class "Default") {second}"#);
+    let refused = parse_exported_netlist(&netlist(&other_net)).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "component R1 pad 3 appears in more than one net"
+    );
+}
+
+/// The same in KiCad 11.0.0-rc1's own export (`project_pin_map_kicad11/README.md`).
+#[test]
+fn a_kicad_11_export_with_a_shared_pad_is_read() {
+    let netlist = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/project_pin_map_kicad11/shared_pad.net"
+    );
+
+    let design = parse_exported_netlist(netlist).expect("valid netlist");
+    let r1 = exported(&design, "R1");
+    let nets = BTreeMap::from([("3".to_string(), "/R1_P1".to_string())]);
+    assert_eq!(r1.pad_nets, nets);
+    assert_eq!(r1.pad_pins["3"], pad_pin("", "passive"));
 }
 
 /// #237: each footprint gets its sheet path's names, the `Sheetfile`
