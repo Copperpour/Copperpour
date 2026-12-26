@@ -307,3 +307,74 @@ stroke. J1 and J2 rows are those connectors' pin numbers.
 
 At the defaults the outlines only touch, within KiCad's rounding, and nothing else meets.
 At the other ratios each pair overlaps.
+
+## `schematic_page_fit_stacked_pins_kicad10.kicad_sch`
+
+A4 landscape with two custom symbols (`StackedPins:StackedPins` and `StackedPins:Out`)
+built with `create_symbol`, placed with `add_schematic_component` and resaved with
+`kicad-cli sch upgrade --force` (KiCad 10.0.9). `StackedPins` has five pins at the
+default `pin_names` offset (1.016 mm): four horizontal (`[1-3]` range only, inline on a
+3.81 mm pin; `[1,2]` fitting inline along a 6.35 mm pin; `[1,3,5-7]` wrapping into three
+lines on a 3.81 mm pin; `[A1,B2]` wrapping into two lines on a 2.54 mm pin) and one
+local-vertical (`[10,20,30]` at angle 90° on a 2.54 mm pin). U1 to U4 are rotated 0°,
+90°, 180° and 270°, U5 is mirrored about x and U6 is mirrored about y. `Out` sets
+`(pin_names (offset 0))` with pin name `G` and number `[1,2,3]` on a 2.54 mm pin, placed
+at 0° (U7), 90° (U8) and 180° (U9) so both name and number sit outside the body.
+
+Plotted with KiCad 10.0.9 using `kicad-cli sch export svg --exclude-drawing-sheet`. Each
+stroke is 0.1524 mm wide; the ink bounds below include half that stroke on every side.
+KiCad wraps a comma-separated stacked pin number when its text box is wider than the pin
+length, stacks lines at `1.3 × size`, places the nearest line at `offset + 0.65 × size`
+from the pin stem, and draws two four-segment braces at `±(max_box_width / 2 + size / 3)`
+stepping outward by `size / 6` twice from `first_center - 2/3 × size` to `last_center`.
+When the pin name is inside the body, the stacked block follows the symbol transform's
+local normal; when both name and number are outside, it sits below horizontal pins and
+right of vertical pins.
+
+| Symbol | Pin | Layout | Ink bounds (mm) |
+| --- | --- | --- | --- |
+| U1 (0°) | `[1-3]` | inline | (43.7992, 38.6538) to (48.9107, 40.6205) |
+| U1 (0°) | `[1,2]` | inline | (43.0130, 46.2738) to (47.1569, 48.2405) |
+| U1 (0°) | `[1,3,5-7]` | stacked | (43.3253, 50.4741) to (49.3847, 55.3546) |
+| U1 (0°) | `[A1,B2]` | stacked | (44.7163, 62.2851) to (49.2637, 65.5146) |
+| U1 (0°) | `[10,20,30]` | stacked | (45.3941, 67.6065) to (50.2746, 72.0935) |
+| U2 (90°) | `[1-3]` | inline | (38.6538, 128.8892) to (40.6205, 134.0007) |
+| U2 (90°) | `[1,2]` | inline | (46.2738, 130.6430) to (48.2405, 134.7869) |
+| U2 (90°) | `[1,3,5-7]` | stacked | (50.4741, 128.4153) to (55.3546, 134.4747) |
+| U2 (90°) | `[A1,B2]` | stacked | (62.2851, 128.5363) to (65.5146, 133.0837) |
+| U2 (90°) | `[10,20,30]` | stacked | (67.6065, 127.2583) to (72.0935, 132.1388) |
+| U3 (180°) | `[1-3]` | inline | (103.4892, 58.9738) to (108.6007, 60.9405) |
+| U3 (180°) | `[1,2]` | inline | (105.2430, 51.3538) to (109.3869, 53.3205) |
+| U3 (180°) | `[1,3,5-7]` | stacked | (103.0153, 45.9783) to (109.0747, 50.8588) |
+| U3 (180°) | `[A1,B2]` | stacked | (103.1363, 35.8183) to (107.6837, 39.0478) |
+| U3 (180°) | `[10,20,30]` | stacked | (101.8583, 29.5065) to (106.7388, 33.9935) |
+| U4 (270°) | `[1-3]` | inline | (135.1738, 119.9992) to (137.1405, 125.1107) |
+| U4 (270°) | `[1,2]` | inline | (127.5538, 119.2130) to (129.5205, 123.3569) |
+| U4 (270°) | `[1,3,5-7]` | stacked | (122.1783, 119.5253) to (127.0588, 125.5847) |
+| U4 (270°) | `[A1,B2]` | stacked | (112.0183, 120.9163) to (115.2478, 125.4637) |
+| U4 (270°) | `[10,20,30]` | stacked | (105.7065, 121.5941) to (110.1935, 126.4746) |
+| U5 (mirror x) | `[1-3]` | inline | (145.3992, 58.9738) to (150.5107, 60.9405) |
+| U5 (mirror x) | `[1,2]` | inline | (144.6130, 51.3538) to (148.7569, 53.3205) |
+| U5 (mirror x) | `[1,3,5-7]` | stacked | (144.9253, 45.9783) to (150.9847, 50.8588) |
+| U5 (mirror x) | `[A1,B2]` | stacked | (146.3163, 35.8183) to (150.8637, 39.0478) |
+| U5 (mirror x) | `[10,20,30]` | stacked | (146.9941, 29.5065) to (151.8746, 33.9935) |
+| U6 (mirror y) | `[1-3]` | inline | (205.0892, 38.6538) to (210.2007, 40.6205) |
+| U6 (mirror y) | `[1,2]` | inline | (206.8430, 46.2738) to (210.9869, 48.2405) |
+| U6 (mirror y) | `[1,3,5-7]` | stacked | (204.6153, 50.4741) to (210.6747, 55.3546) |
+| U6 (mirror y) | `[A1,B2]` | stacked | (204.7363, 62.2851) to (209.2837, 65.5146) |
+| U6 (mirror y) | `[10,20,30]` | stacked | (203.4583, 67.6065) to (208.3388, 72.0935) |
+| U7 (`Out` 0°) | `[1,2,3]` | stacked | (197.7513, 114.5583) to (201.0287, 119.4388) |
+| U8 (`Out` 90°) | `[1,2,3]` | stacked | (241.5583, 116.4713) to (246.4388, 119.7487) |
+| U9 (`Out` 180°) | `[1,2,3]` | stacked | (243.4713, 147.5783) to (246.7487, 152.4588) |
+
+The sheet fits. Moving one symbol with `move_region` (`include: all`) on a fresh copy
+checks the brace and line edges against the left frame at x = 12 and the title block's
+top-left corner at (177.0022, 166.0072):
+
+| Symbol, move (`dx, dy`) | SVG measurement | Expected result |
+| --- | --- | --- |
+| U7, (−185.9, 0) | Left brace tip reaches x = 11.8513; pin tip is at 12.22 and text starts at 12.9905. | Left overflow 0.1487, no intrusion. |
+| U8, (−69.1, 47.0) | Enclosing box reaches (177.3388, 166.7487), but text stops at y = 165.6094 and braces at x = 176.7593. | Fits (`fits: true`). |
+| U8, (−69.1, 47.0), `text_offset_ratio: 0.8` | Stacked pin shifts right by 0.381; right brace reaches x = 177.1403 at y = 166.5370. | Title-block intrusion only. |
+| U8, (−68.7, 47.0) | Text stays above y = 165.6094; bottom brace enters at x = 177.1593, y = 166.5370. | Title-block intrusion only. |
+| U8, (−69.1, 47.6) | Braces stay left of x = 176.7593; line `3` reaches (177.3388, 166.2094). | Title-block intrusion only. |

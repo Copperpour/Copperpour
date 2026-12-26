@@ -1321,6 +1321,19 @@ impl PinTextRole {
     }
 }
 
+/// The individual lines and brace strokes of a wrapped stacked pin number
+/// (`SCH_PIN::PlotPinTexts`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StackedPinPlot {
+    /// Each drawn line's ink box, half its stroke included.
+    pub lines: Vec<SymbolBounds>,
+    /// The eight centreline segments of the left and right (or top and bottom)
+    /// braces, drawn with `brace_stroke` width.
+    pub braces: [((f64, f64), (f64, f64)); 8],
+    /// Plotted stroke width of `braces` in millimetres.
+    pub brace_stroke: f64,
+}
+
 /// One drawn pin name or number.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PinText {
@@ -1332,8 +1345,11 @@ pub struct PinText {
     pub text: String,
     /// The pin's connection point on the sheet.
     pub tip: (f64, f64),
-    /// The drawn string, half its stroke included.
+    /// The drawn string (or stacked block including its braces), half its
+    /// stroke included.
     pub run: SymbolBounds,
+    /// Present when a stacked pin number wraps into multiple lines with braces.
+    pub stacked: Option<StackedPinPlot>,
 }
 
 /// The name a placed pin draws: the library's, or that of the alternate the
@@ -1344,12 +1360,13 @@ pub enum PinNameChoice<'a> {
     Alternate(&'a str),
 }
 
-/// Visible single-line pin names and numbers of the drawn unit and body
-/// style, placed as `SCH_PIN::PlotPinTexts` places them. `choice` gives each
-/// pin number's name: `None` leaves the pin to the caller, and an alternate
-/// must be defined on the pin and on only one drawn pin with that number.
-/// Stacked pin numbers, unsupported text styles and alternates that cannot
-/// be resolved are errors, for the caller's coverage report.
+/// Visible single-line pin names and numbers (including KiCad 10 stacked pin
+/// numbers and their braces) of the drawn unit and body style, placed as
+/// `SCH_PIN::PlotPinTexts` places them. `choice` gives each pin number's name:
+/// `None` leaves the pin to the caller, and an alternate must be defined on
+/// the pin and on only one drawn pin with that number. Malformed stacked pin
+/// numbers, unsupported text styles and alternates that cannot be resolved are
+/// errors, for the caller's coverage report.
 pub fn pin_text_bounds<'a, F: Fn(&str) -> Option<PinNameChoice<'a>> + 'a>(
     lib: &'a SexpNode,
     instance: &crate::schematic::SymbolInstance,
@@ -1442,12 +1459,64 @@ pub fn pin_text_bounds<'a, F: Fn(&str) -> Option<PinNameChoice<'a>> + 'a>(
                     return Ok(None);
                 };
                 let is_name = role == PinTextRole::Name;
-                if !is_name && text.starts_with('[') && text.ends_with(']') {
-                    return Err("unsupported_stacked_pin_number");
-                }
                 checked_text(&text, node)?;
                 if !default_overbar && text.contains("~{") {
                     return Err("project_overbar_offset_not_measured");
+                }
+                if !is_name && text.starts_with('[') && text.ends_with(']') {
+                    if text.contains(' ') {
+                        return Err("unsupported_stacked_pin_number");
+                    }
+                    let inner = &text[1..text.len() - 1];
+                    if inner.contains(',') {
+                        let items: Vec<&str> = inner.split(',').collect();
+                        if items.iter().any(|item| item.is_empty()) {
+                            return Err("unsupported_stacked_pin_number");
+                        }
+                        let inline_style = TextStyle {
+                            width: size,
+                            height: size,
+                            stroke: default_pen.min(size / 4.0),
+                            pen: size / 8.0,
+                            horizontal: Justify::Center,
+                            vertical: Justify::Center,
+                        };
+                        if pin.length < inline_style.box_width(&Drawn::of(&text)) {
+                            let positive_side = if both_outside {
+                                true
+                            } else {
+                                let local_vertical = is_vertical(pin.rotation);
+                                let p0 = transform_pin(0.0, 0.0, transform);
+                                let p1 = if local_vertical {
+                                    transform_pin(-1.0, 0.0, transform)
+                                } else {
+                                    transform_pin(0.0, 1.0, transform)
+                                };
+                                if vertical {
+                                    p1.0 - p0.0 > 0.0
+                                } else {
+                                    p1.1 - p0.1 > 0.0
+                                }
+                            };
+                            let (run, stacked) = stacked_pin_plot(
+                                &items,
+                                midpoint,
+                                vertical,
+                                positive_side,
+                                offset,
+                                size,
+                                default_pen,
+                            );
+                            return Ok(Some(PinText {
+                                number: pin.number.clone(),
+                                role,
+                                text,
+                                tip,
+                                run,
+                                stacked: Some(stacked),
+                            }));
+                        }
+                    }
                 }
                 let (at, horizontal, vertical_justify) = if is_name && inside != 0.0 {
                     if vertical {
@@ -1510,6 +1579,7 @@ pub fn pin_text_bounds<'a, F: Fn(&str) -> Option<PinNameChoice<'a>> + 'a>(
                     text,
                     tip,
                     run,
+                    stacked: None,
                 }))
             };
             [
@@ -1518,6 +1588,113 @@ pub fn pin_text_bounds<'a, F: Fn(&str) -> Option<PinNameChoice<'a>> + 'a>(
             ]
         })
         .filter_map(Result::transpose)
+}
+
+/// Lay out a wrapped stacked pin number (`items.len() >= 2`) and its two
+/// four-segment braces as `SCH_PIN::PlotPinTexts` plots them.
+fn stacked_pin_plot(
+    items: &[&str],
+    midpoint: (f64, f64),
+    vertical: bool,
+    positive_side: bool,
+    offset: f64,
+    size: f64,
+    default_pen: f64,
+) -> (SymbolBounds, StackedPinPlot) {
+    // KiCad 10 plots wrapped stacked pin lines and their braces at `default_pen`
+    // without clamping to `size / 4` (verified against KiCad 10.0.9 SVG at 0.4 mm).
+    let style = TextStyle {
+        width: size,
+        height: size,
+        stroke: default_pen,
+        pen: size / 8.0,
+        horizontal: Justify::Center,
+        vertical: Justify::Center,
+    };
+    let line_step = 1.3 * size;
+    let near = offset + 0.5 * line_step;
+    let stem = if vertical { midpoint.0 } else { midpoint.1 };
+    let span_count = (items.len() - 1) as f64;
+    let first = if positive_side {
+        stem + near
+    } else {
+        stem - near - span_count * line_step
+    };
+    let last = first + span_count * line_step;
+    let angle = if vertical { 90.0 } else { 0.0 };
+
+    let mut lines = Vec::with_capacity(items.len());
+    let mut max_box_width: f64 = 0.0;
+    for (index, item) in items.iter().enumerate() {
+        let drawn = Drawn::of(item);
+        max_box_width = max_box_width.max(style.box_width(&drawn));
+        let center = first + (index as f64) * line_step;
+        let (x, y) = if vertical {
+            (center, midpoint.1)
+        } else {
+            (midpoint.0, center)
+        };
+        let box_bounds = moved(
+            turned(style.drawn(&drawn, Justify::Center), angle),
+            x,
+            y,
+            0.0,
+        );
+        lines.push(box_bounds);
+    }
+
+    let half_inner = max_box_width / 2.0 + size / 3.0;
+    let half_mid = half_inner + size / 6.0;
+    let half_outer = half_inner + size / 3.0;
+    let span_start = first - (2.0 / 3.0) * size;
+    let span_end = last;
+    let span_mid = (span_start + span_end) / 2.0;
+
+    let pt = |along: f64, across: f64| {
+        if vertical {
+            (across, midpoint.1 + along)
+        } else {
+            (midpoint.0 + along, across)
+        }
+    };
+    let side = |sign: f64| {
+        let p0 = pt(sign * half_inner, span_start);
+        let p1 = pt(sign * half_mid, span_start);
+        let p2 = pt(sign * half_outer, span_mid);
+        let p3 = pt(sign * half_mid, span_end);
+        let p4 = pt(sign * half_inner, span_end);
+        [(p0, p1), (p1, p2), (p2, p3), (p3, p4)]
+    };
+    let [a0, a1, a2, a3] = side(-1.0);
+    let [b0, b1, b2, b3] = side(1.0);
+    let braces = [a0, a1, a2, a3, b0, b1, b2, b3];
+
+    let half_stroke = default_pen / 2.0;
+    let mut run = lines[0];
+    for line in &lines[1..] {
+        run = joined(run, *line);
+    }
+    for (start, end) in braces {
+        let seg = SymbolBounds::spanning(start, end);
+        run = joined(
+            run,
+            SymbolBounds {
+                min_x: seg.min_x - half_stroke,
+                min_y: seg.min_y - half_stroke,
+                max_x: seg.max_x + half_stroke,
+                max_y: seg.max_y + half_stroke,
+            },
+        );
+    }
+
+    (
+        run,
+        StackedPinPlot {
+            lines,
+            braces,
+            brace_stroke: default_pen,
+        },
+    )
 }
 
 /// Ink not clipped by the text box. A single unbroken word is not wrapped,

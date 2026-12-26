@@ -580,7 +580,7 @@ Name symbols checked using the origin fallback, symbols whose pin text could not
 Places labels and pin text at the owning project's text offset and label size ratios, given in `text_ratios`, which says when defaults were assumed.
 
 #### `check_schematic_page_fit`
-Check a saved schematic against its inner frame and title block, including labels at the project's text offset and label size ratios, pin graphic styles, visible no-connect pins and selected pin alternates at the default pin symbol size and line width, single-line quarter-turn library-symbol graphic text, and the X over a do-not-populate symbol whose visible pins are plain lines and whose body has no text.
+Check a saved schematic against its inner frame and title block, including labels at the project's text offset and label size ratios, pin graphic styles, visible no-connect pins, stacked pin numbers and selected pin alternates at the default pin symbol size and line width, single-line quarter-turn library-symbol graphic text, and the X over a do-not-populate symbol whose visible pins are plain lines and whose body has no text.
 Report per-item overflow, intrusion and missing coverage without editing the schematic or changing paper size.
 
 #### `check_schematic_wire_runs`
