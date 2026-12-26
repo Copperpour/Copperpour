@@ -195,6 +195,43 @@ async fn a_pull_up_on_another_sheet_counts_only_for_a_global_net() {
 }
 
 #[tokio::test]
+async fn a_rail_is_known_by_its_supply_pin_and_ground_pulls_up_nothing() {
+    let handler = handler().await;
+    let sheet = Witness::from_fixture(Path::new("pull_up_rails_kicad10/pull_up_rails.kicad_sch"));
+    // KiCad exports R1 from SDA to IOVDD, with U1's VDD; R2 from SCL to GND,
+    // and R5 to COM, a ground symbol renamed; and on B, R3 from NRST to 0V,
+    // with U2's VSS, and R4 from U2's Reset to GND, there a power symbol alone.
+    let scl = "I2C SCL pin on U1 (net: SCL) has no pull-up resistor";
+    let nrst = "Reset pin '~{RESET}' on U1 (net: NRST) has no pull-up resistor";
+    let file = sheet.ok(&handler, "audit_connections", json!({})).await;
+    assert_eq!(string_column(&file["findings"], "issue"), [scl, nrst]);
+    assert_eq!(
+        string_column(&file["findings"], "check"),
+        ["i2c_pull_up", "reset_pull_up"]
+    );
+
+    let hierarchy = sheet
+        .ok(
+            &handler,
+            "audit_connections",
+            json!({"schematic_scope": "hierarchy"}),
+        )
+        .await;
+    assert_eq!(string_column(&hierarchy["findings"], "issue"), [scl]);
+    let [root, child] = rows(&hierarchy["sheet_results"]) else {
+        panic!("{hierarchy}");
+    };
+    assert_eq!(root["pulled_up_global_nets"], json!(["IOVDD", "SDA"]));
+    assert_eq!(root["pulled_down_global_nets"], json!(["GND", "SCL"]));
+    assert_eq!(child["findings"], json!([]));
+    assert_eq!(child["pulled_up_global_nets"], json!([]));
+    assert_eq!(
+        child["pulled_down_global_nets"],
+        json!(["0V", "GND", "NRST"])
+    );
+}
+
+#[tokio::test]
 async fn electrical_checks_keep_their_fixture_results() {
     let handler = handler().await;
     let sheet = Witness::from_fixture(Path::new("pin_contact_kicad10/pin_contact.kicad_sch"));
