@@ -505,8 +505,15 @@ pub fn transform_footprint_children(
             let mut point = board::ReferencePoint::decode(item.value.as_slice())?;
             xform_vec2(&mut point.position, xf);
             item.value = point.encode_to_vec();
-        } else if url == "kiapi.board.types.Footprint3DModel" || url == "kiapi.board.types.Group" {
-            // No board-space geometry of their own — nothing to shift.
+        } else if matches!(
+            url,
+            "kiapi.board.types.Footprint3DModel"
+                | "kiapi.board.types.Body3D"
+                | "kiapi.board.types.Group"
+        ) {
+            // No board-space geometry of their own — nothing to shift. A
+            // KiCad 11 extruded body (`PCB_3D_BODY`, #1903) has its offset and
+            // rotation relative to the footprint, as a 3D model does.
         } else {
             // KiCAD would re-create this item wherever the stale message
             // says it is; refusing beats silently corrupting the board.
@@ -1248,19 +1255,27 @@ mod tests {
     }
 
     #[test]
-    fn model_and_group_items_pass_through_untouched() {
-        let model = builders::pack_any(
-            &board::Footprint3DModel::default(),
-            "kiapi.board.types.Footprint3DModel",
-        );
-        let original = model.value.clone();
-        let mut fp = instance_with(vec![model]);
+    fn model_body_and_group_items_pass_through_untouched() {
+        // Opaque content: the vendored protocol has no `Body3D`.
+        let items = ["Footprint3DModel", "Body3D", "Group"].map(|name| prost_types::Any {
+            type_url: format!("type.googleapis.com/kiapi.board.types.{name}"),
+            value: name.as_bytes().to_vec(),
+        });
 
-        let xf = Xform::Translate {
-            dx_nm: builders::mm_to_nm(10.0),
-            dy_nm: 0,
-        };
-        transform_footprint_children(&mut fp, &xf, FootprintZoneFrame::Board).unwrap();
-        assert_eq!(fp.definition.unwrap().items[0].value, original);
+        for xf in [
+            Xform::Translate {
+                dx_nm: builders::mm_to_nm(10.0),
+                dy_nm: 0,
+            },
+            Xform::Rotate {
+                cx_nm: 0,
+                cy_nm: 0,
+                delta_deg: 30.0,
+            },
+        ] {
+            let mut fp = instance_with(items.to_vec());
+            transform_footprint_children(&mut fp, &xf, FootprintZoneFrame::Board).unwrap();
+            assert_eq!(fp.definition.unwrap().items, items);
+        }
     }
 }

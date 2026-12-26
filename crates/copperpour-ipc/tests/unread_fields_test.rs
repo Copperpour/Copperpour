@@ -2,7 +2,9 @@
 //!
 //! `fixtures/kicad11_only_fields.README.md` and
 //! `fixtures/negative_zero_model.README.md` describe the boards and KiCad
-//! 11.0.0-rc1's `GetItems` answers for them, which these tests replay.
+//! 11.0.0-rc1's `GetItems` answers for them, which these tests replay. The
+//! capture of `fixtures/extruded_body_kicad11.README.md` is written here and
+//! replayed in `copperpour-core`.
 
 mod mock_kicad;
 
@@ -497,4 +499,45 @@ fn kicad_11_keeps_its_own_fields_after_live_updates() {
 
     let after = client.save_verified_board_snapshot_in(document).unwrap();
     assert_eq!(kept(&after), kept(&before));
+}
+
+/// Moves and turns both footprints of a copy of
+/// `extruded_body_kicad11.kicad_pcb` in a running KiCad 11 and compares their
+/// extruded bodies in the board text (#1903). With
+/// `COPPERPOUR_CAPTURE_IPC_FIXTURE` set, first writes the capture.
+#[test]
+#[ignore = "requires KiCad 11 with a copy of extruded_body_kicad11.kicad_pcb open and IPC enabled"]
+fn kicad_11_keeps_an_extruded_body_when_its_footprint_is_moved_and_turned() {
+    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let client = KiCadIpcClient::new(socket);
+    let document = client.get_open_documents().unwrap().remove(0);
+    if std::env::var("COPPERPOUR_CAPTURE_IPC_FIXTURE").is_ok() {
+        let items = client
+            .get_items_of_types_in(document.clone(), &[KiCadObjectType::KotPcbFootprint])
+            .unwrap();
+        capture_items(&items, "extruded_body_kicad11.ipc.bin");
+    }
+    let text = || {
+        client
+            .save_verified_board_snapshot_in(document.clone())
+            .unwrap()
+    };
+    let bodies = |text: &str| -> Vec<String> {
+        text.split("(model")
+            .skip(1)
+            .map(|rest| rest.split("\n\t\t)").next().unwrap().to_string())
+            .collect()
+    };
+    let before = bodies(&text());
+    assert_eq!(before.len(), 2);
+    assert!(before.iter().all(|body| body.contains("(type extruded)")));
+
+    for (reference, x) in [("R1", 105.0), ("R2", 125.0)] {
+        client.move_footprint(reference, x, 110.0).unwrap();
+        client.rotate_footprint(reference, 75.0).unwrap();
+    }
+
+    let after = text();
+    assert_eq!(after.matches("(rotate 75)").count(), 2, "{after}");
+    assert_eq!(bodies(&after), before);
 }
