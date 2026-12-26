@@ -1,24 +1,23 @@
 //! #1899: a live footprint edit keeps the data only KiCad 11 has, or is
 //! refused before KiCad changes anything, through served `tools/call`.
 //!
-//! The footprints are KiCad 11.0.0-rc1's own `GetItems` answer; see
-//! `copperpour-ipc/tests/fixtures/kicad11_only_fields.README.md`.
+//! The footprints are KiCad 11.0.0-rc1's own `GetItems` answers; see
+//! `kicad11_only_fields.README.md` and `extruded_body_kicad11.README.md` in
+//! `copperpour-ipc/tests/fixtures`.
 
 use super::pcb_board::board_mock::{ItemStore, spawn_kicad_holding_items};
 use crate::mcp::handler::McpHandler;
 use crate::test_support::{isolated_issue_reporter, served_call};
 use crate::tools::ServerConfig;
 use copperpour_ipc::proto::kiapi;
-use copperpour_tool_api::test_support::result_json;
+use copperpour_tool_api::test_support::{MockIpcServer, result_json};
 use prost::Message;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-fn captured() -> Vec<prost_types::Any> {
-    let bytes =
-        include_bytes!("../../../copperpour-ipc/tests/fixtures/kicad11_only_fields.ipc.bin");
-    kiapi::common::commands::GetItemsResponse::decode(bytes.as_slice())
+fn captured(bytes: &[u8]) -> Vec<prost_types::Any> {
+    kiapi::common::commands::GetItemsResponse::decode(bytes)
         .unwrap()
         .items
 }
@@ -131,30 +130,63 @@ fn answer_copper_check(
     ))
 }
 
+/// A server on a mock KiCad that holds the items of a capture.
+struct LiveBoard {
+    board: std::path::PathBuf,
+    store: Arc<Mutex<ItemStore>>,
+    handler: McpHandler,
+    _kicad: MockIpcServer,
+    _dir: tempfile::TempDir,
+}
+
+impl LiveBoard {
+    async fn holding(capture: &[u8]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::write(&board, "(kicad_pcb)").unwrap();
+        let store = Arc::new(Mutex::new(ItemStore {
+            items: captured(capture),
+            ..Default::default()
+        }));
+        let kicad = spawn_kicad_holding_items(
+            &board,
+            vec!["GND"],
+            store.clone(),
+            |_| {},
+            answer_copper_check,
+        );
+        let handler = McpHandler::new(ServerConfig {
+            ipc_address: kicad.address().to_string(),
+            auto_load_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        Self {
+            board,
+            store,
+            handler,
+            _kicad: kicad,
+            _dir: dir,
+        }
+    }
+}
+
 #[tokio::test]
 async fn live_footprint_edits_keep_kicad_11_data_or_are_refused_untouched() {
-    let dir = tempfile::tempdir().unwrap();
-    let board = dir.path().join("board.kicad_pcb");
-    std::fs::write(&board, "(kicad_pcb)").unwrap();
-    let store = Arc::new(Mutex::new(ItemStore::default()));
-    store.lock().unwrap().items = captured();
-    let before = custom_properties(&store);
+    let live = LiveBoard::holding(include_bytes!(
+        "../../../copperpour-ipc/tests/fixtures/kicad11_only_fields.ipc.bin"
+    ))
+    .await;
+    let LiveBoard {
+        board,
+        store,
+        handler,
+        ..
+    } = &live;
+    let before = custom_properties(store);
     assert_eq!(before, 7);
-    let kicad = spawn_kicad_holding_items(
-        &board,
-        vec!["GND"],
-        store.clone(),
-        |_| {},
-        answer_copper_check,
-    );
-    let handler = McpHandler::new(ServerConfig {
-        ipc_address: kicad.address().to_string(),
-        auto_load_toolsets: true,
-        ..Default::default()
-    })
-    .await
-    .unwrap();
-    let (_reports, reporter, sent) = isolated_issue_reporter(&handler);
+    let (_reports, reporter, sent) = isolated_issue_reporter(handler);
     let calls = |reference: &str| {
         [
             (
@@ -172,15 +204,15 @@ async fn live_footprint_edits_keep_kicad_11_data_or_are_refused_untouched() {
 
     for (tool, arguments) in calls("R1") {
         let updates = store.lock().unwrap().updates;
-        let result = served_call(&handler, tool, arguments).await;
+        let result = served_call(handler, tool, arguments).await;
         assert!(!result.is_error, "{tool}: {result:?}");
         assert_eq!(store.lock().unwrap().updates, updates + 1, "{tool}");
-        assert_eq!(custom_properties(&store), before, "{tool}");
+        assert_eq!(custom_properties(store), before, "{tool}");
     }
 
     let held = store.lock().unwrap().items.clone();
     for (tool, arguments) in calls("R2") {
-        let result = served_call(&handler, tool, arguments).await;
+        let result = served_call(handler, tool, arguments).await;
         assert!(result.is_error, "{tool}: {result:?}");
         let body = result_json(&result);
         assert_eq!(body["error"]["kind"], "plan_blocked", "{tool}: {body}");
@@ -193,4 +225,77 @@ async fn live_footprint_edits_keep_kicad_11_data_or_are_refused_untouched() {
     }
     assert!(reporter.list_pending().is_empty());
     assert_eq!(sent.load(Ordering::SeqCst), 0);
+}
+
+/// The position, and the extruded body as KiCad sent it, of each footprint.
+fn extruded_bodies(
+    store: &Mutex<ItemStore>,
+) -> Vec<(kiapi::common::types::Vector2, prost_types::Any)> {
+    let store = store.lock().unwrap();
+    store
+        .items
+        .iter()
+        .map(|item| {
+            let footprint =
+                kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).unwrap();
+            let body = footprint
+                .definition
+                .unwrap()
+                .items
+                .into_iter()
+                .find(|child| copperpour_ipc::builders::any_is(child, "kiapi.board.types.Body3D"))
+                .expect("an extruded body");
+            (footprint.position.unwrap(), body)
+        })
+        .collect()
+}
+
+/// #1903: R1 is on the front and R2 on the back.
+#[tokio::test]
+async fn live_moves_and_turns_carry_an_extruded_body_unchanged() {
+    let live = LiveBoard::holding(include_bytes!(
+        "../../../copperpour-ipc/tests/fixtures/extruded_body_kicad11.ipc.bin"
+    ))
+    .await;
+    let LiveBoard {
+        board,
+        store,
+        handler,
+        ..
+    } = &live;
+    let before = extruded_bodies(store);
+    assert_eq!(before.len(), 2);
+
+    for (tool, arguments) in [
+        (
+            "move_component",
+            json!({"board": board, "reference": "R1", "x": 105.0, "y": 110.0}),
+        ),
+        (
+            "move_component",
+            json!({"board": board, "reference": "R2", "x": 125.0, "y": 110.0}),
+        ),
+        (
+            "rotate_component",
+            json!({"board": board, "reference": "R2", "rotation": 75.0}),
+        ),
+        (
+            "set_component_placements",
+            json!({"board": board, "placements": [
+                {"reference": "R1", "x": 102.0, "y": 112.0, "rotation": 90.0},
+                {"reference": "R2", "x": 122.0, "y": 112.0, "rotation": -45.0}
+            ]}),
+        ),
+    ] {
+        let updates = store.lock().unwrap().updates;
+        let result = served_call(handler, tool, arguments).await;
+        assert!(!result.is_error, "{tool}: {result:?}");
+        assert_eq!(store.lock().unwrap().updates, updates + 1, "{tool}");
+    }
+
+    let after = extruded_bodies(store);
+    for ((from, held), (to, body)) in before.iter().zip(&after) {
+        assert_ne!(from, to);
+        assert_eq!(held, body);
+    }
 }
