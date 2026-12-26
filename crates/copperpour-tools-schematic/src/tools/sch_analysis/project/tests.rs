@@ -491,7 +491,7 @@ async fn unavailable_and_partial_exports_are_not_empty_findings() {
             "pad coverage",
         ),
         (
-            r#"sed '/node ref="U1" pin="3"/{p;s/pin="3"/pin="99"/}' "$dir/before.xml" > "$5""#,
+            r#"sed '/node ref="U1" pin="3"/{p;s/pin="3"/pin="99"/;}' "$dir/before.xml" > "$5""#,
             "pad coverage",
         ),
         (
