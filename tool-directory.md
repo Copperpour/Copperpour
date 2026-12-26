@@ -1713,7 +1713,7 @@ The owned unauthenticated service is loopback-only; its child is reaped on every
 A missing Java executable or a confirmed older release returns `plan_blocked`.
 The project's `.kicad_dru` goes to Freerouting unchanged when the JAR lists `upload_job_kicad_file`; a JAR without it is refused a file whose rules a route could break (`plan_blocked`), and routes as before with one whose rules bind only pads.
 A `.kicad_dru` that does not parse is refused.
-Classes `export_specctra_dsn` left out of routing (`copperpour_unrouted_*`) are added first to `autorouter.ignore_net_classes` and named in `ignored_net_classes` (a DSN that names them but does not parse, is not UTF-8 and declares one, or writes one outside its `network` classes, is refused); Freerouting still counts their open connections as unrouted.
+Classes `export_specctra_dsn` left out of routing (`copperpour_unrouted_NNNN`) are added first to `autorouter.ignore_net_classes` and named in `ignored_net_classes` (a DSN that names them but does not parse, is not UTF-8 and declares one, or writes one outside its `network` classes, is refused); Freerouting still counts their open connections as unrouted.
 A Freerouting older than 2.6.0, which still routes ignored classes in its fanout and optimizer, is refused such a DSN (`plan_blocked`).
 
 #### `check_freerouting`

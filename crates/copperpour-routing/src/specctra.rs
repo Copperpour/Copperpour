@@ -996,14 +996,15 @@ fn class_name(index: usize) -> String {
     format!("copperpour_class_{:04}", index + 1)
 }
 
-/// Prefix of the DSN classes that hold nets left out of routing (#1654).
-/// `route_specctra_dsn` tells Freerouting to ignore every class named so.
+/// Prefix of the DSN classes that hold nets left out of routing (#1654), before
+/// their number. `route_specctra_dsn` tells Freerouting to ignore every class
+/// [`names_unrouted_class`] finds.
 pub const UNROUTED_CLASS_PREFIX: &str = "copperpour_unrouted_";
 
 /// The classes of `dsn` that hold nets an export left out of routing: the
-/// names of its `(network (class NAME …))` declarations that start with
-/// [`UNROUTED_CLASS_PREFIX`], sorted, each once. Text in quoted names
-/// elsewhere in the DSN is not read as a declaration.
+/// names of its `(network (class NAME …))` declarations that are an unrouted
+/// class's ([`names_unrouted_class`]), sorted, each once. Text in quoted
+/// names elsewhere in the DSN is not read as a declaration.
 ///
 /// Freerouting reads keywords in any case and skips comments, which this
 /// reader does not know. So comments are blanked out first, as Freerouting
@@ -1036,7 +1037,7 @@ pub fn unrouted_classes_in_dsn(dsn: &str) -> Result<Vec<String>> {
     Ok(classes.into_iter().collect())
 }
 
-/// The names starting with [`UNROUTED_CLASS_PREFIX`], in any case, written
+/// The names of unrouted classes ([`names_unrouted_class`]) written
 /// after a `class` keyword anywhere in `dsn`: in or out of `network`, a comment
 /// or a string. It reads no structure, so nothing around a declaration can hide
 /// it: a name here that [`unrouted_classes_in_dsn`] does not find may be a
@@ -1061,8 +1062,10 @@ pub fn unrouted_classes_written_in(dsn: &str) -> BTreeSet<String> {
             let end = name
                 .find(|c| space(c) || matches!(c, '(' | ')' | '"' | '\''))
                 .unwrap_or(name.len());
-            name[..end].to_string()
+            &name[..end]
         })
+        .filter(|name| names_unrouted_class(name))
+        .map(str::to_string)
         .collect()
 }
 
@@ -1223,11 +1226,14 @@ pub(crate) fn strip_dsn_comments(dsn: &str) -> String {
     out
 }
 
-/// Whether `text` starts with [`UNROUTED_CLASS_PREFIX`], in any case, as
-/// Freerouting matches class names.
+/// Whether `text` is a name [`unrouted_class_name`] writes, in any case, as
+/// Freerouting matches class names. The prefix alone does not tell: KiCad's
+/// own DSN export keeps the user's net class names (#1939).
 pub fn names_unrouted_class(text: &str) -> bool {
-    text.get(..UNROUTED_CLASS_PREFIX.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(UNROUTED_CLASS_PREFIX))
+    text.get(UNROUTED_CLASS_PREFIX.len()..)
+        .and_then(|number| number.parse::<usize>().ok())
+        .and_then(|number| number.checked_sub(1))
+        .is_some_and(|index| text.eq_ignore_ascii_case(&unrouted_class_name(index)))
 }
 
 /// Whether `text` holds [`UNROUTED_CLASS_PREFIX`] anywhere, in any case.

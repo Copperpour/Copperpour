@@ -15,7 +15,7 @@ named net must be on a pad, and at least one net must be left to route. Net
 selection works with the Rust writer only: with `native_bridge_mode` `prefer`
 or `require` it is refused.
 
-`route_specctra_dsn` finds the `copperpour_unrouted_*` classes in the DSN and
+`route_specctra_dsn` finds the `copperpour_unrouted_NNNN` classes in the DSN and
 puts them first in Freerouting's `autorouter.ignore_net_classes`, before any
 classes the caller lists there: Freerouting joins a name that matches no class
 with the names after it (KiCad's composite `A,B` classes), so a caller's name
@@ -26,7 +26,7 @@ caller's `router_settings.autorouter` that is not an object, or an
 `invalid_argument` when the DSN has such classes.
 
 Classes are read only from the DSN's `(network (class …))` declarations, with
-keywords and the prefix in any case, as Freerouting reads them. Comments are
+keywords and class names in any case, as Freerouting reads them. Comments are
 skipped as Freerouting skips them: `#` to the end of the line and `/* … */`
 (not `/**` unless only `*`s follow up to the `/`), where a token starts, so
 parentheses in a comment can't move a class out of `network`. A `#` or `/*`
@@ -43,12 +43,25 @@ run's response names the classes in `ignored_net_classes`, empty when the DSN
 has none. It doesn't list classes the caller ignores through `router_settings`,
 and an error response doesn't carry the field.
 
+KiCad's own DSN export keeps the user's net class names. A class that only starts
+like an unrouted class, such as `copperpour_unrouted_signals`, is routed like any
+other, and so is `copperpour_unrouted_0001,Default`, as KiCad writes a net class
+that takes a value from Default. A name that goes on after the exact form with a
+space, a quote or a parenthesis, such as `copperpour_unrouted_0001 x`, is refused
+with `invalid_argument` on `dsn_path`. The exact form, the prefix and a number
+from 1 up, padded with zeros to four digits, is reserved. When KiCad's DSN has a
+class with such a name, `export_specctra_dsn` with `native_bridge_mode`
+`require` returns `plan_blocked` with the class to rename, and `prefer` falls
+back to the Rust writer, which does not use KiCad's class names. A DSN exported
+from KiCad itself is not checked for this: `route_specctra_dsn` leaves that class
+out of routing and names it in `ignored_net_classes`.
+
 A Freerouting older than 2.6.0 skips ignored classes only in its routing passes:
 its fanout and optimizer still put copper on those nets
 ([freerouting#952](https://github.com/freerouting/freerouting/issues/952)), and
 it accepts the setting without complaint. `route_specctra_dsn` refuses a DSN
 with left-out nets with `plan_blocked` on a release it knows is older, before a
-job is created. The prefix is reserved, so a caller's ignored class with it is
+job is created. A caller's ignored class with a name of the reserved form is
 refused there too. The release comes from `serverInfo.version` in Freerouting's
 `initialize` answer, else `serverVersion`. A release that does not name its
 version is routed, and the import still refuses any copper on a left-out net. A

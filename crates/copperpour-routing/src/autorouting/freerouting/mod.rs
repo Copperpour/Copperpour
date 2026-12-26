@@ -3523,6 +3523,30 @@ mod freerouting_tests {
         );
     }
 
+    /// KiCad's own export keeps the user's net class names, so a class that
+    /// only starts like an unrouted one is routed (#1939). KiCad writes
+    /// `A,Default` for a class `A` that takes values from Default.
+    #[test]
+    fn a_kicad_net_class_with_the_unrouted_prefix_is_routed() {
+        let native = include_str!(
+            "../../../../copperpour-core/tests/fixtures/specctra_identical_classes.native-kicad-10.dsn"
+        );
+        for class in [
+            "copperpour_unrouted_signals",
+            "copperpour_unrouted_signals,Default",
+            "copperpour_unrouted_0001,Default",
+            "copperpour_unrouted_1",
+        ] {
+            let dsn = native.replace("(class PWR_LOGIC VCC", &format!("(class {class} VCC"));
+            assert_ne!(dsn, native);
+            assert_eq!(
+                unrouted_classes(dsn.as_bytes()).unwrap(),
+                Vec::<String>::new(),
+                "{class}"
+            );
+        }
+    }
+
     /// KiCad names the net of a root-sheet label `*GND` `/*GND`, and the
     /// export writes it unquoted.
     #[test]
