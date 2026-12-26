@@ -1,6 +1,6 @@
 [global]
 enable = ["MD013"]
-exclude = ["docs/API_MIGRATIONS.md"]
+exclude = ["docs/API_MIGRATIONS.md", "tool-directory.md"]
 
 [MD013]
 line-length = 90
