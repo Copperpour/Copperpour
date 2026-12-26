@@ -220,7 +220,9 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          shapes only, so a layer replace or delete never touches a text (Reference and \
          Value included; move those with set_footprint_metadata's field_placements, after \
          upgrade_library for the older (fp_text reference/value …) form), and a layer \
-         replace refuses a text item. Replacement and deletion refuse graphics referenced \
+         replace refuses a text item. An ellipse, ellipse_arc or curve that \
+         get_footprint_info lists is selected as the other shapes are, but no item \
+         writes one. Replacement and deletion refuse graphics referenced \
          by a group. Copper with its solder mask open ((layers \"F.Cu\" \"F.Mask\"), the \
          shape's \"Solder mask\" in KiCad) is on its copper layer: a layer or item_id \
          selector finds it, and an F.Mask selector does not. A shape on F.Cu or B.Cu takes \
@@ -565,6 +567,38 @@ fn parse_point(
     Ok(point)
 }
 
+fn parse_number(
+    node: &copperpour_sexp::SexpNode,
+    tag: &str,
+) -> Result<f64, FootprintGraphicsError> {
+    node.find_f64(tag)
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| invalid("footprint_path", format!("{tag} is missing or invalid")))
+}
+
+/// The `pts` of a polygon, or of a Bézier curve: its start, two control
+/// points and end.
+fn parse_points(node: &copperpour_sexp::SexpNode) -> Result<Vec<Point>, FootprintGraphicsError> {
+    node.find("pts")
+        .ok_or_else(|| invalid("footprint_path", "graphic points are missing"))?
+        .find_all("xy")
+        .into_iter()
+        .map(|point| {
+            let x = point
+                .get_f64(1)
+                .ok_or_else(|| invalid("footprint_path", "graphic point x is invalid"))?;
+            let y = point
+                .get_f64(2)
+                .ok_or_else(|| invalid("footprint_path", "graphic point y is invalid"))?;
+            let point = Point { x, y };
+            point
+                .validate("graphic point")
+                .map_err(|reason| invalid("footprint_path", reason))?;
+            Ok(point)
+        })
+        .collect()
+}
+
 fn parse_stroke_width(node: &copperpour_sexp::SexpNode) -> Result<f64, FootprintGraphicsError> {
     let width = node
         .find("stroke")
@@ -584,10 +618,15 @@ fn parse_stroke_width(node: &copperpour_sexp::SexpNode) -> Result<f64, Footprint
     Ok(width)
 }
 
-fn parse_fill(node: &copperpour_sexp::SexpNode) -> Result<Fill, FootprintGraphicsError> {
-    match node.find("fill").and_then(|fill| fill.get(1)) {
-        Some(fill) if matches!(fill.as_str(), Some("none" | "no")) => Ok(Fill::None),
-        Some(fill) if matches!(fill.as_str(), Some("solid" | "yes")) => Ok(Fill::Solid),
+/// A shape's fill as an item names it, or the hatch KiCad gives it, which no
+/// item writes.
+fn parse_fill(node: &copperpour_sexp::SexpNode) -> Result<&'static str, FootprintGraphicsError> {
+    match node.find_str("fill") {
+        Some("none" | "no") => Ok("none"),
+        Some("solid" | "yes") => Ok("solid"),
+        Some("hatch") => Ok("hatch"),
+        Some("reverse_hatch") => Ok("reverse_hatch"),
+        Some("cross_hatch") => Ok("cross_hatch"),
         _ => Err(invalid(
             "footprint_path",
             "graphic fill is missing or unsupported",
@@ -673,6 +712,11 @@ fn graphic_info_base(
         end: None,
         center: None,
         radius_mm: None,
+        major_radius_mm: None,
+        minor_radius_mm: None,
+        rotation_degrees: None,
+        start_angle_degrees: None,
+        end_angle_degrees: None,
         points: None,
         point_count: None,
         closed: None,
@@ -754,29 +798,24 @@ fn inspect_graphic(
             info.fill = Some(parse_fill(node)?);
         }
         "fp_poly" => {
-            let points = node
-                .find("pts")
-                .ok_or_else(|| invalid("footprint_path", "polygon points are missing"))?
-                .find_all("xy")
-                .into_iter()
-                .map(|point| {
-                    let x = point
-                        .get_f64(1)
-                        .ok_or_else(|| invalid("footprint_path", "polygon point x is invalid"))?;
-                    let y = point
-                        .get_f64(2)
-                        .ok_or_else(|| invalid("footprint_path", "polygon point y is invalid"))?;
-                    let point = Point { x, y };
-                    point
-                        .validate("polygon point")
-                        .map_err(|reason| invalid("footprint_path", reason))?;
-                    Ok(point)
-                })
-                .collect::<Result<Vec<_>, FootprintGraphicsError>>()?;
+            let points = parse_points(node)?;
             info.point_count = Some(points.len());
             info.closed = Some(true);
             info.points = Some(points);
             info.fill = Some(parse_fill(node)?);
+        }
+        "fp_curve" => info.points = Some(parse_points(node)?),
+        "fp_ellipse" | "fp_ellipse_arc" => {
+            info.center = Some(parse_point(node, "center")?);
+            info.major_radius_mm = Some(parse_number(node, "major_radius")?);
+            info.minor_radius_mm = Some(parse_number(node, "minor_radius")?);
+            info.rotation_degrees = Some(parse_number(node, "rotation_angle")?);
+            if tag == "fp_ellipse" {
+                info.fill = Some(parse_fill(node)?);
+            } else {
+                info.start_angle_degrees = Some(parse_number(node, "start_angle")?);
+                info.end_angle_degrees = Some(parse_number(node, "end_angle")?);
+            }
         }
         _ => return Err(invalid("footprint_path", "unsupported graphic type")),
     }
@@ -1037,6 +1076,21 @@ pub struct FootprintGraphicInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     radius_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    major_radius_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minor_radius_mm: Option<f64>,
+    /// The major axis' angle from +x towards +y, so clockwise as drawn: a
+    /// text's `rotation` turns the other way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotation_degrees: Option<f64>,
+    /// Where an elliptical arc starts and ends, as KiCad saves them: angles of
+    /// the ellipse's parameter, not directions from its center
+    /// ([`copperpour_sexp::ellipse::Ellipse`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_angle_degrees: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_angle_degrees: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     points: Option<Vec<Point>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     point_count: Option<usize>,
@@ -1045,7 +1099,7 @@ pub struct FootprintGraphicInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     stroke_width_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    fill: Option<Fill>,
+    fill: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1546,11 +1600,10 @@ fn invalid(field: &str, reason: impl Into<String>) -> FootprintGraphicsError {
     }
 }
 
+/// Every shape is listed and selected; [`FootprintGraphic`] has those that can
+/// be written.
 fn is_supported_graphic(tag: &str) -> bool {
-    matches!(
-        tag,
-        "fp_line" | "fp_arc" | "fp_rect" | "fp_circle" | "fp_poly"
-    )
+    crate::tools::FOOTPRINT_SHAPES.contains(&tag)
 }
 
 fn child_indent(source: &str, start: usize) -> String {
@@ -3111,6 +3164,215 @@ mod tests {
         let courtyard = inspect_graphics(source, Some("B.CrtYd")).unwrap();
         assert_eq!(courtyard.len(), 5);
         assert!(courtyard.iter().all(|graphic| graphic.layer == "B.CrtYd"));
+    }
+
+    /// Footprints with KiCad 11's ellipses, and with a curve, on boards KiCad
+    /// saved: it writes a footprint's shapes there as in a library
+    /// (`PCB_IO_KICAD_SEXPR::format( const PCB_SHAPE* )`).
+    fn drawn_footprint(name: &str) -> String {
+        let board = match name {
+            "fixture:CURVE1" => include_str!(
+                "../../../copperpour-sexp/tests/fixtures/footprint_outline_kicad10/curve_outline.kicad_pcb"
+            ),
+            _ => include_str!(
+                "../../../copperpour-sexp/tests/fixtures/elliptical_outline_kicad11/footprint_ellipses.kicad_pcb"
+            ),
+        };
+        find_direct_child_blocks(board, "kicad_pcb")
+            .into_iter()
+            .map(|(start, end)| &board[start..end])
+            .find(|block| block.starts_with(&format!("(footprint \"{name}\"")))
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn inspects_ellipses_and_curves() {
+        for (name, index, expected) in [
+            (
+                "Fixture:U1",
+                0,
+                json!({
+                    "type": "ellipse",
+                    "layer": "F.CrtYd",
+                    "center": {"x": 0.0, "y": 0.0},
+                    "major_radius_mm": 3.0,
+                    "minor_radius_mm": 1.5,
+                    "rotation_degrees": 15.0,
+                    "stroke_width_mm": 0.05,
+                    "fill": "none",
+                    "item_id": "0664aaa4-baa1-5624-a237-45f8a293f7b3"
+                }),
+            ),
+            (
+                "Fixture:MECH1",
+                1,
+                json!({
+                    "type": "ellipse_arc",
+                    "layer": "Edge.Cuts",
+                    "center": {"x": 0.0, "y": 0.0},
+                    "major_radius_mm": 30.0,
+                    "minor_radius_mm": 20.0,
+                    "rotation_degrees": 0.0,
+                    "start_angle_degrees": 0.0,
+                    "end_angle_degrees": 180.0,
+                    "stroke_width_mm": 0.05,
+                    "item_id": "799dfdc4-fda1-593e-89c8-c368b8fe26de"
+                }),
+            ),
+            (
+                "fixture:CURVE1",
+                3,
+                json!({
+                    "type": "curve",
+                    "layer": "Edge.Cuts",
+                    "points": [
+                        {"x": -10.0, "y": 10.0},
+                        {"x": -15.0, "y": 5.0},
+                        {"x": -15.0, "y": -5.0},
+                        {"x": -10.0, "y": -10.0}
+                    ],
+                    "stroke_width_mm": 0.05,
+                    "item_id": "5ce0a107-aac4-465e-9ad5-2dc21f53ecce"
+                }),
+            ),
+        ] {
+            let graphics = inspect_graphics(&drawn_footprint(name), None).unwrap();
+            assert_eq!(graphics.len(), index + 1, "{name}");
+            assert_eq!(
+                serde_json::to_value(&graphics[index]).unwrap(),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    /// A hatched rectangle KiCad 10 saved, and an ellipse whose fill is changed
+    /// to each name KiCad writes with the same function.
+    #[test]
+    fn inspects_a_hatched_fill() {
+        let board = parse_sexp(include_str!(
+            "../../../copperpour-core/tests/fixtures/pcb_item_query_kicad10/pcb_item_query_kicad10.kicad_pcb"
+        ))
+        .unwrap();
+        let rectangle = board
+            .find_all("gr_rect")
+            .into_iter()
+            .find(|node| node.find_str("layer") == Some("User.2"))
+            .unwrap();
+        assert_eq!(parse_fill(rectangle).unwrap(), "hatch");
+
+        for fill in ["hatch", "reverse_hatch", "cross_hatch"] {
+            let source =
+                drawn_footprint("Fixture:U1").replacen("(fill no)", &format!("(fill {fill})"), 1);
+            let graphics = inspect_graphics(&source, None).unwrap();
+            assert_eq!(graphics[0].fill, Some(fill));
+        }
+    }
+
+    #[test]
+    fn an_ellipse_without_a_radius_is_refused() {
+        let source = drawn_footprint("Fixture:U1").replacen("(major_radius 3)", "", 1);
+        assert!(matches!(
+            inspect_graphics(&source, None),
+            Err(FootprintGraphicsError::InvalidArgument { field, reason })
+                if field == "footprint_path" && reason == "major_radius is missing or invalid"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_layer_replace_takes_ellipses_and_curves() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Fixture.kicad_mod");
+        for (name, matched) in [
+            ("Fixture:SLOT1", 1),
+            ("Fixture:MECH1", 2),
+            ("fixture:CURVE1", 4),
+        ] {
+            std::fs::write(&path, drawn_footprint(name)).unwrap();
+            let result = handle_set_footprint_graphics(
+                &json!({
+                    "footprint_path": path,
+                    "selector": {"layer": "Edge.Cuts"},
+                    "mode": "replace",
+                    "graphics": [{
+                        "type": "line",
+                        "start": {"x": -1.0, "y": 0.0},
+                        "end": {"x": 1.0, "y": 0.0},
+                        "stroke_width_mm": 0.05
+                    }]
+                }),
+                &test_ctx(),
+            )
+            .await
+            .unwrap();
+            let body = result_body(&result);
+            assert_eq!(body["matched_count"], matched, "{name}: {body}");
+
+            let written = parse_sexp(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let on_layer: Vec<_> = written
+                .children()
+                .unwrap()
+                .iter()
+                .filter(|node| node.find_str("layer") == Some("Edge.Cuts"))
+                .filter_map(SexpNode::head)
+                .collect();
+            assert_eq!(on_layer, ["fp_line"], "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ellipse_or_curve_is_deleted_by_its_item_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Fixture.kicad_mod");
+        for (name, tag, item_id) in [
+            (
+                "Fixture:U1",
+                "fp_ellipse",
+                "0664aaa4-baa1-5624-a237-45f8a293f7b3",
+            ),
+            (
+                "Fixture:MECH1",
+                "fp_ellipse_arc",
+                "799dfdc4-fda1-593e-89c8-c368b8fe26de",
+            ),
+            (
+                "fixture:CURVE1",
+                "fp_curve",
+                "5ce0a107-aac4-465e-9ad5-2dc21f53ecce",
+            ),
+        ] {
+            let source = drawn_footprint(name);
+            std::fs::write(&path, &source).unwrap();
+            let result = handle_set_footprint_graphics(
+                &json!({
+                    "footprint_path": path,
+                    "selector": {"item_id": item_id},
+                    "mode": "delete"
+                }),
+                &test_ctx(),
+            )
+            .await
+            .unwrap();
+            assert!(!result.is_error, "{name}: {:?}", result.content);
+
+            let heads = |text: &str| -> Vec<String> {
+                parse_sexp(text)
+                    .unwrap()
+                    .children()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|node| node.head().map(str::to_string))
+                    .collect()
+            };
+            let mut expected = heads(&source);
+            expected.retain(|head| head != tag);
+            assert_eq!(
+                heads(&std::fs::read_to_string(&path).unwrap()),
+                expected,
+                "{name}"
+            );
+        }
     }
 
     #[tokio::test]
