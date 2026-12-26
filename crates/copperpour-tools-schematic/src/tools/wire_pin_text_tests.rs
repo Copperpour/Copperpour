@@ -245,7 +245,7 @@ fn an_edge_touch_is_not_an_entry() {
         uuid: Some("probe".to_string()),
     };
     let reported = |probe: Wire| {
-        super::super::sch_analysis::pin_text_findings(&tree, &[probe])
+        super::super::sch_analysis::pin_text_findings(&tree, &[probe], Default::default())
             .findings
             .iter()
             .any(|o| o["b"]["reference"] == "J1" && o["b"]["role"] == "number")

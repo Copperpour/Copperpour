@@ -23,7 +23,7 @@ use copperpour_sexp::{
         SymbolBounds, SymbolGeometry, Wire, extract_buses, extract_junctions, extract_wires,
         find_lib_symbol, symbol_body_style, symbol_geometry_for_body_style, symbol_instance,
     },
-    text_bounds::{TextExtent, text_extents},
+    text_bounds::{LabelRatios, TextExtent, text_extents},
 };
 use std::collections::HashSet;
 
@@ -591,7 +591,7 @@ impl SheetClutter {
             .collect();
         Self {
             symbols,
-            texts: text_extents(tree),
+            texts: text_extents(tree, LabelRatios::default()),
             wires: WireCrossings::new(tree),
         }
     }

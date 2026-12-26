@@ -4,7 +4,7 @@
 //! default tolerance. Pin positions come from [`drawn_symbol_pins`], the
 //! selected unit and body style KiCad draws.
 
-use super::sch_analysis::{OVERLAP_TOLERANCE, overlap_findings};
+use super::sch_analysis::{OVERLAP_TOLERANCE, overlap_report};
 use super::sch_layout_score::read_saved_sheet;
 use super::{
     PlacedPinsByReference, ToolDef, UNRESOLVED_PIN_GEOMETRY, drawn_symbol_pins, get_path,
@@ -296,36 +296,16 @@ fn check_placement(path: &Path, pairs: &[AlignmentPair]) -> Result<Value, CallTo
             }));
         }
     }
-    let (mut overlaps, bounds_resolved, bounds_unresolved) =
-        overlap_findings(&tree, &wires, OVERLAP_TOLERANCE);
-    let pin_text = super::sch_analysis::pin_text_findings(&tree, &wires);
-    overlaps.extend(pin_text.findings);
-    overlaps.extend(super::sch_analysis::text_on_pin_text_findings(
-        &tree,
-        &pin_text.runs,
-    ));
-    let own_fields = super::sch_analysis::own_field_findings(&tree);
-    overlaps.extend(own_fields.findings);
-    let notes = super::sch_analysis::note_findings(&tree, &wires);
-    overlaps.extend(notes.findings);
-    overlaps.extend(super::sch_analysis::wire_pin_findings(&tree, &wires));
-    Ok(json!({
-        "schematic": path,
-        "source": "saved",
-        "pin_grid_mm": SCHEMATIC_PIN_GRID_MM,
-        "pin_count": pins.len(),
-        "off_grid_pin_count": off_grid_pins.len(),
-        "off_grid_pins": off_grid_pins,
-        "alignment_pair_count": pairs.len(),
-        "misaligned_pairs": misaligned_pairs,
-        "overlap_count": overlaps.len(),
-        "overlaps": overlaps,
-        "bounds_resolved": bounds_resolved,
-        "bounds_unresolved": bounds_unresolved,
-        "pin_text_unresolved": pin_text.unresolved,
-        "field_own_overlap_unresolved": own_fields.unresolved,
-        "notes_unresolved": notes.unresolved,
-    }))
+    let mut report = overlap_report(path, &tree, &wires, OVERLAP_TOLERANCE);
+    report["schematic"] = json!(path);
+    report["source"] = json!("saved");
+    report["pin_grid_mm"] = json!(SCHEMATIC_PIN_GRID_MM);
+    report["pin_count"] = json!(pins.len());
+    report["off_grid_pin_count"] = json!(off_grid_pins.len());
+    report["off_grid_pins"] = json!(off_grid_pins);
+    report["alignment_pair_count"] = json!(pairs.len());
+    report["misaligned_pairs"] = json!(misaligned_pairs);
+    Ok(report)
 }
 
 #[cfg(test)]

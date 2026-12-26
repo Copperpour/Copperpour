@@ -26,6 +26,7 @@ mod sch_page_fit;
 pub use sch_page_fit::schematic_drawing_area;
 mod sch_pin_contacts;
 mod sch_placement_check;
+mod sch_project_text;
 pub mod sch_readability;
 mod sch_shapes;
 mod sch_split_plan;

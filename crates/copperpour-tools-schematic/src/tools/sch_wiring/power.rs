@@ -18,7 +18,7 @@ use copperpour_sexp::{
         Wire, extract_symbol_instances, extract_wires, find_lib_symbol, find_t_junctions, parse_at,
         pin_endpoint, symbol_geometry_for_instance, wire_end_needs_junction,
     },
-    text_bounds::text_extents,
+    text_bounds::{LabelRatios, text_extents},
     writer::read_consistent,
 };
 use serde_json::json;
@@ -731,7 +731,7 @@ pub(super) fn power_corridor_crossings(
     else {
         return Vec::new();
     };
-    let texts = text_extents(tree);
+    let texts = text_extents(tree, LabelRatios::default());
     let value = texts.iter().find(|text| {
         matches!(&text.owner, TextOwner::Field { field, symbol_uuid: uuid, .. }
             if uuid.as_deref() == Some(symbol_uuid) && field == "Value")

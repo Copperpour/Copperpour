@@ -919,8 +919,8 @@ pub fn free_note_lines(node: &SexpNode) -> Result<Vec<SymbolBounds>, &'static st
 }
 
 /// Every label's and every visible field's extent on the sheet: the labels
-/// first, then each placed symbol's fields in file order.
-pub fn text_extents(tree: &SexpNode) -> Vec<TextExtent> {
+/// first, placed at `ratios`, then each placed symbol's fields in file order.
+pub fn text_extents(tree: &SexpNode, ratios: LabelRatios) -> Vec<TextExtent> {
     let mut extents = Vec::new();
     for (tag, kind) in [
         ("label", LabelKind::NetLabel),
@@ -930,7 +930,8 @@ pub fn text_extents(tree: &SexpNode) -> Vec<TextExtent> {
         extents.extend(
             tree.find_all(tag)
                 .into_iter()
-                .filter_map(|node| label_extent(node, kind)),
+                .filter_map(|node| label_placement(node, kind, ratios))
+                .map(|placement| placement.extent),
         );
     }
     let lib_symbols = tree
@@ -1791,7 +1792,7 @@ mod tests {
             "(kicad_sch (lib_symbols) (symbol (lib_id \"Device:R\") (at 100 50 0) (unit 1) \
              (uuid \"u\") {properties}))"
         );
-        text_extents(&parse_sexp(&sheet).unwrap())
+        text_extents(&parse_sexp(&sheet).unwrap(), LabelRatios::default())
     }
 
     #[test]
@@ -1843,7 +1844,7 @@ mod tests {
             let sheet = format!(
                 "(kicad_sch (label \"NET\" (at 0 0 0) (effects (font {font}) (justify left bottom))))"
             );
-            let e = &text_extents(&parse_sexp(&sheet).unwrap())[0];
+            let e = &text_extents(&parse_sexp(&sheet).unwrap(), LabelRatios::default())[0];
             e.run.max_y - e.run.min_y
         };
         for (font, expected) in [
@@ -1866,7 +1867,7 @@ mod tests {
             let sheet = format!(
                 "(kicad_sch (label \"NET\" (at 0 0 0) (effects (font (size 1.27 1.27){font}) (justify left bottom))))"
             );
-            let e = &text_extents(&parse_sexp(&sheet).unwrap())[0];
+            let e = &text_extents(&parse_sexp(&sheet).unwrap(), LabelRatios::default())[0];
             e.run.max_x - e.run.min_x
         };
         // A stroke of 1.27/5 against one of the 0.1524 default line.

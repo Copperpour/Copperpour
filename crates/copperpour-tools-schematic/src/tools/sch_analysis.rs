@@ -28,7 +28,7 @@ use copperpour_sexp::{
         extract_buses, extract_labels, extract_sheet_pins, extract_symbol_instances, extract_wires,
         find_lib_symbol, parse_at, symbol_geometry_for_instance,
     },
-    text_bounds::{TextExtent, TextOwner, text_extents},
+    text_bounds::{LabelRatios, TextExtent, TextOwner, text_extents},
 };
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -1375,16 +1375,32 @@ pub(super) async fn handle_check_overlaps(
         Err(refusal) => return Ok(refusal),
     };
     let wires = extract_wires(&tree);
-    let (mut all, bounds_resolved, bounds_unresolved) = overlap_findings(&tree, &wires, tol);
-    let pin_text = pin_text_findings(&tree, &wires);
+    Ok(CallToolResult::json(&overlap_report(
+        &sch_path, &tree, &wires, tol,
+    )))
+}
+
+/// Every overlap the read-only checks report on the saved sheet at `path`, and
+/// what they could not measure. Labels and pin text are placed at the owning
+/// project's ratios, which `text_ratios` reports.
+pub(super) fn overlap_report(
+    path: &std::path::Path,
+    tree: &copperpour_sexp::SexpNode,
+    wires: &[Wire],
+    tol: f64,
+) -> serde_json::Value {
+    let (ratios, text_ratios) = super::sch_project_text::saved_label_ratios(path);
+    let (mut all, bounds_resolved, bounds_unresolved) =
+        schematic_overlaps(tree, wires, tol, &[], false, ratios);
+    let pin_text = pin_text_findings(tree, wires, ratios);
     all.extend(pin_text.findings);
-    all.extend(text_on_pin_text_findings(&tree, &pin_text.runs));
-    let own_fields = own_field_findings(&tree);
+    all.extend(text_on_pin_text_findings(tree, &pin_text.runs, ratios));
+    let own_fields = own_field_findings(tree);
     all.extend(own_fields.findings);
-    let notes = note_findings(&tree, &wires);
+    let notes = note_findings(tree, wires, ratios);
     all.extend(notes.findings);
-    all.extend(wire_pin_findings(&tree, &wires));
-    Ok(CallToolResult::json(&json!({
+    all.extend(wire_pin_findings(tree, wires));
+    json!({
         "overlap_count": all.len(),
         "overlaps": all,
         "bounds_resolved": bounds_resolved,
@@ -1392,9 +1408,11 @@ pub(super) async fn handle_check_overlaps(
         "pin_text_unresolved": pin_text.unresolved,
         "field_own_overlap_unresolved": own_fields.unresolved,
         "notes_unresolved": notes.unresolved,
-    })))
+        "text_ratios": text_ratios,
+    })
 }
 
+/// [`schematic_overlaps`] at KiCad's default ratios, whatever the project sets.
 pub(super) fn overlap_findings(
     tree: &copperpour_sexp::SexpNode,
     wires: &[Wire],
@@ -1409,7 +1427,14 @@ pub(super) fn overlap_findings_with_field_clearance(
     tol: f64,
     include_power_references: bool,
 ) -> (Vec<serde_json::Value>, usize, Vec<String>) {
-    schematic_overlaps(tree, wires, tol, &[], include_power_references)
+    schematic_overlaps(
+        tree,
+        wires,
+        tol,
+        &[],
+        include_power_references,
+        LabelRatios::default(),
+    )
 }
 
 /// The unordered UUID pairs of overlapping components touched by an edit.
@@ -1417,24 +1442,29 @@ pub(super) fn component_overlap_pairs(
     tree: &copperpour_sexp::SexpNode,
     changed_uuids: &[&str],
 ) -> BTreeSet<[String; 2]> {
-    schematic_overlaps(tree, &[], OVERLAP_TOLERANCE, changed_uuids, false)
-        .0
-        .into_iter()
-        .filter(|finding| finding["type"] == "component_overlap")
-        .filter_map(|finding| {
-            let ids = &finding["_participants"];
-            let mut pair = [ids[0].as_str()?.to_owned(), ids[1].as_str()?.to_owned()];
-            pair.sort_unstable();
-            Some(pair)
-        })
-        .collect()
+    schematic_overlaps(
+        tree,
+        &[],
+        OVERLAP_TOLERANCE,
+        changed_uuids,
+        false,
+        LabelRatios::default(),
+    )
+    .0
+    .into_iter()
+    .filter(|finding| finding["type"] == "component_overlap")
+    .filter_map(|finding| {
+        let ids = &finding["_participants"];
+        let mut pair = [ids[0].as_str()?.to_owned(), ids[1].as_str()?.to_owned()];
+        pair.sort_unstable();
+        Some(pair)
+    })
+    .collect()
 }
 
-/// The pen and text offset ratio the pin text check assumes: KiCad's
-/// defaults (`DEFAULT_LINE_WIDTH_MILS`, `m_TextOffsetRatio`), as for the field
-/// and label text this check measures; the project file is not read.
+/// The pen the pin text check assumes: KiCad's default
+/// (`DEFAULT_LINE_WIDTH_MILS`), whatever the project sets.
 const PIN_TEXT_PEN_MM: f64 = 0.1524;
-const PIN_TEXT_OFFSET_RATIO: f64 = 0.15;
 /// Default KiCad pin symbol diameter (twice the 25 mil decoration radius).
 pub(super) const PIN_SYMBOL_DIAMETER_MM: f64 = 1.27;
 
@@ -1594,7 +1624,11 @@ pub(super) struct NoteFindings {
 /// (`wire_note_overlap`). Notes are compared line by line, as the blank beside
 /// a short line is not text, and reported with the box of the lines that meet
 /// the other item. Drawing diagnostics only, as [`own_field_findings`].
-pub(super) fn note_findings(tree: &copperpour_sexp::SexpNode, wires: &[Wire]) -> NoteFindings {
+pub(super) fn note_findings(
+    tree: &copperpour_sexp::SexpNode,
+    wires: &[Wire],
+    ratios: LabelRatios,
+) -> NoteFindings {
     use copperpour_sexp::text_bounds::free_note_lines;
 
     let mut result = NoteFindings {
@@ -1622,7 +1656,7 @@ pub(super) fn note_findings(tree: &copperpour_sexp::SexpNode, wires: &[Wire]) ->
     }
 
     // What a note is compared with, and the box reported for it.
-    let mut others = text_extents(tree)
+    let mut others = text_extents(tree, ratios)
         .iter()
         .map(|text| (text_json(text), text.compared, text.bounds))
         .collect::<Vec<_>>();
@@ -1897,8 +1931,9 @@ fn bounds_json(bounds: SymbolBounds) -> serde_json::Value {
 pub(super) fn pin_text_findings(
     tree: &copperpour_sexp::SexpNode,
     wires: &[Wire],
+    ratios: LabelRatios,
 ) -> PinTextFindings {
-    let (runs, unresolved) = pin_text_runs(tree);
+    let (runs, unresolved) = pin_text_runs(tree, ratios);
     let mut findings = Vec::new();
     for wire in wires {
         let [from, to] = wire.ends();
@@ -1930,8 +1965,9 @@ pub(super) fn pin_text_findings(
 pub(super) fn text_on_pin_text_findings(
     tree: &copperpour_sexp::SexpNode,
     runs: &[PlacedPinText],
+    ratios: LabelRatios,
 ) -> Vec<serde_json::Value> {
-    let texts = text_extents(tree);
+    let texts = text_extents(tree, ratios);
     let mut findings = Vec::new();
     for pin in runs.iter().filter(|pin| !pin.inside_body) {
         for text in &texts {
@@ -1998,6 +2034,7 @@ fn centred_in(run: SymbolBounds, body: SymbolBounds) -> bool {
 /// pin text could not all be measured, with why.
 pub(super) fn pin_text_runs(
     tree: &copperpour_sexp::SexpNode,
+    ratios: LabelRatios,
 ) -> (Vec<PlacedPinText>, Vec<serde_json::Value>) {
     use copperpour_sexp::schematic::{lib_pin_nodes_for_body_style, parse_lib_pin};
     use copperpour_sexp::text_bounds::{PinNameChoice, PinTextRole, pin_text_bounds};
@@ -2055,7 +2092,7 @@ pub(super) fn pin_text_runs(
                     &instance,
                     style,
                     PIN_TEXT_PEN_MM,
-                    PIN_TEXT_OFFSET_RATIO,
+                    ratios.text_offset,
                     choice,
                     true,
                 ) {
@@ -2098,6 +2135,7 @@ fn schematic_overlaps(
     tol: f64,
     changed_uuids: &[&str],
     include_power_references: bool,
+    ratios: LabelRatios,
 ) -> (Vec<serde_json::Value>, usize, Vec<String>) {
     let instances = tree.find_all("symbol").into_iter().filter_map(|node| {
         Some((
@@ -2235,7 +2273,7 @@ fn schematic_overlaps(
     // bodies are, so that outlines which only meet do not overlap. A symbol's
     // own fields are checked separately by the reporting tools. Two labels of
     // different nets at one anchor are already a label_overlap.
-    let texts = text_extents(tree);
+    let texts = text_extents(tree, ratios);
     let mut text_overlaps: Vec<serde_json::Value> = Vec::new();
     let mut push_text = |a: serde_json::Value, a_box: SymbolBounds, b: serde_json::Value, b_box| {
         let (overlap_x, overlap_y) = a_box.overlap_depth(b_box);
@@ -2399,8 +2437,14 @@ pub fn added_clearance_findings(
     });
     let findings = |tree| {
         let wires = extract_wires(tree);
-        let (mut result, _, mut unresolved) =
-            schematic_overlaps(tree, &wires, 0.5, changed_uuids, false);
+        let (mut result, _, mut unresolved) = schematic_overlaps(
+            tree,
+            &wires,
+            0.5,
+            changed_uuids,
+            false,
+            LabelRatios::default(),
+        );
         if symbols_changed {
             let (contacts, unresolved_pins) =
                 super::sch_pin_contacts::clearance_pin_contacts(tree, &wires);

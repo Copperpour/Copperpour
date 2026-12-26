@@ -258,6 +258,8 @@ async fn fallback_and_label_overlap_answers_are_unchanged() {
                 {"reference": "U2", "unit": 1, "symbol_uuid": "5d1c0b1e-0000-4000-8000-000000000022",
                  "reasons": ["unresolved_symbol_definition"]},
             ],
+            "text_ratios": {"source": "kicad_defaults", "text_offset_ratio": 0.15,
+                            "label_size_ratio": 0.375},
         })
     );
     let layout = answer_inline("compare_schematic_layout", STACKED).await;

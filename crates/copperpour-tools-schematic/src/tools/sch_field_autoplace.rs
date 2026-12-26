@@ -13,7 +13,7 @@ use copperpour_sexp::{
         parse_at, pin_endpoint, resolve_lib_pins_for_unit_and_body_style,
         symbol_geometry_for_instance, symbol_instance,
     },
-    text_bounds::{field_drawn_orientation, symbol_field_extent},
+    text_bounds::{LabelRatios, field_drawn_orientation, symbol_field_extent},
     writer::{
         SexpEdit, apply_edits, direct_children_with_tag, read_consistent, write_atomic_if_unchanged,
     },
@@ -348,7 +348,7 @@ fn pin_marks(tree: &SexpNode) -> Vec<SymbolBounds> {
                 (x + HALF_CROSS_MM, y + HALF_CROSS_MM),
             )
         });
-    pin_text_runs(tree)
+    pin_text_runs(tree, LabelRatios::default())
         .0
         .into_iter()
         .filter(|pin| !pin.inside_body)

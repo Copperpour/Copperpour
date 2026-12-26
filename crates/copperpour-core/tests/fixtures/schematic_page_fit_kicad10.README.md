@@ -280,3 +280,30 @@ ink is the stroke of its pin numbers. Plotted as above with KiCad 10.0.9:
 | --- | --- | --- |
 | 1, 0.15 | 12.0343 | The sheet fits. |
 | 1, 0.3 | 11.9581 | Left overflow 0.0419. |
+
+### Overlaps at the project's ratios
+
+`check_schematic_overlaps` and `check_placement` use the same ratios. On a fresh copy of
+the do-not-populate fixture, add these with the tools, then plot as above with KiCad
+10.0.9 and a version 1 project:
+
+- global labels `STACK_A` at (20.32, 30.48) and `STACK_B` at (20.32, 33.02)
+- local labels `NET` at (78.105, 108.585) and `LBL` at (20.32, 60.96)
+- a wire from (43.18, 96.52) to (48.26, 96.52)
+- the text `NOTE` at (22.86, 58.5)
+
+Text is ink; outlines are centrelines, to which the reported box adds half the 0.1524 mm
+stroke. J1 and J2 rows are those connectors' pin numbers.
+
+| Item | Default ratios (0.15, 0.375) | Text offset 2.0, label size 1.0 |
+| --- | --- | --- |
+| `STACK_A` outline, y | 29.2096 to 31.7504 | 28.4159 to 32.5441 |
+| `STACK_B` outline, y | 31.7496 to 34.2904 | 30.9559 to 35.0841 |
+| J1 number 1, y (wire at 96.52) | 97.1947 to 98.6171 | 96.0771 to 97.4995 |
+| `NET`, y | 106.7260 to 108.1484 | 104.3765 to 105.7989 |
+| J2 number 4, y | 104.754 to 106.237 | 103.637 to 105.120 |
+| `LBL`, y | 59.1010 to 60.5234 | 56.7515 to 58.1739 |
+| `NOTE`, y | 56.7403 to 58.1627 | 56.7403 to 58.1627 |
+
+At the defaults the outlines only touch, within KiCad's rounding, and nothing else meets.
+At the other ratios each pair overlaps.
