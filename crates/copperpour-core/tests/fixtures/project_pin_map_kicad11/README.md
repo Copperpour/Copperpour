@@ -13,7 +13,7 @@ in the table. KiCad 11.0.0-rc1 (`kicad/kicad:11.0.0-rc1`) then saved
 kicad-cli sch export netlist --format kicadxml --output pin_map.xml pin_map.kicad_sch
 ```
 
-The machine-specific directory was removed from the root source path in both exports.
+The machine-specific directory was removed from the root source path in all exports.
 
 | Symbol | Footprint | `pin_map_override` | Pads of pins 1, 2 (U1: 1, 7) in `pin_map.xml` |
 | --- | --- | --- | --- |
@@ -33,6 +33,13 @@ the symbol pin that KiCad's pad stands for.
 tests repeat: `far`'s `(entry "2" "4")` became `(entry "2" "3")`, and label `R1_P2`
 became `R1_P1`. RC1's resave of the edited file is byte-identical. Both R1 pins are then
 on pad 3 of one net, and KiCad writes the node `R1.3` twice, once per symbol pin.
+
+`shared_pad.net` is RC1's board-oriented export of the same edited file, which repeats
+the node as well:
+
+```sh
+kicad-cli sch export netlist --format kicadsexpr --output shared_pad.net pin_map.kicad_sch
+```
 
 With the first edit alone, the pins stay on two nets. RC1's export then differs from
 `pin_map.xml` only in R1's second node, `pin="3"` instead of `pin="4"`, so `R1.3` is on
