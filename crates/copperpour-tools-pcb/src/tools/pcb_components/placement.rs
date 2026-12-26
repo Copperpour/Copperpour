@@ -21,7 +21,7 @@ use crate::tools::{
     require_u64, with_bound_board_ipc_classified,
 };
 use anyhow::Context;
-use copperpour_ipc::client::KiCadIpcClient;
+use copperpour_ipc::client::{IpcOutcomeUnknown, KiCadIpcClient};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -81,67 +81,118 @@ pub(super) fn back_side_layer_error(layer: &str) -> Option<CallToolResult> {
 /// The flip keeps the anchor and negates the orientation, which is why the
 /// footprint was built at the negated rotation. When the flip cannot be made
 /// the new footprint is deleted again, so a refusal does not leave a part on
-/// the wrong side of the board; `Ok(Err(…))` carries that refusal.
-pub(super) fn flip_new_footprint_to_back(
+/// the wrong side of the board. `Ok(Err(…))` carries that refusal, or an
+/// uncertain outcome when it is not confirmed what the board holds of
+/// `placed` (#1925).
+fn flip_new_footprint_to_back(
     client: &KiCadIpcClient,
-    reference: &str,
+    placed: &copperpour_ipc::IpcFootprint,
 ) -> anyhow::Result<Result<copperpour_ipc::IpcFootprint, CallToolResult>> {
     use copperpour_ipc::IpcFlipOutcome;
-    let removal_note = |removed: bool| {
-        if removed {
-            "The footprint created on F.Cu was removed again."
-        } else {
-            "Removing the footprint created on F.Cu could not be confirmed; inspect the board."
-        }
-    };
-    let outcome = match client.flip_footprint(reference, None, "B.Cu") {
+    // The flip and the removal go by KIID: another footprint may carry the
+    // reference by now, and must not be flipped or deleted in its place.
+    let reference = placed.reference.as_str();
+    // Deletes the footprint again. `Ok` says how KiCad confirms that it is
+    // off the board; `Err` is the result to return when that is not
+    // confirmed, with `failure` and why.
+    let remove_or_uncertain =
+        |failure: &str| match client.delete_footprint_by_kiid(reference, &placed.kiid) {
+            Ok(true) => Ok("The footprint created on F.Cu was removed again."),
+            Ok(false) => Ok("The footprint created on F.Cu is no longer on the board."),
+            Err(error) => Err(uncertain_placement(
+                placed,
+                &format!(
+                    "{failure}. Removing the footprint created on F.Cu could not be confirmed: \
+                 {error:#}"
+                ),
+            )),
+        };
+    let outcome = match client.flip_footprint(reference, Some(&placed.kiid), "B.Cu") {
         Ok(outcome) => outcome,
         Err(error) => {
-            let removed = client.delete_footprint(reference).is_ok();
-            return Err(error.context(format!(
-                "flipping new footprint '{reference}' to B.Cu failed. {}",
-                removal_note(removed)
-            )));
+            let failure = format!("flipping new footprint '{reference}' to B.Cu failed");
+            return match remove_or_uncertain(&format!("{failure}: {error:#}")) {
+                Ok(removed) => Err(error.context(format!("{failure}. {removed}"))),
+                Err(uncertain) => Ok(Err(uncertain)),
+            };
         }
     };
     match outcome {
         IpcFlipOutcome::Flipped { .. } => {
-            let placed = client.get_footprint(reference)?.with_context(|| {
-                format!("footprint '{reference}' is missing from the read-back after its flip")
-            })?;
-            if placed.layer != "B.Cu" {
-                return Ok(Err(crate::tools::ipc_uncertain_result(&format!(
-                    "footprint '{reference}' reads back on {} after KiCad reported flipping it \
-                     to B.Cu",
-                    placed.layer
-                ))));
-            }
-            Ok(Ok(placed))
+            // By KIID: another footprint may carry the reference by now.
+            let flipped = client.list_footprints().map(|footprints| {
+                footprints
+                    .into_iter()
+                    .find(|footprint| footprint.kiid == placed.kiid)
+            });
+            let unproven = match flipped {
+                Ok(Some(flipped)) if flipped.layer == "B.Cu" => return Ok(Ok(flipped)),
+                Ok(Some(flipped)) => format!("it reads back on {}", flipped.layer),
+                Ok(None) => "it is missing from the read-back".to_string(),
+                Err(error) => format!(
+                    "it could not be read back: {}",
+                    IpcOutcomeUnknown::format_read_error(&error)
+                ),
+            };
+            Ok(Err(uncertain_placement(
+                placed,
+                &format!("KiCad reported flipping footprint '{reference}' to B.Cu, but {unproven}"),
+            )))
         }
         IpcFlipOutcome::Unsupported { kicad_version } => {
-            let removed = client.delete_footprint(reference).is_ok();
+            let needs = format!(
+                "Placing on B.Cu over IPC uses KiCad's native footprint flip, which needs \
+                 KiCad {FLIP_ITEMS_MIN_KICAD_VERSION} or newer"
+            );
+            let removed = match remove_or_uncertain(&needs) {
+                Ok(removed) => removed,
+                Err(uncertain) => return Ok(Err(uncertain)),
+            };
             Ok(Err(CallToolResult::error_kind(
                 crate::mcp::error::ToolErrorKind::UnsupportedCapability {
                     capability: "place_component on B.Cu".to_string(),
                     kicad_version: kicad_version.map(|version| version.full_version),
                 },
-                format!(
-                    "Placing on B.Cu over IPC uses KiCad's native footprint flip, which needs \
-                     KiCad {FLIP_ITEMS_MIN_KICAD_VERSION} or newer. {}",
-                    removal_note(removed)
-                ),
+                format!("{needs}. {removed}"),
             )))
         }
-        IpcFlipOutcome::StaleTarget { reason, .. }
-        | IpcFlipOutcome::AmbiguousTarget { reason, .. } => {
-            let removed = client.delete_footprint(reference).is_ok();
-            Err(anyhow::anyhow!(
-                "flipping new footprint '{reference}' to B.Cu was refused: {reason}. {}",
-                removal_note(removed)
-            ))
+        // Never ambiguous here, since the flip goes by KIID.
+        IpcFlipOutcome::StaleTarget { target, reason }
+        | IpcFlipOutcome::AmbiguousTarget { target, reason, .. } => {
+            let failure =
+                format!("flipping new footprint '{reference}' to B.Cu was refused: {reason}");
+            let removed = match remove_or_uncertain(&failure) {
+                Ok(removed) => removed,
+                Err(uncertain) => return Ok(Err(uncertain)),
+            };
+            Ok(Err(CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::StaleTarget { target, reason },
+                format!("{failure}. {removed}"),
+            )))
         }
-        uncertain @ IpcFlipOutcome::Uncertain { .. } => Ok(Err(flip_outcome_result(uncertain))),
+        IpcFlipOutcome::Uncertain { reason, .. } => Ok(Err(uncertain_placement(
+            placed,
+            &format!("KiCad accepted flipping footprint '{reference}' to B.Cu, but {reason}"),
+        ))),
     }
+}
+
+/// `place_component`'s answer when KiCad created `placed`, but what the board
+/// now holds of it is not confirmed.
+fn uncertain_placement(placed: &copperpour_ipc::IpcFootprint, reason: &str) -> CallToolResult {
+    CallToolResult::error_kind_with_recovery(
+        crate::mcp::error::ToolErrorKind::MutationOutcomeUncertain {
+            operation: "place_component".to_string(),
+            path: format!("{} ({})", placed.reference, placed.kiid),
+            reason: reason.to_string(),
+        },
+        format!(
+            "KiCad created footprint '{}', but its final state is not confirmed: {reason}. \
+             Inspect the board in KiCad before placing it again.",
+            placed.reference
+        ),
+        crate::tools::ipc_recovery::for_ipc_outcome_unknown(reason),
+    )
 }
 
 pub(super) async fn handle_place_component(
@@ -248,16 +299,29 @@ pub(super) async fn handle_place_component(
         let open_polygon = crate::tools::pcb_footprint_update::sends_open_polygon(&item);
         let placed = c.place_footprint_item(&requested_board, &reference_ipc, item)?;
         let placed = if on_back {
-            match flip_new_footprint_to_back(c, &reference_ipc)? {
+            match flip_new_footprint_to_back(c, &placed)? {
                 Ok(placed) => placed,
                 Err(refusal) => return Ok(Err(refusal)),
             }
         } else {
             placed
         };
-        let document = c.find_open_board(&requested_board)?;
-        let models = c.footprint_3d_model_snapshot_in(document, &reference_ipc)?;
-        Ok(Ok((placed, models.models, older_kicad, open_polygon)))
+        // The placement is confirmed by now, so a failed read of its models
+        // must not report it as not written (#1925). A read that succeeds and
+        // no longer lists the footprint does contradict the placement. By
+        // KIID: the reference may be changed, or another footprint's, by now.
+        let models = match c
+            .find_open_board(&requested_board)
+            .and_then(|document| c.footprint_3d_models_by_kiid_in(&document, &placed.kiid))
+        {
+            Ok(Some(models)) => Ok(models),
+            Ok(None) => {
+                let reason = "KiCad no longer lists it after confirming the placement";
+                return Ok(Err(uncertain_placement(&placed, reason)));
+            }
+            Err(error) => Err(IpcOutcomeUnknown::format_read_error(&error)),
+        };
+        Ok(Ok((placed, models, older_kicad, open_polygon)))
     })
     .await?;
 
@@ -265,10 +329,11 @@ pub(super) async fn handle_place_component(
         BoardWrite::Ipc(Ok((fp, models, older_kicad, open_polygon))) => {
             let mut response = json!({
                 "placed": fp.reference,
+                "kiid": fp.kiid,
                 "footprint": fp.footprint,
                 "x": fp.position.x, "y": fp.position.y,
                 "rotation": fp.rotation, "layer": fp.layer,
-                "models": models,
+                "models": models.as_ref().ok(),
                 "source": "ipc",
                 "undo": if on_back {
                     "Two KiCad undo steps: the placement on F.Cu, then KiCad's native flip to B.Cu."
@@ -276,8 +341,19 @@ pub(super) async fn handle_place_component(
                     "One KiCad undo step reverses the placement."
                 }
             });
-            if let Some(warning) = prepared.library_fields_not_carried(&footprint, &reference) {
-                response["warning"] = json!(warning);
+            let models_unread = models.err().map(|reason| {
+                format!(
+                    "{reference} was placed, but its 3D models could not be read back, so \
+                     models is null: {reason}"
+                )
+            });
+            let warnings: Vec<_> = prepared
+                .library_fields_not_carried(&footprint, &reference)
+                .into_iter()
+                .chain(models_unread)
+                .collect();
+            if !warnings.is_empty() {
+                response["warning"] = json!(warnings.join(". "));
             }
             let not_carried = prepared.not_carried(older_kicad.as_ref());
             if !not_carried.is_empty() {

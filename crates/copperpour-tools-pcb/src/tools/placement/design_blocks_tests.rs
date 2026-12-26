@@ -4,7 +4,7 @@
 //! case runs through served `tools/call`.
 
 use crate::mcp::protocol::{CallToolResult, ToolContent};
-use crate::tools::{KICAD_ENV_LOCK, ServerConfig};
+use crate::tools::ServerConfig;
 use copperpour_ipc::builders::mm_to_nm;
 use copperpour_sexp::{SexpNode, parse_sexp};
 use serde_json::{Value, json};
@@ -23,15 +23,7 @@ struct Bench {
 
 impl Bench {
     fn new() -> Self {
-        // No test of this binary reads the user's KiCad profile once this one
-        // that is not there takes its place.
-        static NO_PROFILE: std::sync::Once = std::sync::Once::new();
-        NO_PROFILE.call_once(|| {
-            let _env = KICAD_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let nowhere = tempfile::tempdir().unwrap().path().join("kicad");
-            // SAFETY: serialized by `KICAD_ENV_LOCK`.
-            unsafe { std::env::set_var("KICAD_CONFIG_HOME", nowhere) };
-        });
+        crate::test_support::without_kicad_profile();
         let dir = tempfile::tempdir().unwrap();
         let bench = Self { dir };
         bench.write(&fixture("board"));

@@ -561,15 +561,9 @@ impl KiCadIpcClient {
         if reference.is_empty() {
             return Err(PreflightRefusal::missing_footprint(reference).into());
         }
-        let inventory = || {
-            self.read_item_inventory::<kiapi::board::types::FootprintInstance>(
-                &document,
-                kiapi::common::types::KiCadObjectType::KotPcbFootprint,
-                "kiapi.board.types.FootprintInstance",
-                |fp| fp.id.as_ref(),
-            )
-        };
-        let before = inventory().map_err(delete_inventory_refusal)?;
+        let before = self
+            .footprints_by_kiid(&document)
+            .map_err(delete_inventory_refusal)?;
         let mut matches = before
             .iter()
             .filter(|(_, fp)| crate::builders::footprint_reference(fp) == reference);
@@ -585,14 +579,66 @@ impl KiCadIpcClient {
             )
             .into());
         }
-        let target = format!("footprint '{reference}', KIID '{id}'");
-        self.delete_items_in(document.clone(), vec![id.clone()])
-            .map_err(|error| self.unread_delete_reply(error, &document, &target))?;
-        let readback = inventory().and_then(|after| {
-            anyhow::ensure!(!after.contains_key(id), "footprint is still present");
+        self.delete_listed_footprint(&document, reference, id)
+    }
+
+    /// Delete the footprint with this KIID and verify its absence, whatever
+    /// reference it carries by now. `reference` only names it in errors.
+    /// `false` when the board did not list it, so there was nothing to delete.
+    pub fn delete_footprint_by_kiid(&self, reference: &str, kiid: &str) -> Result<bool> {
+        let document = self.get_board_document()?;
+        let before = self
+            .footprints_by_kiid(&document)
+            .map_err(delete_inventory_refusal)?;
+        if !before.contains_key(kiid) {
+            // An unresolved commit makes this a read of staged changes.
+            self.check_staged_read("Delete footprint")?;
+            return Ok(false);
+        }
+        self.delete_listed_footprint(&document, reference, kiid)?;
+        Ok(true)
+    }
+
+    /// The 3D models of the footprint with this KIID, whatever reference it
+    /// carries by now. `None` when the board does not list it.
+    pub fn footprint_3d_models_by_kiid_in(
+        &self,
+        document: &kiapi::common::types::DocumentSpecifier,
+        kiid: &str,
+    ) -> Result<Option<Vec<crate::types::IpcFootprint3DModel>>> {
+        self.footprints_by_kiid(document)?
+            .get(kiid)
+            .map(Self::footprint_3d_models)
+            .transpose()
+    }
+
+    fn footprints_by_kiid(
+        &self,
+        document: &kiapi::common::types::DocumentSpecifier,
+    ) -> Result<std::collections::BTreeMap<String, kiapi::board::types::FootprintInstance>> {
+        self.read_item_inventory(
+            document,
+            kiapi::common::types::KiCadObjectType::KotPcbFootprint,
+            "kiapi.board.types.FootprintInstance",
+            |fp: &kiapi::board::types::FootprintInstance| fp.id.as_ref(),
+        )
+    }
+
+    /// Delete a footprint the board lists, by KIID, and verify its absence.
+    fn delete_listed_footprint(
+        &self,
+        document: &kiapi::common::types::DocumentSpecifier,
+        reference: &str,
+        kiid: &str,
+    ) -> Result<()> {
+        let target = format!("footprint '{reference}', KIID '{kiid}'");
+        self.delete_items_in(document.clone(), vec![kiid.to_string()])
+            .map_err(|error| self.unread_delete_reply(error, document, &target))?;
+        let readback = self.footprints_by_kiid(document).and_then(|after| {
+            anyhow::ensure!(!after.contains_key(kiid), "footprint is still present");
             Ok(())
         });
-        verify_after_write("DeleteItems", &document, &target, readback)
+        verify_after_write("DeleteItems", document, &target, readback)
     }
 
     /// `error` from a `DeleteItems` of one item, as an unknown outcome when

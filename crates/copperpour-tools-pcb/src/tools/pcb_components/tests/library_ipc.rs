@@ -162,7 +162,7 @@ fn reference_substitution_targets_the_reference_property_only() {
 /// KiCad 10's own `Capacitor_SMD:C_0603_1608Metric`, byte for byte: a
 /// mounting attribute, description, keywords and a 3D model — everything
 /// `place_component` used to drop on the way to the board.
-const C_0603: &str = include_str!(
+pub(super) const C_0603: &str = include_str!(
     "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
 );
 
@@ -178,7 +178,7 @@ fn c_0603_with_moved_model() -> String {
 
 /// A project registering `Capacitor_SMD` with `footprint` as its
 /// `C_0603_1608Metric`, plus an empty board.
-fn capacitor_fixture(dir: &Path, footprint: &str) -> std::path::PathBuf {
+pub(super) fn capacitor_fixture(dir: &Path, footprint: &str) -> std::path::PathBuf {
     let pretty = dir.join("Capacitor_SMD.pretty");
     std::fs::create_dir_all(&pretty).unwrap();
     std::fs::write(pretty.join("C_0603_1608Metric.kicad_mod"), footprint).unwrap();
@@ -1354,7 +1354,7 @@ async fn place_component_reaches_b_cu_through_kicads_native_flip() {
     );
 }
 
-fn flip_mock_footprints(
+pub(super) fn flip_mock_footprints(
     command: &prost_types::Any,
     held: &mut crate::tools::pcb_board::board_mock::ItemStore,
 ) -> prost_types::Any {

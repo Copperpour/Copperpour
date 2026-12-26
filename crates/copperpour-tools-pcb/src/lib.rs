@@ -73,6 +73,20 @@ pub(crate) use copperpour_routing::{native_specctra_bridge, specctra, specctra_s
 pub(crate) mod test_support {
     pub use copperpour_tool_api::test_support::result_json as body_of;
     pub(crate) use copperpour_tool_api::test_support::*;
+
+    /// Points `KICAD_CONFIG_HOME` at a directory that does not exist, so that
+    /// no test of this binary reads the user's KiCad profile after this call.
+    pub(crate) fn without_kicad_profile() {
+        use copperpour_tool_api::tools::KICAD_ENV_LOCK;
+        static NO_PROFILE: std::sync::Once = std::sync::Once::new();
+        NO_PROFILE.call_once(|| {
+            let _env = KICAD_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let nowhere = tempfile::tempdir().unwrap().path().join("kicad");
+            // SAFETY: serialized by `KICAD_ENV_LOCK`.
+            unsafe { std::env::set_var("KICAD_CONFIG_HOME", nowhere) };
+        });
+    }
+
     pub(crate) async fn served_tool(
         tool: &str,
         arguments: serde_json::Value,
