@@ -12,6 +12,7 @@ const UNMARKED: &str = "page_fit_custom_unmarked.kicad_wks";
 const COVERAGE: &str = "schematic_page_fit_coverage_kicad10.kicad_sch";
 const GATE: &str = "wire_end_junctions_kicad10.kicad_sch";
 const PIN_SHAPES: &str = "schematic_page_fit_pin_shapes_kicad10.kicad_sch";
+const STACKED_PINS: &str = "schematic_page_fit_stacked_pins_kicad10.kicad_sch";
 const DNP: &str = "schematic_page_fit_dnp_kicad10.kicad_sch";
 const LABELS: &str = "text_overlap_kicad10.kicad_sch";
 const U1: &str = "f4efd464-4a35-4257-8991-7a46a28929dd";
@@ -1710,4 +1711,353 @@ async fn project_text_offset_moves_pin_numbers_across_the_frame() {
     assert_eq!(rows.len(), 1, "{body}");
     assert_eq!(rows[0]["kind"], "symbol", "{body}");
     near(&rows[0]["frame_overflow_mm"]["left"], 0.0419);
+}
+
+// KiCad 10.0.9 SVG ink extents (x_min, y_min, x_max, y_max) for every pin number on
+// schematic_page_fit_stacked_pins_kicad10.kicad_sch, recorded in
+// schematic_page_fit_kicad10.README.md.
+const STACKED_PIN_INK: [(&str, &str, bool, [f64; 4]); 33] = [
+    ("U1", "[1-3]", false, [43.7992, 38.6538, 48.9107, 40.6205]),
+    ("U1", "[1,2]", false, [43.0130, 46.2738, 47.1569, 48.2405]),
+    (
+        "U1",
+        "[1,3,5-7]",
+        true,
+        [43.3253, 50.4741, 49.3847, 55.3546],
+    ),
+    ("U1", "[A1,B2]", true, [44.7163, 62.2851, 49.2637, 65.5146]),
+    (
+        "U1",
+        "[10,20,30]",
+        true,
+        [45.3941, 67.6065, 50.2746, 72.0935],
+    ),
+    ("U2", "[1-3]", false, [38.6538, 128.8892, 40.6205, 134.0007]),
+    ("U2", "[1,2]", false, [46.2738, 130.6430, 48.2405, 134.7869]),
+    (
+        "U2",
+        "[1,3,5-7]",
+        true,
+        [50.4741, 128.4153, 55.3546, 134.4747],
+    ),
+    (
+        "U2",
+        "[A1,B2]",
+        true,
+        [62.2851, 128.5363, 65.5146, 133.0837],
+    ),
+    (
+        "U2",
+        "[10,20,30]",
+        true,
+        [67.6065, 127.2583, 72.0935, 132.1388],
+    ),
+    ("U3", "[1-3]", false, [103.4892, 58.9738, 108.6007, 60.9405]),
+    ("U3", "[1,2]", false, [105.2430, 51.3538, 109.3869, 53.3205]),
+    (
+        "U3",
+        "[1,3,5-7]",
+        true,
+        [103.0153, 45.9783, 109.0747, 50.8588],
+    ),
+    (
+        "U3",
+        "[A1,B2]",
+        true,
+        [103.1363, 35.8183, 107.6837, 39.0478],
+    ),
+    (
+        "U3",
+        "[10,20,30]",
+        true,
+        [101.8583, 29.5065, 106.7388, 33.9935],
+    ),
+    (
+        "U4",
+        "[1-3]",
+        false,
+        [135.1738, 119.9992, 137.1405, 125.1107],
+    ),
+    (
+        "U4",
+        "[1,2]",
+        false,
+        [127.5538, 119.2130, 129.5205, 123.3569],
+    ),
+    (
+        "U4",
+        "[1,3,5-7]",
+        true,
+        [122.1783, 119.5253, 127.0588, 125.5847],
+    ),
+    (
+        "U4",
+        "[A1,B2]",
+        true,
+        [112.0183, 120.9163, 115.2478, 125.4637],
+    ),
+    (
+        "U4",
+        "[10,20,30]",
+        true,
+        [105.7065, 121.5941, 110.1935, 126.4746],
+    ),
+    ("U5", "[1-3]", false, [145.3992, 58.9738, 150.5107, 60.9405]),
+    ("U5", "[1,2]", false, [144.6130, 51.3538, 148.7569, 53.3205]),
+    (
+        "U5",
+        "[1,3,5-7]",
+        true,
+        [144.9253, 45.9783, 150.9847, 50.8588],
+    ),
+    (
+        "U5",
+        "[A1,B2]",
+        true,
+        [146.3163, 35.8183, 150.8637, 39.0478],
+    ),
+    (
+        "U5",
+        "[10,20,30]",
+        true,
+        [146.9941, 29.5065, 151.8746, 33.9935],
+    ),
+    ("U6", "[1-3]", false, [205.0892, 38.6538, 210.2007, 40.6205]),
+    ("U6", "[1,2]", false, [206.8430, 46.2738, 210.9869, 48.2405]),
+    (
+        "U6",
+        "[1,3,5-7]",
+        true,
+        [204.6153, 50.4741, 210.6747, 55.3546],
+    ),
+    (
+        "U6",
+        "[A1,B2]",
+        true,
+        [204.7363, 62.2851, 209.2837, 65.5146],
+    ),
+    (
+        "U6",
+        "[10,20,30]",
+        true,
+        [203.4583, 67.6065, 208.3388, 72.0935],
+    ),
+    (
+        "U7",
+        "[1,2,3]",
+        true,
+        [197.7513, 114.5583, 201.0287, 119.4388],
+    ),
+    (
+        "U8",
+        "[1,2,3]",
+        true,
+        [241.5583, 116.4713, 246.4388, 119.7487],
+    ),
+    (
+        "U9",
+        "[1,2,3]",
+        true,
+        [243.4713, 147.5783, 246.7487, 152.4588],
+    ),
+];
+
+#[test]
+fn stacked_pin_numbers_match_kicad_svg_across_orientations() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, tree) = read_schematic(&copy_fixture(dir.path(), STACKED_PINS)).unwrap();
+    let library = tree.find("lib_symbols").unwrap().find_all("symbol");
+    let mut got = BTreeMap::new();
+    for symbol in tree.find_all("symbol") {
+        let instance = symbol_instance(symbol).unwrap();
+        let lib = find_lib_symbol(&library, &instance).unwrap();
+        for text in pin_text_bounds(
+            lib,
+            &instance,
+            1,
+            DEFAULT_PLOT_PEN_MM,
+            LabelRatios::default().text_offset,
+            |_| Some(PinNameChoice::Base),
+            true,
+        ) {
+            let text = text.unwrap();
+            if text.role == PinTextRole::Number {
+                got.insert(
+                    (instance.reference.clone(), text.number.clone()),
+                    (text.stacked.is_some(), text.run),
+                );
+            }
+        }
+    }
+    assert_eq!(got.len(), STACKED_PIN_INK.len());
+    for (reference, number, wrapped, expected) in STACKED_PIN_INK {
+        let (is_wrapped, run) = got[&(reference.to_string(), number.to_string())];
+        assert_eq!(is_wrapped, wrapped, "{reference} pin {number}");
+        let actual = [run.min_x, run.min_y, run.max_x, run.max_y];
+        for (a, e) in actual.into_iter().zip(expected) {
+            assert!(
+                (a - e).abs() < 0.002,
+                "{reference} pin {number}: got {actual:?}, expected {expected:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn stacked_pin_braces_and_lines_decide_page_fit_and_title_block_intrusion() {
+    let sheet = Sheet::new(STACKED_PINS).await;
+    assert_complete(&sheet.report().await, 9, true);
+
+    // Move U7 left so only its left brace tip crosses x = 12 (pin tip is at 12.22).
+    let left = Sheet::new(STACKED_PINS).await;
+    let moved = left
+        .setup(
+            "move_region",
+            json!({
+                "include": "all", "x1": 195, "y1": 108, "x2": 210, "y2": 122,
+                "dx": -185.9, "dy": 0
+            }),
+        )
+        .await;
+    assert_eq!(moved["moved"], json!(["U7"]));
+    let body = left.report().await;
+    assert_complete(&body, 9, false);
+    let rows = body["findings"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{body}");
+    assert_eq!(rows[0]["kind"], "symbol", "{body}");
+    assert_eq!(rows[0]["title_block_intrusion"], json!(false), "{body}");
+    near(&rows[0]["frame_overflow_mm"]["left"], 0.1487);
+
+    // Move U8 so the stacked pin's enclosing box overlaps the title block's
+    // top-left corner (177.0022, 166.0072), while both lines and braces clear it.
+    let clear = Sheet::new(STACKED_PINS).await;
+    let moved = clear
+        .setup(
+            "move_region",
+            json!({
+                "include": "all", "x1": 235, "y1": 106, "x2": 250, "y2": 124,
+                "dx": -69.1, "dy": 47.0
+            }),
+        )
+        .await;
+    assert_eq!(moved["moved"], json!(["U8"]));
+    assert_complete(&clear.report().await, 9, true);
+
+    // Raising text_offset_ratio to 0.8 shifts the same stacked pin right by 0.381 mm,
+    // pushing only the right end of its bottom brace into the title block.
+    clear.set_project(json!({"meta": {"version": 1}, "drawing": {"text_offset_ratio": 0.8}}));
+    let body = clear.report().await;
+    assert_complete(&body, 9, false);
+    let rows = body["findings"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{body}");
+    assert_eq!(rows[0]["title_block_intrusion"], json!(true), "{body}");
+
+    // At the default ratio, nudging U8 right by 0.4 mm pushes only the brace into the
+    // title block; nudging down by 0.6 mm pushes only line "3" into the title block.
+    for (dx, dy) in [(-68.7, 47.0), (-69.1, 47.6)] {
+        let hit = Sheet::new(STACKED_PINS).await;
+        let moved = hit
+            .setup(
+                "move_region",
+                json!({
+                    "include": "all", "x1": 235, "y1": 106, "x2": 250, "y2": 124,
+                    "dx": dx, "dy": dy
+                }),
+            )
+            .await;
+        assert_eq!(moved["moved"], json!(["U8"]));
+        let body = hit.report().await;
+        assert_complete(&body, 9, false);
+        let rows = body["findings"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{body}");
+        assert_eq!(rows[0]["title_block_intrusion"], json!(true), "{body}");
+        assert_eq!(
+            rows[0]["frame_overflow_mm"],
+            json!({"left": 0.0, "top": 0.0, "right": 0.0, "bottom": 0.0}),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unsupported_stacked_pin_variants_stay_unmeasured() {
+    let base = read_fixture(STACKED_PINS);
+    for malformed in ["[1,,2]", "[1,]", "[,1]", "[,]", "[1, 2]"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("malformed.kicad_sch");
+        let edited = base.replacen(
+            "(number \"[1,2,3]\"",
+            &format!("(number \"{malformed}\""),
+            1,
+        );
+        assert_ne!(edited, base);
+        fs::write(&path, edited).unwrap();
+        let handler = crate::test_handler(ServerConfig {
+            auto_load_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let body = body_of(&served_call(&handler, TOOL, json!({ "schematic": path })).await);
+        assert_eq!(body["fits"], Value::Null, "{malformed}: {body}");
+        let rows = body["unmeasured"].as_array().unwrap();
+        assert_eq!(rows.len(), 3, "{malformed}: {body}");
+        assert!(
+            rows.iter()
+                .all(|row| row["reason"] == "unsupported_stacked_pin_number"),
+            "{malformed}: {body}"
+        );
+    }
+
+    // Non-default project pen width gates both wrapped and inline bracketed pins
+    // even when every symbol's Reference and Value fields are hidden.
+    for number in ["[1,2,3]", "[1-3]"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pen.kicad_sch");
+        let hidden = base
+            .replace(
+                "\t\t\t(show_name no)\n",
+                "\t\t\t(show_name no)\n\t\t\t(hide yes)\n",
+            )
+            .replacen("(number \"[1,2,3]\"", &format!("(number \"{number}\""), 1);
+        assert_ne!(hidden, base);
+        fs::write(&path, hidden).unwrap();
+        fs::write(
+            path.with_extension("kicad_pro"),
+            json!({"schematic": {"drawing": {"default_line_thickness": 8.0}}}).to_string(),
+        )
+        .unwrap();
+        let handler = crate::test_handler(ServerConfig {
+            auto_load_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let body = body_of(&served_call(&handler, TOOL, json!({ "schematic": path })).await);
+        assert_eq!(body["fits"], Value::Null, "{number}: {body}");
+        let rows = body["unmeasured"].as_array().unwrap();
+        assert_eq!(rows.len(), 9, "{number}: {body}");
+        assert!(
+            rows.iter()
+                .all(|row| row["reason"] == "project_text_pen_not_measured"),
+            "{number}: {body}"
+        );
+    }
+
+    // Non-default overbar offset ratio gates stacked pin numbers with overbars.
+    let sheet = Sheet::new(STACKED_PINS).await;
+    let overbar = base.replacen("(number \"[1,2,3]\"", "(number \"[~{1},~{2}]\"", 1);
+    assert_ne!(overbar, base);
+    fs::write(&sheet.path, overbar).unwrap();
+    sheet.set_project(json!({"drawing": {"overbar_offset_ratio": 1.4}}));
+    let body = sheet.report().await;
+    assert_eq!(body["fits"], Value::Null, "{body}");
+    assert!(
+        body["unmeasured"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["reason"] == "project_overbar_offset_not_measured"),
+        "{body}"
+    );
 }
