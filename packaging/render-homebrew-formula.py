@@ -176,7 +176,7 @@ def render_formula(version: str, checksums: dict[str, str], repo: str = DEFAULT_
 
     return (
         "class Copperpour < Formula\n"
-        '  desc "AI-assisted PCB design MCP server for KiCad 10"\n'
+        '  desc "AI-assisted PCB design MCP server for KiCad"\n'
         f'  homepage "https://github.com/{repo}"\n'
         f'  version "{version}"\n'
         '  license "AGPL-3.0-only"\n'

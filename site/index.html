@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Copperpour: AI-assisted PCB design for KiCad 10</title>
-<meta name="description" content="Copperpour is an open-source KiCad 10 plugin and MCP server that lets Claude and other AI assistants design schematics and PCBs.">
+<title>Copperpour: AI-assisted PCB design for KiCad 10 and 11</title>
+<meta name="description" content="Copperpour is an open-source KiCad 10 and 11 plugin and MCP server that lets Claude and other AI assistants design schematics and PCBs.">
 <link rel="icon" type="image/png" href="icon.png">
 <style>
   :root {
@@ -115,7 +115,7 @@
 <main>
   <div class="hero">
     <div class="wrap">
-      <h1>AI-assisted PCB design<br>for <span>KiCad 10</span></h1>
+      <h1>AI-assisted PCB design<br>for <span>KiCad 10 and 11</span></h1>
       <p class="lead">Copperpour is an open-source KiCad plugin and MCP server. It lets Claude and
         other AI assistants work on your schematics and boards directly: placing and wiring
         parts, laying out the PCB, running checks and exporting production files.</p>
@@ -135,7 +135,7 @@
         <a href="https://modelcontextprotocol.io">Model Context Protocol</a>.</p>
       <div class="features">
         <div class="feature"><h3>Schematic capture</h3><p>Place symbols from KiCad's libraries and wire them by pin name, with revision-checked writes that stop rather than overwrite a newer save.</p></div>
-        <div class="feature"><h3>PCB layout</h3><p>Place, move and route footprints live through KiCad 10's IPC API, with KiCad's own undo and redo.</p></div>
+        <div class="feature"><h3>PCB layout</h3><p>Place, move and route footprints live through KiCad's IPC API, with KiCad's own undo and redo.</p></div>
         <div class="feature"><h3>Design checks</h3><p>ERC, DRC, connectivity, decoupling and power-rail audits, and BOM health checks.</p></div>
         <div class="feature"><h3>Production files</h3><p>Gerbers, drill files, BOM, pick-and-place, 3D models and PDF from <code>kicad-cli</code>.</p></div>
         <div class="feature"><h3>Parts and templates</h3><p>Search a local JLCPCB catalog for in-stock parts, and start from reference circuits like USB-C, LDO, buck and I²C.</p></div>
@@ -147,9 +147,10 @@
   <section id="install">
     <div class="wrap">
       <h2>Install</h2>
-      <p class="intro">You need <strong>KiCad 10</strong> on Windows, macOS or Linux, and an MCP
+      <p class="intro">You need <strong>KiCad 10 or 11</strong> on Windows, macOS or Linux, and an MCP
         client such as Claude Desktop, Claude Code, Codex, Cursor, Antigravity or Gemini CLI. Pick
-        your system and client for one direct path with no duplicate installs.</p>
+        your system and client for one direct path with no duplicate installs. KiCad 11 needs
+        Copperpour 0.22.0 or newer.</p>
 
       <div class="pickers">
         <div class="picker">
@@ -192,15 +193,15 @@
             double-click it</span>. There are no configuration files to edit.</p>
           <p class="note">The extension carries its own Copperpour server, so you don't need the KiCad
             plugin. The KiCad PCM plugin is optional and only adds the <strong>Copperpour
-            Settings</strong> toolbar action in PCB Editor and the opt-in native Specctra export
-            bridge. See the
+            Settings</strong> toolbar action in PCB Editor and, on KiCad 10, the opt-in
+            native Specctra export bridge. See the
             <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/CLAUDE_DESKTOP_EXTENSION.md">Claude
             Desktop extension guide</a>.</p>
         </li>
 
         <li data-client-only="desktop">
           <h3>Turn on the KiCad API<span class="nojs-only"> (Claude Desktop)</span></h3>
-          <p>In KiCad 10, turn on <strong>Preferences → Plugins → Enable KiCad API</strong>. The PCB
+          <p>In KiCad, turn on <strong>Preferences → Plugins → Enable KiCad API</strong>. The PCB
             tools need KiCad running with the board open. Schematic editing, exports, ERC and DRC
             work without the KiCad window.</p>
         </li>
@@ -222,13 +223,13 @@
           <p class="note" data-os-only="macos linux"><span class="nojs-only">macOS / Linux: </span>Prefer a binary on <code>PATH</code>? Install
             with <code>brew install copperpour/tap/copperpour</code> instead of the KiCad plugin
             (installing only one avoids duplicate copies). The KiCad PCM plugin adds the
-            <strong>Copperpour Settings</strong> toolbar button in PCB Editor and the opt-in native
-            Specctra export bridge.</p>
+            <strong>Copperpour Settings</strong> toolbar button in PCB Editor and, on KiCad 10,
+            the opt-in native Specctra export bridge.</p>
           <p class="note" data-os-only="windows"><span class="nojs-only">Windows: </span>Prefer a standalone binary on <code>PATH</code>?
             Use <code>cargo binstall --git https://github.com/Copperpour/Copperpour copperpour</code>
             instead of the KiCad plugin (installing only one avoids duplicate copies). The KiCad PCM
-            plugin adds the <strong>Copperpour Settings</strong> toolbar button in PCB Editor and
-            the opt-in native Specctra export bridge.</p>
+            plugin adds the <strong>Copperpour Settings</strong> toolbar button in PCB Editor
+            and, on KiCad 10, the opt-in native Specctra export bridge.</p>
         </li>
 
         <li data-client-only="code codex cursor antigravity gemini other">
@@ -320,7 +321,9 @@
               out your home folder instead.</span>
             For a binary installed on <code>PATH</code> (Homebrew or <code>cargo-binstall</code>),
             use the path from <span data-os-only="macos linux"><code>which copperpour</code></span><span data-os-only="windows" data-sep>, <code>where.exe copperpour</code> on Windows</span>
-            instead of the PCM path above.</p>
+            instead of the PCM path above.
+            On KiCad 11, replace <code>10.0</code> with <code>11.0</code> in the package paths and
+            commands on this page.</p>
         </li>
 
         <li>
