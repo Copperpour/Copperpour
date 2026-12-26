@@ -126,7 +126,7 @@ pub(super) fn locked_routing(
                 nm_to_mm(-at_nm.1)
             ),
         )?;
-        let diameter_um = positive_um(
+        let diameter_nm = positive_nm(
             via.find("size").and_then(|size| size.get_f64(1)),
             "locked via diameter",
         )?;
@@ -134,16 +134,16 @@ pub(super) fn locked_routing(
         if drill.get(1).and_then(SexpNode::as_str) == Some("oval") {
             return Err(profile_refusal("unsupported locked via with oval drill"));
         }
-        let drill_um = positive_um(drill.get_f64(1), "locked via drill")?;
-        if drill_um >= diameter_um {
+        let drill_nm = positive_nm(drill.get_f64(1), "locked via drill")?;
+        if drill_nm >= diameter_nm {
             return Err(profile_refusal(
                 "locked via drill is not smaller than its diameter",
             ));
         }
         routing.vias.push(LockedViaModel {
             at_nm,
-            diameter_um,
-            drill_um,
+            diameter_nm,
+            drill_nm,
             net,
         });
     }

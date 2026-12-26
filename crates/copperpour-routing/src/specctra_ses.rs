@@ -5,8 +5,9 @@
 //! via geometry, and every route primitive before returning an apply plan.
 
 use crate::hex::sha256_hex;
-use crate::specctra::UNUSED_VIA;
+use crate::specctra::{UNUSED_VIA, kicad_text};
 use anyhow::{Context, Result, bail};
+use copperpour_ipc::builders::nm_to_mm;
 use copperpour_sexp::geometry::point_segment_distance;
 use copperpour_sexp::{SexpNode, parse_sexp};
 use serde::{Deserialize, Serialize};
@@ -278,6 +279,26 @@ struct ManifestPadstack {
     #[serde(default, rename = "offset_y_nm")]
     _offset_y_nm: Option<serde::de::IgnoredAny>,
     drill_um: Option<i64>,
+    /// A via's diameter and drill to the nanometre, from schema 13 (#1935).
+    #[serde(default)]
+    size_nm: Option<i64>,
+    #[serde(default)]
+    drill_nm: Option<i64>,
+}
+
+impl ManifestPadstack {
+    /// The via's diameter in millimetres, to the nanometre when the manifest has it.
+    fn via_size_mm(&self) -> f64 {
+        self.size_nm
+            .map_or(self.size_x_um as f64 / UM_PER_MM, nm_to_mm)
+    }
+
+    /// The via's drill in millimetres, likewise; none for an unused via.
+    fn via_drill_mm(&self) -> Option<f64> {
+        self.drill_nm
+            .map(nm_to_mm)
+            .or_else(|| self.drill_um.map(|um| um as f64 / UM_PER_MM))
+    }
 }
 
 pub fn parse_import_plan(
@@ -900,6 +921,31 @@ fn validate_manifest_relations(manifest: &Manifest) -> Result<()> {
             bail!("manifest net '{}' is incomplete", net.name);
         }
     }
+    // A via's size to the nanometre is schema 13's (#1935). It is what the import places.
+    for padstack in &manifest.padstacks {
+        let name = &padstack.name;
+        if manifest.schema_version < 13
+            && (padstack.size_nm.is_some() || padstack.drill_nm.is_some())
+        {
+            bail!(
+                "manifest records size_nm or drill_nm of padstack '{name}' under schema {}, \
+                 before 13",
+                manifest.schema_version
+            );
+        }
+        if let Some(size_nm) = padstack.size_nm.filter(|size_nm| *size_nm <= 0) {
+            bail!("manifest padstack '{name}' has an invalid size_nm {size_nm}");
+        }
+        let size_nm = padstack
+            .size_nm
+            .unwrap_or(padstack.size_x_um.saturating_mul(1_000));
+        if let Some(drill_nm) = padstack
+            .drill_nm
+            .filter(|drill_nm| !(1..size_nm).contains(drill_nm))
+        {
+            bail!("manifest padstack '{name}' has an invalid drill_nm {drill_nm}");
+        }
+    }
     Ok(())
 }
 
@@ -1021,11 +1067,11 @@ fn validate_library(node: &SexpNode, resolution: f64, manifest: &Manifest) -> Re
             if !shape_layers.insert(layer) {
                 bail!("SES via padstack '{name}' repeats layer '{layer}'");
             }
-            let diameter_um = scaled_i64(
-                number(circle, 2, "via diameter")?,
-                resolution,
-                "via diameter",
-            )?;
+            let diameter = number(circle, 2, "via diameter")?;
+            let diameter_matches = match expected.size_nm {
+                Some(size_nm) => is_session_diameter(diameter, size_nm, resolution),
+                None => scaled_i64(diameter, resolution, "via diameter")? == expected.size_x_um,
+            };
             let x_offset = scaled_i64(
                 number(circle, 3, "via x offset")?,
                 resolution,
@@ -1036,7 +1082,7 @@ fn validate_library(node: &SexpNode, resolution: f64, manifest: &Manifest) -> Re
                 resolution,
                 "via y offset",
             )?;
-            if diameter_um != expected.size_x_um || x_offset != 0 || y_offset != 0 {
+            if !diameter_matches || x_offset != 0 || y_offset != 0 {
                 bail!("SES via padstack '{name}' geometry differs from the manifest");
             }
         }
@@ -1051,6 +1097,20 @@ fn validate_library(node: &SexpNode, resolution: f64, manifest: &Manifest) -> Re
         }
     }
     Ok(())
+}
+
+/// Whether a session's via diameter, in steps of its resolution, is the one Freerouting
+/// writes for a via of `size_nm`. It rounds the *radius* the DSN has to a whole step, half
+/// a step up, so a 0.8005 mm via comes back as 8006 tenths of a micrometre. KiCad 11's DSN
+/// has the exact size, and the Rust writer's and KiCad 10's have six figures of it.
+fn is_session_diameter(steps: f64, size_nm: i64, resolution: f64) -> bool {
+    // Float noise, which must not decide a tie.
+    const NOISE_STEPS: f64 = 1e-6;
+    let size_um = nm_to_mm(size_nm) * UM_PER_MM;
+    [size_um, kicad_text(size_um)].into_iter().any(|printed| {
+        let radius = (printed * resolution / 2.0 + NOISE_STEPS).round();
+        steps == 2.0 * radius
+    })
 }
 
 fn parse_network(
@@ -1277,12 +1337,10 @@ fn parse_network(
                 x_mm,
                 y_mm,
                 drill_mm: padstack
-                    .drill_um
+                    .via_drill_mm()
                     .context("manifest via has no drill")
-                    .map_err(refusal_of(SesImportInput::Manifest))?
-                    as f64
-                    / UM_PER_MM,
-                size_mm: padstack.size_x_um as f64 / UM_PER_MM,
+                    .map_err(refusal_of(SesImportInput::Manifest))?,
+                size_mm: padstack.via_size_mm(),
             });
         }
     }
@@ -1801,6 +1859,119 @@ mod tests {
         (dir, board, source, manifest)
     }
 
+    /// Removes each padstack's `size_nm` and `drill_nm`, which schemas before 13 lack.
+    fn without_nanometre_sizes(manifest: &mut serde_json::Value) {
+        for padstack in manifest["padstacks"].as_array_mut().unwrap() {
+            let padstack = padstack.as_object_mut().unwrap();
+            padstack.remove("size_nm");
+            padstack.remove("drill_nm");
+        }
+    }
+
+    /// A schema 12 manifest imports by its whole-micrometre sizes and may not have the
+    /// nanometre ones, which must be a possible via's (#1935).
+    #[test]
+    fn the_manifest_nanometre_via_sizes_are_checked() {
+        let (_dir, board, source, manifest) = fixture();
+        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        let plan = |edit: &dyn Fn(&mut serde_json::Value)| {
+            let mut manifest = manifest.clone();
+            edit(&mut manifest);
+            parse_import_plan(&board, &source, &manifest.to_string(), sample_ses())
+        };
+        let set = |field: &'static str, value: i64| {
+            move |manifest: &mut serde_json::Value| {
+                let padstacks = manifest["padstacks"].as_array_mut().unwrap();
+                let via = padstacks.iter_mut().find(|p| p["purpose"] == "via");
+                via.unwrap()[field] = value.into();
+            }
+        };
+        let expected = plan(&|_| {}).unwrap().vias;
+        assert!(!expected.is_empty());
+        let mut old = manifest.clone();
+        old["schema_version"] = 12.into();
+        without_nanometre_sizes(&mut old);
+        let old = old.to_string();
+        let plan_old = |session: &str| parse_import_plan(&board, &source, &old, session);
+        assert_eq!(plan_old(sample_ses()).unwrap().vias, expected);
+        let session = sample_ses().replace("Cu 6000 0 0", "Cu 6010 0 0");
+        let error = plan_old(&session).unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            "SES via padstack 'copperpour_via_0001' geometry differs from the manifest"
+        );
+
+        for field in ["size_nm", "drill_nm"] {
+            let error = plan(&|m| {
+                let value = if field == "size_nm" { 600_000 } else { 300_000 };
+                m["schema_version"] = 12.into();
+                without_nanometre_sizes(m);
+                set(field, value)(m);
+            })
+            .unwrap_err();
+            assert_eq!(
+                format!("{error:#}"),
+                "manifest records size_nm or drill_nm of padstack 'copperpour_via_0001' under \
+                 schema 12, before 13",
+                "{field}"
+            );
+        }
+        for (field, value) in [
+            ("size_nm", 0),
+            ("size_nm", -600_000),
+            ("drill_nm", 0),
+            ("drill_nm", -300_000),
+            ("drill_nm", 600_000),
+        ] {
+            let error = plan(&set(field, value)).unwrap_err();
+            assert_eq!(
+                format!("{error:#}"),
+                format!("manifest padstack 'copperpour_via_0001' has an invalid {field} {value}")
+            );
+            assert_eq!(
+                error.downcast_ref::<SesImportRefusal>().map(|r| r.input),
+                Some(SesImportInput::Manifest)
+            );
+        }
+    }
+
+    /// The diameters Freerouting 2.6.0 wrote at resolution 10 for KiCad 10.0.9's DSNs of
+    /// these vias. KiCad prints 1000.496 um as 1000.5.
+    #[test]
+    fn a_session_via_diameter_is_twice_the_rounded_radius() {
+        for (size_nm, written) in [
+            (600_400, 6004.0),
+            (700_100, 7002.0),
+            (700_300, 7004.0),
+            (800_100, 8002.0),
+            (800_300, 8004.0),
+            (800_400, 8004.0),
+            (800_430, 8004.0),
+            (800_470, 8004.0),
+            (800_500, 8006.0),
+            (800_700, 8008.0),
+            (800_900, 8010.0),
+            (1_000_456, 10004.0),
+            (1_000_496, 10006.0),
+            (1_000_512, 10006.0),
+            (1_100_300, 11004.0),
+            (1_200_350, 12004.0),
+        ] {
+            assert!(is_session_diameter(written, size_nm, 10.0), "{size_nm}");
+            for off in [-2.0, -1.0, 1.0] {
+                // 1000.496 um with every digit, as KiCad 11 prints it, is written as 10004.
+                if (size_nm, off) != (1_000_496, -2.0) {
+                    let steps = written + off;
+                    assert!(
+                        !is_session_diameter(steps, size_nm, 10.0),
+                        "{size_nm} {steps}"
+                    );
+                }
+            }
+        }
+        assert!(is_session_diameter(10004.0, 1_000_496, 10.0));
+    }
+
     /// A session that routes only nets the export routed plans; one that
     /// gives copper to a net the export left out is refused, plan and apply
     /// alike, as both read it here (#1654). An entry for that net with no
@@ -1874,6 +2045,7 @@ mod tests {
             let mut value: serde_json::Value = serde_json::from_str(&manifest).unwrap();
             assert!(value.get("unrouted_nets").is_none());
             value["schema_version"] = 10.into();
+            without_nanometre_sizes(&mut value);
             value.to_string()
         };
         assert_eq!(
@@ -2374,6 +2546,7 @@ mod tests {
         let (_dir, board, source, manifest) = holes_fixture();
         let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
         manifest["schema_version"] = 8.into();
+        without_nanometre_sizes(&mut manifest);
         for component in manifest["components"].as_array_mut().unwrap() {
             for pin in component["pads"].as_array_mut().unwrap() {
                 pin.as_object_mut().unwrap().remove("drill_um");
@@ -2710,9 +2883,10 @@ mod tests {
                 .for_each(|v| v["shape"] = "square".into());
         });
         let no_drill = edited(&manifest, |m| {
-            via_padstacks(m)
-                .into_iter()
-                .for_each(|v| v["drill_um"] = serde_json::Value::Null);
+            via_padstacks(m).into_iter().for_each(|v| {
+                v["drill_um"] = serde_json::Value::Null;
+                v.as_object_mut().unwrap().remove("drill_nm");
+            });
         });
         let sample = sample_ses();
         let unlisted = format!(

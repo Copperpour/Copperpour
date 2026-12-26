@@ -61,6 +61,7 @@ use board::{
     top_level_net_table,
 };
 use outline::{board_boundary, project_arc_error_um};
+pub(crate) use writer::kicad_text;
 use writer::{build_manifest, build_pcb, component_side, serialize_and_validate};
 
 use crate::hex::sha256_hex;
@@ -328,8 +329,8 @@ struct LockedTrackModel {
 struct LockedViaModel {
     /// DSN axes, y up.
     at_nm: (i64, i64),
-    diameter_um: i64,
-    drill_um: i64,
+    diameter_nm: i64,
+    drill_nm: i64,
     net: String,
 }
 
@@ -396,8 +397,10 @@ struct RuleKey {
     // stays 152.4 um (#1324).
     track_width_nm: i64,
     clearance_nm: i64,
-    via_diameter_um: i64,
-    via_drill_um: i64,
+    /// KiCad writes a via of any size as it is, so whole micrometres would
+    /// place another via than the class's (#1935).
+    via_diameter_nm: i64,
+    via_drill_nm: i64,
 }
 
 type RuleGroups = BTreeMap<RuleKey, Vec<String>>;
@@ -420,7 +423,9 @@ type NetClassNames = BTreeMap<String, String>;
 /// `custom_rules_for_router`.
 /// 11 adds the nets the export left out of routing, `unrouted_nets` (#1654).
 /// 12 adds padstacks of the purpose `UNUSED_VIA` (#1918).
-pub const MANIFEST_SCHEMA_VERSION: u32 = 12;
+/// 13 adds a via's diameter and drill to the nanometre, `size_nm` and `drill_nm`
+/// (#1935).
+pub const MANIFEST_SCHEMA_VERSION: u32 = 13;
 
 /// The `purpose` of a via padstack that an adopted native DSN lists and no net's class
 /// uses. Freerouting repeats it in the session's library, but a route may not use it, so
@@ -619,6 +624,12 @@ struct ManifestPadstack {
     /// A via's drill; absent for an `UNUSED_VIA`. A pad's is on its pin from schema 9,
     /// as one padstack serves pads of different drills.
     drill_um: Option<i64>,
+    /// A via's diameter, which `size_x_um` rounds; from schema 13.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    size_nm: Option<i64>,
+    /// A via's drill, which `drill_um` rounds; from schema 13.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drill_nm: Option<i64>,
 }
 
 /// One pad as the export names it, which the SES importer checks a
@@ -1250,14 +1261,14 @@ fn rule_key(rules: &copperpour_ipc::IpcRoutingRules) -> Result<RuleKey> {
     let key = RuleKey {
         track_width_nm: positive(rule_nm(rules.track_width_mm, "track width")?, "track width")?,
         clearance_nm: non_negative(rule_nm(rules.clearance_mm, "clearance")?, "clearance")?,
-        via_diameter_um: positive_um(rules.via_diameter_mm, "via diameter")?,
-        via_drill_um: positive_um(rules.via_drill_mm, "via drill")?,
+        via_diameter_nm: positive_nm(rules.via_diameter_mm, "via diameter")?,
+        via_drill_nm: positive_nm(rules.via_drill_mm, "via drill")?,
     };
-    if key.via_drill_um >= key.via_diameter_um {
+    if key.via_drill_nm >= key.via_diameter_nm {
         bail!(
             "via drill {} um not smaller than diameter {} um",
-            key.via_drill_um,
-            key.via_diameter_um
+            key.via_drill_nm as f64 / NM_PER_UM,
+            key.via_diameter_nm as f64 / NM_PER_UM
         );
     }
     Ok(key)

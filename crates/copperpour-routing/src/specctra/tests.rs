@@ -127,6 +127,8 @@ fn roundrect_outline_encloses_the_pad_within_its_error() {
             offset_x_nm: None,
             offset_y_nm: None,
             drill_um: None,
+            size_nm: None,
+            drill_nm: None,
         };
         let (half_x, half_y, r) = (size_x as f64 / 2.0, size_y as f64 / 2.0, radius as f64);
         // Every point of the copper outline is inside the polygon, up to
@@ -559,6 +561,8 @@ fn kicad_roundrect_polygon_traces_only_its_own_pad() {
         offset_x_nm: None,
         offset_y_nm: None,
         drill_um: None,
+        size_nm: None,
+        drill_nm: None,
     };
     assert!(polygons_trace_roundrect(shapes, &model(540, 640, 135)));
     assert!(!polygons_trace_roundrect(shapes, &model(550, 650, 137)));
@@ -1670,6 +1674,8 @@ fn offset_pads_export_the_copper_kicad_writes() {
             offset_x_nm: None,
             offset_y_nm: None,
             drill_um: None,
+            size_nm: None,
+            drill_nm: None,
         };
         assert!(!polygons_trace_roundrect(shapes, &unmoved), "{pin}");
     }
@@ -3271,10 +3277,14 @@ fn a_native_via_of_only_an_empty_class_is_recorded_as_unused() {
         .cloned()
         .collect::<Vec<_>>();
     let via = |name: &str, purpose: &str, size: i64, drill: Option<i64>| {
-        serde_json::json!({
+        let mut via = serde_json::json!({
             "name": name, "purpose": purpose, "shape": "circle", "layers": ["F.Cu", "B.Cu"],
-            "size_x_um": size, "size_y_um": size, "drill_um": drill,
-        })
+            "size_x_um": size, "size_y_um": size, "drill_um": drill, "size_nm": size * 1_000,
+        });
+        if let Some(drill) = drill {
+            via["drill_nm"] = (drill * 1_000).into();
+        }
+        via
     };
     assert_eq!(
         vias,
@@ -3347,13 +3357,17 @@ fn an_unused_native_via_of_another_shape_is_refused() {
             .to_string();
         assert_eq!(error, expected, "{new}");
     }
-    // The manifest records a via in whole micrometres.
+    // The manifest records a via to the nanometre (#1935).
     let fractional = via.replace(" 600))", " 600.5))");
     assert_eq!(fractional.matches(" 600.5))").count(), 2);
-    let error = adopt_with_unused_via(format!("{head}{fractional}"))
-        .unwrap_err()
-        .to_string();
-    assert_eq!(error, not_round);
+    let adopted = adopt_with_unused_via(format!("{head}{fractional}")).unwrap();
+    let manifest: Manifest = serde_json::from_str(&adopted.manifest).unwrap();
+    let unused = manifest
+        .padstacks
+        .iter()
+        .find(|padstack| padstack.purpose == UNUSED_VIA)
+        .unwrap();
+    assert_eq!((unused.size_x_um, unused.size_nm), (601, Some(600_500)));
 }
 
 /// Freerouting's session with the unused via in its library imports; one that routes with
@@ -3406,6 +3420,237 @@ fn a_session_repeating_the_unused_via_imports_without_using_it() {
     assert_eq!(
         format!("{error:#}"),
         "manifest records unused via 'Via[0-1]_600:300_um' under schema 11, before 12"
+    );
+}
+
+/// The same board with a 0.8004 / 0.4002 mm via in both classes and a 0.6004 / 0.3002 mm
+/// one in the unused Default class, and Freerouting 2.6.0's session for it (#1935).
+const FRACTIONAL_VIA_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.fractional_via.native-kicad-10.dsn"
+);
+const FRACTIONAL_VIA_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.fractional_via.native-kicad-10.freerouting-2.6.0.ses"
+);
+
+/// The same with a 0.8005 mm via, an odd number of the DSN's 0.1 um steps.
+const ODD_VIA_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.odd_via.native-kicad-10.dsn"
+);
+const ODD_VIA_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.odd_via.native-kicad-10.freerouting-2.6.0.ses"
+);
+
+fn fractional_via_rules(diameter_mm: f64) -> IpcEffectiveRoutingRules {
+    let mut rules = native_fixture_rules();
+    for rule in rules.values_mut() {
+        rule.via_diameter_mm = Some(diameter_mm);
+        rule.via_drill_mm = Some(0.4002);
+    }
+    rules
+}
+
+fn plan_fractional_via(manifest: &str, ses: &str) -> Result<crate::specctra_ses::SesImportPlan> {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::write(&board, IDENTICAL_CLASSES).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
+    manifest["board_path"] = board.display().to_string().into();
+    crate::specctra_ses::parse_import_plan(&board, IDENTICAL_CLASSES, &manifest.to_string(), ses)
+}
+
+/// KiCad's DSN of vias that are not whole micrometres is adopted, and its session places
+/// vias of the net class's size, as KiCad's own import of it does (#1935).
+#[test]
+fn native_vias_of_fractional_micrometre_sizes_import_at_the_class_size() {
+    let adopted = adopt_native_source(
+        IDENTICAL_CLASSES,
+        &fractional_via_rules(0.8004),
+        FRACTIONAL_VIA_NATIVE.to_string(),
+    )
+    .unwrap();
+    assert_eq!(adopted.dsn, FRACTIONAL_VIA_NATIVE);
+    let manifest: Manifest = serde_json::from_str(&adopted.manifest).unwrap();
+    let vias = manifest
+        .padstacks
+        .iter()
+        .filter(|padstack| padstack.purpose != "pad")
+        .map(|padstack| {
+            (
+                padstack.name.as_str(),
+                padstack.purpose.as_str(),
+                (padstack.size_x_um, padstack.drill_um),
+                (padstack.size_nm, padstack.drill_nm),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        vias,
+        [
+            (
+                "Via[0-1]_600.4:300.2_um",
+                UNUSED_VIA,
+                (600, None),
+                (Some(600_400), None)
+            ),
+            (
+                "Via[0-1]_800.4:400.2_um",
+                "via",
+                (800, Some(400)),
+                (Some(800_400), Some(400_200))
+            ),
+        ]
+    );
+
+    // KiCad 10.0.9's `ImportSpecctraSES` of the session: two vias of 0.8004 / 0.4002 mm.
+    let plan = plan_fractional_via(&adopted.manifest, FRACTIONAL_VIA_SES).unwrap();
+    let vias = plan
+        .vias
+        .iter()
+        .map(|via| {
+            (
+                via.net_name.as_str(),
+                (via.x_mm * 1e4).round() / 1e4,
+                (via.y_mm * 1e4).round() / 1e4,
+                via.size_mm,
+                via.drill_mm,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        vias,
+        [
+            ("VCC", 99.6799, 49.2684, 0.8004, 0.4002),
+            ("GND", 102.3136, 50.0, 0.8004, 0.4002),
+        ]
+    );
+}
+
+/// Freerouting rounds a via's radius to its resolution, so it writes a 0.8005 mm via as
+/// 0.8006 mm. The import accepts that and places the class's via; KiCad 10.0.9's own import
+/// places the session's 0.8006 mm (#1935).
+#[test]
+fn a_session_via_of_a_rounded_radius_imports_at_the_class_size() {
+    let adopted = adopt_native_source(
+        IDENTICAL_CLASSES,
+        &fractional_via_rules(0.8005),
+        ODD_VIA_NATIVE.to_string(),
+    )
+    .unwrap();
+    assert_eq!(ODD_VIA_SES.matches("Cu 8006 0 0)").count(), 2);
+    let plan = plan_fractional_via(&adopted.manifest, ODD_VIA_SES).unwrap();
+    let vias = plan
+        .vias
+        .iter()
+        .map(|via| (via.net_name.as_str(), via.size_mm, via.drill_mm))
+        .collect::<Vec<_>>();
+    assert_eq!(vias, [("VCC", 0.8005, 0.4002), ("GND", 0.8005, 0.4002)]);
+
+    // The diameter itself is not what Freerouting writes, nor is the next even one.
+    for diameter in ["8005", "8004", "8008"] {
+        let ses = ODD_VIA_SES.replacen("Cu 8006 0 0)", &format!("Cu {diameter} 0 0)"), 1);
+        let error = plan_fractional_via(&adopted.manifest, &ses).unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            "SES via padstack 'Via[0-1]_800.5:400.2_um' geometry differs from the manifest",
+            "{diameter}"
+        );
+    }
+}
+
+/// A native via or a session via a tenth of a micrometre off the class's is refused.
+#[test]
+fn a_fractional_via_a_tenth_of_a_micrometre_off_is_refused() {
+    let native = FRACTIONAL_VIA_NATIVE.replacen("(circle B.Cu 800.4)", "(circle B.Cu 800.5)", 1);
+    assert_ne!(native, FRACTIONAL_VIA_NATIVE);
+    let error = adopt_native_source(IDENTICAL_CLASSES, &fractional_via_rules(0.8004), native)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("native DSN changed via geometry for class"),
+        "{error}"
+    );
+
+    let adopted = adopt_native_source(
+        IDENTICAL_CLASSES,
+        &fractional_via_rules(0.8004),
+        FRACTIONAL_VIA_NATIVE.to_string(),
+    )
+    .unwrap();
+    for (old, new, name) in [
+        (
+            "(circle B.Cu 8004 0 0)",
+            "(circle B.Cu 8005 0 0)",
+            "800.4:400.2",
+        ),
+        (
+            "(circle F.Cu 6004 0 0)",
+            "(circle F.Cu 6003 0 0)",
+            "600.4:300.2",
+        ),
+    ] {
+        let ses = FRACTIONAL_VIA_SES.replacen(old, new, 1);
+        assert_ne!(ses, FRACTIONAL_VIA_SES);
+        let error = plan_fractional_via(&adopted.manifest, &ses).unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            format!("SES via padstack 'Via[0-1]_{name}_um' geometry differs from the manifest")
+        );
+    }
+}
+
+/// The Rust writer's DSN and manifest keep the class's via to the nanometre.
+#[test]
+fn rust_export_keeps_a_fractional_via_size() {
+    let export = prepare_export(
+        Path::new("board.kicad_pcb"),
+        IDENTICAL_CLASSES,
+        &fractional_via_rules(0.8004),
+    )
+    .unwrap()
+    .export_rust()
+    .unwrap();
+    assert!(
+        export.dsn.contains("(circle F.Cu 800.4)") && export.dsn.contains("(circle B.Cu 800.4)"),
+        "{}",
+        export.dsn
+    );
+    let manifest: Manifest = serde_json::from_str(&export.manifest).unwrap();
+    let via = manifest
+        .padstacks
+        .iter()
+        .find(|padstack| padstack.purpose == "via")
+        .unwrap();
+    assert_eq!(
+        (via.size_x_um, via.drill_um, via.size_nm, via.drill_nm),
+        (800, Some(400), Some(800_400), Some(400_200))
+    );
+}
+
+/// The Rust writer prints a via's diameter to six figures, as KiCad 10 does, and the
+/// manifest keeps it to the nanometre.
+#[test]
+fn rust_export_prints_a_via_diameter_to_six_figures() {
+    let export = prepare_export(
+        Path::new("board.kicad_pcb"),
+        IDENTICAL_CLASSES,
+        &fractional_via_rules(1.000456),
+    )
+    .unwrap()
+    .export_rust()
+    .unwrap();
+    assert_eq!(
+        export.dsn.matches("Cu 1000.46)").count(),
+        2,
+        "{}",
+        export.dsn
+    );
+    assert!(!export.dsn.contains("1000.456"), "{}", export.dsn);
+    let manifest: Manifest = serde_json::from_str(&export.manifest).unwrap();
+    assert!(
+        manifest
+            .padstacks
+            .iter()
+            .any(|padstack| padstack.size_nm == Some(1_000_456))
     );
 }
 
@@ -3705,6 +3950,57 @@ fn locked_wiring_outside_the_routing_profile_is_a_refusal() {
     }
 }
 
+/// A locked via of its class's fractional size uses the class's padstack, and one whose
+/// diameter or drill is a fraction of a micrometre off gets its own (#1935).
+#[test]
+fn locked_via_of_a_fractional_class_size_is_compared_to_the_nanometre() {
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.kicad_pcb"
+    );
+    let mut rules = rules();
+    for rule in rules.values_mut() {
+        rule.via_diameter_mm = Some(0.6004);
+        rule.via_drill_mm = Some(0.3002);
+    }
+    for (size, drill, expected, diameter) in [
+        ("0.6004", "0.3002", "copperpour_via_0001", 600.4),
+        ("0.6003", "0.3002", "copperpour_locked_via_0001", 600.3),
+        ("0.6004", "0.3003", "copperpour_locked_via_0001", 600.4),
+    ] {
+        // Only the locked via has a one-number size and a drill.
+        assert_eq!(source.matches("(size 0.6)").count(), 1);
+        assert_eq!(source.matches("(drill 0.3)").count(), 1);
+        let board = source
+            .replacen("(size 0.6)", &format!("(size {size})"), 1)
+            .replacen("(drill 0.3)", &format!("(drill {drill})"), 1);
+        let export = prepare_export(Path::new("board.kicad_pcb"), &board, &rules)
+            .unwrap()
+            .export_rust()
+            .unwrap();
+        let mut tokenizer = ListTokenizer::new(BufReader::new(Cursor::new(export.dsn.as_bytes())));
+        let pcb = dsn::DsnFile::read_dsn(&mut tokenizer).unwrap().pcb;
+        let wired = pcb
+            .wiring
+            .vias
+            .iter()
+            .map(|via| via.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(wired, [expected], "{size} / {drill}");
+        let padstack = pcb
+            .library
+            .padstacks
+            .iter()
+            .find(|padstack| padstack.name == expected)
+            .unwrap();
+        assert!(
+            padstack.shapes.iter().all(
+                |shape| matches!(shape, dsn::Shape::Circle(circle) if circle.diameter == diameter)
+            ),
+            "{size} / {drill}"
+        );
+    }
+}
+
 #[test]
 fn locked_via_of_another_size_than_its_class_gets_a_padstack_of_its_own() {
     let source = include_str!(
@@ -3721,8 +4017,8 @@ fn locked_via_of_another_size_than_its_class_gets_a_padstack_of_its_own() {
     ] {
         snapshot.locked_routing.vias.push(LockedViaModel {
             at_nm: (class_via.at_nm.0 + step_nm, class_via.at_nm.1),
-            diameter_um,
-            drill_um,
+            diameter_nm: diameter_um * 1_000,
+            drill_nm: drill_um * 1_000,
             ..class_via.clone()
         });
     }
@@ -6264,7 +6560,11 @@ fn manifest_layer_mappings_must_match_its_copper_layer_count() {
                 .to_string();
         assert!(error.contains(expected), "{name}: {error}");
     }
-    // A manifest of schema 2 has no pad drill on its pins.
+    // A manifest of schema 2 has no pad drill on its pins and no size to the nanometre.
+    for padstack in manifest["padstacks"].as_array_mut().unwrap() {
+        padstack.as_object_mut().unwrap().remove("size_nm");
+        padstack.as_object_mut().unwrap().remove("drill_nm");
+    }
     for component in manifest["components"].as_array_mut().unwrap() {
         for pin in component["pads"].as_array_mut().unwrap() {
             pin.as_object_mut().unwrap().remove("drill_um");
@@ -6440,6 +6740,8 @@ fn a_native_padstack_name_shared_by_different_entries_is_refused() {
         offset_x_nm: None,
         offset_y_nm: None,
         drill_um: None,
+        size_nm: None,
+        drill_nm: None,
     };
     refuse_repeated_padstack_names(&[entry("A", 600), entry("B", 600)]).unwrap();
     let error = refuse_repeated_padstack_names(&[entry("A", 600), entry("A", 700)])

@@ -168,6 +168,17 @@ const UNUSED_VIA_SES: &str = include_str!(
 const UNUSED_VIA_APPLIED: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_identical_classes.other_via.native-kicad-10.applied.kicad_pcb"
 );
+/// Both classes with a 0.8004 / 0.4002 mm via, KiCad's native DSN, Freerouting 2.6.0's
+/// session and KiCad's import of it (#1935).
+const FRACTIONAL_VIA_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.fractional_via.native-kicad-10.dsn"
+);
+const FRACTIONAL_VIA_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.fractional_via.native-kicad-10.freerouting-2.6.0.ses"
+);
+const FRACTIONAL_VIA_APPLIED: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_identical_classes.fractional_via.native-kicad-10.applied.kicad_pcb"
+);
 /// Pads whose sizes are not whole micrometres, and KiCad's native DSN of them (#1916).
 const FRACTIONAL_PAD_SIZES: &str =
     include_str!("../../../copperpour-core/tests/fixtures/specctra_fractional_pad_sizes.kicad_pcb");
@@ -317,6 +328,8 @@ enum Snapshot {
     MissingWidth,
     /// Every net's class has a 0.8 / 0.4 mm via.
     WideVias,
+    /// Every net's class has a 0.8004 / 0.4002 mm via (#1935).
+    FractionalVias,
 }
 
 async fn serve_export(
@@ -429,11 +442,16 @@ async fn serve_export_with(
                                 if matches!(snapshot, Snapshot::MissingWidth) && n == "VCC" {
                                     class.board.as_mut().unwrap().track_width = None;
                                 }
-                                if matches!(snapshot, Snapshot::WideVias) {
+                                let via_mm = match snapshot {
+                                    Snapshot::WideVias => Some((0.8, 0.4)),
+                                    Snapshot::FractionalVias => Some((0.8004, 0.4002)),
+                                    _ => None,
+                                };
+                                if let Some((size, drill)) = via_mm {
                                     let settings = class.board.as_mut().unwrap();
                                     let via = settings.via_stack.as_mut().unwrap();
-                                    via.drill.as_mut().unwrap().diameter = Some(vec2(0.4, 0.4));
-                                    via.copper_layers[0].size = Some(vec2(0.8, 0.8));
+                                    via.drill.as_mut().unwrap().diameter = Some(vec2(drill, drill));
+                                    via.copper_layers[0].size = Some(vec2(size, size));
                                 }
                                 (n.into(), class)
                             })
@@ -1786,6 +1804,35 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 assert_eq!((count, captured), (1, 0));
                 assert!(dsn && manifest);
             }
+            "fractional-via" => {
+                let ((error, body, count, dsn, manifest), captured) = serve_export(
+                    &root,
+                    "fractional-via",
+                    IDENTICAL_CLASSES,
+                    Some(FRACTIONAL_VIA_DSN),
+                    "require",
+                    None,
+                    Snapshot::FractionalVias,
+                )
+                .await;
+                assert!(!error, "{body}");
+                assert_eq!(body["method"], "kicad10_native_actionplugin", "{body}");
+                assert_eq!((count, captured), (1, 0));
+                assert!(dsn && manifest);
+                let manifest: Value = serde_json::from_str(
+                    &std::fs::read_to_string(root.join("fractional-via/board.dsn.copperpour.json"))
+                        .unwrap(),
+                )
+                .unwrap();
+                let via = manifest["padstacks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|padstack| padstack["purpose"] == "via")
+                    .unwrap();
+                assert_eq!(via["name"], "Via[0-1]_800.4:400.2_um", "{via}");
+                assert_eq!((&via["size_nm"], &via["drill_nm"]), (&json!(800_400), &json!(400_200)));
+            }
             "fractional-pad-sizes" => {
                 let (error, body, count, dsn, manifest) = scenario(
                     &root,
@@ -2002,6 +2049,15 @@ fn native_profile_unused_default_via_exports_natively() {
     );
 }
 
+/// Vias whose sizes are not whole micrometres export natively (#1935).
+#[test]
+fn native_profile_fractional_via_exports_natively() {
+    run_isolated_native_profile(
+        "native_profile_fractional_via_exports_natively",
+        "fractional-via",
+    );
+}
+
 /// Pads whose sizes are not whole micrometres export natively (#1916).
 #[test]
 fn native_profile_fractional_pad_sizes_export_natively() {
@@ -2150,6 +2206,18 @@ const UNUSED_VIA_CASE: ApplyCase = ApplyCase {
     applied: UNUSED_VIA_APPLIED,
     created: 60,
     via: (0.8, 0.4),
+};
+
+/// Vias that are not whole micrometres: the import places the class's, as KiCad does
+/// (#1935).
+const FRACTIONAL_VIA_CASE: ApplyCase = ApplyCase {
+    name: "fractional_via",
+    board: IDENTICAL_CLASSES,
+    dsn: FRACTIONAL_VIA_DSN,
+    ses: FRACTIONAL_VIA_SES,
+    applied: FRACTIONAL_VIA_APPLIED,
+    created: 59,
+    via: (0.8004, 0.4002),
 };
 
 /// KiCad's default netclass on `GND` and `VCC`, the nets of the native fixtures.
@@ -2377,6 +2445,14 @@ async fn native_profile_same_footprint_both_sides_applies_its_native_session() {
 #[tokio::test]
 async fn native_profile_unused_via_manifest_applies_its_native_session() {
     apply_with_manifest(&UNUSED_VIA_CASE, None).await;
+}
+
+/// KiCad's native DSN of vias that are not whole micrometres exports, and its session
+/// applies through the served `apply_specctra_ses` handler with the class's vias, matching
+/// KiCad's own import (#1935).
+#[tokio::test]
+async fn native_profile_fractional_via_manifest_applies_its_native_session() {
+    apply_with_manifest(&FRACTIONAL_VIA_CASE, None).await;
 }
 
 /// A Freerouting 2.5.0-style session collapsing `TO-252-2::1` onto `TO-252-2`
