@@ -205,7 +205,11 @@ mod online {
         });
         if let Some(id) = winget_id {
             // Without `--exact`, `--id` also matches longer IDs that contain this one.
-            return run(format!("winget upgrade --id {id} --exact"));
+            // Windows can't replace a running program, so the upgrade would fail.
+            return format!(
+                "Close KiCad, your AI client and Copperpour Settings, then run this \
+                 command: winget upgrade --id {id} --exact"
+            );
         }
         format!(
             "Download the archive for your system from the release and replace {}. If a \
@@ -444,12 +448,11 @@ mod online {
                     root.join("bin").join("brew").display()
                 ))
             );
-            assert!(
-                step(root.join(
+            let winget = step(root.join(
                     "Microsoft/WinGet/Packages/Copperpour.Copperpour_Microsoft.Winget.Source_8wekyb3d8bbwe/copperpour.exe"
-                ))
-                .ends_with(": winget upgrade --id Copperpour.Copperpour --exact")
-            );
+                ));
+            assert!(winget.starts_with("Close KiCad"), "{winget}");
+            assert!(winget.ends_with(": winget upgrade --id Copperpour.Copperpour --exact"));
             // Another formula's keg, and a plain folder.
             for path in ["Cellar/other/1.0.0/bin/copperpour", "tools/copperpour"] {
                 let path = root.join(path);
