@@ -13,6 +13,9 @@ mod modify_trace_tests;
 #[cfg(test)]
 use crate::router::ToolRouter;
 pub mod drc;
+mod drc_exclusion_edit;
+#[cfg(all(test, unix))]
+mod drc_exclusion_edit_tests;
 mod drc_exclusions;
 pub mod drc_severity;
 #[cfg(test)]

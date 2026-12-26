@@ -21,6 +21,8 @@ use tokio::process::Command;
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
+pub mod api_server;
+
 const LOG_TARGET: &str = "copperpour_core::tools::cli";
 
 /// Default timeout for long operations (export, ERC, DRC), in seconds.
@@ -453,6 +455,19 @@ pub struct CliExitError {
     diagnostics: String,
 }
 
+impl CliExitError {
+    fn new(status: std::process::ExitStatus, stdout: &[u8], stderr: &[u8]) -> Self {
+        Self {
+            code: status.code(),
+            termination: match status.code() {
+                Some(code) => format!("exited with {code}"),
+                None => format!("was terminated ({status})"),
+            },
+            diagnostics: cli_failure_diagnostics(stdout, stderr),
+        }
+    }
+}
+
 /// kicad-cli's `ERR_INVALID_INPUT_FILE`: it could not load the input file.
 pub const EXIT_INVALID_INPUT_FILE: i32 = 3;
 
@@ -501,16 +516,7 @@ async fn run_cli_captured(cli: &str, args: &[&str], timeout_dur: Duration) -> Re
     }
 
     if !output.status.success() {
-        let termination = match output.status.code() {
-            Some(code) => format!("exited with {code}"),
-            None => format!("was terminated ({})", output.status),
-        };
-        return Err(CliExitError {
-            code: output.status.code(),
-            termination,
-            diagnostics: cli_failure_diagnostics(&output.stdout, &output.stderr),
-        }
-        .into());
+        return Err(CliExitError::new(output.status, &output.stdout, &output.stderr).into());
     }
 
     Ok(CliOutput {
@@ -943,7 +949,7 @@ pub mod test_support {
     /// The state `ps` reports for `pid`, or `None` once the process is gone.
     #[cfg(unix)]
     #[cfg(test)]
-    fn process_state(pid: &str) -> Option<String> {
+    pub(super) fn process_state(pid: &str) -> Option<String> {
         let out = std::process::Command::new("ps")
             .args(["-o", "stat=", "-p", pid])
             .output()
@@ -1574,14 +1580,12 @@ fn copy_if_present(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// Copies the root schematic of `project_board`'s project and its sheet files
-/// into `view` for [`run_drc_in_copied_view`], each where KiCad looks for it
-/// from the copied root: a relative `Sheetfile` from the directory of the copy
-/// that places it. A sheet named by an absolute path, and the sheets under it,
-/// are read in place and need no copy. `Some(reason)` when the hierarchy
-/// cannot be copied as KiCad would load it, including when its root is absent;
-/// then nothing is copied.
-#[cfg(any(not(unix), test))]
-fn copy_schematic_hierarchy(project_board: &Path, view: &Path) -> Result<Option<String>> {
+/// into `view`, each where KiCad looks for it from the copied root: a relative
+/// `Sheetfile` from the directory of the copy that places it. A sheet named by
+/// an absolute path, and the sheets under it, are read in place and need no
+/// copy. `Some(reason)` when the hierarchy cannot be copied as KiCad would load
+/// it, including when its root is absent; then nothing is copied.
+pub fn copy_schematic_hierarchy(project_board: &Path, view: &Path) -> Result<Option<String>> {
     use crate::tools::saved_hierarchy::{SavedHierarchyError, load_saved_hierarchy};
     use copperpour_sexp::paths::display_path;
     use std::path::Component;

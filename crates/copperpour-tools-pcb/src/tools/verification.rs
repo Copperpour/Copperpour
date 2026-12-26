@@ -74,6 +74,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         super::pcb_export::drc_violations_tool(),
         super::drc_severity::tool(),
         super::drc_exclusions::tool(),
+        super::drc_exclusion_edit::add_tool(),
+        super::drc_exclusion_edit::remove_tool(),
         super::net_lengths::tool(),
         tool!(
             "check_clearance",
@@ -775,7 +777,7 @@ async fn handle_get_design_rules(
 // "use netclass values" sentinel the dropdown always shows first. These lists
 // are not DRC floors and are not netclass widths.
 
-fn project_design_settings_mut(
+pub(super) fn project_design_settings_mut(
     project: &mut Value,
 ) -> anyhow::Result<&mut serde_json::Map<String, Value>> {
     let project = project

@@ -12,10 +12,10 @@ For KiCad 11 entries:
   `exclusion` should handle both objects and strings.
 - `comment` holds the stored comment string, or `""` when KiCad omitted an empty comment.
 - `finding_indexes` for an `unconnected_items` exclusion lists only findings with matching
-  items, reflecting KiCad 11's matching rules. KiCad 10 keys keep their existing matching.
+  items, reflecting KiCad 11's matching rules. KiCad 10 keys keep their existing matching
+  until KiCad 11 has saved the board, and are then matched on their items too.
 
-Tool arguments and responses for KiCad 10 projects are unchanged.
+Tool arguments, and responses for a board that KiCad 10 saved, are unchanged.
 
-The tool remains read-only. KiCad 10 provides no supported API to add or remove
-exclusions, and in KiCad 11.0.0-rc1 the next DRC run drops API-added exclusions and
-restores removed ones. Write support stays open in #33.
+The tool remains read-only. `add_drc_exclusion` and `remove_drc_exclusion` edit the
+exclusions of a board that KiCad 11 has saved; KiCad 10 provides no supported API for it.

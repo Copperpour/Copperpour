@@ -398,7 +398,7 @@ fn handler_error(error: &anyhow::Error) -> CallToolResult {
 }
 
 /// The saved board as kicad-cli's input.
-fn saved_board(board: &Path) -> CliInput<'_> {
+pub(super) fn saved_board(board: &Path) -> CliInput<'_> {
     CliInput {
         path: board,
         field: "board",

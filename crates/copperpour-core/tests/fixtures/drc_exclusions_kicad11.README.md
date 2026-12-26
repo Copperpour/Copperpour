@@ -40,5 +40,6 @@ Unlike KiCad 10's string keys, both `unconnected_items` entries list the item UU
 their findings. `solder_mask_bridge` is stored under error type `DRCET_SOLDERMASK_BRIDGE`,
 which differs from the check name by more than case.
 
-The unit tests in `crates/copperpour-tools-pcb/src/tools/drc_exclusions.rs` feed this
-report back through a fake `kicad-cli`.
+The unit tests in `crates/copperpour-tools-pcb/src/tools/drc_exclusions.rs` and
+`drc_exclusion_edit_tests.rs` feed this report back through a fake `kicad-cli`. The latter
+also expect this project file back, byte for byte, once its fourth exclusion is added.
