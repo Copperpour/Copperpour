@@ -67,7 +67,8 @@ Replace explicit `width_mm`/`length_mm` with `footprint_path`:
 The source is a saved library footprint, not live editor state. The tool reads
 one `fp_rect` or four exactly closed axis-aligned `fp_line` edges on F.Fab.
 Only when F.Fab has no outline does it try F.CrtYd. It refuses multiple/open/
-rotated outlines, circles, arcs, polygons and malformed geometry; it does not
+rotated outlines, circles, arcs, ellipses and elliptical arcs (KiCad 11's
+`fp_ellipse` and `fp_ellipse_arc`), polygons and malformed geometry; it does not
 silently bound unsupported geometry or skip a bad F.Fab to use the courtyard.
 Many stock KiCad IC footprints have a chamfered F.Fab corner and are deliberately
 refused; pass explicit body dimensions for those footprints. An additional

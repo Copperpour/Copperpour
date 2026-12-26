@@ -1,0 +1,105 @@
+(kicad_footprint_lib
+	(version 20261031)
+	(generator "kicad_footprint_editor")
+	(generator_version "11.0")
+	(footprint "ellipse_arcs"
+		(layer "F.Cu")
+		(property "Reference" "REF**"
+			(at 0 0 0)
+			(layer "F.SilkS")
+			(uuid "0d8eae05-2f78-4430-beae-b3354b9c1858")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(uuid "3af617a0-f53d-4b5c-9546-f3564cb81f58")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "1f24b45a-4d15-487f-abd4-55192cfd6fc3")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "2bb9734f-4cba-4a5e-a58d-0f25dd7595b2")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(duplicate_pad_numbers_are_jumpers no)
+		(fp_ellipse_arc
+			(center 0 0)
+			(major_radius 3)
+			(minor_radius 1.5)
+			(rotation_angle 0)
+			(start_angle 0)
+			(end_angle 180)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(layer "B.CrtYd")
+			(uuid "36c8751c-8c93-42bd-b5f3-9271ee66bed6")
+		)
+		(fp_ellipse_arc
+			(center 0 0)
+			(major_radius 3)
+			(minor_radius 1.5)
+			(rotation_angle 0)
+			(start_angle 180)
+			(end_angle 360)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(layer "B.CrtYd")
+			(uuid "e4afe967-0b46-4e65-abcc-449f822691f6")
+		)
+		(fp_rect
+			(start -2 -1)
+			(end 2 1)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.Fab")
+			(uuid "bdab72f0-cb32-41d0-a274-919a7d9e2012")
+		)
+		(fp_ellipse_arc
+			(center 0 0)
+			(major_radius 4)
+			(minor_radius 2)
+			(rotation_angle 0)
+			(start_angle 0)
+			(end_angle 180)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(layer "F.Fab")
+			(uuid "cc16e7d3-0a1c-4bf7-bd0a-18d374def386")
+		)
+		(embedded_fonts no)
+	)
+)

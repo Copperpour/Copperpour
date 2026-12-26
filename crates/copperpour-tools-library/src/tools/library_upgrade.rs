@@ -750,17 +750,6 @@ struct FootprintContent {
 /// pads (`LEGACY_NET_TIES`, `parseFOOTPRINT_unchecked`).
 pub const LEGACY_NET_TIES: u32 = 20220815;
 
-const FOOTPRINT_GRAPHICS: [&str; 8] = [
-    "fp_line",
-    "fp_rect",
-    "fp_circle",
-    "fp_arc",
-    "fp_poly",
-    "fp_curve",
-    "fp_text",
-    "fp_text_box",
-];
-
 /// The non-copper layer kinds KiCad writes as `*.X` when a set holds both
 /// `F.X` and `B.X` (`PCB_IO_KICAD_SEXPR::formatLayers`).
 const PAIRED_LAYERS: [&str; 6] = ["Adhes", "Paste", "SilkS", "Mask", "CrtYd", "Fab"];
@@ -1016,7 +1005,10 @@ fn footprint_content(text: &str) -> Result<FootprintContent, String> {
             field(&mut content, name, value, hidden(property));
         }
     }
-    for kind in FOOTPRINT_GRAPHICS {
+    for kind in crate::tools::FOOTPRINT_SHAPES
+        .into_iter()
+        .chain(["fp_text", "fp_text_box"])
+    {
         for item in root.find_all(kind) {
             if kind == "fp_text" {
                 // KiCad 7 and earlier wrote Reference and Value as fp_text,
@@ -2222,6 +2214,45 @@ mod tests {
             std::fs::read_to_string(library.join("C_0603_1608Metric.kicad_mod")).unwrap(),
             KICAD11
         );
+    }
+
+    /// KiCad 11's ellipses count as graphics: an upgrade that changed one is
+    /// reported (#1910).
+    #[test]
+    fn an_upgrade_that_changes_an_ellipse_differs() {
+        for (footprint, kind, layer) in [
+            (
+                include_str!(
+                    "../../../copperpour-core/tests/fixtures/elliptical_footprints_kicad11/ellipse.kicad_mod"
+                ),
+                "fp_ellipse",
+                "F.CrtYd",
+            ),
+            (
+                include_str!(
+                    "../../../copperpour-core/tests/fixtures/elliptical_footprints_kicad11/ellipse_arcs.kicad_mod"
+                ),
+                "fp_ellipse_arc",
+                "B.CrtYd",
+            ),
+        ] {
+            let count = footprint.matches(layer).count();
+            assert_eq!(
+                content_differences(Kind::Footprint, footprint, footprint),
+                Vec::<String>::new()
+            );
+            assert_eq!(
+                content_differences(
+                    Kind::Footprint,
+                    footprint,
+                    &footprint.replace(layer, "User.1")
+                ),
+                [
+                    format!("graphics (\"{kind}\", \"{layer}\"): Some({count}) → None"),
+                    format!("graphics (\"{kind}\", \"User.1\"): None → Some({count})"),
+                ]
+            );
+        }
     }
 
     /// Only a footprint older than kicad-cli's format is replaced, in one

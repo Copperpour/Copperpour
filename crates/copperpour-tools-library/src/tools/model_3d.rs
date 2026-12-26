@@ -252,7 +252,7 @@ fn rectangle_on_layer(root: &SexpNode, layer: &str) -> Result<Option<Rectangle>,
                     ([a[0], b[1]], a),
                 ]);
             }
-            Some("fp_arc" | "fp_circle" | "fp_poly" | "fp_curve") => {
+            Some(tag) if crate::tools::FOOTPRINT_SHAPES.contains(&tag) => {
                 return Err(format!(
                     "{layer} has unsupported non-rectangular outline graphics"
                 ));
