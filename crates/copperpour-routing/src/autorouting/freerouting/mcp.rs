@@ -1108,11 +1108,11 @@ async fn run_state_machine(
             JobState::Running => {}
         }
 
-        let optimizing = progress.is_optimizing() || stage_is_optimizing(&details);
         // One download a poll. At the optimizer bound a failed download ends
         // the call and a published board stops the job; until Freerouting has
         // published an output, keep polling and retry.
-        let optimizer_bound_reached = optimizer_bound.reached(optimizing, Instant::now());
+        let optimizer_bound_reached =
+            optimizer_bound.reached(progress.is_optimizing(), Instant::now());
         let downloaded = match download_running_output(client, &job_id, temporary).await {
             Err(error) if optimizer_bound_reached => return Err(error),
             downloaded => downloaded,
@@ -1250,14 +1250,6 @@ fn job_in(answer: &Value) -> &Value {
     answer
         .pointer("/parsedTextContent/0/body")
         .unwrap_or(answer)
-}
-
-/// Whether `get_job_details` places the job in its optimization stage.
-fn stage_is_optimizing(details: &Value) -> bool {
-    details
-        .get("stage")
-        .and_then(Value::as_str)
-        .is_some_and(|stage| stage.to_ascii_uppercase().contains("OPTIMI"))
 }
 
 /// Save the output of a job that is still running.
@@ -2536,9 +2528,22 @@ pub(crate) mod tests {
         ] })
     }
 
+    /// The line that starts the optimizer in the log of the scripted job, whose
+    /// id is `job123`.
+    #[cfg(unix)]
+    const OPTIMIZER_STARTED: &str = "INFO   [JOB123] Optimization stage started on board 'a'. Baseline router score: 980.71, optimizer score: 71.70, incomplete connections: 0, clearance violations: 0.\n";
+
     #[cfg(unix)]
     #[tokio::test]
     async fn an_empty_download_during_optimization_is_retried_at_the_next_poll() {
+        if rerun_with_log(
+            "an_empty_download_during_optimization_is_retried_at_the_next_poll",
+            OPTIMIZER_STARTED,
+        )
+        .is_none()
+        {
+            return;
+        }
         let temp = tempfile::tempdir().unwrap();
         let dsn = temp.path().join("board.dsn");
         let temporary = temp.path().join("board.ses.tmp");
@@ -2557,7 +2562,7 @@ while read -r line; do
     *'"tools/list"'*) result='{tools}' ;;
     *create_session*) result='{{"sessionId":"s1"}}' ;;
     *enqueue_job*) result='{{"jobId":"job123"}}' ;;
-    *get_job_details*) result='{{"state":"RUNNING","stage":"OPTIMIZATION"}}' ;;
+    *get_job_details*) result='{{"state":"RUNNING"}}' ;;
     *download_job_output_to_local_file*)
       downloads=$((downloads+1)); echo "$downloads" > '{count}'
       if [ "$downloads" -eq 1 ]; then : > '{output}'; else printf '(session board)' > '{output}'; fi
@@ -2625,6 +2630,14 @@ done
     #[cfg(unix)]
     #[tokio::test]
     async fn a_refused_download_at_the_optimizer_bound_ends_the_call() {
+        if rerun_with_log(
+            "a_refused_download_at_the_optimizer_bound_ends_the_call",
+            OPTIMIZER_STARTED,
+        )
+        .is_none()
+        {
+            return;
+        }
         let temp = tempfile::tempdir().unwrap();
         let dsn = temp.path().join("board.dsn");
         let temporary = temp.path().join("board.ses.tmp");
@@ -2641,7 +2654,7 @@ while read -r line; do
     *'"tools/list"'*) result='{tools}' ;;
     *create_session*) result='{{"sessionId":"s1"}}' ;;
     *enqueue_job*) result='{{"jobId":"job123"}}' ;;
-    *get_job_details*) result='{{"state":"RUNNING","stage":"OPTIMIZATION"}}' ;;
+    *get_job_details*) result='{{"state":"RUNNING"}}' ;;
     *download_job_output_to_local_file*)
       downloads=$((downloads+1)); echo "$downloads" > '{count}'
       result='{{"isError":true,"content":[{{"type":"text","text":"The job hasnt started yet"}}]}}' ;;
@@ -3008,6 +3021,12 @@ done
     #[cfg(unix)]
     #[tokio::test]
     async fn a_timeout_while_cancel_job_is_awaited_returns_the_board_of_the_bound() {
+        let Some(log) = rerun_with_log(
+            "a_timeout_while_cancel_job_is_awaited_returns_the_board_of_the_bound",
+            "",
+        ) else {
+            return;
+        };
         let temp = tempfile::tempdir().unwrap();
         let dsn = temp.path().join("board.dsn");
         let temporary = temp.path().join("board.ses.tmp");
@@ -3028,8 +3047,8 @@ while read -r line; do
     *enqueue_job*) result='{{"jobId":"job123"}}' ;;
     *get_job_details*)
       polled=$((polled+1))
-      if [ "$polled" -eq 1 ]; then result='{{"state":"RUNNING"}}'
-      else result='{{"state":"RUNNING","stage":"OPTIMIZATION"}}'; fi ;;
+      if [ "$polled" -eq 2 ]; then printf '%s' "{optimizer_started}" >> '{log}'; fi
+      result='{{"state":"RUNNING"}}' ;;
     *download_job_output_to_local_file*)
       echo download >> '{calls}'
       downloaded=$((downloaded+1))
@@ -3044,6 +3063,8 @@ done
                 tools = conforming_tools_list(),
                 calls = calls.display(),
                 output = temporary.display(),
+                log = log.display(),
+                optimizer_started = OPTIMIZER_STARTED,
             ),
         )
         .unwrap();
@@ -5726,7 +5747,7 @@ done
     }
 
     #[test]
-    fn optimizer_stage_is_seen_in_the_log_or_the_job_stage() {
+    fn optimizer_stage_is_seen_in_the_log() {
         let mut progress = JobProgress::new("a3aa32eb");
         assert!(!progress.is_optimizing());
         progress.activity = Some("pass 18: 0 unrouted, 218 violations".into());
@@ -5735,10 +5756,6 @@ done
         assert!(progress.is_optimizing());
         progress.activity = Some("optimizer pass 2: score 73.70 -> 84.26 (improved)".into());
         assert!(progress.is_optimizing());
-
-        assert!(stage_is_optimizing(&json!({ "stage": "OPTIMIZATION" })));
-        assert!(!stage_is_optimizing(&json!({ "stage": "ROUTING" })));
-        assert!(!stage_is_optimizing(&json!({})));
     }
 
     /// Appends `text` to the log at `path`, as Freerouting does.
