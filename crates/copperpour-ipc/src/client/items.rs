@@ -1,6 +1,7 @@
 //! Board item queries and create/update/delete operations.
 
 use super::*;
+use std::collections::BTreeMap;
 
 /// What one per-item result of `CreateItems` says: KiCad's status code, and
 /// whether the item counts as created.
@@ -160,9 +161,22 @@ impl KiCadIpcClient {
         &self,
         document: kiapi::common::types::DocumentSpecifier,
     ) -> Result<IpcEffectiveRoutingRules> {
+        let mut rules = IpcEffectiveRoutingRules::new();
+        for (net, class) in self.get_effective_net_classes_in(document)? {
+            rules.insert(net, routing_rules(&class));
+        }
+        Ok(rules)
+    }
+
+    /// The effective (merged) net class of each named net of `document`, as
+    /// KiCad gives it.
+    pub fn get_effective_net_classes_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+    ) -> Result<BTreeMap<String, kiapi::common::project::NetClass>> {
         let nets = self.get_nets_in(document)?;
         if nets.is_empty() {
-            return Ok(IpcEffectiveRoutingRules::new());
+            return Ok(BTreeMap::new());
         }
         let command = kiapi::board::commands::GetNetClassForNets {
             net: nets
@@ -173,59 +187,22 @@ impl KiCadIpcClient {
                 })
                 .collect(),
         };
-        let response = unpack_required::<kiapi::board::commands::NetClassForNetsResponse>(
+        let mut response = unpack_required::<kiapi::board::commands::NetClassForNetsResponse>(
             self.send_command(&command, "kiapi.board.commands.GetNetClassForNets")?,
             "GetNetClassForNets",
         )?;
 
-        let mut rules = IpcEffectiveRoutingRules::new();
+        let mut classes = BTreeMap::new();
         for net in nets.into_iter().filter(|net| !net.name.is_empty()) {
-            let class = response.classes.get(&net.name).with_context(|| {
+            let class = response.classes.remove(&net.name).with_context(|| {
                 format!(
                     "KiCad returned no effective netclass for net '{}'",
                     net.name
                 )
             })?;
-            let board = class.board.as_ref();
-            let via_stack = board.and_then(|settings| settings.via_stack.as_ref());
-            let via_diameter_mm = via_stack.and_then(|stack| {
-                stack
-                    .copper_layers
-                    .iter()
-                    .filter_map(|layer| layer.size.as_ref())
-                    .map(|size| nm_to_mm(size.x_nm.max(size.y_nm)))
-                    .filter(|diameter| *diameter > 0.0)
-                    .reduce(f64::max)
-            });
-            let via_drill_mm = via_stack
-                .and_then(|stack| stack.drill.as_ref())
-                .and_then(|drill| drill.diameter.as_ref())
-                .map(|diameter| nm_to_mm(diameter.x_nm.max(diameter.y_nm)))
-                .filter(|diameter| *diameter > 0.0);
-            let class_name = if class.name.is_empty() {
-                class.constituents.join("+")
-            } else {
-                class.name.clone()
-            };
-            rules.insert(
-                net.name,
-                IpcRoutingRules {
-                    class_name,
-                    constituents: class.constituents.clone(),
-                    track_width_mm: board
-                        .and_then(|settings| settings.track_width.as_ref())
-                        .map(|distance| nm_to_mm(distance.value_nm))
-                        .filter(|value| *value > 0.0),
-                    clearance_mm: board
-                        .and_then(|settings| settings.clearance.as_ref())
-                        .map(|distance| nm_to_mm(distance.value_nm))
-                        .filter(|value| *value >= 0.0),
-                    via_diameter_mm,
-                    via_drill_mm,
-                },
-            );
+            classes.insert(net.name, class);
         }
-        Ok(rules)
+        Ok(classes)
     }
 
     /// The net classes of the project KiCad holds open, the Default first.
@@ -1151,6 +1128,46 @@ impl KiCadIpcClient {
                 _ => Err(error.context(format!("KiCad did not list the board's {key}"))),
             },
         }
+    }
+}
+
+/// The sizes a router needs of a net class; one KiCad leaves out or gives as
+/// zero is `None`.
+fn routing_rules(class: &kiapi::common::project::NetClass) -> IpcRoutingRules {
+    let board = class.board.as_ref();
+    let via_stack = board.and_then(|settings| settings.via_stack.as_ref());
+    let via_diameter_mm = via_stack.and_then(|stack| {
+        stack
+            .copper_layers
+            .iter()
+            .filter_map(|layer| layer.size.as_ref())
+            .map(|size| nm_to_mm(size.x_nm.max(size.y_nm)))
+            .filter(|diameter| *diameter > 0.0)
+            .reduce(f64::max)
+    });
+    let via_drill_mm = via_stack
+        .and_then(|stack| stack.drill.as_ref())
+        .and_then(|drill| drill.diameter.as_ref())
+        .map(|diameter| nm_to_mm(diameter.x_nm.max(diameter.y_nm)))
+        .filter(|diameter| *diameter > 0.0);
+    let class_name = if class.name.is_empty() {
+        class.constituents.join("+")
+    } else {
+        class.name.clone()
+    };
+    IpcRoutingRules {
+        class_name,
+        constituents: class.constituents.clone(),
+        track_width_mm: board
+            .and_then(|settings| settings.track_width.as_ref())
+            .map(|distance| nm_to_mm(distance.value_nm))
+            .filter(|value| *value > 0.0),
+        clearance_mm: board
+            .and_then(|settings| settings.clearance.as_ref())
+            .map(|distance| nm_to_mm(distance.value_nm))
+            .filter(|value| *value >= 0.0),
+        via_diameter_mm,
+        via_drill_mm,
     }
 }
 

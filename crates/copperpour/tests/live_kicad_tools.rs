@@ -3553,6 +3553,32 @@ fn copper_batch(board: &std::path::Path, cells: usize) -> Value {
     json!({ "board": board, "tracks": tracks, "vias": vias, "dry_run": true })
 }
 
+/// Press Undo once; the board must read back as `before`.
+fn undo_to(socket: &str, before: &str, text: impl Fn() -> String) {
+    let undo = kicad_command(
+        socket,
+        &kiapi::common::commands::RunAction {
+            action: "common.Interactive.undo".into(),
+        },
+        "kiapi.common.commands.RunAction",
+    );
+    let undo =
+        kiapi::common::commands::RunActionResponse::decode(undo.message.unwrap().value.as_slice())
+            .unwrap();
+    assert_eq!(
+        undo.status,
+        kiapi::common::commands::RunActionStatus::RasOk as i32
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while text() != before {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "one Undo did not restore the board's exact text"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// A router's whole result goes in as one `apply_copper` batch. On an unedited
 /// board KiCad writes the same text twice; the batch is created and read back
 /// within the IPC time limit, and one Undo restores that text exactly. The dry
@@ -3599,32 +3625,67 @@ fn a_whole_routing_result_applies_and_undoes_as_one_step() {
         assert_eq!(applied["via_count"], cells);
         assert_ne!(text(), before, "the batch is not on the board");
 
-        let undo = kicad_command(
-            &socket,
-            &kiapi::common::commands::RunAction {
-                action: "common.Interactive.undo".into(),
-            },
-            "kiapi.common.commands.RunAction",
-        );
-        let undo = kiapi::common::commands::RunActionResponse::decode(
-            undo.message.unwrap().value.as_slice(),
-        )
-        .unwrap();
-        assert_eq!(
-            undo.status,
-            kiapi::common::commands::RunActionStatus::RasOk as i32
-        );
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while text() != before {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "one Undo did not restore the board's exact text"
-            );
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        undo_to(&socket, &before, text);
         eprintln!(
             "LIVE PASS: {items} items: dry run with DRC {checked:.1?}, apply {applying:.1?}, \
              one Undo restored the board"
         );
     }
+}
+
+/// A board routed outside KiCad goes in as one step: the new copper of the file
+/// is planned, applied by its revision and undone, and a plan made before the
+/// board changed is refused.
+#[test]
+#[ignore = "requires a running KiCad GUI with a disposable live_ipc.kicad_pcb open"]
+fn a_board_routed_elsewhere_is_imported_and_undone_as_one_step() {
+    let board = std::path::PathBuf::from(
+        test_env("LIVE_KICAD_BOARD").expect("COPPERPOUR_LIVE_KICAD_BOARD is required"),
+    );
+    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let ipc = KiCadIpcClient::new(&socket);
+    let document = ipc.find_open_board(&board).unwrap();
+    let text = || ipc.save_document_to_string_in(document.clone()).unwrap();
+    let before = text();
+    let dir = tempfile::tempdir().unwrap();
+    let routed = dir.path().join("routed.kicad_pcb");
+    // KiCad's own text, as it saves it: the fixture is in KiCad 9's format.
+    let kept = before.trim_end().strip_suffix(')').unwrap();
+    std::fs::write(
+        &routed,
+        format!(
+            "{kept}\t(segment (start 60 82) (end 61 82) (width 0.25) (layer \"F.Cu\") (net \"SIG1\"))\n\
+             \t(via (at 61 82) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net \"SIG1\"))\n)\n"
+        ),
+    )
+    .unwrap();
+
+    let mut mcp = McpProcess::spawn(&socket);
+    for toolset in ["pcb_copper", "autorouting"] {
+        mcp.tool("load_toolset", json!({ "name": toolset }));
+    }
+    let import = json!({ "board": board, "routed_board_path": routed });
+    let plan = tool_body(&mcp.tool("plan_routed_board_import", import));
+    assert_eq!(plan["track_count"], 1, "{plan:#}");
+    assert_eq!(plan["via_count"], 1, "{plan:#}");
+    assert_eq!(plan["drc"]["new_error_count"], 0, "{plan:#}");
+    assert_eq!(plan["nets"][0]["status"], "open", "{plan:#}");
+    assert_eq!(text(), before, "the plan changed the board");
+
+    let apply = json!({
+        "board": board, "dry_run": false, "expected_plan_revision": plan["plan_revision"]
+    });
+    let applied = tool_body(&mcp.tool("apply_copper", apply.clone()));
+    assert_eq!(applied["track_count"], 1, "{applied:#}");
+    assert_ne!(text(), before, "the copper is not on the board");
+    let stale = mcp.request(
+        "tools/call",
+        json!({ "name": "apply_copper", "arguments": apply }),
+    );
+    assert_eq!(
+        tool_body(&stale["result"])["error"]["kind"],
+        "stale_target",
+        "{stale}"
+    );
+    undo_to(&socket, &before, text);
 }

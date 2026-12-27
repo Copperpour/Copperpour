@@ -345,6 +345,7 @@ mod tests {
                     "export_specctra_dsn",
                     "plan_specctra_ses_import",
                     "apply_specctra_ses",
+                    "plan_routed_board_import",
                 ],
             ),
             #[cfg(feature = "freerouting")]
