@@ -1092,7 +1092,7 @@ async fn library_symbol_graphic_text_is_measured_in_page_fit() {
     fs::write(&pen_sheet, hidden_fields).unwrap();
     fs::write(
         pen_dir.path().join("lib_text_pen.kicad_pro"),
-        r#"{"schematic":{"drawing":{"default_line_thickness":0.3}}}"#,
+        r#"{"schematic":{"drawing":{"default_line_thickness":8}}}"#,
     )
     .unwrap();
     let body = body_of(&sheet.call(&pen_sheet).await);
@@ -1651,6 +1651,55 @@ async fn project_label_ratios_can_push_labels_across_the_frame() {
             let row = rows.iter().find(|row| row["kind"] == kind).unwrap();
             near(&row["frame_overflow_mm"][side], expected);
         }
+    }
+}
+
+// Each row was plotted by KiCad 10.0.9; see the fixture README.
+#[test]
+fn line_thickness_and_pin_symbol_size_load_as_kicad_loads_the_project() {
+    for (saved, used_mils) in [
+        (json!(3), 6.0),
+        (json!(4.998), 6.0),
+        (json!(4.999), 5.0),
+        (json!(5), 5.0),
+        (json!(8), 8.0),
+        (json!(1000), 1000.0),
+        (json!(1000.001), 1000.0),
+        (json!(1001), 6.0),
+        (json!(-6), 6.0),
+        (json!("8"), 6.0),
+    ] {
+        let plot = plot_settings(json!({"drawing": {"default_line_thickness": saved}}));
+        assert!((plot.pen - used_mils * 0.0254).abs() < 1e-9, "{saved}");
+        assert_eq!(plot.measure_pin_decorations, used_mils == 6.0, "{saved}");
+    }
+    for (saved, is_default) in [
+        (json!(-1), true),
+        (json!(0), false),
+        (json!(5), false),
+        (json!(25), true),
+        (json!(30), false),
+        (json!(1000), false),
+        (json!(1001), true),
+    ] {
+        let plot = plot_settings(json!({"drawing": {"pin_symbol_size": saved}}));
+        assert_eq!(plot.measure_pin_decorations, is_default, "{saved}");
+    }
+}
+
+#[tokio::test]
+async fn drawing_sizes_that_kicad_rejects_still_get_a_verdict() {
+    for (fixture, key, count, rejected, accepted) in [
+        (COVERAGE, "default_line_thickness", 4, [3, 1001], 5),
+        (PIN_SHAPES, "pin_symbol_size", 5, [-1, 1001], 30),
+    ] {
+        let sheet = Sheet::new(fixture).await;
+        for value in rejected {
+            sheet.set_project(json!({"drawing": {key: value}}));
+            assert_complete(&sheet.report().await, count, true);
+        }
+        sheet.set_project(json!({"drawing": {key: accepted}}));
+        assert_eq!(sheet.report().await["fits"], Value::Null, "{key}");
     }
 }
 

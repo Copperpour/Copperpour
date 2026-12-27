@@ -281,6 +281,36 @@ ink is the stroke of its pin numbers. Plotted as above with KiCad 10.0.9:
 | 1, 0.15 | 12.0343 | The sheet fits. |
 | 1, 0.3 | 11.9581 | Left overflow 0.0419. |
 
+### Drawing sizes KiCad rejects
+
+KiCad replaces a saved size outside its range with the default. Copy the sheet to an
+empty directory with a version 1 project of the same name holding only the setting, then
+plot as above with KiCad 10.0.9.
+
+`default_line_thickness` on the coverage sheet, default 6 mil, read from the no-connect's
+stroke:
+
+| Saved | Plotted stroke (mm) |
+| --- | --- |
+| 3, 4.998, −6, `"8"` | 0.1524, the same plot as 6 |
+| 4.999, 5 | 0.127 |
+| 8 | 0.2032 |
+| 1000, 1000.001 | 25.4 |
+| 1000.003, 1001 | 0.1524, the same plot as 6 |
+
+`pin_symbol_size` on the pin shapes sheet, default 25 mil:
+
+| Saved | Plot |
+| --- | --- |
+| −1, 1000.003, 1001 | the same as 25 |
+| 5, 30, 1000 | each different from 25 |
+| 0 | the same as 25; different once the pin numbers are 2.54 mm |
+
+KiCad accepts 0 and sizes the decorations as half the pin number text instead, which for
+the sheet's 1.27 mm numbers is 25 mil. For the 2.54 mm plots, set the size of all nine
+pin numbers in the sheet's `lib_symbols`; the `inverted` circle's radius is then 1.27 for
+0 and 0.635 for 25 and −1.
+
 ### Overlaps at the project's ratios
 
 `check_schematic_overlaps` and `check_placement` use the same ratios. On a fresh copy of
