@@ -2308,7 +2308,7 @@ An unknown ID returns `invalid_argument` for `template_id`.
 
 #### `apply_template`
 Instantiate a template into the current schematic.
-An unknown ID returns `invalid_argument` for `template_id`.
+An unknown ID returns `invalid_argument` for `template_id`, as does a template field whose JSON type is wrong (`components[].footprint`, `pwr_flags`, `no_connects`), before writing.
 A missing schematic returns `file_not_found`, a directory `invalid_argument` on `schematic`, and a non-UTF-8, unparseable or non-`kicad_sch` sheet `malformed_file`, before writing; an unpreparable lock directory returns `conflict`.
 A failed read of the in-memory candidate's designators returns `plan_blocked`.
 A library symbol that cannot be resolved or prepared also returns `plan_blocked`.
