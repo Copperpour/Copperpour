@@ -890,6 +890,9 @@ pub(super) enum ChildLink {
     Exact(Vec<String>),
     /// These paths besides the recorded ones, which cannot be proven stale.
     Added(Vec<String>),
+    /// No path at all: the project no longer places the file, so its whole
+    /// instance record in the file goes.
+    Dropped,
 }
 
 impl ChildLink {
@@ -905,6 +908,9 @@ impl ChildLink {
             }
             Self::Added(paths) => {
                 SchematicCommand::ensure_symbol_instance_paths(source, project_name, paths, label)
+            }
+            Self::Dropped => {
+                SchematicCommand::drop_symbol_instance_project(source, project_name, label)
             }
         }
     }
@@ -1085,10 +1091,11 @@ pub(super) fn remaining_child_links(
                 .into_iter()
                 .filter(|path| !below_deleted(path))
                 .collect();
-            if remaining.is_empty() {
-                return None;
-            }
-            let link = ChildLink::Exact(remaining);
+            let link = if remaining.is_empty() {
+                ChildLink::Dropped
+            } else {
+                ChildLink::Exact(remaining)
+            };
             let before = read_consistent(&file).ok()?;
             let (after, changed) = link
                 .prepare(

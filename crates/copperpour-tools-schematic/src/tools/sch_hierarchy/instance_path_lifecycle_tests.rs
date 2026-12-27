@@ -260,10 +260,25 @@ async fn deleting_one_placement_of_a_shared_file_unlinks_only_that_one() {
 }
 
 #[tokio::test]
-async fn deleting_the_only_placement_leaves_the_file_untouched() {
+async fn deleting_the_last_placement_of_a_shared_file_drops_its_record() {
+    let (tmp, root) = project();
+    let shared = tmp.path().join("shared.kicad_sch");
+    for name in ["Shared A", "Shared B"] {
+        let (failed, body) = served(
+            "delete_sheet",
+            json!({"schematic": root.display().to_string(), "sheet_name": name}),
+        )
+        .await;
+        assert!(!failed, "{body}");
+    }
+
+    assert_eq!(recorded(&shared), vec![("R2".to_owned(), Vec::new())]);
+}
+
+#[tokio::test]
+async fn deleting_the_only_placement_drops_its_record_from_the_file() {
     let (tmp, root) = project();
     let child = tmp.path().join("child.kicad_sch");
-    let before = std::fs::read(&child).unwrap();
 
     let (failed, body) = served(
         "delete_sheet",
@@ -272,8 +287,8 @@ async fn deleting_the_only_placement_leaves_the_file_untouched() {
     .await;
     assert!(!failed, "{body}");
 
-    assert_eq!(std::fs::read(&child).unwrap(), before);
-    assert_eq!(body["unlinked_symbol_instances"], json!(0));
+    assert!(recorded(&child).iter().all(|(_, paths)| paths.is_empty()));
+    assert!(body["unlinked_symbol_instances"].as_u64().unwrap() > 0);
 }
 
 #[tokio::test]

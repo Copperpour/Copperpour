@@ -367,6 +367,24 @@ impl SchematicCommand {
         Self::repair_symbol_instances(source, project_name, paths, &[], label)
     }
 
+    /// Remove every instance record `project_name` holds on a placed symbol,
+    /// its whole `(project …)` block, for when the project no longer places
+    /// the file at all. Returns `None` when no symbol changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the source cannot be parsed.
+    pub fn drop_symbol_instance_project(
+        source: &str,
+        project_name: &str,
+        label: impl Into<String>,
+    ) -> Result<Option<Self>, SexpError> {
+        Self::patch_placed_symbols(source, label, |symbol, _node, _reference, _unit| {
+            let replacement = remove_instance_projects(symbol, &[project_name.to_owned()])?;
+            Ok((replacement != symbol).then_some(replacement))
+        })
+    }
+
     /// Make every placed symbol record exactly `paths` under `project_name`,
     /// as [`Self::set_symbol_instance_paths`] does, and remove the instances
     /// of every project `dropped` names, its whole `(project …)` block. A
