@@ -783,7 +783,7 @@ fixed at startup, `tools.listChanged` is `false`, and `load_toolset`,
 `unload_toolset`, and `get_active_toolsets` are omitted (`auto_load_toolsets`,
 `eager_toolsets`, and the automatic full list for Claude Desktop apply to
 `2025-06-18` only). With nothing configured, `2026-07-28` clients receive the
-full catalogue (about 506 KB, roughly 127,000 tokens for a client that loads
+full catalogue (about 534 KB, roughly 134,000 tokens for a client that loads
 every tool definition up front; clients that defer tool definitions do not pay
 that cost). Setting `startup_tools` narrows the list to the starter kit plus
 the named tools or toolsets; unlisted tools are then found with `find_tools`
@@ -840,8 +840,8 @@ To make missing tools available when `startup_tools` is set:
    active server config (see
    [Startup tool list](CONFIGURATION.md#startup-tool-list)) and restart the
    server. Each tool keeps its own approval prompt in Claude Code.
-2. Or remove `startup_tools` to restore the full catalogue (about 506 KB,
-   roughly 127,000 tokens for a client that loads every tool definition up
+2. Or remove `startup_tools` to restore the full catalogue (about 534 KB,
+   roughly 134,000 tokens for a client that loads every tool definition up
    front), or set `call_tool_allow_writes = true` (one approval of `call_tool`
    then covers every tool), and restart the server.
 3. Or set `MCP_PROTOCOL_NEGOTIATION=legacy` in Claude Code's environment to
@@ -887,10 +887,10 @@ callable tools, the fix is to make the *first* listing complete:
 ```
 
 in `copperpour.toml` in the working directory, or a `settings.json` beside the binary. Every toolset is then loaded at
-startup, so `tools/list` carries all 339 tools from the first call.
+startup, so `tools/list` carries all 345 tools from the first call.
 
 It is off by default because it costs what the router exists to save: roughly
-127,000 tokens (~506 KB) per listing instead of ~4,600 (~18 KB). Turn it on only
+134,000 tokens (~534 KB) per listing instead of ~4,600 (~18 KB). Turn it on only
 if your client needs it.
 
 Note that `auto_load_toolsets` does **not** solve this. It loads a toolset when
@@ -1041,13 +1041,13 @@ persistently across restarts.
 
 Unlike VS Code Copilot ([#325](https://github.com/mixelpixx/Konnect/issues/325)),
 no client-side tool cap has been observed, so `eager_toolsets = true` fully
-resolves it: the first listing carries the whole catalog (all 339 tools) and
+resolves it: the first listing carries the whole catalog (all 345 tools) and
 every tool resolves with no further loading. Prefer
 `settings.json` beside the binary — a harness-spawned server may run with a
 redirected environment that never sees a user-profile config file. Then
 restart the Muse session: Muse does not respawn a running MCP server, so the
-setting takes effect on the next session start. Cost is the usual ~127,000
-tokens (~506 KB) per listing instead of ~4,600 (~18 KB).
+setting takes effect on the next session start. Cost is the usual ~134,000
+tokens (~534 KB) per listing instead of ~4,600 (~18 KB).
 
 ## Plugin doesn't appear in KiCad
 

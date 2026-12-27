@@ -84,7 +84,7 @@ MCP client needs `eager_toolsets` is in
 
 On MCP `2026-07-28`, `tools/list` is fixed when the server starts, with no
 `load_toolset`. With nothing configured, Copperpour sends the full catalogue
-(about 506 KB, roughly 127,000 tokens for a client that loads every tool
+(about 534 KB, roughly 134,000 tokens for a client that loads every tool
 definition up front; clients that defer tool definitions do not pay that cost),
 and each tool keeps its own approval prompt in the client.
 
