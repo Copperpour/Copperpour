@@ -6,8 +6,8 @@ use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tools::{TopLevelSheet, invalid_arg, project_name_for};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
-    FileTransition, ItemId, SchematicCommand, commit_command, commit_file_transaction, parse_sexp,
-    prepare_command, read_consistent,
+    FileTransition, ItemId, SchematicCommand, SexpError, TransactionFailure, commit_command,
+    parse_sexp, prepare_command, read_consistent, try_commit_file_transaction,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -613,6 +613,36 @@ pub(super) fn commit_verified_sheet_mutation(
     )
 }
 
+/// A failed sheet transaction. A failure that leaves its journal behind may
+/// already have replaced some targets, so it is reported as
+/// `mutation_outcome_uncertain` with the journal to inspect. A readback
+/// mismatch, and a failure with no journal, which changed nothing, propagate
+/// as errors for dispatch to classify.
+fn transaction_failure_result(
+    failure: TransactionFailure,
+    operation: &str,
+) -> Result<CallToolResult, SexpError> {
+    match failure.journal {
+        Some(journal) if !matches!(failure.error, SexpError::ReadbackMismatch { .. }) => {
+            Ok(CallToolResult::error_kind(
+                ToolErrorKind::MutationOutcomeUncertain {
+                    operation: operation.to_owned(),
+                    path: journal.display().to_string(),
+                    reason: failure.error.to_string(),
+                },
+                format!(
+                    "{operation} persistence is uncertain: journal {} remains, so files may \
+                     already have been written. Run `copperpour transaction status` on the \
+                     project directory before retrying. {}",
+                    journal.display(),
+                    failure.error,
+                ),
+            ))
+        }
+        _ => Err(failure.error),
+    }
+}
+
 pub(super) fn commit_verified_sheet_mutation_from_base(
     path: &Path,
     before: &str,
@@ -644,7 +674,9 @@ pub(super) fn commit_verified_sheet_mutation_from_base(
     } else {
         let mut transitions = vec![FileTransition::replace(path, before.to_owned(), prepared)];
         transitions.extend(children);
-        commit_file_transaction(parent_dir(path), transitions)?;
+        if let Err(failure) = try_commit_file_transaction(parent_dir(path), transitions) {
+            return Ok(Some(transaction_failure_result(failure, operation)?));
+        }
     }
     let committed = match cse::Schematic::load(path) {
         Ok(schematic) => schematic,
@@ -1114,4 +1146,61 @@ pub(super) fn remaining_child_links(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod transaction_failure_tests {
+    use super::*;
+    use crate::mcp::protocol::ToolContent;
+
+    fn failure(error: SexpError, journal: Option<&str>) -> TransactionFailure {
+        TransactionFailure {
+            error,
+            journal: journal.map(|path| Path::new(path).into()),
+        }
+    }
+
+    fn text_of(result: &CallToolResult) -> &str {
+        match &result.content[0] {
+            ToolContent::Text { text } => text,
+            _ => panic!("expected text content"),
+        }
+    }
+
+    #[test]
+    fn a_failure_with_a_retained_journal_names_the_journal() {
+        let io = SexpError::Io(std::io::Error::other("disk full"));
+        let result = transaction_failure_result(
+            failure(io, Some("/proj/.copperpour-journal-1.json")),
+            "delete_sheet",
+        )
+        .unwrap();
+        let text = text_of(&result);
+        assert!(text.contains("mutation_outcome_uncertain"), "{text}");
+        assert!(text.contains("/proj/.copperpour-journal-1.json"), "{text}");
+        assert!(text.contains("disk full"), "{text}");
+    }
+
+    #[test]
+    fn a_failure_without_a_journal_propagates_for_dispatch() {
+        let io = SexpError::Io(std::io::Error::other("disk full"));
+        let error = transaction_failure_result(failure(io, None), "delete_sheet").unwrap_err();
+        assert!(matches!(error, SexpError::Io(_)), "{error:?}");
+    }
+
+    #[test]
+    fn a_readback_mismatch_propagates_even_with_a_journal() {
+        let mismatch = SexpError::ReadbackMismatch {
+            path: PathBuf::from("/proj/root.kicad_sch"),
+        };
+        let error = transaction_failure_result(
+            failure(mismatch, Some("/proj/.copperpour-journal-1.json")),
+            "delete_sheet",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, SexpError::ReadbackMismatch { .. }),
+            "{error:?}"
+        );
+    }
 }
