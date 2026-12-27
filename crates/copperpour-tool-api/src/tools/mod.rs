@@ -3182,6 +3182,7 @@ pub fn ensure_root_uuid(sch: &mut copperpour_schematic_editor::Schematic) -> Str
 ///
 /// Unit-aware: a multi-unit library symbol superimposes every unit's pins on
 /// one placement, so an instance of unit 1 must not report unit 2's pins (#35).
+/// The same goes for the pins of a body style the instance does not draw.
 pub fn placed_pins(
     tree: &copperpour_sexp::SexpNode,
 ) -> Vec<(
@@ -3244,7 +3245,8 @@ fn placed_symbols_with_pins(
     resolve_alternates: bool,
 ) -> Vec<(copperpour_sexp::schematic::SymbolInstance, Option<UnitPins>)> {
     use copperpour_sexp::schematic::{
-        extract_lib_pins_for_unit, extract_placed_pins, find_lib_symbol, symbol_instance,
+        extract_lib_pins_for_unit_and_body_style, extract_placed_pins, find_lib_symbol,
+        symbol_instance,
     };
     let lib_syms = tree
         .find("lib_symbols")
@@ -3262,7 +3264,7 @@ fn placed_symbols_with_pins(
                 let pins = if resolve_alternates {
                     extract_placed_pins(node, sym, inst.unit)
                 } else {
-                    extract_lib_pins_for_unit(sym, inst.unit)
+                    extract_lib_pins_for_unit_and_body_style(sym, inst.unit, inst.body_style)
                 };
                 pins.into_iter().map(|p| (p, t)).collect()
             });
@@ -3741,8 +3743,8 @@ pub fn add_pin_midwire_junctions(
 ) -> anyhow::Result<Vec<(f64, f64)>> {
     use copperpour_sexp::geometry::{point_on_segment, points_coincident};
     use copperpour_sexp::schematic::{
-        extract_junctions, extract_lib_pins_for_unit, extract_symbol_instances, extract_wires,
-        find_lib_symbol, pin_endpoint, read_schematic,
+        extract_junctions, extract_lib_pins_for_unit_and_body_style, extract_symbol_instances,
+        extract_wires, find_lib_symbol, pin_endpoint, read_schematic,
     };
     let tol = 0.01;
     let (_, tree) = read_schematic(sch_path)?;
@@ -3764,9 +3766,9 @@ pub fn add_pin_midwire_junctions(
             continue;
         };
         let t = inst.pin_transform();
-        // Unit-aware for the same reason as all_pin_endpoints: this one writes
-        // to the user's file, so a phantom-pin junction is a real defect.
-        for pin in extract_lib_pins_for_unit(sym, inst.unit) {
+        // Only drawn pins, for the same reason as all_pin_endpoints: this one
+        // writes to the user's file, so a phantom-pin junction is a real defect.
+        for pin in extract_lib_pins_for_unit_and_body_style(sym, inst.unit, inst.body_style) {
             let (px, py) = pin_endpoint(&pin, t);
             let mid_wire = wires.iter().any(|w| {
                 point_on_segment(px, py, w.x1, w.y1, w.x2, w.y2, tol)

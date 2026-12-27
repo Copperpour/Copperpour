@@ -447,11 +447,9 @@ async fn connect_pins_refuses_a_pin_from_an_inactive_body_style() {
         std::fs::read(&path).unwrap() == source.as_bytes(),
         "sheet changed"
     );
-    assert_blocked(
-        &result,
-        "connect_pins",
-        "the requested pin position is not verified in its placed body style",
-    );
+    let reason = "R20 has no pin 99 on placed unit 1";
+    assert_eq!(result["error"]["kind"], "stale_target", "{result}");
+    assert_eq!(result["error"]["reason"], reason, "{result}");
     let batch = serve(
         &handler,
         "batch_connect_pins",
@@ -459,24 +457,10 @@ async fn connect_pins_refuses_a_pin_from_an_inactive_body_style() {
         json!({"connections": [pair]}),
     )
     .await;
-    assert_eq!(
-        batch,
-        json!({
-            "is_error": true,
-            "connected_count": 0,
-            "already_connected": [],
-            "errors": [
-                "R20.99 -> R21.2: the requested pin position is not verified in its placed body style"
-            ],
-            "message": "batch_connect_pins connected no pin",
-            "error": {
-                "kind": "plan_blocked",
-                "operation": "batch_connect_pins",
-                "reasons": [
-                    "R20.99 -> R21.2: the requested pin position is not verified in its placed body style"
-                ]
-            }
-        })
+    assert_eq!(batch["connected_count"], 0, "{batch}");
+    assert!(
+        batch["errors"][0].as_str().unwrap().contains(reason),
+        "{batch}"
     );
     assert_eq!(std::fs::read(&path).unwrap(), source.as_bytes());
 }

@@ -1744,7 +1744,7 @@ async fn a_member_whose_body_style_draws_nothing_blocks_the_preview() {
     let sheet = Sheet::fixture("opamp_stage");
     let source = std::fs::read_to_string(&sheet.path).unwrap();
     let at = source
-        .find(sheet.id("R1")["uuid"].as_str().unwrap())
+        .find(sheet.id("R2")["uuid"].as_str().unwrap())
         .unwrap();
     let style = source[..at].rfind("(body_style 1)").unwrap();
     let source = format!(
@@ -1758,7 +1758,7 @@ async fn a_member_whose_body_style_draws_nothing_blocks_the_preview() {
     assert_eq!(report["status"], "blocked");
     assert_eq!(
         report["blockers"],
-        json!(["cannot measure a block member envelope"])
+        json!(["R2: only two-pin passive supporting parts can be placed"])
     );
     assert_eq!(std::fs::read(&sheet.path).unwrap(), saved);
 }

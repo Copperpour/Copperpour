@@ -7,7 +7,7 @@ use crate::tools::{
     symbol_pins::TILDE_IS_TEXT,
 };
 use copperpour_sexp::SexpNode;
-use copperpour_sexp::schematic::{lib_pin_nodes_for_body_style, lib_pin_nodes_for_unit};
+use copperpour_sexp::schematic::lib_pin_nodes_for_body_style;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -657,15 +657,9 @@ fn active_pin_values<'a>(
     version: u32,
 ) -> PinValues<'a> {
     let mut values = PinValues::new();
-    // SCH_SYMBOL::UpdatePins treats a placed body style of zero as all styles.
-    let pins = if body_style == 0 {
-        lib_pin_nodes_for_unit(library, unit)
-    } else {
-        lib_pin_nodes_for_body_style(library, unit, body_style)
-    };
     // Distinguish repeated pad numbers at separate contacts. Coincident repeats
     // still keep their saved order as a conservative fallback.
-    for pin in pins {
+    for pin in lib_pin_nodes_for_body_style(library, unit, body_style) {
         let number = pin.find_str("number").unwrap_or_default();
         let at = pin.find("at");
         let key = (number, [1, 2].map(|i| at?.get(i)?.as_str()));

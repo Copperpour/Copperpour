@@ -322,7 +322,8 @@ async fn pin_contact_answers_are_unchanged() {
     }
 }
 
-/// Pins come from the placed unit and body style only, as before.
+/// Pins come from the placed unit and body style only. U4, a 74LS00, and
+/// the mixer's IC1 have two styles and listed each pin twice until #2013.
 #[tokio::test]
 async fn unit_and_body_style_pin_answers_are_unchanged() {
     assert_eq!(
@@ -341,14 +342,7 @@ async fn unit_and_body_style_pin_answers_are_unchanged() {
     );
     assert_eq!(
         component_nets(PIN_NET_NAMES, "U4").await,
-        nets(&[
-            ("1", None),
-            ("2", None),
-            ("3", None),
-            ("1", None),
-            ("2", None),
-            ("3", None)
-        ])
+        nets(&[("1", None), ("2", None), ("3", None)])
     );
     let j1 = component_nets(PIN_NET_NAMES, "J1").await;
     let unnamed: Vec<_> = j1
@@ -401,9 +395,9 @@ async fn unit_and_body_style_pin_answers_are_unchanged() {
             component["pin_count"].as_u64().unwrap()
         })
         .collect();
-    assert_eq!(pin_counts, [5, 3, 8, 6, 17, 17], "{summary}");
+    assert_eq!(pin_counts, [5, 3, 8, 3, 17, 17], "{summary}");
     let names = answer("validate_component_connections", PIN_NET_NAMES).await;
-    assert_eq!(names["unconnected_count"], 55, "{names}");
+    assert_eq!(names["unconnected_count"], 58, "{names}");
     let units: Vec<_> = unconnected(&names)
         .into_iter()
         .filter(|pin| pin.starts_with('U'))
@@ -411,8 +405,8 @@ async fn unit_and_body_style_pin_answers_are_unchanged() {
     assert_eq!(
         units,
         [
-            "U3.1", "U3.2", "U3.3", "U3.4", "U3.5", "U3.6", "U3.7", "U1.2", "U1.3", "U1.5", "U2.1",
-            "U2.2"
+            "U3.1", "U3.2", "U3.3", "U3.4", "U3.5", "U3.6", "U3.7", "U1.2", "U1.3", "U1.5", "U4.1",
+            "U4.2", "U4.3", "U2.1", "U2.2"
         ],
         "{names}"
     );
@@ -425,7 +419,7 @@ async fn unit_and_body_style_pin_answers_are_unchanged() {
         .filter(|component| component["reference"] == "IC1")
         .map(|component| component["pin_count"].as_u64().unwrap())
         .collect();
-    assert_eq!(amplifiers, [10, 10], "{mixer}");
+    assert_eq!(amplifiers, [5, 5], "{mixer}");
     let power = answer("validate_component_connections", POWER_ORIENTATION).await;
     assert_eq!(power["unconnected_count"], 21, "{power}");
 }
