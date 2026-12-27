@@ -35,6 +35,7 @@ pub(crate) use no_connect_carry::{
     plan_no_connect_carry_for_replacement,
 };
 pub(super) use pin_contact::contact_instance_paths;
+pub use power::handle_add_power_symbol;
 pub(super) use power::library_power_clearance_reason;
 pub(crate) use power::{handle_batch_add_power_symbol, select_power_symbol_rotation};
 pub(crate) use routing::{PinRoute, route_between_pins, route_blocked};
@@ -53,11 +54,10 @@ use labels::{
     handle_add_net_label, handle_batch_rotate_labels, handle_delete_net_label,
     handle_move_labels_by_offset, handle_rotate_label,
 };
+pub use no_connects::handle_batch_add_no_connect;
 use no_connects::{
-    handle_add_no_connect, handle_batch_add_no_connect, handle_batch_delete_no_connect,
-    handle_delete_no_connect,
+    handle_add_no_connect, handle_batch_delete_no_connect, handle_delete_no_connect,
 };
-use power::handle_add_power_symbol;
 use wires::{
     handle_add_junction, handle_add_wire, handle_batch_add_junction, handle_batch_add_wire,
     handle_batch_delete_wire, handle_delete_wire, handle_split_wire_at_point,

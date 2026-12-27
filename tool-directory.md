@@ -2320,6 +2320,9 @@ Wires resolvable connection-map entries; `net_mappings` re-binds template nets.
 Inspect saved `connections_made`, `connections_unresolved`, `unconnected_pins` and `joined_existing_nets`.
 Placement and each net are separate writes.
 The deprecated `connections_to_wire` is the mapped guide, not outstanding work.
+A component's `footprint` is copied onto its placed symbol.
+`pwr_flags` lists rails that get a `PWR_FLAG` on one connected pin, reported in `power_flags_placed` and `power_flags_unresolved`.
+`no_connects` lists pins that get a no-connect flag after wiring and are reported in `no_connects_placed` and `no_connects_unresolved`.
 
 #### `list_template_categories`
 List all available template categories and the number of templates in each.
