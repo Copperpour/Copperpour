@@ -798,7 +798,7 @@ async fn handle_apply_template(
                     &placed,
                     &wiring,
                     None,
-                    &[],
+                    None,
                     &not_attempted,
                     area.as_ref().err().copied(),
                 );
@@ -825,7 +825,7 @@ async fn handle_apply_template(
                     &placed,
                     &wiring,
                     Some((&power_flags_placed, &power_flags_unresolved)),
-                    &redundant_flags,
+                    Some(&redundant_flags),
                     &[],
                     area.as_ref().err().copied(),
                 );
@@ -996,7 +996,7 @@ fn uncertain_marker_context(
     placed: &[serde_json::Value],
     wiring: &TemplateWiring,
     power_flags: Option<(&[serde_json::Value], &[serde_json::Value])>,
-    redundant_power_flags: &[serde_json::Value],
+    redundant_power_flags: Option<&[serde_json::Value]>,
     no_connects_not_attempted: &[&str],
     area_error: Option<&str>,
 ) -> serde_json::Value {
@@ -1007,12 +1007,14 @@ fn uncertain_marker_context(
         "connections_unresolved": wiring.unresolved,
         "unconnected_pins": wiring.unconnected,
         "joined_existing_nets": wiring.joined_existing,
-        "redundant_power_flags": redundant_power_flags,
         "markers_not_attempted": {
             "power_flags": [],
             "no_connects": no_connects_not_attempted,
         },
     });
+    if let Some(redundant) = redundant_power_flags {
+        context["redundant_power_flags"] = json!(redundant);
+    }
     if let Some((placed_flags, unresolved_flags)) = power_flags {
         context["power_flags_placed"] = json!(placed_flags);
         context["power_flags_unresolved"] = json!(unresolved_flags);
@@ -4279,6 +4281,18 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        std::fs::write(
+            user_templates_dir().unwrap().join("no_output.json"),
+            serde_json::to_vec_pretty(&json!({
+                "id": "test_no_output",
+                "components": [
+                    {"ref_prefix": "R", "lib_id": "Device:R", "value": "10k"}
+                ],
+                "connections": [{"from": "R1.1", "to_net": "VCC_3V3"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         async fn apply(schematic: &Path, id: &str, x: f64, ref_start: usize) -> serde_json::Value {
             let result = handle_apply_template(
                 &json!({
@@ -4313,6 +4327,12 @@ mod tests {
             }]),
             "{second}"
         );
+        let third = apply(&schematic, "test_no_output", 261.62, 120).await;
+        assert_eq!(
+            third["redundant_power_flags"],
+            json!([]),
+            "a later template without a power output reports no redundant flag: {third}"
+        );
         let (_, tree) = copperpour_sexp::schematic::read_schematic(&schematic).unwrap();
         let instances = copperpour_sexp::schematic::extract_symbol_instances(&tree);
         assert!(
@@ -4320,6 +4340,46 @@ mod tests {
                 .iter()
                 .any(|instance| instance.reference == flag_reference),
             "the redundant PWR_FLAG stays on the sheet for the caller to delete"
+        );
+    }
+
+    #[test]
+    fn uncertain_marker_context_omits_redundant_flags_before_check() {
+        let wiring = TemplateWiring {
+            made: Vec::new(),
+            unresolved: Vec::new(),
+            unconnected: vec!["R100.1".to_string()],
+            joined_existing: Vec::new(),
+        };
+        let context = uncertain_marker_context(
+            "test_uncertain",
+            &[],
+            &wiring,
+            None,
+            None,
+            &["R100.1"],
+            None,
+        );
+        let result = uncertain_power_flag_result(
+            Path::new("test.kicad_sch"),
+            "VCC_3V3",
+            "R100.2",
+            "the write may have landed",
+            &[],
+            &[],
+            &[],
+        );
+        let merged = merge_uncertain_fields(result, context);
+        let body: serde_json::Value =
+            serde_json::from_str(&crate::tools::sch_batch::error_text(&merged)).unwrap();
+        assert!(merged.is_error, "{body}");
+        assert_eq!(
+            body["error"]["kind"], "mutation_outcome_uncertain",
+            "{body}"
+        );
+        assert!(
+            body.get("redundant_power_flags").is_none(),
+            "the check did not run before the PWR_FLAG write: {body}"
         );
     }
 
@@ -4341,7 +4401,7 @@ mod tests {
             &placed,
             &wiring,
             Some((&flags_placed, &flags_unresolved)),
-            &redundant,
+            Some(&redundant),
             &[],
             Some("unsupported_paper_size"),
         );

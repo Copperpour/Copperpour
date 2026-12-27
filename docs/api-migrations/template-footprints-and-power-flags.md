@@ -29,4 +29,5 @@ unresolved entry. That result keeps the completed work (`components_placed`,
 connections, and marker results), names the uncertain target in
 `uncertain_target` (`kind`, `net` and `pin`, or `pins`), and lists markers it
 did not attempt in `markers_not_attempted`. The context also keeps
-`redundant_power_flags` when the check ran before the uncertain write.
+`redundant_power_flags` when the check ran before the uncertain write; it
+omits the field when the check did not run.
