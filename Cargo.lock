@@ -422,6 +422,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.101.0",
  "winreg",
 ]
 

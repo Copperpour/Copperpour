@@ -47,6 +47,7 @@ const text = {
   copy_blocked: "Press Ctrl+C or Cmd+C to copy",
   unsaved: "Unsaved changes",
   saved: "Changes saved.",
+  restored: "The settings file was missing, so Copperpour restored it from its backup.",
   discard_question: "Discard your unsaved changes?",
   ended: "Settings closed. You can close this tab.",
   ended_steps: "Settings closed. Finish the steps below, then close this tab.",
@@ -105,7 +106,7 @@ async function watchSession() {
 
 window.addEventListener("pagehide", () => events.abort());
 
-function show(element, text, error) {
+function show(element, text, error = false) {
   element.textContent = text;
   element.toggleAttribute("data-error", error);
 }
@@ -248,7 +249,7 @@ request("GET").then(state => {
   form.hidden = false;
   footer.hidden = false;
   syncControls();
-  show(status, "");
+  show(status, state.restored ? text.restored : "");
   detect();
 }).catch(error => show(status, error.message, true));
 
