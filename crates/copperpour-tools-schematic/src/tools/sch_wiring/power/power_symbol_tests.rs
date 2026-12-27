@@ -1087,3 +1087,27 @@ async fn power_and_label_writers_report_newly_merged_nets_only() {
         "{batch_pwr_short}"
     );
 }
+
+/// The new symbol gets body style 1, whatever style the reused one shows.
+#[test]
+fn a_power_symbol_is_reused_for_its_pin_role_in_the_first_body_style() {
+    for (first, second, expected) in [
+        ("power_in", "power_out", ("Test:RAIL", "existing_symbol")),
+        ("power_out", "power_in", ("power:RAIL", "default")),
+    ] {
+        let style = |number, role| {
+            format!(
+                r#"(symbol "RAIL_1_{number}" (pin {role} line (at 0 0 90) (length 0) (name "") (number "1")))"#
+            )
+        };
+        let sheet = format!(
+            r##"(kicad_sch (lib_symbols (symbol "Test:RAIL" (power) {} {}))
+                (symbol (lib_id "Test:RAIL") (at 0 0 0) (unit 1) (body_style 2)
+                    (property "Reference" "#PWR01") (property "Value" "RAIL")))"##,
+            style(1, first),
+            style(2, second)
+        );
+        let (lib_id, source) = power_lib_id(None, &parse_sexp(&sheet).unwrap(), "RAIL");
+        assert_eq!((lib_id.as_str(), source), expected);
+    }
+}

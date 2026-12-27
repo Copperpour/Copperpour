@@ -19,8 +19,8 @@ use crate::tools::{
     ToolContext, ToolDef, get_path, invalid_arg, opt_str, require_f64, require_str,
 };
 use copperpour_sexp::schematic::{
-    Label, LabelKind, extract_lib_pins_for_unit, extract_symbol_instances, extract_wires,
-    find_lib_symbol, parse_at,
+    Label, LabelKind, extract_lib_pins_for_unit_and_body_style, extract_symbol_instances,
+    extract_wires, find_lib_symbol, parse_at,
 };
 use copperpour_sexp::writer::{
     apply_edits, direct_children_with_tag, find_direct_child_blocks, quote_string,
@@ -587,7 +587,7 @@ fn read_contents(content: &str, tree: &SexpNode) -> Result<SheetContents, String
         .filter(|(_, sym)| sym.find("power").is_none())
         .flat_map(|(inst, sym)| {
             let t = inst.pin_transform();
-            extract_lib_pins_for_unit(sym, inst.unit)
+            extract_lib_pins_for_unit_and_body_style(sym, inst.unit, inst.body_style)
                 .into_iter()
                 .filter(|pin| pin.hidden && pin.electrical_type == "power_in")
                 .map(move |pin| {
@@ -2410,6 +2410,18 @@ mod tests {
             message.contains("'HIDDEN' on / ") && message.contains("'SPARE' on /Child/"),
             "{message}"
         );
+    }
+
+    /// KiCad's netlist has no net `HIDDEN` then.
+    #[tokio::test]
+    async fn a_hidden_power_pin_of_another_body_style_names_no_net() {
+        let dir = hidden_power_pin();
+        let root = dir.path().join(ROOT);
+        let sheet = fixture(HIDDEN_ROOT);
+        assert_eq!(sheet.matches("(symbol \"R_HIDDEN_0_1\"").count(), 1);
+        let undrawn = sheet.replace("(symbol \"R_HIDDEN_0_1\"", "(symbol \"R_HIDDEN_0_2\"");
+        std::fs::write(&root, undrawn).unwrap();
+        body(&rename(&root, json!({ "uuid": TWO_PIN, "new_name": "HIDDEN" })).await);
     }
 
     #[tokio::test]

@@ -1053,6 +1053,12 @@ mod symbol_bounds_tests {
                 let unit = symbol_local_bounds_for_unit(library, part.unit)
                     .map(|bounds| bounds.placed(part.pin_transform()));
                 assert_eq!(symbol_bounds_for_instance(library, &part), unit);
+                let drawn = [part.body_style, 0].map(|style| {
+                    let pins = extract_lib_pins_for_unit_and_body_style(library, part.unit, style);
+                    format!("{pins:?}")
+                });
+                let all = format!("{:?}", extract_lib_pins_for_unit(library, part.unit));
+                assert_eq!(drawn, [all.clone(), all]);
             }
         }
     }
@@ -1466,9 +1472,10 @@ pub fn extract_lib_pins(sym_node: &SexpNode) -> Vec<LibPin> {
 /// for an LM2904 that reports both op-amps' pins at the same instance. This
 /// variant keeps only pins from sub-symbols where `N == 0` or `N == unit`
 /// (pins directly on the symbol node, or in sub-symbols without the `_N_M`
-/// suffix, are always kept).
+/// suffix, are always kept). It keeps every body style's pins: for a placed
+/// symbol use [`extract_lib_pins_for_unit_and_body_style`].
 pub fn extract_lib_pins_for_unit(sym_node: &SexpNode, unit: u32) -> Vec<LibPin> {
-    lib_pin_nodes_for_unit(sym_node, unit)
+    lib_pin_nodes(sym_node, unit, None)
         .into_iter()
         .filter_map(parse_lib_pin)
         .collect()
@@ -1543,17 +1550,13 @@ fn resolve_pin_nodes(
 }
 
 /// Library pin nodes for the given unit and body style, including common pins.
+/// Like `SCH_SYMBOL::UpdatePins`, a placed body style of zero takes every style.
 pub fn lib_pin_nodes_for_body_style(
     sym_node: &SexpNode,
     unit: u32,
     body_style: u32,
 ) -> Vec<&SexpNode> {
-    lib_pin_nodes(sym_node, unit, Some(body_style))
-}
-
-/// Library pin nodes for the given unit across all body styles.
-pub fn lib_pin_nodes_for_unit(sym_node: &SexpNode, unit: u32) -> Vec<&SexpNode> {
-    lib_pin_nodes(sym_node, unit, None)
+    lib_pin_nodes(sym_node, unit, (body_style != 0).then_some(body_style))
 }
 
 fn lib_pin_nodes(sym_node: &SexpNode, unit: u32, body_style: Option<u32>) -> Vec<&SexpNode> {

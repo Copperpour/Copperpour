@@ -6,8 +6,8 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::{ToolContext, get_path, require_array, require_str};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::schematic::{
-    extract_lib_pins_for_unit, extract_symbol_instances, find_lib_symbol, pin_endpoint,
-    pin_outward_direction,
+    extract_lib_pins_for_unit_and_body_style, extract_symbol_instances, find_lib_symbol,
+    pin_endpoint, pin_outward_direction,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -246,7 +246,8 @@ pub(super) fn pin_locations_for_reference(
                 instance.lib_symbol_name()
             ));
         };
-        let lib_pins = extract_lib_pins_for_unit(symbol, instance.unit);
+        let lib_pins =
+            extract_lib_pins_for_unit_and_body_style(symbol, instance.unit, instance.body_style);
         if lib_pins.is_empty()
             && let Some(parent) = symbol.find_str("extends")
         {
