@@ -37,3 +37,18 @@ normalized. KiCad writes a track's width in micrometres to six figures (`%.6g`)
 | F.Cu, (100.5, 50) to (105, 50) | 0.1524 mm | `(path F.Cu 152.4 ...)` |
 | B.Cu, (105, 50) to (105, 55) | 0.15245 mm | `(path B.Cu 152.45 ...)` |
 | B.Cu, (105, 50) to (110, 50) | 1.234567 mm | `(path B.Cu 1234.57 ...)` |
+
+`specctra_two_resistors_locked_fractional_points.kicad_pcb` is the locked board with its
+track's end and its via moved off the whole micrometre and a locked B.Cu track added, and
+saved with KiCad 10.0.9's `pcbnew` by
+`specctra_two_resistors_locked_fractional_points.generate.py`. Its
+`.native-kicad-10.dsn` is that KiCad's `ExportSpecctraDSN` output with only the `pcb` atom
+normalized. KiCad writes a position in micrometres to six figures (`%.6g`), so the
+fraction is gone from 100 mm on
+([#1998](https://github.com/Copperpour/Copperpour/issues/1998)):
+
+| Locked item | Position | KiCad's `type fix` wiring |
+|---|---|---|
+| F.Cu track | (100.5, 50) to (95.1236, 50.0476) mm | `100500 -50000  95123.6 -50047.6` |
+| B.Cu track | (95.1236, 50.0476) to (104.98765, 49.87654) mm | `95123.6 -50047.6  104988 -49876.5` |
+| Via | (95.1236, 50.0476) mm | `95123.6 -50047.6` |

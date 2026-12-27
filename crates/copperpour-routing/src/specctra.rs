@@ -316,10 +316,9 @@ impl Side {
 
 #[derive(Debug, Clone)]
 struct LockedTrackModel {
-    start_x_um: i64,
-    start_y_um: i64,
-    end_x_um: i64,
-    end_y_um: i64,
+    /// DSN axes, y up.
+    start_nm: (i64, i64),
+    end_nm: (i64, i64),
     width_nm: i64,
     layer: String,
     net: String,
@@ -327,8 +326,8 @@ struct LockedTrackModel {
 
 #[derive(Debug, Clone)]
 struct LockedViaModel {
-    x_um: i64,
-    y_um: i64,
+    /// DSN axes, y up.
+    at_nm: (i64, i64),
     diameter_um: i64,
     drill_um: i64,
     net: String,
@@ -1295,12 +1294,13 @@ fn normalize_rules(
     Ok((class_nets, net_classes))
 }
 
-fn point_um(node: &SexpNode, tag: &str) -> Result<(i64, i64)> {
+/// A board point in whole nanometres, in the DSN's axes (y up).
+fn point_nm(node: &SexpNode, tag: &str) -> Result<(i64, i64)> {
     let point = node.find(tag).with_context(|| format!("missing '{tag}'"))?;
-    let y = finite_um(point.get_f64(2), tag)?
+    let y = finite_nm(point.get_f64(2), tag)?
         .checked_neg()
         .with_context(|| format!("{tag} is outside the supported coordinate range"))?;
-    Ok((finite_um(point.get_f64(1), tag)?, y))
+    Ok((finite_nm(point.get_f64(1), tag)?, y))
 }
 
 fn finite_number(value: Option<f64>, label: &str) -> Result<f64> {

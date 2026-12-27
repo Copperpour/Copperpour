@@ -3614,6 +3614,74 @@ fn locked_tracks_keep_the_width_kicad_writes() {
     assert_eq!(fixed_widths(&export.dsn), fixed_widths(native));
 }
 
+const FRACTIONAL_POINTS: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked_fractional_points.kicad_pcb"
+);
+
+/// Locked tracks and vias are where KiCad writes them: micrometres with their fraction, to
+/// six figures (#1998).
+#[test]
+fn locked_tracks_and_vias_keep_the_positions_kicad_writes() {
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked_fractional_points.native-kicad-10.dsn"
+    );
+    // Each wire's layer and points, and each via's point.
+    let fixed_positions = |dsn: &str| {
+        let root = parse_dsn_sexp(dsn).unwrap();
+        let wiring = root.find("wiring").unwrap();
+        let atoms = |node: &SexpNode, from: usize| {
+            (from..)
+                .map_while(|index| node.get(index).and_then(SexpNode::as_str))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let wires = wiring.find_all("wire").into_iter().map(|wire| {
+            assert_eq!(wire.find_str("type"), Some("fix"));
+            let mut path = atoms(wire.find("path").unwrap(), 1);
+            path.remove(1); // width
+            path.join(" ")
+        });
+        let vias = wiring.find_all("via").into_iter().map(|via| {
+            assert_eq!(via.find_str("type"), Some("fix"));
+            format!("via {}", atoms(via, 2).join(" "))
+        });
+        // Sorted, not a set: a wire or via written twice must differ.
+        let mut fixed = wires.chain(vias).collect::<Vec<_>>();
+        fixed.sort();
+        fixed
+    };
+    let export = export_dsn(Path::new("board.kicad_pcb"), FRACTIONAL_POINTS, &rules()).unwrap();
+    let expected = [
+        "B.Cu 95123.6 -50047.6 104988 -49876.5",
+        "F.Cu 100500 -50000 95123.6 -50047.6",
+        "via 95123.6 -50047.6",
+    ];
+    assert_eq!(fixed_positions(native), expected);
+    assert_eq!(fixed_positions(&export.dsn), fixed_positions(native));
+}
+
+/// A track within one whole micrometre is exported, unless six figures write both its ends as
+/// one point (#1998).
+#[test]
+fn a_locked_track_whose_ends_are_written_as_one_point_is_refused() {
+    let export = |start: &str| {
+        let source = FRACTIONAL_POINTS.replacen("(start 100.5 50)", start, 1);
+        assert_ne!(source, FRACTIONAL_POINTS);
+        export_dsn(Path::new("board.kicad_pcb"), &source, &rules())
+    };
+    let dsn = export("(start 95.1237 50.0476)").unwrap().dsn;
+    assert!(
+        dsn.contains("(path F.Cu 250 95123.7 -50047.6 95123.6 -50047.6)"),
+        "{dsn}"
+    );
+    let error = export("(start 95.12362 50.04762)").unwrap_err();
+    assert!(
+        matches!(error.downcast_ref::<ExportRefusal>(),
+            Some(ExportRefusal::Profile(reason)) if reason == "locked track segment has zero length"),
+        "{error:#}"
+    );
+}
+
 #[test]
 fn locked_wiring_outside_the_routing_profile_is_a_refusal() {
     let source = include_str!(
@@ -3645,14 +3713,14 @@ fn locked_via_of_another_size_than_its_class_gets_a_padstack_of_its_own() {
     let mut snapshot = prepare_export(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
     let class_via = snapshot.locked_routing.vias[0].clone();
     // Another diameter twice, the same diameter with another drill, and another drill alone.
-    for (step_um, diameter_um, drill_um) in [
-        (1_000, 800, 400),
-        (2_000, 800, 400),
-        (3_000, 800, 300),
-        (4_000, 600, 250),
+    for (step_nm, diameter_um, drill_um) in [
+        (1_000_000, 800, 400),
+        (2_000_000, 800, 400),
+        (3_000_000, 800, 300),
+        (4_000_000, 600, 250),
     ] {
         snapshot.locked_routing.vias.push(LockedViaModel {
-            x_um: class_via.x_um + step_um,
+            at_nm: (class_via.at_nm.0 + step_nm, class_via.at_nm.1),
             diameter_um,
             drill_um,
             ..class_via.clone()

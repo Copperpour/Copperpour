@@ -217,16 +217,12 @@ pub(super) fn build_pcb(
                 path: dsn::Path {
                     layer: track.layer.clone(),
                     width: kicad_text(track.width_nm as f64 / NM_PER_UM),
-                    coords: vec![
-                        dsn::Point {
-                            x: track.start_x_um as f64,
-                            y: track.start_y_um as f64,
-                        },
-                        dsn::Point {
-                            x: track.end_x_um as f64,
-                            y: track.end_y_um as f64,
-                        },
-                    ],
+                    coords: [track.start_nm, track.end_nm]
+                        .map(|point| {
+                            let (x, y) = point_text(point);
+                            dsn::Point { x, y }
+                        })
+                        .to_vec(),
                 },
                 net: track.net.clone(),
                 r#type: "fix".to_string(),
@@ -272,10 +268,11 @@ pub(super) fn build_pcb(
             } else {
                 &locked_via_names[&size]
             };
+            let (x, y) = point_text(via.at_nm);
             Ok(dsn::Via {
                 name: name.clone(),
-                x: via.x_um as f64,
-                y: via.y_um as f64,
+                x,
+                y,
                 net: via.net.clone(),
                 r#type: Some("fix".to_string()),
             })
@@ -374,6 +371,14 @@ pub(super) fn build_pcb(
 /// an offset can differ from it in the last bit or print as 17 digits.
 pub(super) fn kicad_text(value: f64) -> f64 {
     format!("{value:.5e}").parse().unwrap_or(value) + 0.0
+}
+
+/// A point in nanometres as KiCad's Specctra writer prints it, in micrometres.
+pub(super) fn point_text((x_nm, y_nm): (i64, i64)) -> (f64, f64) {
+    (
+        kicad_text(x_nm as f64 / NM_PER_UM),
+        kicad_text(y_nm as f64 / NM_PER_UM),
+    )
 }
 
 /// A padstack's copper offset in DSN micrometres, as KiCad's exporter computes it.
