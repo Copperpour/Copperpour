@@ -46,7 +46,7 @@ pub(super) async fn handle_add_no_connect(
     ))
 }
 
-pub(super) async fn handle_batch_add_no_connect(
+pub async fn handle_batch_add_no_connect(
     args: &serde_json::Value,
     _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {

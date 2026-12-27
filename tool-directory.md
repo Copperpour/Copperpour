@@ -2327,7 +2327,7 @@ An unknown ID returns `invalid_argument` for `template_id`.
 
 #### `apply_template`
 Instantiate a template into the current schematic.
-An unknown ID returns `invalid_argument` for `template_id`.
+An unknown ID returns `invalid_argument` for `template_id`, as does a template field whose JSON type is wrong (`components[].footprint`, `pwr_flags`, `no_connects`), before writing.
 A missing schematic returns `file_not_found`, a directory `invalid_argument` on `schematic`, and a non-UTF-8, unparseable or non-`kicad_sch` sheet `malformed_file`, before writing; an unpreparable lock directory returns `conflict`.
 A failed read of the in-memory candidate's designators returns `plan_blocked`.
 A library symbol that cannot be resolved or prepared also returns `plan_blocked`.
@@ -2339,6 +2339,11 @@ Wires resolvable connection-map entries; `net_mappings` re-binds template nets.
 Inspect saved `connections_made`, `connections_unresolved`, `unconnected_pins` and `joined_existing_nets`.
 Placement and each net are separate writes.
 The deprecated `connections_to_wire` is the mapped guide, not outstanding work.
+A component's `footprint` is copied onto its placed symbol.
+`pwr_flags` lists rails that get a `PWR_FLAG` on one connected pin, reported in `power_flags_placed` and `power_flags_unresolved`; a rail whose saved net already has a `power_out` pin, including an existing `PWR_FLAG`, is not written and is reported in `power_flags_placed` with `already_driven` and `driven_by`.
+When template wiring puts a `power_out` pin on a net that already has a `PWR_FLAG`, the flag stays and is reported in `redundant_power_flags` with `net`, `flag` and `driven_by` so the caller can delete it.
+`no_connects` lists pins that get a no-connect flag after wiring and are reported in `no_connects_placed` and `no_connects_unresolved`.
+A marker write that may have landed returns `mutation_outcome_uncertain` with `uncertain_target`, the completed work and `markers_not_attempted`.
 
 #### `list_template_categories`
 List all available template categories and the number of templates in each.

@@ -931,7 +931,7 @@ pub(super) fn power_stub_blocked(operation: &str, reasons: Vec<String>) -> CallT
     )
 }
 
-pub(super) async fn handle_add_power_symbol(
+pub async fn handle_add_power_symbol(
     args: &serde_json::Value,
     _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
