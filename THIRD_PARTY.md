@@ -12,6 +12,17 @@ Specctra DSN syntax. Copyright 2024 Topola contributors; used under the MIT
 license. The MIT permission grant and warranty disclaimer reproduced below
 apply to this dependency.
 
+## lobe-icons
+
+Copperpour Settings shows the icons of Codex, Claude Code, Claude Desktop, Cursor,
+and Antigravity. Their SVG paths come unchanged from the npm package
+`@lobehub/icons-static-svg` 1.107.0 of the
+[lobe-icons project](https://github.com/lobehub/lobe-icons) (`codex.svg`,
+`claudecode.svg`, `claude.svg`, `cursor.svg`, and `antigravity.svg`).
+Copyright (c) 2023 LobeHub; used under the MIT license. The MIT permission grant
+and warranty disclaimer reproduced below apply to them. The names and logos are
+trademarks of their owners and only identify the clients.
+
 ## kicad-mcp-pro
 
 Portions of Copperpour — including the JLCPCB pick-and-place rotation

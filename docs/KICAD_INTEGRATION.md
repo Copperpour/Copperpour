@@ -555,40 +555,50 @@ your settings file or download a database at startup.
 Enable the KiCad API server and select **Copperpour Settings** on the PCB Editor
 toolbar.
 The IPC plugin launches the same page as `copperpour settings` from a terminal.
+The button does not use KiCad's legacy SWIG Python bindings, so it also works in
+KiCad 11 (checked with KiCad 11.0.0-rc1 on Linux). KiCad 11 uses `11.0` instead of
+`10.0` for its PCM folder.
 The page runs on a temporary loopback port even when the MCP transport is `stdio`.
-Select **End settings session**, close the browser tab, or let it expire after
-30 minutes to stop it.
+Select **Close**, close the browser tab, or let it expire after 30 minutes to stop it.
 
 The PCM executable edits `settings.json` in the installed plugin directory.
 A standalone executable defaults to `settings.json` in the working directory.
 Use `copperpour settings --config /path/to/settings.json` to edit a specific JSON
 file, or add `--no-browser` to print the session URL for manual opening. Save
-updates only edited fields. Clear a custom KiCad command-line executable
-path to restore automatic detection. If another process changes the file,
-reload the page and reapply your edits.
+updates only edited fields. Clear a path or address to restore automatic detection. If
+another process changes the file, reload the page and reapply your edits.
 
-Under **AI client setup**, check user-level MCP registration and optionally update
-native guidance. See the supported profiles and manual steps in
-[Register the MCP server](../README.md#step-2-register-the-mcp-server).
+Under **AI clients**, connect supported clients, check their status, and update
+installed skills. See [Step 2 of the README](../README.md#step-2-register-the-mcp-server)
+for supported settings files, **Manual setup**, and `copperpour mcp-config`. Claude
+Desktop omits **Manual setup** when Settings reports the Copperpour extension, because
+adding an entry beside the extension would start a second copy.
 
-Under **Updates**, select **Check for updates** to compare this build with the latest
-GitHub release. See [Update check](CONFIGURATION.md#update-check).
+Under **Updates**, Settings shows the current version. Select **Check for updates** to
+compare this build with the latest GitHub release. See
+[Update check](CONFIGURATION.md#update-check).
 
 The KiCad 10 SWIG plugin starts the optional native Specctra bridge from the
 saved PCM setting at startup. After changing the setting, quit KiCad and reopen
 PCB Editor to apply it. MCP server settings take effect at the next server start,
 provided that server selects this file. MCP clients continue to launch their own
-servers.
+servers. Clients connected in Settings always use standard input/output
+regardless of the **Transport** setting.
 
 #### Standalone HTTP
 
-If you used the KiCad plugin to start an HTTP server, copy its `settings.json`
-to retain the saved paths and HTTP address, set `"transport": "http"` in the copy,
-and pass the copy with `--config`. Keep `"transport": "stdio"` in the plugin's own
-file if any client launches the installed binary over stdio: the binary reads that
-file when started without `--config`, and with `"http"` it never answers on stdio.
-With `"both"`, the server shuts down when the redirected stdin reaches EOF. For a
-new setup, a TOML file with `transport = "http"` also works.
+If you used the KiCad plugin to start an HTTP server, copy its `settings.json` to retain
+the saved paths and HTTP address, set `"transport": "http"` in the copy, and pass the
+copy with `--config`. Keep `"transport": "stdio"` in the plugin's own file if any client
+launches the installed binary over stdio without `--stdio`: the binary reads that file
+when started without `--config`, and with `"http"` it answers on stdio only when started
+with `--stdio`. With `"both"`, the server shuts down when the redirected stdin reaches
+EOF, so let a client start it: in that client's entry, use
+`"args": ["--config", "/path/to/settings.json"]`. Use `"both"` in one client only,
+because a second copy cannot use the same address and stops with an error. For a new
+setup, a TOML file with `transport = "http"` also works. Copperpour Settings shows the
+command for **HTTP** and the `args` list for **Standard input/output and HTTP**, using
+its own settings file.
 
 When launching from a terminal, redirect stdin so the binary enters server mode.
 

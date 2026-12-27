@@ -216,6 +216,11 @@ When a newer release exists, the result links its release notes and says how to 
 the installation you ran it from: KiCad's Plugin and Content Manager, the Claude
 Desktop `.mcpb` extension, Homebrew, WinGet, or a release archive.
 
+On Windows, WinGet cannot update Copperpour while any copy of it is running, such as one
+started by an AI client or Copperpour Settings. It stops with "Access is denied", and a
+failed attempt can remove the `copperpour` command until the next successful run. Close
+any running copies of Copperpour and run the same command again.
+
 The request takes at most 10 seconds and uses the system or `HTTPS_PROXY` proxy. If
 the check fails, `copperpour status --check-update` still prints the status, then exits
 with code 1. Offline builds (`cargo build --no-default-features`) contain no check and

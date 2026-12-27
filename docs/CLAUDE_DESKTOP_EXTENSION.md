@@ -115,11 +115,15 @@ the manual fallback:
    {
      "mcpServers": {
        "copperpour": {
-         "command": "/home/<YOU>/.local/share/copperpour/copperpour"
+         "command": "/home/<YOU>/.local/share/copperpour/copperpour",
+         "args": ["--stdio"]
        }
      }
    }
    ```
+
+   Running `~/.local/share/copperpour/copperpour mcp-config --client claude_desktop`
+   prints this entry with the real path.
 
 3. Restart Claude Desktop and run the verification steps above.
 

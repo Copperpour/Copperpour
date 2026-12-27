@@ -51,10 +51,10 @@ fn status_contacts_github_only_with_the_flag() {
     if cfg!(feature = "update-check") {
         assert_eq!(proxy.requests(), ["CONNECT api.github.com:443 HTTP/1.1"]);
         assert!(stderr.contains("Could not check for updates"), "{stderr}");
-        assert!(stderr.contains("GitHub could not be reached"), "{stderr}");
+        assert!(stderr.contains("GitHub is unreachable"), "{stderr}");
     } else {
         assert_eq!(proxy.requests(), [""; 0]);
-        assert!(stderr.contains("no online update check"), "{stderr}");
+        assert!(stderr.contains("cannot check for updates"), "{stderr}");
     }
 }
 

@@ -247,9 +247,9 @@ pub(crate) fn update_settings_guidance(home: &Path, root: &Path) -> Result<&'sta
         );
     };
     let mut original_marker =
-        String::from_utf8(marker_bytes).context("invalid Copperpour skills ownership marker")?;
-    let mut ownership: Ownership = serde_json::from_str(&original_marker)
-        .context("invalid Copperpour skills ownership marker")?;
+        String::from_utf8(marker_bytes).context("Invalid Copperpour skill record")?;
+    let mut ownership: Ownership =
+        serde_json::from_str(&original_marker).context("Invalid Copperpour skill record")?;
     check_owned_paths(root, &ownership)?;
     for name in files.keys() {
         check_path(root, Path::new(name))?;
@@ -285,13 +285,14 @@ pub(crate) fn update_settings_guidance(home: &Path, root: &Path) -> Result<&'sta
     applied.map_err(|error| guidance_update_error(error, update.changed_files))?;
 
     Ok(if update.manual_review {
-        "Native guidance updated where safe. Locally edited or unowned files remain for manual review."
+        "Updated any unedited skill files and kept your edits. Start a new session to use any \
+         updates."
     } else if update.changed_files > 0 {
-        "Native guidance updated. Start a new client session to load it."
+        "Skills updated. Start a new session in the client to use them."
     } else if update.marker_changed || recovered {
-        "Native guidance ownership records updated."
+        "Updated Copperpour's record of skill files."
     } else {
-        "Native guidance is already up to date."
+        "Skills are already up to date."
     })
 }
 
@@ -395,12 +396,13 @@ fn uncertain_write(error: &anyhow::Error) -> bool {
 
 fn guidance_update_error(error: anyhow::Error, changed_files: usize) -> anyhow::Error {
     let outcome = if uncertain_write(&error) {
-        "Native guidance update outcome is uncertain"
+        "Skill update outcome is uncertain"
     } else {
-        "Native guidance update did not finish"
+        "Skill update did not finish"
     };
     error.context(format!(
-        "{outcome} ({changed_files} confirmed file changes). Inspect the guidance and ownership records before retrying."
+        "{outcome} ({changed_files} confirmed file changes). Check the skill files and records \
+         before trying again."
     ))
 }
 
@@ -551,7 +553,10 @@ fn check_path(root: &Path, relative: &Path) -> Result<()> {
         }
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
-                bail!("refusing symlink {}", path.display())
+                bail!(
+                    "Copperpour does not write skill files through links. Replace {} with a regular file or folder and try again.",
+                    path.display()
+                )
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -672,11 +677,9 @@ fn run_at(command: &str, root: &Path, home: Option<&Path>) -> Result<()> {
     let mut original = read_optional(&root.join(MARKER))?
         .map(String::from_utf8)
         .transpose()
-        .context("invalid Copperpour skills ownership marker")?;
+        .context("Invalid Copperpour skill record")?;
     let mut ownership: Ownership = match &original {
-        Some(source) => {
-            serde_json::from_str(source).context("invalid Copperpour skills ownership marker")?
-        }
+        Some(source) => serde_json::from_str(source).context("Invalid Copperpour skill record")?,
         None => Ownership::default(),
     };
     // A marker is data, never authority to access arbitrary paths.
@@ -847,7 +850,7 @@ mod tests {
         assert_eq!(status["can_update"], true);
 
         let second = update_settings_guidance(home, &root).unwrap();
-        assert!(second.contains("ownership records updated"), "{second}");
+        assert!(second.contains("record of skill files"), "{second}");
         let stored: Ownership = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
         assert_eq!(stored.files[name], *new_content);
     }
@@ -942,7 +945,7 @@ mod tests {
         assert_eq!(status["can_update"], true);
 
         let message = update_settings_guidance(home, &root).unwrap();
-        assert!(message.contains("ownership records updated"), "{message}");
+        assert!(message.contains("record of skill files"), "{message}");
         assert!(PendingPublication::find(&target).unwrap().is_none());
         assert_eq!(fs::read_to_string(&target).unwrap(), *content);
     }
@@ -983,7 +986,7 @@ mod tests {
         fs::write(&marker, r#"{"files":{}}"#).unwrap();
 
         let message = update_settings_guidance(home, &root).unwrap();
-        assert!(message.contains("manual review"), "{message}");
+        assert!(message.contains("kept your edits"), "{message}");
         assert!(!missing_path.exists());
         assert_eq!(
             fs::read_to_string(replaced_path).unwrap(),

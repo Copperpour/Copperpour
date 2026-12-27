@@ -454,7 +454,9 @@ impl InstallPaths {
     fn lock_guidance(&self) -> Result<GuidanceLock> {
         let path = self.home.join(".copperpour-guidance.lock");
         if fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_file()) {
-            bail!("The native guidance lock must be a regular file.");
+            bail!(
+                "The skill lock (.copperpour-guidance.lock in your home folder) must be a regular file. Move it elsewhere and try again."
+            );
         }
         let lock = fs::OpenOptions::new()
             .create(true)
@@ -462,9 +464,11 @@ impl InstallPaths {
             .write(true)
             .truncate(false)
             .open(&path)
-            .context("Could not open the native guidance lock")?;
-        <fs::File as FileExt>::try_lock(&lock)
-            .context("Could not lock native guidance. If another Copperpour process is updating guidance, wait for it to finish and retry")?;
+            .context("Could not open the skill lock (.copperpour-guidance.lock in your home folder). Check permissions and try again.")?;
+        <fs::File as FileExt>::try_lock(&lock).context(
+            "Could not lock skill files. Wait for any other Copperpour update to finish \
+             and try again",
+        )?;
         Ok(GuidanceLock(lock))
     }
 
@@ -685,7 +689,7 @@ fn write_installed_manifest(
     let path = paths.installed_manifest(client);
     write_atomic_bytes(&path, &bytes)?;
     if fs::read(&path)? != bytes {
-        bail!("Could not verify the native guidance ownership record");
+        bail!("Could not verify the skill record. Try again.");
     }
     Ok(())
 }
@@ -1252,7 +1256,9 @@ pub(crate) fn update_settings_guidance(
     let mut guidance = inspect_guidance(client, &paths, exe);
     match guidance.state() {
         GuidanceState::NotInstalled => {
-            bail!("Native guidance is optional. See the installation instructions to install it.")
+            bail!(
+                "No skills are installed. They are optional; see the Skills guide to install them."
+            )
         }
         GuidanceState::Current | GuidanceState::OutOfSync => {}
     }
@@ -1263,22 +1269,23 @@ pub(crate) fn update_settings_guidance(
     }
     if refresh.failed {
         bail!(
-            "Some native guidance could not be updated. Updated {} items. Check for concurrent changes or file permission errors, then review the refreshed status.",
+            "Some skill files could not be updated ({} updated). Close programs using them or \
+             check file permissions.",
             refresh.updated
         );
     }
 
     Ok(match (guidance.state(), refresh.updated) {
         (GuidanceState::Current, 0) if refresh.reconciled => {
-            "Native guidance ownership records updated."
+            "Updated Copperpour's record of skill files."
         }
-        (GuidanceState::Current, 0) => "Native guidance is already current.",
+        (GuidanceState::Current, 0) => "Skills are already up to date.",
         (GuidanceState::Current, _) => {
-            "Native guidance updated. Start a new client session to load it."
+            "Skills updated. Start a new session in the client to use them."
         }
-        (_, 0) => "Remaining guidance differences need manual review. Local edits were kept.",
+        (_, 0) => "Nothing changed. Copperpour kept your edited skill files.",
         _ => {
-            "Unmodified guidance updated. Remaining differences need manual review. Start a new client session to load the updates."
+            "Skills updated, except files you edited. Start a new session in the client to use them."
         }
     })
 }
@@ -2051,7 +2058,8 @@ fn display_home_path(path: &Path, home: &Path) -> String {
         .unwrap_or_else(|_| path.display().to_string())
 }
 
-const GUIDANCE_UPDATE_UNCERTAIN: &str = "Some native guidance changes or ownership records could not be verified. Inspect the files and status before retrying.";
+const GUIDANCE_UPDATE_UNCERTAIN: &str = "Could not verify some skill files or records. Check the \
+ files and status before trying again.";
 
 #[derive(Default)]
 struct GuidanceRefresh {
@@ -2191,7 +2199,7 @@ fn finalize_owned_guidance(
     let marker = paths.marker(client);
     write_atomic_bytes(&marker, manifest.version.as_bytes())?;
     if fs::read(&marker)? != manifest.version.as_bytes() {
-        bail!("Could not verify the native guidance install marker");
+        bail!("Could not verify the skill version record. Try again.");
     }
     Ok(())
 }
@@ -5170,7 +5178,7 @@ mod tests {
         fs::write(&file.path, file.content).unwrap();
         assert_eq!(
             update_settings_guidance(client, temp.path(), &exe).unwrap(),
-            "Native guidance ownership records updated."
+            "Updated Copperpour's record of skill files."
         );
         assert_eq!(fs::read(paths.marker(client)).unwrap(), initial_marker);
         assert_eq!(start(&temp).detail()["codex"]["state"], "current");
@@ -5210,7 +5218,7 @@ mod tests {
         write_installed_manifest(client, &paths, &manifest).unwrap();
         assert_eq!(
             update_settings_guidance(client, temp.path(), &exe).unwrap(),
-            "Native guidance ownership records updated."
+            "Updated Copperpour's record of skill files."
         );
         let repaired = read_installed_manifest(client, &paths, Some(&marker)).unwrap();
         assert!(!repaired.files.contains_key(&user_key));
@@ -5221,7 +5229,7 @@ mod tests {
         assert!(
             update_settings_guidance(client, temp.path(), &exe)
                 .unwrap()
-                .contains("Native guidance updated")
+                .contains("Skills updated")
         );
         assert_eq!(
             fs::read_to_string(&managed_file.path).unwrap(),
@@ -5352,7 +5360,10 @@ mod tests {
         let detail = start(&temp).detail();
         assert_eq!(detail["codex"]["state"], "out_of_sync");
         let message = update_settings_guidance(client, temp.path(), &exe).unwrap();
-        assert!(message.contains("manual review"), "{message}");
+        assert!(
+            message.contains("kept your edited skill files"),
+            "{message}"
+        );
         assert!(!file.path.exists());
         assert!(PendingPublication::find(&file.path).unwrap().is_some());
         assert!(paths.pending_guidance(client).is_file());
