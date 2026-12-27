@@ -23,9 +23,10 @@ your CPU (`uname -m`).
 
 ## Prerequisites
 
-- **KiCad 10** installed locally. Copperpour automatically discovers `kicad-cli`
-  and the KiCad project manager in standard install locations on Windows, macOS,
-  and Linux.
+- **KiCad 10 or 11** installed locally. KiCad 11 needs Copperpour 0.22.0 or newer; see
+  [Supported KiCad versions](KICAD_INTEGRATION.md#supported-kicad-versions).
+  Copperpour automatically discovers `kicad-cli` and the KiCad project manager in
+  standard install locations on Windows, macOS, and Linux.
 - **PCB layout tools require the KiCad GUI and IPC API**: open your board in
   KiCad and enable **Preferences → Plugins → Enable KiCad API**. Schematic
   editing, `kicad-cli` exports, ERC/DRC, and read-only project inspection work
@@ -36,7 +37,7 @@ your CPU (`uname -m`).
   you do not need to point Claude Desktop at KiCad's
   `3rdparty/plugins/com_github_copperpour_copperpour/bin/` path. Installing the
   PCM plugin remains optional if you also want the KiCad toolbar action,
-  settings action, or the opt-in native Specctra export bridge.
+  settings action, or, on KiCad 10, the opt-in native Specctra export bridge.
 
 ## Install
 
@@ -73,7 +74,7 @@ Start a new chat in Claude Desktop and ask:
    extension directory, and `kicad.probe_status` is `ok`.
 2. Ask Claude to load a toolset (for example `load_toolset` with `sch_components`
    or `pcb_board`) and run a read-only call such as `get_project_info`.
-3. With KiCad 10 running and **Enable KiCad API** turned on, confirm
+3. With KiCad running and **Enable KiCad API** turned on, confirm
    `get_installation_info` reports a non-null `ipc.endpoint` (with `ipc.source`
    not `"unresolved"`), then run a read-only PCB inspection call on an open
    board.

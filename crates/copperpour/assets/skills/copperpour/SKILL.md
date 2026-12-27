@@ -101,11 +101,11 @@ Never send pending reports without the user's answer. If the user does not choos
 | "Add ESD protection to USB lines" | 1 | `load_toolset("sch_components")` + `load_toolset("sch_wiring")` |
 | "Check if board is ready for fab" | 2 | Load `verification` + `design_review` toolsets |
 
-## KiCAD 10 IPC API Reality
+## KiCAD IPC API Reality (10 and 11)
 
 **PCB Editor (pcbnew):** Full CRUD via NNG + protobuf. Real-time communication with running KiCAD instance. Create, read, update, delete any PCB item with immediate UI refresh. **Requires KiCAD to be running** — load `editor_navigation` and call `open_board` with the `.kicad_pcb` path to open it in `pcbnew` and bind its IPC endpoint before live PCB work.
 
-**Schematic Editor (eeschema):** No item-level IPC API. Copperpour uses a validated S-expression engine (SchematicBuilder) that enforces correct structure, ordering, and UUID integrity. File-based — **does not require KiCAD to be running.**
+**Schematic Editor (eeschema):** Copperpour does not edit schematic items over IPC on either version. It uses a validated S-expression engine (SchematicBuilder) that enforces correct structure, ordering, and UUID integrity. File-based — **does not require KiCAD to be running.**
 
 **Symbol/Footprint Libraries:** No IPC API. Edited through Copperpour's S-expression engine with full validation.
 

@@ -106,7 +106,7 @@ PackageName: Copperpour
 PackageUrl: {REPO_URL}
 License: AGPL-3.0-only
 LicenseUrl: {REPO_URL}/blob/v{facts['version']}/LICENSE
-ShortDescription: AI-assisted KiCad 10 schematic and PCB design via the Model Context Protocol.
+ShortDescription: AI-assisted KiCad schematic and PCB design via the Model Context Protocol.
 Moniker: copperpour
 Tags:
 - eda
