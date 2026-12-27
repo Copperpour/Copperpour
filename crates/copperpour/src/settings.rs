@@ -1,4 +1,5 @@
 pub(crate) mod client_setup;
+mod detected;
 
 use anyhow::{Context, Result, bail};
 use axum::{
@@ -218,7 +219,12 @@ fn router(session: Session) -> Router {
     Router::new()
         .route(
             "/",
-            get(|| async { Html(include_str!("../assets/settings/index.html")) }),
+            get(|| async {
+                Html(
+                    include_str!("../assets/settings/index.html")
+                        .replace("{version}", &crate::install::build_version_label()),
+                )
+            }),
         )
         .route(
             "/settings.js",
@@ -239,6 +245,7 @@ fn router(session: Session) -> Router {
             }),
         )
         .route("/events", get(events))
+        .route("/detected", get(detected))
         .route("/client-setup", get(client_setup_status))
         .route("/client-setup/{client}/mcp", post(install_client_mcp))
         .route(
@@ -312,9 +319,18 @@ fn read(path: &Path) -> SettingsResult<Option<String>> {
     }
 }
 
+/// The saved settings as a server would read them, or the defaults without a file.
+fn load_config(path: &Path) -> Result<crate::config::Config> {
+    if path.exists() {
+        Ok(crate::config::Config::load_from(path)?)
+    } else {
+        Ok(crate::config::Config::default())
+    }
+}
+
 fn parse(source: Option<&str>) -> SettingsResult<Settings> {
     serde_json::from_str(source.unwrap_or("{}"))
-        .map_err(|error| file_error(format!("Could not read the settings JSON object: {error}")))
+        .map_err(|error| file_error(format!("Could not read the settings file: {error}")))
 }
 
 fn revision(source: Option<&str>) -> String {
@@ -443,7 +459,7 @@ fn save_changes(path: &Path, changes: Changes) -> SettingsResult<Snapshot> {
     let conflict = || {
         (
             StatusCode::CONFLICT,
-            "Settings changed on disk. Reload the page and reapply your edits.".to_owned(),
+            "The settings file changed. Reload the page and reapply your changes.".to_owned(),
         )
     };
     let source = read(path)?;
@@ -467,10 +483,16 @@ fn save_changes(path: &Path, changes: Changes) -> SettingsResult<Snapshot> {
         Err(SexpError::Conflict { .. }) => Err(conflict()),
         Err(SexpError::Io(error)) if error.kind() == ErrorKind::AlreadyExists => Err(conflict()),
         Err(SexpError::ReadbackMismatch { .. }) => Err(file_error(
-            "The settings file was written but could not be verified. Reload it before retrying.",
+            "Could not verify the written settings file. Reload the page before trying again.",
         )),
         Err(error) => Err(file_error(error)),
     }
+}
+
+async fn detected(State(session): State<Session>) -> SettingsResult<Json<Value>> {
+    detected::detect(&session.path)
+        .map(Json)
+        .map_err(file_error)
 }
 
 async fn client_setup_status() -> SettingsResult<Json<client_setup::SetupStatus>> {

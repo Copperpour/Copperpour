@@ -103,8 +103,8 @@ Pick **one** path so you don't install two separate Copperpour binaries by accid
 | Your setup | Recommended install | Then connect your AI client |
 | --- | --- | --- |
 | **Claude Desktop** | Download the OS `.mcpb` extension bundle | Install in Claude Desktop (Step 2 not needed) |
-| **KiCad-first / GUI users** (Claude Code, Codex, Cursor, Antigravity, others) | Install **Copperpour** from KiCad's **Plugin and Content Manager** | Open **Copperpour Settings** from PCB Editor → **Install Copperpour MCP** |
-| **Terminal / AI-CLI users** (Claude Code, Codex, Cursor, Antigravity, Gemini CLI) | `brew install copperpour/tap/copperpour` (macOS/Linux), `cargo-binstall`, or the KiCad PCM plugin | Run `copperpour settings` (on `PATH`) or open **Copperpour Settings** in PCB Editor (PCM) → **Install Copperpour MCP** (manual snippet for Gemini CLI) |
+| **KiCad-first / GUI users** (Claude Code, Codex, Cursor, Antigravity, others) | Install **Copperpour** from KiCad's **Plugin and Content Manager** | Open **Copperpour Settings** from PCB Editor → **AI clients** → **Connect a client** |
+| **Terminal / AI-CLI users** (Claude Code, Codex, Cursor, Antigravity, Gemini CLI) | `brew install copperpour/tap/copperpour` (macOS/Linux), `cargo-binstall`, or the KiCad PCM plugin | Run `copperpour settings` (on `PATH`) or open **Copperpour Settings** in PCB Editor (PCM) → **AI clients** → **Connect a client** (manual snippet for Gemini CLI) |
 
 **What the KiCad PCM plugin adds** over a `.mcpb` or standalone binary install:
 the **Copperpour Settings** toolbar button in PCB Editor and, on KiCad 10, the opt-in
@@ -165,11 +165,11 @@ including the macOS app bundle. Normal installations need no manual path setting
 
 Claude Desktop `.mcpb` users can skip straight to [Step 4](#step-4-verify).
 
-For all other supported clients, open **Copperpour Settings** from KiCad's PCB
-Editor toolbar (PCM) or run `copperpour settings` (for installs on `PATH`).
-Under **AI client setup**, select **Install Copperpour MCP** for your client,
-then restart the client to load the registration. Close the client or finish
-saving its settings first so a client save cannot race the profile update.
+For all other supported clients, open **Copperpour Settings** from KiCad's PCB Editor
+toolbar or run `copperpour settings` if Copperpour is on `PATH`. Under **AI clients**,
+select **Connect a client**, pick your client, and select **Connect**, then restart
+the client to load Copperpour. Save any changes in that client's settings before you
+connect so it does not overwrite the change.
 
 | Client | Platforms | User-level MCP profile |
 | --- | --- | --- |
@@ -179,18 +179,29 @@ saving its settings first so a client save cannot race the profile update.
 | [Cursor](https://cursor.com/docs/mcp) | Linux, macOS, Windows | `~/.cursor/mcp.json` |
 | [Antigravity](https://antigravity.google/docs/mcp) | Linux, macOS, Windows | `~/.gemini/config/mcp_config.json` |
 
-Settings uses the running Copperpour executable's absolute path with `--stdio`,
-checks user-level profiles only, and refuses to register a second copy when
-Claude Desktop already has the Copperpour `.mcpb` extension enabled. When an
-existing entry points to another Copperpour binary (such as an older PCM
-install), Settings shows both commands side by side so you can resolve the
-conflict cleanly.
+Settings connects this copy of Copperpour using its full path, checks user-level
+settings files only, and will not add a second entry when Claude Desktop already has
+the Copperpour `.mcpb` extension. If a client already starts another copy of Copperpour,
+such as an older PCM install, Settings shows both commands and the entry to replace the
+old one with.
 
 For **Gemini CLI** or other MCP clients not listed above, expand the manual
 instructions below.
 
 <details>
 <summary><b>Manual registration and conflict resolution</b>: PCM binary paths, CLI commands, and JSON snippets</summary>
+
+To get a ready-to-paste entry with this copy's path already filled in, open the client
+in Copperpour Settings and expand **Manual setup**, or run `mcp-config`:
+
+```bash
+copperpour mcp-config --client cursor
+```
+
+PCM installs do not put Copperpour on `PATH`, so run it by its full path from the table
+below. Supported `--client` values are `codex`, `claude`, `claude_desktop`, `cursor`,
+and `antigravity` (alias `agy`). Without `--client`, the command prints an entry for
+every supported client. It changes no files.
 
 **PCM server binary paths**
 
@@ -220,7 +231,8 @@ instead, when that folder exists.
 {
   "mcpServers": {
     "copperpour": {
-      "command": "C:\\Users\\<YOU>\\Documents\\KiCad\\10.0\\3rdparty\\plugins\\com_github_copperpour_copperpour\\bin\\copperpour.exe"
+      "command": "C:\\Users\\<YOU>\\Documents\\KiCad\\10.0\\3rdparty\\plugins\\com_github_copperpour_copperpour\\bin\\copperpour.exe",
+      "args": ["--stdio"]
     }
   }
 }
@@ -263,9 +275,10 @@ To make toolsets loaded during a Codex session available for direct calls, enabl
 
 **Cursor**
 
-When Settings reports a conflict, inspect the `mcpServers` entry in
-`~/.cursor/mcp.json`. To replace it, remove that entry and select **Install
-Copperpour MCP** again.
+If Settings shows **Needs attention** for Cursor, open it to see why. To replace a
+conflicting entry, paste the entry under **Manual setup** over it, or remove it from
+`~/.cursor/mcp.json`, reload Settings, select **Connect a client**, pick Cursor, and
+select **Connect**.
 
 **Antigravity**
 
@@ -314,12 +327,11 @@ The server also serves its bundled skills and references on demand through
 installation is needed for this guidance. Client support determines whether it
 uses the instructions/resources; `get_guidance` is available before toolset loading.
 
-For an existing native Claude Code, Codex, Cursor, or Antigravity guidance install,
-Settings compares the default guidance paths against the bundle. **Update
-guidance** uses the installation manifest or portable skills ownership marker to
-refresh unmodified files and hooks. Locally edited or untracked items may still
-need manual review. Start a new client session after updating. Native guidance
-and MCP registration are separate actions.
+If you already installed skills for Claude Code, Codex, Cursor, or Antigravity in their
+default folders, Copperpour Settings checks them against this version. Open the client
+in Settings and select **Update skills** to refresh unedited files and hooks. Files you
+edited or added yourself are kept so you can compare them by hand. Start a new session
+in the client after updating. Updating skills is separate from connecting the client.
 
 Run `init` only if you want native skill discovery, locally editable skill files,
 or Claude agents/hooks. Use the binary from Step 2 (PCM does not add it to `PATH`)
@@ -528,9 +540,10 @@ and unsupported zone/rule-area forms are refused before export.
 Optionally, KiCad can export the board itself instead of Copperpour's Rust writer by
 setting `native_bridge_mode` to `"prefer"` (fall back to the Rust writer) or
 `"require"` (fail if native export fails or is invalid). On KiCad 11, PCB Editor runs
-its own exporter over IPC with no plugin or setting; on KiCad 10, enable the **native
-Specctra bridge** in Copperpour Settings and restart KiCad first. Native export is
-attempted before Rust-only outline checks; shared import-safety limits still apply.
+its own exporter over IPC with no plugin or setting; on KiCad 10, turn on **Allow KiCad
+10 to export boards for Freerouting** in Copperpour Settings and restart KiCad first.
+Native export is attempted before Rust-only outline checks; shared import-safety limits
+still apply.
 See [the mode contract](docs/KICAD_INTEGRATION.md).
 
 </details>

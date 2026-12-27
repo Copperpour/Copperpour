@@ -4,6 +4,7 @@ use crate::{
     install::{self, InstallClient, SettingsGuidance},
     portable_skills,
 };
+use anyhow::{Context, Result, anyhow, bail};
 use axum::http::StatusCode;
 use copperpour_sexp::{
     SexpError,
@@ -33,6 +34,14 @@ pub(super) enum SetupClient {
 }
 
 impl SetupClient {
+    const ALL: [Self; 5] = [
+        Self::Codex,
+        Self::Claude,
+        Self::ClaudeDesktop,
+        Self::Cursor,
+        Self::Antigravity,
+    ];
+
     fn id(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -63,7 +72,7 @@ impl SetupClient {
 #[derive(Serialize)]
 pub(super) struct SetupStatus {
     executable: String,
-    clients: [ClientStatus; 5],
+    clients: Vec<ClientStatus>,
 }
 
 #[derive(Serialize)]
@@ -76,6 +85,14 @@ struct ClientStatus {
     registered_command: Option<String>,
     /// `None` for a client without a native skills directory.
     guidance: Option<SettingsGuidance>,
+    manual: ManualSetup,
+}
+
+/// What a user pastes to register Copperpour by hand.
+#[derive(Serialize)]
+struct ManualSetup {
+    instructions: String,
+    snippet: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -94,7 +111,7 @@ enum Registration {
 
 fn home() -> SettingsResult<PathBuf> {
     copperpour_core::app_dirs::home_dir()
-        .ok_or_else(|| file_error("Could not locate the user profile. See manual setup."))
+        .ok_or_else(|| file_error("Could not find your home folder. Use manual setup."))
 }
 
 fn executable() -> SettingsResult<String> {
@@ -103,21 +120,14 @@ fn executable() -> SettingsResult<String> {
         .into_os_string()
         .into_string()
         .map_err(|_| {
-            file_error("The Copperpour executable path is not valid Unicode. See manual setup.")
+            file_error("Copperpour's path contains unsupported characters. Use manual setup.")
         })
 }
 
 pub(super) fn status() -> SettingsResult<SetupStatus> {
     let home = home()?;
     let executable = executable()?;
-    let clients = [
-        SetupClient::Codex,
-        SetupClient::Claude,
-        SetupClient::ClaudeDesktop,
-        SetupClient::Cursor,
-        SetupClient::Antigravity,
-    ]
-    .map(|client| {
+    let clients = SetupClient::ALL.into_iter().map(|client| {
         let config_path = config_path(client, &home);
         let profile = config_path
             .as_deref()
@@ -140,7 +150,8 @@ pub(super) fn status() -> SettingsResult<SetupStatus> {
                 ))
             }
         };
-        ClientStatus {
+        let manual = manual_setup(client, config_path.as_deref(), &executable)?;
+        Ok(ClientStatus {
             id: client.id(),
             name: client.name(),
             mcp: profile
@@ -149,12 +160,103 @@ pub(super) fn status() -> SettingsResult<SetupStatus> {
             config_path: config_path.map(|path| path.display().to_string()),
             registered_command: profile.and_then(|profile| profile.registered_command),
             guidance,
-        }
+            manual,
+        })
     });
+    let clients = clients.collect::<SettingsResult<_>>()?;
     Ok(SetupStatus {
         executable,
         clients,
     })
+}
+
+/// The entry `register` writes, as it would be in a new profile. Reads nothing
+/// from the user's own profile.
+fn manual_setup(
+    client: SetupClient,
+    config_path: Option<&Path>,
+    exe: &str,
+) -> SettingsResult<ManualSetup> {
+    let profile = Config::parse(client, None)?.with_registration(exe)?;
+    let file = config_path.map_or_else(
+        || format!("the {} settings file", client.name()),
+        |path| path.display().to_string(),
+    );
+    let mut instructions = format!("Add this to {file}.");
+    let snippet = if client == SetupClient::Codex {
+        profile
+    } else {
+        instructions.push_str(
+            " If \"mcpServers\" already exists, add only the \"copperpour\" entry inside it.",
+        );
+        // Registration keeps other entries as written, so its own entry is compact.
+        let profile: serde_json::Value = serde_json::from_str(&profile).map_err(file_error)?;
+        format!("{profile:#}\n")
+    };
+    Ok(ManualSetup {
+        instructions,
+        snippet,
+    })
+}
+
+/// `copperpour mcp-config`: print the MCP entry for one client, or for each.
+pub(crate) fn print_mcp_config(args: &[String]) -> Result<()> {
+    let client = match args {
+        [] => None,
+        [flag, id] if flag == "--client" => Some(client_from_cli(id)?),
+        _ => bail!("Usage: copperpour mcp-config [--client <client>]"),
+    };
+    let message = |(_, message)| anyhow!("{message}");
+    let home = home().map_err(message)?;
+    let exe = executable().map_err(message)?;
+    let manual =
+        |client| manual_setup(client, config_path(client, &home).as_deref(), &exe).map_err(message);
+    if let Some(client) = client {
+        let manual = manual(client)?;
+        eprintln!("{}", manual.instructions);
+        print!("{}", manual.snippet);
+        return Ok(());
+    }
+    for client in SetupClient::ALL {
+        let manual = manual(client)?;
+        println!(
+            "{} (--client {})\n{}\n\n{}",
+            client.name(),
+            client.id(),
+            manual.instructions,
+            manual.snippet
+        );
+    }
+    Ok(())
+}
+
+fn client_from_cli(id: &str) -> Result<SetupClient> {
+    // `init`, `status` and `uninstall` take this alias too.
+    let id = if id == "agy" { "antigravity" } else { id };
+    SetupClient::ALL
+        .into_iter()
+        .find(|client| client.id() == id)
+        .with_context(|| {
+            format!(
+                "Unknown client '{id}'. Supported clients: {}",
+                SetupClient::ALL.map(SetupClient::id).join(", ")
+            )
+        })
+}
+
+pub(crate) fn print_mcp_config_help() {
+    println!("copperpour mcp-config [--client <client>]\n");
+    println!(
+        "Print the settings entry that connects a client to this copy of Copperpour. Changes no files."
+    );
+    println!(
+        "With --client, only the entry goes to stdout and stderr names the file. Without --client, it prints entries for all clients."
+    );
+    println!("\nCLIENTS:");
+    for client in SetupClient::ALL {
+        println!("  {:<24} {}", client.id(), client.name());
+    }
+    println!("  'agy' works for 'antigravity'.");
 }
 
 fn config_path(client: SetupClient, home: &Path) -> Option<PathBuf> {
@@ -293,28 +395,30 @@ pub(super) fn register(client: SetupClient) -> SettingsResult<&'static str> {
     let path = config_path(client, &home()?).ok_or_else(|| {
         (
             StatusCode::CONFLICT,
-            "Use an absolute client profile path or follow manual setup.".into(),
+            "The settings folder environment variable is not a full path. Set one or use manual \
+             setup."
+                .into(),
         )
     })?;
     let exe = executable()?;
     let profile = inspect(client, &path, &exe)?;
     match profile.registration {
-        Registration::Configured => return Ok("Copperpour MCP is already configured."),
+        Registration::Configured => return Ok("Copperpour is already connected."),
         Registration::Extension => return Err((
             StatusCode::CONFLICT,
             "Copperpour is installed as a Claude Desktop extension. Manage it in Claude Desktop under Settings, Extensions.".into(),
         )),
         Registration::ExtensionConflict => return Err((
             StatusCode::CONFLICT,
-            "Claude Desktop has both the Copperpour extension and a manual entry. Keep one of them, so that only one copy starts.".into(),
+            "Claude Desktop has both the Copperpour extension and an entry in its settings file, so Copperpour would start twice. Remove one.".into(),
         )),
         Registration::Conflict => return Err((
             StatusCode::CONFLICT,
-            "Review the existing Copperpour entry. Check its executable, enabled state, and stdio transport using manual setup.".into(),
+            "This client already has a different Copperpour entry. Replace it using manual setup.".into(),
         )),
         Registration::Undetected => return Err((
             StatusCode::CONFLICT,
-            "Client profile not detected. Open the client once or use manual setup.".into(),
+            "Client not found. Open it once and reload, or use manual setup.".into(),
         )),
         Registration::Unconfigured => {}
         Registration::Unavailable => unreachable!("inspect returns an error for an unreadable profile"),
@@ -337,13 +441,13 @@ fn save_registration(
         }
     };
     match saved {
-        Ok(()) => Ok("Copperpour MCP installed. Restart the client to load it."),
+        Ok(()) => Ok("Connected. Restart {client} to load Copperpour."),
         Err(SexpError::Conflict { .. }) => Err(profile_changed()),
         Err(SexpError::Io(error)) if error.kind() == ErrorKind::AlreadyExists => {
             Err(profile_changed())
         }
         Err(SexpError::ReadbackMismatch { .. }) => Err(file_error(
-            "The profile may have changed. Check its Copperpour entry before trying again.",
+            "The client's settings file may have changed. Check its Copperpour entry before trying again.",
         )),
         Err(error) => Err(file_error(error)),
     }
@@ -352,7 +456,7 @@ fn save_registration(
 fn profile_changed() -> SettingsError {
     (
         StatusCode::CONFLICT,
-        "The client profile changed. Review the refreshed registration status before retrying."
+        "The client's settings file changed before Copperpour could save. Nothing was written. Try again."
             .into(),
     )
 }
@@ -370,7 +474,7 @@ pub(super) fn update_guidance(client: SetupClient) -> SettingsResult<&'static st
         }
         SetupClient::ClaudeDesktop => Err((
             StatusCode::CONFLICT,
-            "Claude Desktop has no native guidance folder. Copperpour serves guidance over MCP."
+            "Claude Desktop does not use local skill files. Copperpour provides them while it runs."
                 .into(),
         )),
         SetupClient::Cursor | SetupClient::Antigravity => {
@@ -397,7 +501,10 @@ enum Config {
 impl Config {
     fn parse(client: SetupClient, source: Option<&str>) -> SettingsResult<Self> {
         let invalid = || {
-            (StatusCode::CONFLICT, "The client profile could not be read as MCP configuration. Repair it or use manual setup.".into())
+            (
+                StatusCode::CONFLICT,
+                "The client's settings file is not valid. Fix it or use manual setup.".into(),
+            )
         };
         match client {
             SetupClient::Claude
@@ -619,6 +726,22 @@ fn server_invocation(args: Vec<String>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_setup_escapes_a_windows_path_and_names_an_unknown_profile() {
+        let exe = r"C:\Users\me\bin\copperpour.exe";
+        let codex = manual_setup(SetupClient::Codex, None, exe).unwrap();
+        assert_eq!(codex.instructions, "Add this to the Codex settings file.");
+        let codex: toml::Value = toml::from_str(&codex.snippet).unwrap();
+        assert_eq!(
+            codex["mcp_servers"]["copperpour"]["command"].as_str(),
+            Some(exe)
+        );
+        let cursor = manual_setup(SetupClient::Cursor, None, exe).unwrap();
+        assert!(cursor.instructions.contains("mcpServers"));
+        let cursor: serde_json::Value = serde_json::from_str(&cursor.snippet).unwrap();
+        assert_eq!(cursor["mcpServers"]["copperpour"]["command"], exe);
+    }
 
     #[test]
     fn registration_preserves_a_profile_created_after_inspection() {

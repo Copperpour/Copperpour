@@ -386,7 +386,7 @@ fn restart_guidance(source: &str, newer_than_running: Option<bool>) -> Vec<Strin
 
     if source == "kicad_pcm" {
         guidance.push(
-            "KiCad PCM install detected: complete the Plugin and Content Manager update, then restart KiCad and any separately configured MCP client."
+            "KiCad PCM install detected: close your AI client, and close Copperpour Settings if it is open, before updating Copperpour in KiCad's Plugin and Content Manager. Then restart KiCad and reopen your AI client."
                 .to_string(),
         );
     }
@@ -666,5 +666,22 @@ mod tests {
         assert!(guidance.contains("macOS:"));
         #[cfg(target_os = "linux")]
         assert!(guidance.contains("Linux:"));
+    }
+
+    /// KiCad cannot replace a running copperpour.exe, and the failed update can
+    /// delete the plugin's settings (#1993).
+    #[test]
+    fn a_kicad_plugin_is_closed_before_its_update() {
+        let line = |source| {
+            restart_guidance(source, None)
+                .into_iter()
+                .find(|line| line.starts_with("KiCad PCM install"))
+        };
+        assert_eq!(line("unknown"), None);
+        let line = line("kicad_pcm").unwrap();
+        let at = |part: &str| line.find(part).unwrap_or_else(|| panic!("{part}: {line}"));
+        assert!(at("close your AI client") < at("updating Copperpour in KiCad's"));
+        assert!(at("Copperpour Settings") < at("updating Copperpour in KiCad's"));
+        assert!(at("updating Copperpour in KiCad's") < at("restart KiCad"));
     }
 }

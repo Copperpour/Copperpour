@@ -604,11 +604,10 @@ own Rust writer. With `"prefer"` or `"require"`, Copperpour first asks the
 connected KiCad 11 PCB Editor to run its own exporter over IPC
 (`RunBoardJobExportSpecctraDsn`), which exports the open board including unsaved
 edits and needs no plugin or setting. On a KiCad without that command (KiCad 10),
-it falls through to the opt-in ActionPlugin bridge: open the PCB Editor, choose
-**Tools → External Plugins → Copperpour**, enable **KiCad 10 native Specctra
-bridge**, save, and close the dialog. The status changes to running after the
-setting is applied. On KiCad 10, the requested board must be saved and be the
-active PCB Editor document.
+it falls through to the opt-in ActionPlugin bridge: open **Copperpour Settings** from
+the PCB Editor toolbar, turn on **Allow KiCad 10 to export boards for Freerouting**,
+save, then quit KiCad and reopen PCB Editor. On KiCad 10, the requested board must be
+saved and be the active PCB Editor document.
 
 The response says whether `method` was `"kicad11_native_ipc"`,
 `"kicad10_native_actionplugin"`, or `"kicad_ipc_snapshot"` and includes bounded

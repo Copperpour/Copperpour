@@ -44,6 +44,7 @@ const SUBCOMMANDS: &[&str] = &[
     "hook",
     "transaction",
     "settings",
+    "mcp-config",
 ];
 
 fn classify(args: &[String]) -> Cli<'_> {
@@ -114,6 +115,9 @@ async fn main() -> Result<()> {
             return install::print_hook_output(name);
         }
         Cli::Subcommand("settings") => return settings::run(&args[2..]).await,
+        Cli::Subcommand("mcp-config") => {
+            return settings::client_setup::print_mcp_config(&args[2..]);
+        }
         Cli::Subcommand("transaction") => return transaction_cli::run(&args[2..]),
         Cli::Subcommand(_) | Cli::Server => {}
     }
@@ -304,6 +308,7 @@ fn print_help_for(subcommand: Option<&str>) {
             println!("copperpour settings [--config <settings.json>] [--no-browser]\n");
             println!("Open the Copperpour settings page on loopback.");
         }
+        Some("mcp-config") => settings::client_setup::print_mcp_config_help(),
         Some("transaction") => {
             println!("copperpour transaction status <project-dir>");
             println!("copperpour transaction recover <project-dir>");
@@ -337,6 +342,7 @@ fn print_help() {
     println!("  copperpour skill <name>  Print skill content (for hooks)");
     println!("  copperpour hook <name>   Print structured Claude hook JSON");
     println!("  copperpour settings [--config <settings.json>] [--no-browser]");
+    println!("  copperpour mcp-config [--client <client>]");
     println!("  copperpour transaction status <project-dir>");
     println!("  copperpour transaction recover <project-dir>");
     println!("  copperpour transaction abandon <project-dir> <id> --force");
@@ -373,6 +379,7 @@ mod cli_dispatch_tests {
             "skill",
             "hook",
             "transaction",
+            "mcp-config",
         ] {
             for flag in ["--help", "-h"] {
                 assert_eq!(
@@ -427,6 +434,10 @@ mod cli_dispatch_tests {
         assert_eq!(
             classify(&cli(&["transaction", "status", "dir"])),
             Cli::Subcommand("transaction")
+        );
+        assert_eq!(
+            classify(&cli(&["mcp-config"])),
+            Cli::Subcommand("mcp-config")
         );
         assert_eq!(classify(&cli(&["--version"])), Cli::Version);
         assert_eq!(classify(&cli(&["-V"])), Cli::Version);

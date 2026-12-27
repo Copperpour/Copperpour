@@ -10,24 +10,49 @@ pub struct Report {
     message: String,
     release_url: String,
     /// How to upgrade this installation; absent when there is nothing to install.
-    instructions: Option<String>,
+    upgrade: Option<Upgrade>,
+}
+
+#[derive(Debug, Serialize)]
+struct Upgrade {
+    /// One action each, in order.
+    steps: Vec<String>,
+    /// The command that the first step introduces, if any.
+    command: Option<String>,
+    /// For installations or cases that the steps don't fit.
+    note: Option<String>,
 }
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}\nRelease notes: {}", self.message, self.release_url)?;
-        match &self.instructions {
-            Some(instructions) => write!(f, "\n{instructions}"),
-            None => Ok(()),
+        write!(
+            f,
+            "{}\nRelease notes and downloads: {}",
+            self.message, self.release_url
+        )?;
+        let Some(upgrade) = &self.upgrade else {
+            return Ok(());
+        };
+        let mut command = upgrade.command.as_ref();
+        for (number, step) in (1..).zip(&upgrade.steps) {
+            write!(f, "\n{number}. {step}")?;
+            // The command ends its line, so that copying it takes no punctuation along.
+            if let Some(command) = command.take() {
+                write!(f, ": {command}")?;
+            }
         }
+        if let Some(note) = &upgrade.note {
+            write!(f, "\n{note}")?;
+        }
+        Ok(())
     }
 }
 
 #[cfg(not(feature = "update-check"))]
 pub async fn check() -> anyhow::Result<Report> {
     anyhow::bail!(
-        "This offline build of Copperpour has no online update check. \
-         Ask whoever provides the build about newer versions."
+        "This offline build cannot check for updates. Ask whoever provides your build about \
+         newer versions."
     )
 }
 
@@ -36,7 +61,7 @@ pub use online::check;
 
 #[cfg(feature = "update-check")]
 mod online {
-    use super::Report;
+    use super::{Report, Upgrade};
     use anyhow::{Context, Result, bail};
     use reqwest::{StatusCode, header, redirect::Policy};
     use semver::Version;
@@ -59,13 +84,16 @@ mod online {
     pub async fn check() -> Result<Report> {
         let latest = latest_release(LATEST_RELEASE, TIMEOUT)
             .await
-            .map_err(|error| {
-                let message = format!("Could not check for updates. {error} See {RELEASES}.");
-                error.context(message)
-            })?;
+            .map_err(failed)?;
         let running = Version::parse(env!("CARGO_PKG_VERSION"))?;
         let exe = copperpour_core::installation::installed_executable_path()?;
         Ok(report(&running, &latest, &exe))
+    }
+
+    fn failed(error: anyhow::Error) -> anyhow::Error {
+        let message =
+            format!("Could not check for updates. {error} See the latest release at {RELEASES}.");
+        error.context(message)
     }
 
     async fn latest_release(url: &str, timeout: Duration) -> Result<Version> {
@@ -106,7 +134,7 @@ mod online {
             bail!("GitHub is limiting requests from this network. Try again in an hour.");
         }
         if !status.is_success() {
-            bail!("GitHub answered with {status}.");
+            bail!("GitHub answered with {status}. Try again in a few minutes.");
         }
         let body = response.bytes().await.map_err(unreachable)?;
         parse_release(&body)
@@ -114,9 +142,9 @@ mod online {
 
     fn unreachable(error: reqwest::Error) -> anyhow::Error {
         let reason = if error.is_timeout() {
-            "GitHub did not answer in time."
+            "GitHub did not answer in time. Check your connection and try again."
         } else {
-            "GitHub could not be reached. Check the network connection and proxy."
+            "GitHub is unreachable. Check your connection or proxy settings and try again."
         };
         anyhow::Error::new(error).context(reason)
     }
@@ -138,36 +166,53 @@ mod online {
 
     fn report(running: &Version, latest: &Version, exe: &Path) -> Report {
         // Build metadata doesn't make one version newer than another.
-        let (message, instructions) = match latest.cmp_precedence(running) {
+        let (message, upgrade) = match latest.cmp_precedence(running) {
             Ordering::Greater => (
-                format!("Copperpour {latest} is available. This is {running}."),
+                format!("Copperpour {latest} is available."),
                 Some(upgrade_steps(latest, exe)),
             ),
-            Ordering::Equal => (format!("Copperpour {running} is the latest release."), None),
+            Ordering::Equal => (format!("Copperpour {running} is the latest version."), None),
             Ordering::Less => (
-                format!("Copperpour {running} is newer than the latest release, {latest}."),
+                format!("Copperpour {running} is newer than the latest release ({latest})."),
                 None,
             ),
         };
         Report {
             message,
             release_url: format!("{RELEASES}/tag/v{latest}"),
-            instructions,
+            upgrade,
         }
     }
 
-    fn upgrade_steps(latest: &Version, exe: &Path) -> String {
-        const RESTART: &str = "restart KiCad and your AI client";
-        // The command ends the text, so that copying it takes no punctuation along.
-        let run = |command: String| format!("Run this command, then {RESTART}: {command}");
+    fn upgrade_steps(latest: &Version, exe: &Path) -> Upgrade {
+        const RESTART: &str = "Restart KiCad and your AI client.";
+        const CLOSE: &str = "Close KiCad and your AI client.";
+        const REOPEN: &str = "Reopen KiCad and your AI client.";
+        // A running Copperpour can block its own update, and the page that shows these steps is
+        // one. The steps go away with its session, so copying and downloading come first.
+        const END_SETTINGS: &str = "Close Copperpour Settings if it is open.";
+        let upgrade = |steps: &[&str], command, note| Upgrade {
+            steps: steps.iter().map(ToString::to_string).collect(),
+            command,
+            note,
+        };
         // Homebrew and WinGet put a link on PATH; the link's target names the package.
         let target = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
         if copperpour_core::installation::is_kicad_pcm_install(&target) {
             let os = std::env::consts::OS;
-            return format!(
-                "In KiCad, open Plugin and Content Manager and update Copperpour. If it \
-                 offers no update, download copperpour-pcm-v{latest}-{os}.zip from the \
-                 release and select Install from File. Then {RESTART}."
+            return upgrade(
+                &[
+                    "Look for a Copperpour update in KiCad's Plugin and Content Manager.",
+                    "Close your AI client.",
+                    END_SETTINGS,
+                    "Install the update in Plugin and Content Manager.",
+                    "Restart KiCad and reopen your AI client.",
+                ],
+                None,
+                Some(format!(
+                    "If step 1 shows no update, download copperpour-pcm-v{latest}-{os}.zip from \
+                     the release page before step 2 and select Install from File in step 4."
+                )),
             );
         }
         let parts: Vec<_> = target
@@ -178,9 +223,15 @@ mod online {
             .iter()
             .any(|part| part == crate::settings::client_setup::EXTENSION_ID)
         {
-            return format!(
-                "Download the .mcpb file for your system from the release and install it \
-                 in Claude Desktop under Settings, Extensions. Then {RESTART}."
+            return upgrade(
+                &[
+                    "Download the .mcpb file for your system from the release page.",
+                    END_SETTINGS,
+                    "Install the file in Claude Desktop under Settings, Extensions.",
+                    "Restart KiCad and Claude Desktop.",
+                ],
+                None,
+                None,
             );
         }
         if let Some(link) = crate::install::homebrew_link_path(&target) {
@@ -188,14 +239,16 @@ mod online {
             let brew = link.with_file_name("brew").display().to_string();
             let brew = brew.replace('\'', r"'\''");
             let command = format!("'{brew}' upgrade copperpour");
+            let mut steps = vec!["Run this command", RESTART];
             if crate::install::homebrew_stable_exe(&target).is_none() {
                 // Unlinked: clients start the versioned path that the upgrade removes.
-                return format!(
-                    "Run this command, register Copperpour again in your AI client, \
-                     then {RESTART}: {command}"
+                steps.insert(
+                    1,
+                    "Connect Copperpour to your AI client again, because the upgrade removes the \
+                     old folder.",
                 );
             }
-            return run(command);
+            return upgrade(&steps, Some(command), None);
         }
         // WinGet names the folder `<package ID>_<source>`.
         let winget_id = parts.windows(3).find_map(|window| {
@@ -205,17 +258,33 @@ mod online {
         });
         if let Some(id) = winget_id {
             // Without `--exact`, `--id` also matches longer IDs that contain this one.
-            // Windows can't replace a running program, so the upgrade would fail.
-            return format!(
-                "Close KiCad, your AI client and Copperpour Settings, then run this \
-                 command: winget upgrade --id {id} --exact"
+            let command = format!("winget upgrade --id {id} --exact");
+            return upgrade(
+                &[
+                    "Copy this command",
+                    CLOSE,
+                    END_SETTINGS,
+                    "Run the command.",
+                    REOPEN,
+                ],
+                Some(command),
+                None,
             );
         }
-        format!(
-            "Download the archive for your system from the release and replace {}. If a \
-             package manager installed Copperpour or you built it from source, update it \
-             that way instead. Then {RESTART}.",
-            exe.display()
+        upgrade(
+            &[
+                "Download the archive for your system from the release page.",
+                CLOSE,
+                END_SETTINGS,
+                &format!("Replace {}.", exe.display()),
+                REOPEN,
+            ],
+            None,
+            Some(
+                "If you used a package manager or built from source, skip step 1 and update that \
+                 way in step 4."
+                    .into(),
+            ),
         )
     }
 
@@ -225,7 +294,6 @@ mod online {
         use std::{
             io::{BufRead, BufReader, Write},
             net::TcpListener,
-            path::PathBuf,
             thread::JoinHandle,
         };
 
@@ -329,7 +397,7 @@ mod online {
                 ),
                 (
                     "HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n{".to_owned(),
-                    "could not be reached",
+                    "is unreachable",
                 ),
             ] {
                 let error = latest(response.clone()).await.unwrap_err().to_string();
@@ -370,33 +438,32 @@ mod online {
             let error = latest_release(&url, Duration::from_millis(200))
                 .await
                 .unwrap_err();
-            assert_eq!(error.to_string(), "GitHub did not answer in time.");
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("GitHub did not answer in time.")
+            );
             drop(listener);
             let error = latest_release(&url, TIMEOUT).await.unwrap_err();
-            assert!(error.to_string().contains("could not be reached"));
+            assert!(error.to_string().contains("is unreachable"));
         }
 
         #[test]
         fn only_a_newer_release_offers_an_upgrade() {
             for (running, latest, message, upgrade) in [
-                (
-                    "0.9.0",
-                    "0.10.0",
-                    "0.10.0 is available. This is 0.9.0",
-                    true,
-                ),
+                ("0.9.0", "0.10.0", "0.10.0 is available.", true),
                 ("1.0.0-rc.1", "1.0.0", "1.0.0 is available", true),
-                ("1.0.0", "1.0.0", "1.0.0 is the latest release", false),
+                ("1.0.0", "1.0.0", "1.0.0 is the latest version", false),
                 (
                     "1.0.0",
                     "1.0.0+build.2",
-                    "1.0.0 is the latest release",
+                    "1.0.0 is the latest version",
                     false,
                 ),
                 (
                     "1.1.0",
                     "1.0.0",
-                    "1.1.0 is newer than the latest release, 1.0.0",
+                    "1.1.0 is newer than the latest release (1.0.0)",
                     false,
                 ),
                 (
@@ -408,7 +475,7 @@ mod online {
             ] {
                 let report = report(&version(running), &version(latest), Path::new("copperpour"));
                 assert!(report.message.contains(message), "{}", report.message);
-                assert_eq!(report.instructions.is_some(), upgrade, "{running} {latest}");
+                assert_eq!(report.upgrade.is_some(), upgrade, "{running} {latest}");
                 assert_eq!(
                     report.release_url,
                     format!("https://github.com/Copperpour/Copperpour/releases/tag/v{latest}")
@@ -416,10 +483,15 @@ mod online {
             }
         }
 
+        /// The upgrade steps as the terminal prints them, after the message and the link.
+        fn printed(exe: &Path) -> Vec<String> {
+            let text = report(&version("1.0.0"), &version("1.2.3"), exe).to_string();
+            text.lines().skip(2).map(str::to_owned).collect()
+        }
+
         #[test]
         fn instructions_follow_the_installation() {
             let temp = tempfile::tempdir().unwrap();
-            let step = |path: PathBuf| upgrade_steps(&version("1.2.3"), &path);
             let root = temp.path();
 
             let plugin = root.join("com_github_copperpour_copperpour");
@@ -432,35 +504,50 @@ mod online {
             let exe = plugin.join("bin/copperpour");
             std::fs::write(&exe, "").unwrap();
             let os = std::env::consts::OS;
-            assert!(step(exe).contains(&format!("copperpour-pcm-v1.2.3-{os}.zip")));
+            let lines = printed(&exe);
+            assert_eq!(lines[2], "3. Close Copperpour Settings if it is open.");
+            assert_eq!(
+                lines[3],
+                "4. Install the update in Plugin and Content Manager."
+            );
+            assert_eq!(lines.len(), 6);
+            let zip = format!("copperpour-pcm-v1.2.3-{os}.zip");
+            assert!(lines[5].contains(&zip), "{lines:?}");
 
-            assert!(
-                step(
-                    root.join(
-                        "Claude Extensions/local.mcpb.copperpour.copperpour/server/copperpour"
-                    )
+            let exe =
+                root.join("Claude Extensions/local.mcpb.copperpour.copperpour/server/copperpour");
+            let lines = printed(&exe);
+            assert!(lines[0].contains(".mcpb file"), "{lines:?}");
+            assert_eq!(lines[1], "2. Close Copperpour Settings if it is open.");
+            assert_eq!(lines.len(), 4);
+
+            let brew = root.join("bin").join("brew");
+            assert_eq!(
+                printed(&root.join("Cellar/copperpour/1.0.0/bin/copperpour"))[0],
+                format!(
+                    "1. Run this command: '{}' upgrade copperpour",
+                    brew.display()
                 )
-                .contains(".mcpb file")
             );
-            assert!(
-                step(root.join("Cellar/copperpour/1.0.0/bin/copperpour")).ends_with(&format!(
-                    ": '{}' upgrade copperpour",
-                    root.join("bin").join("brew").display()
-                ))
-            );
-            let winget = step(root.join(
+            assert_eq!(
+                printed(&root.join(
                     "Microsoft/WinGet/Packages/Copperpour.Copperpour_Microsoft.Winget.Source_8wekyb3d8bbwe/copperpour.exe"
-                ));
-            assert!(winget.starts_with("Close KiCad"), "{winget}");
-            assert!(winget.ends_with(": winget upgrade --id Copperpour.Copperpour --exact"));
+                )),
+                [
+                    "1. Copy this command: winget upgrade --id Copperpour.Copperpour --exact",
+                    "2. Close KiCad and your AI client.",
+                    "3. Close Copperpour Settings if it is open.",
+                    "4. Run the command.",
+                    "5. Reopen KiCad and your AI client.",
+                ]
+            );
             // Another formula's keg, and a plain folder.
             for path in ["Cellar/other/1.0.0/bin/copperpour", "tools/copperpour"] {
                 let path = root.join(path);
-                let text = step(path.clone());
-                assert!(
-                    text.contains(&format!("replace {}", path.display())),
-                    "{text}"
-                );
+                let lines = printed(&path);
+                assert_eq!(lines[2], "3. Close Copperpour Settings if it is open.");
+                assert_eq!(lines[3], format!("4. Replace {}.", path.display()));
+                assert!(lines[5].contains("package manager"), "{lines:?}");
             }
         }
 
@@ -471,18 +558,22 @@ mod online {
             let keg = temp.path().join("Cellar/copperpour/1.0.0/bin");
             std::fs::create_dir_all(&keg).unwrap();
             std::fs::write(keg.join("copperpour"), "").unwrap();
-            let unlinked = upgrade_steps(&version("1.2.3"), &keg.join("copperpour"));
-            assert!(unlinked.contains("register Copperpour again"), "{unlinked}");
+            let unlinked = printed(&keg.join("copperpour"));
+            assert_eq!(unlinked.len(), 3);
+            assert!(
+                unlinked[1].starts_with("2. Connect Copperpour to your AI client again"),
+                "{unlinked:?}"
+            );
 
             std::fs::create_dir(temp.path().join("bin")).unwrap();
             let link = temp.path().join("bin/copperpour");
             std::os::unix::fs::symlink(keg.join("copperpour"), &link).unwrap();
-            let linked = upgrade_steps(&version("1.2.3"), &link);
+            let linked = printed(&link);
             assert!(
-                linked.ends_with("/bin/brew' upgrade copperpour"),
-                "{linked}"
+                linked[0].ends_with("/bin/brew' upgrade copperpour"),
+                "{linked:?}"
             );
-            assert!(!linked.contains("register"), "{linked}");
+            assert_eq!(linked[1..], ["2. Restart KiCad and your AI client."]);
         }
     }
 }

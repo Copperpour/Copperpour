@@ -23,6 +23,8 @@
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
+  /* Keeps what has the focus above the footer. */
+  html { scroll-padding-block: 16px 96px; }
   body {
     margin: 0;
     background: var(--bg);
@@ -40,9 +42,11 @@
     font: .85rem/1.6 ui-monospace, "Cascadia Code", "Fira Code", Menlo, Consolas, monospace;
     overflow-wrap: anywhere;
   }
-  #status { margin: 0; color: var(--copper); }
+  #status, #save-status, #dialog-status { margin: 0; color: var(--copper); }
   #status:not(:empty) { margin-top: 16px; }
-  #status[data-error] { color: var(--error); }
+  #status[data-error], #save-status[data-error], #dialog-status[data-error], #http [data-error] { color: var(--error); }
+  /* Takes the focus only when the session ends, and is not a control. */
+  #status:focus { outline: none; }
   .settings-grid {
     display: grid;
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
@@ -50,7 +54,7 @@
     gap: 16px;
     margin-top: 20px;
   }
-  .settings-column { display: grid; gap: 16px; min-width: 0; container-type: inline-size; }
+  .settings-column { display: grid; gap: 16px; min-width: 0; }
   fieldset {
     position: relative;
     min-inline-size: 0;
@@ -69,9 +73,9 @@
     font-weight: 700;
   }
   label { display: block; margin: 0 0 12px; font-size: .95rem; }
-  label:last-child { margin-bottom: 0; }
+  label:last-child, label:has(+ [role=status]) { margin-bottom: 0; }
   input, select, button { font: inherit; }
-  input[type=text], select {
+  input[type=text], .select select {
     display: block;
     width: 100%;
     min-height: 42px;
@@ -83,21 +87,105 @@
     color: var(--text);
   }
   input::placeholder { color: var(--muted); opacity: 1; }
+  /* The select stays the only control; the browser keeps its keyboard, search and touch picker. */
+  .select { position: relative; display: block; margin-top: 5px; }
+  .select select {
+    -webkit-appearance: none;
+    appearance: none;
+    margin: 0;
+    padding-inline-end: 36px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  /* Where the browser draws this button, it shows the chosen option in it. */
+  .select .select-value { all: unset; display: block; min-width: 0; width: 100%; }
+  .select-value, .select-value selectedcontent { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .select-value selectedcontent { display: block; }
+  .select svg {
+    position: absolute;
+    inset-inline-end: 10px;
+    top: 50%;
+    width: 16px;
+    height: 16px;
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+  .select select:enabled:hover { border-color: color-mix(in srgb, var(--control-line), var(--text) 45%); }
+  .select select:disabled, .select select:disabled + svg { opacity: .55; cursor: not-allowed; }
+  /* The page draws the open list for a mouse. Touch and high contrast keep the system's own. */
+  @media (pointer: fine) and (forced-colors: none) {
+    @supports (appearance: base-select) and selector(::picker(select)) {
+      .select select, .select select::picker(select) { appearance: base-select; }
+      .select select::picker-icon { display: none; }
+      .select select:open { border-color: var(--copper); }
+      .select select:open + svg { transform: translateY(-50%) rotate(180deg); }
+      .select select::picker(select) {
+        box-sizing: border-box;
+        min-inline-size: anchor-size(width);
+        max-inline-size: min(26rem, 90vi);
+        max-block-size: min(22rem, 48dvb);
+        margin-block: 4px;
+        padding: 4px;
+        overflow: auto;
+        overscroll-behavior: contain;
+        background: var(--code-bg);
+        color: var(--text);
+        border: 1px solid var(--control-line);
+        border-radius: 10px;
+        box-shadow: 0 6px 24px rgb(0 0 0 / 16%);
+        font: inherit;
+      }
+      .select option {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        column-gap: 12px;
+        min-block-size: 32px;
+        padding: 6px 8px;
+        border-radius: 8px;
+        cursor: pointer;
+        overflow-wrap: anywhere;
+        white-space: normal;
+      }
+      .select option::checkmark { order: 1; color: var(--copper); }
+      /* Only the open list has the notes. The hint below the control covers everything else. */
+      .select option::after { content: attr(data-note); order: 2; grid-column: 1 / -1; color: var(--muted); font-size: .86rem; line-height: 1.4; }
+      .select option:checked { background: color-mix(in srgb, var(--copper) 12%, var(--code-bg)); }
+      .select option:enabled:is(:hover, :focus) { background: color-mix(in srgb, var(--copper) 20%, var(--code-bg)); }
+    }
+  }
+  @media (pointer: coarse) { .select select { min-height: 44px; font-size: max(16px, 1em); } }
+  @media (forced-colors: active) {
+    .select select { -webkit-appearance: auto; appearance: auto; padding-inline-end: 10px; }
+    .select svg { display: none; }
+  }
+  .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .check { display: flex; align-items: baseline; gap: 10px; }
   input[type=checkbox] { flex: none; margin: 0; accent-color: var(--copper); }
   label:has(input:disabled) { color: var(--muted); }
   :focus-visible { outline: 2px solid var(--copper); outline-offset: 3px; }
   small { display: block; margin-top: 10px; color: var(--muted); font-size: .86rem; }
-  .two { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 12px; }
-  .two label { margin-bottom: 0; }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-    margin-top: 20px;
-    padding-top: 18px;
+  .hint { margin: 6px 0 14px; }
+  .hint:last-child { margin-bottom: 0; }
+  #http { margin-bottom: 14px; }
+  #update-instructions { margin: 12px 0; }
+  #update-instructions ol { margin: 0; padding-inline-start: 24px; }
+  #update-instructions li { margin-bottom: 6px; overflow-wrap: anywhere; }
+  #update-instructions .entry { margin: 8px 0 10px; }
+  main small a { color: inherit; }
+  legend + small { margin: 0 0 12px; }
+  #footer {
+    position: sticky;
+    bottom: 0;
+    padding: 12px 24px max(12px, env(safe-area-inset-bottom));
+    background: var(--bg-raised);
     border-top: 1px solid var(--line);
   }
+  #footer > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; max-width: 912px; margin: 0 auto; }
+  #save-status { flex: 1 1 90px; font-size: .9rem; overflow-wrap: anywhere; }
+  /* With little height, as on a phone held sideways, the settings need the room. */
+  @media (max-height: 420px) { #footer { position: static; } html { scroll-padding-block: 0; } }
   button {
     padding: 8px 16px;
     border: 1px solid var(--control-line);
@@ -113,22 +201,110 @@
   button:disabled { opacity: .55; cursor: default; }
   #client-setup, #updates { margin-top: 20px; }
   #client-setup > p, #updates > p { margin: 0 0 8px; }
-  #setup-status[data-error], #update-status[data-error] { color: var(--error); }
+  #clients-status[data-error], #update-status[data-error] { color: var(--error); }
   #update-status { overflow-wrap: anywhere; }
-  #setup-status:empty, #update-status:empty, #update-instructions:empty { display: none; }
-  #client-setup a, #updates a { color: var(--copper); }
-  #setup-executable { overflow-wrap: anywhere; }
-  #setup-clients { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; }
-  .client { overflow-wrap: anywhere; padding: 14px; border: 1px solid var(--line); border-radius: 8px; }
-  .client h2 { margin: 0 0 6px; font-size: 1rem; }
-  .client p { margin: 0 0 8px; }
-  .client button { margin: 0 8px 8px 0; }
+  #clients-status:empty, #dialog-status:empty, #update-status:empty, #update-instructions:empty { display: none; }
+  #dialog a, #updates a { color: var(--copper); }
+  #dialog {
+    width: min(560px, 100% - 32px);
+    max-height: calc(100dvh - 32px);
+    padding: 20px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    background: var(--bg-raised);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+  }
+  #dialog::backdrop { background: rgb(0 0 0 / 60%); }
+  #dialog h2 { margin: 0; font-size: 1.2rem; line-height: 1.3; outline: none; }
+  #dialog-view > p, #dialog details p { margin: 0 0 12px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 12px; }
+  .card, .row { border-color: transparent; background: var(--bg); font-weight: 400; text-align: left; }
+  .card { display: grid; grid-template-columns: 1fr auto; align-content: start; gap: 2px 8px; min-height: 132px; padding: 16px; }
+  .card .name, .card .line { grid-column: 1 / -1; }
+  .card .symbol { margin-bottom: 12px; }
+  .tile { justify-items: center; align-content: center; text-align: center; border: 1px dashed var(--control-line); background: none; }
+  .tile .symbol { grid-column: 1 / -1; }
+  .card:only-child { grid-column: 1 / -1; }
+  .name { font-weight: 600; }
+  .line { color: var(--muted); font-size: .86rem; }
+  .symbol {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
+    background: var(--line);
+  }
+  .symbol svg, .back svg { display: block; width: 22px; height: 22px; fill: currentColor; }
+  .badge {
+    align-self: start;
+    padding: 4px 10px;
+    border-radius: 99px;
+    line-height: 1.2;
+    background: color-mix(in srgb, currentColor 14%, transparent);
+    color: var(--copper);
+    font-size: .8rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .badge[data-attention] { color: var(--error); }
+  .rows { display: grid; gap: 8px; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; overflow-wrap: normal; }
+  .row .line { margin-left: auto; white-space: nowrap; }
+  @media (max-width: 380px) {
+    .row:has(.line) { display: grid; grid-template-columns: auto 1fr; row-gap: 0; }
+    .row:has(.line) .symbol { grid-row: 1 / span 2; }
+    .row .line { grid-column: 2; margin: 0; }
+  }
+  .back { flex: none; margin: 0 -4px 0 -10px; padding: 7px; border-color: transparent; background: none; }
+  #dialog-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
+  #dialog-head .badge { align-self: center; }
+  .primary { background: var(--copper-deep); border-color: var(--copper-deep); color: var(--code-bg); }
+  .primary:not(:disabled):hover { background: var(--copper); }
+  #dialog-view > small { margin: 0 0 14px; }
+  .entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; background: var(--code-bg); border-radius: 8px; }
+  .entry pre {
+    margin: 0;
+    padding: 10px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: .8rem/1.5 ui-monospace, "Cascadia Code", "Fira Code", Menlo, Consolas, monospace;
+  }
+  .entry .copy { margin: 4px; }
+  .entry p { grid-column: 1 / -1; margin: 0; padding: 0 10px 10px; font-size: .86rem; }
+  .entry p:empty { display: none; }
+  .copy { flex: none; padding: 5px; border-color: transparent; background: none; }
+  .copy svg { display: block; width: 18px; height: 18px; }
+  #dialog details { margin-top: 16px; }
+  .footer { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
+  .footer small { margin: 0; }
+  .footer a { color: inherit; }
+  /* The long note goes above the button when both do not fit on one line. */
+  #updates .footer small { flex: 1 1 260px; }
+  #check-update { margin-left: auto; }
+  #dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; margin-top: 18px; }
+  #dialog summary { margin-bottom: 8px; font-weight: 600; cursor: pointer; }
   @media (max-width: 700px) { .settings-grid { grid-template-columns: minmax(0, 1fr); } }
-  @media (max-width: 440px) { main { padding-inline: 16px; } }
-  @container (max-width: 460px) { .two { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 440px) { main, #footer { padding-inline: 16px; } #footer button { padding-inline: 12px; } }
 </style>
 </head>
 <body>
+<!-- Client icons: lobe-icons, Copyright (c) 2023 LobeHub, MIT license. See THIRD_PARTY.md. -->
+<svg hidden>
+  <symbol id="icon-codex" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z"/></symbol>
+  <symbol id="icon-claude" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z"/></symbol>
+  <symbol id="icon-claude_desktop" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></symbol>
+  <symbol id="icon-cursor" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M22.106 5.68L12.5.135a.998.998 0 00-.998 0L1.893 5.68a.84.84 0 00-.419.726v11.186c0 .3.16.577.42.727l9.607 5.547a.999.999 0 00.998 0l9.608-5.547a.84.84 0 00.42-.727V6.407a.84.84 0 00-.42-.726zm-.603 1.176L12.228 22.92c-.063.108-.228.064-.228-.061V12.34a.59.59 0 00-.295-.51l-9.11-5.26c-.107-.062-.063-.228.062-.228h18.55c.264 0 .428.286.296.514z"/></symbol>
+  <symbol id="icon-antigravity" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/></symbol>
+  <symbol id="icon-connect" viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></symbol>
+  <symbol id="icon-open" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" d="M5 8.5l7 7 7-7"/></symbol>
+  <symbol id="icon-back" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.5" d="M15.5 5l-7 7 7 7"/></symbol>
+  <symbol id="icon-copy" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M9 9h11v11H9zM5 15H4V4h11v1"/></symbol>
+  <symbol id="icon-copied" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.5" d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+</svg>
 <main>
   <header>
     <div class="brand">
@@ -137,82 +313,118 @@
     </div>
     <p id="path"></p>
   </header>
-  <p id="status" role="status">Loading settings…</p>
-  <form hidden>
+  <p id="status" role="status" tabindex="-1">Loading settings…</p>
+  <form id="settings" hidden>
     <div class="settings-grid">
       <div class="settings-column">
         <fieldset>
           <legend>Local paths</legend>
-          <label>KiCad command-line executable
-            <input type="text" name="kicad_cli" spellcheck="false" placeholder="Detect kicad-cli automatically">
+          <small>Most people can leave these empty.</small>
+          <label>KiCad command-line tool (kicad-cli)
+            <input type="text" name="kicad_cli" spellcheck="false" placeholder="Detect automatically">
           </label>
-          <label>KiCad IPC socket
-            <input type="text" name="ipc_address" spellcheck="false" placeholder="Detect the socket automatically">
+          <label>KiCad API address
+            <input type="text" name="ipc_address" spellcheck="false" placeholder="Detect automatically">
           </label>
-          <label>JLCPCB database
-            <input type="text" name="jlcpcb_db_path" spellcheck="false" placeholder="Use the default database path">
+          <label>JLCPCB parts catalog
+            <input type="text" name="jlcpcb_db_path" spellcheck="false" placeholder="Use the default location">
           </label>
         </fieldset>
         <fieldset>
           <legend>MCP server</legend>
-          <div class="two">
-            <label>Transport
-              <select name="transport">
-                <option value="stdio">Standard input/output</option>
-                <option value="http">HTTP</option>
-                <option value="both">Standard input/output and HTTP</option>
+          <small>These changes apply the next time Copperpour starts.</small>
+          <label>Transport
+            <span class="select">
+              <select name="transport" aria-describedby="transport-hint">
+                <button type="button" class="select-value" aria-hidden="true" tabindex="-1"><selectedcontent></selectedcontent></button>
+                <option value="stdio" data-note="Your AI client starts Copperpour (default)">Standard input/output</option>
+                <option value="http" data-note="You start Copperpour as a local server">HTTP</option>
+                <option value="both" data-note="One client starts Copperpour; others connect to its address">Standard input/output and HTTP</option>
               </select>
-            </label>
-            <label>Log level
-              <select name="log_level">
-                <option value="error">Error</option>
-                <option value="warn">Warning</option>
-                <option value="info">Info</option>
-                <option value="debug">Debug</option>
-                <option value="trace">Trace</option>
-              </select>
-            </label>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-open"/></svg>
+            </span>
+          </label>
+          <small class="hint" id="transport-hint">
+            <span data-for="stdio">Right for most people. Your AI client starts Copperpour and talks to it directly. No address is needed.</span>
+            <span data-for="http">Use this only for clients that connect to an address. Save changes, then run this command in a terminal (Command Prompt on Windows) and keep it open. While it runs, clients on this computer connect to <span data-address></span>.</span>
+            <span data-for="both">Few people need this. Save changes, then in one client's Copperpour entry replace "args" with the list below. While that client is open, other clients on this computer connect to <span data-address></span>.</span>
+          </small>
+          <div id="http" hidden>
+            <div></div>
+            <small>Clients connected through Settings are not affected and always use standard input/output. <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/KICAD_INTEGRATION.md#standalone-http" target="_blank" rel="noopener">HTTP server guide</a></small>
           </div>
-          <small>Server changes take effect the next time your MCP client starts Copperpour.</small>
+          <label>Log level
+            <span class="select">
+              <select name="log_level" aria-describedby="log_level-hint">
+                <button type="button" class="select-value" aria-hidden="true" tabindex="-1"><selectedcontent></selectedcontent></button>
+                <option value="error" data-note="Only errors, no tool calls">Error</option>
+                <option value="warn" data-note="Only warnings and errors">Warning</option>
+                <option value="info" data-note="Tool calls, warnings, and errors (default)">Info</option>
+                <option value="debug" data-note="Full messages when something goes wrong">Debug</option>
+                <option value="trace" data-note="Internal library details (rarely needed)">Trace</option>
+              </select>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-open"/></svg>
+            </span>
+          </label>
+          <small class="hint" id="log_level-hint">
+            <span data-for="error">Copperpour logs only errors.</span>
+            <span data-for="warn">Copperpour logs only warnings and errors.</span>
+            <span data-for="info">Right for most people. Copperpour logs tool calls, warnings, and errors.</span>
+            <span data-for="debug">Use this when something goes wrong. It logs full messages to your AI client's MCP log or terminal. Check for design details before sharing.</span>
+            <span data-for="trace">Few people need this. It adds internal library details to your AI client's MCP log or terminal.</span>
+          </small>
         </fieldset>
       </div>
       <div class="settings-column">
         <fieldset>
-          <legend>Native Specctra export</legend>
-          <label class="check"><input type="checkbox" name="native_specctra_bridge" aria-describedby="bridge-note">
-            Enable the KiCad 10 native Specctra bridge
+          <legend>Autorouting</legend>
+          <small id="route-about">Copperpour autoroutes with Freerouting using its own board export, so most people can leave this off. For boards with custom-shaped pads or more than one outline, ask your AI client to use KiCad's export instead. In KiCad 10, turn this on first to allow it; KiCad 11 needs no setting.</small>
+          <label class="check"><input type="checkbox" name="native_specctra_bridge" aria-describedby="route-about">
+            Allow KiCad 10 to export boards for Freerouting
           </label>
-          <small id="bridge-note">Quit KiCad and reopen PCB Editor after saving to apply this change.</small>
+          <div role="status"><small id="route-restart" hidden>After saving, quit KiCad and reopen PCB Editor.</small></div>
         </fieldset>
         <fieldset>
           <legend>Issue reporting</legend>
-          <label class="check"><input type="checkbox" name="issue_reporting.enabled"> Enable issue reporting to Sentry</label>
-          <label class="check"><input type="checkbox" name="issue_reporting.capture"> Capture crashes and errors locally</label>
-          <label class="check"><input type="checkbox" name="issue_reporting.automatic"> Send captured reports automatically</label>
+          <small>Reports go to the Copperpour project via Sentry. Crash and error reports contain no design data. <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/CONFIGURATION.md#issue-reporting-and-privacy" target="_blank" rel="noopener">Privacy details</a></small>
+          <label class="check"><input type="checkbox" name="issue_reporting.enabled"> Allow sending issue reports</label>
+          <label class="check"><input type="checkbox" name="issue_reporting.capture"> Save crash and error reports on this computer</label>
+          <label class="check"><input type="checkbox" name="issue_reporting.automatic"> Send saved reports without asking</label>
         </fieldset>
       </div>
     </div>
-    <div class="actions">
-      <button type="submit" disabled>Save changes</button>
-      <button type="button" id="close">End settings session</button>
-    </div>
   </form>
   <fieldset id="client-setup">
-    <legend>AI client setup</legend>
-    <p id="setup-status" role="status">Checking client profiles…</p>
-    <div id="setup-clients"></div>
-    <small id="setup-executable" hidden></small>
-    <small><a href="https://github.com/Copperpour/Copperpour#step-2-register-the-mcp-server" target="_blank" rel="noopener">Manual MCP setup</a>
-      · <a href="https://github.com/Copperpour/Copperpour#step-3-install-the-skills-optional" target="_blank" rel="noopener">Optional native guidance</a></small>
+    <legend>AI clients</legend>
+    <p id="clients-status" role="status">Checking AI clients…</p>
+    <div id="clients" class="cards"></div>
+    <small><a href="https://github.com/Copperpour/Copperpour#step-2-register-the-mcp-server" target="_blank" rel="noopener">Setup guide</a>
+      · <a href="https://github.com/Copperpour/Copperpour#step-3-install-the-skills-optional" target="_blank" rel="noopener">Skills guide</a></small>
   </fieldset>
   <fieldset id="updates">
     <legend>Updates</legend>
+    <p>Current version: {version}</p>
     <p id="update-status" role="status"></p>
-    <p id="update-instructions"></p>
-    <p id="update-release" hidden><a target="_blank" rel="noopener">Release notes</a></p>
-    <button type="button" id="check-update">Check for updates</button>
-    <small>Copperpour asks GitHub for the latest release only when you select this button.</small>
+    <div id="update-instructions"></div>
+    <p id="update-release" hidden><a target="_blank" rel="noopener">Release notes and downloads</a></p>
+    <div class="footer">
+      <small>Copperpour checks GitHub only when you select this button.</small>
+      <button type="button" id="check-update">Check for updates</button>
+    </div>
   </fieldset>
 </main>
+<footer id="footer" hidden>
+  <div>
+    <p id="save-status" role="status"></p>
+    <button type="button" id="close">Close</button>
+    <button type="submit" form="settings" disabled>Save changes</button>
+  </div>
+</footer>
+<dialog id="dialog" aria-labelledby="dialog-title">
+  <div id="dialog-head"></div>
+  <div id="dialog-view"></div>
+  <p id="dialog-status" role="status"></p>
+  <div id="dialog-actions"></div>
+</dialog>
 </body>
 </html>

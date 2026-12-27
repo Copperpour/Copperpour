@@ -561,6 +561,45 @@ fn settings_page_refuses_wrong_host_and_missing_token() {
     }
 }
 
+fn detected(page: &Page) -> Value {
+    let (status, body) = page.request("GET", "/detected", "");
+    assert_eq!(status, 200, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+#[test]
+fn settings_page_shows_how_to_start_an_http_server() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("it's settings.json");
+    let page = Page::launch(&path);
+
+    let http = detected(&page)["http"].clone();
+    assert_eq!(http["url"], "http://127.0.0.1:3000/mcp", "{http}");
+    let shown = path.to_str().unwrap();
+    let ending = if cfg!(windows) {
+        format!(" --config \"{shown}\" < NUL")
+    } else {
+        format!(" --config '{}' < /dev/null", shown.replace('\'', r"'\''"))
+    };
+    assert!(
+        http["command"].as_str().unwrap().ends_with(&ending),
+        "{http}"
+    );
+    let args: Value = serde_json::from_str(http["args"].as_str().unwrap()).unwrap();
+    assert_eq!(args, json!(["--config", shown]));
+    assert!(!path.exists());
+
+    fs::write(&path, r#"{"http_address": "127.0.0.1:4000"}"#).unwrap();
+    assert_eq!(detected(&page)["http"]["url"], "http://127.0.0.1:4000/mcp");
+
+    // The form still opens, so the page needs the reason that the command is missing.
+    fs::write(&path, r#"{"http_address": 3000}"#).unwrap();
+    page.load();
+    let (status, body) = page.request("GET", "/detected", "");
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("expected a string"), "{body}");
+}
+
 #[test]
 fn settings_page_checks_for_updates_only_when_asked() {
     let temp = tempfile::tempdir().unwrap();
@@ -590,6 +629,7 @@ fn settings_page_checks_for_updates_only_when_asked() {
         "/icon.png",
         "/settings",
         "/client-setup",
+        "/detected",
     ] {
         assert_eq!(
             page.request_raw("GET", path, "", &host, &page.token).0,
@@ -606,14 +646,30 @@ fn settings_page_checks_for_updates_only_when_asked() {
     let (status, body) = page.request("POST", "/update-check", "");
     if cfg!(feature = "update-check") {
         assert_eq!(status, 503, "{body}");
-        assert!(body.contains("GitHub could not be reached"), "{body}");
+        assert!(body.contains("GitHub is unreachable"), "{body}");
         assert_eq!(proxy.requests(), ["CONNECT api.github.com:443 HTTP/1.1"]);
     } else {
         assert_eq!(status, 503, "{body}");
-        assert!(body.contains("no online update check"), "{body}");
+        assert!(body.contains("cannot check for updates"), "{body}");
         assert_eq!(proxy.requests(), [""; 0]);
     }
     page.load();
+}
+
+/// Update steps go on after the session ends, so the page must not say to close it first.
+#[test]
+fn ended_session_has_its_own_message_while_update_steps_are_shown() {
+    let temp = tempfile::tempdir().unwrap();
+    let page = Page::launch(&temp.path().join("settings.json"));
+    let (status, script) = page.request("GET", "/settings.js", "");
+    assert_eq!(status, 200);
+    for line in [
+        "show(status, steps ? text.ended_steps : text.ended);",
+        "ended_steps: \"Settings closed. Finish the steps below, then close this tab.\"",
+        "ended: \"Settings closed. You can close this tab.\"",
+    ] {
+        assert!(script.contains(line), "{line}");
+    }
 }
 
 #[test]
@@ -811,7 +867,7 @@ fn client_setup_preserves_profiles_and_verifies_registration() {
     assert_eq!(setup_client(&page, "claude")["mcp"], "conflict");
     let (status, body) = page.request("POST", "/client-setup/claude/mcp", "");
     assert_eq!(status, 409);
-    assert!(body.contains("stdio transport"), "{body}");
+    assert!(body.contains("different Copperpour entry"), "{body}");
     assert_eq!(fs::read_to_string(&claude_config).unwrap(), manual);
 
     fs::write(&custom_config, "transport = \"stdio\"\n").unwrap();
@@ -903,7 +959,7 @@ fn client_setup_checks_guidance_without_writing_and_preserves_local_edits() {
     let lock = HeldGuidanceLock::acquire(&home.join(".copperpour-guidance.lock"), false);
     let (status, body) = page.request("POST", "/client-setup/codex/guidance", "");
     assert_eq!(status, 500, "{body}");
-    assert!(body.contains("lock native guidance"), "{body}");
+    assert!(body.contains("lock skill files"), "{body}");
     assert_eq!(fs::read_to_string(&stale).unwrap(), old);
     assert_eq!(fs::read_to_string(&manifest).unwrap(), recorded);
     // Keep a duplicate fd open across drop to verify unlock does not rely on
@@ -928,7 +984,7 @@ fn client_setup_checks_guidance_without_writing_and_preserves_local_edits() {
 
     let (status, body) = page.request("POST", "/client-setup/codex/guidance", "");
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains("manual"), "{body}");
+    assert!(body.contains("except files you edited"), "{body}");
     let active: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     let digest = Sha256::digest(&current)
         .iter()
@@ -978,7 +1034,7 @@ fn client_setup_repairs_a_stale_ownership_record_when_guidance_is_current() {
     assert_eq!(fs::read_to_string(&manifest).unwrap(), stale);
     let (status, body) = page.request("POST", "/client-setup/codex/guidance", "");
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains("ownership records updated"), "{body}");
+    assert!(body.contains("record of skill files"), "{body}");
     assert_eq!(fs::read(&manifest).unwrap(), untouched);
     let after = setup_client(&page, "codex");
     assert_eq!(after["guidance"]["state"], "current");
@@ -1010,7 +1066,7 @@ fn client_setup_repairs_a_stale_ownership_record_when_guidance_is_current() {
     fs::write(&skill, "my local guidance").unwrap();
     let (status, body) = page.request("POST", "/client-setup/codex/guidance", "");
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains("manual review"), "{body}");
+    assert!(body.contains("kept your edited skill files"), "{body}");
     assert_eq!(fs::read_to_string(&skill).unwrap(), "my local guidance");
     assert_eq!(fs::read_to_string(&marker).unwrap(), previous);
 
@@ -1021,7 +1077,7 @@ fn client_setup_repairs_a_stale_ownership_record_when_guidance_is_current() {
     assert_eq!(fs::read_to_string(&marker).unwrap(), previous);
     let (status, body) = page.request("POST", "/client-setup/codex/guidance", "");
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains("ownership records updated"), "{body}");
+    assert!(body.contains("record of skill files"), "{body}");
     assert_eq!(fs::read_to_string(marker).unwrap(), version);
     assert_eq!(
         setup_client(&page, "codex")["guidance"]["can_update"],
@@ -1208,7 +1264,7 @@ fn client_setup_updates_antigravity_guidance_and_preserves_local_edits() {
 
     let (status, body) = page.request("POST", "/client-setup/antigravity/guidance", "");
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains("manual review"), "{body}");
+    assert!(body.contains("kept your edits"), "{body}");
     assert_eq!(fs::read_to_string(&stale).unwrap(), current);
     assert_eq!(
         fs::read_to_string(&edited).unwrap(),
@@ -1248,7 +1304,7 @@ fn client_setup_updates_antigravity_guidance_and_preserves_local_edits() {
     assert_eq!(repair_before["guidance"]["can_update"], true);
     let (status, body) = page.request("POST", "/client-setup/antigravity/guidance", "");
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains("ownership records updated"), "{body}");
+    assert!(body.contains("record of skill files"), "{body}");
     let repair_after = setup_client(&page, "antigravity");
     assert_eq!(repair_after["guidance"]["state"], "current");
     assert_eq!(repair_after["guidance"]["can_update"], false);
@@ -1275,7 +1331,7 @@ fn client_setup_preserves_edited_retired_antigravity_guidance() {
     );
     let (status, body) = page.request("POST", "/client-setup/antigravity/guidance", "");
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains("manual review"), "{body}");
+    assert!(body.contains("kept your edits"), "{body}");
     assert_eq!(fs::read_to_string(retired).unwrap(), "my retired skill");
     let ownership: Value = serde_json::from_slice(&fs::read(marker).unwrap()).unwrap();
     assert_eq!(
@@ -1314,11 +1370,11 @@ fn client_setup_and_portable_cli_share_the_antigravity_guidance_lock() {
     );
     let (status, body) = page.request("POST", "/client-setup/antigravity/guidance", "");
     assert_eq!(status, 500, "{body}");
-    assert!(body.contains("lock native guidance"), "{body}");
+    assert!(body.contains("lock skill files"), "{body}");
     for action in ["init", "uninstall"] {
         let output = run(action);
         assert!(!output.status.success(), "{action}: {output:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("lock native guidance"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("lock skill files"));
         assert_eq!(fs::read_to_string(&marker).unwrap(), original_marker);
         assert_eq!(fs::read_to_string(&skill).unwrap(), "old bundle");
     }
@@ -1541,7 +1597,7 @@ fn client_setup_does_not_register_claude_desktop_beside_its_extension() {
         let (status, body) = page.request("POST", action, "");
         let refused = beside_manual == "extension_conflict";
         assert_eq!(status, if refused { 409 } else { 200 }, "{body}");
-        assert_eq!(body.contains("only one copy"), refused, "{body}");
+        assert_eq!(body.contains("start twice"), refused, "{body}");
         assert_eq!(fs::read_to_string(&config).unwrap(), manual);
 
         // An entry for another executable is named beside the extension too.
@@ -1640,13 +1696,128 @@ fn client_setup_updates_cursor_guidance_under_the_shared_lock() {
     assert_eq!(status, 500, "{body}");
     let output = init();
     assert!(!output.status.success(), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("lock native guidance"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("lock skill files"));
     assert_eq!(fs::read_to_string(&stale).unwrap(), "old bundle");
     drop(lock);
 
     let (status, body) = page.request("POST", action, "");
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains("manual review"), "{body}");
+    assert!(body.contains("kept your edits"), "{body}");
     assert_eq!(fs::read_to_string(&stale).unwrap(), bundled);
     assert_eq!(fs::read_to_string(&edited).unwrap(), "my guidance");
+}
+
+/// `copperpour mcp-config` and the page's manual setup offer the entry that
+/// registration writes, and nothing from the client's own profile.
+#[test]
+fn mcp_config_prints_the_entry_that_registration_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let codex = home.join(".codex");
+    let folders = [
+        ("COPPERPOUR_HOME", home.to_path_buf()),
+        ("CODEX_HOME", codex.clone()),
+        ("CLAUDE_CONFIG_DIR", home.to_path_buf()),
+        ("PATH", home.join("empty-path")),
+        ("XDG_CONFIG_HOME", home.join("xdg")),
+        ("APPDATA", home.join("Roaming")),
+        ("LOCALAPPDATA", home.join("Local")),
+    ];
+    let page = Page::launch_with(
+        &home.join("settings.json"),
+        &folders
+            .each_ref()
+            .map(|(name, path)| (*name, path.as_path())),
+    );
+    let mcp_config = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_copperpour"))
+            .arg("mcp-config")
+            .args(args)
+            .envs(folders.iter().map(|(name, path)| (name, path)))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let parse = |client: &str, text: &str| -> Value {
+        if client == "codex" {
+            toml::from_str(text).unwrap()
+        } else {
+            serde_json::from_str(text).unwrap()
+        }
+    };
+
+    let json_profile = r#"{"mcpServers":{"other":{"command":"private-server"}}}"#;
+    let toml_profile = "[mcp_servers.other]\ncommand = \"private-server\"\n";
+    let clients = [
+        ("codex", codex.join("config.toml"), toml_profile),
+        ("claude", home.join(".claude.json"), json_profile),
+        (
+            "claude_desktop",
+            claude_desktop_dir(home).join("claude_desktop_config.json"),
+            json_profile,
+        ),
+        ("cursor", home.join(".cursor/mcp.json"), json_profile),
+        (
+            "antigravity",
+            home.join(".gemini/config/mcp_config.json"),
+            json_profile,
+        ),
+    ];
+    for (_, path, profile) in &clients {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, profile).unwrap();
+    }
+
+    let (ok, all, stderr) = mcp_config(&[]);
+    assert!(ok, "{stderr}");
+    assert!(!all.contains("private-server"), "{all}");
+    for (client, path, profile) in &clients {
+        let (ok, snippet, instructions) = mcp_config(&["--client", client]);
+        assert!(ok, "{instructions}");
+        assert_eq!(fs::read_to_string(path).unwrap(), *profile);
+        assert!(
+            instructions.contains(path.file_name().unwrap().to_str().unwrap()),
+            "{instructions}"
+        );
+        assert!(all.contains(snippet.trim_end()), "{all}");
+        assert!(all.contains(instructions.trim_end()), "{all}");
+        let manual = &setup_client(&page, client)["manual"];
+        assert_eq!(manual["snippet"], json!(snippet));
+        assert_eq!(manual["instructions"], json!(instructions.trim_end()));
+
+        let action = format!("/client-setup/{client}/mcp");
+        let (status, body) = page.request("POST", &action, "");
+        assert_eq!(status, 200, "{body}");
+        let mut registered = parse(client, &fs::read_to_string(path).unwrap());
+        let servers = if *client == "codex" {
+            "mcp_servers"
+        } else {
+            "mcpServers"
+        };
+        registered[servers].as_object_mut().unwrap().remove("other");
+        assert_eq!(parse(client, &snippet), registered);
+    }
+    assert_eq!(
+        mcp_config(&["--client", "agy"]),
+        mcp_config(&["--client", "antigravity"])
+    );
+
+    for (args, reason) in [
+        (
+            &["--client", "other"][..],
+            "Supported clients: codex, claude, claude_desktop, cursor, antigravity",
+        ),
+        (&["codex"], "Usage: copperpour mcp-config"),
+        (&["--other", "codex"], "Usage: copperpour mcp-config"),
+    ] {
+        let (ok, stdout, stderr) = mcp_config(args);
+        assert!(!ok);
+        assert_eq!(stdout, "");
+        assert!(stderr.contains(reason), "{stderr}");
+    }
 }
