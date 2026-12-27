@@ -26,7 +26,7 @@ A live PCB edit keeps data that only a newer KiCad has, such as KiCad 11's custo
 properties and copper thieving settings. One that would erase such data, such as an
 `fp_ellipse` in a footprint being moved, is refused before `UpdateItems` is sent, by most
 tools with `plan_blocked`
-([migration note](docs/api-migrations/live-updates-keep-newer-kicad-data.md)).
+([migration note](docs/API_MIGRATIONS.md#live-pcb-edits-keep-data-only-a-newer-kicad-has-or-refuse-patch-release)).
 
 An empty footprint reference names no footprint, even on a board whose logos or
 mounting holes have none. `move_component`, `rotate_component`, `flip_component` (without
@@ -40,13 +40,13 @@ KiCad 10 stacked pin numbers such as `[1-3]` and `[1,3,5-7]`, including lists th
 into lines with braces. Malformed ones stay `unsupported_stacked_pin_number`. Page fit and
 `preview_block_order` measure stacked numbers only at KiCad's default 6 mil line
 thickness; the other four assume that thickness for all pin text, whatever the project
-sets ([migration note](docs/api-migrations/schematic-page-fit-stacked-pin-numbers.md)).
+sets ([migration note](docs/API_MIGRATIONS.md#schematic-page-fit-and-overlap-tools-measure-stacked-pin-numbers-minor-release)).
 
 ## Overview
 
 - **33 toolsets** organized into 10 categories
-- **327 registered tools** + **12 always-visible meta-tools** = **339 total**
-- **Discovery pattern**: on MCP `2025-06-18`, the server pre-loads only the **starter kit** (`project`, `config`) so baseline `tools/list` costs ~4,600 tokens (~18 KB) instead of ~127,000 (~506 KB). The LLM reads `list_toolboxes` → calls `load_toolset(name)` to expose additional tools on demand; `unload_toolset(name)` prunes them. `tools/list_changed` is notified on every mutation. If the LLM calls a tool whose toolset isn't loaded, the error names the owning toolset so recovery is a single `load_toolset` hop. `load_toolset` also accepts an array of names to load several toolsets with a single `tools/list` refresh. On MCP `2026-07-28`, `tools/list` is fixed at startup with the full catalogue (no `load_toolset`) unless narrowed with [`startup_tools`](docs/CONFIGURATION.md#startup-tool-list), and unlisted tools are reached via `find_tools` and `call_tool`.
+- **333 registered tools** + **12 always-visible meta-tools** = **345 total**
+- **Discovery pattern**: on MCP `2025-06-18`, the server pre-loads only the **starter kit** (`project`, `config`) so baseline `tools/list` costs ~4,600 tokens (~18 KB) instead of ~134,000 (~534 KB). The LLM reads `list_toolboxes` → calls `load_toolset(name)` to expose additional tools on demand; `unload_toolset(name)` prunes them. `tools/list_changed` is notified on every mutation. If the LLM calls a tool whose toolset isn't loaded, the error names the owning toolset so recovery is a single `load_toolset` hop. `load_toolset` also accepts an array of names to load several toolsets with a single `tools/list` refresh. On MCP `2026-07-28`, `tools/list` is fixed at startup with the full catalogue (no `load_toolset`) unless narrowed with [`startup_tools`](docs/CONFIGURATION.md#startup-tool-list), and unlisted tools are reached via `find_tools` and `call_tool`.
 - **Observability**: every `tools/call` is recorded — ring buffer of the last 100 calls + per-tool counters + JSONL at `<copperpour dir>/logs/calls.jsonl`. The LLM self-diagnoses via `get_recent_calls` and `server_stats`.
 
 ## Meta-tools (always visible)
@@ -168,7 +168,7 @@ Open a context-owned browser viewer for saved schematics; returns a private loop
 Set `open_browser: false` for headless use.
 Startup failures return `plan_blocked`.
 
-### `editor_navigation` · 5 tools
+### `editor_navigation` · 8 tools
 **Purpose:** Check or launch the KiCad UI and open a board in the PCB editor; observe and semantically navigate exact KiCad editor, document, sheet, selection, and cross-probe context.
 **Source:** [`crates/copperpour-tools-design/src/tools/editor_navigation.rs`](crates/copperpour-tools-design/src/tools/editor_navigation.rs)
 
@@ -474,7 +474,7 @@ Bus membership is by name, so the label is part of the connection, not decoratio
 Supply exactly one of `bus_y` or `bus_x` (after schema validation, both or neither returns `invalid_argument` on `bus_y`).
 After argument validation, a missing schematic is `file_not_found`, a directory given as the schematic is `invalid_argument`, and a non-UTF-8, unparseable or non-`kicad_sch` file is `malformed_file`, before writing.
 
-### `sch_analysis` · 15 tools
+### `sch_analysis` · 18 tools
 **Purpose:** Net connectivity, pin queries, trace paths, orphan detection, layout summary, and wire and component connection checks.
 **Source:** [`crates/copperpour-tools-schematic/src/tools/sch_analysis.rs`](crates/copperpour-tools-schematic/src/tools/sch_analysis.rs)
 
@@ -635,7 +635,7 @@ Preview placement and wiring for explicitly selected supporting parts around a f
 Label-named bypass rails require an explicit supply-pin assignment and saved connections to anchor power-input pins.
 Does not write or run KiCad.
 
-### `sch_batch` · 20 tools
+### `sch_batch` · 17 tools
 **Purpose:** Bulk add, edit, delete, and move schematic elements in one call; add, list, edit and delete free text items; add and list graphic shapes.
 **Source:** [`crates/copperpour-tools-schematic/src/tools/sch_batch.rs`](crates/copperpour-tools-schematic/src/tools/sch_batch.rs)
 
@@ -961,7 +961,7 @@ After an unresolved live commit, reads remain available but writes on that
 endpoint can return `ipc_outcome_unknown`. Inspect the live board before
 repeating any change. See [IPC recovery](docs/TROUBLESHOOTING.md#ipc-operation-returned-ipc_outcome_unknown).
 
-### `pcb_board` · 20 tools
+### `pcb_board` · 16 tools
 **Purpose:** Board outline, page, title block, layers and their names, physical stackup, mounting holes, SVG logo import.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_board.rs`](crates/copperpour-tools-pcb/src/tools/pcb_board.rs)
 
@@ -1077,7 +1077,7 @@ The written board is read back.
 KiCad 10's IPC API cannot name a layer, so a board KiCad holds open is refused, or one its lock file marks open.
 Returns `user_name`, `previous_user_name` and `changed`.
 
-### `pcb_text` · 6 tools
+### `pcb_text` · 8 tools
 **Purpose:** Add, list and edit board text, footprint reference/value fields and custom fields, and place KiCad's board stackup table.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_text.rs`](crates/copperpour-tools-pcb/src/tools/pcb_text.rs), [`crates/copperpour-tools-pcb/src/tools/board_stackup_table.rs`](crates/copperpour-tools-pcb/src/tools/board_stackup_table.rs)
 
@@ -1324,7 +1324,7 @@ Copper whose solder mask is open keeps its mask and own margin in the copy; KiCa
 Render the saved board with kicad-cli and return a JSON report with its provenance, then the PNG.
 This is the 3-D render viewed from the top, not a layer plot, and takes no layer selection — use `export_svg` for layer-aware output.
 
-### `pcb_routing` · 20 tools
+### `pcb_routing` · 14 tools
 **Purpose:** Traces, vias, pad nets, differential pairs, and copying a routing pattern.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_routing.rs`](crates/copperpour-tools-pcb/src/tools/pcb_routing.rs)
 
@@ -1415,7 +1415,7 @@ Copy the segments, arcs and vias inside a source region of a board KiCad is not 
 An item is copied when all of its points (segment start/end, arc start/mid/end, via position) are inside the region, edges included; one that crosses the edge is listed in `excluded_crossing` and not copied.
 Copies keep every attribute and get fresh UUIDs.
 
-### `pcb_copper` · 11 tools
+### `pcb_copper` · 10 tools
 **Purpose:** Copper edits on the board open in KiCad: create tracks and vias, add inner copper layers, batch-move existing vias, list the footprints, vias, tracks, arcs, zones, texts, text boxes and graphics in a region, move or turn board items and groups as one rigid block, and read or set native pad and via teardrops.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_copper.rs`](crates/copperpour-tools-pcb/src/tools/pcb_copper.rs)
 
@@ -1668,7 +1668,7 @@ Refuses with `file_not_found` if the project is missing and `stale_target` if th
 
 ---
 
-### `autorouting` · 5 tools
+### `autorouting` · 6 tools
 **Purpose:** Specctra round trip for a live board: export a revision-bound DSN, route it with a
 local Freerouting, plan and apply the SES; or import the tracks and vias of a board another
 program routed.
@@ -1752,7 +1752,7 @@ Other Board Setup changes count only once saved: KiCad does not tell of them.
 
 ---
 
-### `placement` · 8 tools
+### `placement` · 10 tools
 **Purpose:** Placement quality and automation — score, plan decoupling rows, plan BGA fanouts; every plan reports its own before/after score.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/placement.rs`](crates/copperpour-tools-pcb/src/tools/placement.rs)
 
@@ -1830,7 +1830,7 @@ Use explicit moves for justified score-neutral changes.
 
 ---
 
-### `pcb_export` · 16 tools
+### `pcb_export` · 13 tools
 **Purpose:** Drawing-sheet fit, Gerber, PDF, SVG, 3D model, BOM, netlist, pick-and-place, DXF/GenCAD/IPC-2581/ODB++.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_export.rs`](crates/copperpour-tools-pcb/src/tools/pcb_export.rs)
 
@@ -1893,7 +1893,7 @@ Writes one archive file at `output` for `zip` or `tgz`, and a directory there fo
 
 ## Library
 
-### `library` · 20 tools
+### `library` · 11 tools
 **Purpose:** Search, list, inspect and register symbol and footprint libraries, and search 3D models.
 **Source:** [`crates/copperpour-tools-library/src/tools/library.rs`](crates/copperpour-tools-library/src/tools/library.rs)
 
@@ -2070,7 +2070,7 @@ Symbols' Footprint fields and placed footprints keep the library id, which no lo
 
 ---
 
-### `library_maintenance` · 13 tools
+### `library_maintenance` · 3 tools
 **Purpose:** Maintain library files as a whole: upgrade their file format with content checked, and remove symbol or footprint library table entries.
 **Source:** [`crates/copperpour-tools-library/src/tools/library_upgrade.rs`](crates/copperpour-tools-library/src/tools/library_upgrade.rs), [`crates/copperpour-tools-library/src/tools/library.rs`](crates/copperpour-tools-library/src/tools/library.rs)
 
@@ -2109,7 +2109,7 @@ Read-only; permitted through `call_tool`.
 
 ## Integration
 
-### `integration` · 11 tools
+### `integration` · 9 tools
 **Purpose:** JLCPCB parts database, datasheet URLs.
 **Source:** [`crates/copperpour-tools-design/src/tools/integration.rs`](crates/copperpour-tools-design/src/tools/integration.rs); the [local catalog](crates/copperpour-tools-fab/src/sourcing/) and the LCSC and EasyEDA APIs in [`crates/copperpour-tools-design/src/sourcing/`](crates/copperpour-tools-design/src/sourcing/)
 
@@ -2166,7 +2166,7 @@ Omitting both identifiers returns `invalid_argument`.
 
 ## Verification
 
-### `verification` · 20 tools
+### `verification` · 8 tools
 **Purpose:** DRC, its violations, exclusions and checks' severities, net lengths, clearance checks. ERC lives in `sch_export` (`run_erc`), and design rules in `pcb_rules`.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/verification.rs`](crates/copperpour-tools-pcb/src/tools/verification.rs)
 

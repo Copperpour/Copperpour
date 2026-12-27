@@ -21,7 +21,7 @@
 single Rust binary — that lets Claude and other AI assistants design schematics and PCBs
 through the [Model Context Protocol](https://modelcontextprotocol.io) (MCP).
 
-**327 tools across 33 on-demand toolsets.** Schematic capture, PCB layout and
+**333 tools across 33 on-demand toolsets.** Schematic capture, PCB layout and
 routing, ERC/DRC, design-review audits, JLCPCB part search, reference
 circuits, and a full manufacturing export pipeline — with bundled skills and agents
 that teach Claude KiCad conventions out of the box.
@@ -51,7 +51,7 @@ source in October 2026, and Konnect was the successor to
   with revision-checked atomic writes.
 - **Configurable context.** MCP `2025-06-18` clients start with a ~4,600-token
   (~18 KB) starter kit and load toolsets on demand; MCP `2026-07-28` clients get
-  the full ~127,000-token (~506 KB) catalogue unless narrowed with
+  the full ~134,000-token (~534 KB) catalogue unless narrowed with
   [`startup_tools`](docs/CONFIGURATION.md#startup-tool-list).
 
 ## What it does
