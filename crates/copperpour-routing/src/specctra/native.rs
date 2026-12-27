@@ -3,9 +3,9 @@
 use super::outline::closed_outline;
 use super::writer::{kicad_text, offset_um, oval_spine, roundrect_outline, size_um};
 use super::{
-    DsnPinNames, ExportBundle, I64_UPPER_EXCLUSIVE, Manifest, ManifestPadstack,
+    DsnPinNames, ExportBundle, I64_UPPER_EXCLUSIVE, Manifest, ManifestPadstack, NM_PER_UM,
     PIN_POSITION_TOLERANCE_UM, PIN_TURN_TOLERANCE_DEGREES, PadShape, RoutingSnapshot, RuleAreaKind,
-    UNUSED_VIA, class_name, dsn_resolution_nm, same_direction,
+    UNUSED_VIA, class_name, dsn_resolution_nm, rounded_um, same_direction,
 };
 use anyhow::{Context, Result, bail};
 use copperpour_sexp::geometry::point_segment_distance;
@@ -119,7 +119,7 @@ impl RoutingSnapshot {
                     .map(|layer| {
                         Ok(DsnShapeIdentity::Circle {
                             layer: layer.clone(),
-                            diameter: OrderedF64::new(rule.via_diameter_um as f64)?,
+                            diameter: OrderedF64::new(rule.via_diameter_nm as f64 / NM_PER_UM)?,
                             offset: (OrderedF64::ZERO, OrderedF64::ZERO),
                         })
                     })
@@ -1289,14 +1289,17 @@ fn pad_geometry_matches(
             .collect::<Option<Vec<_>>>()
             .is_some_and(|layers| layers.into_iter().eq(&model.layers)),
         Some(model) => polygons_trace_roundrect(native, model),
-        None => {
-            baseline.len() == native.len()
-                && baseline
-                    .iter()
-                    .zip(native)
-                    .all(|(baseline, native)| shape_matches(baseline, native))
-        }
+        None => shapes_match(baseline, native),
     }
+}
+
+/// Whether KiCad's text of each shape is the board's, in order.
+fn shapes_match(board: &[DsnShapeIdentity], native: &[DsnShapeIdentity]) -> bool {
+    board.len() == native.len()
+        && board
+            .iter()
+            .zip(native)
+            .all(|(board, native)| shape_matches(board, native))
 }
 
 /// Whether KiCad's text of a shape is the board's shape.
@@ -1389,7 +1392,7 @@ fn correlate_classes(
                 .padstacks
                 .get(&native_class.via_name)
                 .with_context(|| format!("native DSN omitted via '{}'", native_class.via_name))?;
-            if baseline_via != native_via {
+            if !shapes_match(baseline_via, native_via) {
                 bail!("native DSN changed via geometry for class '{native_name}' of net '{net}'");
             }
             if via_names
@@ -1420,14 +1423,11 @@ fn unused_vias(baseline: &DsnIdentity, native: &DsnIdentity) -> Result<Vec<Manif
             .padstacks
             .get(name)
             .with_context(|| format!("native DSN omitted via '{name}'"))?;
-        // The manifest holds a via's size in whole micrometres.
-        let (diameter, diameter_um) = match shapes.first() {
+        let (diameter, diameter_nm) = match shapes.first() {
             Some(DsnShapeIdentity::Circle { diameter, .. })
-                if diameter.value() > 0.0
-                    && diameter.value().fract() == 0.0
-                    && diameter.value() < I64_UPPER_EXCLUSIVE =>
+                if diameter.value() > 0.0 && diameter.value() * NM_PER_UM < I64_UPPER_EXCLUSIVE =>
             {
-                (*diameter, diameter.value() as i64)
+                (*diameter, (diameter.value() * NM_PER_UM).round() as i64)
             }
             _ => bail!("native DSN via '{name}' is not a round through via"),
         };
@@ -1450,12 +1450,14 @@ fn unused_vias(baseline: &DsnIdentity, native: &DsnIdentity) -> Result<Vec<Manif
                 purpose: UNUSED_VIA.to_string(),
                 shape: PadShape::Circle,
                 layers: baseline.layers.values().cloned().collect(),
-                size_x_um: diameter_um,
-                size_y_um: diameter_um,
+                size_x_um: rounded_um(diameter_nm),
+                size_y_um: rounded_um(diameter_nm),
                 corner_radius_um: None,
                 offset_x_nm: None,
                 offset_y_nm: None,
                 drill_um: None,
+                size_nm: Some(diameter_nm),
+                drill_nm: None,
             },
         );
     }

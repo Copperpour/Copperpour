@@ -1686,7 +1686,7 @@ The Rust writer prints pad sizes to six figures.
 Native adoption accepts KiCad 11's board-edge keep-outs and rounded-rectangle corner polygons drawn outside the arc at the pad's nominal size.
 KiCad writes one DSN class per net class, also when their rules are equal, and native adoption checks each net's class against the board's width, clearance and via; `routing_class_count` and the manifest then follow KiCad's classes that hold a net, while the Rust writer groups nets by their rules.
 An empty `kicad_default` class is skipped.
-A via KiCad lists that no net's class uses, such as that class's or a locked via's own size, is in the manifest as an `unused_via` (schema 12): the session may repeat it in its library but not route with it.
+A via KiCad lists that no net's class uses, such as that class's or a locked via's own size, is in the manifest as an `unused_via` (schema 12): the session may repeat it in its library but not route with it. Via diameters and drills are kept to the nanometre, in the manifest's `size_nm` and `drill_nm` (schema 13), and the SES import places vias of that size.
 A non-plated slot is a keep-out of the Rust writer's DSN only; adopting a native DSN does not read the keep-outs KiCad writes for holes, so it refuses such a board (`plan_blocked` under `require`, a fallback to the Rust writer under `prefer`).
 The Rust writer builds the boundary as KiCad does, from every Edge.Cuts line, arc, rectangle, circle, polygon and curve of the board and of its footprints, and writes each loop inside it, and each footprint loop with a pad outside it, as a keep-out.
 Outline refusals give `plan_blocked`.

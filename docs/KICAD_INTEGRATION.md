@@ -387,6 +387,13 @@ one that no net's class uses in the manifest with the `purpose` `unused_via` and
 drill (schema 12). SES planning accepts it in the session's library and refuses a
 session that routes with it.
 
+KiCad writes a via's size as it is, such as `Via[0-1]_600.4:300.2_um` with a diameter of
+`600.4`. The manifest keeps each via's diameter and drill to the nanometre in `size_nm`
+and `drill_nm` (schema 13), beside the rounded `size_x_um` and `drill_um`, and SES
+planning places vias of that size (#1935), also when Freerouting rounded the radius and
+wrote a diameter of `8006` tenths for 800.5 um. Freerouting 2.5.0 shortens such a name to
+`Via[0-1]_600:300_um`, so its session is refused; Freerouting 2.6.0 keeps it.
+
 ## Multilayer Boards
 
 This sequence takes a two-layer board to a routed four-layer board. It was run as one

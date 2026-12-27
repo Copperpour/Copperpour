@@ -152,7 +152,7 @@ pub(super) fn build_pcb(
     padstacks.extend(
         via_names
             .iter()
-            .map(|(rule, name)| via_padstack(name, rule.via_diameter_um, copper_layers)),
+            .map(|(rule, name)| via_padstack(name, rule.via_diameter_nm, copper_layers)),
     );
 
     let nets = net_pins
@@ -241,8 +241,8 @@ pub(super) fn build_pcb(
         .iter()
         .filter_map(|via| {
             let rule = net_rules.get(&via.net)?;
-            ((via.diameter_um, via.drill_um) != (rule.via_diameter_um, rule.via_drill_um))
-                .then_some((via.diameter_um, via.drill_um))
+            ((via.diameter_nm, via.drill_nm) != (rule.via_diameter_nm, rule.via_drill_nm))
+                .then_some((via.diameter_nm, via.drill_nm))
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -252,7 +252,7 @@ pub(super) fn build_pcb(
     padstacks.extend(
         locked_via_names
             .iter()
-            .map(|(&(diameter_um, _), name)| via_padstack(name, diameter_um, copper_layers)),
+            .map(|(&(diameter_nm, _), name)| via_padstack(name, diameter_nm, copper_layers)),
     );
     padstacks.sort_by(|left, right| left.name.cmp(&right.name));
     let fixed_vias = locked_routing
@@ -262,8 +262,8 @@ pub(super) fn build_pcb(
             let rule = net_rules.get(&via.net).with_context(|| {
                 ExportRefusal::Profile(format!("locked via uses unknown routing net '{}'", via.net))
             })?;
-            let size = (via.diameter_um, via.drill_um);
-            let name = if size == (rule.via_diameter_um, rule.via_drill_um) {
+            let size = (via.diameter_nm, via.drill_nm);
+            let name = if size == (rule.via_diameter_nm, rule.via_drill_nm) {
                 &via_names[*rule]
             } else {
                 &locked_via_names[&size]
@@ -369,7 +369,7 @@ pub(super) fn build_pcb(
 /// `RECTANGLE::Format`, `PATH::Format` and `CIRCLE::Format`, specctra.h:467-478, :610-636,
 /// :746-749), read back. A sum with
 /// an offset can differ from it in the last bit or print as 17 digits.
-pub(super) fn kicad_text(value: f64) -> f64 {
+pub(crate) fn kicad_text(value: f64) -> f64 {
     format!("{value:.5e}").parse().unwrap_or(value) + 0.0
 }
 
@@ -457,7 +457,7 @@ fn padstack(name: &str, key: &PadstackKey) -> dsn::Padstack {
 }
 
 /// A through via's padstack: a circle of its diameter on every copper layer.
-fn via_padstack(name: &str, diameter_um: i64, copper_layers: &[String]) -> dsn::Padstack {
+fn via_padstack(name: &str, diameter_nm: i64, copper_layers: &[String]) -> dsn::Padstack {
     dsn::Padstack {
         name: name.to_string(),
         shapes: copper_layers
@@ -465,7 +465,7 @@ fn via_padstack(name: &str, diameter_um: i64, copper_layers: &[String]) -> dsn::
             .map(|layer| {
                 dsn::Shape::Circle(dsn::Circle {
                     layer: layer.clone(),
-                    diameter: diameter_um as f64,
+                    diameter: kicad_text(diameter_nm as f64 / NM_PER_UM),
                     offset: None,
                 })
             })
@@ -664,6 +664,8 @@ pub(super) fn build_manifest(
             offset_x_nm: (key.offset_x_nm != 0 || key.offset_y_nm != 0).then_some(key.offset_x_nm),
             offset_y_nm: (key.offset_x_nm != 0 || key.offset_y_nm != 0).then_some(key.offset_y_nm),
             drill_um: None,
+            size_nm: None,
+            drill_nm: None,
         })
         .collect::<Vec<_>>();
     padstacks.extend(via_names.iter().map(|(rule, name)| ManifestPadstack {
@@ -671,12 +673,14 @@ pub(super) fn build_manifest(
         purpose: "via".to_string(),
         shape: PadShape::Circle,
         layers: copper_layers.to_vec(),
-        size_x_um: rule.via_diameter_um,
-        size_y_um: rule.via_diameter_um,
+        size_x_um: rounded_um(rule.via_diameter_nm),
+        size_y_um: rounded_um(rule.via_diameter_nm),
         corner_radius_um: None,
         offset_x_nm: None,
         offset_y_nm: None,
-        drill_um: Some(rule.via_drill_um),
+        drill_um: Some(rounded_um(rule.via_drill_nm)),
+        size_nm: Some(rule.via_diameter_nm),
+        drill_nm: Some(rule.via_drill_nm),
     }));
     padstacks.sort_by(|left, right| left.name.cmp(&right.name));
 
