@@ -106,6 +106,10 @@ Ask a maintainer to apply the
 `run:e2e-kicad` label to a pull request when KiCad-facing behavior needs that
 evidence.
 
+`kicad-drift.yml` compares KiCad with the vendored IPC protocol, weekly and on
+demand (`gh workflow run kicad-drift.yml`), and keeps its report in one issue,
+*KiCad drift report*.
+
 Before creating a release tag, run `cargo xtask collect-api-migrations
 <version>` and `cargo xtask fix-doc-counts`, and commit the result. The first
 moves the notes in `docs/api-migrations/` into `docs/API_MIGRATIONS.md`; the
