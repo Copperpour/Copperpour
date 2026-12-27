@@ -13,6 +13,7 @@ const COVERAGE: &str = "schematic_page_fit_coverage_kicad10.kicad_sch";
 const GATE: &str = "wire_end_junctions_kicad10.kicad_sch";
 const PIN_SHAPES: &str = "schematic_page_fit_pin_shapes_kicad10.kicad_sch";
 const DNP: &str = "schematic_page_fit_dnp_kicad10.kicad_sch";
+const SMALL_PINS: &str = "schematic_page_fit_small_pins_kicad10.kicad_sch";
 const LABELS: &str = "text_overlap_kicad10.kicad_sch";
 const U1: &str = "f4efd464-4a35-4257-8991-7a46a28929dd";
 
@@ -1710,4 +1711,78 @@ async fn project_text_offset_moves_pin_numbers_across_the_frame() {
     assert_eq!(rows.len(), 1, "{body}");
     assert_eq!(rows[0]["kind"], "symbol", "{body}");
     near(&rows[0]["frame_overflow_mm"]["left"], 0.0419);
+}
+
+/// (symbol, pin text, ink) plotted by KiCad 10.0.9; see the fixture README.
+#[rustfmt::skip]
+const SMALL_PIN_TEXT: [(&str, &str, [f64; 4]); 17] = [
+    ("U1", "G", [46.8171, 48.0145, 47.1552, 48.4669]),
+    ("U1", "1", [44.2881, 47.4834, 44.6119, 47.9358]),
+    ("U1", "H", [46.9028, 52.9333, 47.3981, 53.6857]),
+    ("U1", "2", [44.1738, 52.2267, 44.6976, 52.9791]),
+    ("U1", "K", [50.5545, 54.4447, 51.0069, 54.7685]),
+    ("U1", "3", [50.0234, 56.9880, 50.4758, 57.3261]),
+    ("U2", "G", [98.8145, 54.4447, 99.2669, 54.7828]),
+    ("U2", "1", [98.2834, 56.9880, 98.7358, 57.3118]),
+    ("U2", "H", [103.7333, 54.2018, 104.4857, 54.6971]),
+    ("U2", "2", [103.0267, 56.9023, 103.7791, 57.4261]),
+    ("U2", "K", [105.2590, 50.5545, 105.5828, 51.0069]),
+    ("U2", "3", [107.7738, 50.0234, 108.1119, 50.4758]),
+    ("U3", "L", [44.3238, 100.8234, 44.6190, 101.2758]),
+    ("U3", "4", [44.2881, 101.8714, 44.6262, 102.3380]),
+    ("U3", "M", [50.0234, 107.7737, 50.4758, 108.1261]),
+    ("U3", "5", [51.0856, 107.7880, 51.5380, 108.1118]),
+    ("U4", "6789", [95.6795, 100.8234, 96.8604, 101.2758]),
+];
+
+#[test]
+fn small_pin_text_keeps_the_full_pen_as_in_the_kicad_plot() {
+    let tree = parse_sexp(&read_fixture(SMALL_PINS)).unwrap();
+    let library = tree.find("lib_symbols").unwrap().find_all("symbol");
+    let mut measured = 0;
+    for node in tree.find_all("symbol") {
+        let instance = symbol_instance(node).unwrap();
+        let lib = find_lib_symbol(&library, &instance).unwrap();
+        let base = |_: &str| Some(PinNameChoice::Base);
+        for text in pin_text_bounds(lib, &instance, 1, 0.1524, 0.15, base, true) {
+            let text = text.unwrap();
+            let case = format!("{} {}", instance.reference, text.text);
+            let (_, _, ink) = SMALL_PIN_TEXT
+                .iter()
+                .find(|(symbol, name, _)| *symbol == instance.reference && *name == text.text)
+                .unwrap_or_else(|| panic!("{case} is not in the plot"));
+            let run = text.run;
+            for (actual, expected) in [run.min_x, run.min_y, run.max_x, run.max_y].iter().zip(ink) {
+                assert!(
+                    (actual - expected).abs() < 0.005,
+                    "{case}: {actual} vs {expected}"
+                );
+            }
+            measured += 1;
+        }
+    }
+    assert_eq!(measured, SMALL_PIN_TEXT.len());
+}
+
+#[tokio::test]
+async fn small_pin_text_can_cross_the_frame_by_less_than_its_pen() {
+    // Only U4's number reaches past its pin's tip.
+    let sheet = Sheet::new(SMALL_PINS).await;
+    let region = json!({
+        "include": "all", "x1": 90, "y1": 90, "x2": 110, "y2": 115, "dx": -83.6995, "dy": 0
+    });
+    let moved = sheet.setup("move_region", region).await;
+    assert_eq!(moved["moved"], json!(["U4"]));
+    // U4's ink starts at x = 95.6795, and at x = 95.6033 with a 12 mil line.
+    for (thickness, overflow) in [(6, 0.02), (12, 0.0962)] {
+        sheet.set_project(json!({
+            "meta": {"version": 1}, "drawing": {"default_line_thickness": thickness}
+        }));
+        let body = sheet.report().await;
+        assert_eq!(body["fits"], false, "{body}");
+        let rows = body["findings"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{body}");
+        assert_eq!(rows[0]["kind"], "symbol", "{body}");
+        near(&rows[0]["frame_overflow_mm"]["left"], overflow);
+    }
 }
