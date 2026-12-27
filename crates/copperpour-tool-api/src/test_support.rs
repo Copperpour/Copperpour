@@ -120,6 +120,27 @@ pub fn read_fixture(rel: impl AsRef<Path>) -> String {
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
 
+/// `sheet` with a second, much larger body style in each library symbol. No
+/// placed symbol selects it, so KiCad draws the sheet as before.
+pub fn with_unplaced_body_style(sheet: &str) -> String {
+    let mut parts = sheet.split("(symbol \"");
+    let mut out = parts.next().unwrap().to_owned();
+    for part in parts {
+        let (name, rest) = part.split_once('"').unwrap();
+        out += &format!("(symbol \"{name}\"");
+        // Only library symbols have a name with a library in it.
+        if let Some((_, name)) = name.split_once(':') {
+            out += &format!(
+                "(symbol \"{name}_1_2\" (rectangle (start -20 20) (end 20 -20)
+                    (stroke (width 0) (type default)) (fill (type none))))"
+            );
+        }
+        out += rest;
+    }
+    assert_ne!(out, sheet);
+    out
+}
+
 /// Copy the KiCad `project_ownership` complex-hierarchy fixture into `directory`,
 /// returning `(root_schematic, child_schematic)`.
 pub fn native_project(directory: &Path) -> (PathBuf, PathBuf) {

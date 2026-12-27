@@ -2676,6 +2676,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn apply_template_spaces_parts_by_their_placed_body_style() {
+        if !in_isolated_home(
+            "tools::templates::tests::apply_template_spaces_parts_by_their_placed_body_style",
+        ) {
+            return;
+        }
+        let (_dir, schematic) = wiring_fixture();
+        let template = json!({"id": "test_pair", "connections": [], "components": [
+            {"ref_prefix": "R", "lib_id": "Device:R", "value": "1k", "quantity": 2}
+        ]});
+        std::fs::write(
+            user_templates_dir().unwrap().join("pair.json"),
+            template.to_string(),
+        )
+        .unwrap();
+        let stock = std::fs::read_to_string(&schematic).unwrap();
+        let styled = copperpour_tool_api::test_support::with_unplaced_body_style(&stock);
+        let args = json!({"schematic": schematic, "template_id": "test_pair",
+            "position_x": 180.34, "position_y": 101.6});
+        let mut placed = Vec::new();
+        for sheet in [stock, styled] {
+            std::fs::write(&schematic, sheet).unwrap();
+            let result = handle_apply_template(&args, &test_ctx()).await.unwrap();
+            let body = copperpour_tool_api::test_support::ok_json(&result);
+            placed.push(body["components_placed"].clone());
+        }
+        assert_eq!(placed[1], placed[0]);
+    }
+
+    #[tokio::test]
     async fn apply_template_uses_project_identity_and_leaves_batch_writes_usable() {
         if !in_isolated_home(
             "tools::templates::tests::apply_template_uses_project_identity_and_leaves_batch_writes_usable",

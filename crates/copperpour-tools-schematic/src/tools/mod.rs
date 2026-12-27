@@ -1,5 +1,7 @@
 #[cfg(any(test, feature = "test-support"))]
 pub mod batch_fixture;
+#[cfg(test)]
+mod body_style_tests;
 pub mod erc_severity;
 #[cfg(any(test, feature = "test-support"))]
 pub mod layout_fixture;

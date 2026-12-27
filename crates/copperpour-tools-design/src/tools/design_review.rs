@@ -3512,6 +3512,7 @@ mod net_resolution_tests {
                 mirror_y: false,
                 uuid: None,
                 unit: 1,
+                body_style: 1,
             };
             let transform = inst.pin_transform();
             vec![(inst, vec![(pin(name), transform)])]
