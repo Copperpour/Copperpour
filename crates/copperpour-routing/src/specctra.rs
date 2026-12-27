@@ -320,7 +320,7 @@ struct LockedTrackModel {
     start_y_um: i64,
     end_x_um: i64,
     end_y_um: i64,
-    width_um: i64,
+    width_nm: i64,
     layer: String,
     net: String,
 }
