@@ -92,7 +92,12 @@ jobs:
       - name: E2E design loop (create → wire → ERC → Gerber → DRC)
         env:
           COPPERPOUR_E2E_KEEP_DIR: ${{ github.workspace }}/e2e-artifacts
-        run: cargo test -p copperpour --test e2e_kicad -- --ignored --nocapture
+        run: cargo test -p copperpour --test e2e_kicad -- --ignored --nocapture --skip e2e_windows_open_board_live_kicad
+
+      # In a step of its own: while its PCB Editor starts, tools that ask a
+      # running KiCad first refuse in the tests beside it (#2026).
+      - name: Windows live open_board E2E
+        run: cargo test -p copperpour --test e2e_kicad e2e_windows_open_board_live_kicad -- --ignored --nocapture
 
       # Bundled templates are hand-written JSON naming KiCad symbols and pins;
       # this is the only job with a symbol library to apply them with (#783, #89).
