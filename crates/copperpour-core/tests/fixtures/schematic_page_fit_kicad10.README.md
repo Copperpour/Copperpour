@@ -307,3 +307,50 @@ stroke. J1 and J2 rows are those connectors' pin numbers.
 
 At the defaults the outlines only touch, within KiCad's rounding, and nothing else meets.
 At the other ratios each pair overlaps.
+
+## `schematic_page_fit_small_pins_kicad10.kicad_sch`
+
+A4 landscape with three custom symbols made with `create_symbol`, placed with
+`add_schematic_component` and resaved with `kicad-cli sch upgrade --force` (KiCad 10.0.9).
+`SmallPins:Inside` (U1 at 0°, U2 at 90°) draws its pin names inside the body,
+`SmallPins:Outside` (U3) sets `(pin_names (offset 0))`, and `SmallPins:Edge` (U4) has one
+0.5 mm pin whose number is wider than the pin. No tool sets a pin's text size or a
+symbol's pin name offset, so both were edited in the library file, which
+`kicad-cli sym upgrade --force` resaved before the symbols were placed.
+
+Plotted with KiCad 10.0.9 using `kicad-cli sch export svg --exclude-drawing-sheet`. Every
+stroke is 0.1524 mm wide, and the ink includes half of it on each side. All distances are
+in millimetres.
+
+| Symbol | Pin text | Size | Ink |
+| --- | --- | --- | --- |
+| U1 | name `G` | 0.3 | (46.8171, 48.0145) to (47.1552, 48.4669) |
+| U1 | number `1` | 0.3 | (44.2881, 47.4834) to (44.6119, 47.9358) |
+| U1 | name `H` | 0.6 | (46.9028, 52.9333) to (47.3981, 53.6857) |
+| U1 | number `2` | 0.6 | (44.1738, 52.2267) to (44.6976, 52.9791) |
+| U1 | name `K` | 0.3 | (50.5545, 54.4447) to (51.0069, 54.7685) |
+| U1 | number `3` | 0.3 | (50.0234, 56.9880) to (50.4758, 57.3261) |
+| U2 | name `G` | 0.3 | (98.8145, 54.4447) to (99.2669, 54.7828) |
+| U2 | number `1` | 0.3 | (98.2834, 56.9880) to (98.7358, 57.3118) |
+| U2 | name `H` | 0.6 | (103.7333, 54.2018) to (104.4857, 54.6971) |
+| U2 | number `2` | 0.6 | (103.0267, 56.9023) to (103.7791, 57.4261) |
+| U2 | name `K` | 0.3 | (105.2590, 50.5545) to (105.5828, 51.0069) |
+| U2 | number `3` | 0.3 | (107.7738, 50.0234) to (108.1119, 50.4758) |
+| U3 | name `L` | 0.3 | (44.3238, 100.8234) to (44.6190, 101.2758) |
+| U3 | number `4` | 0.3 | (44.2881, 101.8714) to (44.6262, 102.3380) |
+| U3 | name `M` | 0.3 | (50.0234, 107.7737) to (50.4758, 108.1261) |
+| U3 | number `5` | 0.3 | (51.0856, 107.7880) to (51.5380, 108.1118) |
+| U4 | number `6789` | 0.3 | (95.6795, 100.8234) to (96.8604, 101.2758) |
+
+KiCad plots pin text at the project's line thickness, however small the text. The symbol
+fields on the same sheet, 1.27 mm high, stop at a quarter of their size:
+
+| `default_line_thickness` | Pin text stroke | Field stroke |
+| --- | --- | --- |
+| 6 mil | 0.1524 | 0.1524 |
+| 12 mil | 0.3048 | 0.3048 |
+| 20 mil | 0.508 | 0.3175 |
+
+The sheet fits. Moving U4 by dx = −83.6995 puts its pin's tip at x = 12.3205, so only the
+number crosses the left frame at x = 12. It starts at x = 11.98, or at 11.9038 with a
+12 mil line, where its ink on the unmoved sheet starts at x = 95.6033.

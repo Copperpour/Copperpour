@@ -1490,7 +1490,8 @@ pub fn pin_text_bounds<'a, F: Fn(&str) -> Option<PinNameChoice<'a>> + 'a>(
                 let style = TextStyle {
                     width: size,
                     height: size,
-                    stroke: default_pen.min(size / 4.0),
+                    // KiCad does not clamp the pen of pin text, as it does for fields.
+                    stroke: default_pen,
                     pen: size / 8.0,
                     horizontal,
                     vertical: vertical_justify,
