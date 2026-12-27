@@ -21,5 +21,8 @@ After wiring, `apply_template` hands each listed pin that wiring did not use to
 reports the pins it flagged in `no_connects_placed` and the rest in
 `no_connects_unresolved`. Those flagged pins do not appear in
 `unconnected_pins`. A write that may have landed after replacement, for a power
-flag or a no-connect flag, returns `mutation_outcome_uncertain` naming the
-unresolved targets instead of an unresolved entry.
+flag or a no-connect flag, returns `mutation_outcome_uncertain` instead of an
+unresolved entry. That result keeps the completed work (`components_placed`,
+connections, and marker results), names the uncertain target in
+`uncertain_target` (`kind`, `net` and `pin`, or `pins`), and lists markers it
+did not attempt in `markers_not_attempted`.

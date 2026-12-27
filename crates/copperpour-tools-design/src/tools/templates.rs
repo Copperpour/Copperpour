@@ -784,12 +784,54 @@ async fn handle_apply_template(
     let (power_flags_placed, power_flags_unresolved) =
         match place_template_power_flags(&sch_path, &tmpl, &net_mappings, &wiring, ctx).await {
             Ok(result) => result,
-            Err(refusal) => return Ok(refusal),
+            Err(result) => {
+                let not_attempted: Vec<&str> = tmpl["no_connects"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| entry.as_str())
+                    .collect();
+                let mut context = json!({
+                    "template": template_id,
+                    "components_placed": &placed,
+                    "connections_made": &wiring.made,
+                    "connections_unresolved": &wiring.unresolved,
+                    "unconnected_pins": &wiring.unconnected,
+                    "joined_existing_nets": &wiring.joined_existing,
+                    "markers_not_attempted": {
+                        "power_flags": [],
+                        "no_connects": not_attempted,
+                    },
+                });
+                if let Err(reason) = &area {
+                    context["drawing_area_unavailable"] = json!(reason);
+                }
+                return Ok(merge_uncertain_fields(result, context));
+            }
         };
     let (no_connects_placed, no_connects_unresolved) =
         match place_template_no_connects(&sch_path, &tmpl, ref_start, &wiring, ctx).await {
             Ok(result) => result,
-            Err(refusal) => return Ok(refusal),
+            Err(result) => {
+                let mut context = json!({
+                    "template": template_id,
+                    "components_placed": &placed,
+                    "connections_made": &wiring.made,
+                    "connections_unresolved": &wiring.unresolved,
+                    "unconnected_pins": &wiring.unconnected,
+                    "joined_existing_nets": &wiring.joined_existing,
+                    "power_flags_placed": &power_flags_placed,
+                    "power_flags_unresolved": &power_flags_unresolved,
+                    "markers_not_attempted": {
+                        "power_flags": [],
+                        "no_connects": [],
+                    },
+                });
+                if let Err(reason) = &area {
+                    context["drawing_area_unavailable"] = json!(reason);
+                }
+                return Ok(merge_uncertain_fields(result, context));
+            }
         };
     let mut unconnected_pins = wiring.unconnected.clone();
     unconnected_pins.retain(|pin| !no_connects_placed.contains(pin));
@@ -896,6 +938,134 @@ fn is_uncertain_result(result: &CallToolResult) -> bool {
         .is_some_and(|body| body["error"]["kind"] == "mutation_outcome_uncertain")
 }
 
+/// The reason from an uncertain result, for `apply_template` to keep beside
+/// its own target and completed work.
+fn uncertain_reason(result: &CallToolResult) -> String {
+    let text = crate::tools::sch_batch::error_text(result);
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|body| {
+            body["error"]["reason"]
+                .as_str()
+                .or_else(|| body["message"].as_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "the write may have landed".to_string())
+}
+
+/// Add `apply_template` context to an uncertain marker result, keeping the
+/// error kind and message. Arrays under `markers_not_attempted` are merged.
+fn merge_uncertain_fields(mut result: CallToolResult, fields: serde_json::Value) -> CallToolResult {
+    let text = crate::tools::sch_batch::error_text(&result);
+    let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return result;
+    };
+    let (Some(body_obj), Some(field_obj)) = (body.as_object_mut(), fields.as_object()) else {
+        return result;
+    };
+    for (key, value) in field_obj {
+        if key == "markers_not_attempted"
+            && let Some(serde_json::Value::Object(existing)) = body_obj.get_mut(key)
+            && let serde_json::Value::Object(new) = value
+        {
+            for (subkey, subvalue) in new {
+                match (existing.get_mut(subkey), subvalue) {
+                    (Some(serde_json::Value::Array(old)), serde_json::Value::Array(new_items)) => {
+                        old.extend(new_items.iter().cloned())
+                    }
+                    _ => {
+                        existing.insert(subkey.clone(), subvalue.clone());
+                    }
+                }
+            }
+            continue;
+        }
+        body_obj.insert(key.clone(), value.clone());
+    }
+    result.content = vec![crate::mcp::protocol::ToolContent::Text {
+        text: body.to_string(),
+    }];
+    result
+}
+
+/// An uncertain `PWR_FLAG` write, carrying completed marker results, the
+/// uncertain net and pin, and the rails not yet attempted.
+fn uncertain_power_flag_result(
+    sch_path: &std::path::Path,
+    net: &str,
+    pin_label: &str,
+    reason: &str,
+    placed: &[serde_json::Value],
+    unresolved: &[serde_json::Value],
+    remaining_power_flags: &[String],
+) -> CallToolResult {
+    let result = crate::tools::mutation_outcome_uncertain(
+        sch_path,
+        "apply_template",
+        format!(
+            "PWR_FLAG for net '{net}' on {pin_label} may have been written: {reason}. \
+             Inspect the sheet before retrying."
+        ),
+    );
+    merge_uncertain_fields(
+        result,
+        json!({
+            "power_flags_placed": placed,
+            "power_flags_unresolved": unresolved,
+            "no_connects_placed": [],
+            "no_connects_unresolved": [],
+            "uncertain_target": {
+                "kind": "pwr_flag",
+                "net": net,
+                "pin": pin_label,
+            },
+            "markers_not_attempted": {
+                "power_flags": remaining_power_flags,
+                "no_connects": [],
+            },
+            "next_steps": "Inspect the saved sheet before retrying; do not apply the template again.",
+        }),
+    )
+}
+
+/// An uncertain no-connect write, carrying the target pins and what the helper
+/// had resolved before the write.
+fn uncertain_no_connect_result(
+    sch_path: &std::path::Path,
+    targets: &[String],
+    reason: &str,
+    placed: &[String],
+    unresolved: &[serde_json::Value],
+) -> CallToolResult {
+    let target_list = targets.join(", ");
+    let result = crate::tools::mutation_outcome_uncertain(
+        sch_path,
+        "apply_template",
+        format!(
+            "no-connect flags for {target_list} may have been written: {reason}. \
+             Inspect the sheet before retrying."
+        ),
+    );
+    merge_uncertain_fields(
+        result,
+        json!({
+            "power_flags_placed": [],
+            "power_flags_unresolved": [],
+            "no_connects_placed": placed,
+            "no_connects_unresolved": unresolved,
+            "uncertain_target": {
+                "kind": "no_connect",
+                "pins": targets,
+            },
+            "markers_not_attempted": {
+                "power_flags": [],
+                "no_connects": [],
+            },
+            "next_steps": "Inspect the saved sheet before retrying; do not apply the template again.",
+        }),
+    )
+}
+
 /// Put a `PWR_FLAG` on each rail a template lists in `pwr_flags`, on one
 /// connected pin of that rail. A rail whose saved net already has a
 /// `power_out` pin, including an existing `PWR_FLAG`, is reported as
@@ -911,7 +1081,8 @@ async fn place_template_power_flags(
 ) -> Result<(Vec<serde_json::Value>, Vec<serde_json::Value>), CallToolResult> {
     let mut placed = Vec::new();
     let mut unresolved = Vec::new();
-    let mut done = std::collections::HashSet::new();
+    let mut nets = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for template_net in tmpl["pwr_flags"]
         .as_array()
         .into_iter()
@@ -922,13 +1093,16 @@ async fn place_template_power_flags(
             .get(template_net)
             .cloned()
             .unwrap_or_else(|| template_net.to_string());
-        if !done.insert(net.clone()) {
-            continue;
+        if seen.insert(net.clone()) {
+            nets.push(net);
         }
+    }
+    for (index, net) in nets.iter().enumerate() {
+        let net = net.as_str();
         let pin = wiring
             .made
             .iter()
-            .filter(|entry| entry["net"].as_str() == Some(net.as_str()))
+            .filter(|entry| entry["net"].as_str() == Some(net))
             .flat_map(|entry| entry["pins"].as_array().into_iter().flatten())
             .filter_map(|pin| pin.as_str())
             .find_map(|pin| {
@@ -1008,18 +1182,30 @@ async fn place_template_power_flags(
                     })),
                 }
             }
-            Ok(result) if is_uncertain_result(&result) => return Err(result),
+            Ok(result) if is_uncertain_result(&result) => {
+                return Err(uncertain_power_flag_result(
+                    sch_path,
+                    net,
+                    &pin_label,
+                    &uncertain_reason(&result),
+                    &placed,
+                    &unresolved,
+                    &nets[index + 1..],
+                ));
+            }
             Ok(result) => unresolved.push(json!({
                 "net": net,
                 "reason": crate::tools::sch_batch::error_text(&result)
             })),
             Err(error) if crate::tools::readback_mismatch_path(&error).is_some() => {
-                return Err(crate::tools::mutation_outcome_uncertain(
+                return Err(uncertain_power_flag_result(
                     sch_path,
-                    "apply_template",
-                    format!(
-                        "PWR_FLAG for net '{net}' on {pin_label} may have been written: {error:#}. Inspect the sheet before retrying."
-                    ),
+                    net,
+                    &pin_label,
+                    &format!("{error:#}"),
+                    &placed,
+                    &unresolved,
+                    &nets[index + 1..],
                 ));
             }
             Err(error) => unresolved.push(json!({
@@ -1052,7 +1238,7 @@ fn power_outputs_on_saved_pin(
     let (x, y) = graph.pin_position(&pin.pin, pin.t);
     let target_root = graph.root_at(x, y);
     let mut drivers = Vec::new();
-    for (instance, pins) in crate::tools::placed_pins_by_reference(&tree) {
+    for (instance, pins) in crate::tools::placed_pins_for_power_drivers(&tree) {
         for (pin, transform) in pins {
             if pin.electrical_type != "power_out" {
                 continue;
@@ -1169,12 +1355,21 @@ async fn place_template_no_connects(
             })
             .collect::<Vec<_>>(),
     });
+    let target_pins: Vec<String> = targets.iter().map(|(pin, _, _)| pin.clone()).collect();
     let result = match copperpour_tools_schematic::tools::sch_wiring::handle_batch_add_no_connect(
         &args, ctx,
     )
     .await
     {
-        Ok(result) if result.is_error && is_uncertain_result(&result) => return Err(result),
+        Ok(result) if result.is_error && is_uncertain_result(&result) => {
+            return Err(uncertain_no_connect_result(
+                sch_path,
+                &target_pins,
+                &uncertain_reason(&result),
+                &placed,
+                &unresolved,
+            ));
+        }
         Ok(result) if !result.is_error => result,
         Ok(result) => {
             let reason = crate::tools::sch_batch::error_text(&result);
@@ -1182,17 +1377,12 @@ async fn place_template_no_connects(
             return Ok((placed, unresolved));
         }
         Err(error) if crate::tools::readback_mismatch_path(&error).is_some() => {
-            let targets = targets
-                .iter()
-                .map(|(pin, _, _)| pin.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(crate::tools::mutation_outcome_uncertain(
+            return Err(uncertain_no_connect_result(
                 sch_path,
-                "apply_template",
-                format!(
-                    "no-connect flags for {targets} may have been written: {error:#}. Inspect the sheet before retrying."
-                ),
+                &target_pins,
+                &format!("{error:#}"),
+                &placed,
+                &unresolved,
             ));
         }
         Err(error) => {
@@ -1974,6 +2164,8 @@ mod tests {
         // The child inherits the `KICAD*_DIR` variables other tests set.
         let _guard = KICAD_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
+        let kicad_config = home.path().join("kicad-config");
+        std::fs::create_dir_all(&kicad_config).unwrap();
         // Drain output to disk so a failing child cannot block on a full pipe.
         let log = home.path().join("child.log");
         let output = std::fs::File::create(&log).unwrap();
@@ -1982,6 +2174,7 @@ mod tests {
             .env(CHILD, "1")
             .env("APPDATA", home.path())
             .env("HOME", home.path())
+            .env("KICAD_CONFIG_HOME", &kicad_config)
             .env(crate::app_dirs::HOME_OVERRIDE, home.path())
             .env("COPPERPOUR_STATE_DIR", home.path().join("state"))
             .stdout(output.try_clone().unwrap())
@@ -4080,5 +4273,172 @@ mod tests {
                 .any(|instance| instance.value == "PWR_FLAG"),
             "no PWR_FLAG is written when the power symbol cannot be resolved"
         );
+    }
+
+    #[tokio::test]
+    async fn apply_template_reports_an_uncertain_power_flag_with_its_target_and_completed_work() {
+        if !in_isolated_home(
+            "tools::templates::tests::apply_template_reports_an_uncertain_power_flag_with_its_target_and_completed_work",
+        ) {
+            return;
+        }
+        let (dir, schematic) = template_fixture();
+        install_power_flag_library(dir.path());
+        std::fs::write(
+            user_templates_dir().unwrap().join("pwr_setup.json"),
+            serde_json::to_vec_pretty(&json!({
+                "id": "test_pwr_setup",
+                "components": [
+                    {"ref_prefix": "R", "lib_id": "Device:R", "value": "4.7k"}
+                ],
+                "connections": [
+                    {"from": "R1.1", "to_net": "VCC_3V3"},
+                    {"from": "R1.2", "to_net": "GND"}
+                ],
+                "pwr_flags": ["VCC_3V3"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let result = handle_apply_template(
+            &json!({
+                "schematic": schematic,
+                "template_id": "test_pwr_setup",
+                "position_x": 180.34,
+                "position_y": 101.6,
+                "ref_start": 100
+            }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&crate::tools::sch_batch::error_text(&result)).unwrap();
+        assert!(!result.is_error, "{body}");
+        let before = std::fs::read_to_string(&schematic).unwrap();
+        copperpour_sexp::writer::test_hooks::save_after_replace(&schematic, before.clone());
+        let wiring = TemplateWiring {
+            made: vec![
+                json!({"net": "VCC_3V3", "pins": ["R100.1"]}),
+                json!({"net": "GND", "pins": ["R100.2"]}),
+            ],
+            unresolved: Vec::new(),
+            unconnected: Vec::new(),
+            joined_existing: Vec::new(),
+        };
+        let tmpl = json!({"id": "test_pwr_uncertain", "pwr_flags": ["VCC_3V3", "GND"]});
+        let result = place_template_power_flags(
+            &schematic,
+            &tmpl,
+            &std::collections::HashMap::<String, String>::new(),
+            &wiring,
+            &test_ctx(),
+        )
+        .await
+        .expect_err("the readback mismatch is uncertain");
+        assert!(!copperpour_sexp::writer::test_hooks::armed(&schematic));
+        let body: serde_json::Value =
+            serde_json::from_str(&crate::tools::sch_batch::error_text(&result)).unwrap();
+        assert!(result.is_error, "{body}");
+        assert_eq!(
+            body["error"]["kind"], "mutation_outcome_uncertain",
+            "{body}"
+        );
+        assert_eq!(body["uncertain_target"]["kind"], "pwr_flag", "{body}");
+        assert_eq!(body["uncertain_target"]["net"], "GND", "{body}");
+        assert_eq!(body["uncertain_target"]["pin"], "R100.2", "{body}");
+        assert!(
+            body["error"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("Inspect the sheet")),
+            "{body}"
+        );
+        let flags = body["power_flags_placed"].as_array().unwrap();
+        assert_eq!(flags.len(), 1, "{body}");
+        assert_eq!(flags[0]["net"], "VCC_3V3", "{body}");
+        assert_eq!(flags[0]["already_driven"], true, "{body}");
+        assert_eq!(
+            body["markers_not_attempted"]["power_flags"],
+            json!([]),
+            "{body}"
+        );
+        assert_eq!(std::fs::read_to_string(&schematic).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn apply_template_reports_uncertain_no_connect_flags_with_their_target() {
+        if !in_isolated_home(
+            "tools::templates::tests::apply_template_reports_uncertain_no_connect_flags_with_their_target",
+        ) {
+            return;
+        }
+        let (_dir, schematic) = template_fixture();
+        std::fs::write(
+            user_templates_dir().unwrap().join("nc_setup.json"),
+            serde_json::to_vec_pretty(&json!({
+                "id": "test_nc_setup",
+                "components": [
+                    {"ref_prefix": "R", "lib_id": "Device:R", "value": "4.7k"}
+                ],
+                "connections": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let result = handle_apply_template(
+            &json!({
+                "schematic": schematic,
+                "template_id": "test_nc_setup",
+                "position_x": 180.34,
+                "position_y": 101.6,
+                "ref_start": 100
+            }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&crate::tools::sch_batch::error_text(&result)).unwrap();
+        assert!(!result.is_error, "{body}");
+        let before = std::fs::read_to_string(&schematic).unwrap();
+        copperpour_sexp::writer::test_hooks::save_after_replace(&schematic, before.clone());
+        let wiring = TemplateWiring {
+            made: Vec::new(),
+            unresolved: Vec::new(),
+            unconnected: vec!["R100.2".to_string()],
+            joined_existing: Vec::new(),
+        };
+        let tmpl = json!({
+            "id": "test_nc_uncertain",
+            "components": [
+                {"ref_prefix": "R", "lib_id": "Device:R", "value": "4.7k"}
+            ],
+            "no_connects": ["R1.2"]
+        });
+        let result = place_template_no_connects(&schematic, &tmpl, 100, &wiring, &test_ctx())
+            .await
+            .expect_err("the readback mismatch is uncertain");
+        assert!(!copperpour_sexp::writer::test_hooks::armed(&schematic));
+        let body: serde_json::Value =
+            serde_json::from_str(&crate::tools::sch_batch::error_text(&result)).unwrap();
+        assert!(result.is_error, "{body}");
+        assert_eq!(
+            body["error"]["kind"], "mutation_outcome_uncertain",
+            "{body}"
+        );
+        assert_eq!(body["uncertain_target"]["kind"], "no_connect", "{body}");
+        assert_eq!(
+            body["uncertain_target"]["pins"],
+            json!(["R100.2"]),
+            "{body}"
+        );
+        assert!(
+            body["error"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("Inspect the sheet")),
+            "{body}"
+        );
+        assert_eq!(body["no_connects_placed"], json!([]), "{body}");
+        assert_eq!(std::fs::read_to_string(&schematic).unwrap(), before);
     }
 }
