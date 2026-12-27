@@ -172,6 +172,11 @@ const SCHEMATICS: &[(&str, &str, &str)] = &[
         "eeschema",
     ),
     (
+        "schematic_page_fit_stacked_pins_kicad10.kicad_sch",
+        "schematic_page_fit_kicad10.README.md",
+        "eeschema",
+    ),
+    (
         "schematic_wire_runs_kicad10.kicad_sch",
         "schematic_wire_runs_kicad10.README.md",
         "eeschema",

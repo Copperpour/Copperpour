@@ -186,29 +186,15 @@ async fn legacy_whole_sheet_overlap_findings_are_unchanged() {
             );
         }
 
-        // A stacked pin number's text is not measured, so only the pin text
-        // term is left uncompared on that sheet (#842).
-        let pin_text_gap = fixture == PIN_NET_NAMES;
-        let reasons: Vec<_> = overlaps["pin_text_unresolved"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|entry| entry["reasons"].as_array().unwrap().clone())
-            .collect();
-        assert_eq!(!reasons.is_empty(), pin_text_gap, "{fixture}: {overlaps}");
-        assert!(
-            reasons
-                .iter()
-                .all(|reason| reason == "unsupported_stacked_pin_number"),
+        // Every pin number on these fixtures — including J2's stacked
+        // `[2,5,8,11,16]` on `pin_net_names_kicad10` — is now measured.
+        assert_eq!(
+            overlaps["pin_text_unresolved"],
+            json!([]),
             "{fixture}: {overlaps}"
         );
         let layout = answer("compare_schematic_layout", fixture).await;
-        let uncompared = if pin_text_gap {
-            json!(["wire_pin_text_overlap"])
-        } else {
-            json!([])
-        };
-        assert_eq!(layout["not_compared"], uncompared, "{fixture}: {layout}");
+        assert_eq!(layout["not_compared"], json!([]), "{fixture}: {layout}");
         assert_eq!(layout["score"]["bounds_unresolved"], json!([]), "{fixture}");
     }
 

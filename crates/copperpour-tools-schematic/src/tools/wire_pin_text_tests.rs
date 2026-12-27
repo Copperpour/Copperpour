@@ -311,9 +311,10 @@ async fn unmeasured_pin_text_is_named_not_cleared() {
         "{body}"
     );
 
-    let stacked = SHEET.replacen("(number \"1\"", "(number \"[1-2]\"", 1);
-    assert_ne!(stacked, SHEET);
-    let body = served("check_schematic_overlaps", &stacked, json!({})).await;
+    // Malformed stacked pin numbers (empty items or spaces) stay unresolved.
+    let malformed = SHEET.replacen("(number \"1\"", "(number \"[1,,2]\"", 1);
+    assert_ne!(malformed, SHEET);
+    let body = served("check_schematic_overlaps", &malformed, json!({})).await;
     let reasons = body["pin_text_unresolved"]
         .as_array()
         .unwrap()
@@ -324,6 +325,48 @@ async fn unmeasured_pin_text_is_named_not_cleared() {
         reasons.contains(&json!("unsupported_stacked_pin_number")),
         "{body}"
     );
+}
+
+/// Valid stacked pin numbers (both inline ranges and wrapped comma lists) are
+/// measured for wire crossings and layout scoring instead of left unresolved.
+#[tokio::test]
+async fn stacked_pin_numbers_are_measured_for_wire_crossings() {
+    let start = SHEET
+        .find("(symbol \"Connector_Generic:Conn_01x02\"")
+        .unwrap();
+    let one = "(number \"1\"";
+    let at = start + SHEET[start..].find(one).unwrap();
+    let with_pin = |number: &str| {
+        format!(
+            "{}(number \"{number}\"{}",
+            &SHEET[..at],
+            &SHEET[at + one.len()..]
+        )
+    };
+
+    for number in ["[1-2]", "[1,2,3]"] {
+        let edited = with_pin(number);
+        let body = served("check_schematic_overlaps", &edited, json!({})).await;
+        assert_eq!(body["pin_text_unresolved"], json!([]), "{number}: {body}");
+        assert!(
+            pin_text_findings(&body)
+                .iter()
+                .any(|(_, reference, pin, role, text)| {
+                    reference == "J1" && pin == number && role == "number" && text == number
+                }),
+            "{number}: {body}"
+        );
+        let score = served("compare_schematic_layout", &edited, json!({})).await;
+        assert_eq!(
+            score["score"]["pin_text_unresolved"],
+            json!([]),
+            "{number}: {score}"
+        );
+        assert_eq!(
+            score["score"]["wire_pin_text_overlap"], 4,
+            "{number}: {score}"
+        );
+    }
 }
 
 /// The layout score counts the crossings in its text and pin visibility
