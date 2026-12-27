@@ -83,7 +83,7 @@ fn builtin_templates() -> Vec<serde_json::Value> {
             "tags": ["stm32", "mcu", "minimal", "crystal", "swd"],
             "components": [
                 {"ref_prefix": "U", "lib_id": "MCU_ST_STM32F4:STM32F411CEUx", "value": "STM32F411CEU6", "footprint": "Package_DFN_QFN:QFN-48-1EP_7x7mm_P0.5mm_EP5.6x5.6mm", "notes": "48-pin UFQFPN"},
-                {"ref_prefix": "Y", "lib_id": "Device:Crystal", "value": "8MHz", "quantity": 1, "footprint": "Crystal:Crystal_SMD_3215-2Pin_3.2x1.5mm", "notes": "HSE crystal — STM32F411 accepts 4-26MHz"},
+                {"ref_prefix": "Y", "lib_id": "Device:Crystal", "value": "8MHz", "quantity": 1, "footprint": "Crystal:Crystal_SMD_5032-2Pin_5.0x3.2mm", "notes": "HSE crystal — STM32F411 accepts 4-26MHz"},
                 {"ref_prefix": "C", "lib_id": "Device:C", "value": "20pF", "quantity": 2, "footprint": "Capacitor_SMD:C_0402_1005Metric", "package": "0402", "notes": "C1, C2: crystal load caps — calculate from the crystal's CL"},
                 {"ref_prefix": "C", "lib_id": "Device:C", "value": "100nF", "quantity": 4, "footprint": "Capacitor_SMD:C_0402_1005Metric", "package": "0402", "notes": "C3-C5: one per VDD pin (3); C6: VDDA"},
                 {"ref_prefix": "C", "lib_id": "Device:C", "value": "4.7uF", "quantity": 1, "footprint": "Capacitor_SMD:C_0603_1608Metric", "package": "0603", "notes": "C7: bulk decoupling on VDD"},
@@ -197,7 +197,7 @@ fn builtin_templates() -> Vec<serde_json::Value> {
             "tags": ["buck", "step-down", "switching", "regulator", "power"],
             "components": [
                 {"ref_prefix": "U", "lib_id": "Regulator_Switching:TPS563200", "value": "TPS563200DDCR", "footprint": "Package_TO_SOT_SMD:SOT-23-6", "notes": "3A sync buck, 4.5-17V input. Substitute: AP63356, MP2315, SY8089"},
-                {"ref_prefix": "L", "lib_id": "Device:L", "value": "4.7uH", "quantity": 1, "footprint": "Inductor_SMD:L_0603_1608Metric", "notes": "Inductor — check datasheet for recommended value and saturation current > Iout*1.3"},
+                {"ref_prefix": "L", "lib_id": "Device:L", "value": "4.7uH", "quantity": 1, "footprint": "Inductor_SMD:L_Bourns_SRN6045TA", "notes": "Inductor — check datasheet for recommended value and saturation current > Iout*1.3"},
                 {"ref_prefix": "C", "lib_id": "Device:C", "value": "10uF", "quantity": 2, "footprint": "Capacitor_SMD:C_0805_2012Metric", "package": "0805", "notes": "Input capacitors — X5R/X7R ceramic, voltage rating > Vin*1.5"},
                 {"ref_prefix": "C", "lib_id": "Device:C", "value": "22uF", "quantity": 2, "footprint": "Capacitor_SMD:C_0805_2012Metric", "package": "0805", "notes": "Output capacitors — low ESR ceramic"},
                 {"ref_prefix": "C", "lib_id": "Device:C", "value": "100nF", "quantity": 1, "footprint": "Capacitor_SMD:C_0402_1005Metric", "package": "0402", "notes": "Boot cap"},
@@ -319,7 +319,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              connections_to_wire is a deprecated copy of the map, not outstanding work. \
              A component's footprint is copied onto its placed symbol. Rails listed in the \
              template's pwr_flags get a PWR_FLAG on one connected pin, reported in \
-             power_flags_placed and power_flags_unresolved. After wiring, pins listed in the \
+             power_flags_placed and power_flags_unresolved. A rail whose saved net already has \
+             a power_out pin, including an existing PWR_FLAG, is not written and is reported \
+             with already_driven and driven_by. After wiring, pins listed in the \
              template's no_connects are marked no-connect and reported in no_connects_placed \
              and no_connects_unresolved. Placement and each net are separate writes; do not \
              reapply after a partial failure.",
@@ -895,7 +897,9 @@ fn is_uncertain_result(result: &CallToolResult) -> bool {
 }
 
 /// Put a `PWR_FLAG` on each rail a template lists in `pwr_flags`, on one
-/// connected pin of that rail. Each flag is a separate write and a blocked
+/// connected pin of that rail. A rail whose saved net already has a
+/// `power_out` pin, including an existing `PWR_FLAG`, is reported as
+/// already driven without a write. Each flag is a separate write and a blocked
 /// flag is reported, not fatal. A write that may have landed is returned as
 /// an uncertain result for the caller to report.
 async fn place_template_power_flags(
@@ -938,6 +942,26 @@ async fn place_template_power_flags(
             }));
             continue;
         };
+        match power_outputs_on_saved_pin(sch_path, &reference, &pin_number) {
+            Ok(drivers) if !drivers.is_empty() => {
+                placed.push(json!({
+                    "net": net,
+                    "already_driven": true,
+                    "driven_by": drivers,
+                }));
+                continue;
+            }
+            Ok(_) => {}
+            Err(reason) => {
+                unresolved.push(json!({
+                    "net": net,
+                    "reason": format!(
+                        "could not check the saved sheet for a power output: {reason}"
+                    )
+                }));
+                continue;
+            }
+        }
         // Put the flag on the pin tip with no stub: every wired pin already
         // has a label at the end of its stub, which blocks an outward stub.
         let args = json!({
@@ -1005,6 +1029,43 @@ async fn place_template_power_flags(
         }
     }
     Ok((placed, unresolved))
+}
+
+/// The saved `power_out` pins on the same net as the pin `reference.pin_number`.
+/// An existing `PWR_FLAG` has a `power_out` pin and is reported here too.
+fn power_outputs_on_saved_pin(
+    sch_path: &std::path::Path,
+    reference: &str,
+    pin_number: &str,
+) -> Result<Vec<String>, String> {
+    use crate::tools::sch_connectivity::{net_graph_for, saved_net_labels};
+    use copperpour_sexp::schematic::extract_wires;
+
+    let (_, tree) = copperpour_sexp::schematic::read_schematic(sch_path)
+        .map_err(|error| format!("could not read the schematic: {error:#}"))?;
+    let labels = saved_net_labels(&tree);
+    let mut graph = net_graph_for(&tree, &extract_wires(&tree), &labels);
+    let placed = crate::tools::PlacedPins::new(&tree);
+    let pin = placed
+        .resolve(reference, pin_number)
+        .map_err(|refusal| refusal.describe())?;
+    let (x, y) = graph.pin_position(&pin.pin, pin.t);
+    let target_root = graph.root_at(x, y);
+    let mut drivers = Vec::new();
+    for (instance, pins) in crate::tools::placed_pins_by_reference(&tree) {
+        for (pin, transform) in pins {
+            if pin.electrical_type != "power_out" {
+                continue;
+            }
+            let (px, py) = crate::tools::sch_connectivity::schematic_pin_endpoint(&pin, transform);
+            if graph.root_at(px, py) == target_root {
+                drivers.push(format!("{}.{}", instance.reference, pin.number));
+            }
+        }
+    }
+    drivers.sort();
+    drivers.dedup();
+    Ok(drivers)
 }
 
 /// Mark each pin a template lists in `no_connects` with a no-connect flag,
@@ -1854,7 +1915,7 @@ mod tests {
             crystal["footprint"]
                 .as_str()
                 .unwrap()
-                .contains("Crystal_SMD_3215-2Pin"),
+                .contains("Crystal_SMD_5032-2Pin"),
             "{crystal}"
         );
         let swd = components
@@ -3795,6 +3856,79 @@ mod tests {
                 .any(|&point| coincident(point, nc_endpoint)),
             "the no-connect flag sits on R101.2: {no_connects:?} vs {nc_endpoint:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn apply_template_skips_power_flags_for_rails_with_a_power_output() {
+        if !in_isolated_home(
+            "tools::templates::tests::apply_template_skips_power_flags_for_rails_with_a_power_output",
+        ) {
+            return;
+        }
+        let (dir, schematic) = template_fixture();
+        install_power_flag_library(dir.path());
+        for (id, net) in [("rail_first", "VCC_3V3"), ("rail_second", "VCC_3V3")] {
+            std::fs::write(
+                user_templates_dir().unwrap().join(format!("{id}.json")),
+                serde_json::to_vec_pretty(&json!({
+                    "id": id,
+                    "components": [
+                        {"ref_prefix": "R", "lib_id": "Device:R", "value": "4.7k"}
+                    ],
+                    "connections": [
+                        {"from": "R1.1", "to_net": net},
+                        {"from": "R1.2", "to_net": "GND"}
+                    ],
+                    "pwr_flags": [net, "GND"]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        for (id, x, y, ref_start) in [
+            ("rail_first", 180.34, 101.6, 100),
+            ("rail_second", 220.98, 101.6, 110),
+        ] {
+            let result = handle_apply_template(
+                &json!({
+                    "schematic": schematic,
+                    "template_id": id,
+                    "position_x": x,
+                    "position_y": y,
+                    "ref_start": ref_start
+                }),
+                &test_ctx(),
+            )
+            .await
+            .unwrap();
+            let body: serde_json::Value =
+                serde_json::from_str(&crate::tools::sch_batch::error_text(&result)).unwrap();
+            assert!(!result.is_error, "{id}: {body}");
+            let flags = body["power_flags_placed"].as_array().unwrap();
+            assert_eq!(flags.len(), 2, "{id}: {body}");
+            if id == "rail_first" {
+                assert!(
+                    flags.iter().all(|flag| flag["symbol"].is_string()),
+                    "{body}"
+                );
+            } else {
+                assert!(
+                    flags
+                        .iter()
+                        .all(|flag| flag["already_driven"] == json!(true)
+                            && flag["driven_by"]
+                                .as_array()
+                                .is_some_and(|drivers| !drivers.is_empty())),
+                    "{body}"
+                );
+            }
+        }
+        let (_, tree) = copperpour_sexp::schematic::read_schematic(&schematic).unwrap();
+        let flag_count = copperpour_sexp::schematic::extract_symbol_instances(&tree)
+            .iter()
+            .filter(|instance| instance.value == "PWR_FLAG")
+            .count();
+        assert_eq!(flag_count, 2, "only the first template adds PWR_FLAGs");
     }
 
     #[tokio::test]

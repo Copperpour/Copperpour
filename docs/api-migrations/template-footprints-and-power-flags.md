@@ -6,11 +6,14 @@ Template components may now carry a `footprint` string, and templates may list
 `template_id` before anything is written. `apply_template` copies the footprint
 onto each placed symbol and, after wiring, places a `PWR_FLAG` on one connected
 pin of each listed rail. Results appear in `power_flags_placed` and
-`power_flags_unresolved`; a blocked flag does not fail the call. A flag on a pin
-that already has its rail reports `already_connected` and `existing_reference`
-instead of a new `symbol`. Placement warnings from the write (`text_overlaps`,
-`bounds_unresolved`) are kept on the placed entry when they are not empty.
-Templates without these fields behave as before.
+`power_flags_unresolved`; a blocked flag does not fail the call. If the saved
+sheet already has a `power_out` pin on that net, including an existing
+`PWR_FLAG`, no flag is written and the rail is reported in
+`power_flags_placed` with `already_driven: true` and its `driven_by` pins. A
+flag on a pin that already has its rail reports `already_connected` and
+`existing_reference` instead of a new `symbol`. Placement warnings from the
+write (`text_overlaps`, `bounds_unresolved`) are kept on the placed entry when
+they are not empty. Templates without these fields behave as before.
 
 Templates may also list pins in `no_connects` (for example `J.SH` or `U.4`).
 After wiring, `apply_template` hands each listed pin that wiring did not use to

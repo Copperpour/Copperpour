@@ -2321,7 +2321,7 @@ Inspect saved `connections_made`, `connections_unresolved`, `unconnected_pins` a
 Placement and each net are separate writes.
 The deprecated `connections_to_wire` is the mapped guide, not outstanding work.
 A component's `footprint` is copied onto its placed symbol.
-`pwr_flags` lists rails that get a `PWR_FLAG` on one connected pin, reported in `power_flags_placed` and `power_flags_unresolved`.
+`pwr_flags` lists rails that get a `PWR_FLAG` on one connected pin, reported in `power_flags_placed` and `power_flags_unresolved`; a rail whose saved net already has a `power_out` pin, including an existing `PWR_FLAG`, is not written and is reported in `power_flags_placed` with `already_driven` and `driven_by`.
 `no_connects` lists pins that get a no-connect flag after wiring and are reported in `no_connects_placed` and `no_connects_unresolved`.
 
 #### `list_template_categories`
