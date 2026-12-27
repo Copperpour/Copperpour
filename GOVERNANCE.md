@@ -140,6 +140,12 @@ scoped fix may land while broader expansion is deferred.
   belongs to the `homebrew-tap` environment, whose deployment rules admit only
   `main` and `v*` tags. Never store it as a repository secret, which a workflow on
   any branch here could read.
+- Publishing the release also triggers `.github/workflows/winget.yml`, which opens
+  the `Copperpour.Copperpour` update PR on `microsoft/winget-pkgs` with `WINGET_TOKEN`.
+  That token must be a classic one with the `public_repo` scope, which can write to
+  every public repository its account can. So it belongs to a bot account with no
+  access to this repository. Keep it in the `winget` environment, restricted to `main`
+  and `v*` tags like `homebrew-tap`.
 - The pre-release gate is CI, the real-KiCad E2E job, the live IPC tests,
   and an end-to-end benchmark run against the candidate. The benchmark has
   twice found what CI could not; it is a step, not a nicety.
