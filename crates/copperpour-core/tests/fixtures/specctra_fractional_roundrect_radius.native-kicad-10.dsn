@@ -1,0 +1,98 @@
+(pcb board.dsn
+  (parser
+    (string_quote ")
+    (space_in_quoted_tokens on)
+    (host_cad "KiCad's Pcbnew")
+    (host_version "10.0.9")
+  )
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu
+      (type signal)
+      (property
+        (index 0)
+      )
+    )
+    (layer B.Cu
+      (type signal)
+      (property
+        (index 1)
+      )
+    )
+    (boundary
+      (path pcb 0  130000 -70000  80000 -70000  80000 -30000  130000 -30000
+            130000 -70000)
+    )
+    (via "Via[0-1]_600:300_um")
+    (rule
+      (width 200)
+      (clearance 200)
+      (clearance 50 (type smd_smd))
+    )
+  )
+  (placement
+    (component Resistor_SMD:R_0402
+      (place R1 100000 -50000 front 0 (PN 10k))
+    )
+    (component Resistor_SMD:R_0402::1
+      (place R2 110000 -50000 front 0 (PN 4.7k))
+    )
+  )
+  (library
+    (image Resistor_SMD:R_0402
+      (pin RoundRect[T]Pad_1000.000000x1000.000000_250.200000_um_0.000000_0 1 -500 0)
+      (pin RoundRect[T]Pad_1000.000000x1000.000000_250.700000_um_0.000000_0 2 500 0)
+    )
+    (image Resistor_SMD:R_0402::1
+      (pin Rect[T]Pad_600.000000x500.000000_um 1 -500 0)
+      (pin Rect[T]Pad_600.000000x500.000000_um 2 500 0)
+    )
+    (padstack RoundRect[T]Pad_1000.000000x1000.000000_250.700000_um_0.000000_0
+      (shape (polygon F.Cu 0  -500 273.995  -485.455 347.118  -430.045 430.045  -347.118 485.455
+            -273.994 499.999  273.995 500  347.118 485.455  430.045 430.045
+            485.455 347.118  499.999 273.994  500 -273.995  485.455 -347.118
+            430.045 -430.045  347.118 -485.455  273.994 -499.999  -273.995 -500
+            -347.118 -485.455  -430.045 -430.045  -485.455 -347.118  -499.999 -273.994
+            -500 273.995))
+      (attach off)
+    )
+    (padstack RoundRect[T]Pad_1000.000000x1000.000000_250.200000_um_0.000000_0
+      (shape (polygon F.Cu 0  -500 274.445  -485.484 347.423  -430.184 430.184  -347.423 485.484
+            -274.444 499.999  274.445 500  347.423 485.484  430.184 430.184
+            485.484 347.423  499.999 274.444  500 -274.445  485.484 -347.423
+            430.184 -430.184  347.423 -485.484  274.444 -499.999  -274.445 -500
+            -347.423 -485.484  -430.184 -430.184  -485.484 -347.423  -499.999 -274.444
+            -500 274.445))
+      (attach off)
+    )
+    (padstack Rect[T]Pad_600.000000x500.000000_um
+      (shape (rect F.Cu -300 -250 300 250))
+      (attach off)
+    )
+    (padstack "Via[0-1]_600:300_um"
+      (shape (circle F.Cu 600))
+      (shape (circle B.Cu 600))
+      (attach off)
+    )
+  )
+  (network
+    (net VCC
+      (pins R1-1 R2-2)
+    )
+    (net GND
+      (pins R1-2 R2-1)
+    )
+    (class kicad_default GND VCC
+      (circuit
+        (use_via "Via[0-1]_600:300_um")
+      )
+      (rule
+        (width 200)
+        (clearance 200)
+      )
+    )
+  )
+  (wiring
+  )
+)
