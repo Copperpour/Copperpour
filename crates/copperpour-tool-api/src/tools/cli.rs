@@ -489,6 +489,9 @@ async fn run_cli_captured(cli: &str, args: &[&str], timeout_dur: Duration) -> Re
     // A timed-out call drops the child: kill it then, or kicad-cli keeps running, on every
     // core for a DRC, for a result nobody reads.
     cmd.kill_on_drop(true);
+    // Any other command may need the user's settings, such as the library tables.
+    let _settings = (args == ["version"])
+        .then(|| crate::kicad_install::use_throwaway_settings(cmd.as_std_mut()));
 
     #[cfg(any(test, feature = "test-support"))]
     let spawned = test_support::spawn_cli(&mut cmd);

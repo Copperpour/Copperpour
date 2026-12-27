@@ -427,14 +427,27 @@ impl RunningCli {
     }
 }
 
+/// Give a `kicad-cli` that is only asked for its version a throwaway settings
+/// folder, which lasts as long as the returned guard. `kicad-cli` saves default
+/// settings even then, and a KiCad that finds settings of its own version no
+/// longer offers to import those of an older one. Without a temporary folder the
+/// command stays as it is, since the version matters more.
+pub fn use_throwaway_settings(command: &mut std::process::Command) -> Option<tempfile::TempDir> {
+    let settings = tempfile::tempdir().ok()?;
+    command.env("KICAD_CONFIG_HOME", settings.path());
+    Some(settings)
+}
+
 /// Run `cli --version`, for at most `timeout`. The callers are synchronous and
 /// run inside the server's runtime, so `tools::cli`'s async runner can't serve them.
 fn ask_version(cli: &Path, timeout: Duration) -> Option<(u32, u32)> {
     use std::process::{Command, Stdio};
 
     let deadline = Instant::now() + timeout;
+    let mut command = Command::new(cli);
+    let _settings = use_throwaway_settings(&mut command);
     // Stdin is the MCP stream of a stdio server, so the child must not get it.
-    let mut child = Command::new(cli)
+    let mut child = command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
