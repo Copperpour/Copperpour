@@ -25,7 +25,7 @@ use copperpour_sexp::{
     writer::read_consistent,
 };
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{ops::RangeInclusive, path::Path};
 
 pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
@@ -284,10 +284,21 @@ impl PlotSettings {
             .get(choice)
             .copied()
             .unwrap_or(6.0);
-        let line_mils = number("default_line_thickness", 6.0);
+        // KiCad rounds a size to its 1/254 mil unit, then resets one outside its
+        // range to the default.
+        let mils = |key, range: RangeInclusive<f64>, default| {
+            let loaded = (number(key, default) * 254.0).round() / 254.0;
+            if range.contains(&loaded) {
+                loaded
+            } else {
+                default
+            }
+        };
+        let line_mils = mils("default_line_thickness", 5.0..=1000.0, 6.0);
+        let pin_symbol_mils = mils("pin_symbol_size", 0.0..=1000.0, 25.0);
         Self {
             pen: line_mils * 0.0254,
-            measure_pin_decorations: number("pin_symbol_size", 25.0) == 25.0 && line_mils == 6.0,
+            measure_pin_decorations: pin_symbol_mils == 25.0 && line_mils == 6.0,
             label_ratios: label_ratios(project),
             junction_diameter: (default_width_mils * multiplier * 0.0254).max(0.0001),
             min_junction_diameter: default_width_mils * 1.7 * 0.0254,
