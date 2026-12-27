@@ -2027,6 +2027,28 @@ async fn rust_export_keeps_a_locked_tracks_fractional_width() {
     assert!(dsn.contains("(path F.Cu 152.4 "), "{dsn}");
 }
 
+/// The Rust writer's DSN has locked tracks and vias where KiCad writes them (#1998).
+#[tokio::test]
+async fn rust_export_keeps_fractional_locked_positions() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked_fractional_points.kicad_pcb"
+    );
+    let (error, body, ..) =
+        scenario(&root, "locked-points", source, None, "disable", None, false).await;
+    assert!(!error, "{body}");
+    assert_eq!(body["method"], "kicad_ipc_snapshot", "{body}");
+    let dsn = std::fs::read_to_string(root.join("locked-points/board.dsn")).unwrap();
+    for fixed in [
+        "(path F.Cu 250 100500 -50000 95123.6 -50047.6)",
+        // The via, alone on its line up to its net.
+        " 95123.6 -50047.6\n",
+    ] {
+        assert!(dsn.contains(fixed), "{fixed}: {dsn}");
+    }
+}
+
 /// A session Freerouting 2.6.0 wrote for KiCad's native DSN imports whole,
 /// the wires it marks `(type protect)` included (#1579).
 #[test]

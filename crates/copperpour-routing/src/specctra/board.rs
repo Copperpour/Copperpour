@@ -1,14 +1,16 @@
 //! Read routing features and footprint identities from a KiCad board snapshot.
 
+use super::writer::point_text;
 use super::{
     CopperZoneModel, ExportRefusal, FootprintModel, HoleIdentity, HoleModel, LiveFootprint,
     LockedRouting, LockedTrackModel, LockedViaModel, ManifestPointUm, ManifestRuleArea,
     ManifestZoneCount, NM_PER_UM, NonCopperPadIdentity, NonCopperPadModel, PadModel, PadShape,
     PadstackKey, PinIdentity, RuleAreaKind, RuleAreaModel, Side, SlotModel, UM_PER_MM, finite_nm,
-    finite_number, finite_um, finite_um_f64, point_um, positive, positive_nm, positive_um,
+    finite_number, finite_um, finite_um_f64, point_nm, positive, positive_nm, positive_um,
     rounded_um, snap_nm_um,
 };
 use anyhow::{Context, Result, bail};
+use copperpour_ipc::builders::nm_to_mm;
 use copperpour_sexp::{SexpNode, parse_sexp};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,16 +61,15 @@ pub(super) fn locked_routing(
             .context("locked track segment has no net")?;
         let net = resolve_net(net, net_table)
             .ok_or_else(|| profile_refusal("locked track segment has no connected net"))?;
-        let (start_x_um, start_y_um) = point_um(segment, "start")?;
-        let (end_x_um, end_y_um) = point_um(segment, "end")?;
-        if start_x_um == end_x_um && start_y_um == end_y_um {
+        let start_nm = point_nm(segment, "start")?;
+        let end_nm = point_nm(segment, "end")?;
+        // As written: ends within one printed step of each other are one DSN point.
+        if point_text(start_nm) == point_text(end_nm) {
             return Err(profile_refusal("locked track segment has zero length"));
         }
         routing.tracks.push(LockedTrackModel {
-            start_x_um,
-            start_y_um,
-            end_x_um,
-            end_y_um,
+            start_nm,
+            end_nm,
             width_nm: positive_nm(
                 segment.find("width").and_then(|width| width.get_f64(1)),
                 "locked track width",
@@ -116,13 +117,13 @@ pub(super) fn locked_routing(
         let net = via.find("net").context("locked via has no net")?;
         let net = resolve_net(net, net_table)
             .ok_or_else(|| profile_refusal("locked via has no connected net"))?;
-        let (x_um, y_um) = point_um(via, "at")?;
+        let at_nm = point_nm(via, "at")?;
         refuse_per_layer_padstack(
             via,
             &format!(
                 "locked via at ({}, {}) mm",
-                x_um as f64 / 1000.0,
-                -y_um as f64 / 1000.0
+                nm_to_mm(at_nm.0),
+                nm_to_mm(-at_nm.1)
             ),
         )?;
         let diameter_um = positive_um(
@@ -140,34 +141,23 @@ pub(super) fn locked_routing(
             ));
         }
         routing.vias.push(LockedViaModel {
-            x_um,
-            y_um,
+            at_nm,
             diameter_um,
             drill_um,
             net,
         });
     }
     routing.tracks.sort_by(|left, right| {
-        (
-            &left.net,
-            &left.layer,
-            left.start_x_um,
-            left.start_y_um,
-            left.end_x_um,
-            left.end_y_um,
-        )
-            .cmp(&(
-                &right.net,
-                &right.layer,
-                right.start_x_um,
-                right.start_y_um,
-                right.end_x_um,
-                right.end_y_um,
-            ))
+        (&left.net, &left.layer, left.start_nm, left.end_nm).cmp(&(
+            &right.net,
+            &right.layer,
+            right.start_nm,
+            right.end_nm,
+        ))
     });
-    routing.vias.sort_by(|left, right| {
-        (&left.net, left.x_um, left.y_um).cmp(&(&right.net, right.x_um, right.y_um))
-    });
+    routing
+        .vias
+        .sort_by(|left, right| (&left.net, left.at_nm).cmp(&(&right.net, right.at_nm)));
     Ok(routing)
 }
 
