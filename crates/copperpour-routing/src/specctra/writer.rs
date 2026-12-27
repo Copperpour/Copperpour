@@ -216,7 +216,7 @@ pub(super) fn build_pcb(
             Ok(dsn::Wire {
                 path: dsn::Path {
                     layer: track.layer.clone(),
-                    width: track.width_um as f64,
+                    width: kicad_text(track.width_nm as f64 / NM_PER_UM),
                     coords: vec![
                         dsn::Point {
                             x: track.start_x_um as f64,

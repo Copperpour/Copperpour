@@ -2011,6 +2011,22 @@ fn native_profile_fractional_pad_sizes_export_natively() {
     );
 }
 
+/// The Rust writer's DSN has a locked track's width as KiCad writes it (#1996).
+#[tokio::test]
+async fn rust_export_keeps_a_locked_tracks_fractional_width() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked_fractional_width.kicad_pcb"
+    );
+    let (error, body, ..) =
+        scenario(&root, "locked-width", source, None, "disable", None, false).await;
+    assert!(!error, "{body}");
+    assert_eq!(body["method"], "kicad_ipc_snapshot", "{body}");
+    let dsn = std::fs::read_to_string(root.join("locked-width/board.dsn")).unwrap();
+    assert!(dsn.contains("(path F.Cu 152.4 "), "{dsn}");
+}
+
 /// A session Freerouting 2.6.0 wrote for KiCad's native DSN imports whole,
 /// the wires it marks `(type protect)` included (#1579).
 #[test]

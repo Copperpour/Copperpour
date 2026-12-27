@@ -24,3 +24,16 @@ normalized: the structure's `(via ...)` lists `"Via[0-1]_700:350_um"` beside the
 via. The `.freerouting-2.6.0.ses` is Freerouting 2.6.0's unedited session for it (`-mp 5`),
 which repeats that via in `library_out` and leaves the locked via out of the routes
 ([#1918](https://github.com/Copperpour/Copperpour/issues/1918)).
+
+`specctra_two_resistors_locked_fractional_width.kicad_pcb` is the locked board with its
+track set to 0.1524 mm and two locked B.Cu tracks added, and saved with KiCad 10.0.9's
+`pcbnew` by `specctra_two_resistors_locked_fractional_width.generate.py`. Its
+`.native-kicad-10.dsn` is that KiCad's `ExportSpecctraDSN` output with only the `pcb` atom
+normalized. KiCad writes a track's width in micrometres to six figures (`%.6g`)
+([#1996](https://github.com/Copperpour/Copperpour/issues/1996)):
+
+| Locked track | Width | KiCad's `type fix` wire |
+|---|---|---|
+| F.Cu, (100.5, 50) to (105, 50) | 0.1524 mm | `(path F.Cu 152.4 ...)` |
+| B.Cu, (105, 50) to (105, 55) | 0.15245 mm | `(path B.Cu 152.45 ...)` |
+| B.Cu, (105, 50) to (110, 50) | 1.234567 mm | `(path B.Cu 1234.57 ...)` |

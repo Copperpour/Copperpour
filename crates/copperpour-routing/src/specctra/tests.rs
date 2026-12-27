@@ -3583,6 +3583,37 @@ fn locked_tracks_and_vias_are_exported_as_fixed_wiring() {
     assert_eq!(manifest["supported_profile"]["locked_via_count"], 1);
 }
 
+/// A locked track's width is KiCad's own text for it: 6 mil keeps its fraction, 0.15245 mm
+/// its last nanometres, and 1.234567 mm six figures (#1996).
+#[test]
+fn locked_tracks_keep_the_width_kicad_writes() {
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked_fractional_width.kicad_pcb"
+    );
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked_fractional_width.native-kicad-10.dsn"
+    );
+    let fixed_widths = |dsn: &str| {
+        let root = parse_dsn_sexp(dsn).unwrap();
+        root.find("wiring")
+            .unwrap()
+            .find_all("wire")
+            .into_iter()
+            .map(|wire| {
+                assert_eq!(wire.find_str("type"), Some("fix"));
+                let path = wire.find("path").unwrap();
+                let atom = |index| path.get(index).and_then(SexpNode::as_str).unwrap();
+                (atom(1).to_string(), atom(2).to_string())
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let export = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
+    let expected = [("B.Cu", "1234.57"), ("B.Cu", "152.45"), ("F.Cu", "152.4")]
+        .map(|(layer, width)| (layer.to_string(), width.to_string()));
+    assert_eq!(fixed_widths(native), BTreeSet::from(expected));
+    assert_eq!(fixed_widths(&export.dsn), fixed_widths(native));
+}
+
 #[test]
 fn locked_wiring_outside_the_routing_profile_is_a_refusal() {
     let source = include_str!(

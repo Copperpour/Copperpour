@@ -69,7 +69,7 @@ pub(super) fn locked_routing(
             start_y_um,
             end_x_um,
             end_y_um,
-            width_um: positive_um(
+            width_nm: positive_nm(
                 segment.find("width").and_then(|width| width.get_f64(1)),
                 "locked track width",
             )?,
