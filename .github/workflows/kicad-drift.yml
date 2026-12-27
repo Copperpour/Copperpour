@@ -1,0 +1,173 @@
+name: KiCad drift
+
+# Compares KiCad's releases with the vendored IPC protocol (#67), so that a
+# change or a new command shows when KiCad publishes it, not when a tool meets
+# it. `cargo xtask kicad-drift` reports on the newest stable release, on the
+# newest of the vendored series if that is an older one, on a candidate for the
+# next release and on the development branch, each in its own section of one
+# issue. It changes no code.
+#
+# Runs weekly and on demand. A PR that touches this file runs it too, without
+# the issue; no other PR check needs KiCad's server.
+
+on:
+  schedule:
+    - cron: "5 7 * * 1" # Mondays 07:05 UTC
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/kicad-drift.yml"
+
+permissions:
+  contents: read
+  issues: write
+
+# Two runs at once could each open the issue.
+concurrency:
+  group: kicad-drift-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  report:
+    name: Compare with KiCad's releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: protoc@3.23.4
+          fallback: none
+      # No cache: one build a week would only push others out of the 10 GB limit (#1887).
+      - name: Build the command
+        run: cargo build --locked --package xtask
+
+      - name: Write the report
+        id: report
+        run: |
+          set -euo pipefail
+          pinned() {
+            sed -n "s/^$1 = \"\(.*\)\"/\1/p" crates/copperpour-ipc/proto-manifest.toml | head -n 1
+          }
+          upstream=$(pinned upstream)
+          vendored=$(pinned tag)
+
+          # entry <title> <summary> <text>
+          entry() {
+            printf '### %s\n\n<details><summary>%s</summary>\n\n```text\n%s\n```\n\n</details>\n\n' "$@"
+          }
+          # Without KiCad's files the report is git's error, and it covers no release.
+          unreachable() {
+            entry "KiCad's repository" "The fetch failed" "$(< "$RUNNER_TEMP/git.log")" \
+              | tee "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          # KiCad tags a release X.0.Y, its candidates X.0.Y-rcN, and the start
+          # of development X.99.0. Some have one more number: 9.0.9.1, 10.0.0-rc1.1.
+          tags=$(git ls-remote --tags --refs "$upstream" 2> "$RUNNER_TEMP/git.log" \
+            | sed 's|.*/||') || unreachable
+          # newest <series> <suffix>
+          newest() { grep -E "^$1\.0(\.[0-9]+)+$2\$" <<< "$tags" | sort -V | tail -n 1; }
+          stable=$(newest "[0-9]+" "")
+          # The vendored series counts too: KiCad released 9.0.9 after 10.0.0.
+          supported=$(newest "${vendored%%.*}" "")
+          candidate=$(newest "[0-9]+" "-rc[0-9.]+")
+          # A candidate counts until its release is out.
+          later=$(printf '%s\n' "$stable" "${candidate%-rc*}" | sort -V | tail -n 1)
+          if [[ "$later" == "$stable" ]]; then candidate=""; fi
+
+          # Git fetches a file over 1 MB only if the command reads it. With all of
+          # them, one release is some 250 MB.
+          kicad="$RUNNER_TEMP/kicad"
+          git init --quiet --bare "$kicad"
+          git -C "$kicad" fetch --quiet --depth 1 --filter=blob:limit=1m "$upstream" \
+            tag "$vendored" tag "$supported" tag "$stable" ${candidate:+tag "$candidate"} \
+            master:master 2> "$RUNNER_TEMP/git.log" || unreachable
+
+          failed=false
+          # section <title> <tag> [<since>]
+          section() {
+            local text lists
+            if text=$(target/debug/xtask kicad-drift "$kicad" "${@:2}" 2>&1); then
+              lists=$(sed -n -E 's/^([A-Z].* \([0-9]+\)):$/\1/p; /^no drift$/p' <<< "$text")
+            else
+              # KiCad moves its files on master first; the other sections stand.
+              lists="The comparison failed"
+              failed=true
+            fi
+            entry "$1" "$(paste -s -d , <<< "$lists" | sed 's/,/, /g')" "$text"
+          }
+          {
+            section "Stable: $supported" "$supported"
+            if [[ "$stable" != "$supported" ]]; then
+              section "Stable: $stable" "$stable" "$supported"
+            fi
+            if [[ -n "$candidate" ]]; then
+              section "Release candidate: $candidate" "$candidate" "$stable"
+            fi
+            section "Development: master" master "${candidate:-$stable}"
+          } > "$RUNNER_TEMP/report.md"
+          releases=$(printf '%s\n' "$supported" "$stable" ${candidate:+"$candidate"} | uniq)
+
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "releases=${releases//$'\n'/, }" >> "$GITHUB_OUTPUT"
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the issue
+        if: github.ref == 'refs/heads/main'
+        uses: actions/github-script@v9
+        env:
+          RELEASES: ${{ steps.report.outputs.releases }}
+        with:
+          script: |
+            const { readFileSync } = require("fs");
+            const { owner, repo } = context.repo;
+            const releases = process.env.RELEASES;
+            // The start of the marker finds the issue; the rest says what it covers.
+            const marker = `<!-- kicad-drift ${releases} -->`;
+            const report =
+              "\n`kicad-drift.yml` compares KiCad with the vendored IPC protocol every week " +
+              "and overwrites this text. Comments stay.\n\n" +
+              readFileSync(`${process.env.RUNNER_TEMP}/report.md`, "utf8");
+
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: "all", creator: "github-actions[bot]", per_page: 100
+            });
+            const issue = issues.find(issue => issue.body?.startsWith("<!-- kicad-drift "));
+            if (!issue) {
+              await github.rest.issues.create({
+                owner, repo, title: "KiCad drift report", body: marker + report
+              });
+              return;
+            }
+
+            const issue_number = issue.number;
+            const update = marker => github.rest.issues.update({
+              owner, repo, issue_number, body: marker + report
+            });
+            // The old marker stays until the comment is out, so that the next run
+            // repeats a comment that failed. A failed fetch has no releases.
+            const covered = issue.body.split(/\r?\n/)[0];
+            await update(covered);
+            if (releases && covered !== marker) {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number, body: `The report now covers KiCad ${releases}.`
+              });
+              await update(marker);
+            }
+
+      # Last, so that the issue shows why.
+      - name: Fail if the fetch or a comparison failed
+        if: steps.report.outputs.failed == 'true'
+        run: |
+          echo "::error::The fetch or a comparison failed. The report shows the error."
+          exit 1
