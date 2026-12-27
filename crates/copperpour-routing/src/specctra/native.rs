@@ -77,7 +77,7 @@ impl RoutingSnapshot {
                                 points: roundrect_outline(
                                     size_x,
                                     size_y,
-                                    key.corner_radius_um.unwrap_or(0),
+                                    key.corner_radius_nm.unwrap_or(0) as f64 / super::NM_PER_UM,
                                 )
                                 .into_iter()
                                 .map(|(x, y)| {

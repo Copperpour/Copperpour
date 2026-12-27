@@ -1,6 +1,6 @@
 use super::board::{
     back_place_degrees, exact_rule_area_um, hole_inside_copper, pin_rotation,
-    roundrect_corner_radius_um,
+    roundrect_corner_radius_nm,
 };
 use super::native::{
     DsnShapeIdentity, OrderedF64, dsn_identity, kicad_prints, normalize_courtyard_outline_polygons,
@@ -115,7 +115,7 @@ fn stock_roundrect_pads_export_as_polygons() {
 #[test]
 fn roundrect_outline_encloses_the_pad_within_its_error() {
     for (size_x, size_y, radius) in [(540, 640, 135), (1025, 1400, 250), (600, 600, 300)] {
-        let outline = roundrect_outline(size_x as f64, size_y as f64, radius);
+        let outline = roundrect_outline(size_x as f64, size_y as f64, radius as f64);
         let model = ManifestPadstack {
             name: String::new(),
             purpose: "pad".to_string(),
@@ -519,6 +519,31 @@ fn freerouting_sessions_of_stock_roundrect_pads_pass_the_import_planner() {
     }
 }
 
+/// KiCad keeps equal-sized pads with distinct submicrometre radii apart.
+#[test]
+fn native_pads_of_fractional_roundrect_radii_are_adopted() {
+    let board = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_fractional_roundrect_radius.kicad_pcb"
+    );
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_fractional_roundrect_radius.native-kicad-10.dsn"
+    );
+    let adopted = prepare_export(Path::new("board.kicad_pcb"), board, &native_fixture_rules())
+        .unwrap()
+        .adopt_native(native.to_string())
+        .unwrap();
+    assert_eq!(adopted.dsn, native);
+    let names = manifest_pads(&adopted.manifest)
+        .into_iter()
+        .map(|pad| pad.name)
+        .collect::<BTreeSet<_>>();
+    for radius in ["250.200000", "250.700000"] {
+        assert!(names.contains(&format!(
+            "RoundRect[T]Pad_1000.000000x1000.000000_{radius}_um_0.000000_0"
+        )));
+    }
+}
+
 /// KiCad 10.0.6 named the stock 0805 padstack (1025 x 1400 um,
 /// `roundrect_rratio 0.243902`) `RoundRect[T]Pad_..._250.951000_um`:
 /// radius 250 um plus 0.951 um of growth. A plain floor of 249.99955
@@ -532,10 +557,10 @@ fn roundrect_corner_radius_follows_kicad_rounding() {
         .unwrap()
     };
     assert_eq!(
-        roundrect_corner_radius_um(&pad("0.243902"), 1_025_000, 1_400_000, "R2-1").unwrap(),
-        250
+        roundrect_corner_radius_nm(&pad("0.243902"), 1_025_000, 1_400_000, "R2-1").unwrap(),
+        250_000
     );
-    let error = roundrect_corner_radius_um(&pad("0.6"), 1_025_000, 1_400_000, "R2-1")
+    let error = roundrect_corner_radius_nm(&pad("0.6"), 1_025_000, 1_400_000, "R2-1")
         .unwrap_err()
         .to_string();
     assert!(error.contains("outside 0..=0.5"), "{error}");
@@ -1527,7 +1552,7 @@ fn a_hole_is_judged_against_the_shape_of_its_copper() {
             "{shape:?} {offset:?}: the box test refuses it"
         );
         assert_eq!(
-            hole_inside_copper(shape, size, radius, drill, offset),
+            hole_inside_copper(shape, size, radius.map(|r| r * 1_000), drill, offset),
             inside,
             "{shape:?} {size:?} drill {drill:?} offset {offset:?}"
         );

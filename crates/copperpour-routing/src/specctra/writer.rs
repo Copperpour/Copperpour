@@ -429,13 +429,17 @@ fn padstack(name: &str, key: &PadstackKey) -> dsn::Padstack {
             PadShape::RoundRect => dsn::Shape::Polygon(dsn::Polygon {
                 layer: layer.clone(),
                 width: 0.0,
-                coords: roundrect_outline(size_x, size_y, key.corner_radius_um.unwrap_or(0))
-                    .into_iter()
-                    .map(|(x, y)| dsn::Point {
-                        x: kicad_text(x + offset_x),
-                        y: kicad_text(y + offset_y),
-                    })
-                    .collect(),
+                coords: roundrect_outline(
+                    size_x,
+                    size_y,
+                    key.corner_radius_nm.unwrap_or(0) as f64 / NM_PER_UM,
+                )
+                .into_iter()
+                .map(|(x, y)| dsn::Point {
+                    x: kicad_text(x + offset_x),
+                    y: kicad_text(y + offset_y),
+                })
+                .collect(),
             }),
             PadShape::Custom => unreachable!("export_rust refuses a custom pad before writing"),
         })
@@ -486,12 +490,11 @@ const ROUNDRECT_MAX_ERROR_UM: f64 = 1.0;
 /// origin. Each corner's edges are tangent to its arc, so the outline encloses
 /// it and stands at most `ROUNDRECT_MAX_ERROR_UM` outside, before rounding to
 /// the DSN's 0.1 um resolution.
-pub(super) fn roundrect_outline(size_x: f64, size_y: f64, radius_um: i64) -> Vec<(f64, f64)> {
+pub(super) fn roundrect_outline(size_x: f64, size_y: f64, radius: f64) -> Vec<(f64, f64)> {
     use std::f64::consts::FRAC_PI_2;
-    let radius = radius_um as f64;
     let half_x = size_x / 2.0 - radius;
     let half_y = size_y / 2.0 - radius;
-    let segments = if radius_um == 0 {
+    let segments = if radius == 0.0 {
         1
     } else {
         let max_half_step = (radius / (radius + ROUNDRECT_MAX_ERROR_UM)).acos();
@@ -652,7 +655,7 @@ pub(super) fn build_manifest(
             layers: key.layers.clone(),
             size_x_um: rounded_um(key.size_x_nm),
             size_y_um: rounded_um(key.size_y_nm),
-            corner_radius_um: key.corner_radius_um,
+            corner_radius_um: key.corner_radius_nm.map(|radius| radius / 1_000),
             offset_x_nm: (key.offset_x_nm != 0 || key.offset_y_nm != 0).then_some(key.offset_x_nm),
             offset_y_nm: (key.offset_x_nm != 0 || key.offset_y_nm != 0).then_some(key.offset_y_nm),
             drill_um: None,

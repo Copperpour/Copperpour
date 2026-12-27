@@ -142,7 +142,8 @@ struct PadstackKey {
     /// separate padstacks, so whole micrometres would merge some (#1916).
     size_x_nm: i64,
     size_y_nm: i64,
-    corner_radius_um: Option<i64>,
+    /// KiCad distinguishes roundrects by their radius in nanometres.
+    corner_radius_nm: Option<i64>,
     /// The copper's offset from the pad's position, in the padstack's frame
     /// (DSN axes, in the pad's own turn). KiCad names the padstack by it, so
     /// pads of one copper at different offsets have different padstacks.

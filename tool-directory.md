@@ -1680,7 +1680,8 @@ Shared manifest/import checks run first; native is then attempted before Rust-on
 `prefer` falls back to the Rust writer on all of these (applying Rust limits) and reports the reason in `native_bridge_diagnostics`.
 A KiCad-native outline the Rust writer refuses can therefore export without relaxing SES validation.
 Custom-shape pads export only through the native exporter, which writes each as a polygon; the Rust writer refuses them as `plan_blocked`.
-Both exporters keep pad sizes to the nanometre, printed to six figures by the Rust writer.
+Both exporters keep pad sizes and rounded-rectangle corner radii to the nanometre.
+The Rust writer prints pad sizes to six figures.
 Native adoption accepts KiCad 11's board-edge keep-outs and rounded-rectangle corner polygons drawn outside the arc at the pad's nominal size.
 KiCad writes one DSN class per net class, also when their rules are equal, and native adoption checks each net's class against the board's width, clearance and via; `routing_class_count` and the manifest then follow KiCad's classes that hold a net, while the Rust writer groups nets by their rules.
 An empty `kicad_default` class is skipped.

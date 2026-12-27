@@ -836,9 +836,9 @@ pub(super) fn footprints(
                 // KiCad reads a circle's diameter from x alone.
                 size_y_nm = size_x_nm;
             }
-            let corner_radius_um = (shape == PadShape::RoundRect)
+            let corner_radius_nm = (shape == PadShape::RoundRect)
                 .then(|| {
-                    roundrect_corner_radius_um(
+                    roundrect_corner_radius_nm(
                         pad,
                         size_x_nm,
                         size_y_nm,
@@ -948,7 +948,7 @@ pub(super) fn footprints(
                 if !hole_inside_copper(
                     judged,
                     (size_x_nm, size_y_nm),
-                    corner_radius_um,
+                    corner_radius_nm,
                     (drill_x_nm, drill_y_nm),
                     (offset_x_nm, offset_y_nm),
                 ) {
@@ -1000,7 +1000,7 @@ pub(super) fn footprints(
                     layers,
                     size_x_nm,
                     size_y_nm,
-                    corner_radius_um,
+                    corner_radius_nm,
                     offset_x_nm,
                     offset_y_nm,
                     // Per side: KiCad exports a back copy unflipped.
@@ -1258,7 +1258,7 @@ fn dsn_pin_names(reference: &str, pads: &mut [PadModel]) -> Result<()> {
 pub(super) fn hole_inside_copper(
     shape: PadShape,
     (size_x_nm, size_y_nm): (i64, i64),
-    corner_radius_um: Option<i64>,
+    corner_radius_nm: Option<i64>,
     (drill_x_nm, drill_y_nm): (i64, i64),
     (offset_x_nm, offset_y_nm): (i64, i64),
 ) -> bool {
@@ -1267,7 +1267,7 @@ pub(super) fn hole_inside_copper(
     let half_y = size_y_nm as f64 / 2.0;
     let radius = match shape {
         PadShape::Circle | PadShape::Oval => half_x.min(half_y),
-        PadShape::RoundRect => corner_radius_um.unwrap_or(0) as f64 * 1_000.0,
+        PadShape::RoundRect => corner_radius_nm.unwrap_or(0) as f64,
         PadShape::Rect | PadShape::Custom => 0.0,
     };
     let hole_radius = drill_x_nm.min(drill_y_nm) as f64 / 2.0;
@@ -1288,10 +1288,9 @@ pub(super) fn hole_inside_copper(
 }
 
 /// KiCad's corner radius, `min(width, height) * roundrect_rratio` rounded to
-/// the nanometre, then down to the micrometre: a smaller radius only moves the
-/// exported corner outward. KiCad writes a chamfered pad as `roundrect` too; its
+/// the nanometre. KiCad writes a chamfered pad as `roundrect` too; its
 /// cut corners are not represented, so it is refused.
-pub(super) fn roundrect_corner_radius_um(
+pub(super) fn roundrect_corner_radius_nm(
     pad: &SexpNode,
     size_x_nm: i64,
     size_y_nm: i64,
@@ -1315,7 +1314,7 @@ pub(super) fn roundrect_corner_radius_um(
         bail!("pad {label} roundrect_rratio {ratio} is outside 0..=0.5");
     }
     let radius_nm = (size_x_nm.min(size_y_nm) as f64 * ratio).round() as i64;
-    Ok(radius_nm / 1_000)
+    Ok(radius_nm)
 }
 
 /// A pad's file angle includes its footprint's, which `(place ...)` applies
