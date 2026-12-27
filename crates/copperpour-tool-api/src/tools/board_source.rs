@@ -155,13 +155,27 @@ pub fn saved_snapshot_evidence(ctx: &ToolContext<impl ContextFlavor>, board_path
 /// Observed provenance for a saved-snapshot tool that reads only the sibling
 /// `.kicad_pro` project file without consulting KiCad IPC.
 pub fn saved_project_evidence(ctx: &ToolContext<impl ContextFlavor>, board_path: &Path) -> Value {
-    let lock = match live_board::editor_lock(board_path) {
+    let lock = board_or_project_lock(board_path);
+    saved_file_evidence(ctx, board_path, FROM_PROJECT_FILE, lock)
+}
+
+/// [`saved_snapshot_evidence`] for an answer that also reads the sibling
+/// `.kicad_pro`, so the project lock counts as well.
+pub fn saved_board_and_project_evidence(
+    ctx: &ToolContext<impl ContextFlavor>,
+    board_path: &Path,
+) -> Value {
+    let lock = board_or_project_lock(board_path);
+    saved_file_evidence(ctx, board_path, FROM_SAVED_BOARD, lock)
+}
+
+fn board_or_project_lock(board_path: &Path) -> live_board::EditorLock {
+    match live_board::editor_lock(board_path) {
         live_board::EditorLock::Absent => {
             live_board::project_lock(&board_path.with_extension("kicad_pro"))
         }
         other => other,
-    };
-    saved_file_evidence(ctx, board_path, FROM_PROJECT_FILE, lock)
+    }
 }
 
 /// Observed provenance when a board path was supplied to a saved-snapshot
