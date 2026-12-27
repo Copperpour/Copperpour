@@ -575,6 +575,88 @@ fn global_libraries_follow_the_kicad_cli_version() {
     );
 }
 
+/// In `dir`, a `kicad-cli` 10.0.8 that saves default settings whatever it is
+/// asked, as KiCad's does, and a settings folder only KiCad 9 has used.
+#[cfg(unix)]
+fn cli_that_saves_settings(dir: &std::path::Path) -> std::path::PathBuf {
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(settings.join("9.0")).unwrap();
+    let cli = dir.join("kicad-cli");
+    write_executable_script(
+        &cli,
+        "#!/bin/sh\nmkdir -p \"$KICAD_CONFIG_HOME/10.0\"\n\
+         echo '{}' > \"$KICAD_CONFIG_HOME/10.0/kicad_common.json\"\necho 10.0.8\n",
+    );
+    std::fs::write(
+        dir.join("copperpour.toml"),
+        format!("kicad_cli = {}\nauto_load_toolsets = true\n", json!(cli)),
+    )
+    .unwrap();
+    settings
+}
+
+/// KiCad offers to import an older version's settings only while it has none of
+/// its own, so asking for its version must not leave any.
+#[cfg(unix)]
+#[test]
+fn asking_for_kicads_version_saves_no_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = cli_that_saves_settings(tmp.path());
+    let board = tmp.path().join("board.kicad_pcb");
+    std::fs::write(&board, "(kicad_pcb)\n").unwrap();
+    let project =
+        include_str!("../../copperpour-core/tests/fixtures/drc_exclusions_kicad11.kicad_pro");
+    std::fs::write(board.with_extension("kicad_pro"), project).unwrap();
+    let project: Value = serde_json::from_str(project).unwrap();
+    let mut server = McpProcess::spawn_with_env(
+        Some(tmp.path()),
+        true,
+        &[("KICAD_CONFIG_HOME", settings.to_str().unwrap())],
+    );
+    let saved = || settings.join("10.0").exists();
+
+    // It answers once the check at the server's start has ended.
+    let info = McpProcess::tool_body(&server.call_tool("get_installation_info", json!({})));
+    assert_eq!(info["kicad"]["version"], "10.0.8", "{info}");
+    assert!(!saved(), "the check at the start");
+    let listed = server.call_tool("list_symbol_libraries", json!({"scope": "global"}));
+    assert_ne!(listed["isError"], true, "{listed}");
+    assert!(!saved(), "the search for KiCad's settings folder");
+    let refused = McpProcess::tool_body(&server.call_tool(
+        "remove_drc_exclusion",
+        json!({
+            "board": board,
+            "exclusion": project["board"]["design_settings"]["drc_exclusions"][0]["marker"]
+        }),
+    ));
+    assert_eq!(refused["error"]["kicad_version"], "10.0.8", "{refused}");
+    assert!(!saved(), "the check for KiCad 11");
+
+    // ERC does need the user's settings: they name the global libraries.
+    let sheet = board.with_extension("kicad_sch");
+    std::fs::write(&sheet, copperpour_sexp::schematic::format_blank_schematic()).unwrap();
+    let erc = server.call_tool("run_erc", json!({"schematic": sheet}));
+    assert!(saved(), "ERC without the user's settings: {erc}");
+}
+
+#[cfg(unix)]
+#[test]
+fn kicads_version_is_known_without_a_temporary_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = cli_that_saves_settings(tmp.path());
+    let missing = tmp.path().join("missing");
+    let mut server = McpProcess::spawn_with_env(
+        Some(tmp.path()),
+        true,
+        &[
+            ("KICAD_CONFIG_HOME", settings.to_str().unwrap()),
+            ("TMPDIR", missing.to_str().unwrap()),
+        ],
+    );
+    let info = McpProcess::tool_body(&server.call_tool("get_installation_info", json!({})));
+    assert_eq!(info["kicad"]["version"], "10.0.8", "{info}");
+}
+
 /// A stock library row resolves into the KiCad that holds the running
 /// `kicad-cli`, although no install list names that folder (#1752).
 #[cfg(unix)]
