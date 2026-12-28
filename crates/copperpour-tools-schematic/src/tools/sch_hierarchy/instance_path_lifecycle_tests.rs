@@ -95,7 +95,12 @@ fn recorded(file: &Path) -> Vec<(String, Vec<(String, String)>)> {
         .map(|symbol| {
             let reference = symbol.property_value("Reference").unwrap().to_owned();
             let mut paths = Vec::new();
-            for project in symbol.find("instances").unwrap().find_all("project") {
+            // A symbol with no instances has no `(instances …)` block at all.
+            let projects = symbol
+                .find("instances")
+                .map(|instances| instances.find_all("project"))
+                .unwrap_or_default();
+            for project in projects {
                 let name = project.get(1).and_then(SexpNode::as_str).unwrap();
                 for path in project.find_all("path") {
                     let path = path.get(1).and_then(SexpNode::as_str).unwrap();
@@ -273,6 +278,90 @@ async fn deleting_the_last_placement_of_a_shared_file_drops_its_record() {
     }
 
     assert_eq!(recorded(&shared), vec![("R2".to_owned(), Vec::new())]);
+    // KiCad saves a symbol with no instances without an `(instances …)` block.
+    assert!(!text_of(&shared).contains("(instances"));
+}
+
+#[tokio::test]
+async fn deleting_the_last_placement_keeps_another_projects_records() {
+    let (tmp, root) = project();
+    let shared = tmp.path().join("shared.kicad_sch");
+    // A second project's record on the same symbol.
+    let source = text_of(&shared);
+    let seed = SchematicCommand::ensure_symbol_instance_paths(
+        &source,
+        "other",
+        &["/other-root".to_owned()],
+        "Seed another project's record",
+    )
+    .unwrap()
+    .unwrap();
+    commit_command(&shared, &seed).unwrap();
+    for name in ["Shared A", "Shared B"] {
+        let (failed, body) = served(
+            "delete_sheet",
+            json!({"schematic": root.display().to_string(), "sheet_name": name}),
+        )
+        .await;
+        assert!(!failed, "{body}");
+    }
+
+    assert_eq!(
+        recorded(&shared),
+        vec![(
+            "R2".to_owned(),
+            vec![("other".to_owned(), "/other-root".to_owned())]
+        )]
+    );
+}
+
+/// `demo` in `proj/`, with its `Child` placement pointing at a file in `lib/`,
+/// beside `proj/` rather than inside it.
+#[tokio::test]
+async fn deleting_the_only_placement_of_a_child_outside_the_folder_still_succeeds() {
+    let (tmp, _root) = project();
+    let proj = tmp.path().join("proj");
+    let lib = tmp.path().join("lib");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&lib).unwrap();
+    for name in [
+        "demo.kicad_sch",
+        "demo.kicad_pro",
+        "shared.kicad_sch",
+        "mid.kicad_sch",
+        "leaf.kicad_sch",
+    ] {
+        std::fs::rename(tmp.path().join(name), proj.join(name)).unwrap();
+    }
+    let child = lib.join("child.kicad_sch");
+    std::fs::rename(tmp.path().join("child.kicad_sch"), &child).unwrap();
+    let root = proj.join("demo.kicad_sch");
+    let text = text_of(&root);
+    assert!(text.contains("\"child.kicad_sch\""));
+    std::fs::write(
+        &root,
+        text.replacen("\"child.kicad_sch\"", "\"../lib/child.kicad_sch\"", 1),
+    )
+    .unwrap();
+    let before = std::fs::read(&child).unwrap();
+
+    let (failed, body) = served(
+        "delete_sheet",
+        json!({"schematic": root.display().to_string(), "sheet_name": "Child"}),
+    )
+    .await;
+    assert!(!failed, "{body}");
+
+    assert!(
+        cse::Schematic::load(&root)
+            .unwrap()
+            .sheets
+            .by_name("Child")
+            .is_none()
+    );
+    // Outside the journal root, the child is left as it is.
+    assert_eq!(std::fs::read(&child).unwrap(), before);
+    assert_eq!(body["unlinked_symbol_instances"], json!(0));
 }
 
 #[tokio::test]

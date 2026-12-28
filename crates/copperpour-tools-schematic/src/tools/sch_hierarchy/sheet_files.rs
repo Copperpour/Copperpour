@@ -1097,6 +1097,9 @@ pub(super) struct ChildUnlink {
 /// are gone, it cannot be read or patched, or it lies past the depth limit;
 /// none of these stops the sheet itself being deleted. A file that no placement
 /// remains for has the project's whole symbol-instance record dropped from it.
+/// The transaction's journal root is the parent's folder, so a file outside
+/// it cannot join the transaction: such a file keeps its record, and the
+/// delete still goes through.
 pub(super) fn remaining_child_links(
     parent_path: &Path,
     parent_uuid: &str,
@@ -1116,6 +1119,11 @@ pub(super) fn remaining_child_links(
             .iter()
             .any(|gone| path == gone || path.starts_with(&format!("{gone}/")))
     };
+    let journal_root = parent_dir(parent_path).canonicalize().ok();
+    let inside_journal_root = |file: &Path| {
+        let dir = file.parent().and_then(|dir| dir.canonicalize().ok());
+        matches!((dir, &journal_root), (Some(dir), Some(root)) if dir.starts_with(root))
+    };
     files_below(child_path)
         .found
         .into_iter()
@@ -1126,6 +1134,9 @@ pub(super) fn remaining_child_links(
                 .filter(|path| !below_deleted(path))
                 .collect();
             let link = if remaining.is_empty() {
+                if !inside_journal_root(&file) {
+                    return None;
+                }
                 ChildLink::Dropped
             } else {
                 ChildLink::Exact(remaining)
