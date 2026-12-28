@@ -937,7 +937,14 @@ async fn malformed_selections_are_refused_before_kicad_is_asked() {
     }
     // The direct handler path refuses the same shapes itself.
     for (args, field) in [
+        (json!({}), "uuids"),
         (json!({"nets": ["GND"], "uuids": [GND_VIA]}), "uuids"),
+        (json!({"all": true, "uuids": [GND_VIA]}), "uuids"),
+        (json!({"all": true, "nets": ["GND"]}), "uuids"),
+        (
+            json!({"all": true, "nets": ["GND"], "uuids": [GND_VIA]}),
+            "uuids",
+        ),
         (json!({"nets": ["GND", "GND"]}), "nets"),
         (json!({"uuids": [GND_VIA, GND_VIA.to_uppercase()]}), "uuids"),
         (json!({"nets": [" "]}), "nets[0]"),
