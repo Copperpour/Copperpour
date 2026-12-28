@@ -173,6 +173,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "audit_manufacturing",
     "audit_power_rails",
     "check_bom_health",
+    "check_design_requirements",
     // templates
     "get_template",
     "list_template_categories",
