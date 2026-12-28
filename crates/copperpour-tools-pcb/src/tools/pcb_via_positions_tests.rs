@@ -756,3 +756,38 @@ async fn unrequested_via_in_readback_is_refused() {
     assert_eq!(result["error"]["kind"], "plan_blocked");
     scene.assert_no_writes();
 }
+
+/// The schema leaves this rule to the handler, so every refused subset is here.
+#[tokio::test]
+async fn neither_or_mixed_forms_refuse_naming_the_argument_before_kicad_is_asked() {
+    let scene = Scene::new(fixture()).await;
+    let uuids = scene.offset()["uuids"].clone();
+    let placements = json!([{"uuid": uuids[0], "x": 1, "y": 0}]);
+    let offset = json!({"x": 1, "y": 0});
+    for (args, field) in [
+        (json!({}), "placements"),
+        (json!({"uuids": uuids}), "offset"),
+        (json!({"offset": offset}), "uuids"),
+        (
+            json!({"placements": placements, "uuids": uuids}),
+            "placements",
+        ),
+        (
+            json!({"placements": placements, "offset": offset}),
+            "placements",
+        ),
+        (
+            json!({"placements": placements, "uuids": uuids, "offset": offset}),
+            "placements",
+        ),
+    ] {
+        let (error, result) = scene.call(args.clone()).await;
+        assert!(error, "{args}: {result}");
+        assert_eq!(
+            result["error"]["kind"], "invalid_argument",
+            "{args}: {result}"
+        );
+        assert_eq!(result["error"]["field"], field, "{args}: {result}");
+    }
+    assert!(scene.state.lock().unwrap().sent.is_empty());
+}
