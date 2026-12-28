@@ -1,0 +1,29 @@
+{
+  "additions": {
+    "area": 11.490486561200001,
+    "percent": 0.0
+  },
+  "comparison": {
+    "area": 11.490486561200001
+  },
+  "comparison_file": "board1-F_Cu.gtl",
+  "max_diff_percent": 0.0,
+  "net_change": {
+    "area": 11.490486561200001,
+    "percent": 0.0
+  },
+  "overlap": {
+    "area": 0.0
+  },
+  "reference": {
+    "area": 0.0
+  },
+  "reference_file": "empty-B_Cu.gbl",
+  "removals": {
+    "area": 0.0,
+    "percent": 0.0
+  },
+  "total_diff_percent": 0.0,
+  "units": "mm",
+  "within_threshold": true
+}

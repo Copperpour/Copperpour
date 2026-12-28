@@ -1,3 +1,4 @@
+pub mod gerber;
 #[cfg(feature = "jlcpcb")]
 pub mod lcsc_packages;
 pub mod manufacturing;

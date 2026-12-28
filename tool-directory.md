@@ -2409,6 +2409,23 @@ Estimate total manufacturing cost from board dimensions, layers, and the parts t
 For JLCPCB, parts with an `LCSC` field are priced from the local catalog at the price break for the order's quantity, plus the fee per unique Extended part, and the response lists which parts were priced from data.
 `fab_house` matches in any case; `oshpark` and any value without a profile of its own get generic bare-board prices, and `notes` says so.
 
+#### `get_gerber_info`
+Inspect a Gerber or Excellon drill file using KiCad 11's `kicad-cli gerber info --format json --area --strict`, returning file type, item and aperture counts, bounding box, copper area, units, `area_units`, and `is_empty` (`item_count == 0`).
+`bounding_box` is in KiCad's Y-down board frame (the file's Y negated), with its origin at the top-left corner.
+KiCad does not detect a file cut off before its end marker, so such a file returns partial metrics.
+Returns `unsupported_capability` on KiCad 10, `plan_blocked` if `kicad-cli` is missing, `file_not_found` for a missing file, `invalid_argument` for invalid options or non-regular files, and `malformed_file` for corrupt inputs.
+
+#### `compare_gerbers`
+Compare two Gerber or Excellon drill files using KiCad 11's `kicad-cli gerber diff --format json --strict`, passing `--no-align` by default so bounding-box shifts and coordinate regressions are caught unless `align_bounding_boxes` is true.
+Derives `has_differences` and `identical` directly from added and removed areas so empty-vs-nonempty comparisons are not hidden behind KiCad's `0%` / `within_threshold: true`.
+When `include_diff_image` is true, renders a diff PNG in a temporary directory and attaches it as an inline base64 PNG content block alongside actual pixel dimensions; returns `plan_blocked` if neither file has any copper area and KiCad cannot render a diff PNG.
+Returns `unsupported_capability` on KiCad 10, `plan_blocked` if `kicad-cli` is missing, `file_not_found` for a missing file, `invalid_argument` for invalid options or non-regular files, and `malformed_file` naming the corrupt input.
+
+#### `render_gerber_png`
+Render a single Gerber or Excellon drill file to PNG using KiCad 11's `kicad-cli gerber convert png --strict` in a temporary directory and return actual PNG pixel dimensions alongside the inline base64 PNG content block.
+Supports `dpi`, `width_px`, `height_px`, `antialias`, `transparent`, `#RRGGBB` `foreground`/`background` colors (`background` is rejected when `transparent` is true), and an optional `viewport` crop in the same Y-down frame as `get_gerber_info`'s `bounding_box`.
+Disambiguates KiCad 11's exit-2 `"no draw items"` failure via `gerber info --strict`, returning `plan_blocked` for valid empty files and `malformed_file` for corrupt files; returns `unsupported_capability` on KiCad 10, `plan_blocked` if `kicad-cli` is missing, `file_not_found` for a missing file, and `invalid_argument` for invalid options or non-regular files.
+
 ---
 
 ## DRC entry points

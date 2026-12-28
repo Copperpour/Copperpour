@@ -212,7 +212,7 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "manufacturing",
-        description: "Design-to-fab pipeline: export Gerber+BOM+positions package, validate for fab house, estimate cost",
+        description: "Design-to-fab pipeline: export Gerber+BOM+positions package, validate for fab house, estimate cost, and inspect, compare, or render Gerber/Excellon files with KiCad 11",
         category: "manufacturing",
     },
 ];

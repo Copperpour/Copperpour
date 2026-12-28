@@ -22,6 +22,7 @@ use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
 pub mod api_server;
+pub mod gerber;
 
 const LOG_TARGET: &str = "copperpour_core::tools::cli";
 
@@ -466,13 +467,36 @@ impl CliExitError {
             diagnostics: cli_failure_diagnostics(stdout, stderr),
         }
     }
+
+    /// Combined trimmed stdout/stderr captured when the command failed.
+    pub fn diagnostics(&self) -> &str {
+        &self.diagnostics
+    }
 }
+
+/// kicad-cli's exit code when Gerber/Excellon PNG rendering fails (for example,
+/// a file with no draw items).
+pub const EXIT_GERBER_RENDER_FAILED: i32 = 2;
 
 /// kicad-cli's `ERR_INVALID_INPUT_FILE`: it could not load the input file.
 pub const EXIT_INVALID_INPUT_FILE: i32 = 3;
 
 /// kicad-cli's `ERR_INVALID_OUTPUT_CONFLICT`: it could not prepare the output.
 pub const EXIT_INVALID_OUTPUT_CONFLICT: i32 = 4;
+
+/// Query `kicad-cli version` with throwaway settings, or with the user's own when
+/// no temporary folder can be created (`use_throwaway_settings`).
+pub async fn kicad_cli_version(cli: &str) -> Result<String> {
+    Ok(run_cli(cli, &["version"], long_timeout())
+        .await?
+        .trim()
+        .to_owned())
+}
+
+/// Whether `version` (as printed by `kicad-cli version`) is KiCad 11 or later.
+pub fn is_kicad_11_or_later(version: &str) -> bool {
+    parse_kicad_version(version).is_some_and(|(major, _, _)| major >= 11)
+}
 
 /// Run a kicad-cli command with arguments and capture stdout.
 async fn run_cli(cli: &str, args: &[&str], timeout_dur: Duration) -> Result<String> {
@@ -490,8 +514,18 @@ async fn run_cli_captured(cli: &str, args: &[&str], timeout_dur: Duration) -> Re
     // core for a DRC, for a result nobody reads.
     cmd.kill_on_drop(true);
     // Any other command may need the user's settings, such as the library tables.
-    let _settings = (args == ["version"])
-        .then(|| crate::kicad_install::use_throwaway_settings(cmd.as_std_mut()));
+    // `gerber` writes gerbview/kicad config JSON into KICAD_CONFIG_HOME, so it
+    // requires a throwaway directory to stay strictly read-only (#1894).
+    let _settings = if args.first() == Some(&"gerber") {
+        let settings = tempfile::tempdir()
+            .context("create temporary KiCad settings directory for gerber command")?;
+        cmd.env("KICAD_CONFIG_HOME", settings.path());
+        Some(settings)
+    } else if args == ["version"] {
+        crate::kicad_install::use_throwaway_settings(cmd.as_std_mut())
+    } else {
+        None
+    };
 
     #[cfg(any(test, feature = "test-support"))]
     let spawned = test_support::spawn_cli(&mut cmd);

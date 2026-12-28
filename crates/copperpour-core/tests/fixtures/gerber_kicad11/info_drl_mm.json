@@ -1,0 +1,14 @@
+{
+  "aperture_count": 2,
+  "bounding_box": {
+    "height": 3.54001,
+    "origin_x": 119.50000000000001,
+    "origin_y": 39.499990000000004,
+    "width": 5.900010000000001
+  },
+  "copper_area": 2.546769228,
+  "filename": "board1.drl",
+  "item_count": 4,
+  "type": "Excellon Drill",
+  "units": "mm"
+}
