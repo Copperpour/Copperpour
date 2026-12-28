@@ -39,16 +39,42 @@ const MAX_SES_BYTES: u64 = 512 * 1024 * 1024;
 /// `--gui.enabled=false` alone does not prevent AWT from registering.
 pub(crate) const JAVA_HEADLESS_ARG: &str = "-Djava.awt.headless=true";
 
-fn server_arguments() -> &'static [&'static str] {
-    &[
-        "--api_server.enabled=true",
-        "--api_server.authentication.enabled=false",
-        "--api_server-endpoints=http://127.0.0.1:37864",
-        "--mcp_server.enabled=true",
-        "--mcp_server.authentication.enabled=false",
-        "--mcp_server-endpoints=http://127.0.0.1:37964",
-        "--mcp_server.stdio=true",
-        "--gui.enabled=false",
+/// The loopback ports one Freerouting listens on. Its stdio transport calls
+/// its own HTTP servers, so on ports shared with another Freerouting it fails
+/// to start, or its job runs in the other process and dies with it (#2023).
+#[derive(Debug, Clone, Copy)]
+struct ServerPorts {
+    api: u16,
+    mcp: u16,
+}
+
+impl ServerPorts {
+    /// Two ports free now, both held until both are known so they differ.
+    /// Freerouting binds them itself, so another program can still take one
+    /// first; the launch then fails as it does for any port in use.
+    fn free() -> Result<Self> {
+        let reserve = || {
+            std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .context("find a free loopback port for Freerouting")
+        };
+        let (api, mcp) = (reserve()?, reserve()?);
+        Ok(Self {
+            api: api.local_addr()?.port(),
+            mcp: mcp.local_addr()?.port(),
+        })
+    }
+}
+
+fn server_arguments(ports: ServerPorts) -> [String; 8] {
+    [
+        "--api_server.enabled=true".to_string(),
+        "--api_server.authentication.enabled=false".to_string(),
+        format!("--api_server-endpoints=http://127.0.0.1:{}", ports.api),
+        "--mcp_server.enabled=true".to_string(),
+        "--mcp_server.authentication.enabled=false".to_string(),
+        format!("--mcp_server-endpoints=http://127.0.0.1:{}", ports.mcp),
+        "--mcp_server.stdio=true".to_string(),
+        "--gui.enabled=false".to_string(),
     ]
 }
 
@@ -223,7 +249,7 @@ pub async fn route_local(
     {
         tokio::fs::create_dir_all(parent)
             .await
-            .with_context(|| format!("create SES output directory {}", parent.display()))?;
+            .map_err(|error| ses_directory_error(parent, error))?;
     }
     let temporary = temporary_output_path(ses_output)?;
     if temporary.exists() {
@@ -328,6 +354,23 @@ pub async fn route_local(
     })
 }
 
+/// A folder the caller's `ses_output_path` cannot have is theirs to correct;
+/// any other failure to create it stays unexpected.
+fn ses_directory_error(directory: &Path, error: std::io::Error) -> anyhow::Error {
+    use std::io::ErrorKind;
+    let message = format!(
+        "create SES output directory {}: {error}",
+        directory.display()
+    );
+    match error.kind() {
+        ErrorKind::PermissionDenied
+        | ErrorKind::ReadOnlyFilesystem
+        | ErrorKind::NotADirectory
+        | ErrorKind::AlreadyExists => InputRefused::invalid("ses_output_path", message).into(),
+        _ => anyhow::anyhow!(message),
+    }
+}
+
 /// The board in the temporary SES, checked, parsed and written to
 /// `ses_output`, and the temporary SES removed. A failure to read, parse or
 /// write the board leaves the temporary SES in place, the only copy of the
@@ -412,7 +455,8 @@ impl Drop for Scratch {
     }
 }
 
-/// Only a timeout without a board, never a failure to deliver one.
+/// Only a timeout without a board (the call's or the job's own), never a
+/// failure to deliver one.
 #[derive(Debug)]
 pub(super) struct NoBoardAtTimeout(String);
 
@@ -1100,11 +1144,18 @@ async fn run_state_machine(
         match JobState::of(&state) {
             JobState::Completed => break "COMPLETED".to_string(),
             JobState::Ended => bail!("Freerouting job {job_id} ended in state {state}"),
-            JobState::EndedWithoutOutput => bail!(
-                "Freerouting job {job_id} ended in state {state}, which has no downloadable \
-                 output; to bound the optimizer, use optimize_seconds rather than \
-                 job_timeout_seconds"
-            ),
+            JobState::EndedWithoutOutput => {
+                let message = format!(
+                    "Freerouting job {job_id} ended in state {state}, which has no downloadable \
+                     output; to bound the optimizer, use optimize_seconds rather than \
+                     job_timeout_seconds"
+                );
+                // The job's own time limit is the caller's to raise.
+                if state.eq_ignore_ascii_case("TIMED_OUT") {
+                    return Err(NoBoardAtTimeout(message).into());
+                }
+                bail!(message);
+            }
             JobState::Running => {}
         }
 
@@ -1735,7 +1786,8 @@ struct LocalMcpClient {
 
 impl LocalMcpClient {
     async fn start(jar: &Path, java: &Path) -> Result<Self> {
-        let mut client = Self::spawn_command(Self::server_command(jar, java))?;
+        let mut client =
+            Self::spawn_command(Self::server_command(jar, java, ServerPorts::free()?))?;
         if let Err(error) = client.initialize().await {
             let diagnostics = client.close().await;
             return Err(with_stderr_tail(error, &diagnostics, None));
@@ -1743,13 +1795,13 @@ impl LocalMcpClient {
         Ok(client)
     }
 
-    fn server_command(jar: &Path, java: &Path) -> Command {
+    fn server_command(jar: &Path, java: &Path, ports: ServerPorts) -> Command {
         let mut command = routing_java_command(java, freerouting_state_dir().as_deref());
         command
             .arg(JAVA_HEADLESS_ARG)
             .arg("-jar")
             .arg(jar)
-            .args(server_arguments())
+            .args(server_arguments(ports))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -6256,8 +6308,11 @@ done
 
     #[test]
     fn server_command_passes_headless_as_a_jvm_option_before_jar() {
-        let command =
-            LocalMcpClient::server_command(Path::new("freerouting.jar"), Path::new("java"));
+        let command = LocalMcpClient::server_command(
+            Path::new("freerouting.jar"),
+            Path::new("java"),
+            ServerPorts::free().unwrap(),
+        );
         let arguments: Vec<_> = command.as_std().get_args().collect();
         let jar = arguments.iter().position(|a| *a == "-jar").unwrap();
         assert!(arguments[..jar].contains(&std::ffi::OsStr::new("-Djava.awt.headless=true")));
@@ -6295,8 +6350,11 @@ done
 
     #[test]
     fn server_command_passes_the_crash_report_options_before_jar() {
-        let command =
-            LocalMcpClient::server_command(Path::new("freerouting.jar"), Path::new("java"));
+        let command = LocalMcpClient::server_command(
+            Path::new("freerouting.jar"),
+            Path::new("java"),
+            ServerPorts::free().unwrap(),
+        );
         let arguments: Vec<_> = command.as_std().get_args().collect();
         let jar = arguments.iter().position(|a| *a == "-jar").unwrap();
         let error_file = arguments
@@ -6309,13 +6367,127 @@ done
         assert!(Path::new(&report["-XX:ErrorFile=".len()..]).is_absolute());
     }
 
+    /// A Freerouting already running keeps its ports: the next launch gets
+    /// others, both of them free (#2023).
+    #[test]
+    fn each_launch_gets_free_ports_of_its_own() {
+        let listen = |port| std::net::TcpListener::bind(("127.0.0.1", port));
+        let first = ServerPorts::free().unwrap();
+        let _running = [listen(first.api).unwrap(), listen(first.mcp).unwrap()];
+
+        let second = ServerPorts::free().unwrap();
+
+        let _both = [listen(second.api).unwrap(), listen(second.mcp).unwrap()];
+    }
+
+    /// The Java command itself gets those ports: a launch beside a running
+    /// Freerouting is given neither of its ports (#2023).
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_beside_a_running_freerouting_is_given_other_ports() {
+        let temp = tempfile::tempdir().unwrap();
+        let jar = temp.path().join("freerouting.jar");
+        let recorded = temp.path().join("arguments.txt");
+        std::fs::write(&jar, "not a jar").unwrap();
+        let server = format!("printf '%s\\n' \"$@\" > '{}'; exit 1", recorded.display());
+        let launch = async || {
+            let java = crate::java_runtime::java_executable();
+            let started = LocalMcpClient::start(&jar, &java).await;
+            assert!(started.is_err(), "the scripted server only exits");
+            let arguments = std::fs::read_to_string(&recorded).unwrap();
+            std::fs::remove_file(&recorded).unwrap();
+            ["--api_server-endpoints=", "--mcp_server-endpoints="].map(|option| {
+                let endpoint = arguments.lines().find_map(|a| a.strip_prefix(option));
+                let port = endpoint.and_then(|e| e.strip_prefix("http://127.0.0.1:"));
+                port.expect(option).parse::<u16>().unwrap()
+            })
+        };
+        let (first, second) = with_fake_java(temp.path(), &server, async {
+            let first = launch().await;
+            // A port another program took meanwhile is just as unavailable.
+            let _running = first.map(|port| std::net::TcpListener::bind(("127.0.0.1", port)));
+            (first, launch().await)
+        });
+
+        assert!(
+            second.iter().all(|port| !first.contains(port)),
+            "{first:?} then {second:?}"
+        );
+    }
+
+    #[test]
+    fn a_ses_directory_failure_is_refused_only_when_the_path_is_at_fault() {
+        use std::io::ErrorKind;
+        let refused = |kind: ErrorKind| {
+            let error = ses_directory_error(Path::new("out"), kind.into());
+            super::super::routing_failed(error).ok()
+        };
+        for kind in [
+            ErrorKind::PermissionDenied,
+            ErrorKind::ReadOnlyFilesystem,
+            ErrorKind::NotADirectory,
+            ErrorKind::AlreadyExists,
+        ] {
+            assert!(refused(kind).is_some(), "{kind:?}");
+        }
+        assert!(refused(ErrorKind::StorageFull).is_none());
+    }
+
+    /// A file where the SES folder should go is refused on `ses_output_path`
+    /// before Freerouting starts.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_in_place_of_the_ses_directory_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let jar = temp.path().join("freerouting.jar");
+        let dsn = temp.path().join("board.dsn");
+        let blocked = temp.path().join("out");
+        std::fs::write(&jar, "not a jar").unwrap();
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+        std::fs::write(&blocked, "").unwrap();
+        let settings = RouteSettings {
+            max_passes: None,
+            optimizer_enabled: None,
+            job_timeout_seconds: None,
+            optimize_seconds: None,
+            optimizer_max_passes: None,
+            optimizer_improvement_threshold: None,
+            plane_nets: None,
+            plane_as_obstacle: None,
+            router_settings: None,
+            poll_interval: Duration::from_secs(2),
+            overall_timeout: Duration::from_secs(30),
+        };
+        let error = with_fake_java(
+            temp.path(),
+            "exit 1",
+            route_local(&jar, &dsn, &blocked.join("board.ses"), &settings),
+        )
+        .expect_err("a file is in the way");
+
+        let refused = InputRefused::in_error(&error).expect("a typed refusal");
+        assert!(
+            matches!(&refused.kind, ToolErrorKind::InvalidArgument { field, .. }
+                if field == "ses_output_path"),
+            "{:?}",
+            refused.kind
+        );
+    }
+
     #[test]
     fn unauthenticated_servers_are_forced_to_loopback() {
-        let arguments = server_arguments();
-        assert!(arguments.contains(&"--api_server.authentication.enabled=false"));
-        assert!(arguments.contains(&"--api_server-endpoints=http://127.0.0.1:37864"));
-        assert!(arguments.contains(&"--mcp_server.authentication.enabled=false"));
-        assert!(arguments.contains(&"--mcp_server-endpoints=http://127.0.0.1:37964"));
+        let arguments = server_arguments(ServerPorts {
+            api: 41864,
+            mcp: 41964,
+        });
+        for expected in [
+            "--api_server.authentication.enabled=false",
+            "--api_server-endpoints=http://127.0.0.1:41864",
+            "--mcp_server.authentication.enabled=false",
+            "--mcp_server-endpoints=http://127.0.0.1:41964",
+        ] {
+            assert!(arguments.iter().any(|a| a == expected), "{expected}");
+        }
         assert!(
             !arguments
                 .iter()
@@ -6695,6 +6867,61 @@ done"#,
         result
     }
 
+    /// `job_timeout_seconds` reached is the caller's limit, not a crash.
+    #[cfg(unix)]
+    #[test]
+    fn a_job_that_reaches_its_own_limit_is_blocked() {
+        let temp = tempfile::tempdir().unwrap();
+        let jar = temp.path().join("freerouting.jar");
+        let dsn = temp.path().join("board.dsn");
+        let ses = temp.path().join("board.ses");
+        std::fs::write(&jar, "not a jar").unwrap();
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+        let tools = conforming_tools_list();
+        let server = format!(
+            r#"while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"initialize"'*) result='{{"protocolVersion":"2025-06-18"}}' ;;
+    *'"tools/list"'*) result='{tools}' ;;
+    *create_session*) result='{{"sessionId":"s1"}}' ;;
+    *enqueue_job*) result='{{"jobId":"job123"}}' ;;
+    *get_job_details*) result='{{"state":"TIMED_OUT"}}' ;;
+    *) result='{{}}' ;;
+  esac
+  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$result"
+done"#
+        );
+        let settings = RouteSettings {
+            max_passes: None,
+            optimizer_enabled: None,
+            job_timeout_seconds: None,
+            optimize_seconds: None,
+            optimizer_max_passes: None,
+            optimizer_improvement_threshold: None,
+            plane_nets: None,
+            plane_as_obstacle: None,
+            router_settings: None,
+            // The least route_local accepts; TIMED_OUT comes on the first poll.
+            poll_interval: Duration::from_secs(2),
+            overall_timeout: Duration::from_secs(30),
+        };
+        let error = with_fake_java(
+            temp.path(),
+            &server,
+            route_local(&jar, &dsn, &ses, &settings),
+        )
+        .expect_err("a TIMED_OUT job has no board");
+
+        let refusal = super::super::routing_failed(error).expect("a refusal, not a handler error");
+        let body = serde_json::to_string(&refusal).unwrap();
+        assert!(body.contains("plan_blocked"), "{body}");
+        assert!(body.contains("ended in state TIMED_OUT"), "{body}");
+        assert!(body.contains("increase job_timeout_seconds"), "{body}");
+        assert!(!ses.exists());
+    }
+
     /// The error of a job that failed starts with its cause and ends with the
     /// last lines of stderr, and names the log that holds all of it.
     #[cfg(unix)]
@@ -6858,6 +7085,25 @@ done"#
             "log: {:?}",
             evidence.freerouting_log
         );
+    }
+
+    /// Two Freeroutings at once each serve their own session: on shared ports
+    /// the second did not start, or answered from the first (#2023).
+    #[tokio::test]
+    #[ignore = "requires Java and FREEROUTING_JAR"]
+    async fn native_mcp_runs_two_servers_at_once() {
+        let jar = PathBuf::from(std::env::var_os("FREEROUTING_JAR").expect("set FREEROUTING_JAR"));
+        let java = crate::java_runtime::java_executable();
+        let (first, second) = tokio::join!(
+            LocalMcpClient::start(&jar, &java),
+            LocalMcpClient::start(&jar, &java)
+        );
+        let (mut first, mut second) = (first.unwrap(), second.unwrap());
+        first.call_tool("create_session", json!({})).await.unwrap();
+        // The second outlives the first, so it does not depend on it.
+        first.close().await;
+        second.call_tool("create_session", json!({})).await.unwrap();
+        second.close().await;
     }
 
     /// Freerouting's own server, once it lists `upload_job_kicad_file`, takes
