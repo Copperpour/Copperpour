@@ -191,7 +191,7 @@ fn manual_setup(
     config_path: Option<&Path>,
     exe: &str,
 ) -> SettingsResult<ManualSetup> {
-    let profile = Config::parse(client, None)?.with_registration(exe)?;
+    let profile = Config::parse(client, None)?.with_registration(None, exe);
     let file = config_path.map_or_else(
         || format!("the {} settings file", client.name()),
         |path| path.display().to_string(),
@@ -203,7 +203,7 @@ fn manual_setup(
         instructions.push_str(
             " If \"mcpServers\" already exists, add only the \"copperpour\" entry inside it.",
         );
-        // Registration keeps other entries as written, so its own entry is compact.
+        // Registration writes its own entry in one line.
         let profile: serde_json::Value = serde_json::from_str(&profile).map_err(file_error)?;
         format!("{profile:#}\n")
     };
@@ -468,8 +468,9 @@ pub(super) fn register(client: SetupClient) -> SettingsResult<&'static str> {
         Registration::Unconfigured => {}
         Registration::Unavailable => unreachable!("inspect returns an error for an unreadable profile"),
     }
-    let content = profile.config.with_registration(&exe)?;
-    save_registration(&path, profile.source.as_deref(), &content, CONNECTED)
+    let source = profile.source.as_deref();
+    let content = profile.config.with_registration(source, &exe);
+    save_registration(&path, source, &content, CONNECTED)
 }
 
 fn save_registration(
@@ -538,7 +539,6 @@ type JsonObject = BTreeMap<String, Box<RawValue>>;
 enum Config {
     Json {
         client: SetupClient,
-        root: JsonObject,
         servers: JsonObject,
     },
     Codex(DocumentMut),
@@ -565,11 +565,7 @@ impl Config {
                     .transpose()
                     .map_err(|_| invalid())?
                     .unwrap_or_default();
-                Ok(Self::Json {
-                    client,
-                    root,
-                    servers,
-                })
+                Ok(Self::Json { client, servers })
             }
             SetupClient::Codex => {
                 let doc: DocumentMut = source.unwrap_or("").parse().map_err(|_| invalid())?;
@@ -587,9 +583,7 @@ impl Config {
     /// The registration state, and the command of an entry for another executable.
     fn registration(&self, exe: &str) -> (Registration, Option<String>) {
         match self {
-            Self::Json {
-                client, servers, ..
-            } => registration_for(
+            Self::Json { client, servers } => registration_for(
                 servers.iter().map(|(name, raw)| {
                     let entry = serde_json::from_str::<JsonObject>(raw.get()).unwrap_or_default();
                     let command = entry
@@ -666,41 +660,21 @@ impl Config {
     ) -> SettingsResult<String> {
         let this = ThisInstall::new(exe);
         match self {
-            Self::Json {
-                client,
-                root,
-                mut servers,
-            } => {
-                servers.retain(|name, raw| {
-                    let entry = serde_json::from_str::<JsonObject>(raw.get()).unwrap_or_default();
+            Self::Json { client, servers } => {
+                let ours = |name: &str| {
+                    let entry = servers.get(name).map(|raw| raw.get()).unwrap_or_default();
+                    let entry = serde_json::from_str::<JsonObject>(entry).unwrap_or_default();
                     let command = entry
                         .get("command")
                         .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok());
-                    !this.owns(name, command.as_deref().map(Path::new))
-                });
-                let config = Self::Json {
-                    client,
-                    root,
-                    servers,
+                    this.owns(name, command.as_deref().map(Path::new))
                 };
-                if replace {
-                    config.with_registration(exe)
-                } else {
-                    config.render()
-                }
+                let new = replace.then(|| json_entry(client, exe));
+                Ok(cut_json_entries(source, ours, new))
             }
             Self::Codex(mut doc) => {
-                // `toml_edit` writes only `\n`.
-                let windows = source.contains('\n') && !source.replace("\r\n", "").contains('\n');
-                let line_ends = |text: String| {
-                    if windows {
-                        text.replace("\r\n", "\n").replace('\n', "\r\n")
-                    } else {
-                        text
-                    }
-                };
-                let new = Self::parse(SetupClient::Codex, None)?.with_registration(exe)?;
-                let new = replace.then(|| line_ends(new));
+                let new = Self::parse(SetupClient::Codex, None)?.with_registration(None, exe);
+                let new = replace.then(|| with_line_ends_of(source, &new));
                 let rest = match cut_codex_entries(source, &this, new.as_deref()) {
                     Some((content, replaced)) if replaced == replace => return Ok(content),
                     Some((content, _)) => content,
@@ -713,15 +687,15 @@ impl Config {
                         for name in this.codex_entries(servers) {
                             servers.remove(&name);
                         }
-                        doc.to_string()
+                        with_line_ends_of(source, &doc.to_string())
                     }
                 };
                 if replace {
-                    Self::parse(SetupClient::Codex, Some(&rest))?
-                        .with_registration(exe)
-                        .map(line_ends)
+                    let config = Self::parse(SetupClient::Codex, Some(&rest))?;
+                    let content = config.with_registration(Some(&rest), exe);
+                    Ok(with_line_ends_of(source, &content))
                 } else {
-                    Ok(line_ends(rest))
+                    Ok(rest)
                 }
             }
         }
@@ -750,62 +724,176 @@ impl Config {
             .collect()
     }
 
-    fn render(self) -> SettingsResult<String> {
+    /// `source` with a new entry for Copperpour, or a new file's content for `None`.
+    fn with_registration(self, source: Option<&str>, exe: &str) -> String {
         match self {
-            Self::Json {
-                mut root, servers, ..
-            } => {
-                root.insert(
-                    "mcpServers".into(),
-                    serde_json::value::to_raw_value(&servers).map_err(file_error)?,
-                );
-                serde_json::to_string_pretty(&root)
-                    .map(|json| format!("{json}\n"))
-                    .map_err(file_error)
+            Self::Json { client, .. } => {
+                add_json_entry(source.unwrap_or("{}\n"), json_entry(client, exe))
             }
-            Self::Codex(doc) => Ok(doc.to_string()),
+            Self::Codex(mut doc) => {
+                let add = |doc: &mut DocumentMut| {
+                    let args = ["--client", SetupClient::Codex.id(), "--stdio"];
+                    let servers = doc.entry("mcp_servers").or_insert_with(|| {
+                        let mut table = Table::new();
+                        table.set_implicit(true);
+                        Item::Table(table)
+                    });
+                    let entry = Table::from_iter([
+                        ("command", Item::Value(Value::from(exe))),
+                        ("args", Item::Value(Value::Array(Array::from_iter(args)))),
+                    ]);
+                    servers
+                        .as_table_like_mut()
+                        .expect("validated mcp_servers table")
+                        .insert(SERVER_NAME, Item::Table(entry));
+                    doc.to_string()
+                };
+                let new = add(&mut DocumentMut::new());
+                let Some(source) = source.filter(|source| !source.is_empty()) else {
+                    return new;
+                };
+                let content = if source.ends_with('\n') {
+                    format!("{source}{}", with_line_ends_of(source, &format!("\n{new}")))
+                } else {
+                    let new = format!("\n\n{}", new.trim_end());
+                    format!("{source}{}", with_line_ends_of(source, &new))
+                };
+                // A table cannot follow servers that are in an inline table.
+                if content.parse::<DocumentMut>().is_ok() {
+                    return content;
+                }
+                with_line_ends_of(source, &add(&mut doc))
+            }
         }
     }
+}
 
-    fn with_registration(mut self, exe: &str) -> SettingsResult<String> {
-        match &mut self {
-            Self::Json {
-                client, servers, ..
-            } => {
-                let entry = match client {
-                    SetupClient::Claude => {
-                        json!({"type": "stdio", "command": exe, "args": ["--client", client.id(), "--stdio"]})
-                    }
-                    SetupClient::Cursor => {
-                        json!({"type": "stdio", "command": exe, "args": ["--stdio"]})
-                    }
-                    SetupClient::Codex | SetupClient::ClaudeDesktop | SetupClient::Antigravity => {
-                        json!({"command": exe, "args": ["--stdio"]})
-                    }
-                };
-                servers.insert(
-                    SERVER_NAME.into(),
-                    serde_json::value::to_raw_value(&entry).map_err(file_error)?,
-                );
-            }
-            Self::Codex(doc) => {
-                let args = ["--client", SetupClient::Codex.id(), "--stdio"];
-                let servers = doc.entry("mcp_servers").or_insert_with(|| {
-                    let mut table = Table::new();
-                    table.set_implicit(true);
-                    Item::Table(table)
-                });
-                let entry = Table::from_iter([
-                    ("command", Item::Value(Value::from(exe))),
-                    ("args", Item::Value(Value::Array(Array::from_iter(args)))),
-                ]);
-                servers
-                    .as_table_like_mut()
-                    .expect("validated mcp_servers table")
-                    .insert(SERVER_NAME, Item::Table(entry));
-            }
+/// `text` with `\r\n` when `source` has only those. `toml_edit` writes only `\n`.
+fn with_line_ends_of(source: &str, text: &str) -> String {
+    if source.contains('\n') && !source.replace("\r\n", "").contains('\n') {
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn json_entry(client: SetupClient, exe: &str) -> serde_json::Value {
+    match client {
+        SetupClient::Claude => {
+            json!({"type": "stdio", "command": exe, "args": ["--client", client.id(), "--stdio"]})
         }
-        self.render()
+        SetupClient::Cursor => json!({"type": "stdio", "command": exe, "args": ["--stdio"]}),
+        SetupClient::Codex | SetupClient::ClaudeDesktop | SetupClient::Antigravity => {
+            json!({"command": exe, "args": ["--stdio"]})
+        }
+    }
+}
+
+/// Where a member of a JSON object is in its source.
+struct Member {
+    name: String,
+    key: usize,
+    value: Range<usize>,
+}
+
+impl Member {
+    /// The colon behind the key, with the spaces around it.
+    fn colon<'a>(&self, source: &'a str) -> &'a str {
+        let key = &source[self.key..self.value.start];
+        &key[key.rfind('"').expect("a quoted key") + 1..]
+    }
+}
+
+/// The members of the JSON object at `object`, in the order of the file.
+fn members(source: &str, object: Range<usize>) -> Vec<Member> {
+    let values: BTreeMap<String, &RawValue> =
+        serde_json::from_str(&source[object.clone()]).expect("validated JSON object");
+    let mut values: Vec<_> = values
+        .into_iter()
+        .map(|(name, value)| {
+            // The value is a part of `source`.
+            let start = value.get().as_ptr().addr() - source.as_ptr().addr();
+            (name, start..start + value.get().len())
+        })
+        .collect();
+    values.sort_by_key(|(_, value)| value.start);
+    let mut end = object.start;
+    values
+        .into_iter()
+        .map(|(name, value)| {
+            let key = end + source[end..].find('"').expect("a quoted key");
+            end = value.end;
+            Member { name, key, value }
+        })
+        .collect()
+}
+
+/// The members of the whole file and where `mcpServers` is.
+fn json_root(source: &str) -> (Vec<Member>, Option<Range<usize>>) {
+    let root = members(source, 0..source.len());
+    let servers = root.iter().find(|member| member.name == "mcpServers");
+    let servers = servers.map(|member| member.value.clone());
+    (root, servers)
+}
+
+/// Adds Copperpour's entry behind the last server, with the same spaces around it, and
+/// leaves every other byte.
+fn add_json_entry(source: &str, entry: serde_json::Value) -> String {
+    let (mut root, servers) = json_root(source);
+    let new_servers = json!({SERVER_NAME: entry}).to_string();
+    let mut content = source.to_owned();
+    let (last, name, value) = match servers {
+        Some(object) => {
+            let Some(last) = members(source, object.clone()).pop() else {
+                content.replace_range(object, &new_servers);
+                return content;
+            };
+            (last, SERVER_NAME, entry.to_string())
+        }
+        None => {
+            let Some(last) = root.pop() else {
+                let new = format!("{{\n  \"mcpServers\": {new_servers}\n}}");
+                let object = source.trim();
+                return source.replace(object, &with_line_ends_of(source, &new));
+            };
+            (last, "mcpServers", new_servers)
+        }
+    };
+    let before = &source[..last.key];
+    let space = &before[before.trim_end().len()..];
+    let colon = last.colon(source);
+    content.insert_str(last.value.end, &format!(",{space}\"{name}\"{colon}{value}"));
+    content
+}
+
+/// Cuts the entries that `ours` names out of the JSON and leaves every other byte. `new`
+/// takes the place of the first.
+fn cut_json_entries(
+    source: &str,
+    ours: impl Fn(&str) -> bool,
+    new: Option<serde_json::Value>,
+) -> String {
+    let mut content = source.to_owned();
+    loop {
+        let object = json_root(&content).1.expect("an entry to cut");
+        let servers = members(&content, object.clone());
+        let mut found = (0..servers.len()).filter(|&at| ours(&servers[at].name));
+        let first = new.as_ref().and_then(|new| Some((new, found.next()?)));
+        let cut = match (found.next(), first) {
+            (None, None) => return content,
+            (None, Some((new, first))) => {
+                let first = &servers[first];
+                let new = format!("\"{SERVER_NAME}\"{}{new}", first.colon(&content));
+                content.replace_range(first.key..first.value.end, &new);
+                return content;
+            }
+            (Some(0), _) => match servers.get(1) {
+                Some(next) => servers[0].key..next.key,
+                None => object.start + 1..object.end - 1,
+            },
+            (Some(at), _) => servers[at - 1].value.end..servers[at].value.end,
+        };
+        content.replace_range(cut, "");
     }
 }
 
