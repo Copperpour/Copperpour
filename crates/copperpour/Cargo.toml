@@ -60,7 +60,7 @@ copperpour-sexp = { workspace = true, features = ["test-hooks"] }
 nng.workspace = true
 prost.workspace = true
 rusqlite.workspace = true
-serde_yaml_ng = "0.10"
+serde_yaml_ng.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"

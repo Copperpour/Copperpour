@@ -162,7 +162,11 @@ impl<F: ContextFlavor> McpHandler<F> {
                 let notice = self.connection_notice();
                 Ok(cacheable(json!({
                     "supportedVersions": supported_versions(),
-                    "capabilities": { "tools": { "listChanged": false }, "resources": {} },
+                    "capabilities": {
+                        "tools": { "listChanged": false },
+                        "resources": {},
+                        "extensions": self.hooks.extensions(),
+                    },
                     "instructions": self.hooks.modern_instructions(notice.as_deref()),
                 })))
             }
@@ -180,9 +184,12 @@ impl<F: ContextFlavor> McpHandler<F> {
                     .validate_resource_list_params(params.as_ref())
                     .map(|()| json!({ "resourceTemplates": [] })),
             ),
-            method => Err(rpc_error(&anyhow::Error::new(MethodNotFoundError(
-                method.to_string(),
-            )))),
+            method => match self.hooks.handle_extension_method(method, params.as_ref()) {
+                Some(result) => hook_result(result),
+                None => Err(rpc_error(&anyhow::Error::new(MethodNotFoundError(
+                    method.to_string(),
+                )))),
+            },
         }
     }
 
