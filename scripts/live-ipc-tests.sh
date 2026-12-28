@@ -8,6 +8,11 @@
 #   CARGO_TARGET_DIR  as for cargo (default: target)
 #   LIVE_IPC_OUT      logs and board copies (default: $CARGO_TARGET_DIR/live-ipc)
 #   PCBNEW            pcbnew executable (default: pcbnew on PATH)
+#   KICAD_CLI         the kicad-cli beside it (default: kicad-cli on PATH)
+#
+# run/commands.txt in the output lists the IPC commands that Copperpour sent in the passing
+# tests, for `cargo xtask kicad-matrix`: each with KiCad's status and the last tool called
+# before it, or `test:` and the test's name if there was none.
 #
 # KiCad's IPC socket is /tmp/kicad/api*.sock. The script refuses to start while a
 # process listens there, since that is a PCB Editor it does not own.
@@ -105,6 +110,9 @@ echo "$TESTS" | cut -d'|' -f2 | sort -u | while read -r args; do
   cargo test --locked $args --no-run || exit 1
 done || { echo "FAIL build"; exit 1; }
 
+mkdir -p "$OUT/run"
+echo "PCB Editor, KiCad $("${KICAD_CLI:-kicad-cli}" version | tail -n 1), $(uname -sm)," \
+  "$(date -u +%F)" > "$OUT/run/commands.txt"
 pass=0; fail=0; failed=""
 while IFS='|' read -r name args fixture extra; do
   [ -n "$name" ] || continue
@@ -140,10 +148,17 @@ while IFS='|' read -r name args fixture extra; do
   env KICAD_API_SOCKET="ipc://$sock" KICAD_CONFIG_HOME="$CFG" \
       COPPERPOUR_LIVE_KICAD_BOARD="$board" COPPERPOUR_LIVE_TEARDROP_BOARD="$board" \
       COPPERPOUR_LIVE_TRANSFORM_BOARD="$board" COPPERPOUR_LIVE_TRANSFORM_FIXTURE="$board" $shared \
+      RUST_LOG=copperpour_ipc=debug NO_COLOR=1 \
       timeout 600 cargo test --locked $args -- --ignored --exact "$name" --nocapture \
       > "$d/test.log" 2>&1 < /dev/null
   if grep -q 'test result: ok. 1 passed' "$d/test.log"; then
     echo "PASS $short"; pass=$((pass + 1))
+    # ... IPC kiapi.common.commands.GetItems ← AS_OK
+    awk -v by="test:$short" '
+      $1 == "tool:" { by = $2 }
+      { for (i = 1; i < NF - 1; i++) if ($i ~ /^kiapi\./ && $(i + 2) ~ /^AS_/) {
+          sub(/.*\./, "", $i); sub(/:$/, "", $(i + 2)); print $i, $(i + 2), by } }
+    ' "$d/test.log" | sort -u >> "$OUT/run/commands.txt"
   else
     command -v import > /dev/null && import -window root "$d/screen.png" 2>/dev/null
     echo "FAIL $short (see $d/test.log)"; grep -E 'panicked|assert' "$d/test.log" | head -5

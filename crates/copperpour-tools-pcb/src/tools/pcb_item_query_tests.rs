@@ -643,7 +643,7 @@ async fn live_queried_arcs_move_with_their_block() {
         std::env::var("COPPERPOUR_LIVE_TRANSFORM_FIXTURE")
             .expect("name a disposable copy of the kinds board, open in pcbnew"),
     );
-    let address = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET");
+    let address = crate::live_kicad_socket::live_kicad_socket();
     let handler = crate::test_handler(crate::tools::ServerConfig {
         ipc_address: address.clone(),
         eager_toolsets: true,
@@ -778,7 +778,7 @@ async fn live_queried_group_moves_whole_by_its_uuid() {
         std::env::var("COPPERPOUR_LIVE_TRANSFORM_FIXTURE")
             .expect("name a disposable copy of the kinds board, open in pcbnew"),
     );
-    let address = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET");
+    let address = crate::live_kicad_socket::live_kicad_socket();
     let handler = crate::test_handler(crate::tools::ServerConfig {
         ipc_address: address.clone(),
         eager_toolsets: true,
@@ -2578,7 +2578,7 @@ async fn live_queried_zones_move_with_their_block() {
         std::env::var("COPPERPOUR_LIVE_TRANSFORM_FIXTURE")
             .expect("name a disposable copy of the kinds board, open in pcbnew"),
     );
-    let address = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET");
+    let address = crate::live_kicad_socket::live_kicad_socket();
     let handler = crate::test_handler(crate::tools::ServerConfig {
         ipc_address: address.clone(),
         eager_toolsets: true,
@@ -3743,7 +3743,7 @@ async fn live_kicad_11_ellipses_are_listed_and_not_moved() {
     let path = std::path::PathBuf::from(
         std::env::var("COPPERPOUR_LIVE_ELLIPSE_FIXTURE").expect("name the open copy"),
     );
-    let address = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET");
+    let address = crate::live_kicad_socket::live_kicad_socket();
     if let Ok(dir) = std::env::var("COPPERPOUR_CAPTURE_IPC_FIXTURE") {
         capture_ellipse_board(&address, &path, Path::new(&dir));
     }
@@ -3900,7 +3900,7 @@ async fn live_queried_texts_and_graphics_move_with_their_block() {
         std::env::var("COPPERPOUR_LIVE_TRANSFORM_FIXTURE")
             .expect("name a disposable copy of the kinds board, open in pcbnew"),
     );
-    let address = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET");
+    let address = crate::live_kicad_socket::live_kicad_socket();
     let handler = crate::test_handler(crate::tools::ServerConfig {
         ipc_address: address.clone(),
         eager_toolsets: true,

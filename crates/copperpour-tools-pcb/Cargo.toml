@@ -42,3 +42,4 @@ copperpour-routing = { workspace = true, features = ["test-support"] }
 copperpour-tools-library = { workspace = true, features = ["test-support"] }
 copperpour-tool-api = { workspace = true, features = ["test-support"] }
 copperpour-sexp = { workspace = true, features = ["test-hooks"] }
+tracing-subscriber.workspace = true

@@ -20,12 +20,12 @@ use std::process::Command;
 
 /// What each field or enum value is, by its type and number, and what each message or enum
 /// is, by its name and `None`.
-type Protocol = BTreeMap<(String, Option<i32>), String>;
+pub type Protocol = BTreeMap<(String, Option<i32>), String>;
 
 /// Names by where KiCad declares them, such as `pcbnew/footprint` and `GetItems`.
-type Names = BTreeSet<(String, String)>;
+pub type Names = BTreeSet<(String, String)>;
 
-const API: &str = "API commands";
+pub const API: &str = "API commands";
 const COMMANDS: &str = "kicad-cli commands";
 const OPTIONS: &str = "kicad-cli options";
 const FORMATS: &str = "file format versions";
@@ -65,23 +65,13 @@ pub fn run(args: &[String]) {
 
 fn drift(root: &Path, kicad: &Path, tag: &str, since: Option<&str>) -> Result<String, String> {
     let ipc = root.join("crates/copperpour-ipc");
-    let manifest: toml::Table = std::fs::read_to_string(ipc.join("proto-manifest.toml"))
-        .map_err(|error| error.to_string())
-        .and_then(|text| {
-            text.parse()
-                .map_err(|error: toml::de::Error| error.to_string())
-        })
-        .map_err(|error| format!("proto-manifest.toml: {error}"))?;
-    let pinned = |key: &str| {
-        let value = manifest.get(key).and_then(toml::Value::as_str);
-        value.ok_or_else(|| format!("proto-manifest.toml has no `{key}`"))
-    };
-    let (vendored_tag, vendored_commit) = (pinned("tag")?, pinned("commit")?);
+    let manifest = manifest(root)?;
+    let (vendored_tag, vendored_commit) = (pinned(&manifest, "tag")?, pinned(&manifest, "commit")?);
 
-    let old = lists(kicad, since.unwrap_or(vendored_commit))?;
+    let old = lists(kicad, since.unwrap_or(&vendored_commit))?;
     let new = lists(kicad, tag)?;
     let vendored = protocol(&files(&ipc, None, &["proto"])?)?;
-    let copied = protocol(&files(kicad, Some(vendored_commit), &["api/proto"])?)?;
+    let copied = protocol(&files(kicad, Some(&vendored_commit), &["api/proto"])?)?;
     let released = protocol(&files(kicad, Some(tag), &["api/proto"])?)?;
 
     // Each list's title, its names, and whether to look them up in Copperpour's source.
@@ -152,20 +142,29 @@ fn drift(root: &Path, kicad: &Path, tag: &str, since: Option<&str>) -> Result<St
     Ok(report)
 }
 
+/// `proto-manifest.toml`, which says what `proto/` was copied from.
+pub fn manifest(root: &Path) -> Result<toml::Table, String> {
+    std::fs::read_to_string(root.join("crates/copperpour-ipc/proto-manifest.toml"))
+        .map_err(|error| error.to_string())
+        .and_then(|text| {
+            text.parse()
+                .map_err(|error: toml::de::Error| error.to_string())
+        })
+        .map_err(|error| format!("proto-manifest.toml: {error}"))
+}
+
+/// The text at `key` in the manifest or one of its tables.
+pub fn pinned(manifest: &toml::Table, key: &str) -> Result<String, String> {
+    let value = manifest.get(key).and_then(toml::Value::as_str);
+    let value = value.ok_or_else(|| format!("proto-manifest.toml has no `{key}`"))?;
+    Ok(value.to_string())
+}
+
 /// Every list in the source of one KiCad release.
 fn lists(kicad: &Path, revision: &str) -> Result<BTreeMap<&'static str, Names>, String> {
     let mut lists = BTreeMap::new();
     for (list, paths) in LISTS {
-        // A file KiCad moved must stop the report, not leave a section out of it.
-        let none = |paths: &str| format!("{revision}: found no {list} in {paths}");
-        let mut files = BTreeMap::new();
-        for path in paths {
-            let found = self::files(kicad, Some(revision), &[path])?;
-            if found.is_empty() {
-                return Err(none(path));
-            }
-            files.extend(found);
-        }
+        let files = sources(kicad, revision, list, paths)?;
         let found: Names = match list {
             API => api_commands(&files, &created(kicad, revision)?),
             _ => files
@@ -174,11 +173,47 @@ fn lists(kicad: &Path, revision: &str) -> Result<BTreeMap<&'static str, Names>, 
                 .collect(),
         };
         if found.is_empty() {
-            return Err(none(&paths.join(", ")));
+            return Err(none(revision, list, &paths.join(", ")));
         }
         lists.insert(list, found);
     }
     Ok(lists)
+}
+
+/// The files that hold one list, by path.
+fn sources(
+    kicad: &Path,
+    revision: &str,
+    list: &str,
+    paths: &[&str],
+) -> Result<BTreeMap<String, String>, String> {
+    let mut files = BTreeMap::new();
+    for path in paths {
+        let found = self::files(kicad, Some(revision), &[path])?;
+        if found.is_empty() {
+            return Err(none(revision, list, path));
+        }
+        files.extend(found);
+    }
+    Ok(files)
+}
+
+/// A file KiCad moved must stop the report, not leave a section out of it.
+fn none(revision: &str, list: &str, paths: &str) -> String {
+    format!("{revision}: found no {list} in {paths}")
+}
+
+/// The API commands of one KiCad release, and the message KiCad answers each with.
+pub fn handlers(kicad: &Path, revision: &str) -> Result<(Names, BTreeMap<String, String>), String> {
+    let (list, paths) = LISTS[0];
+    let files = sources(kicad, revision, list, paths)?;
+    let commands = api_commands(&files, &created(kicad, revision)?);
+    if commands.is_empty() {
+        return Err(none(revision, list, &paths.join(", ")));
+    }
+    let calls = files.values().flat_map(|text| registered(text));
+    let answers = calls.map(|(name, answer)| (name.to_string(), answer.to_string()));
+    Ok((commands, answers.collect()))
 }
 
 /// `pcbnew/footprint` for `pcbnew/api/api_handler_footprint.cpp`, and `kicad/pcb_drc` for
@@ -214,10 +249,7 @@ fn api_commands(files: &BTreeMap<String, String>, created: &HashSet<String>) -> 
     let mut bases = BTreeMap::new();
     for (path, text) in files {
         if path.ends_with(".cpp") {
-            // registerHandler<kiapi::common::commands::GetVersion, GetVersionResponse>( ...
-            let calls = text.split("registerHandler<").skip(1);
-            let names = calls.filter_map(|call| call.split(',').next()?.rsplit("::").next());
-            let names: Vec<&str> = names.map(str::trim).collect();
+            let names: Vec<&str> = registered(text).map(|(name, _)| name).collect();
             own.insert(class(&place(path)), (place(path), names));
         } else if let Some(base) = text.split("public API_HANDLER_").nth(1) {
             // class API_HANDLER_FOOTPRINT : public API_HANDLER_BOARD
@@ -235,6 +267,21 @@ fn api_commands(files: &BTreeMap<String, String>, created: &HashSet<String>) -> 
         }
     }
     commands
+}
+
+/// Each command a handler's source registers, and the message it answers with.
+fn registered(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    // registerHandler<kiapi::common::commands::GetVersion, GetVersionResponse>( ...
+    let calls = text.split("registerHandler<").skip(1);
+    calls.filter_map(|call| {
+        let (name, answer) = call.split('>').next()?.split_once(',')?;
+        Some((last(name), last(answer)))
+    })
+}
+
+/// `GetVersion` for `kiapi::common::commands::GetVersion`.
+fn last(name: &str) -> &str {
+    name.rsplit("::").next().unwrap_or(name).trim()
 }
 
 /// The names of any other `list` in the text of the KiCad file at `path`.
@@ -306,7 +353,7 @@ fn added<'a>(list: &str, old: &'a Names, new: &'a Names) -> Vec<&'a (String, Str
     added
 }
 
-fn protocol(protos: &BTreeMap<String, String>) -> Result<Protocol, String> {
+pub fn protocol(protos: &BTreeMap<String, String>) -> Result<Protocol, String> {
     let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
     let mut copies = Vec::new();
     for (path, text) in protos {
@@ -380,7 +427,7 @@ fn short(name: &str) -> String {
 
 /// What `vendored` says otherwise than `released`. What only `vendored` has counts if
 /// the release it was `copied` from had it: a file under `[newer]` may be ahead.
-fn changed(vendored: &Protocol, copied: &Protocol, released: &Protocol) -> Vec<String> {
+pub fn changed(vendored: &Protocol, copied: &Protocol, released: &Protocol) -> Vec<String> {
     let mut lines = Vec::new();
     for (key, was) in vendored {
         let (name, number) = key;
@@ -401,7 +448,7 @@ fn changed(vendored: &Protocol, copied: &Protocol, released: &Protocol) -> Vec<S
 
 /// The fields and values `released` has in a vendored message or enum and `vendored` does
 /// not. Decoding drops such a field.
-fn missing(vendored: &Protocol, released: &Protocol) -> Vec<String> {
+pub fn missing(vendored: &Protocol, released: &Protocol) -> Vec<String> {
     let mut lines = Vec::new();
     for (key, what) in released {
         let (name, number) = key;
@@ -425,7 +472,7 @@ fn named<'a>(root: &Path, names: impl Iterator<Item = &'a str>) -> Result<HashSe
 }
 
 /// The text files at `paths` in a git checkout, by path: `revision`'s, or the working tree's.
-fn files(
+pub fn files(
     checkout: &Path,
     revision: Option<&str>,
     paths: &[&str],
@@ -478,12 +525,12 @@ fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     const API_PROTO: &str = "api/proto/board/types.proto";
     const VENDORED: &str = "crates/copperpour-ipc/proto/board/types.proto";
-    const MANIFEST: &str = "crates/copperpour-ipc/proto-manifest.toml";
+    pub const MANIFEST: &str = "crates/copperpour-ipc/proto-manifest.toml";
     const CLI: &str = "kicad/kicad_cli.cpp";
     const FRAME: &str = "pcbnew/frame.cpp";
     const PCB: &str = "pcbnew/api/api_handler_pcb.cpp";
@@ -502,7 +549,7 @@ mod tests {
     const ERC_ITEM: &str = "eeschema/erc/erc_item.cpp";
 
     /// Writes each file, an empty text removing it, and commits them all under `tag`.
-    fn release(dir: &Path, tag: &str, files: &[(&str, &str)]) {
+    pub fn release(dir: &Path, tag: &str, files: &[(&str, &str)]) {
         for (path, text) in files {
             let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -521,7 +568,7 @@ mod tests {
 
     /// One repository that stands for both checkouts: a Copperpour, and the KiCad release
     /// it vendors, cut down to a few declarations in KiCad's form.
-    fn checkout() -> tempfile::TempDir {
+    pub fn checkout() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init", "-q"]).unwrap();
         let proto = "syntax = \"proto3\"; package kiapi.board.types;
@@ -577,7 +624,7 @@ mod tests {
     }
 
     /// The release after the vendored one.
-    fn next_release(dir: &Path) {
+    pub fn next_release(dir: &Path) {
         release(
             dir,
             "11.0.0",

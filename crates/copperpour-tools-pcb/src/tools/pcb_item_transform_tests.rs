@@ -4964,7 +4964,7 @@ async fn live_transform_block_and_benchmark() {
         std::env::var("COPPERPOUR_LIVE_TRANSFORM_BOARD")
             .expect("name a disposable open board, never a user's design"),
     );
-    let address = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET");
+    let address = crate::live_kicad_socket::live_kicad_socket();
     let handler = crate::test_handler(crate::tools::ServerConfig {
         ipc_address: address.clone(),
         eager_toolsets: true,
@@ -5134,7 +5134,7 @@ async fn live_transform_fixture_kinds_and_groups() {
         std::env::var("COPPERPOUR_LIVE_TRANSFORM_FIXTURE")
             .expect("name a disposable copy of the kinds board, open in pcbnew"),
     );
-    let address = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET");
+    let address = crate::live_kicad_socket::live_kicad_socket();
     let handler = crate::test_handler(crate::tools::ServerConfig {
         ipc_address: address.clone(),
         eager_toolsets: true,
