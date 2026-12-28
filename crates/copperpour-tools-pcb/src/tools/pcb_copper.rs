@@ -1,5 +1,5 @@
 //! The `pcb_copper` toolset: copper edits on the board open in KiCad (#95).
-//! `apply_copper` creates a planned batch of tracks and through vias in one
+//! `apply_copper` creates a planned batch of tracks, arcs and through vias in one
 //! KiCad commit; deleting and re-netting by UUID list are to follow here.
 //! `get_teardrop_settings` and `set_teardrop_settings` read and change native
 //! pad and via teardrops (#555). `set_via_positions` batch-moves existing vias (#651).

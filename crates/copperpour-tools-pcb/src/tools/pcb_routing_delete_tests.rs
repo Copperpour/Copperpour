@@ -39,6 +39,7 @@ async fn deleting_a_net_reports_its_copper_and_removes_only_it() {
                 {"start": {"x": 105.0, "y": 50.0}, "end": {"x": 105.0, "y": 55.0},
                  "layer": "B.Cu", "net": "GND", "width": 0.25}
             ],
+            "arcs": [],
             "vias": [
                 {"position": {"x": 105.0, "y": 50.0}, "net": "GND", "drill": 0.3, "size": 0.6}
             ]
@@ -87,6 +88,7 @@ const LOOSE_VIA: &str = "b0000000-0000-4000-8000-000000000007";
 const UNTYPED_VIA: &str = "b0000000-0000-4000-8000-000000000008";
 const BURIED_VIA: &str = "b0000000-0000-4000-8000-000000000009";
 const OLD_THROUGH_VIA: &str = "b0000000-0000-4000-8000-00000000000a";
+const LOOSE_ARC: &str = "b0000000-0000-4000-8000-00000000000b";
 
 /// KiCad's GND via, moved to x mm on y = 60 and given `uuid`.
 fn gnd_via(uuid: &str, x_mm: i64) -> copperpour_ipc::proto::kiapi::board::types::Via {
@@ -96,6 +98,16 @@ fn gnd_via(uuid: &str, x_mm: i64) -> copperpour_ipc::proto::kiapi::board::types:
         y_nm: 60_000_000,
     });
     via
+}
+
+/// The ROW1 arc given `uuid`, its middle moved onto the line between its ends.
+fn straight_arc(uuid: &str) -> Item {
+    let mut item = fixture().items[ROW1_ARC].clone();
+    if let Item::Arc(arc) = &mut item {
+        arc.id = Some(Kiid { value: uuid.into() });
+        arc.mid.as_mut().unwrap().y_nm = arc.start.unwrap().y_nm;
+    }
+    item
 }
 
 fn insert(state: &mut State, item: Item) {
@@ -227,17 +239,25 @@ async fn unconnected_copper_is_not_restorable() {
     let mut via = gnd_via(LOOSE_VIA, 110);
     via.net = None;
     insert(&mut state, Item::Via(Box::new(via)));
+    let mut arc = state.items[ROW1_ARC].clone();
+    if let Item::Arc(arc) = &mut arc {
+        arc.id = Some(Kiid {
+            value: LOOSE_ARC.into(),
+        });
+        arc.net = None;
+    }
+    insert(&mut state, arc);
     let scene = Scene::new(state).await;
     let (error, plan) = scene
         .call(
             TOOL,
-            json!({"uuids": [GND_TRACK_1, GND_VIA, LOOSE_TRACK, LOOSE_VIA]}),
+            json!({"uuids": [GND_TRACK_1, GND_VIA, LOOSE_TRACK, LOOSE_VIA, LOOSE_ARC]}),
         )
         .await;
     assert!(!error, "{plan}");
     assert_eq!(
         plan["not_restorable"],
-        json!([LOOSE_TRACK, LOOSE_VIA]),
+        json!([LOOSE_TRACK, LOOSE_VIA, LOOSE_ARC]),
         "{plan}"
     );
     assert_eq!(
@@ -296,11 +316,30 @@ async fn a_readback_row_without_an_id_is_not_read_as_deleted() {
     assert!(body.to_string().contains("without an id"), "{body}");
 }
 
-/// A locked item refuses the request unless include_locked is set. An arc,
-/// which apply_copper cannot create, and a via KiCad sent without its
-/// padstack are deleted but listed as not restorable.
+/// An arc comes back through its three points. One whose points lie in line,
+/// which apply_copper refuses, is deleted but not restorable.
 #[tokio::test]
-async fn locked_items_need_include_locked_and_arcs_are_not_restorable() {
+async fn an_arc_is_restorable_unless_its_points_lie_in_line() {
+    let mut state = fixture();
+    insert(&mut state, straight_arc(LOOSE_ARC));
+    let scene = Scene::new(state).await;
+    let (error, plan) = scene
+        .call(TOOL, json!({"uuids": [ROW1_ARC, LOOSE_ARC]}))
+        .await;
+    assert!(!error, "{plan}");
+    assert_eq!(
+        plan["restore_plan"]["arcs"],
+        json!([{"start": {"x": 40.0, "y": 10.0}, "mid": {"x": 45.0, "y": 12.0},
+                "end": {"x": 50.0, "y": 10.0}, "layer": "F.Cu", "net": "ROW1", "width": 0.25}])
+    );
+    assert_eq!(plan["not_restorable"], json!([LOOSE_ARC]), "{plan}");
+    assert_eq!(apply_copper_faults(&plan), Vec::<String>::new(), "{plan}");
+}
+
+/// A locked item refuses the request unless include_locked is set. A via KiCad
+/// sent without its padstack is deleted but listed as not restorable.
+#[tokio::test]
+async fn locked_items_need_include_locked() {
     let scene = Scene::new(fixture()).await;
     let (error, body) = scene.call(TOOL, json!({"nets": ["ROW1"]})).await;
     assert!(error, "{body}");
@@ -312,7 +351,7 @@ async fn locked_items_need_include_locked_and_arcs_are_not_restorable() {
         .await;
     assert_eq!(plan["locked_deleted_count"], 1);
     assert_eq!(plan["nets"]["ROW1"]["arc_count"], 1);
-    assert_eq!(plan["not_restorable"], json!([ROW1_ARC, ROW1_VIA]));
+    assert_eq!(plan["not_restorable"], json!([ROW1_VIA]));
     assert_eq!(plan["restore_plan"]["vias"], json!([]));
     // A 10 mm track, then a 10 mm chord with a 2 mm sagitta (radius 7.25 mm).
     assert_eq!(plan["nets"]["ROW1"]["length_mm"], 21.035, "{plan}");
@@ -325,7 +364,9 @@ async fn locked_items_need_include_locked_and_arcs_are_not_restorable() {
 /// and the plan applies, every item deleted, under another limit.
 #[tokio::test]
 async fn limit_bounds_only_the_listed_uuids() {
-    let scene = Scene::new(fixture()).await;
+    let mut state = fixture();
+    insert(&mut state, straight_arc(ROW1_ARC));
+    let scene = Scene::new(state).await;
     let args = json!({"all": true, "include_locked": true});
     let (error, whole) = scene.call(TOOL, args.clone()).await;
     assert!(!error, "{whole}");
@@ -393,14 +434,10 @@ async fn limit_bounds_only_the_listed_uuids() {
 async fn fifty_uuids_are_listed_when_no_limit_is_named() {
     let mut state = fixture();
     for n in 1..=50 {
-        let uuid = format!("c0000000-0000-4000-8000-{n:012}");
-        let mut arc = state.items[ROW1_ARC].clone();
-        if let Item::Arc(copy) = &mut arc {
-            copy.id = Some(Kiid {
-                value: uuid.clone(),
-            });
-        }
-        state.items.insert(uuid, arc);
+        insert(
+            &mut state,
+            straight_arc(&format!("c0000000-0000-4000-8000-{n:012}")),
+        );
     }
     let scene = Scene::new(state).await;
     let (error, plan) = scene
@@ -411,7 +448,7 @@ async fn fifty_uuids_are_listed_when_no_limit_is_named() {
     assert_eq!(plan["changed_shown"], 50);
     assert_eq!(plan["changed_truncated"], true);
     assert_eq!(plan["deleted_uuids"].as_array().map(Vec::len), Some(50));
-    assert_eq!(plan["not_restorable_count"], 52);
+    assert_eq!(plan["not_restorable_count"], 51);
     assert_eq!(plan["not_restorable_shown"], 50);
     assert_eq!(plan["not_restorable_truncated"], true);
     assert_eq!(plan["not_restorable"].as_array().map(Vec::len), Some(50));
