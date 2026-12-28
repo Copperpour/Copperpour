@@ -480,3 +480,11 @@ top-left corner at (177.0022, 166.0072):
 | U8, (−69.1, 47.0), `text_offset_ratio: 0.8` | Stacked pin shifts right by 0.381; right brace reaches x = 177.1403 at y = 166.5370. | Title-block intrusion only. |
 | U8, (−68.7, 47.0) | Text stays above y = 165.6094; bottom brace enters at x = 177.1593, y = 166.5370. | Title-block intrusion only. |
 | U8, (−69.1, 47.6) | Braces stay left of x = 176.7593; line `3` reaches (177.3388, 166.2094). | Title-block intrusion only. |
+
+## `schematic_page_fit_nested_scripts_kicad10.kicad_sch`
+
+The symbol is adapted from the stacked-pin fixture with five pin numbers:
+plain, subscript, superscript, and both nesting orders. The KiCad 10.0.9
+`kicad-cli sch export svg --exclude-drawing-sheet` plot supplies the ink
+bounds in `nested_pin_scripts_match_kicad_svg`. The two nested forms plot
+at the subscript height and offset. Bounds include half the 0.1524 mm stroke.

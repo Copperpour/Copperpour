@@ -2006,6 +2006,24 @@ fn assert_ink(pin: &str, actual: [f64; 4], expected: [f64; 4]) {
 }
 
 #[test]
+fn nested_pin_scripts_match_kicad_svg() {
+    // KiCad 10.0.9 SVG ink, including half the 0.1524 mm stroke.
+    let got = pin_number_ink(&read_fixture(
+        "schematic_page_fit_nested_scripts_kicad10.kicad_sch",
+    ));
+    for (number, expected) in [
+        ("_{1111}", [43.2671, 46.7890, 46.9028, 47.9574]),
+        ("^{1111}", [44.5371, 53.9010, 48.1728, 55.0694]),
+        ("_{^{1111}}", [44.5371, 39.1690, 48.1728, 40.3374]),
+        ("^{_{1111}}", [49.3290, 68.0321, 50.4974, 71.6678]),
+        ("1111", [44.7367, 64.1747, 49.2433, 65.5971]),
+    ] {
+        let (_, actual) = &got[&("U1".to_string(), number.to_string())];
+        assert_ink(number, *actual, expected);
+    }
+}
+
+#[test]
 fn stacked_pin_numbers_match_kicad_svg_across_orientations() {
     let got = pin_number_ink(&read_fixture(STACKED_PINS));
     assert_eq!(got.len(), STACKED_PIN_INK.len());
