@@ -490,3 +490,66 @@ plain, subscript, superscript, and both nesting orders. The KiCad 10.0.9
 `kicad-cli sch export svg --exclude-drawing-sheet` plot supplies the ink
 bounds in `nested_pin_scripts_match_kicad_svg`. The two nested forms plot
 at the subscript height and offset. Bounds include half the 0.1524 mm stroke.
+
+## Custom multi-unit reference suffixes
+
+KiCad formats a multi-unit symbol's reference suffix from the project's
+`schematic.subpart_id_separator` (0..=126, default 0) and `schematic.subpart_first_id`
+(49..=122, default 65). Finite floating-point values truncate toward zero; out-of-range
+or non-numeric values fall back to defaults. When a matching sub-symbol carries a
+non-empty `(unit_name "...")`, KiCad still prepends the separator and replaces the unit
+number or letter with that name. Across matching sub-symbols (including De Morgan body
+styles `_U_1`, `_U_2`), the last record wins, and an empty `""` clears back to the project
+notation. Single-unit symbols ignore `(unit_name ...)`.
+
+Plotted with KiCad 10.0.9 using `kicad-cli sch export svg --exclude-drawing-sheet` on
+copies of [the do-not-populate fixture](#schematic_page_fit_dnp_kicad10kicad_sch) (U1 is
+`LM358`, R1 is `Device:R`). Ink bounds include half the 0.1524 mm stroke:
+
+| Change | Text | Ink bounds (mm) |
+| --- | --- | --- |
+| default project | `U1A` | (101.9373, 95.7533) to (105.2950, 97.1757) |
+| `sep=46`, `first=49` | `U1.1` | (101.9373, 95.7533) to (105.8998, 97.1757) |
+| `sep=45`, `first=97` | `U1-a` | (101.9373, 95.7533) to (106.7464, 97.1757) |
+| `sep=0`, `first=57` | `U11` | (101.9373, 95.7533) to (105.2950, 97.1757) |
+| `sep=0`, `first=58` | `U1:` | (101.9373, 95.7533) to (104.6902, 97.1757) |
+| `sep=0`, `first=122` | `U1z` | (101.9373, 95.7533) to (105.1740, 97.1757) |
+| `sep=0`, `first=122` (unit 2) | `U1{` | (127.3373, 95.5719) to (130.3926, 97.6595) |
+| `sep=0`, `first=122` (unit 3) | `U1\|` | (152.7373, 95.6324) to (155.7321, 97.5991) |
+| `sep=46.9`, `first=49.9` | `U1.1` | (101.9373, 95.7533) to (105.8998, 97.1757) |
+| `sep=126.9`, `first=65` | `U1~A` | (101.9373, 95.7533) to (106.2021, 97.1757) |
+| `sep=0`, `first=122.9` | `U1z` | (101.9373, 95.7533) to (105.1740, 97.1757) |
+| `sep=127` / `first=48` / `first=123` / `sep=-1` / `sep="."` | `U1A` | (101.9373, 95.7533) to (105.2950, 97.1757) |
+| `LM358_2_1` `(unit_name "Secondary")`, default | `U1Secondary` | (127.3373, 95.7533) to (139.2824, 97.5991) |
+| `LM358_2_1` `(unit_name "Secondary")`, `sep=46`, `first=49` | `U1.Secondary` | (127.3373, 95.7533) to (139.8872, 97.5991) |
+| `LM358_2_1` `(unit_name "")`, default / `sep=46`, `first=49` | `U1B` / `U1.2` | (127.3373, 95.7533) to (130.7554 / 131.2998, 97.1757) |
+| `LM358_2_1` `(unit_name "First")` then `"Second"` | `U1Second` | (127.3373, 95.7533) to (136.2587, 97.1757) |
+| `LM358_1_1` `(unit_name "~{OPA}")`, or `sep=126` + `"{OPA}"` | `U1~{OPA}` | (101.9373, 95.4008) to (107.8955, 97.1757) |
+| `R_1_1` `(unit_name "Only")` | `R1` | (52.0653, 49.7257) to (53.4877, 51.8134) |
+| U1 unit 1 `(show_name yes)`, `sep=46`, `first=49` | `Reference: U1.1` | (101.9373, 95.7533) to (116.8461, 97.1757) |
+
+`kicad-cli` fails with "Failed to load schematic" on a `(unit_name "Parent")` in the
+parent symbol, on `(unit_name)` and on `(unit_name "A" "extra")`. It loads
+`(unit_name 123)` and plots `U1B`, and `(unit_name Foo)` and plots `U1Foo`;
+`kicad-cli sch upgrade --force` drops the first record and quotes the second.
+
+On the unmodified `layout_library_kicad10/unit-name/metadata.kicad_sch`, `LM358_2_1` has
+`(unit_name "Secondary")`, while placed U1 is unit 1 and plots `U1A` at
+(101.9373, 70.3533) to (105.2950, 71.7757). On `pin_net_names_kicad10.kicad_sch` (with
+`pin_net_names_sub_kicad10.kicad_sch`), `74LS00` (U4) checks De Morgan sub-symbols:
+
+| Change | Body style | Text | Ink bounds (mm) |
+| --- | --- | --- | --- |
+| `74LS00_1_1` `"I"` | 1 | `U4I` | (239.9537, 157.9229) to (242.6461, 159.4057) |
+| `74LS00_1_1` `"I"`, `74LS00_1_2` `"Wide"` | 1 | `U4Wide` | (238.1092, 157.9229) to (244.5511, 159.4057) |
+| `74LS00_1_1` `"I"`, `74LS00_1_2` `"Wide"` | 2 | `U4Wide` | (238.1092, 157.9229) to (244.5511, 159.4057) |
+| `74LS00_1_1` `"I"`, `74LS00_1_2` `""` | 1 | `U4A` | (239.7118, 157.9229) to (243.0695, 159.4057) |
+
+On a copy of the DNP fixture, moving U1 unit 2 with `move_region` (`include: all`)
+checks frame overflow (right edge at x = 285.0022) and title-block intrusion (top-left
+at (177.0022, 166.0072)):
+
+| Move (`dx, dy`) | Default `U1B` | `U1.Secondary` (`sep=46`, `first=49`) | Expected result |
+| --- | --- | --- | --- |
+| (148.0, 0.0) | x_max 278.7554 | x_max 287.8872 | Default fits; named overflows right by 2.8850 mm. |
+| (41.0, 70.0) | (168.3373, 165.7533) to (171.7554, 167.1757) | (168.3373, 165.7533) to (180.8872, 167.5991) | Default fits; named intrudes title block only. |

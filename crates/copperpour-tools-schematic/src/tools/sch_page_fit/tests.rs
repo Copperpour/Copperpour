@@ -449,6 +449,108 @@ async fn saved_channel_references_are_not_assumed_to_match_every_placement() {
     );
 }
 
+/// The reasons `uuid` is listed under in `unmeasured`.
+fn missing_reasons(body: &Value, uuid: &str) -> Vec<Value> {
+    let rows = body["unmeasured"].as_array().unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row["uuid"] == uuid)
+        .unwrap_or_else(|| panic!("{uuid} is measured in full: {body}"));
+    match row["reasons"].as_array() {
+        Some(reasons) => reasons.clone(),
+        None => vec![row["reason"].clone()],
+    }
+}
+
+/// The saved Reference is one placement's text, so where it crosses the frame
+/// says nothing about the other placements.
+#[tokio::test]
+async fn a_reference_that_differs_between_placements_yields_no_finding() {
+    const R7: &str = "dbc7d674-eca6-4b2e-ac5e-602a6ec1f246";
+    let mut sheet = Sheet::new("multichannel_channel_strip.kicad_sch").await;
+    let channel = sheet.dir.path().join("channel_strip.kicad_sch");
+    fs::rename(&sheet.path, &channel).unwrap();
+    sheet.path = channel;
+    copy_fixture(sheet.dir.path(), "multichannel_mixer.kicad_sch");
+    copy_fixture(sheet.dir.path(), "multichannel_mixer.kicad_pro");
+    let place_on_frame = |field: &str| {
+        json!({"reference": "R7", "field_placements": {
+            field: {"x": 11.0, "y": 100.0, "hide": false}
+        }})
+    };
+
+    sheet
+        .setup("edit_schematic_component", place_on_frame("Reference"))
+        .await;
+    let body = sheet.report().await;
+    assert!(
+        missing_reasons(&body, R7).contains(&json!("per_instance_reference_not_measured")),
+        "{body}"
+    );
+    assert!(
+        body["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["uuid"] != R7),
+        "{body}"
+    );
+
+    // Value is the same in every placement, so in the same place it is a finding.
+    sheet
+        .setup("edit_schematic_component", place_on_frame("Value"))
+        .await;
+    let body = sheet.report().await;
+    let left = &finding(&body, R7)["frame_overflow_mm"]["left"];
+    assert!(left.as_f64().unwrap() > 0.0, "{body}");
+}
+
+/// As above, for a placement that differs in its unit alone.
+#[tokio::test]
+async fn a_reference_whose_unit_differs_between_placements_yields_no_finding() {
+    let sheet = Sheet::new(DNP).await;
+    sheet
+        .setup(
+            "edit_schematic_component",
+            json!({"reference": "U1", "unit": 2, "field_placements": {
+                "Reference": {"x": 11.0, "y": 100.0}
+            }}),
+        )
+        .await;
+    let body = sheet.report().await;
+    assert_complete(&body, 11, false);
+    let left = &finding(&body, U1_UNIT_2)["frame_overflow_mm"]["left"];
+    assert!(left.as_f64().unwrap() > 0.0, "{body}");
+
+    // Only the instance record changes: no tool saves one that disagrees.
+    let source = fs::read_to_string(&sheet.path).unwrap();
+    let (before, symbol) = source
+        .split_once(&format!("(uuid \"{U1_UNIT_2}\")"))
+        .unwrap();
+    let (fields, instances) = symbol.split_once("(instances").unwrap();
+    assert!(
+        !fields.contains("(lib_id"),
+        "the record must be unit 2's own"
+    );
+    let changed = instances.replacen("(unit 2)", "(unit 1)", 1);
+    assert_ne!(changed, instances);
+    fs::write(
+        &sheet.path,
+        format!("{before}(uuid \"{U1_UNIT_2}\"){fields}(instances{changed}"),
+    )
+    .unwrap();
+    let body = sheet.report().await;
+    assert_eq!(
+        missing_reasons(&body, U1_UNIT_2),
+        [
+            json!("per_instance_unit_not_measured"),
+            json!("dnp_marker_not_measured")
+        ],
+        "{body}"
+    );
+    assert_eq!(body["findings"], json!([]), "{body}");
+}
+
 #[tokio::test]
 async fn no_connect_ink_can_overflow_even_when_its_anchor_fits() {
     let sheet = Sheet::new(COVERAGE).await;
@@ -2245,4 +2347,680 @@ async fn unsupported_stacked_pin_variants_stay_unmeasured() {
             .any(|row| row["reason"] == "project_overbar_offset_not_measured"),
         "{body}"
     );
+}
+
+const METADATA_UNIT_NAME: &str = "layout_library_kicad10/unit-name/metadata.kicad_sch";
+const PIN_NET_NAMES: &str = "pin_net_names_kicad10.kicad_sch";
+const U1_UNIT_1: &str = "dd4d7f70-3485-4973-9a32-7863b6e87a3a";
+const U1_UNIT_2: &str = "ededbda8-846e-4f70-9320-cbb93ead1fb8";
+const U1_UNIT_3: &str = "3f605cff-1779-4d32-8c5c-69c4078145e3";
+const R1_DNP: &str = "42b1a623-02ba-41ee-8f6f-54676c2272d8";
+
+fn measure_reference_box(
+    source: &str,
+    uuid: &str,
+    schematic_settings: Value,
+) -> Result<SymbolBounds, &'static str> {
+    let tree = parse_sexp(source).unwrap();
+    let lib = tree
+        .find("lib_symbols")
+        .map(|s| s.find_all("symbol"))
+        .unwrap_or_default();
+    let node = tree
+        .find_all("symbol")
+        .into_iter()
+        .find(|s| s.find_str("uuid") == Some(uuid))
+        .unwrap_or_else(|| panic!("missing symbol {uuid}"));
+    let plot = plot_settings(schematic_settings);
+    let frame = (
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::INFINITY,
+    );
+    let title = SymbolBounds::spanning(
+        (f64::INFINITY, f64::INFINITY),
+        (f64::INFINITY, f64::INFINITY),
+    );
+    let mut measured = Measurement {
+        frame,
+        ..Default::default()
+    };
+    let property = node
+        .find_all("property")
+        .into_iter()
+        .find(|p| p.get(1).and_then(SexpNode::as_str) == Some("Reference"))
+        .unwrap();
+    let instance = symbol_instance(node).unwrap();
+    let lib_symbol = find_lib_symbol(&lib, &instance).unwrap();
+    let field = (|| {
+        let extent = symbol_field_extent_with_notation(
+            property,
+            &instance,
+            Some(lib_symbol),
+            plot.unit_notation,
+        )?;
+        let Some(extent) = extent else {
+            return Ok(());
+        };
+        plot.default_text_pen()?;
+        plot.overbar(&extent.text)?;
+        measure_text(property, extent, title, &mut measured)
+    })();
+    field?;
+    Ok(measured.bounds.expect("visible reference bounds"))
+}
+
+fn assert_bounds_near(actual: SymbolBounds, expected: [f64; 4]) {
+    let got = [actual.min_x, actual.min_y, actual.max_x, actual.max_y];
+    for (g, e) in got.into_iter().zip(expected) {
+        assert!(
+            (g - e).abs() < 0.005,
+            "got {got:?} vs expected {expected:?}"
+        );
+    }
+}
+
+fn inject_after(text: &str, needle: &str, insert: &str) -> String {
+    assert!(text.contains(needle), "missing {needle:?}");
+    text.replacen(needle, &format!("{needle}{insert}"), 1)
+}
+
+#[tokio::test]
+async fn project_unit_suffix_notation_matches_kicad_svg_oracles() {
+    // KiCad 10.0.9 SVG ink bounds for U1 unit 1 Reference on DNP fixture.
+    let base = read_fixture(DNP);
+    let cases: &[(Value, [f64; 4])] = &[
+        // default: U1A
+        (json!({}), [101.9373, 95.7533, 105.295, 97.1757]),
+        // sep='.', first='1': U1.1
+        (
+            json!({"subpart_id_separator": 46, "subpart_first_id": 49}),
+            [101.9373, 95.7533, 105.8998, 97.1757],
+        ),
+        // sep='-', first='a': U1-a
+        (
+            json!({"subpart_id_separator": 45, "subpart_first_id": 97}),
+            [101.9373, 95.7533, 106.7464, 97.1757],
+        ),
+        // sep=0, first='9' (decimal): U11
+        (
+            json!({"subpart_id_separator": 0, "subpart_first_id": 57}),
+            [101.9373, 95.7533, 105.295, 97.1757],
+        ),
+        // sep=0, first=':' (letter): U1:
+        (
+            json!({"subpart_id_separator": 0, "subpart_first_id": 58}),
+            [101.9373, 95.7533, 104.6902, 97.1757],
+        ),
+        // sep=0, first='z': U1z
+        (
+            json!({"subpart_id_separator": 0, "subpart_first_id": 122}),
+            [101.9373, 95.7533, 105.174, 97.1757],
+        ),
+        // Float truncation toward zero: 46.9 -> '.', 49.9 -> '1' (U1.1)
+        (
+            json!({"subpart_id_separator": 46.9, "subpart_first_id": 49.9}),
+            [101.9373, 95.7533, 105.8998, 97.1757],
+        ),
+        // Float truncation: 126.9 -> '~' (U1~A)
+        (
+            json!({"subpart_id_separator": 126.9, "subpart_first_id": 65}),
+            [101.9373, 95.7533, 106.2021, 97.1757],
+        ),
+        // Float truncation: 122.9 -> 'z' (U1z)
+        (
+            json!({"subpart_id_separator": 0, "subpart_first_id": 122.9}),
+            [101.9373, 95.7533, 105.174, 97.1757],
+        ),
+        // Out-of-range and wrong-type fallbacks -> default U1A
+        (
+            json!({"subpart_id_separator": 127, "subpart_first_id": 65}),
+            [101.9373, 95.7533, 105.295, 97.1757],
+        ),
+        (
+            json!({"subpart_id_separator": 0, "subpart_first_id": 48}),
+            [101.9373, 95.7533, 105.295, 97.1757],
+        ),
+        (
+            json!({"subpart_id_separator": 0, "subpart_first_id": 123}),
+            [101.9373, 95.7533, 105.295, 97.1757],
+        ),
+        (
+            json!({"subpart_id_separator": -1, "subpart_first_id": 65}),
+            [101.9373, 95.7533, 105.295, 97.1757],
+        ),
+        (
+            json!({"subpart_id_separator": ".", "subpart_first_id": 65}),
+            [101.9373, 95.7533, 105.295, 97.1757],
+        ),
+    ];
+    for (settings, expected) in cases {
+        let sheet = Sheet::new(DNP).await;
+        sheet.set_project(settings.clone());
+        assert_complete(&sheet.report().await, 11, true);
+        let got = measure_reference_box(&base, U1_UNIT_1, settings.clone()).unwrap();
+        assert_bounds_near(got, *expected);
+    }
+
+    // Check units 2 and 3 for sep=0, first='z' (U1{, U1|) and show_name yes (Reference: U1.1).
+    let u1_2_z = measure_reference_box(
+        &base,
+        U1_UNIT_2,
+        json!({"subpart_id_separator": 0, "subpart_first_id": 122}),
+    )
+    .unwrap();
+    assert_bounds_near(u1_2_z, [127.3373, 95.5719, 130.3926, 97.6595]);
+    let u1_3_z = measure_reference_box(
+        &base,
+        U1_UNIT_3,
+        json!({"subpart_id_separator": 0, "subpart_first_id": 122}),
+    )
+    .unwrap();
+    assert_bounds_near(u1_3_z, [152.7373, 95.6324, 155.7321, 97.5991]);
+
+    // show_name yes on U1 unit 1 Reference with sep='.' first='1': "Reference: U1.1"
+    let u1_1_start = base
+        .match_indices("(lib_id \"Amplifier_Operational:LM358\")")
+        .map(|(idx, _)| idx)
+        .find(|&idx| base[idx..idx + 200].contains("(unit 1)"))
+        .unwrap();
+    let show_name = format!(
+        "{}{}",
+        &base[..u1_1_start],
+        base[u1_1_start..].replacen("(show_name no)", "(show_name yes)", 1)
+    );
+    let shown = measure_reference_box(
+        &show_name,
+        U1_UNIT_1,
+        json!({"subpart_id_separator": 46, "subpart_first_id": 49}),
+    )
+    .unwrap();
+    assert_bounds_near(shown, [101.9373, 95.7533, 116.8461, 97.1757]);
+}
+
+#[tokio::test]
+async fn custom_unit_name_and_demorgan_records_match_kicad_svg_oracles() {
+    // 1. Committed unmodified layout_library_kicad10/unit-name/metadata.kicad_sch:
+    // LM358_2_1 has (unit_name "Secondary"), placed U1 is unit 1 -> U1A, fits.
+    let meta_sheet = Sheet::new(METADATA_UNIT_NAME).await;
+    assert_complete(&meta_sheet.report().await, 3, true);
+    let meta_source = read_fixture(METADATA_UNIT_NAME);
+    let u1_meta = parse_sexp(&meta_source)
+        .unwrap()
+        .find_all("symbol")
+        .into_iter()
+        .find(|s| s.find_str("lib_id") == Some("Amplifier_Operational:LM358"))
+        .unwrap()
+        .find_str("uuid")
+        .unwrap()
+        .to_string();
+    assert_bounds_near(
+        measure_reference_box(&meta_source, &u1_meta, json!({})).unwrap(),
+        [101.9373, 70.3533, 105.295, 71.7757],
+    );
+
+    // 2. Named unit 2 on DNP fixture: U1Secondary and U1.Secondary; empty "" falls back.
+    let base = read_fixture(DNP);
+    let named = inject_after(
+        &base,
+        "(symbol \"LM358_2_1\"\n",
+        "\t\t\t\t(unit_name \"Secondary\")\n",
+    );
+    let dot_1 = json!({"subpart_id_separator": 46, "subpart_first_id": 49});
+    assert_bounds_near(
+        measure_reference_box(&named, U1_UNIT_2, json!({})).unwrap(),
+        [127.3373, 95.7533, 139.2824, 97.5991],
+    );
+    assert_bounds_near(
+        measure_reference_box(&named, U1_UNIT_2, dot_1.clone()).unwrap(),
+        [127.3373, 95.7533, 139.8872, 97.5991],
+    );
+    // Unit 1 still uses project notation U1.1 when only unit 2 has unit_name.
+    assert_bounds_near(
+        measure_reference_box(&named, U1_UNIT_1, dot_1.clone()).unwrap(),
+        [101.9373, 95.7533, 105.8998, 97.1757],
+    );
+
+    let empty = inject_after(
+        &base,
+        "(symbol \"LM358_2_1\"\n",
+        "\t\t\t\t(unit_name \"\")\n",
+    );
+    assert_bounds_near(
+        measure_reference_box(&empty, U1_UNIT_2, json!({})).unwrap(),
+        [127.3373, 95.7533, 130.7554, 97.1757],
+    );
+    assert_bounds_near(
+        measure_reference_box(&empty, U1_UNIT_2, dot_1).unwrap(),
+        [127.3373, 95.7533, 131.2998, 97.1757],
+    );
+
+    // Duplicate unit_name on the same sub-symbol: last record wins (U1Second).
+    let dup = inject_after(
+        &base,
+        "(symbol \"LM358_2_1\"\n",
+        "\t\t\t\t(unit_name \"First\")\n\t\t\t\t(unit_name \"Second\")\n",
+    );
+    assert_bounds_near(
+        measure_reference_box(&dup, U1_UNIT_2, json!({})).unwrap(),
+        [127.3373, 95.7533, 136.2587, 97.1757],
+    );
+
+    // 1-unit symbol R1 ignores (unit_name "Only").
+    let r_named = inject_after(
+        &base,
+        "(symbol \"R_1_1\"\n",
+        "\t\t\t\t(unit_name \"Only\")\n",
+    );
+    assert_bounds_near(
+        measure_reference_box(&r_named, R1_DNP, json!({})).unwrap(),
+        [52.0653, 49.7257, 53.4877, 51.8134],
+    );
+
+    // 3. De Morgan 74LS00 (U4) in pin_net_names_kicad10.kicad_sch:
+    // last unit_name across matching unit sub-symbols (_1_1, _1_2) wins for both body styles,
+    // and empty "" clears back to U4A.
+    let pin_base = read_fixture(PIN_NET_NAMES);
+    let u4_uuid = "673a1d7d-8ca6-4c10-b190-c249ccde7483";
+    let s1 = inject_after(
+        &pin_base,
+        "(symbol \"74LS00_1_1\"\n",
+        "\t\t\t\t(unit_name \"I\")\n",
+    );
+    let both = inject_after(
+        &s1,
+        "(symbol \"74LS00_1_2\"\n",
+        "\t\t\t\t(unit_name \"Wide\")\n",
+    );
+    let cleared = inject_after(
+        &s1,
+        "(symbol \"74LS00_1_2\"\n",
+        "\t\t\t\t(unit_name \"\")\n",
+    );
+    let u4_idx = both.find("(lib_id \"74xx:74LS00\")").unwrap();
+    let both_bs2 = format!(
+        "{}{}",
+        &both[..u4_idx],
+        both[u4_idx..].replacen("(body_style 1)", "(body_style 2)", 1)
+    );
+    for (label, text, expected) in [
+        ("bs1 _1_1=I", &s1, [239.9537, 157.9229, 242.6461, 159.4057]),
+        (
+            "bs1 _1_1=I _1_2=Wide",
+            &both,
+            [238.1092, 157.9229, 244.5511, 159.4057],
+        ),
+        (
+            "bs2 _1_1=I _1_2=Wide",
+            &both_bs2,
+            [238.1092, 157.9229, 244.5511, 159.4057],
+        ),
+        (
+            "bs1 _1_1=I _1_2=''",
+            &cleared,
+            [239.7118, 157.9229, 243.0695, 159.4057],
+        ),
+    ] {
+        let got = measure_reference_box(text, u4_uuid, json!({})).expect(label);
+        assert_bounds_near(got, expected);
+    }
+}
+
+#[tokio::test]
+async fn custom_unit_suffix_drives_frame_overflow_and_title_block_intrusion() {
+    let dot_1 = json!({"subpart_id_separator": 46, "subpart_first_id": 49});
+
+    // Right-frame overflow: move U1 unit 2 so U1B fits (x_max 278.7554) while U1.Secondary
+    // crosses the right frame at x = 285.0022 (x_max 287.8872, overflow 2.8850 mm).
+    let right = Sheet::new(DNP).await;
+    let moved = right
+        .setup(
+            "move_region",
+            json!({
+                "include": "all", "x1": 118, "y1": 94, "x2": 136, "y2": 109,
+                "dx": 148.0, "dy": 0.0
+            }),
+        )
+        .await;
+    assert_eq!(moved["moved"], json!(["U1"]));
+    assert_complete(&right.report().await, 11, true);
+
+    let right_source = fs::read_to_string(&right.path).unwrap();
+    let named_right = inject_after(
+        &right_source,
+        "(symbol \"LM358_2_1\"\n",
+        "\t\t\t\t(unit_name \"Secondary\")\n",
+    );
+    fs::write(&right.path, named_right).unwrap();
+    right.set_project(dot_1.clone());
+    let body = right.report().await;
+    assert_complete(&body, 11, false);
+    let rows = body["findings"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{body}");
+    assert_eq!(rows[0]["uuid"], U1_UNIT_2, "{body}");
+    assert_eq!(rows[0]["title_block_intrusion"], false, "{body}");
+    near(&rows[0]["frame_overflow_mm"]["right"], 2.8850);
+
+    // Title-block intrusion: move U1 unit 2 so U1B stays left of x = 177.0022
+    // (x_max 171.7554), while U1.Secondary reaches (180.8872, 167.5991).
+    let title = Sheet::new(DNP).await;
+    let moved = title
+        .setup(
+            "move_region",
+            json!({
+                "include": "all", "x1": 118, "y1": 94, "x2": 136, "y2": 109,
+                "dx": 41.0, "dy": 70.0
+            }),
+        )
+        .await;
+    assert_eq!(moved["moved"], json!(["U1"]));
+    assert_complete(&title.report().await, 11, true);
+
+    let title_source = fs::read_to_string(&title.path).unwrap();
+    let named_title = inject_after(
+        &title_source,
+        "(symbol \"LM358_2_1\"\n",
+        "\t\t\t\t(unit_name \"Secondary\")\n",
+    );
+    fs::write(&title.path, named_title).unwrap();
+    title.set_project(dot_1);
+    let body = title.report().await;
+    assert_complete(&body, 11, false);
+    let rows = body["findings"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{body}");
+    assert_eq!(rows[0]["uuid"], U1_UNIT_2, "{body}");
+    assert_eq!(rows[0]["title_block_intrusion"], true, "{body}");
+    assert_eq!(
+        rows[0]["frame_overflow_mm"],
+        json!({"left": 0.0, "top": 0.0, "right": 0.0, "bottom": 0.0}),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn unit_suffix_overbar_and_refusals_are_checked() {
+    let base = read_fixture(DNP);
+
+    // Both (unit_name "~{OPA}") and sep='~' (126) + (unit_name "{OPA}") plot U1~{OPA}
+    // with raised overbar bounds (101.9373, 95.4008, 107.8955, 97.1757).
+    let overbar_name = inject_after(
+        &base,
+        "(symbol \"LM358_1_1\"\n",
+        "\t\t\t\t(unit_name \"~{OPA}\")\n",
+    );
+    let overbar_sep = inject_after(
+        &base,
+        "(symbol \"LM358_1_1\"\n",
+        "\t\t\t\t(unit_name \"{OPA}\")\n",
+    );
+    for (text, settings) in [
+        (&overbar_name, json!({})),
+        (
+            &overbar_sep,
+            json!({"subpart_id_separator": 126, "subpart_first_id": 65}),
+        ),
+    ] {
+        assert_bounds_near(
+            measure_reference_box(text, U1_UNIT_1, settings.clone()).unwrap(),
+            [101.9373, 95.4008, 107.8955, 97.1757],
+        );
+        let sheet = Sheet::new(DNP).await;
+        fs::write(&sheet.path, text).unwrap();
+        let mut s = settings;
+        s["drawing"] = json!({"overbar_offset_ratio": 1.5});
+        sheet.set_project(s);
+        let body = sheet.report().await;
+        assert_eq!(body["fits"], Value::Null, "{body}");
+        assert!(
+            body["unmeasured"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["uuid"] == U1_UNIT_1
+                    && row["reason"] == "project_overbar_offset_not_measured"),
+            "{body}"
+        );
+    }
+
+    // Control-char separator -> unsupported_glyph.
+    let ctrl = Sheet::new(DNP).await;
+    ctrl.set_project(json!({"subpart_id_separator": 1, "subpart_first_id": 65}));
+    let body = ctrl.report().await;
+    assert_eq!(body["fits"], Value::Null, "{body}");
+    assert!(
+        body["unmeasured"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["uuid"] == U1_UNIT_1 && row["reason"] == "unsupported_glyph"),
+        "{body}"
+    );
+
+    // Overflowing first_id='z' at unit 26 -> '\u{93}' -> unsupported_glyph.
+    assert!(base.contains("(symbol \"LM358_3_1\""));
+    let lib_u26 = base.replacen(
+        "(symbol \"LM358_3_1\"",
+        "(symbol \"LM358_26_1\")\n\t\t\t(symbol \"LM358_3_1\"",
+        1,
+    );
+    let u1_1_start = lib_u26
+        .match_indices("(lib_id \"Amplifier_Operational:LM358\")")
+        .map(|(idx, _)| idx)
+        .find(|&idx| lib_u26[idx..idx + 200].contains("(unit 1)"))
+        .unwrap();
+    let u1_1_end = lib_u26[u1_1_start + 1..]
+        .find("\n\t(symbol\n")
+        .map_or(lib_u26.len(), |offset| u1_1_start + 1 + offset);
+    let u1_26 = format!(
+        "{}{}{}",
+        &lib_u26[..u1_1_start],
+        lib_u26[u1_1_start..u1_1_end].replace("(unit 1)", "(unit 26)"),
+        &lib_u26[u1_1_end..],
+    );
+    assert_eq!(
+        measure_reference_box(
+            &u1_26,
+            U1_UNIT_1,
+            json!({"subpart_id_separator": 0, "subpart_first_id": 122})
+        ),
+        Err("unsupported_glyph")
+    );
+
+    // Multiline and variable unit names.
+    for (unit_name, expected) in [
+        ("A\\nB", "unsupported_multiline_text"),
+        ("${TITLE}", "unresolved_text_variable"),
+        ("@{TITLE}", "unresolved_text_variable"),
+    ] {
+        let text = inject_after(
+            &base,
+            "(symbol \"LM358_2_1\"\n",
+            &format!("\t\t\t\t(unit_name \"{unit_name}\")\n"),
+        );
+        let sheet = Sheet::new(DNP).await;
+        fs::write(&sheet.path, &text).unwrap();
+        let body = sheet.report().await;
+        assert_eq!(body["fits"], Value::Null, "{unit_name}: {body}");
+        assert!(
+            body["unmeasured"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["uuid"] == U1_UNIT_2 && row["reason"] == expected),
+            "{unit_name}: {body}"
+        );
+    }
+
+    // Parent-level and malformed unit_name records stay symbol_unit_suffix_not_measured.
+    let parent = inject_after(
+        &base,
+        "(symbol \"Amplifier_Operational:LM358\"\n",
+        "\t\t\t(unit_name \"Parent\")\n",
+    );
+    let malformed_records = [
+        ("parent", parent),
+        (
+            "missing value",
+            inject_after(&base, "(symbol \"LM358_2_1\"\n", "\t\t\t\t(unit_name)\n"),
+        ),
+        (
+            "non-string",
+            inject_after(
+                &base,
+                "(symbol \"LM358_2_1\"\n",
+                "\t\t\t\t(unit_name 123)\n",
+            ),
+        ),
+        (
+            "extra token",
+            inject_after(
+                &base,
+                "(symbol \"LM358_2_1\"\n",
+                "\t\t\t\t(unit_name \"A\" \"extra\")\n",
+            ),
+        ),
+    ];
+    for (label, text) in &malformed_records {
+        let sheet = Sheet::new(DNP).await;
+        fs::write(&sheet.path, text).unwrap();
+        let body = sheet.report().await;
+        assert_eq!(body["fits"], Value::Null, "{label}: {body}");
+        assert!(
+            body["unmeasured"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["uuid"] == U1_UNIT_2
+                    && row["reason"] == "symbol_unit_suffix_not_measured"),
+            "{label}: {body}"
+        );
+    }
+
+    // Non-default line thickness gates custom unit suffixes as project_text_pen_not_measured.
+    let pen = Sheet::new(DNP).await;
+    fs::write(
+        &pen.path,
+        inject_after(
+            &base,
+            "(symbol \"LM358_2_1\"\n",
+            "\t\t\t\t(unit_name \"Secondary\")\n",
+        ),
+    )
+    .unwrap();
+    pen.set_project(json!({
+        "drawing": {"default_line_thickness": 8.0},
+        "subpart_id_separator": 46,
+        "subpart_first_id": 49
+    }));
+    let body = pen.report().await;
+    assert_eq!(body["fits"], Value::Null, "{body}");
+    assert!(
+        body["unmeasured"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["uuid"] == U1_UNIT_2 && row["reason"] == "project_text_pen_not_measured"),
+        "{body}"
+    );
+
+    // SheetBounds (preview_block_order) also refuses malformed unit_name.
+    let bad_tree = parse_sexp(&malformed_records[3].1).unwrap();
+    let bad_path = pen.path.clone();
+    fs::write(&bad_path, &malformed_records[3].1).unwrap();
+    let lib = bad_tree.find("lib_symbols").unwrap().find_all("symbol");
+    let u1_2 = bad_tree
+        .find_all("symbol")
+        .into_iter()
+        .find(|s| s.find_str("uuid") == Some(U1_UNIT_2))
+        .unwrap();
+    let page = SheetBounds::new(&bad_path, &bad_tree).unwrap();
+    assert_eq!(
+        page.item(u1_2, &lib).unwrap_err(),
+        "symbol_unit_suffix_not_measured"
+    );
+
+    // Positive SheetBounds::item check on metadata.kicad_sch (no DNP flag):
+    // naming unit 1 "Secondary" with sep='.' first='1' widens bounds.max_x
+    // from the pin tip (109.2962 mm) out to U1.Secondary (114.4872 mm).
+    let meta = Sheet::new(METADATA_UNIT_NAME).await;
+    let meta_base = fs::read_to_string(&meta.path).unwrap();
+    let (_, meta_tree) = read_schematic(&meta.path).unwrap();
+    let meta_lib = meta_tree.find("lib_symbols").unwrap().find_all("symbol");
+    let meta_u1 = meta_tree
+        .find_all("symbol")
+        .into_iter()
+        .find(|s| s.find_str("lib_id") == Some("Amplifier_Operational:LM358"))
+        .unwrap();
+    let default_bounds = SheetBounds::new(&meta.path, &meta_tree)
+        .unwrap()
+        .item(meta_u1, &meta_lib)
+        .unwrap()
+        .unwrap();
+    let named_meta = inject_after(
+        &meta_base,
+        "(symbol \"LM358_1_1\"\n",
+        "\t\t\t\t(unit_name \"Secondary\")\n",
+    );
+    fs::write(&meta.path, named_meta).unwrap();
+    meta.set_project(json!({"subpart_id_separator": 46, "subpart_first_id": 49}));
+    let (_, named_tree) = read_schematic(&meta.path).unwrap();
+    let named_lib = named_tree.find("lib_symbols").unwrap().find_all("symbol");
+    let named_u1 = named_tree
+        .find_all("symbol")
+        .into_iter()
+        .find(|s| s.find_str("lib_id") == Some("Amplifier_Operational:LM358"))
+        .unwrap();
+    let named_bounds = SheetBounds::new(&meta.path, &named_tree)
+        .unwrap()
+        .item(named_u1, &named_lib)
+        .unwrap()
+        .unwrap();
+    assert!(
+        named_bounds.max_x > default_bounds.max_x + 5.0,
+        "expected widened bounds: default={default_bounds:?} named={named_bounds:?}"
+    );
+    assert!(
+        (named_bounds.max_x - 114.4872).abs() < 0.005,
+        "named={named_bounds:?}"
+    );
+
+    // A malformed unit_name on unit 2 does not refuse unit 1.
+    let unit2_bad = inject_after(
+        &base,
+        "(symbol \"LM358_2_1\"\n",
+        "\t\t\t\t(unit_name 123)\n",
+    );
+    assert_bounds_near(
+        measure_reference_box(&unit2_bad, U1_UNIT_1, json!({})).unwrap(),
+        [101.9373, 95.7533, 105.295, 97.1757],
+    );
+
+    // unit_notation edge cases: -0.0, -0.9, u64::MAX, 1e10, 46.0, null, bool, non-object schematic.
+    let def = UnitNotation::default();
+    for (project, expected) in [
+        (
+            json!({"schematic": {"subpart_id_separator": -0.0, "subpart_first_id": -0.9}}),
+            def,
+        ),
+        (
+            json!({"schematic": {"subpart_id_separator": u64::MAX, "subpart_first_id": 1e10}}),
+            def,
+        ),
+        (
+            json!({"schematic": {"subpart_id_separator": 46.0, "subpart_first_id": 49.0}}),
+            UnitNotation::new(46, 49),
+        ),
+        (
+            json!({"schematic": {"subpart_id_separator": null, "subpart_first_id": true}}),
+            def,
+        ),
+        (json!({"schematic": "bad"}), def),
+    ] {
+        assert_eq!(
+            unit_notation(project.as_object().unwrap()),
+            expected,
+            "{project}"
+        );
+    }
 }

@@ -963,6 +963,26 @@ pub fn symbol_field_extent(
     instance: &crate::schematic::SymbolInstance,
     lib_symbol: Option<&SexpNode>,
 ) -> Result<Option<TextExtent>, &'static str> {
+    symbol_field_extent_inner(property, instance, lib_symbol, None)
+}
+
+/// Like [`symbol_field_extent`], formatting multi-unit `Reference` suffixes
+/// with `notation` and the library symbol's `(unit_name ...)` records.
+pub fn symbol_field_extent_with_notation(
+    property: &SexpNode,
+    instance: &crate::schematic::SymbolInstance,
+    lib_symbol: Option<&SexpNode>,
+    notation: UnitNotation,
+) -> Result<Option<TextExtent>, &'static str> {
+    symbol_field_extent_inner(property, instance, lib_symbol, Some(notation))
+}
+
+fn symbol_field_extent_inner(
+    property: &SexpNode,
+    instance: &crate::schematic::SymbolInstance,
+    lib_symbol: Option<&SexpNode>,
+    notation: Option<UnitNotation>,
+) -> Result<Option<TextExtent>, &'static str> {
     if symbol_field_is_hidden(property) {
         return Ok(None);
     }
@@ -980,8 +1000,13 @@ pub fn symbol_field_extent(
     }
     let at = parse_at(property).ok_or("invalid_field_position")?;
     let mut text = unescape(value);
-    if name == "Reference" && lib_symbol.is_some_and(|s| unit_count(s) > 1) {
-        text.push_str(&unit_letters(instance.unit));
+    if name == "Reference"
+        && let Some(lib) = lib_symbol.filter(|s| unit_count(s) > 1)
+    {
+        match notation {
+            Some(notation) => text.push_str(&notation.unit_suffix(lib, instance.unit)?),
+            None => text.push_str(&unit_letters(instance.unit)),
+        }
     }
     if shows_name {
         text = format!("{name}: {text}");
@@ -1838,6 +1863,104 @@ fn unit_letters(unit: u32) -> String {
     letters.iter().rev().collect()
 }
 
+/// How KiCad formats a multi-unit reference suffix from
+/// `schematic.subpart_id_separator` and `schematic.subpart_first_id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitNotation {
+    pub separator: u32,
+    pub first_id: u32,
+}
+
+impl Default for UnitNotation {
+    fn default() -> Self {
+        Self {
+            separator: 0,
+            first_id: u32::from('A'),
+        }
+    }
+}
+
+impl UnitNotation {
+    /// Normalize `separator` and `first_id` to KiCad's accepted ranges,
+    /// falling back to defaults when out of range.
+    pub fn new(separator: u32, first_id: u32) -> Self {
+        let default = Self::default();
+        Self {
+            separator: if (0..=126).contains(&separator) {
+                separator
+            } else {
+                default.separator
+            },
+            first_id: if (u32::from('1')..=u32::from('z')).contains(&first_id) {
+                first_id
+            } else {
+                default.first_id
+            },
+        }
+    }
+
+    /// Format the suffix appended to a multi-unit symbol's reference, using
+    /// the last `(unit_name ...)` record across matching sub-symbols for `unit`
+    /// when non-empty, or `self` otherwise.
+    pub fn unit_suffix(self, lib_symbol: &SexpNode, unit: u32) -> Result<String, &'static str> {
+        if unit < 1 {
+            return Ok(String::new());
+        }
+        if lib_symbol.find("unit_name").is_some() {
+            return Err("symbol_unit_suffix_not_measured");
+        }
+        let mut display_name = None;
+        for sub in lib_symbol.find_all("symbol") {
+            let matches_unit = sub
+                .get(1)
+                .and_then(SexpNode::as_str)
+                .and_then(crate::schematic::parse_subsymbol_unit)
+                == Some(unit);
+            if !matches_unit {
+                continue;
+            }
+            for record in sub.find_all("unit_name") {
+                let Some(name) = record.children().and_then(|c| match c {
+                    [_, SexpNode::Str(name)] => Some(name.as_str()),
+                    _ => None,
+                }) else {
+                    return Err("symbol_unit_suffix_not_measured");
+                };
+                display_name = (!name.is_empty()).then_some(name);
+            }
+        }
+        let notation = Self::new(self.separator, self.first_id);
+        let mut suffix = String::new();
+        if notation.separator != 0
+            && let Some(sep) = char::from_u32(notation.separator)
+        {
+            suffix.push(sep);
+        }
+        match display_name {
+            Some(name) => suffix.push_str(name),
+            None if (u32::from('1')..=u32::from('9')).contains(&notation.first_id) => {
+                suffix.push_str(&unit.to_string());
+            }
+            None => {
+                let mut letters = Vec::new();
+                let mut rest = unit;
+                loop {
+                    let digit = (rest - 1) % 26;
+                    if let Some(ch) = char::from_u32(notation.first_id + digit) {
+                        letters.push(ch);
+                    }
+                    rest = (rest - digit) / 26;
+                    if rest == 0 {
+                        break;
+                    }
+                }
+                suffix.extend(letters.into_iter().rev());
+            }
+        }
+        Ok(suffix)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2356,6 +2479,115 @@ mod tests {
                 library_text_bounds(&node, t0),
                 Err("unsupported_markup"),
                 "{marked}"
+            );
+        }
+    }
+
+    #[test]
+    fn unit_notation_formats_units_and_validates_unit_names() {
+        let lib = parse_sexp(
+            r#"(symbol "Demo:Quad"
+                (symbol "Quad_1_1")
+                (symbol "Quad_2_1")
+            )"#,
+        )
+        .unwrap();
+        type NotationCase = (u32, u32, &'static [(u32, &'static str)]);
+        let cases: &[NotationCase] = &[
+            (
+                0,
+                u32::from('A'),
+                &[
+                    (1, "A"),
+                    (2, "B"),
+                    (26, "Z"),
+                    (27, "AA"),
+                    (52, "AZ"),
+                    (53, "BA"),
+                ],
+            ),
+            (
+                u32::from('-'),
+                u32::from('a'),
+                &[
+                    (1, "-a"),
+                    (2, "-b"),
+                    (26, "-z"),
+                    (27, "-aa"),
+                    (52, "-az"),
+                    (53, "-ba"),
+                ],
+            ),
+            (
+                0,
+                u32::from('B'),
+                &[(1, "B"), (2, "C"), (26, "["), (27, "BB"), (53, "CB")],
+            ),
+            (
+                u32::from('.'),
+                u32::from('1'),
+                &[(1, ".1"), (2, ".2"), (26, ".26"), (27, ".27"), (53, ".53")],
+            ),
+            (
+                0,
+                u32::from('9'),
+                &[(1, "1"), (2, "2"), (26, "26"), (27, "27"), (53, "53")],
+            ),
+            (
+                0,
+                u32::from(':'),
+                &[(1, ":"), (2, ";"), (27, "::"), (53, ";:")],
+            ),
+            (
+                0,
+                u32::from('z'),
+                &[(1, "z"), (2, "{"), (26, "\u{93}"), (27, "zz"), (53, "{z")],
+            ),
+            // Out-of-range settings fall back to defaults.
+            (127, u32::from('0'), &[(1, "A"), (2, "B")]),
+            (0, 123, &[(1, "A"), (2, "B")]),
+        ];
+        for &(sep, first_id, expected) in cases {
+            let notation = UnitNotation::new(sep, first_id);
+            for &(unit, suffix) in expected {
+                assert_eq!(
+                    notation.unit_suffix(&lib, unit).unwrap(),
+                    suffix,
+                    "sep={sep} first_id={first_id} unit={unit}"
+                );
+            }
+            assert_eq!(notation.unit_suffix(&lib, 0).unwrap(), "");
+        }
+
+        // Last matching unit_name wins across sub-symbols (_1_0, _1_1, _1_2);
+        // empty clears back to notation.
+        let named = parse_sexp(
+            r#"(symbol "Demo:Dual"
+                (symbol "Dual_1_0" (unit_name "Common"))
+                (symbol "Dual_1_1" (unit_name "First"))
+                (symbol "Dual_1_2" (unit_name "Second"))
+                (symbol "Dual_2_1" (unit_name "Alpha") (unit_name ""))
+                (symbol "Dual_3_0" (unit_name "OnlyCommon"))
+            )"#,
+        )
+        .unwrap();
+        let dot_1 = UnitNotation::new(u32::from('.'), u32::from('1'));
+        assert_eq!(dot_1.unit_suffix(&named, 1).unwrap(), ".Second");
+        assert_eq!(dot_1.unit_suffix(&named, 2).unwrap(), ".2");
+        assert_eq!(dot_1.unit_suffix(&named, 3).unwrap(), ".OnlyCommon");
+
+        // Parent-level and malformed unit_name records are refused.
+        for bad in [
+            r#"(symbol "Demo:Bad" (unit_name "Parent") (symbol "Bad_1_1"))"#,
+            r#"(symbol "Demo:Bad" (symbol "Bad_1_1" (unit_name)))"#,
+            r#"(symbol "Demo:Bad" (symbol "Bad_1_1" (unit_name 123)))"#,
+            r#"(symbol "Demo:Bad" (symbol "Bad_1_1" (unit_name "A" "extra")))"#,
+        ] {
+            let tree = parse_sexp(bad).unwrap();
+            assert_eq!(
+                UnitNotation::default().unit_suffix(&tree, 1),
+                Err("symbol_unit_suffix_not_measured"),
+                "{bad}"
             );
         }
     }
