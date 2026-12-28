@@ -16,9 +16,9 @@ child with no records to remove is not in the transaction, so an open child does
 not block the delete. Before, the call succeeded. Close the child in KiCad and
 retry.
 
-A child file outside the deleted sheet's parent folder is not changed, so its
-record stays in place. The delete still succeeds.
+A child file outside the deleted sheet's parent folder, or a child file that is a
+symlink, is not changed, so its record stays in place. The delete still succeeds.
 
-If a child file that no placement remains for cannot be read or patched, the
-call fails and nothing is written. Before, the record was left in place and the
-delete succeeded.
+If a child file that loads, and that no placement remains for, cannot be read
+again or patched, the call fails and nothing is written. Before, the record was
+left in place and the delete succeeded.

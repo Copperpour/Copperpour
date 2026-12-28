@@ -454,6 +454,52 @@ async fn deleting_one_placement_of_a_child_outside_the_folder_still_succeeds() {
     assert_eq!(body["unlinked_symbol_instances"], json!(0));
 }
 
+/// The child sits inside `proj/` as a symlink to a file elsewhere. A symlink
+/// cannot be a transaction target, so the child is left alone and the delete
+/// still succeeds, as for a child outside the folder.
+#[cfg(unix)]
+#[tokio::test]
+async fn deleting_the_only_placement_of_a_symlinked_child_still_succeeds() {
+    let (tmp, _root) = project();
+    let proj = tmp.path().join("proj");
+    let real = tmp.path().join("real");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    for name in [
+        "demo.kicad_sch",
+        "demo.kicad_pro",
+        "shared.kicad_sch",
+        "mid.kicad_sch",
+        "leaf.kicad_sch",
+    ] {
+        std::fs::rename(tmp.path().join(name), proj.join(name)).unwrap();
+    }
+    let target = real.join("child.kicad_sch");
+    std::fs::rename(tmp.path().join("child.kicad_sch"), &target).unwrap();
+    let link = proj.join("child.kicad_sch");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let root = proj.join("demo.kicad_sch");
+    let before = std::fs::read(&target).unwrap();
+
+    let (failed, body) = served(
+        "delete_sheet",
+        json!({"schematic": root.display().to_string(), "sheet_name": "Child"}),
+    )
+    .await;
+    assert!(!failed, "{body}");
+
+    assert!(
+        cse::Schematic::load(&root)
+            .unwrap()
+            .sheets
+            .by_name("Child")
+            .is_none()
+    );
+    // The symlink's target is not written, and the record stays there.
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+    assert_eq!(body["unlinked_symbol_instances"], json!(0));
+}
+
 #[tokio::test]
 async fn deleting_the_only_placement_drops_its_record_from_the_file() {
     let (tmp, root) = project();

@@ -1129,7 +1129,7 @@ pub(super) struct ChildUnlink {
 /// written, so the record is never left behind silently.
 /// The transaction's journal root is the parent's folder, so a file outside
 /// it cannot join the transaction: such a file keeps its record, and the
-/// delete still goes through.
+/// delete still goes through. A symlink is skipped for the same reason.
 pub(super) fn remaining_child_links(
     parent_path: &Path,
     parent_uuid: &str,
@@ -1157,6 +1157,11 @@ pub(super) fn remaining_child_links(
     let mut unlinks = Vec::new();
     for (file, _) in files_below(child_path).found {
         if !inside_journal_root(&file) {
+            continue;
+        }
+        // A symlink cannot be a transaction target, so it is left alone, as a
+        // file outside the journal root is.
+        if std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.file_type().is_symlink()) {
             continue;
         }
         let Some(live) = located.live_paths_of(&file) else {
