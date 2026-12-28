@@ -5,6 +5,7 @@
 //! export, route, compare the plan's per-net figures with these, then apply
 //! the session or put the old copper back.
 
+use super::pcb_copper_apply::is_arc;
 use super::pcb_routing_items::{
     Item, Picked, Refusal, Selected, blocked, board_snapshot, parse_mode, parse_picked, read_first,
     read_inside, revision, select, selection_properties, serve, stale,
@@ -41,10 +42,11 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          are named. Dry run by default; apply requires its expected_plan_revision, and a board \
          changed since the dry run is stale_target. The response gives, per net, the deleted \
          copper (track count and length per layer, arc count, via count) and `restore_plan`, \
-         the deleted tracks and vias in `apply_copper`'s argument shape, so a rejected re-route \
-         can put them back (without lock state: re-lock with set_routing_lock); what \
-         `apply_copper` cannot recreate (arcs, copper on no net, vias without a padstack, of \
-         unknown type or whose copper differs by layer) is listed in `not_restorable`. \
+         the deleted tracks, arcs and vias in `apply_copper`'s argument shape, so a rejected \
+         re-route can put them back (without lock state: re-lock with set_routing_lock); what \
+         `apply_copper` cannot recreate (copper on no net, arcs whose three points lie in line, \
+         vias without a padstack, of unknown type or whose copper differs by layer) is listed in \
+         `not_restorable`. \
          `deleted_uuids` and `not_restorable` list the first `limit` items each, \
          `changed_count` and `not_restorable_count` all of them. After \
          the commit every deleted UUID is read back as absent; an unconfirmed outcome is \
@@ -140,8 +142,8 @@ fn round3(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
 }
 
-/// Per-net figures of `items`, and the plan that recreates the tracks and
-/// vias with `apply_copper`, plus the arcs it cannot.
+/// Per-net figures of `items`, the plan that recreates them with
+/// `apply_copper`, and the UUIDs of those it cannot.
 fn summarize(items: &BTreeMap<String, Item>) -> (Value, Value, Vec<String>) {
     #[derive(Default)]
     struct Net {
@@ -152,6 +154,7 @@ fn summarize(items: &BTreeMap<String, Item>) -> (Value, Value, Vec<String>) {
     }
     let mut nets: BTreeMap<String, Net> = BTreeMap::new();
     let mut tracks = Vec::new();
+    let mut arcs = Vec::new();
     let mut vias = Vec::new();
     let mut not_restorable = Vec::new();
     for (id, item) in items {
@@ -177,11 +180,24 @@ fn summarize(items: &BTreeMap<String, Item>) -> (Value, Value, Vec<String>) {
                 }));
             }
             Item::Arc(arc) => {
+                let (start, mid, end) = (mm(arc.start), mm(arc.mid), mm(arc.end));
                 let name = layer(arc.layer);
                 net.arcs += 1;
-                *net.length.entry(name).or_default() +=
-                    arc_length(mm(arc.start), mm(arc.mid), mm(arc.end));
-                not_restorable.push(id.clone());
+                *net.length.entry(name.clone()).or_default() += arc_length(start, mid, end);
+                let nm = |point: Option<Vector2>| point.map_or((0, 0), |p| (p.x_nm, p.y_nm));
+                // As for a track; apply_copper also refuses three points in line.
+                if item.net().is_empty() || !is_arc(nm(arc.start), nm(arc.mid), nm(arc.end)) {
+                    not_restorable.push(id.clone());
+                    continue;
+                }
+                arcs.push(json!({
+                    "start": {"x": start.0, "y": start.1},
+                    "mid": {"x": mid.0, "y": mid.1},
+                    "end": {"x": end.0, "y": end.1},
+                    "layer": name,
+                    "net": item.net(),
+                    "width": nm_to_mm(arc.width.map_or(0, |width| width.value_nm)),
+                }));
             }
             Item::Via(via) => {
                 net.vias += 1;
@@ -270,7 +286,7 @@ fn summarize(items: &BTreeMap<String, Item>) -> (Value, Value, Vec<String>) {
         .collect::<BTreeMap<_, _>>();
     (
         json!(per_net),
-        json!({"tracks": tracks, "vias": vias}),
+        json!({"tracks": tracks, "arcs": arcs, "vias": vias}),
         not_restorable,
     )
 }
