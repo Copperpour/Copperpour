@@ -498,6 +498,7 @@ async fn handle_audit_connections_file(
             "audit": "connections",
             "pulled_up_global_nets": global_names(&pulls.up),
             "pulled_down_global_nets": global_names(&pulls.down),
+            "global_net_aliases": graph.global_net_aliases(),
             "findings": findings_json,
             "summary": format!("{} connection issues found.", findings.len())
         }))
@@ -507,15 +508,31 @@ async fn handle_audit_connections_file(
 
 /// Drops each finding on a global net that any sheet pulls up, or for a reset
 /// pin down: such a net is one across the design, so its resistor may be drawn
-/// on another sheet.
+/// on another sheet, and that sheet may call the net by another global name.
 fn drop_findings_pulled_on_any_sheet(findings: &mut Vec<Value>, bodies: &[Value]) {
-    let listed = |key: &str| -> HashSet<&str> {
+    let rows = |key: &'static str| {
         bodies
             .iter()
-            .filter_map(|body| body[key].as_array())
+            .filter_map(move |body| body[key].as_array())
             .flatten()
-            .filter_map(Value::as_str)
-            .collect()
+    };
+    // A sheet with two global names on one net makes them one net on every sheet.
+    let aliases: Vec<(&str, &str)> = rows("global_net_aliases")
+        .filter_map(|pair| Some((pair[0].as_str()?, pair[1].as_str()?)))
+        .collect();
+    let listed = |key: &'static str| -> HashSet<&str> {
+        let mut names: HashSet<&str> = rows(key).filter_map(Value::as_str).collect();
+        loop {
+            let known = names.len();
+            for &(name, alias) in &aliases {
+                if names.contains(name) || names.contains(alias) {
+                    names.extend([name, alias]);
+                }
+            }
+            if names.len() == known {
+                return names;
+            }
+        }
     };
     let up = listed("pulled_up_global_nets");
     let down = listed("pulled_down_global_nets");
@@ -2444,6 +2461,21 @@ mod review_completion_tests {
                 .iter()
                 .any(|finding| finding["source"] == child.display().to_string())
         );
+    }
+
+    /// One sheet pulls `C` up, a second also calls it `B`, and a third calls
+    /// `B` also `A`.
+    #[test]
+    fn a_pulled_net_is_followed_through_its_global_names() {
+        let finding = |net| json!({"check": I2C_PULL_UP, "net": net, "global_net": true});
+        let mut findings = vec![finding("A"), finding("D")];
+        let bodies = [
+            json!({"global_net_aliases": [["A", "B"]]}),
+            json!({"global_net_aliases": [["B", "C"]]}),
+            json!({"pulled_up_global_nets": ["C"]}),
+        ];
+        drop_findings_pulled_on_any_sheet(&mut findings, &bodies);
+        assert_eq!(findings, [finding("D")]);
     }
 
     #[test]
