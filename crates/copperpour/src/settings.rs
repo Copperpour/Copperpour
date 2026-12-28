@@ -1,7 +1,10 @@
 pub(crate) mod backup;
+#[cfg(feature = "jlcpcb")]
+mod catalog;
 pub(crate) mod client_setup;
 mod detected;
 
+use crate::config::{Config, ConfigLoadError};
 use anyhow::{Context, Result, bail};
 use axum::{
     Json, Router,
@@ -15,7 +18,7 @@ use axum::{
 };
 use copperpour_sexp::writer::{new_uuid, write_atomic_if_unchanged, write_new_atomic_verified};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{Map, Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -58,6 +61,8 @@ struct Session {
     /// No `--config`: these are the settings the backup is for.
     backed_up: bool,
     restored: bool,
+    #[cfg(feature = "jlcpcb")]
+    catalog: Arc<catalog::Download>,
 }
 
 struct ClientGuard {
@@ -146,7 +151,11 @@ pub async fn run(args: &[String]) -> Result<()> {
         closed: closed.clone(),
         backed_up,
         restored,
+        #[cfg(feature = "jlcpcb")]
+        catalog: Arc::default(),
     };
+    #[cfg(feature = "jlcpcb")]
+    let catalog = session.catalog.clone();
     let url = format!("http://{}/#{}", session.host, session.token);
     if no_browser {
         // The user explicitly requested the session URL for manual opening.
@@ -177,6 +186,9 @@ pub async fn run(args: &[String]) -> Result<()> {
             result
         }
     };
+    // The page that showed the download is gone. What it left is removed before the program ends.
+    #[cfg(feature = "jlcpcb")]
+    catalog.stop();
     match result {
         Ok(result) => result?,
         Err(_) => eprintln!("Copperpour Settings session expired."),
@@ -235,7 +247,15 @@ async fn open_browser(url: &str) -> Result<()> {
 }
 
 fn router(session: Session) -> Router {
-    Router::new()
+    let router = Router::new();
+    #[cfg(feature = "jlcpcb")]
+    let router = router
+        .route("/catalog", get(catalog::progress).delete(catalog::remove))
+        .route(
+            "/catalog/download",
+            post(catalog::start).delete(catalog::cancel),
+        );
+    router
         .route(
             "/",
             get(|| async {
@@ -267,6 +287,8 @@ fn router(session: Session) -> Router {
         .route("/detected", get(detected))
         .route("/client-setup", get(client_setup_status))
         .route("/client-setup/{client}/mcp", post(install_client_mcp))
+        .route("/client-setup/{client}/reconnect", post(reconnect_client))
+        .route("/client-setup/{client}/disconnect", post(disconnect_client))
         .route(
             "/client-setup/{client}/guidance",
             post(update_client_guidance),
@@ -339,11 +361,73 @@ fn read(path: &Path) -> SettingsResult<Option<String>> {
 }
 
 /// The saved settings as a server would read them, or the defaults without a file.
-fn load_config(path: &Path) -> Result<crate::config::Config> {
-    if path.exists() {
-        Ok(crate::config::Config::load_from(path)?)
-    } else {
-        Ok(crate::config::Config::default())
+fn load_config(path: &Path) -> SettingsResult<Config> {
+    if !path.exists() {
+        return Ok(Config::default());
+    }
+    let error = match Config::load_from(path) {
+        Ok(config) => return Ok(config),
+        Err(error) => error,
+    };
+    // This error can quote a value, which may be secret, so it is not passed on.
+    let reason = match error {
+        ConfigLoadError::MalformedJson { .. } => {
+            wrong_settings(&fs::read_to_string(path).map_err(file_error)?)
+        }
+        ConfigLoadError::InvalidSetting { .. } => {
+            "startup_tools contains a name that is not a tool or toolset".to_owned()
+        }
+        error => return Err(file_error(error)),
+    };
+    let what_to_do = format!("Edit {}, then reload this page.", path.display());
+    Err((
+        StatusCode::UNPROCESSABLE_ENTITY,
+        format!("{reason}. {what_to_do}"),
+    ))
+}
+
+/// Which settings Copperpour cannot use and what they must be, without their values.
+fn wrong_settings(source: &str) -> String {
+    let settings: Map<String, Value> = match serde_json::from_str(source) {
+        Ok(settings) => settings,
+        Err(error) if error.is_data() => {
+            return "The file must be a group of settings in braces".to_owned();
+        }
+        Err(error) => return format!("The file is not valid JSON at line {}", error.line()),
+    };
+    let defaults = json!(Config::default());
+    let fits = |settings: Value| serde_json::from_value::<Config>(settings).is_ok();
+    let mut wrong = Vec::new();
+    for (name, value) in &settings {
+        if fits(json!({ name: value })) {
+            continue;
+        }
+        let before = wrong.len();
+        let parts = value.as_object().filter(|_| defaults[name].is_object());
+        for (part, value) in parts.into_iter().flatten() {
+            if !fits(json!({ name: { part: value } })) {
+                let must_be = must_be("", &defaults[name][part]);
+                wrong.push(format!("{name}.{part} must be {must_be}"));
+            }
+        }
+        if wrong.len() == before {
+            wrong.push(format!("{name} must be {}", must_be(name, &defaults[name])));
+        }
+    }
+    if wrong.is_empty() {
+        return "The file lists a setting more than once".to_owned();
+    }
+    wrong.join("; ")
+}
+
+fn must_be(name: &str, default: &Value) -> &'static str {
+    match (name, default) {
+        ("transport", _) => "\"stdio\", \"http\", or \"both\"",
+        ("startup_tools", _) => "a list of tool or toolset names",
+        (_, Value::Bool(_)) => "true or false",
+        (_, Value::Number(_)) => "a whole number",
+        (_, Value::Object(_)) => "a group of settings in braces",
+        _ => "text in quotes",
     }
 }
 
@@ -518,9 +602,7 @@ fn save_changes(path: &Path, changes: Changes) -> SettingsResult<Snapshot> {
 }
 
 async fn detected(State(session): State<Session>) -> SettingsResult<Json<Value>> {
-    detected::detect(&session.path)
-        .map(Json)
-        .map_err(file_error)
+    detected::detect(&session.path).await.map(Json)
 }
 
 async fn client_setup_status() -> SettingsResult<Json<client_setup::SetupStatus>> {
@@ -530,22 +612,34 @@ async fn client_setup_status() -> SettingsResult<Json<client_setup::SetupStatus>
         .map(Json)
 }
 
-async fn install_client_mcp(
-    RoutePath(client): RoutePath<client_setup::SetupClient>,
+type ClientAction = fn(client_setup::SetupClient) -> SettingsResult<&'static str>;
+
+async fn change_client(
+    client: client_setup::SetupClient,
+    action: ClientAction,
 ) -> SettingsResult<Json<&'static str>> {
-    tokio::task::spawn_blocking(move || client_setup::register(client))
+    tokio::task::spawn_blocking(move || action(client))
         .await
         .map_err(file_error)?
         .map(Json)
 }
 
-async fn update_client_guidance(
-    RoutePath(client): RoutePath<client_setup::SetupClient>,
-) -> SettingsResult<Json<&'static str>> {
-    tokio::task::spawn_blocking(move || client_setup::update_guidance(client))
-        .await
-        .map_err(file_error)?
-        .map(Json)
+type ClientPath = RoutePath<client_setup::SetupClient>;
+
+async fn install_client_mcp(client: ClientPath) -> SettingsResult<Json<&'static str>> {
+    change_client(client.0, client_setup::register).await
+}
+
+async fn reconnect_client(client: ClientPath) -> SettingsResult<Json<&'static str>> {
+    change_client(client.0, client_setup::reconnect).await
+}
+
+async fn disconnect_client(client: ClientPath) -> SettingsResult<Json<&'static str>> {
+    change_client(client.0, client_setup::disconnect).await
+}
+
+async fn update_client_guidance(client: ClientPath) -> SettingsResult<Json<&'static str>> {
+    change_client(client.0, client_setup::update_guidance).await
 }
 
 async fn check_update() -> SettingsResult<Json<crate::update_check::Report>> {

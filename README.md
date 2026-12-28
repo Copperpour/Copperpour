@@ -182,8 +182,9 @@ connect so it does not overwrite the change.
 Settings connects this copy of Copperpour using its full path, checks user-level
 settings files only, and will not add a second entry when Claude Desktop already has
 the Copperpour `.mcpb` extension. If a client already starts another copy of Copperpour,
-such as an older PCM install, Settings shows both commands and the entry to replace the
-old one with.
+such as an older PCM install, Settings shows that entry, and **Reconnect** replaces it.
+If the `.mcpb` extension is enabled too, Settings names the settings file and offers only
+**Disconnect**. **Disconnect** removes only Copperpour's entries from that file.
 
 For **Gemini CLI** or other MCP clients not listed above, expand the manual
 instructions below.
@@ -275,10 +276,9 @@ To make toolsets loaded during a Codex session available for direct calls, enabl
 
 **Cursor**
 
-If Settings shows **Needs attention** for Cursor, open it to see why. To replace a
-conflicting entry, paste the entry under **Manual setup** over it, or remove it from
-`~/.cursor/mcp.json`, reload Settings, select **Connect a client**, pick Cursor, and
-select **Connect**.
+If Settings shows **Needs attention** for Cursor, open it to see why. For a conflicting
+entry in `~/.cursor/mcp.json`, Settings shows the current entry and **Reconnect**
+replaces it.
 
 **Antigravity**
 

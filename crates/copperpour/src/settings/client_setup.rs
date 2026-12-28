@@ -17,11 +17,17 @@ use std::{
     collections::BTreeMap,
     env, fs,
     io::ErrorKind,
+    ops::Range,
     path::{Path, PathBuf},
 };
-use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{Array, Document, DocumentMut, Item, Key, Table, TableLike, Value};
 
 const SERVER_NAME: &str = "copperpour";
+const CONNECTED: &str = "Connected. Restart {client} to load Copperpour.";
+const RECONNECTED: &str = "Reconnected. Restart {client} to load Copperpour.";
+const DISCONNECTED: &str = "Disconnected. Restart {client} to apply this change.";
+const NOT_CONNECTED: &str = "Copperpour is not connected.";
+const NOTHING_TO_REPLACE: &str = "There is no Copperpour entry to replace. Reload the page.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -83,6 +89,8 @@ struct ClientStatus {
     config_path: Option<String>,
     /// The command of a conflicting entry that starts another executable.
     registered_command: Option<String>,
+    /// The entries that `reconnect` would replace, without values that may be secret.
+    replaces: Vec<String>,
     /// `None` for a client without a native skills directory.
     guidance: Option<SettingsGuidance>,
     manual: ManualSetup,
@@ -158,7 +166,13 @@ pub(super) fn status() -> SettingsResult<SetupStatus> {
                 .as_ref()
                 .map_or(Registration::Unavailable, |profile| profile.registration),
             config_path: config_path.map(|path| path.display().to_string()),
-            registered_command: profile.and_then(|profile| profile.registered_command),
+            replaces: profile
+                .as_ref()
+                .filter(|profile| profile.registration == Registration::Conflict)
+                .map_or_else(Vec::new, |profile| profile.config.describe(&executable)),
+            registered_command: profile
+                .and_then(|profile| profile.registered_command)
+                .map(|command| visible(&command).to_owned()),
             guidance,
             manual,
         })
@@ -391,7 +405,8 @@ fn inspect(client: SetupClient, path: &Path, exe: &str) -> SettingsResult<Profil
     })
 }
 
-pub(super) fn register(client: SetupClient) -> SettingsResult<&'static str> {
+/// The client's profile as it is now, with its path and this copy's executable.
+fn current(client: SetupClient) -> SettingsResult<(PathBuf, String, Profile)> {
     let path = config_path(client, &home()?).ok_or_else(|| {
         (
             StatusCode::CONFLICT,
@@ -402,6 +417,36 @@ pub(super) fn register(client: SetupClient) -> SettingsResult<&'static str> {
     })?;
     let exe = executable()?;
     let profile = inspect(client, &path, &exe)?;
+    Ok((path, exe, profile))
+}
+
+/// Removes every Copperpour entry from the client's own settings file.
+pub(super) fn disconnect(client: SetupClient) -> SettingsResult<&'static str> {
+    let (path, exe, profile) = current(client)?;
+    if !matches!(
+        profile.registration,
+        Registration::Configured | Registration::Conflict | Registration::ExtensionConflict
+    ) {
+        return Err((StatusCode::CONFLICT, NOT_CONNECTED.into()));
+    }
+    let source = profile.source.as_deref().unwrap_or_default();
+    let content = profile.config.without_registration(source, &exe, false)?;
+    save_registration(&path, profile.source.as_deref(), &content, DISCONNECTED)
+}
+
+/// Replaces entries that start another copy, use other options, or are turned off.
+pub(super) fn reconnect(client: SetupClient) -> SettingsResult<&'static str> {
+    let (path, exe, profile) = current(client)?;
+    if profile.registration != Registration::Conflict {
+        return Err((StatusCode::CONFLICT, NOTHING_TO_REPLACE.into()));
+    }
+    let source = profile.source.as_deref().unwrap_or_default();
+    let content = profile.config.without_registration(source, &exe, true)?;
+    save_registration(&path, profile.source.as_deref(), &content, RECONNECTED)
+}
+
+pub(super) fn register(client: SetupClient) -> SettingsResult<&'static str> {
+    let (path, exe, profile) = current(client)?;
     match profile.registration {
         Registration::Configured => return Ok("Copperpour is already connected."),
         Registration::Extension => return Err((
@@ -424,13 +469,14 @@ pub(super) fn register(client: SetupClient) -> SettingsResult<&'static str> {
         Registration::Unavailable => unreachable!("inspect returns an error for an unreadable profile"),
     }
     let content = profile.config.with_registration(&exe)?;
-    save_registration(&path, profile.source.as_deref(), &content)
+    save_registration(&path, profile.source.as_deref(), &content, CONNECTED)
 }
 
 fn save_registration(
     path: &Path,
     source: Option<&str>,
     content: &str,
+    done: &'static str,
 ) -> SettingsResult<&'static str> {
     let saved = match source {
         Some(source) => write_atomic_if_unchanged(path, source, content),
@@ -441,7 +487,7 @@ fn save_registration(
         }
     };
     match saved {
-        Ok(()) => Ok("Connected. Restart {client} to load Copperpour."),
+        Ok(()) => Ok(done),
         Err(SexpError::Conflict { .. }) => Err(profile_changed()),
         Err(SexpError::Io(error)) if error.kind() == ErrorKind::AlreadyExists => {
             Err(profile_changed())
@@ -610,12 +656,121 @@ impl Config {
         }
     }
 
-    fn with_registration(self, exe: &str) -> SettingsResult<String> {
+    /// `source` without any entry that `registration` takes for Copperpour's. With
+    /// `replace`, a new one takes the place of the first.
+    fn without_registration(
+        self,
+        source: &str,
+        exe: &str,
+        replace: bool,
+    ) -> SettingsResult<String> {
+        let this = ThisInstall::new(exe);
         match self {
             Self::Json {
                 client,
-                mut root,
+                root,
                 mut servers,
+            } => {
+                servers.retain(|name, raw| {
+                    let entry = serde_json::from_str::<JsonObject>(raw.get()).unwrap_or_default();
+                    let command = entry
+                        .get("command")
+                        .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok());
+                    !this.owns(name, command.as_deref().map(Path::new))
+                });
+                let config = Self::Json {
+                    client,
+                    root,
+                    servers,
+                };
+                if replace {
+                    config.with_registration(exe)
+                } else {
+                    config.render()
+                }
+            }
+            Self::Codex(mut doc) => {
+                // `toml_edit` writes only `\n`.
+                let windows = source.contains('\n') && !source.replace("\r\n", "").contains('\n');
+                let line_ends = |text: String| {
+                    if windows {
+                        text.replace("\r\n", "\n").replace('\n', "\r\n")
+                    } else {
+                        text
+                    }
+                };
+                let new = Self::parse(SetupClient::Codex, None)?.with_registration(exe)?;
+                let new = replace.then(|| line_ends(new));
+                let rest = match cut_codex_entries(source, &this, new.as_deref()) {
+                    Some((content, replaced)) if replaced == replace => return Ok(content),
+                    Some((content, _)) => content,
+                    // An entry that shares its line with something else.
+                    None => {
+                        let servers = doc
+                            .get_mut("mcp_servers")
+                            .and_then(Item::as_table_like_mut)
+                            .expect("validated mcp_servers table");
+                        for name in this.codex_entries(servers) {
+                            servers.remove(&name);
+                        }
+                        doc.to_string()
+                    }
+                };
+                if replace {
+                    Self::parse(SetupClient::Codex, Some(&rest))?
+                        .with_registration(exe)
+                        .map(line_ends)
+                } else {
+                    Ok(line_ends(rest))
+                }
+            }
+        }
+    }
+
+    /// Copperpour's entries for the user to recognize. Values that may be secret, such as
+    /// environment variables and unknown arguments, are only named.
+    fn describe(&self, exe: &str) -> Vec<String> {
+        let servers: BTreeMap<String, serde_json::Value> = match self {
+            Self::Json { servers, .. } => servers
+                .iter()
+                .filter_map(|(name, raw)| {
+                    Some((name.clone(), serde_json::from_str(raw.get()).ok()?))
+                })
+                .collect(),
+            Self::Codex(doc) => toml::from_str::<serde_json::Value>(&doc.to_string())
+                .ok()
+                .and_then(|mut doc| serde_json::from_value(doc["mcp_servers"].take()).ok())
+                .unwrap_or_default(),
+        };
+        let this = ThisInstall::new(exe);
+        servers
+            .iter()
+            .filter(|(name, entry)| this.owns(name, entry["command"].as_str().map(Path::new)))
+            .map(|(name, entry)| describe_entry(name, entry))
+            .collect()
+    }
+
+    fn render(self) -> SettingsResult<String> {
+        match self {
+            Self::Json {
+                mut root, servers, ..
+            } => {
+                root.insert(
+                    "mcpServers".into(),
+                    serde_json::value::to_raw_value(&servers).map_err(file_error)?,
+                );
+                serde_json::to_string_pretty(&root)
+                    .map(|json| format!("{json}\n"))
+                    .map_err(file_error)
+            }
+            Self::Codex(doc) => Ok(doc.to_string()),
+        }
+    }
+
+    fn with_registration(mut self, exe: &str) -> SettingsResult<String> {
+        match &mut self {
+            Self::Json {
+                client, servers, ..
             } => {
                 let entry = match client {
                     SetupClient::Claude => {
@@ -632,15 +787,8 @@ impl Config {
                     SERVER_NAME.into(),
                     serde_json::value::to_raw_value(&entry).map_err(file_error)?,
                 );
-                root.insert(
-                    "mcpServers".into(),
-                    serde_json::value::to_raw_value(&servers).map_err(file_error)?,
-                );
-                serde_json::to_string_pretty(&root)
-                    .map(|json| format!("{json}\n"))
-                    .map_err(file_error)
             }
-            Self::Codex(mut doc) => {
+            Self::Codex(doc) => {
                 let args = ["--client", SetupClient::Codex.id(), "--stdio"];
                 let servers = doc.entry("mcp_servers").or_insert_with(|| {
                     let mut table = Table::new();
@@ -655,9 +803,230 @@ impl Config {
                     .as_table_like_mut()
                     .expect("validated mcp_servers table")
                     .insert(SERVER_NAME, Item::Table(entry));
-                Ok(doc.to_string())
             }
         }
+        self.render()
+    }
+}
+
+/// Collects what a Codex entry takes up: values, and tables from their `[header]` to their
+/// last value. A comment above a header or a value belongs to the user.
+fn entry_ranges(
+    key: &Key,
+    item: &Item,
+    values: &mut Vec<Range<usize>>,
+    tables: &mut Vec<Range<usize>>,
+) {
+    match item {
+        Item::Table(table) if table.is_dotted() => {
+            for (name, item) in table.iter() {
+                let key = table.key(name).expect("a key of this table");
+                entry_ranges(key, item, values, tables);
+            }
+        }
+        Item::Table(table) => table_ranges(table, tables),
+        Item::ArrayOfTables(array) => array.iter().for_each(|table| table_ranges(table, tables)),
+        _ => values.extend(
+            key.span()
+                .zip(item.span())
+                .map(|(key, value)| key.start..value.end),
+        ),
+    }
+}
+
+fn table_ranges(table: &Table, tables: &mut Vec<Range<usize>>) {
+    let mut values = Vec::new();
+    for (name, item) in table.iter() {
+        let key = table.key(name).expect("a key of this table");
+        entry_ranges(key, item, &mut values, tables);
+    }
+    if let Some(header) = table.span().filter(|_| !table.is_implicit()) {
+        let end = values.iter().map(|range| range.end).max();
+        tables.push(header.start..end.unwrap_or(header.end));
+    }
+}
+
+/// Cuts the lines of Copperpour's entries out of Codex's settings and leaves every other
+/// byte. `new` takes the place of the first entry with a `[header]`; the result says
+/// whether there was one. `None` when that would change anything else, such as when an
+/// entry shares a line with another.
+fn cut_codex_entries(
+    source: &str,
+    this: &ThisInstall,
+    mut new: Option<&str>,
+) -> Option<(String, bool)> {
+    let doc = Document::parse(source).ok()?;
+    let servers = doc.get("mcp_servers")?.as_table_like()?;
+    let (mut ranges, mut tables) = (Vec::new(), Vec::new());
+    for name in this.codex_entries(servers) {
+        let (key, item) = servers.get_key_value(&name)?;
+        entry_ranges(key, item, &mut ranges, &mut tables);
+    }
+    ranges.append(&mut tables);
+    ranges.sort_by_key(|range| range.start);
+
+    let mut content = String::new();
+    let mut kept_from = 0;
+    let mut replaced = false;
+    let first = source.len() - source.trim_start_matches('\u{feff}').len();
+    for range in ranges {
+        let start = source[..range.start].rfind('\n').map_or(first, |at| at + 1);
+        let end = source[range.end..]
+            .find('\n')
+            .map_or(source.len(), |at| range.end + at + 1);
+        let behind = source[range.end..end].trim_start();
+        let behind = behind.strip_prefix(',').unwrap_or(behind).trim_start();
+        // Before a dotted key's last part come only its other parts.
+        let before = source[start..range.start].trim_start();
+        if before.contains(['{', ',']) || !(behind.is_empty() || behind.starts_with('#')) {
+            return None;
+        }
+        content.push_str(source.get(kept_from..start)?);
+        kept_from = end;
+        if source[range.start..].starts_with('[')
+            && let Some(new) = new.take()
+        {
+            content.push_str(new);
+            replaced = true;
+        } else if source[end..]
+            .trim_start_matches([' ', '\t', '\r'])
+            .starts_with('\n')
+            || source[end..].trim().is_empty()
+        {
+            // The empty lines above the entry go with it when others follow.
+            let text = content.trim_end().len();
+            let line = content[text..].find('\n').map_or(0, |at| at + 1);
+            content.truncate(if text == 0 { 0 } else { text + line });
+        }
+    }
+    content.push_str(&source[kept_from..]);
+
+    let settings = |text: &str| {
+        let mut settings: toml::Table = toml::from_str(text).ok()?;
+        let mut ours = Vec::new();
+        if let Some(servers) = settings.get_mut("mcp_servers") {
+            ours = this
+                .codex_entries(text.parse::<DocumentMut>().ok()?["mcp_servers"].as_table_like()?);
+            let servers = servers.as_table_mut()?;
+            servers.retain(|name, _| !ours.iter().any(|ours| ours == name));
+            if servers.is_empty() {
+                settings.remove("mcp_servers");
+            }
+        }
+        Some((settings, ours.len()))
+    };
+    let expected = (settings(source)?.0, usize::from(replaced));
+    (settings(&content)? == expected).then_some((content, replaced))
+}
+
+const HIDDEN: &str = "(hidden)";
+
+/// A whole command line or an address may contain a password, the path of a file does not.
+fn visible(value: &str) -> &str {
+    let unclear =
+        value.contains(char::is_whitespace) || value.contains('=') || value.contains("://");
+    if unclear && !Path::new(value).is_file() {
+        HIDDEN
+    } else {
+        value
+    }
+}
+
+/// An option's name, without a value attached to it.
+fn is_option(arg: &str) -> bool {
+    arg.strip_prefix("--")
+        .is_some_and(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
+/// Whether the file name is Copperpour's, now or before its rename.
+fn is_copperpour(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            ["copperpour", "copperpour.exe", "konnect", "konnect.exe"]
+                .iter()
+                .any(|known| name.eq_ignore_ascii_case(known))
+        })
+}
+
+fn describe_entry(name: &str, entry: &serde_json::Value) -> String {
+    use serde_json::Value;
+    let mut lines = vec![name.to_owned()];
+    for (key, value) in entry.as_object().into_iter().flatten() {
+        let shown = match value {
+            Value::Bool(value) => value.to_string(),
+            Value::String(command) if key == "command" => visible(command).to_owned(),
+            Value::String(kind) if key == "type" && kind == "stdio" => kind.clone(),
+            Value::Array(args) if key == "args" => {
+                let mut known_value = false;
+                let shown = args.iter().map(|arg| {
+                    let arg = arg.as_str().unwrap_or_default();
+                    let after_known = known_value;
+                    known_value = matches!(arg, "--client" | "--config");
+                    if is_option(arg) {
+                        arg
+                    } else if after_known {
+                        visible(arg)
+                    } else {
+                        HIDDEN
+                    }
+                });
+                shown.collect::<Vec<_>>().join(" ")
+            }
+            Value::Object(values) if !values.is_empty() => {
+                lines.extend(values.keys().map(|name| format!("{key}.{name}: {HIDDEN}")));
+                continue;
+            }
+            _ => HIDDEN.to_owned(),
+        };
+        lines.push(format!("{key}: {shown}"));
+    }
+    // The command says the most, so it comes directly after the name.
+    lines[1..].sort_by_key(|line| !line.starts_with("command:"));
+    lines.join("\n")
+}
+
+/// Tells Copperpour's own entries in a client's profile from other servers'.
+struct ThisInstall<'a> {
+    exe: &'a Path,
+    canonical: Option<PathBuf>,
+}
+
+impl<'a> ThisInstall<'a> {
+    fn new(exe: &'a str) -> Self {
+        Self {
+            exe: Path::new(exe),
+            canonical: fs::canonicalize(exe).ok(),
+        }
+    }
+
+    fn starts(&self, command: &Path) -> bool {
+        command == self.exe
+            || (command.is_absolute()
+                && self.canonical.is_some()
+                && fs::canonicalize(command).ok() == self.canonical)
+    }
+
+    /// The names of Copperpour's entries in Codex's settings.
+    fn codex_entries(&self, servers: &dyn TableLike) -> Vec<String> {
+        servers
+            .iter()
+            .filter(|(name, item)| {
+                let command = item
+                    .as_table_like()
+                    .and_then(|table| table.get("command"))
+                    .and_then(Item::as_str);
+                self.owns(name, command.map(Path::new))
+            })
+            .map(|(name, _)| name.to_owned())
+            .collect()
+    }
+
+    /// Whether the entry is for Copperpour, this copy or another.
+    fn owns(&self, name: &str, command: Option<&Path>) -> bool {
+        name.eq_ignore_ascii_case(SERVER_NAME)
+            || name.eq_ignore_ascii_case("konnect")
+            || command.is_some_and(|command| self.starts(command) || is_copperpour(command))
     }
 }
 
@@ -665,30 +1034,12 @@ fn registration_for<'a>(
     entries: impl Iterator<Item = (&'a str, Option<Cow<'a, str>>, Option<Vec<String>>)>,
     exe: &str,
 ) -> (Registration, Option<String>) {
-    let canonical_exe = fs::canonicalize(exe).ok();
+    let this = ThisInstall::new(exe);
     let mut registration = Registration::Unconfigured;
     for (name, command, args) in entries {
         let command = command.as_deref().map(Path::new);
-        let same_install = command.is_some_and(|command| {
-            command == Path::new(exe)
-                || (command.is_absolute()
-                    && canonical_exe.as_ref().is_some_and(|exe| {
-                        fs::canonicalize(command).is_ok_and(|command| &command == exe)
-                    }))
-        });
-        let copperpour_command = command
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                ["copperpour", "copperpour.exe", "konnect", "konnect.exe"]
-                    .iter()
-                    .any(|known| name.eq_ignore_ascii_case(known))
-            });
-        if name.eq_ignore_ascii_case(SERVER_NAME)
-            || name.eq_ignore_ascii_case("konnect")
-            || same_install
-            || copperpour_command
-        {
+        if this.owns(name, command) {
+            let same_install = command.is_some_and(|command| this.starts(command));
             if !same_install || !args.is_some_and(server_invocation) {
                 let other = command.filter(|_| !same_install);
                 return (
@@ -757,7 +1108,12 @@ mod tests {
         assert!(source.is_none());
         let other_profile = "[mcp_servers.other]\ncommand = \"other-server\"\n";
         fs::write(&path, other_profile).unwrap();
-        let result = save_registration(&path, source.as_deref(), "[mcp_servers.copperpour]\n");
+        let result = save_registration(
+            &path,
+            source.as_deref(),
+            "[mcp_servers.copperpour]\n",
+            CONNECTED,
+        );
         assert_eq!(result.unwrap_err().0, StatusCode::CONFLICT);
         assert_eq!(fs::read_to_string(path).unwrap(), other_profile);
     }
