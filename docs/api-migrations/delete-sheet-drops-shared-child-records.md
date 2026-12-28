@@ -16,3 +16,7 @@ and retry.
 
 A child file outside the deleted sheet's parent folder is not changed, so its
 record stays in place. The delete still succeeds.
+
+If a child file that no placement remains for cannot be read or patched, the
+call fails and nothing is written. Before, the record was left in place and the
+delete succeeded.

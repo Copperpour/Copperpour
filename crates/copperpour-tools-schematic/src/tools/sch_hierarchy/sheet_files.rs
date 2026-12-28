@@ -1096,7 +1096,9 @@ pub(super) struct ChildUnlink {
 /// places it, the hierarchy cannot be read in full to prove which of its paths
 /// are gone, it cannot be read or patched, or it lies past the depth limit;
 /// none of these stops the sheet itself being deleted. A file that no placement
-/// remains for has the project's whole symbol-instance record dropped from it.
+/// remains for has the project's whole symbol-instance record dropped from it;
+/// if that file cannot be read or patched, the error is returned, before
+/// anything is written, so the record is never left behind silently.
 /// The transaction's journal root is the parent's folder, so a file outside
 /// it cannot join the transaction: such a file keeps its record, and the
 /// delete still goes through.
@@ -1105,9 +1107,9 @@ pub(super) fn remaining_child_links(
     parent_uuid: &str,
     child_path: &Path,
     sheet_uuid: &str,
-) -> Vec<ChildUnlink> {
+) -> anyhow::Result<Vec<ChildUnlink>> {
     let Ok(located) = locate_sheet_parent(parent_path, parent_uuid, None) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let deleted: Vec<String> = located
         .instance_paths
@@ -1124,41 +1126,52 @@ pub(super) fn remaining_child_links(
         let dir = file.parent().and_then(|dir| dir.canonicalize().ok());
         matches!((dir, &journal_root), (Some(dir), Some(root)) if dir.starts_with(root))
     };
-    files_below(child_path)
-        .found
-        .into_iter()
-        .filter_map(|(file, _)| {
-            if !inside_journal_root(&file) {
-                return None;
-            }
-            let remaining: Vec<String> = located
-                .live_paths_of(&file)?
-                .into_iter()
-                .filter(|path| !below_deleted(path))
-                .collect();
-            let link = if remaining.is_empty() {
-                ChildLink::Dropped
-            } else {
-                ChildLink::Exact(remaining)
-            };
-            let before = read_consistent(&file).ok()?;
-            let (after, changed) = link
-                .prepare(
-                    &file,
-                    &before,
-                    &located.project_name,
-                    "Unlink deleted sheet's symbols",
-                )
-                .ok()??;
-            Some(ChildUnlink {
-                transition: FileTransition::replace(&file, before, after),
-                file,
-                project_name: located.project_name.clone(),
-                link,
-                changed,
-            })
-        })
-        .collect()
+    let mut unlinks = Vec::new();
+    for (file, _) in files_below(child_path).found {
+        if !inside_journal_root(&file) {
+            continue;
+        }
+        let Some(live) = located.live_paths_of(&file) else {
+            continue;
+        };
+        let remaining: Vec<String> = live
+            .into_iter()
+            .filter(|path| !below_deleted(path))
+            .collect();
+        let link = if remaining.is_empty() {
+            ChildLink::Dropped
+        } else {
+            ChildLink::Exact(remaining)
+        };
+        // A dropped record that cannot be removed is an error; other files
+        // that cannot be edited are left out and keep their records.
+        let dropped = matches!(link, ChildLink::Dropped);
+        let before = match read_consistent(&file) {
+            Ok(before) => before,
+            Err(error) if dropped => return Err(error.into()),
+            Err(_) => continue,
+        };
+        let edit = link.prepare(
+            &file,
+            &before,
+            &located.project_name,
+            "Unlink deleted sheet's symbols",
+        );
+        let (after, changed) = match edit {
+            Ok(Some(edit)) => edit,
+            Ok(None) => continue,
+            Err(error) if dropped => return Err(error),
+            Err(_) => continue,
+        };
+        unlinks.push(ChildUnlink {
+            transition: FileTransition::replace(&file, before, after),
+            file,
+            project_name: located.project_name.clone(),
+            link,
+            changed,
+        });
+    }
+    Ok(unlinks)
 }
 
 #[cfg(test)]
