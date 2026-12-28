@@ -13,6 +13,7 @@ use crate::{
             saved_label_touches_wire, schematic_pin_endpoint, schematic_point_on_wire,
             select_pin_alternate,
         },
+        sch_project_text::{disclose_assumed_ratios, saved_label_ratios},
     },
 };
 use copperpour_schematic_editor::{
@@ -30,6 +31,7 @@ use copperpour_sexp::{
         Label, LabelKind, extract_bus_entries, extract_buses, extract_junctions, extract_wires,
         parse_at, pin_endpoint, read_schematic,
     },
+    text_bounds::LabelRatios,
     writer::write_atomic_if_unchanged,
 };
 use serde::Deserialize;
@@ -164,6 +166,8 @@ fn handle_exchange_schematic_wires_and_labels(args: &Value) -> anyhow::Result<Ca
         .as_ref()
         .and_then(|(_, source)| UnitNotation::from_project_source(source))
         .unwrap_or_default();
+    let (ratios, text_ratios) = saved_label_ratios(&path);
+    let settings = TextSettings { notation, ratios };
     let mut digest = Sha256::new();
     let encoded_edit = edit_value.to_string();
     for part in [
@@ -208,7 +212,7 @@ fn handle_exchange_schematic_wires_and_labels(args: &Value) -> anyhow::Result<Ca
         ));
     }
     let (candidate, mut plan) =
-        match prepare_candidate(&path, &source, &before, &measured, &edit, &inputs, notation) {
+        match prepare_candidate(&path, &source, &before, &measured, &edit, &inputs, settings) {
             Ok(plan) => plan,
             Err(PlanRefusal::Selection(error)) => {
                 return Ok(invalid_arg("edit", error.to_string()));
@@ -251,6 +255,7 @@ fn handle_exchange_schematic_wires_and_labels(args: &Value) -> anyhow::Result<Ca
         plan["status"] = json!("applied");
     }
     plan["schematic"] = json!(path);
+    disclose_assumed_ratios(&mut plan, &text_ratios);
     Ok(CallToolResult::json(&plan))
 }
 
@@ -854,6 +859,13 @@ fn pin_partition(
         .collect())
 }
 
+/// What the owning project sets for reading and placing the sheet's text.
+#[derive(Clone, Copy)]
+struct TextSettings {
+    notation: UnitNotation,
+    ratios: LabelRatios,
+}
+
 enum PlanRefusal {
     Selection(anyhow::Error),
     Unsafe(anyhow::Error),
@@ -866,7 +878,7 @@ fn prepare_candidate(
     measured: &WireRuns,
     edit: &Edit,
     revision: &str,
-    notation: UnitNotation,
+    settings: TextSettings,
 ) -> Result<(String, Value), PlanRefusal> {
     let alternatives = match edit {
         Edit::WireToLabels {
@@ -888,7 +900,7 @@ fn prepare_candidate(
     .map_err(PlanRefusal::Selection)?;
     let mut first_refusal = None;
     for changes in alternatives {
-        match verify_candidate(path, source, before, measured, edit, notation, changes) {
+        match verify_candidate(path, source, before, measured, edit, settings, changes) {
             Ok(plan) => return Ok(plan),
             Err(refusal) => {
                 first_refusal.get_or_insert(refusal);
@@ -906,9 +918,10 @@ fn verify_candidate(
     before: &SexpNode,
     measured: &WireRuns,
     edit: &Edit,
-    notation: UnitNotation,
+    settings: TextSettings,
     changes: Changes,
 ) -> anyhow::Result<(String, Value)> {
+    let TextSettings { notation, ratios } = settings;
     let remove_ids = changes
         .remove
         .iter()
@@ -1022,7 +1035,8 @@ fn verify_candidate(
             removed.push(id.to_owned());
         }
     }
-    let clearance = crate::tools::sch_analysis::added_clearance_findings(before, &after, &ids);
+    let clearance =
+        crate::tools::sch_analysis::added_clearance_findings(before, &after, &ids, ratios);
     anyhow::ensure!(
         clearance.bounds_unresolved.is_empty(),
         "cannot establish clearance: unresolved bounds for {}",
@@ -1058,8 +1072,8 @@ fn verify_candidate(
             "before": counts(measured),
             "after": counts(&after_measured),
             "layout_score": {
-                "before": crate::tools::sch_layout_score::measure(before).json(),
-                "after": crate::tools::sch_layout_score::measure(&after).json(),
+                "before": crate::tools::sch_layout_score::measure(before, ratios).json(),
+                "after": crate::tools::sch_layout_score::measure(&after, ratios).json(),
             },
         }),
     ))

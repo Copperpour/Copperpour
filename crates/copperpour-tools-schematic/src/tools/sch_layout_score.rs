@@ -6,6 +6,7 @@ use super::sch_analysis::{
 use super::sch_block_move::{NetComparison, snapshot_net_changes};
 use super::sch_connectivity::{COINCIDENT_TOLERANCE, ConnectivityIndex, drawn_net_graph_for};
 use super::sch_pin_contacts::default_contact_counts;
+use super::sch_project_text::saved_label_ratios;
 use super::{ToolContext, get_path, invalid_arg, opt_str_list, resolved_placed_pins_by_reference};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use copperpour_sexp::geometry::points_coincident;
@@ -110,18 +111,23 @@ fn increment(score: &mut Terms, key: &str) {
     }
 }
 
-pub(super) fn measure(tree: &SexpNode) -> Score {
-    measure_with_stub_exclusions(tree, &BTreeSet::new())
+pub(super) fn measure(tree: &SexpNode, ratios: LabelRatios) -> Score {
+    measure_with_stub_exclusions(tree, &BTreeSet::new(), ratios)
 }
 
-fn measure_with_stub_exclusions(tree: &SexpNode, required_stubs: &BTreeSet<String>) -> Score {
+fn measure_with_stub_exclusions(
+    tree: &SexpNode,
+    required_stubs: &BTreeSet<String>,
+    ratios: LabelRatios,
+) -> Score {
     let wires = extract_wires(tree);
     let buses = extract_buses(tree);
     let labels = extract_all_net_labels(tree);
     let index = ConnectivityIndex::build(tree, &wires, &buses, &labels, ORPHAN_TOLERANCE);
     let pins = resolved_placed_pins_by_reference(tree);
-    let (mut overlaps, _, bounds_unresolved) = overlap_findings(tree, &wires, OVERLAP_TOLERANCE);
-    let pin_text = pin_text_findings(tree, &wires, LabelRatios::default());
+    let (mut overlaps, _, bounds_unresolved) =
+        overlap_findings(tree, &wires, OVERLAP_TOLERANCE, ratios);
+    let pin_text = pin_text_findings(tree, &wires, ratios);
     overlaps.extend(pin_text.findings);
 
     let mut score: Terms = terms().map(|key| (key, Some(0))).collect();
@@ -470,27 +476,33 @@ pub(super) fn cleanup_rank(baseline: &Score, candidate: &Score) -> Option<[i64; 
         .then(|| TIERS.map(|tier| tier.iter().filter_map(|key| delta[key]).sum()))
 }
 
-pub(super) fn layout_verdict(before: &SexpNode, after: &SexpNode) -> &'static str {
-    LayoutBaseline::new(before).verdict(after)
+pub(super) fn layout_verdict(
+    before: &SexpNode,
+    after: &SexpNode,
+    ratios: LabelRatios,
+) -> &'static str {
+    LayoutBaseline::new(before, ratios).verdict(after)
 }
 
 /// Reuse the served layout comparison's score and gate for multiple trials.
 pub(super) struct LayoutBaseline<'a> {
     tree: &'a SexpNode,
+    ratios: LabelRatios,
     score: Score,
 }
 
 impl<'a> LayoutBaseline<'a> {
-    pub(super) fn new(tree: &'a SexpNode) -> Self {
+    pub(super) fn new(tree: &'a SexpNode, ratios: LabelRatios) -> Self {
         Self {
             tree,
-            score: measure(tree),
+            ratios,
+            score: measure(tree, ratios),
         }
     }
 
     pub(super) fn verdict(&self, after: &SexpNode) -> &'static str {
         verdict(
-            &measure(after).delta_from(&self.score),
+            &measure(after, self.ratios).delta_from(&self.score),
             &gate(self.tree, after, &[], NetComparison::Layout, || None),
         )
     }
@@ -544,8 +556,9 @@ pub(super) fn compare_layout(
     baseline: Option<&SexpNode>,
     removed: &[String],
     required_stubs: [&BTreeSet<String>; 2],
+    ratios: LabelRatios,
 ) -> LayoutComparison {
-    compare_layout_with_project(sheet, baseline, removed, required_stubs, || None)
+    compare_layout_with_project(sheet, baseline, removed, required_stubs, ratios, || None)
 }
 
 fn compare_layout_with_project(
@@ -553,11 +566,13 @@ fn compare_layout_with_project(
     baseline: Option<&SexpNode>,
     removed: &[String],
     required_stubs: [&BTreeSet<String>; 2],
+    ratios: LabelRatios,
     project_variables: impl FnOnce() -> Option<bool>,
 ) -> LayoutComparison {
     let [baseline_stubs, sheet_stubs] = required_stubs;
-    let score = measure_with_stub_exclusions(sheet, sheet_stubs);
-    let baseline_score = baseline.map(|tree| measure_with_stub_exclusions(tree, baseline_stubs));
+    let score = measure_with_stub_exclusions(sheet, sheet_stubs, ratios);
+    let baseline_score =
+        baseline.map(|tree| measure_with_stub_exclusions(tree, baseline_stubs, ratios));
     // A single-sheet score reports which terms could be measured.
     let delta = baseline_score
         .as_ref()
@@ -670,14 +685,18 @@ pub(super) async fn handle_compare_schematic_layout(
         ))
     };
     let no_stubs = BTreeSet::new();
+    // Both snapshots are of this sheet, wherever the baseline's copy is kept.
+    let (ratios, text_ratios) = saved_label_ratios(&path);
     let comparison = compare_layout_with_project(
         &sheet,
         saved_baseline.as_ref().map(|(_, tree)| tree),
         &removed,
         [&no_stubs; 2],
+        ratios,
         project_variables,
     );
     let mut body = comparison.json();
+    body["text_ratios"] = text_ratios;
     let score = &comparison.score;
     let clearances_counted = score.terms[CLEARANCE].is_some();
     body["wire_hazard_locations"] = score

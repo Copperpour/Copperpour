@@ -248,7 +248,7 @@ fn wire_simplicity_terms_can_trade_against_one_another() {
 fn cleanup_ranks_a_connectivity_improvement_ahead_of_better_legibility() {
     let empty = parse_sexp("(kicad_sch)").unwrap();
     let score = |floating_labels, text_overlaps| {
-        let mut score = measure(&empty);
+        let mut score = measure(&empty, Default::default());
         score.terms.insert("floating_label", Some(floating_labels));
         score.terms.insert("text_overlap_text", Some(text_overlaps));
         score

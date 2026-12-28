@@ -498,7 +498,7 @@ async fn a_partial_stack_approval_cannot_leave_an_overlapping_reference() {
     };
     let after = parse_sexp(&move_field(&before, uuid, "Value", &value_only).unwrap()).unwrap();
     assert_eq!(
-        layout_verdict(&parse_sexp(&before).unwrap(), &after),
+        layout_verdict(&parse_sexp(&before).unwrap(), &after, Default::default()),
         "unchanged"
     );
 
@@ -656,10 +656,12 @@ async fn protected_text_blocks_another_fields_proposed_position() {
         rotation_degrees: positive["rotation_degrees"].as_f64().unwrap(),
         justify: Vec::new(),
     };
-    let moved = |source: &str| {
-        parse_sexp(&move_field(source, target_uuid, "Value", &proposed).unwrap()).unwrap()
+    let value_clear = |source: &str| {
+        let moved = move_field(source, target_uuid, "Value", &proposed).unwrap();
+        let tree = parse_sexp(&moved).unwrap();
+        clearance(&tree, target_uuid, &["Value"], Default::default()).0
     };
-    assert!(clearance(&moved(&sheet.source()), target_uuid, &["Value"]).0);
+    assert!(value_clear(&sheet.source()));
     let source = replace_test_field(
         sheet.source(),
         uuid,
@@ -669,7 +671,7 @@ async fn protected_text_blocks_another_fields_proposed_position() {
            (effects (font (size 1.27 1.27))))"#
         ),
     );
-    assert!(!clearance(&moved(&source), target_uuid, &["Value"]).0);
+    assert!(!value_clear(&source));
     fs::write(&sheet.path, &source).unwrap();
     let blocked = sheet.call(OPERATION, json!({})).await;
     assert_eq!(
@@ -879,7 +881,12 @@ async fn a_dedicated_power_lead_gets_a_suggestion_not_a_field_write() {
     assert!(
         snapshot_net_changes(&before, &trial, &BTreeSet::new(), NetComparison::Layout).is_empty()
     );
-    let (findings, _, _) = overlap_findings(&trial, &extract_wires(&trial), OVERLAP_TOLERANCE);
+    let (findings, _, _) = overlap_findings(
+        &trial,
+        &extract_wires(&trial),
+        OVERLAP_TOLERANCE,
+        Default::default(),
+    );
     let u2 = symbol(&preview, "U2")["symbol_uuid"].as_str().unwrap();
     assert!(field_crossings(&findings, u2, &["Reference", "Value"]).is_empty());
 }
@@ -913,7 +920,10 @@ async fn moving_power_text_onto_a_passive_pin_blocks_advice() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(layout_verdict(&before, &after), "improved");
+    assert_eq!(
+        layout_verdict(&before, &after, Default::default()),
+        "improved"
+    );
     let passive = placed_symbols(&before, true)
         .into_iter()
         .find(|part| part.instance.reference == "R90")
@@ -922,8 +932,8 @@ async fn moving_power_text_onto_a_passive_pin_blocks_advice() {
         .uuid
         .unwrap();
     assert!(
-        field_collisions(&after)
-            .difference(&field_collisions(&before))
+        field_collisions(&after, Default::default())
+            .difference(&field_collisions(&before, Default::default()))
             .any(|contact| contact.symbol == power
                 && contact.field == "Value"
                 && matches!(&contact.obstacle, FieldObstacle::Pin(uuid, _) if *uuid == passive))
@@ -1070,7 +1080,10 @@ async fn an_improved_power_trial_cannot_lay_a_stub_over_another_wire() {
     assert!(
         snapshot_net_changes(&before, &after, &BTreeSet::new(), NetComparison::Layout).is_empty()
     );
-    assert_eq!(layout_verdict(&before, &after), "improved");
+    assert_eq!(
+        layout_verdict(&before, &after, Default::default()),
+        "improved"
+    );
     let baseline = sheet.path.with_file_name("with-segment.kicad_sch");
     fs::write(&baseline, &source).unwrap();
     fs::write(&sheet.path, trial).unwrap();
@@ -1290,7 +1303,7 @@ async fn a_chip_with_pins_on_every_side_gets_its_text_at_a_corner() {
         .unwrap();
     let runs =
         ["Reference", "Value"].map(|name| u1.measure(property(u1.node, name).unwrap()).unwrap());
-    let marks = pin_marks(&tree);
+    let marks = pin_marks(&tree, Default::default());
     for run in runs {
         assert!(!covers_mark(run, &marks));
         assert!(
@@ -1650,8 +1663,8 @@ async fn equal_placement_proposals_on_different_uuids_have_different_tokens() {
     let sheet = Sheet::copy(LANES).await;
     let source = sheet.source();
     let tree = parse_sexp(&source).unwrap();
-    let mut plans = options(&source, &tree, |_| true, None, true);
-    let mut other = options(&source, &tree, |_| true, None, true);
+    let mut plans = options(&source, &tree, |_| true, None, true, Default::default());
+    let mut other = options(&source, &tree, |_| true, None, true, Default::default());
     let first = plans.iter_mut().find(|p| p.reference == "C1").unwrap();
     let second = other.iter_mut().find(|p| p.reference == "C1").unwrap();
     second.symbol_uuid = "2bcd5d25-c05f-466c-bbe5-019a868aa9ea".to_owned();
@@ -1679,7 +1692,7 @@ async fn authoring_reports_follow_request_order_not_uuid_order() {
     // Make the input disagree with UUID sorting on every run.
     ids.sort_unstable_by(|a, b| b.cmp(a));
     let source = sheet.source();
-    let (_, fields) = autoplace_authoring(&source, source.clone(), &ids);
+    let (_, fields) = autoplace_authoring(&source, source.clone(), &ids, Default::default());
     let observed = fields
         .reports
         .into_iter()
@@ -2081,7 +2094,10 @@ async fn turn_only_collision(
         snapshot_net_changes(&original, &turned, &BTreeSet::new(), NetComparison::Layout,)
             .is_empty()
     );
-    assert_eq!(layout_verdict(&original, &turned), "unchanged");
+    assert_eq!(
+        layout_verdict(&original, &turned, Default::default()),
+        "unchanged"
+    );
     fs::write(&sheet.path, &before).unwrap();
     let mut args = json!({"reference": reference, "rotation": 180, "autoplace_fields": true});
     let preview = sheet.call(tool, args.clone()).await;
@@ -2102,8 +2118,8 @@ async fn turn_only_collision(
     );
     assert_eq!(sheet.source(), before);
 
-    let old = field_collisions(&original);
-    let new = field_collisions(&turned);
+    let old = field_collisions(&original, Default::default());
+    let new = field_collisions(&turned, Default::default());
     assert_eq!(new.difference(&old).collect::<Vec<_>>(), vec![&expected]);
     (old, new)
 }

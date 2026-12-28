@@ -89,8 +89,7 @@ refused; a route that would join another net is never used. `connect_pins` and
 except on a sheet with a near-axis diagonal wire where no route can be checked. Each
 drawn route reports any crossed symbol bodies in `symbols_crossed`.
 The text score uses the text runs measured by `check_schematic_overlaps` in
-`sch_readability`, without label outlines. It places labels at KiCad's default text ratios,
-while that check uses the project's. It does not measure free-text notes or
+`sch_readability`, without label outlines. It does not measure free-text notes or
 sheet-pin names.
 
 ## Net Label Types

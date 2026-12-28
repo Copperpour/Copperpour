@@ -1211,6 +1211,9 @@ async fn place_template_power_flags(
                                 entry[key] = value.clone();
                             }
                         }
+                        if let Some(assumed) = body.get("text_ratios") {
+                            entry["text_ratios"] = assumed.clone();
+                        }
                         placed.push(entry);
                     }
                     Err(_) => placed.push(json!({
@@ -4017,6 +4020,53 @@ mod tests {
             "(sym_lib_table\n  (version 7)\n  (lib (name \"power\") (type \"KiCad\") (uri \"${KIPRJMOD}/power.kicad_sym\") (options \"\") (descr \"\"))\n)\n",
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_power_flag_says_when_its_text_ratios_were_assumed() {
+        if !in_isolated_home(
+            "tools::templates::tests::a_power_flag_says_when_its_text_ratios_were_assumed",
+        ) {
+            return;
+        }
+        let (dir, schematic) = template_fixture();
+        install_power_flag_library(dir.path());
+        std::fs::write(schematic.with_extension("kicad_pro"), "{").unwrap();
+        std::fs::write(
+            user_templates_dir().unwrap().join("flag.json"),
+            serde_json::to_vec_pretty(&json!({
+                "id": "test_flag",
+                "name": "Flag",
+                "description": "Power flag fixture",
+                "category": "test",
+                "components": [
+                    {"ref_prefix": "R", "lib_id": "Device:R", "value": "4.7k", "quantity": 1}
+                ],
+                "connections": [{"from": "R1.1", "to_net": "VCC_3V3"}],
+                "pwr_flags": ["VCC_3V3"],
+                "design_notes": "test"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let result = handle_apply_template(
+            &json!({
+                "schematic": schematic,
+                "template_id": "test_flag",
+                "position_x": 180.34,
+                "position_y": 101.6,
+                "ref_start": 100
+            }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&crate::tools::sch_batch::error_text(&result)).unwrap();
+        assert!(!result.is_error, "{body}");
+        let ratios = &body["power_flags_placed"][0]["text_ratios"];
+        assert_eq!(ratios["source"], "assumed_defaults", "{body}");
+        assert_eq!(ratios["reason"], "unreadable_project", "{body}");
     }
 
     #[tokio::test]

@@ -15,6 +15,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::outcome::{self, OutcomeStatus};
 use crate::tools::sch_connectivity::schematic_pin_endpoint;
+use crate::tools::sch_project_text::{disclose_assumed_ratios, saved_label_ratios};
 use crate::tools::{
     NamedPin, PlacedPins, StubDirection, ToolContext, get_path, opt_bool, opt_f64, opt_str,
     require_f64, require_str,
@@ -146,6 +147,7 @@ pub(super) async fn handle_connect_to_net(
         Some(guard)
     };
 
+    let (ratios, text_ratios) = saved_label_ratios(&sch_path);
     let mut selected = None;
     let mut refused = Vec::new();
     'directions: for dir in dirs {
@@ -167,8 +169,12 @@ pub(super) async fn handle_connect_to_net(
             }
             let mut changed_uuids = vec![label_uuid.as_str()];
             changed_uuids.extend(wire_uuid.as_deref());
-            let clearance =
-                crate::tools::sch_analysis::added_clearance_findings(&tree, &after, &changed_uuids);
+            let clearance = crate::tools::sch_analysis::added_clearance_findings(
+                &tree,
+                &after,
+                &changed_uuids,
+                ratios,
+            );
             let clear = clearance.findings.is_empty();
             if selected.is_none() || clear {
                 selected = Some((content, after, dir, label_uuid, wire_uuid, clearance));
@@ -202,7 +208,7 @@ pub(super) async fn handle_connect_to_net(
         .transpose()?;
     write_atomic_if_unchanged(&sch_path, &source, &content)?;
 
-    Ok(CallToolResult::json(&json!({
+    let mut body = json!({
         "connected": net,
         "direction": dir.name,
         "wire": wire.as_ref().map(|w| json!({ "x1": pin_x, "y1": pin_y, "x2": w.x2, "y2": w.y2 })),
@@ -210,7 +216,9 @@ pub(super) async fn handle_connect_to_net(
         "stub_length": wire.map_or(0.0, |w| round6(w.length())),
         "text_overlaps": clearance.findings,
         "bounds_unresolved": clearance.bounds_unresolved,
-    })))
+    });
+    disclose_assumed_ratios(&mut body, &text_ratios);
+    Ok(CallToolResult::json(&body))
 }
 
 pub(super) fn stub_route_guard(
@@ -406,8 +414,9 @@ pub(super) async fn handle_connect_pins(
         Err(refusal) => return Ok(refused(refusal.result("connect", RECOVERY))),
     };
     // Route wire(s) between the two pin endpoints
+    let (ratios, text_ratios) = saved_label_ratios(&sch_path);
     let instance_paths = std::cell::OnceCell::new();
-    let routed = match route_between_pins(&content, &tree, &from, &to, detour, || {
+    let routed = match route_between_pins(&content, &tree, &from, &to, detour, ratios, || {
         instance_paths
             .get_or_init(|| contact_instance_paths(&sch_path, &tree))
             .as_deref()
@@ -459,6 +468,7 @@ pub(super) async fn handle_connect_pins(
         "from": { "ref": ref1, "pin": pin1, "x": x1, "y": y1 },
         "to":   { "ref": ref2, "pin": pin2, "x": x2, "y": y2 }
     });
+    disclose_assumed_ratios(&mut body, &text_ratios);
     Ok(complete(body, "saved_file_readback"))
 }
 
@@ -499,15 +509,18 @@ pub(super) async fn handle_add_schematic_connection(
         Ok(pair) => pair,
         Err(refusal) => return Ok(refusal),
     };
-    let routed = match route_between(&content, x1, y1, x2, y2)? {
+    let (ratios, text_ratios) = saved_label_ratios(&sch_path);
+    let routed = match route_between(&content, x1, y1, x2, y2, ratios)? {
         Ok(routed) => routed,
         Err(refusal) => return Ok(refusal.result("add_schematic_connection", None)),
     };
 
     write_atomic_if_unchanged(&sch_path, &content, &routed.content)?;
-    Ok(CallToolResult::json(&json!({
+    let mut body = json!({
         "connected": { "from": [x1, y1], "to": [x2, y2] },
         "path": routed.path,
         "symbols_crossed": routed.symbols_crossed
-    })))
+    });
+    disclose_assumed_ratios(&mut body, &text_ratios);
+    Ok(CallToolResult::json(&body))
 }

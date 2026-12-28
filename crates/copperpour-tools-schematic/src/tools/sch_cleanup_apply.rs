@@ -2,7 +2,8 @@
 
 use super::{
     DocumentRevision, MAX_CLEANUP_STEPS, RouteGuard, Sheet, cleanup_schema, cleanup_selection,
-    plan_with_candidate, sch_layout_score,
+    disclose_assumed_ratios, plan_revision, plan_with_candidate, saved_label_ratios,
+    sch_layout_score,
 };
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
@@ -71,15 +72,16 @@ fn handle_apply_schematic_cleanup(args: &Value) -> anyhow::Result<CallToolResult
         Ok(bytes) => bytes,
         Err(refusal) => return Ok(refusal),
     };
-    let revision = DocumentRevision::of_bytes(&bytes).to_string();
+    let (ratios, text_ratios) = saved_label_ratios(&path);
+    let revision = plan_revision(DocumentRevision::of_bytes(&bytes).to_string(), ratios);
     if revision != expected_revision {
         return Ok(CallToolResult::error_kind(
             ToolErrorKind::Conflict {
                 paths: vec![path.display().to_string()],
             },
             format!(
-                "Schematic '{}' changed since the preview. Nothing was written. Run \
-                 plan_schematic_cleanup again and use its revision.",
+                "Schematic '{}' or its project's text ratios changed since the preview. \
+                 Nothing was written. Run plan_schematic_cleanup again and use its revision.",
                 path.display()
             ),
         ));
@@ -103,21 +105,29 @@ fn handle_apply_schematic_cleanup(args: &Value) -> anyhow::Result<CallToolResult
     #[cfg(test)]
     let limit = fault.step_limit(limit);
     let mut reasons = Vec::new();
-    let Some((steps, skipped, candidate)) =
-        plan_with_candidate(&source, &sheet, region, &movable, limit, |step, guard| {
-            #[cfg(test)]
-            let injected = fault.route_candidate(step);
-            #[cfg(test)]
-            let step = injected.as_ref();
-            reasons.extend(route_recheck(step, guard));
-        })?
+    let check_route = |step: &str, guard: &RouteGuard| {
+        #[cfg(test)]
+        let injected = fault.route_candidate(step);
+        #[cfg(test)]
+        let step = injected.as_ref();
+        reasons.extend(route_recheck(step, guard));
+    };
+    let Some((steps, skipped, candidate)) = plan_with_candidate(
+        &source,
+        &sheet,
+        region,
+        &movable,
+        limit,
+        ratios,
+        check_route,
+    )?
     else {
         return Ok(plan_blocked(vec![format!(
             "the region still has cleanup steps after {limit} edits; select a smaller region"
         )]));
     };
     if steps.is_empty() {
-        return Ok(reply(&path, &revision, steps, skipped, true));
+        return Ok(reply(&path, &revision, steps, skipped, true, &text_ratios));
     }
 
     #[cfg(test)]
@@ -163,7 +173,8 @@ fn handle_apply_schematic_cleanup(args: &Value) -> anyhow::Result<CallToolResult
             tracing::warn!(target: "copperpour_core::tools::sch_cleanup::apply", file = %path.display(), %reason, "schematic cleanup readback mismatch");
             mismatch()
         })?;
-    Ok(reply(&path, &revision, steps, skipped, false))
+    let revision = plan_revision(revision, ratios);
+    Ok(reply(&path, &revision, steps, skipped, false, &text_ratios))
 }
 
 fn reply(
@@ -172,11 +183,14 @@ fn reply(
     steps: Vec<Value>,
     skipped: Vec<Value>,
     unchanged: bool,
+    text_ratios: &Value,
 ) -> CallToolResult {
-    CallToolResult::json(&json!({
+    let mut body = json!({
         "schematic": path, "source": "saved_schematic", "revision": revision,
         "steps": steps, "skipped": skipped, "unchanged": unchanged
-    }))
+    });
+    disclose_assumed_ratios(&mut body, text_ratios);
+    CallToolResult::json(&body)
 }
 
 fn plan_blocked(reasons: Vec<String>) -> CallToolResult {

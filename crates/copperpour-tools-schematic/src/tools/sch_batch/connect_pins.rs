@@ -8,6 +8,7 @@ use crate::tools::opt_str;
 use crate::tools::require_array;
 use crate::tools::require_f64;
 use crate::tools::require_str;
+use crate::tools::sch_project_text::{disclose_assumed_ratios, saved_label_ratios};
 use crate::tools::sch_wiring::PinRoute;
 use crate::tools::sch_wiring::clear_stub_direction;
 use crate::tools::sch_wiring::contact_instance_paths;
@@ -76,9 +77,10 @@ pub(super) async fn handle_batch_connect_pins(
     let mut routes = Vec::new();
     let mut hint = None;
     let mut already_connected = Vec::new();
+    let (ratios, text_ratios) = saved_label_ratios(&sch_path);
     let instance_paths = std::cell::OnceCell::new();
     for (pair, from, to) in &resolved {
-        match route_between_pins(&new_content, &staged, from, to, detour, || {
+        match route_between_pins(&new_content, &staged, from, to, detour, ratios, || {
             instance_paths
                 .get_or_init(|| contact_instance_paths(&sch_path, &staged))
                 .as_deref()
@@ -118,6 +120,7 @@ pub(super) async fn handle_batch_connect_pins(
     });
     if connected > 0 {
         body["routes"] = json!(routes);
+        disclose_assumed_ratios(&mut body, &text_ratios);
     }
     if let Some(hint) = hint {
         body["hint"] = json!(hint);
