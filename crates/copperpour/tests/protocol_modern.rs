@@ -312,7 +312,11 @@ fn modern_requests_need_no_handshake_and_get_complete_results() {
         assert_eq!(result["supportedVersions"], json!([MODERN, "2025-06-18"]));
         assert_eq!(
             result["capabilities"],
-            json!({ "tools": { "listChanged": false }, "resources": {} })
+            json!({
+                "tools": { "listChanged": false },
+                "resources": {},
+                "extensions": { "io.modelcontextprotocol/skills": {} }
+            })
         );
         let instructions = result["instructions"].as_str().unwrap();
         assert!(
@@ -341,6 +345,73 @@ fn modern_requests_need_no_handshake_and_get_complete_results() {
     assert_eq!(status, 200);
     assert!(head.contains("text/event-stream"), "{head}");
     assert!(stream.contains(r#""resultType":"complete""#), "{stream}");
+}
+
+/// The skills extension (SEP-2640): clients refuse a skill whose frontmatter,
+/// digest or size differs from the file they read.
+#[test]
+fn skills_describe_exactly_the_files_that_resources_read_serves() {
+    use sha2::{Digest, Sha256};
+    let mut server = Server::spawn(json!({}));
+    for via in [Via::Stdio, Via::Http] {
+        let listed = server.modern(via, "skills/list", json!({}));
+        assert_eq!(listed["result"]["resultType"], "complete", "{listed}");
+        assert!(listed["result"]["ttlMs"].is_u64(), "{listed}");
+        assert_eq!(listed["result"]["cacheScope"], "private");
+        let skills = listed["result"]["skills"].as_array().unwrap();
+        assert_eq!(skills.len(), 6);
+
+        let mut described = Vec::new();
+        for skill in skills {
+            let uri = skill["uri"].as_str().unwrap();
+            let got = server.modern(via, "skills/get", json!({ "uri": uri }));
+            assert_eq!(&got["result"]["skill"], skill, "{got}");
+            assert!(got["result"]["ttlMs"].is_u64(), "{got}");
+            assert_eq!(got["result"]["cacheScope"], "private");
+            let name = skill["frontmatter"]["name"].as_str().unwrap();
+            assert_eq!(uri, format!("copperpour://guidance/{name}/SKILL.md"));
+            assert_eq!(skill["resources"][0]["uri"], uri);
+            for file in skill["resources"].as_array().unwrap() {
+                let file_uri = file["uri"].as_str().unwrap();
+                let read = server.modern(via, "resources/read", json!({ "uri": file_uri }));
+                let text = read["result"]["contents"][0]["text"].as_str().unwrap();
+                let digest: String = Sha256::digest(text)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                assert_eq!(file["digest"], format!("sha256:{digest}"), "{file_uri}");
+                assert_eq!(file["size"], text.len(), "{file_uri}");
+                if file_uri == uri {
+                    let yaml = text.split("---").nth(1).unwrap();
+                    let frontmatter: Value = serde_yaml_ng::from_str(yaml).unwrap();
+                    assert_eq!(skill["frontmatter"], frontmatter);
+                }
+                described.push(file_uri.to_string());
+            }
+        }
+        let resources = server.modern(via, "resources/list", json!({}));
+        let served = resources["result"]["resources"].as_array().unwrap();
+        let served: Vec<_> = served.iter().map(|r| r["uri"].as_str().unwrap()).collect();
+        assert_eq!(described, served, "each file belongs to one skill");
+
+        let reference = "copperpour://guidance/kicad-pcb/references/trace-width-table.md";
+        let unknown = "copperpour://guidance/none/SKILL.md";
+        for params in [
+            json!({ "uri": reference }),
+            json!({ "uri": unknown }),
+            json!({}),
+        ] {
+            let refused = server.modern(via, "skills/get", params);
+            assert_eq!(refused["error"]["code"], -32602, "{refused}");
+        }
+        let page = server.modern(via, "skills/list", json!({ "cursor": "2" }));
+        assert_eq!(page["error"]["code"], -32602, "{page}");
+    }
+    // 2025-06-18 has no extensions.
+    for method in ["skills/list", "skills/get"] {
+        let legacy = server.stdio(&json!({"jsonrpc": "2.0", "id": 1, "method": method}));
+        assert_eq!(legacy["error"]["code"], -32601, "{legacy}");
+    }
 }
 
 /// Each refusal comes before the tool runs: `create_project` leaves nothing.
@@ -480,6 +551,7 @@ fn legacy_requests_keep_their_protocol_beside_modern_ones() {
     let result = server.legacy("initialize", initialize.clone());
     assert_eq!(result["protocolVersion"], "2025-06-18");
     assert_eq!(result["capabilities"]["tools"]["listChanged"], true);
+    assert!(result["capabilities"].get("extensions").is_none());
     assert!(result.get("resultType").is_none(), "{result}");
     assert_eq!(server.legacy("ping", json!({})), json!({}));
     let list = server.legacy("tools/list", json!({}));

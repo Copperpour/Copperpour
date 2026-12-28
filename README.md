@@ -327,6 +327,20 @@ The server also serves its bundled skills and references on demand through
 installation is needed for this guidance. Client support determines whether it
 uses the instructions/resources; `get_guidance` is available before toolset loading.
 
+Clients that support the MCP skills extension over `2026-07-28` list the bundled skills
+by themselves without `init`. Claude Code 2.1.331 and later (in interactive use; off by
+default on Team and Enterprise plans until 21 January 2027) and OpenCode 2.6.0 and later
+support it.
+
+If you also ran `copperpour init`, such a client shows each skill twice. Run
+`copperpour uninstall` with the same options as `init`, and the same
+`COPPERPOUR_SKILLS_DIR` if you had set it, to keep only the server's copies. In default
+Claude Code and Codex folders, it deletes local edits (back them up first) and removes
+Claude Code agents and hooks `init` installed. With `--skills-dir` or Gemini, Cursor,
+and Antigravity presets, it leaves agents and hooks alone and keeps edited files, which
+show up as duplicates until you move them. Keep the installed files if you want to edit
+the skills or use those agents and hooks.
+
 If you already installed skills for Claude Code, Codex, Cursor, or Antigravity in their
 default folders, Copperpour Settings checks them against this version. Open the client
 in Settings and select **Update skills** to refresh unedited files and hooks. Files you

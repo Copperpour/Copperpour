@@ -165,6 +165,15 @@ advertises `resources: {}` and returns JSON-RPC `-32002` for unknown resources a
 running build; upgrades require reconnecting to the new server. Client-side adoption
 of guidance is separate from successful delivery.
 
+On MCP `2026-07-28`, `server/discover` also declares the `io.modelcontextprotocol/skills`
+extension in `capabilities.extensions` with no optional features. `skills/list` returns
+the six bundled skills with each skill's `SKILL.md` `uri`, `frontmatter`, and `resources`
+entries (`uri`, `sha256:` `digest`, and byte `size` for the bytes `resources/read`
+serves), and `skills/get` returns one entry for a skill's `SKILL.md` `uri`. An unknown or
+non-`SKILL.md` `skills/get` URI or a `skills/list` continuation cursor returns JSON-RPC
+`-32602`, while `2025-06-18` does not declare the extension and answers both
+methods with `-32601`.
+
 ## Listing, Loading, And Calling Tools
 
 ```text

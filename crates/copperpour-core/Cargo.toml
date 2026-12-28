@@ -33,6 +33,7 @@ uuid.workspace = true
 sentry = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 dirs.workspace = true
+serde_yaml_ng.workspace = true
 rusqlite = { workspace = true, optional = true }
 tempfile = "3"
 
