@@ -1728,8 +1728,10 @@ A native DSN's names for them are matched to the pads by position; two pads of o
 Route a DSN through the local Freerouting JAR selected as in `check_freerouting` or pinned by `jar_path`.
 Its native headless MCP server creates a new SES without cloud upload or replacement.
 If `overall_timeout_seconds` is reached before the job ends, the SES is the last board taken from the running job, with `success: false` and `final_state` `OVERALL_TIMEOUT`; with none taken, the call returns `plan_blocked` and no SES.
-The owned unauthenticated service is loopback-only; its child is reaped on every exit path.
+The owned unauthenticated service is loopback-only, on ports that were free when picked for each launch, so another running Freerouting does not block it; its child is reaped on every exit path.
 A missing Java executable or a confirmed older release returns `plan_blocked`.
+A DSN without read permission returns `file_not_found`, and a `ses_output_path` whose folder cannot be created (permission, read-only file system, or a file in its place) `invalid_argument`, both before Freerouting starts.
+A job that Freerouting ends as `TIMED_OUT`, as when it reaches `job_timeout_seconds`, returns `plan_blocked` and no SES: raise the limit and retry with a new `ses_output_path`.
 The project's `.kicad_dru` goes to Freerouting unchanged when the JAR lists `upload_job_kicad_file`; a JAR without it is refused a file whose rules a route could break (`plan_blocked`), and routes as before with one whose rules bind only pads.
 A `.kicad_dru` that does not parse is refused.
 Classes `export_specctra_dsn` left out of routing (`copperpour_unrouted_NNNN`) are added first to `autorouter.ignore_net_classes` and named in `ignored_net_classes` (a DSN that names them but does not parse, is not UTF-8 and declares one, or writes one outside its `network` classes, is refused); Freerouting still counts their open connections as unrouted.

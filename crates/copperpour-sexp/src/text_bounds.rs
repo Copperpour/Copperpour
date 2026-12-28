@@ -382,10 +382,14 @@ impl Drawn {
                     open.pop();
                 }
                 c => {
-                    let script = match open.iter().rev().find(|m| **m != '~') {
-                        Some('_') => Script::Sub,
-                        Some('^') => Script::Super,
-                        _ => Script::Line,
+                    // KiCad keeps a glyph subscripted if any enclosing markup
+                    // is subscript, even when a superscript is nested inside it.
+                    let script = if open.contains(&'_') {
+                        Script::Sub
+                    } else if open.contains(&'^') {
+                        Script::Super
+                    } else {
+                        Script::Line
                     };
                     chars.push((c, script, open.contains(&'~')));
                 }
@@ -1948,6 +1952,27 @@ mod tests {
         // V, then O, U and T at 0.8, less the gap after the last at its size.
         let advance = Drawn::of("V_{OUT}").advance();
         assert!((advance - ((18.0 + 0.8 * (22.0 + 22.0 + 16.0)) / 21.0 - 0.8 * 0.2)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn subscript_takes_precedence_until_its_markup_closes() {
+        for text in ["_{^{1111}}", "^{_{1111}}", "~{_{^{1111}}}"] {
+            assert!(
+                Drawn::of(text)
+                    .chars
+                    .iter()
+                    .all(|(_, script, _)| *script == Script::Sub)
+            );
+        }
+        let scripts: Vec<_> = Drawn::of("^{A_{B}C}D")
+            .chars
+            .into_iter()
+            .map(|(_, script, _)| script)
+            .collect();
+        assert_eq!(
+            scripts,
+            [Script::Super, Script::Sub, Script::Super, Script::Line]
+        );
     }
 
     #[test]

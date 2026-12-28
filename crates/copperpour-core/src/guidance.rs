@@ -146,16 +146,18 @@ struct Document {
 }
 
 fn documents() -> impl Iterator<Item = Document> {
-    SKILLS.iter().flat_map(|skill| {
-        std::iter::once(Document {
-            path: format!("{}/SKILL.md", skill.name),
-            text: skill.content,
-        })
-        .chain(skill.references.iter().map(|(name, text)| Document {
-            path: format!("{}/references/{name}", skill.name),
-            text,
-        }))
+    SKILLS.iter().flat_map(skill_documents)
+}
+
+fn skill_documents(skill: &'static SkillManifest) -> impl Iterator<Item = Document> {
+    std::iter::once(Document {
+        path: format!("{}/SKILL.md", skill.name),
+        text: skill.content,
     })
+    .chain(skill.references.iter().map(|(name, text)| Document {
+        path: format!("{}/references/{name}", skill.name),
+        text,
+    }))
 }
 
 fn resource_list(include_paths: bool) -> Value {
@@ -222,6 +224,50 @@ pub(crate) fn read_resource(params: Option<&Value>) -> Result<Value, ResourceReq
             message: "Guidance resource not found; use resources/list".into(),
             data: Some(serde_json::json!({"uri": uri})),
         })
+}
+
+/// One entry of the MCP skills extension (SEP-2640). Clients check every file
+/// they read against its digest and size, so both cover the bytes that
+/// `resources/read` serves.
+fn skill_entry(skill: &'static SkillManifest) -> Value {
+    let frontmatter: Value = skill
+        .content
+        .strip_prefix("---")
+        .and_then(|rest| rest.split_once("\n---"))
+        .and_then(|(yaml, _)| serde_yaml_ng::from_str(yaml).ok())
+        .expect("a bundled SKILL.md starts with YAML frontmatter");
+    let resources: Vec<Value> = skill_documents(skill)
+        .map(|doc| {
+            let digest = copperpour_tool_api::hex::sha256_hex(doc.text.as_bytes());
+            serde_json::json!({
+                "uri": format!("{URI_PREFIX}{}", doc.path),
+                "digest": format!("sha256:{digest}"),
+                "size": doc.text.len()
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "uri": format!("{URI_PREFIX}{}/SKILL.md", skill.name),
+        "frontmatter": frontmatter,
+        "resources": resources
+    })
+}
+
+pub(crate) fn list_skills(params: Option<&Value>) -> Result<Value, ResourceRequestError> {
+    validate_list_params(params)?;
+    Ok(serde_json::json!({"skills": SKILLS.iter().map(skill_entry).collect::<Vec<_>>()}))
+}
+
+pub(crate) fn get_skill(params: Option<&Value>) -> Result<Value, ResourceRequestError> {
+    let uri = params
+        .and_then(|params| params.get("uri"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid_params("skills/get requires a string uri"))?;
+    SKILLS
+        .iter()
+        .find(|skill| uri == format!("{URI_PREFIX}{}/SKILL.md", skill.name))
+        .map(|skill| serde_json::json!({"skill": skill_entry(skill)}))
+        .ok_or_else(|| invalid_params("Unknown skill; use skills/list"))
 }
 
 pub(crate) fn get_guidance(args: &Value) -> crate::mcp::protocol::CallToolResult {

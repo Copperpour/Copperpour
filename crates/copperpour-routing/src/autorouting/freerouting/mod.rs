@@ -1088,11 +1088,21 @@ pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
     // A path that is not a regular file is not read (a pipe would block),
     // and route_local refuses it, as before.
     let dsn_bytes = match std::fs::metadata(&dsn) {
-        Ok(metadata) if metadata.is_file() => {
-            Some(anyhow::Context::with_context(std::fs::read(&dsn), || {
-                format!("read DSN {}", dsn.display())
-            })?)
-        }
+        Ok(metadata) if metadata.is_file() => match std::fs::read(&dsn) {
+            Ok(bytes) => Some(bytes),
+            Err(error) => {
+                let error = anyhow::Error::new(copperpour_sexp::SexpError::Io(error));
+                return match copperpour_tool_api::tools::sexp_read_refusal_in_chain(
+                    &error,
+                    &dsn,
+                    "DSN",
+                    "Export the DSN again before routing",
+                ) {
+                    Some(refusal) => Ok(refusal),
+                    None => Err(error.context(format!("read DSN {}", dsn.display()))),
+                };
+            }
+        },
         _ => None,
     };
     let ignored_net_classes = match dsn_bytes.as_deref().map(unrouted_classes) {
@@ -1216,7 +1226,7 @@ pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
 /// Settings Freerouting did not apply are the caller's to fix, so they come
 /// back as `invalid_argument` on `router_settings`, found by downcasting. So
 /// do refused DSN and SES paths and confirmed Java prerequisite failures.
-/// An overall timeout without a board is retryable. Unexpected startup and
+/// A timeout without a board, the call's or the job's own, is retryable. Unexpected startup and
 /// job failures stay reportable.
 fn routing_failed(error: anyhow::Error) -> anyhow::Result<CallToolResult> {
     if let Some(timeout) = error.downcast_ref::<mcp::NoBoardAtTimeout>() {
@@ -1227,8 +1237,8 @@ fn routing_failed(error: anyhow::Error) -> anyhow::Result<CallToolResult> {
             },
             format!(
                 "{timeout}\nNo SES was delivered. Check the diagnostics and retry with a new \
-                 ses_output_path. If the job needs more time, increase overall_timeout_seconds \
-                 up to 86400."
+                 ses_output_path. If the job needs more time, increase job_timeout_seconds (when \
+                 set) and overall_timeout_seconds, each up to 86400."
             ),
         ));
     }
@@ -2763,8 +2773,8 @@ mod freerouting_tests {
         }
     }
 
-    /// A DSN file that cannot be read is a handler error naming the path, and
-    /// nothing is written.
+    /// A DSN file the caller may not read is refused by path, and nothing is
+    /// written.
     #[cfg(unix)]
     #[tokio::test]
     async fn served_route_reports_a_dsn_it_cannot_read() {
@@ -2780,12 +2790,10 @@ mod freerouting_tests {
             return;
         }
         let body = served_route_in(temp.path(), json!({})).await;
-        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
-        let reason = body["error"]["reason"].as_str().unwrap();
-        assert!(
-            reason.starts_with(&format!("read DSN {}", dsn.display())),
-            "{body}"
-        );
+        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains(&dsn.display().to_string()), "{body}");
+        assert!(message.contains("Check read permissions"), "{body}");
         assert_eq!(std::fs::read_dir(&route).unwrap().count(), 1);
     }
 
