@@ -159,7 +159,9 @@ Read project metadata from a `.kicad_pro` file.
 Returns name, schematic/PCB paths, last-modified time, project-file format version, and the generator versions recorded by the sibling design files.
 
 #### `rename_project`
-Rename the `.kicad_pro`/`.kicad_sch`/`.kicad_pcb`/`.kicad_prl` files *and* the internal references that carry the old name.
+Rename the `.kicad_pro`/`.kicad_sch`/`.kicad_pcb`/`.kicad_prl` files, the `.kicad_dru` custom rules *and* the internal references that carry the old name.
+KiCad loads the rules by the board's name, so they are moved with it, unchanged.
+When the board moves, a `.kicad_dru` already at the new name is a `conflict`, even if the project has no rules of its own.
 Renaming the files alone makes KiCad treat the design as unannotated, losing every reference designator, because each symbol instance stores `(project "name")`.
 Supports `dry_run` and reports destination collisions detected during preflight, for the files, the `-backups` folder and the folder renamed by `rename_directory`, as `conflict`.
 
