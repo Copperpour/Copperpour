@@ -483,7 +483,9 @@ top-left corner at (177.0022, 166.0072):
 
 ## `schematic_page_fit_nested_scripts_kicad10.kicad_sch`
 
-The symbol is adapted from the stacked-pin fixture with five pin numbers:
+The symbol is adapted from the stacked-pin fixture and resaved with
+`kicad-cli sch upgrade --force crates/copperpour-core/tests/fixtures/schematic_page_fit_nested_scripts_kicad10.kicad_sch`
+(KiCad 10.0.9). It has five pin numbers:
 plain, subscript, superscript, and both nesting orders. The KiCad 10.0.9
 `kicad-cli sch export svg --exclude-drawing-sheet` plot supplies the ink
 bounds in `nested_pin_scripts_match_kicad_svg`. The two nested forms plot

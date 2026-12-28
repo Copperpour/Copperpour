@@ -80,16 +80,16 @@
 					)
 				)
 				(pin passive line
-					(at -8.89 2.54 0)
-					(length 6.35)
-					(name "FIT"
+					(at -5.08 -15.24 0)
+					(length 2.54)
+					(name "STK2"
 						(effects
 							(font
 								(size 1.27 1.27)
 							)
 						)
 					)
-					(number "_{1111}"
+					(number "1111"
 						(effects
 							(font
 								(size 1.27 1.27)
@@ -116,24 +116,6 @@
 					)
 				)
 				(pin passive line
-					(at -6.35 10.16 0)
-					(length 3.81)
-					(name "RNG"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-					(number "_{^{1111}}"
-						(effects
-							(font
-								(size 1.27 1.27)
-							)
-						)
-					)
-				)
-				(pin passive line
 					(at 0 -20.32 90)
 					(length 2.54)
 					(name "VSTK"
@@ -152,16 +134,34 @@
 					)
 				)
 				(pin passive line
-					(at -5.08 -15.24 0)
-					(length 2.54)
-					(name "STK2"
+					(at -8.89 2.54 0)
+					(length 6.35)
+					(name "FIT"
 						(effects
 							(font
 								(size 1.27 1.27)
 							)
 						)
 					)
-					(number "1111"
+					(number "_{1111}"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -6.35 10.16 0)
+					(length 3.81)
+					(name "RNG"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "_{^{1111}}"
 						(effects
 							(font
 								(size 1.27 1.27)
@@ -261,4 +261,4 @@
 			)
 		)
 	)
- )
+)
