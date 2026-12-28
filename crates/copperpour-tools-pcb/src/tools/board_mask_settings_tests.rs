@@ -837,6 +837,16 @@ fn a_misspelt_argument_is_refused_by_the_served_schema() {
             .input_validator
             .is_valid(&json!({"board": "b.kicad_pcb", "expansion": 0}))
     );
+    assert!(
+        tool.input_validator
+            .is_valid(&json!({"board": "b.kicad_pcb", "mask_to_copper_clearance_mm": 25}))
+    );
+    for refused in [
+        json!({"board": "b.kicad_pcb", "mask_to_copper_clearance": 0}),
+        json!({"board": "b.kicad_pcb", "mask_to_copper_clearance_mm": 25.001}),
+    ] {
+        assert!(!tool.input_validator.is_valid(&refused), "{refused}");
+    }
 }
 
 /// Live, against a real kicad-cli: KiCad's own load and save of the written
@@ -887,10 +897,323 @@ async fn live_kicad_keeps_the_written_values() {
     }
 }
 
+// ─── Mask to copper clearance, in the project file ────────────────────────────
+
+/// A project KiCad 10.0.8 saved with the clearance at 0.2 mm.
+const PROJECT: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/solder_mask_to_copper_kicad10.kicad_pro");
+
+/// [`PROJECT`] with another value for the clearance, in JSON.
+fn project_with(clearance: &str) -> String {
+    let key = "\"solder_mask_to_copper_clearance\": ";
+    let edited = PROJECT.replace(&format!("{key}0.2"), &format!("{key}{clearance}"));
+    assert_ne!(edited, PROJECT);
+    edited
+}
+
+fn project_beside(board: &Path, text: &str) -> PathBuf {
+    let project = board.with_extension("kicad_pro");
+    std::fs::write(&project, text).unwrap();
+    project
+}
+
+async fn get(board: &Path) -> CallToolResult {
+    handle_get(&json!({"board": board}), &ctx_talking_to(String::new()))
+        .await
+        .unwrap()
+}
+
+fn to_clearance(board: &Path, mm: f64) -> Value {
+    json!({"board": board, "mask_to_copper_clearance_mm": mm})
+}
+
+/// KiCad writes neither `{}`, which stands for a KiCad 6 project without the key,
+/// nor a value outside its range; it reads each as 0.
+#[tokio::test]
+async fn a_read_reports_the_projects_mask_to_copper_clearance() {
+    let (_dir, board) = board_from(SET);
+    let bare = get(&board).await;
+    assert_eq!(body(&bare)["solder_mask"][MASK_TO_COPPER], 0.0);
+    for (text, mm) in [
+        (PROJECT.to_string(), 0.2),
+        ("{}".to_string(), 0.0),
+        (project_with("25.001"), 0.0),
+        (project_with("-0.001"), 0.0),
+        (project_with("25.0"), 25.0),
+    ] {
+        project_beside(&board, &text);
+        let answer = body(&get(&board).await);
+        assert_eq!(answer["solder_mask"][MASK_TO_COPPER], mm, "{text}");
+        assert_eq!(answer["sources"][MASK_TO_COPPER], "project_file");
+    }
+}
+
+#[tokio::test]
+async fn a_read_names_a_project_lock_in_its_evidence() {
+    let (_dir, board) = board_from(SET);
+    project_beside(&board, PROJECT);
+    std::fs::write(board.with_file_name("~board.kicad_pro.lck"), "{}").unwrap();
+    let answer = body(&get(&board).await);
+    assert_eq!(
+        answer["source_evidence"]["reason"], "saved_snapshot_only_with_editor_lock",
+        "{answer}"
+    );
+}
+
+#[tokio::test]
+async fn a_clearance_apply_writes_the_project_alone_and_keeps_the_rest() {
+    let (dir, board) = board_from(SET);
+    let project = project_beside(&board, PROJECT);
+    // kicad-cli cannot see the value, so none is asked.
+    let ctx = ctx_with_cli(&failing_cli(dir.path()));
+    let (plan, applied) = apply(to_clearance(&board, 0.0), &ctx).await;
+    assert_eq!(plan["before"], json!({"mask_to_copper_clearance_mm": 0.2}));
+    assert_eq!(plan["after"], json!({"mask_to_copper_clearance_mm": 0.0}));
+    assert_eq!(plan["changed"], true);
+    assert!(!applied.is_error, "{}", body(&applied));
+    assert_eq!(body(&applied)["readback_verified"], true);
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
+    let mut expected: Value = serde_json::from_str(PROJECT).unwrap();
+    expected["board"]["design_settings"]["rules"]["solder_mask_to_copper_clearance"] = json!(0.0);
+    assert_eq!(written, expected);
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), SET);
+}
+
+/// KiCad never writes `{}`; it stands for a KiCad 6 project without the key,
+/// beside a board in KiCad 6's format, which this value has no need to refuse.
+#[tokio::test]
+async fn a_project_without_the_key_gets_it() {
+    let (dir, board) = board_from(&SET.replace("(version 20260206)", "(version 20211014)"));
+    let project = project_beside(&board, "{}");
+    let ctx = ctx_with_cli(&failing_cli(dir.path()));
+    let (_, applied) = apply(to_clearance(&board, 0.05), &ctx).await;
+    assert!(!applied.is_error, "{}", body(&applied));
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
+    assert_eq!(
+        written,
+        json!({"board": {"design_settings": {"rules": {"solder_mask_to_copper_clearance": 0.05}}}})
+    );
+}
+
+#[tokio::test]
+async fn a_clearance_that_already_holds_writes_nothing() {
+    let (dir, board) = board_from(SET);
+    // Not as Copperpour writes JSON, so a rewrite would show.
+    let compact = serde_json::from_str::<Value>(PROJECT).unwrap().to_string();
+    let project = project_beside(&board, &compact);
+    let ctx = ctx_with_cli(&failing_cli(dir.path()));
+    let (plan, applied) = apply(to_clearance(&board, 0.2), &ctx).await;
+    assert_eq!(plan["changed"], false, "{plan}");
+    assert!(!applied.is_error, "{}", body(&applied));
+    assert_eq!(std::fs::read_to_string(&project).unwrap(), compact);
+}
+
+#[tokio::test]
+async fn a_clearance_plan_refuses_a_project_kicad_holds() {
+    let (dir, board) = board_from(SET);
+    let project = project_beside(&board, PROJECT);
+    std::fs::write(board.with_file_name("~board.kicad_pro.lck"), "{}").unwrap();
+    let ctx = ctx_with_cli(&failing_cli(dir.path()));
+    // Also for the value the file holds, as KiCad may hold another.
+    for mm in [0.0, 0.2] {
+        let plan = set(to_clearance(&board, mm), &ctx).await;
+        assert_eq!(
+            extract_error_kind(&plan).as_deref(),
+            Some("unsafe_file_fallback"),
+            "{}",
+            body(&plan)
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&project).unwrap(), PROJECT);
+}
+
+#[tokio::test]
+async fn a_clearance_dry_run_with_a_current_revision_writes_nothing() {
+    let (dir, board) = board_from(SET);
+    let project = project_beside(&board, PROJECT);
+    let ctx = ctx_with_cli(&failing_cli(dir.path()));
+    let mut args = to_clearance(&board, 0.0);
+    let plan = body(&set(args.clone(), &ctx).await);
+    args["dry_run"] = json!(true);
+    args["expected_plan_revision"] = plan["plan_revision"].clone();
+    assert_eq!(body(&set(args, &ctx).await), plan);
+    assert_eq!(std::fs::read_to_string(&project).unwrap(), PROJECT);
+}
+
+#[tokio::test]
+async fn a_clearance_beside_a_board_value_is_refused() {
+    let (dir, board) = board_from(SET);
+    let project = project_beside(&board, PROJECT);
+    let ctx = ctx_with_cli(&noop_cli(dir.path()));
+    for (field, value) in [
+        ("expansion_mm", json!(0)),
+        ("min_web_width_mm", json!(0)),
+        ("allow_bridges_in_footprints", json!(false)),
+    ] {
+        let mut args = to_clearance(&board, 0.0);
+        args[field] = value;
+        let result = set(args, &ctx).await;
+        let payload = body(&result);
+        assert_eq!(payload["error"]["kind"], "invalid_argument", "{payload}");
+        assert_eq!(payload["error"]["field"], MASK_TO_COPPER, "{payload}");
+    }
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), SET);
+    assert_eq!(std::fs::read_to_string(&project).unwrap(), PROJECT);
+}
+
+#[tokio::test]
+async fn the_clearance_range_is_kicads() {
+    let (dir, board) = board_from(SET);
+    project_beside(&board, PROJECT);
+    let ctx = ctx_with_cli(&noop_cli(dir.path()));
+    for mm in [0.0, 25.0] {
+        let plan = body(&set(to_clearance(&board, mm), &ctx).await);
+        assert_eq!(plan["after"][MASK_TO_COPPER], mm, "{plan}");
+    }
+    for mm in [-0.001, 25.001] {
+        let result = set(to_clearance(&board, mm), &ctx).await;
+        assert_eq!(
+            extract_error_kind(&result).as_deref(),
+            Some("invalid_argument"),
+            "{mm}"
+        );
+    }
+}
+
+/// The broken projects are ones KiCad never writes.
+#[tokio::test]
+async fn a_project_that_does_not_read_is_refused_untouched() {
+    let (dir, board) = board_from(SET);
+    let ctx = ctx_with_cli(&noop_cli(dir.path()));
+    let missing = set(to_clearance(&board, 0.1), &ctx).await;
+    assert_eq!(
+        extract_error_kind(&missing).as_deref(),
+        Some("file_not_found"),
+        "{}",
+        body(&missing)
+    );
+    assert!(!board.with_extension("kicad_pro").exists());
+    let nowhere = dir.path().join("missing.kicad_pcb");
+    project_beside(&nowhere, PROJECT);
+    let result = set(to_clearance(&nowhere, 0.1), &ctx).await;
+    let payload = body(&result);
+    assert_eq!(payload["error"]["kind"], "file_not_found", "{payload}");
+    assert_eq!(payload["error"]["path"], nowhere.display().to_string());
+    for (text, why) in [
+        ("{", "the project does not parse:"),
+        ("[]", "the project is not an object"),
+        (r#"{"board": null}"#, "board is not an object"),
+        (
+            r#"{"board": {"design_settings": {"rules": 1}}}"#,
+            "board.design_settings.rules is not an object",
+        ),
+        (
+            r#"{"board": {"design_settings": {"rules": {"solder_mask_to_copper_clearance": "0"}}}}"#,
+            "rules.solder_mask_to_copper_clearance is not a number",
+        ),
+    ] {
+        let project = project_beside(&board, text);
+        for result in [
+            get(&board).await,
+            set(to_clearance(&board, 0.1), &ctx).await,
+        ] {
+            let payload = body(&result);
+            assert_eq!(payload["error"]["kind"], "malformed_file", "{payload}");
+            assert_eq!(payload["error"]["path"], project.display().to_string());
+            assert!(
+                payload["error"]["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains(why)),
+                "{payload}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&project).unwrap(), text);
+    }
+}
+
+#[tokio::test]
+async fn a_clearance_plan_for_an_edited_project_or_another_value_is_stale() {
+    let (dir, board) = board_from(SET);
+    let project = project_beside(&board, PROJECT);
+    let ctx = ctx_with_cli(&noop_cli(dir.path()));
+    let plan = body(&set(to_clearance(&board, 0.0), &ctx).await);
+    let mut args = to_clearance(&board, 0.1);
+    args["dry_run"] = json!(false);
+    args["expected_plan_revision"] = plan["plan_revision"].clone();
+    let other_value = set(args.clone(), &ctx).await;
+    assert_eq!(
+        extract_error_kind(&other_value).as_deref(),
+        Some("stale_target")
+    );
+    let edited = PROJECT.replace("\"min_track_width\": 0.2", "\"min_track_width\": 0.25");
+    assert_ne!(edited, PROJECT);
+    project_beside(&board, &edited);
+    args["mask_to_copper_clearance_mm"] = json!(0.0);
+    let result = set(args, &ctx).await;
+    assert_eq!(extract_error_kind(&result).as_deref(), Some("stale_target"));
+    let message = body(&result)["message"].to_string();
+    assert!(
+        message.contains("the project or the request changed"),
+        "{message}"
+    );
+    assert_eq!(std::fs::read_to_string(&project).unwrap(), edited);
+}
+
+#[tokio::test]
+async fn a_clearance_is_not_set_in_a_board_held_open_in_kicad() {
+    let (dir, board) = board_from(SET);
+    let project = project_beside(&board, PROJECT);
+    let server = spawn_kicad_holding_board(&board.canonicalize().unwrap(), |_| None);
+    let mut ctx = ctx_talking_to(server.address().to_string());
+    ctx.config.kicad_cli = noop_cli(dir.path()).display().to_string();
+    let result = set(to_clearance(&board, 0.0), &ctx).await;
+    assert_eq!(extract_error_kind(&result).as_deref(), Some("conflict"));
+    assert_eq!(std::fs::read_to_string(&project).unwrap(), PROJECT);
+}
+
 #[test]
 fn a_board_that_reads_back_otherwise_is_reported() {
     let zero = read_settings(ZERO).unwrap();
     assert_eq!(written_mismatch(ZERO, zero), None);
     assert!(written_mismatch(SET, zero).unwrap().contains("reads back"));
     assert!(written_mismatch("(kicad_pcb)", zero).is_some());
+}
+
+/// Live, against a real kicad-cli: its DRC reads the clearance from the key
+/// this tool writes.
+///
+///     KICAD_CLI=… cargo test -p copperpour-tools-pcb --lib board_mask_settings -- --ignored
+#[tokio::test]
+#[ignore = "needs a real kicad-cli"]
+async fn live_drc_follows_the_written_clearance() {
+    let cli = std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".into());
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/tests/fixtures");
+    let dir = tempfile::tempdir().unwrap();
+    for extension in ["kicad_pcb", "kicad_pro"] {
+        std::fs::copy(
+            fixtures.join(format!("solder_mask_to_copper_kicad10.{extension}")),
+            dir.path().join(format!("board.{extension}")),
+        )
+        .unwrap();
+    }
+    let board = dir.path().join("board.kicad_pcb");
+    assert_eq!(body(&get(&board).await)["solder_mask"][MASK_TO_COPPER], 0.2);
+    let ctx = ctx_with_cli(Path::new(&cli));
+    for (set_to, bridged) in [(None, true), (Some(0.0), false), (Some(0.2), true)] {
+        if let Some(mm) = set_to {
+            let (_, applied) = apply(to_clearance(&board, mm), &ctx).await;
+            assert!(!applied.is_error, "{}", body(&applied));
+        }
+        let report = crate::tools::cli::run_drc(&cli, &board, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            report
+                .violations
+                .iter()
+                .any(|violation| violation.rule == "solder_mask_bridge"),
+            bridged,
+            "{set_to:?}"
+        );
+    }
 }

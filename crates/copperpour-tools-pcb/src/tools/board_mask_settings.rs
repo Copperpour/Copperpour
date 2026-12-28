@@ -1,7 +1,7 @@
 //! `get_solder_mask_settings` and `set_solder_mask_settings`: the board's
 //! Board Setup > Solder Mask/Paste mask values.
 //!
-//! KiCad keeps them in the board file's `(setup …)`, not the project file:
+//! KiCad keeps all but one in the board file's `(setup …)`:
 //! `pad_to_mask_clearance` (the expansion), `solder_mask_min_width` (written
 //! only when not zero) and `allow_soldermask_bridges_in_footprints`
 //! (`PCB_IO_KICAD_SEXPR::formatSetup`; the order is shown by
@@ -11,16 +11,24 @@
 //! `set_board_stackup` does: a dry run returns a `plan_revision`, kicad-cli
 //! first loads and saves a copy and the write is refused unless KiCad reads
 //! back every value, and the written file is read back.
+//!
+//! The solder mask to copper clearance stands in the sibling `.kicad_pro`
+//! (`board.design_settings.rules.solder_mask_to_copper_clearance`, mm). No
+//! kicad-cli load and save shows it, and one call writes one file, so it is set
+//! in a call of its own, as `set_design_rules` writes the project.
 
 use crate::hex::encode_hex;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::pcb_board::{FILE_ONLY_EDIT_WARNING, refuse_if_board_open_in_kicad};
+use crate::tools::pcb_board::{
+    FILE_ONLY_EDIT_WARNING, refuse_if_board_open_in_kicad, refuse_if_project_locked_by_kicad,
+    write_project_if_unchanged,
+};
 use crate::tools::pcb_board_outline::mm_text;
 use crate::tools::{
     BoardAccess, ToolContext, ToolDef, get_path, invalid_arg, mutation_outcome_uncertain,
-    opt_bool_flag, replace_if_unchanged,
+    opt_bool_flag, read_optional_file_or_refusal, replace_if_unchanged,
 };
 use anyhow::Context;
 use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
@@ -42,6 +50,15 @@ const BRIDGES: &str = "allow_soldermask_bridges_in_footprints";
 /// final word: the kicad-cli round trip refuses anything it changes.
 const EXPANSION_RANGE_MM: (f64, f64) = (-1.0, 1.0);
 const MIN_WIDTH_RANGE_MM: (f64, f64) = (0.0, 10.0);
+const MASK_TO_COPPER: &str = "mask_to_copper_clearance_mm";
+const MASK_TO_COPPER_KEY: [&str; 4] = [
+    "board",
+    "design_settings",
+    "rules",
+    "solder_mask_to_copper_clearance",
+];
+/// KiCad's own range: it loads a value outside it as 0, without a word.
+const MASK_TO_COPPER_RANGE_MM: (f64, f64) = (0.0, 25.0);
 /// The board file format that added `allow_soldermask_bridges_in_footprints`
 /// to `(setup …)` ("Add allow-soldermask-bridges-in-FPs flag",
 /// `SEXPR_BOARD_FILE_VERSION` history in `pcb_io_kicad_sexpr.h`). A board
@@ -60,7 +77,8 @@ fn get_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          saved .kicad_pcb: the mask expansion (pad_to_mask_clearance), the minimum mask web \
          width, whether solder mask bridges are allowed inside footprints, the mask colours in \
          the stackup, and how many pads and footprints override the expansion with their own \
-         margin. Unsaved KiCad editor changes are excluded.",
+         margin; and from the sibling .kicad_pro the solder mask to copper clearance, 0 where \
+         it holds none. Unsaved KiCad editor changes are excluded.",
         json!({
             "type": "object",
             "properties": {
@@ -79,14 +97,17 @@ fn set_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "set_solder_mask_settings",
         "Set the board's solder mask settings (Board Setup > Solder Mask/Paste) in a board \
          KiCad does not hold open: 'expansion_mm' (pad_to_mask_clearance; JLCPCB asks for 0, \
-         1:1 openings), 'min_web_width_mm' (solder_mask_min_width) and \
-         'allow_bridges_in_footprints'. A value left out is kept. Pads and footprints with \
+         1:1 openings), 'min_web_width_mm' (solder_mask_min_width), \
+         'allow_bridges_in_footprints' and 'mask_to_copper_clearance_mm'. A value left out is \
+         kept. Pads and footprints with \
          their own mask margin keep it. The default dry run returns the current and new values \
          and a plan_revision; apply with dry_run=false and that plan_revision as \
          expected_plan_revision. kicad-cli first loads and saves a copy, and nothing is \
          written unless KiCad reads back every value; the written board is read back. KiCad \
          10's IPC API cannot set these, so a board open in KiCad is refused, as is a board \
-         saved in a format older than KiCad 7's.",
+         saved in a format older than KiCad 7's. 'mask_to_copper_clearance_mm' stands in the \
+         sibling .kicad_pro, not the board, so it is set in a call of its own: no kicad-cli or \
+         board format check, and a project that is missing or that KiCad holds is refused.",
         json!({
             "type": "object",
             "properties": {
@@ -94,6 +115,7 @@ fn set_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 "expansion_mm": { "type": "number", "minimum": EXPANSION_RANGE_MM.0, "maximum": EXPANSION_RANGE_MM.1, "description": "Solder mask expansion round every pad, in mm (pad_to_mask_clearance)" },
                 "min_web_width_mm": { "type": "number", "minimum": MIN_WIDTH_RANGE_MM.0, "maximum": MIN_WIDTH_RANGE_MM.1, "description": "Minimum solder mask web width in mm; KiCad merges openings closer than this when it plots (solder_mask_min_width)" },
                 "allow_bridges_in_footprints": { "type": "boolean", "description": "Allow solder mask bridges between pads of one footprint" },
+                "mask_to_copper_clearance_mm": { "type": "number", "minimum": MASK_TO_COPPER_RANGE_MM.0, "maximum": MASK_TO_COPPER_RANGE_MM.1, "description": "Solder mask to copper clearance in mm, in the sibling .kicad_pro; set in a call of its own" },
                 "dry_run": { "type": "boolean", "default": true, "description": "Plan only (default); false applies" },
                 "expected_plan_revision": { "type": "string", "description": "Required for apply; the plan_revision of a current dry run" }
             },
@@ -160,6 +182,31 @@ fn read_settings(text: &str) -> Result<MaskSettings, String> {
     })
 }
 
+/// The project and its mask to copper clearance in nanometres, 0 where KiCad
+/// reads 0: no such key, or a value outside its range.
+fn parse_project(text: &str) -> Result<(Value, i64), String> {
+    let project: Value = serde_json::from_str(text)
+        .map_err(|error| format!("the project does not parse: {error}"))?;
+    let mut node = &project;
+    for (depth, key) in MASK_TO_COPPER_KEY.iter().enumerate() {
+        let object = node.as_object().ok_or_else(|| match depth {
+            0 => "the project is not an object".to_string(),
+            _ => format!("{} is not an object", MASK_TO_COPPER_KEY[..depth].join(".")),
+        })?;
+        match object.get(*key) {
+            Some(next) => node = next,
+            None => return Ok((project, 0)),
+        }
+    }
+    let nm = node
+        .as_f64()
+        .map(mm_to_nm)
+        .ok_or_else(|| format!("{} is not a number", MASK_TO_COPPER_KEY.join(".")))?;
+    let (min, max) = MASK_TO_COPPER_RANGE_MM;
+    let loaded = (mm_to_nm(min)..=mm_to_nm(max)).contains(&nm);
+    Ok((project, if loaded { nm } else { 0 }))
+}
+
 /// Pads and footprints whose own `solder_mask_margin` overrides the board's
 /// expansion, and the stackup's mask colours.
 fn context(text: &str) -> Value {
@@ -206,11 +253,11 @@ fn read_board(
     super::read_file_or_refusal(board, "Board file", malformed_action)
 }
 
-fn malformed_board(board: &Path, action: &str, reason: String) -> CallToolResult {
-    let message = format!("{action} '{}': {reason}", board.display());
+fn malformed(path: &Path, action: &str, reason: String) -> CallToolResult {
+    let message = format!("{action} '{}': {reason}", path.display());
     CallToolResult::error_kind(
         ToolErrorKind::MalformedFile {
-            path: board.display().to_string(),
+            path: path.display().to_string(),
             reason,
         },
         message,
@@ -228,17 +275,31 @@ async fn handle_get(
     };
     let settings = match read_settings(&text) {
         Ok(settings) => settings,
-        Err(reason) => return Ok(malformed_board(&board, READ_FAILED, reason)),
+        Err(reason) => return Ok(malformed(&board, READ_FAILED, reason)),
+    };
+    let project_path = board.with_extension("kicad_pro");
+    let project = match read_optional_file_or_refusal(&project_path, READ_FAILED)? {
+        Ok(project) => project,
+        Err(refusal) => return Ok(refusal),
+    };
+    let mask_to_copper = match project.as_deref().map(parse_project) {
+        None => 0,
+        Some(Ok((_, nm))) => nm,
+        Some(Err(reason)) => return Ok(malformed(&project_path, READ_FAILED, reason)),
     };
     let mut body = json!({
         "board": board.display().to_string(),
         "solder_mask": settings.json(),
         "overrides": context(&text),
     });
+    body["solder_mask"][MASK_TO_COPPER] = json!(nm_to_mm(mask_to_copper));
     super::board_source::provenance(
         &mut body,
-        json!({ "solder_mask": super::board_source::FROM_SAVED_BOARD }),
-        super::board_source::saved_snapshot_evidence(ctx, &board),
+        json!({
+            "solder_mask": super::board_source::FROM_SAVED_BOARD,
+            MASK_TO_COPPER: super::board_source::FROM_PROJECT_FILE,
+        }),
+        super::board_source::saved_board_and_project_evidence(ctx, &board),
     );
     Ok(CallToolResult::json(&body))
 }
@@ -250,6 +311,7 @@ struct Request {
     expansion_nm: Option<i64>,
     min_width_nm: Option<i64>,
     bridges: Option<bool>,
+    mask_to_copper_nm: Option<i64>,
 }
 
 impl Request {
@@ -275,14 +337,26 @@ impl Request {
             expansion_nm: length("expansion_mm", EXPANSION_RANGE_MM)?,
             min_width_nm: length("min_web_width_mm", MIN_WIDTH_RANGE_MM)?,
             bridges: opt_bool_flag(args, "allow_bridges_in_footprints")?,
+            mask_to_copper_nm: length("mask_to_copper_clearance_mm", MASK_TO_COPPER_RANGE_MM)?,
         };
         if request == Request::default() {
             return Err(invalid_arg(
                 "expansion_mm",
-                "give at least one of expansion_mm, min_web_width_mm, allow_bridges_in_footprints",
+                "give at least one of expansion_mm, min_web_width_mm, \
+                 allow_bridges_in_footprints, mask_to_copper_clearance_mm",
+            ));
+        }
+        if request.mask_to_copper_nm.is_some() && request.changes_board() {
+            return Err(invalid_arg(
+                MASK_TO_COPPER,
+                "stands in the project file; set it in a call of its own",
             ));
         }
         Ok(request)
+    }
+
+    fn changes_board(&self) -> bool {
+        self.expansion_nm.is_some() || self.min_width_nm.is_some() || self.bridges.is_some()
     }
 
     fn applied_to(&self, current: MaskSettings) -> MaskSettings {
@@ -308,20 +382,26 @@ fn plan_blocked(board: &Path, reason: String) -> CallToolResult {
     )
 }
 
-fn plan_revision(board: &Path, text: &str, target: MaskSettings) -> anyhow::Result<String> {
+/// The revision of a plan to write `target` over `text`, the file at `path`.
+fn plan_revision(path: &Path, text: &str, target: &str) -> anyhow::Result<String> {
     let mut digest = Sha256::new();
-    digest.update(board.canonicalize()?.to_string_lossy().as_bytes());
+    digest.update(path.canonicalize()?.to_string_lossy().as_bytes());
     digest.update([0]);
     digest.update(text.as_bytes());
     digest.update([0]);
-    digest.update(
-        format!(
-            "{},{},{}",
-            target.expansion_nm, target.min_width_nm, target.bridges
-        )
-        .as_bytes(),
-    );
+    digest.update(target.as_bytes());
     Ok(format!("sha256:{}", encode_hex(&digest.finalize())))
+}
+
+/// The answer to an apply whose revision is not the current plan's.
+fn stale(path: &Path, what: &str) -> CallToolResult {
+    crate::tools::stale_plan_result(
+        path,
+        &format!(
+            "The plan revision is stale: the {what} or the request changed since the dry run. \
+             Nothing was written; run the dry run again and apply its plan_revision."
+        ),
+    )
 }
 
 fn indent_before(text: &str, offset: usize) -> &str {
@@ -493,19 +573,27 @@ async fn handle_set(
     }
 
     let set_action = format!("{OPERATION} wrote nothing to");
+    if let Some(nm) = request.mask_to_copper_nm {
+        let apply = expected.as_deref().filter(|_| !dry_run);
+        return set_mask_to_copper(&board, nm, apply, &set_action);
+    }
     let read = match read_board(&board, &set_action)? {
         Ok(text) => text,
         Err(refusal) => return Ok(refusal),
     };
     let current = match read_settings(&read) {
         Ok(current) => current,
-        Err(reason) => return Ok(malformed_board(&board, &set_action, reason)),
+        Err(reason) => return Ok(malformed(&board, &set_action, reason)),
     };
     if let Some(reason) = older_than_the_bridges_flag(&read) {
         return Ok(plan_blocked(&board, reason));
     }
     let target = request.applied_to(current);
-    let revision = plan_revision(&board, &read, target)?;
+    let values = format!(
+        "{},{},{}",
+        target.expansion_nm, target.min_width_nm, target.bridges
+    );
+    let revision = plan_revision(&board, &read, &values)?;
     let next = match edited(&read, target) {
         Ok(next) => next,
         // `read_settings` already parsed the board and found `(setup …)`, so an
@@ -528,11 +616,7 @@ async fn handle_set(
         return Ok(CallToolResult::json(&body));
     }
     if expected.as_deref() != Some(revision.as_str()) {
-        return Ok(crate::tools::stale_plan_result(
-            &board,
-            "The plan revision is stale: the board or the request changed since the dry run. \
-             Nothing was written; run the dry run again and apply its plan_revision.",
-        ));
+        return Ok(stale(&board, "board"));
     }
     if !changed {
         body["readback_verified"] = json!(true);
@@ -567,6 +651,62 @@ async fn handle_set(
     }
     body["readback_verified"] = json!(true);
     body["warning"] = json!(FILE_ONLY_EDIT_WARNING);
+    Ok(CallToolResult::json(&body))
+}
+
+/// `set_solder_mask_settings` for the one value the project file holds.
+/// `apply` is the revision to apply, `None` for a dry run.
+fn set_mask_to_copper(
+    board: &Path,
+    target: i64,
+    apply: Option<&str>,
+    set_action: &str,
+) -> anyhow::Result<CallToolResult> {
+    if let Err(refusal) = read_board(board, set_action)? {
+        return Ok(refusal);
+    }
+    let project_path = board.with_extension("kicad_pro");
+    if let Some(refusal) = refuse_if_project_locked_by_kicad(&project_path, "solder mask setting") {
+        return Ok(refusal);
+    }
+    let read = match super::read_file_or_refusal(&project_path, "Project file", set_action)? {
+        Ok(text) => text,
+        Err(refusal) => return Ok(refusal),
+    };
+    let (mut project, current) = match parse_project(&read) {
+        Ok(parsed) => parsed,
+        Err(reason) => return Ok(malformed(&project_path, set_action, reason)),
+    };
+    let changed = current != target;
+    let revision = plan_revision(&project_path, &read, &target.to_string())?;
+    let mut body = json!({
+        "board": board.display().to_string(),
+        "project": project_path.display().to_string(),
+        "dry_run": apply.is_none(),
+        "plan_revision": revision,
+        "source": "file",
+        "before": { MASK_TO_COPPER: nm_to_mm(current) },
+        "after": { MASK_TO_COPPER: nm_to_mm(target) },
+        "changed": changed,
+    });
+    let Some(expected) = apply else {
+        return Ok(CallToolResult::json(&body));
+    };
+    if expected != revision {
+        return Ok(stale(&project_path, "project"));
+    }
+    if changed {
+        // `parse_project` found an object, or nothing, at every step of the path.
+        let [board_key, settings, rules, clearance] = MASK_TO_COPPER_KEY;
+        project[board_key][settings][rules][clearance] = json!(nm_to_mm(target));
+        if let Some(refusal) =
+            write_project_if_unchanged(&project_path, OPERATION, &read, &project)?
+        {
+            return Ok(refusal);
+        }
+    }
+    // The project's writer reads back the bytes it wrote.
+    body["readback_verified"] = json!(true);
     Ok(CallToolResult::json(&body))
 }
 
