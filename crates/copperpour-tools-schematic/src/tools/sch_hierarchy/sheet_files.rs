@@ -624,6 +624,7 @@ fn transaction_failure_result(
 ) -> Result<CallToolResult, SexpError> {
     match failure.journal {
         Some(journal) if !matches!(failure.error, SexpError::ReadbackMismatch { .. }) => {
+            let directory = journal.parent().unwrap_or(Path::new("."));
             Ok(CallToolResult::error_kind(
                 ToolErrorKind::MutationOutcomeUncertain {
                     operation: operation.to_owned(),
@@ -632,9 +633,10 @@ fn transaction_failure_result(
                 },
                 format!(
                     "{operation} persistence is uncertain: journal {} remains, so files may \
-                     already have been written. Run `copperpour transaction status` on the \
-                     project directory before retrying. {}",
+                     already have been written. Run `copperpour transaction status {}` on the \
+                     journal's directory before retrying. {}",
                     journal.display(),
+                    directory.display(),
                     failure.error,
                 ),
             ))
@@ -1178,6 +1180,7 @@ mod transaction_failure_tests {
         let text = text_of(&result);
         assert!(text.contains("mutation_outcome_uncertain"), "{text}");
         assert!(text.contains("/proj/.copperpour-journal-1.json"), "{text}");
+        assert!(text.contains("transaction status /proj`"), "{text}");
         assert!(text.contains("disk full"), "{text}");
     }
 
