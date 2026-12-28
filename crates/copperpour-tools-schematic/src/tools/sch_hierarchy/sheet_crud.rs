@@ -643,7 +643,10 @@ pub(super) async fn handle_delete_sheet(
             let child_path = parent_dir(&sch_path).join(&child_file);
             let unlinks = match sch.uuid.as_deref() {
                 Some(parent_uuid) => {
-                    remaining_child_links(&sch_path, parent_uuid, &child_path, &uuid)?
+                    match remaining_child_links(&sch_path, parent_uuid, &child_path, &uuid) {
+                        Ok(unlinks) => unlinks,
+                        Err(error) => return Ok(error),
+                    }
                 }
                 None => Vec::new(),
             };

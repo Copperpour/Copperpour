@@ -1135,7 +1135,7 @@ pub(super) fn remaining_child_links(
     parent_uuid: &str,
     child_path: &Path,
     sheet_uuid: &str,
-) -> anyhow::Result<Vec<ChildUnlink>> {
+) -> Result<Vec<ChildUnlink>, CallToolResult> {
     let Ok(located) = locate_sheet_parent(parent_path, parent_uuid, None) else {
         return Ok(Vec::new());
     };
@@ -1176,7 +1176,7 @@ pub(super) fn remaining_child_links(
         // that cannot be edited are left out and keep their records.
         let before = match read_consistent(&file) {
             Ok(before) => before,
-            Err(error) if dropped => return Err(error.into()),
+            Err(error) if dropped => return Err(malformed_child(&file, &error.to_string())),
             Err(_) => continue,
         };
         let link = if dropped {
@@ -1184,7 +1184,8 @@ pub(super) fn remaining_child_links(
             // the deleting project's root. A path from another root belongs to
             // another hierarchy under the same project name, so the file is
             // left alone.
-            let recorded = project_record_paths(&file, &before, &located.project_name)?;
+            let recorded = project_record_paths(&file, &before, &located.project_name)
+                .map_err(|error| malformed_child(&file, &error.to_string()))?;
             let own_root = located.instance_paths.first().map(|path| root_of(path));
             if own_root.is_none() || !recorded.iter().all(|path| Some(root_of(path)) == own_root) {
                 continue;
@@ -1202,7 +1203,7 @@ pub(super) fn remaining_child_links(
         let (after, changed) = match edit {
             Ok(Some(edit)) => edit,
             Ok(None) => continue,
-            Err(error) if dropped => return Err(error),
+            Err(error) if dropped => return Err(malformed_child(&file, &error.to_string())),
             Err(_) => continue,
         };
         unlinks.push(ChildUnlink {
@@ -1214,6 +1215,21 @@ pub(super) fn remaining_child_links(
         });
     }
     Ok(unlinks)
+}
+
+/// A dropped child that cannot be read or patched stops the delete before
+/// anything is written, with its path named.
+fn malformed_child(file: &Path, reason: &str) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::MalformedFile {
+            path: file.display().to_string(),
+            reason: reason.to_owned(),
+        },
+        format!(
+            "Cannot delete the sheet: {} cannot be patched ({reason}). Nothing was written.",
+            file.display()
+        ),
+    )
 }
 
 #[cfg(test)]

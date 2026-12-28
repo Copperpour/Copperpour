@@ -500,6 +500,31 @@ async fn deleting_the_only_placement_of_a_symlinked_child_still_succeeds() {
     assert_eq!(body["unlinked_symbol_instances"], json!(0));
 }
 
+/// A dropped child whose placed symbol has no UUID cannot be patched. The
+/// delete is refused as `malformed_file` naming that child, and nothing is written.
+#[tokio::test]
+async fn a_dropped_child_that_cannot_be_patched_is_refused_as_malformed() {
+    let (tmp, root) = project();
+    let child = tmp.path().join("child.kicad_sch");
+    let source = std::fs::read_to_string(&child).unwrap();
+    let line = "\t\t(uuid \"38119943-fa8a-4220-a986-1a99959b5075\")\n";
+    assert!(source.contains(line));
+    std::fs::write(&child, source.replacen(line, "", 1)).unwrap();
+    let child_before = std::fs::read(&child).unwrap();
+    let root_before = std::fs::read(&root).unwrap();
+
+    let (failed, body) = served(
+        "delete_sheet",
+        json!({"schematic": root.display().to_string(), "sheet_name": "Child"}),
+    )
+    .await;
+    assert!(failed, "{body}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert!(body.to_string().contains("child.kicad_sch"), "{body}");
+    assert_eq!(std::fs::read(&child).unwrap(), child_before);
+    assert_eq!(std::fs::read(&root).unwrap(), root_before);
+}
+
 #[tokio::test]
 async fn deleting_the_only_placement_drops_its_record_from_the_file() {
     let (tmp, root) = project();
