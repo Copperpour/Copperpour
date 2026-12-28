@@ -58,13 +58,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 "dry_run": {"type": "boolean", "default": true},
                 "expected_plan_revision": {"type": "string"}
             },
-            "required": ["board"],
-            "oneOf": [
-                {"required": ["placements"], "not": {"anyOf": [
-                    {"required": ["uuids"]}, {"required": ["offset"]}
-                ]}},
-                {"required": ["uuids", "offset"], "not": {"required": ["placements"]}}
-            ]
+            "required": ["board"]
         }),
         |args, ctx| async move { handle_set_via_positions(args, ctx).await }
     )
@@ -101,13 +95,25 @@ pub(super) fn point(args: &Value) -> Refusal<Vector2> {
 
 fn parse(args: &Value) -> Refusal<Request> {
     let mut targets = BTreeMap::new();
-    let relative = args.get("placements").is_none();
-    if !relative && (args.get("uuids").is_some() || args.get("offset").is_some()) {
-        return Err(invalid_arg(
-            "placements",
-            "give placements OR uuids with offset, never both",
-        ));
-    }
+    let relative = match (
+        args.get("placements"),
+        args.get("uuids"),
+        args.get("offset"),
+    ) {
+        (Some(_), None, None) => false,
+        (None, Some(_), Some(_)) => true,
+        (Some(_), _, _) => {
+            return Err(invalid_arg(
+                "placements",
+                "give placements OR uuids with offset, never both",
+            ));
+        }
+        (None, Some(_), None) => return Err(invalid_arg("offset", "required with uuids")),
+        (None, None, Some(_)) => return Err(invalid_arg("uuids", "required with offset")),
+        (None, None, None) => {
+            return Err(invalid_arg("placements", "required, or uuids with offset"));
+        }
+    };
     let (items, offset) = if relative {
         (require_array(args, "uuids")?, Some(point(&args["offset"])?))
     } else {

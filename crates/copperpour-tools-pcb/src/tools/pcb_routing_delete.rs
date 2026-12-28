@@ -54,12 +54,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         json!({
             "type": "object",
             "properties": properties,
-            "required": ["board"],
-            "oneOf": [
-                {"required": ["uuids"]},
-                {"required": ["nets"]},
-                {"required": ["all"]}
-            ]
+            "required": ["board"]
         }),
         |args, ctx| async move { handle_delete_routing(args, ctx).await }
     )

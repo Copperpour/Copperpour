@@ -174,6 +174,28 @@ mod tests {
         }
     }
 
+    /// MCP allows them, but some clients drop such a tool or hide its
+    /// arguments (#2037). State the rule in the handler and the description.
+    #[test]
+    fn no_input_schema_has_a_combinator_at_its_root() {
+        let check = |name: &str, schema: &serde_json::Value| {
+            for keyword in ["oneOf", "anyOf", "allOf"] {
+                assert!(
+                    schema.get(keyword).is_none(),
+                    "{name} has a top-level {keyword}"
+                );
+            }
+        };
+        for toolset in registry::ALL_TOOLSETS {
+            for tool in registry::tools_for(toolset.name).expect("registered toolset") {
+                check(tool.name, &tool.input_schema);
+            }
+        }
+        for tool in meta_tools::meta_tool_descriptions_for(true) {
+            check(&tool.name, &tool.input_schema);
+        }
+    }
+
     #[test]
     fn fixed_records_are_closed_and_only_reviewed_maps_are_extensible() {
         fn visit(value: &serde_json::Value, path: &str) {

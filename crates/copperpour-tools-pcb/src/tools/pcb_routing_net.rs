@@ -54,12 +54,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         json!({
             "type": "object",
             "properties": properties,
-            "required": ["board", "net"],
-            "oneOf": [
-                {"required": ["uuids"]},
-                {"required": ["nets"]},
-                {"required": ["all"]}
-            ]
+            "required": ["board", "net"]
         }),
         |args, ctx| async move { handle_set_routing_net(args, ctx).await }
     )
