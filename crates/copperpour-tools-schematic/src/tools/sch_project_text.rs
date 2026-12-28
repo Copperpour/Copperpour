@@ -52,6 +52,14 @@ pub(super) fn saved_label_ratios(path: &Path) -> (LabelRatios, Value) {
     (ratios, report)
 }
 
+/// Add [`saved_label_ratios`]' report to a tool's answer when the ratios it
+/// measured at were only assumed.
+pub(super) fn disclose_assumed_ratios(answer: &mut Value, report: &Value) {
+    if report["source"] == "assumed_defaults" {
+        answer["text_ratios"] = report.clone();
+    }
+}
+
 /// The ratios KiCad uses after loading the project's settings.
 pub(super) fn label_ratios(project: &ProjectSettings) -> LabelRatios {
     let setting = |path: &str| project.get("schematic").and_then(|s| s.pointer(path));

@@ -1413,13 +1413,14 @@ pub(super) fn overlap_report(
     })
 }
 
-/// [`schematic_overlaps`] at KiCad's default ratios, whatever the project sets.
+/// [`schematic_overlaps`] of the whole sheet, its labels placed at `ratios`.
 pub(super) fn overlap_findings(
     tree: &copperpour_sexp::SexpNode,
     wires: &[Wire],
     tol: f64,
+    ratios: LabelRatios,
 ) -> (Vec<serde_json::Value>, usize, Vec<String>) {
-    overlap_findings_with_field_clearance(tree, wires, tol, false)
+    overlap_findings_with_field_clearance(tree, wires, tol, false, ratios)
 }
 
 pub(super) fn overlap_findings_with_field_clearance(
@@ -1427,15 +1428,9 @@ pub(super) fn overlap_findings_with_field_clearance(
     wires: &[Wire],
     tol: f64,
     include_power_references: bool,
+    ratios: LabelRatios,
 ) -> (Vec<serde_json::Value>, usize, Vec<String>) {
-    schematic_overlaps(
-        tree,
-        wires,
-        tol,
-        &[],
-        include_power_references,
-        LabelRatios::default(),
-    )
+    schematic_overlaps(tree, wires, tol, &[], include_power_references, ratios)
 }
 
 /// The unordered UUID pairs of overlapping components touched by an edit.
@@ -1449,6 +1444,7 @@ pub(super) fn component_overlap_pairs(
         OVERLAP_TOLERANCE,
         changed_uuids,
         false,
+        // The ratios move text, which no component overlap is measured on.
         LabelRatios::default(),
     )
     .0
@@ -2415,7 +2411,8 @@ fn schematic_overlaps(
 }
 
 /// Clearance findings introduced by the given wires, symbols or labels, in
-/// the overlap check's shape. Both snapshots must come from the same revision.
+/// the overlap check's shape. Both snapshots must come from the same revision,
+/// and `ratios` from the project that owns the sheet.
 #[derive(Default)]
 pub struct ClearanceReport {
     pub findings: Vec<serde_json::Value>,
@@ -2426,6 +2423,7 @@ pub fn added_clearance_findings(
     before: &copperpour_sexp::SexpNode,
     after: &copperpour_sexp::SexpNode,
     changed_uuids: &[&str],
+    ratios: LabelRatios,
 ) -> ClearanceReport {
     if changed_uuids.is_empty() {
         return ClearanceReport::default();
@@ -2438,14 +2436,8 @@ pub fn added_clearance_findings(
     });
     let findings = |tree| {
         let wires = extract_wires(tree);
-        let (mut result, _, mut unresolved) = schematic_overlaps(
-            tree,
-            &wires,
-            0.5,
-            changed_uuids,
-            false,
-            LabelRatios::default(),
-        );
+        let (mut result, _, mut unresolved) =
+            schematic_overlaps(tree, &wires, 0.5, changed_uuids, false, ratios);
         if symbols_changed {
             let (contacts, unresolved_pins) =
                 super::sch_pin_contacts::clearance_pin_contacts(tree, &wires);
@@ -2623,6 +2615,14 @@ mod clearance_tests {
     );
     const R1_CROSSING_WIRE: &str = "7f228b0f-7e2f-4061-a35f-d496b115f231";
     const Y1_CROSSING_WIRE: &str = "c3143ef8-21cb-4f0b-a9c8-fe7b58052256";
+
+    fn added_clearance_findings(
+        before: &SexpNode,
+        after: &SexpNode,
+        changed_uuids: &[&str],
+    ) -> ClearanceReport {
+        super::added_clearance_findings(before, after, changed_uuids, LabelRatios::default())
+    }
 
     fn wire_crossing_snapshots() -> (SexpNode, SexpNode) {
         let after = parse_sexp(BODY_CROSSINGS).unwrap();
@@ -2828,7 +2828,7 @@ mod clearance_tests {
         let tree = parse_sexp(source).unwrap();
         let report = added_clearance_findings(&tree, &tree, &["u2"]);
         assert_eq!(report.bounds_unresolved, ["U2"]);
-        let (_, resolved, unresolved) = overlap_findings(&tree, &[], 0.5);
+        let (_, resolved, unresolved) = overlap_findings(&tree, &[], 0.5, LabelRatios::default());
         assert_eq!(resolved, 2);
         assert!(unresolved.is_empty());
     }
