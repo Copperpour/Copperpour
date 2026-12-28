@@ -315,6 +315,42 @@ async fn deleting_the_last_placement_keeps_another_projects_records() {
     );
 }
 
+#[tokio::test]
+async fn deleting_the_last_placement_keeps_a_record_of_another_hierarchy_under_the_same_name() {
+    let (tmp, root) = project();
+    let shared = tmp.path().join("shared.kicad_sch");
+    let (failed, body) = served(
+        "delete_sheet",
+        json!({"schematic": root.display().to_string(), "sheet_name": "Shared A"}),
+    )
+    .await;
+    assert!(!failed, "{body}");
+    // A path under the same project name that this hierarchy does not place.
+    let foreign = "/other-root/elsewhere".to_owned();
+    let seed = SchematicCommand::ensure_symbol_instance_paths(
+        &text_of(&shared),
+        "demo",
+        std::slice::from_ref(&foreign),
+        "Seed a same-named hierarchy's record",
+    )
+    .unwrap()
+    .unwrap();
+    commit_command(&shared, &seed).unwrap();
+
+    let (failed, body) = served(
+        "delete_sheet",
+        json!({"schematic": root.display().to_string(), "sheet_name": "Shared B"}),
+    )
+    .await;
+    assert!(!failed, "{body}");
+
+    let records = recorded(&shared);
+    assert!(
+        records[0].1.contains(&("demo".to_owned(), foreign)),
+        "{records:?}"
+    );
+}
+
 /// `demo` in `proj/`, with its `Child` placement pointing at a file in `lib/`,
 /// beside `proj/` rather than inside it.
 #[tokio::test]

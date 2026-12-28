@@ -1081,6 +1081,32 @@ pub(super) fn files_below(file: &Path) -> FilesBelow {
     FilesBelow { found, left_out }
 }
 
+/// The root sheet UUID a hierarchy path starts from: `ROOT` for `/ROOT/child`.
+fn root_of(path: &str) -> String {
+    path.trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The paths `project_name` records on the placed symbols of `source`, the
+/// text of `file`.
+fn project_record_paths(
+    file: &Path,
+    source: &str,
+    project_name: &str,
+) -> anyhow::Result<Vec<String>> {
+    let schematic = cse::Schematic::from_source(file, source)?;
+    Ok(schematic
+        .symbols
+        .iter()
+        .flat_map(|symbol| symbol.instance_paths())
+        .filter(|(project, _)| project == project_name)
+        .map(|(_, path)| path)
+        .collect())
+}
+
 /// The edit that drops a deleted sheet's paths from the symbols of one file
 /// below it.
 pub(super) struct ChildUnlink {
@@ -1096,9 +1122,11 @@ pub(super) struct ChildUnlink {
 /// places it, the hierarchy cannot be read in full to prove which of its paths
 /// are gone, it cannot be read or patched, or it lies past the depth limit;
 /// none of these stops the sheet itself being deleted. A file that no placement
-/// remains for has the project's whole symbol-instance record dropped from it;
-/// if that file cannot be read or patched, the error is returned, before
-/// anything is written, so the record is never left behind silently.
+/// remains for has the project's whole symbol-instance record dropped from it,
+/// unless that record holds a path from another root, which belongs to another
+/// hierarchy under the same project name; the file is then left alone. If that
+/// file cannot be read or patched, the error is returned, before anything is
+/// written, so the record is never left behind silently.
 /// The transaction's journal root is the parent's folder, so a file outside
 /// it cannot join the transaction: such a file keeps its record, and the
 /// delete still goes through.
@@ -1138,18 +1166,31 @@ pub(super) fn remaining_child_links(
             .into_iter()
             .filter(|path| !below_deleted(path))
             .collect();
-        let link = if remaining.is_empty() {
-            ChildLink::Dropped
-        } else {
-            ChildLink::Exact(remaining)
-        };
+        let dropped = remaining.is_empty();
         // A dropped record that cannot be removed is an error; other files
         // that cannot be edited are left out and keep their records.
-        let dropped = matches!(link, ChildLink::Dropped);
         let before = match read_consistent(&file) {
             Ok(before) => before,
             Err(error) if dropped => return Err(error.into()),
             Err(_) => continue,
+        };
+        let link = if dropped {
+            // The whole block goes only when every path it records starts at
+            // the deleting project's root. A path from another root belongs to
+            // another hierarchy under the same project name, so the file is
+            // left alone.
+            let recorded = project_record_paths(&file, &before, &located.project_name)?;
+            let own_root = located.instance_paths.first().map(|path| root_of(path));
+            if own_root.is_none()
+                || !recorded
+                    .iter()
+                    .all(|path| Some(root_of(path)) == own_root)
+            {
+                continue;
+            }
+            ChildLink::Dropped
+        } else {
+            ChildLink::Exact(remaining)
         };
         let edit = link.prepare(
             &file,
