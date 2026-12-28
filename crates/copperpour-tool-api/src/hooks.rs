@@ -134,6 +134,20 @@ pub trait ServerHooks<F: ContextFlavor = Standalone>: Send + Sync {
         }))
     }
 
+    /// The MCP extensions this server declares in `server/discover`.
+    fn extensions(&self) -> Value {
+        json!({})
+    }
+
+    /// Dispatch a method of those extensions. `None` means an unknown method.
+    fn handle_extension_method(
+        &self,
+        _method: &str,
+        _params: Option<&Value>,
+    ) -> Option<anyhow::Result<Value>> {
+        None
+    }
+
     /// `resources/templates/list` parameter validation
     fn validate_resource_list_params(&self, _params: Option<&Value>) -> anyhow::Result<()> {
         Ok(())
