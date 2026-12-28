@@ -3712,16 +3712,16 @@ async fn malformed_arguments_refuse_before_kicad_is_asked() {
     let origin = json!({"x": 1, "y": 0});
     // The schema refuses before the handler, whose refusals carry `outcome`.
     for (args, schema) in [
-        (json!({"offset": offset}), true),
+        (json!({"offset": offset}), false),
         (json!({"references": [], "offset": offset}), true),
         (json!({"references": [""], "offset": offset}), true),
-        (json!({"references": ["R1"]}), true),
+        (json!({"references": ["R1"]}), false),
         (
             json!({"references": ["R1"], "offset": offset, "rotation": 90, "origin": origin}),
-            true,
+            false,
         ),
-        (json!({"references": ["R1"], "rotation": 90}), true),
-        (json!({"references": ["R1"], "origin": origin}), true),
+        (json!({"references": ["R1"], "rotation": 90}), false),
+        (json!({"references": ["R1"], "origin": origin}), false),
         (
             json!({"references": ["R1"], "offset": offset, "dry_run": "false"}),
             true,
@@ -3746,6 +3746,31 @@ async fn malformed_arguments_refuse_before_kicad_is_asked() {
         assert_eq!(result.get("outcome").is_none(), schema, "{args}: {result}");
     }
     assert!(scene.state.lock().unwrap().sent.is_empty());
+}
+
+/// The schema leaves these rules to the handler, so every subset is tried.
+#[test]
+fn only_targets_with_an_offset_or_a_turn_about_an_origin_parse() {
+    let values = [
+        ("references", json!(["R1"])),
+        ("uuids", json!([R1])),
+        ("offset", json!({"x": 1, "y": 0})),
+        ("rotation", json!(90)),
+        ("origin", json!({"x": 1, "y": 0})),
+    ];
+    for subset in 0..32 {
+        let given = |index: usize| subset >> index & 1 == 1;
+        let mut args = json!({});
+        for (index, (field, value)) in values.iter().enumerate() {
+            if given(index) {
+                args[*field] = value.clone();
+            }
+        }
+        let transform = (given(2), given(3), given(4));
+        let allowed = (given(0) || given(1))
+            && matches!(transform, (true, false, false) | (false, true, true));
+        assert_eq!(parse(&args).is_ok(), allowed, "{args}");
+    }
 }
 
 #[test]

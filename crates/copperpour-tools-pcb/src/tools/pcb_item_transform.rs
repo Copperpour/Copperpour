@@ -87,9 +87,9 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "transform_pcb_items",
         "Move or turn footprints, vias, straight and arc tracks, board texts, text boxes, \
          graphics, zones and rule areas as one rigid block in one KiCad commit and undo step; a \
-         group's UUID moves the whole group (KiCad 10.0.7 or newer). Footprints by references, \
-         any of these by uuids; offset {x,y} mm, or rotation degrees (counterclockwise) about \
-         origin {x,y}. Text boxes and rounded rectangles turn by multiples of 90° only. Nothing \
+         group's UUID moves the whole group (KiCad 10.0.7 or newer). Give references \
+         (footprints), uuids (any of these) or both, and offset {x,y} mm, or rotation degrees \
+         (counterclockwise) about origin {x,y}. Text boxes and rounded rectangles turn by multiples of 90° only. Nothing \
          is rerouted: unselected copper ending on a selected via, track or arc end, or pad is \
          listed in boundary_connections; no pad may land on another net's via, track or arc. \
          A missing or unreadable copper check inventory or an outline missing a centred pad \
@@ -130,14 +130,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 "dry_run": {"type": "boolean", "default": true},
                 "expected_plan_revision": {"type": "string"}
             },
-            "required": ["board"],
-            "anyOf": [{"required": ["references"]}, {"required": ["uuids"]}],
-            "oneOf": [
-                {"required": ["offset"], "not": {"anyOf": [
-                    {"required": ["rotation"]}, {"required": ["origin"]}
-                ]}},
-                {"required": ["rotation", "origin"], "not": {"required": ["offset"]}}
-            ]
+            "required": ["board"]
         }),
         |args, ctx| async move { handle_transform_pcb_items(args, ctx).await }
     )

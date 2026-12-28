@@ -47,12 +47,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         json!({
             "type": "object",
             "properties": properties,
-            "required": ["board", "locked"],
-            "oneOf": [
-                {"required": ["uuids"]},
-                {"required": ["nets"]},
-                {"required": ["all"]}
-            ]
+            "required": ["board", "locked"]
         }),
         |args, ctx| async move { handle_set_routing_lock(args, ctx).await }
     )
