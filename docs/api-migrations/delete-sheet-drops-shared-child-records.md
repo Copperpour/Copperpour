@@ -9,10 +9,12 @@ these records, so it can be higher than before for the same call.
 Callers need no change to their arguments. If a caller compares
 `unlinked_symbol_instances` against an earlier value, expect the new count.
 
-Deleting the only placement of a child file is now refused with `conflict` while
-KiCad has that child file open, because the child is written in the same
-transaction as the parent. Before, the call succeeded. Close the child in KiCad
-and retry.
+Deleting the only placement of a child file that still holds this project's
+symbol records is now refused with `conflict` while KiCad has that child file
+open, because the child is written in the same transaction as the parent. A
+child with no records to remove is not in the transaction, so an open child does
+not block the delete. Before, the call succeeded. Close the child in KiCad and
+retry.
 
 A child file outside the deleted sheet's parent folder is not changed, so its
 record stays in place. The delete still succeeds.
