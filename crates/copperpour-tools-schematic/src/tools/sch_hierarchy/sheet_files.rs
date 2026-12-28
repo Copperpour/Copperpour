@@ -1093,8 +1093,8 @@ pub(super) struct ChildUnlink {
 /// still place them. A file is left out when nothing changes, nothing else
 /// places it, the hierarchy cannot be read in full to prove which of its paths
 /// are gone, it cannot be read or patched, or it lies past the depth limit;
-/// none of these stops the sheet itself being deleted. An unplaced file keeps
-/// its paths, so adding the sheet back reconciles them.
+/// none of these stops the sheet itself being deleted. A file that no placement
+/// remains for has the project's whole symbol-instance record dropped from it.
 pub(super) fn remaining_child_links(
     parent_path: &Path,
     parent_uuid: &str,

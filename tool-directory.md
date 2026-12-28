@@ -890,6 +890,7 @@ Reposition a sheet on the parent canvas without touching any other field.
 #### `delete_sheet`
 Remove a sheet reference from the parent schematic.
 Does not delete the child file.
+When no placement of the child file remains after the delete, the call also removes the deleting project's `(project ...)` symbol-instance record from that file.
 
 #### `duplicate_sheet`
 Copy an existing sheet and its child file under a new name/file, offset from the source, with an independent internal UUID.
