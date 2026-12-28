@@ -587,11 +587,26 @@ The PCM executable edits `settings.json` in the installed plugin directory.
 A standalone executable defaults to `settings.json` in the working directory.
 Use `copperpour settings --config /path/to/settings.json` to edit a specific JSON
 file, or add `--no-browser` to print the session URL for manual opening. Save
-updates only edited fields. Clear a path or address to restore automatic detection. If
-another process changes the file, reload the page and reapply your edits.
+updates only edited fields. If another process changes the file, reload the page and
+reapply your edits.
+
+Under **KiCad**, Settings shows the detected `kicad-cli` path and API address. Select
+**Change** (or **Set path** / **Set address** when nothing is shown) to enter your own,
+or **Detect automatically** to return to automatic detection. If **Enable KiCad API** is
+off in the preferences of the KiCad version that was found, Settings says so. It only
+reads those preferences and never changes them.
+
+Under **JLCPCB parts catalog**, **Download** fetches the same catalog as
+`download_jlcpcb_database`: about 190 MB to download, about 1.5 GB free while preparing,
+and about 420 MB kept. Nothing is downloaded until you select **Download**, and closing
+Settings stops an active download. **Remove** deletes the catalog at Copperpour's
+default location. For a file that you chose yourself, select **Use default location** to
+stop using it; Copperpour does not delete it.
 
 Under **AI clients**, connect supported clients, check their status, and update
-installed skills. See [Step 2 of the README](../README.md#step-2-register-the-mcp-server)
+installed skills. **Reconnect** replaces an entry that starts another copy, is turned
+off, or was changed. **Disconnect** removes the Copperpour entry and leaves the rest of
+the client's settings file and installed skills as they are. See [Step 2 of the README](../README.md#step-2-register-the-mcp-server)
 for supported settings files, **Manual setup**, and `copperpour mcp-config`. Claude
 Desktop omits **Manual setup** when Settings reports the Copperpour extension, because
 adding an entry beside the extension would start a second copy.

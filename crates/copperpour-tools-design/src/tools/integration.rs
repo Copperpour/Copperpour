@@ -329,45 +329,17 @@ async fn handle_download_jlcpcb(
         ));
     }
 
-    if let Some(parent) = db_path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
-        .build()?;
-
-    let db_parent = copperpour_sexp::writer::parent_directory(&db_path);
-    let work_dir = tempfile::Builder::new()
-        .prefix("copperpour-jlcpcb-")
-        .tempdir_in(db_parent)?;
-    let archive_path = work_dir.path().join(JLCPCB_FEED_ARCHIVE);
-    let upstream_path = work_dir.path().join("upstream.db");
-    let staged_path = work_dir.path().join("copperpour.db");
-    let backup_path = work_dir.path().join("previous.db");
-
-    let (chunk_count, downloaded_bytes) = download_jlcpcb_archive(&client, &archive_path).await?;
-    let (part_count, size_bytes) = tokio::task::spawn_blocking({
-        let db_path = db_path.clone();
-        move || -> anyhow::Result<(u64, u64)> {
-            extract_jlcpcb_database(&archive_path, &upstream_path)?;
-            let part_count = build_copperpour_jlcpcb_database(&upstream_path, &staged_path)?;
-            let size_bytes = std::fs::metadata(&staged_path)?.len();
-            replace_jlcpcb_database(&staged_path, &db_path, &backup_path)?;
-            Ok((part_count, size_bytes))
-        }
-    })
-    .await??;
+    let catalog = install_jlcpcb_catalog(&db_path, Default::default()).await?;
 
     Ok(CallToolResult::text(
         serde_json::to_string(&json!({
             "success": true,
             "path": db_path.to_str().unwrap_or(""),
-            "size_bytes": size_bytes,
-            "part_count": part_count,
+            "size_bytes": catalog.size_bytes,
+            "part_count": catalog.part_count,
             "source": JLCPCB_FEED_BASE_URL,
-            "downloaded_chunks": chunk_count,
-            "downloaded_bytes": downloaded_bytes
+            "downloaded_chunks": catalog.chunk_count,
+            "downloaded_bytes": catalog.downloaded_bytes
         }))
         .unwrap(),
     ))
@@ -3560,7 +3532,8 @@ mod catalog_unknown_values_tests {
         )
         .unwrap();
         drop(conn);
-        build_copperpour_jlcpcb_database(&upstream_path, &output_path).unwrap();
+        build_copperpour_jlcpcb_database(&upstream_path, &output_path, &Default::default())
+            .unwrap();
         let conn = rusqlite::Connection::open(&output_path).unwrap();
         let plan = |sql: &str| -> String {
             conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -3607,7 +3580,8 @@ mod catalog_unknown_values_tests {
         drop(conn);
 
         assert_eq!(
-            build_copperpour_jlcpcb_database(&upstream_path, &output_path).unwrap(),
+            build_copperpour_jlcpcb_database(&upstream_path, &output_path, &Default::default())
+                .unwrap(),
             5
         );
         let conn = rusqlite::Connection::open(&output_path).unwrap();

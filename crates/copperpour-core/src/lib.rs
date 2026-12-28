@@ -11,7 +11,9 @@ pub mod guidance;
 #[cfg(test)]
 pub(crate) use copperpour_tool_api::hex;
 pub mod installation {
+    pub use crate::runtime_info::prerequisites::check_settings;
     pub use crate::runtime_info::{installed_executable_path, is_kicad_pcm_install};
+    pub use copperpour_tool_api::tools::kicad_api_enabled;
 }
 pub mod issue_reporting;
 pub mod kicad_install {
@@ -28,6 +30,10 @@ pub use copperpour_tool_api::progress;
 pub mod router;
 pub(crate) mod runtime_info;
 pub(crate) use copperpour_tools_fab::sourcing;
+#[cfg(feature = "jlcpcb")]
+pub use copperpour_tools_fab::sourcing::catalog::{
+    CatalogInstall, default_jlcpcb_db_path, install_jlcpcb_catalog,
+};
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod tools;

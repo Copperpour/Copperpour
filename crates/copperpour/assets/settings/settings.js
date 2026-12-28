@@ -9,8 +9,16 @@ const save = footer.querySelector('button[type="submit"]');
 const saveStatus = document.querySelector("#save-status");
 const close = document.querySelector("#close");
 const controls = [...form.querySelectorAll("[name]")];
+const items = [...form.querySelectorAll(".item")];
+const settingsProblem = document.querySelector("#settings-problem");
+const catalog = document.querySelector("#catalog");
+const [catalogBar, catalogNote, catalogStatus, catalogButton] = document.querySelector("#catalog-actions").children;
+// The state of a catalog download, once there was one.
+let download = { state: "none" };
+// Only one loop asks for the progress.
+let following = false;
 const http = document.querySelector("#http");
-// What a server with the saved settings uses, once the page knows it.
+// What Copperpour uses: undefined while the page looks, null when it could not.
 let detected;
 let detection = 0;
 const routeRestart = document.querySelector("#route-restart");
@@ -29,8 +37,9 @@ const dialogStatus = document.querySelector("#dialog-status");
 const dialogActions = document.querySelector("#dialog-actions");
 let settingUpClient = false;
 let setupState;
-// What the dialog shows: "pick" or a client's id.
+// What the dialog shows: "pick", "catalog", or a client's id. While it asks, `asking` says what for.
 let view;
+let asking;
 const updates = document.querySelector("#updates");
 const checkUpdate = document.querySelector("#check-update");
 const updateStatus = document.querySelector("#update-status");
@@ -49,9 +58,51 @@ const text = {
   saved: "Changes saved.",
   restored: "The settings file was missing, so Copperpour restored it from its backup.",
   discard_question: "Discard your unsaved changes?",
+  stop_download_question: "The catalog is still downloading. Close Settings and stop the download?",
   ended: "Settings closed. You can close this tab.",
   ended_steps: "Settings closed. Finish the steps below, then close this tab.",
   session_expired: "Settings session expired. Reopen Settings from the Copperpour button in KiCad, or run copperpour settings in a terminal.",
+  checking: "Checking…",
+  failed: "Could not check status. Reload the page.",
+  not_checked: "Not checked. Fix the saved settings first.",
+  change: "Change",
+  accept: "Accept",
+  path_copy: "Copy path",
+  finish_path: "Accept or cancel the open field first.",
+  unsaved_path: "Not saved yet. Copperpour checks it after you save.",
+  unsaved_automatic: "Not saved yet. Automatic detection applies after you save.",
+  unsaved_default: "Not saved yet. The default location applies after you save.",
+  cli_ready: "KiCad {version} ready",
+  cli_missing: "Not found. Install KiCad 10 or newer, or set the path yourself.",
+  cli_old: "Found KiCad {version}. Copperpour needs KiCad 10 or newer.",
+  cli_failed: "Could not run this program or read its KiCad version.",
+  cli_own_missing: "No program found here.",
+  cli_off: "Turned off in your settings file",
+  ipc_ready: "KiCad {version} is running and ready",
+  ipc_off: "Enable KiCad API is off in KiCad {version}. Turn it on under Preferences, Plugins, then reload this page.",
+  ipc_closed: "No open KiCad found. Copperpour connects automatically when KiCad is running.",
+  ipc_unknown: "No KiCad answered. Open KiCad and check that Enable KiCad API is on in Preferences, Plugins.",
+  ipc_busy: "KiCad did not answer in time. Close any open dialogs and reload.",
+  ipc_old: "KiCad {version} is running. Copperpour needs KiCad 10 or newer.",
+  ipc_several: "Several copies of KiCad are running. Copperpour picks the one with your board automatically.",
+  ipc_own_silent: "No KiCad answered here. Open KiCad or check the address.",
+  ipc_env: "from KICAD_API_SOCKET",
+  catalog_missing: "Not downloaded",
+  catalog_own_missing: "No catalog at this location yet. Download saves it here.",
+  catalog_found: "Downloaded ({size}, {date})",
+  catalog_size: "Downloads about 190 MB, needs about 1.5 GB free while preparing, and uses about 420 MB afterward.",
+  download: "Download",
+  downloading: "Downloading: {done} MB of about 190 MB.",
+  preparing: "Preparing the catalog. This can take a minute.",
+  keep_open: "Closing Settings stops the download.",
+  cancel_download: "Cancel download",
+  download_done: "Catalog downloaded.",
+  download_canceled: "Download canceled. Nothing was changed.",
+  download_failed: "Could not download the catalog. {reason} Nothing was changed.",
+  remove: "Remove",
+  remove_title: "JLCPCB parts catalog",
+  remove_question: "Remove the parts catalog? This frees {size}. You can download it again anytime.",
+  removed: "Catalog removed.",
   badge_connected: "Connected",
   badge_extension: "Installed",
   badge_attention: "Needs attention",
@@ -71,11 +122,19 @@ const text = {
   desktop_extension_link: "Extension guide",
   missing: "Copperpour could not find {client}. Open it once and reload, or use manual setup below.",
   extension: "Manage the Copperpour extension in Claude Desktop under Settings, Extensions.",
-  extension_twice: "Claude Desktop has both the Copperpour extension and a settings file entry, so Copperpour can start twice. Remove one of them.",
-  conflict_other_copy: "The existing Copperpour entry starts another copy. To use this copy, replace it with the entry below.",
-  conflict_differs: "The existing Copperpour entry is turned off or uses different options. To connect, replace it with the entry below.",
-  other_copy: "Other copy:",
+  extension_twice: "Claude Desktop has both the Copperpour extension and a settings file entry, so Copperpour can start twice. Disconnect removes the entry and keeps the extension.",
+  reconnect: "Reconnect",
+  reconnecting: "Reconnecting…",
+  reconnect_other_copy: "This entry starts another copy of Copperpour. Reconnect to use this copy.",
+  reconnect_differs: "The Copperpour entry is turned off or uses different options. Reconnect to replace it.",
+  reconnect_question: "Replace the Copperpour entry in {path}? Any custom options in that entry will be lost.",
+  replace: "Replace",
+  entry_title: "Current entry",
+  entry_hidden: "Values that may be secret are hidden.",
   this_copy: "This copy:",
+  disconnect: "Disconnect",
+  disconnecting: "Disconnecting…",
+  disconnect_question: "Disconnect {client}? This removes only the Copperpour entry from {path}; the rest of the file and installed skills stay.",
   unreadable: "Could not read {client}'s settings file. Fix it or use the entry below.",
   settings_file: "Settings file:",
   manual: "Manual setup",
@@ -85,7 +144,7 @@ const text = {
   skills_records: "Skills are up to date. Only Copperpour's skill record needs updating.",
   skills_check: "Installed skills differ from this version. Compare them manually using the Skills guide on the page.",
   update_checking: "Checking for updates…",
-  http_failed: "Could not read the saved settings. {reason}",
+  settings_failed: "Could not read the saved settings. {reason}",
   http_address: "the address in your settings file",
   refresh_failed: "Could not reload client status.",
 };
@@ -125,7 +184,7 @@ async function request(method, body, path = "/settings") {
     if (response.status === 403) {
       throw new Error(text.session_expired);
     }
-    throw new Error(await response.text());
+    throw Object.assign(new Error(await response.text()), { status: response.status });
   }
   if (response.status !== 204) return response.json();
 }
@@ -150,6 +209,9 @@ function syncControls() {
   for (const select of form.querySelectorAll("select")) {
     for (const hint of form.querySelector(`#${select.name}-hint`).children) hint.hidden = hint.dataset.for !== select.value;
   }
+  settingsProblem.textContent = detected?.wrongSettings ? text.settings_failed.replace("{reason}", detected.failed) : "";
+  for (const item of items) showItem(item);
+  showCatalog();
   showHttp();
   // KiCad reads this setting only when it starts.
   routeRestart.hidden = valueOf(form.elements.namedItem("native_specctra_bridge")) === loadedRoute;
@@ -183,6 +245,11 @@ form.addEventListener("input", () => {
 form.addEventListener("submit", async event => {
   event.preventDefault();
   if (busy || save.disabled) return;
+  const open = form.querySelector(".item-field:not([hidden]) input");
+  if (open) {
+    message(text.finish_path, true);
+    return open.focus();
+  }
   busy = true;
   syncControls();
   try {
@@ -201,10 +268,136 @@ async function detect() {
   const current = ++detection;
   detected = undefined;
   syncControls();
-  const found = await request("GET", undefined, "/detected").catch(({ message }) => ({ failed: message }));
+  const found = await request("GET", undefined, "/detected").catch(({ message, status }) => ({ failed: message, wrongSettings: status === 422 }));
   if (current !== detection) return;
   detected = found;
   syncControls();
+}
+
+// A state in words, the paths or addresses it is about, and whether it needs fixing.
+function describe(name, own) {
+  if (!detected?.kicad_cli) return [!detected ? text.checking : detected.wrongSettings ? text.not_checked : text.failed, own ? [own] : []];
+  if (name === "kicad_cli") {
+    const { status, reason, version, executable_path: path } = detected.kicad_cli;
+    if (status === "ready") return [text.cli_ready.replace("{version}", version), [path]];
+    if (reason === "disabled") return [text.cli_off, [], true];
+    if (reason === "unsupported_version") return [text.cli_old.replace("{version}", version), [path], true];
+    if (reason === "not_found") return own ? [text.cli_own_missing, [own], true] : [text.cli_missing, [], true];
+    return [text.cli_failed, [path], true];
+  }
+  if (name === "ipc_address") {
+    const { status, reason, version, source, addresses, api_enabled: enabled, api_version: found } = detected.ipc;
+    const fromEnv = source === "KICAD_API_SOCKET";
+    const used = fromEnv ? [`${addresses[0]} ${text.ipc_env}`] : addresses;
+    if (reason === "unsupported_version") return [text.ipc_old.replace("{version}", version), used, true];
+    // It works without an open board, too.
+    if (version && (status === "ready" || ["no_pcb_document", "pcb_editor_unavailable"].includes(reason))) return [text.ipc_ready.replace("{version}", version), used];
+    if (reason === "ambiguous_endpoint") return [text.ipc_several, addresses];
+    if (reason === "timed_out" || status === "not_ready") return [text.ipc_busy, used];
+    // Only the user can turn this on. A KiCad that is just closed needs nothing.
+    if (enabled === false) return [text.ipc_off.replace("{version}", found), own ? used : [], true];
+    // KiCad keeps its socket file when it closes, so a detected address says nothing here.
+    return own || fromEnv ? [text.ipc_own_silent, used] : [enabled ? text.ipc_closed : text.ipc_unknown, []];
+  }
+  const { path, bytes, modified_unix: modified } = detected.catalog ?? {};
+  if (bytes == null) return [own ? text.catalog_own_missing : text.catalog_missing, path ? [path] : []];
+  const date = new Date(modified * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
+  return [text.catalog_found.replace("{size}", sizeOf(bytes)).replace("{date}", date), [path]];
+}
+
+function sizeOf(bytes) {
+  return bytes < 1e9 ? `${Math.max(1, Math.round(bytes / 1e6))} MB` : `${(bytes / 1e9).toFixed(1)} GB`;
+}
+
+// The accepted value is in the hidden field that the form saves. It waits there for Save changes.
+function showItem(item) {
+  const { input, state, paths, links, change, automatic, field } = item.parts;
+  const own = initial.get(input.name);
+  const pending = input.value !== own;
+  const isCatalog = input.name === "jlcpcb_db_path";
+  const [words, values, error = false] = pending
+    ? [input.value ? text.unsaved_path : isCatalog ? text.unsaved_default : text.unsaved_automatic, input.value ? [input.value] : []]
+    : describe(input.name, own);
+  show(state, words, error);
+  state.toggleAttribute("data-pending", pending);
+  // Drawn again only for other paths, so that a copy button keeps the focus.
+  if (paths.dataset.shown !== values.join("\n")) {
+    paths.dataset.shown = values.join("\n");
+    paths.replaceChildren();
+    for (const value of values) appendPath(paths, value);
+  }
+  const editing = !field.hidden;
+  paths.hidden = editing;
+  links.hidden = editing || (isCatalog && downloading());
+  change.textContent = values.length ? text.change : item.dataset.set;
+  automatic.hidden = !input.value;
+  for (const button of item.querySelectorAll("button")) button.disabled = busy;
+}
+
+// Without the note about where an address comes from.
+function bare(path) {
+  return path.replace(` ${text.ipc_env}`, "");
+}
+
+function appendPath(parent, path) {
+  const row = appendText(parent, "div", "", "path");
+  const words = appendText(row, "span", "");
+  words.title = path;
+  // The end of a path says the most: its last part, unless that is very long.
+  const cut = Math.max(path.length - 28, path.search(/[/\\][^/\\]*$/), 0);
+  appendText(words, "span", path.slice(0, cut));
+  const end = appendText(words, "span", path.slice(cut));
+  const select = () => window.getSelection().setBaseAndExtent(words, 0, end.firstChild, bare(path).length - cut);
+  const copy = appendCopyButton(row, bare(path), text.path_copy, select);
+  copy.setAttribute("aria-label", `${text.path_copy}: ${path}`);
+}
+
+function openItem(item, open) {
+  const { input, field, editor, paths, change } = item.parts;
+  field.hidden = !open;
+  if (open) {
+    editor.value = input.value;
+    editor.placeholder = bare(paths.dataset.shown.split("\n")[0]);
+  }
+  syncControls();
+  (open ? editor : change).focus();
+}
+
+for (const item of items) {
+  const input = item.querySelector("input");
+  const paths = appendText(item, "div", "");
+  const links = appendText(item, "div", "", "item-links");
+  const field = appendText(item, "div", "", "item-field");
+  field.hidden = true;
+  const editor = appendText(field, "input", "");
+  editor.type = "text";
+  editor.spellcheck = false;
+  const button = (parent, label, click, className) => {
+    const button = appendText(parent, "button", label, className);
+    button.type = "button";
+    button.addEventListener("click", click);
+    return button;
+  };
+  const cancel = () => openItem(item, false);
+  const accept = value => {
+    input.value = value;
+    message("");
+    openItem(item, false);
+  };
+  // Windows copies a path with quotes around it.
+  const acceptEditor = () => accept(editor.value.trim().replace(/^"(.*)"$/, "$1"));
+  const change = button(links, "", () => openItem(item, true), "link");
+  const automatic = button(links, item.dataset.automatic, () => accept(""), "link");
+  const named = [editor, change, automatic, button(field, text.cancel, cancel), button(field, text.accept, acceptEditor)];
+  for (const control of named.slice(1)) control.setAttribute("aria-describedby", `${input.name}-name`);
+  editor.setAttribute("aria-labelledby", `${input.name}-name`);
+  editor.addEventListener("keydown", event => {
+    const action = { Enter: acceptEditor, Escape: cancel }[event.key];
+    if (!action || event.isComposing) return;
+    event.preventDefault();
+    action();
+  });
+  item.parts = { input, state: item.querySelector(".item-state"), paths, links, change, automatic, field, editor };
 }
 
 function showHttp() {
@@ -215,12 +408,80 @@ function showHttp() {
   for (const address of form.querySelectorAll("[data-address]")) address.textContent = failed ? text.http_address : detected.http.url;
   const box = http.firstElementChild;
   box.replaceChildren();
-  if (failed) show(appendText(box, "p", ""), text.http_failed.replace("{reason}", failed), true);
+  if (failed) show(appendText(box, "p", ""), text.settings_failed.replace("{reason}", failed), true);
   else appendCopyBox(box, choice === "http" ? detected.http.command : detected.http.args);
 }
 
+function downloading() {
+  return download.state === "downloading" || download.state === "preparing";
+}
+
+function showCatalog() {
+  catalog.hidden = detected?.catalog === null;
+  const active = downloading();
+  // While the page looks again, the button stays, and with it the focus.
+  if (detected === undefined && !active) return;
+  const path = form.elements.namedItem("jlcpcb_db_path").value;
+  // The program works with the saved location.
+  const settled = detected?.catalog && path === initial.get("jlcpcb_db_path");
+  const missing = settled && detected.catalog.bytes == null;
+  const megabytes = Math.round((download.bytes ?? 0) / 1e6);
+  catalogBar.hidden = !active;
+  if (download.state === "preparing") catalogBar.removeAttribute("value");
+  else catalogBar.value = megabytes;
+  const progress = download.state === "preparing" ? text.preparing : text.downloading.replace("{done}", megabytes);
+  catalogNote.textContent = active ? `${progress} ${text.keep_open}` : missing ? text.catalog_size : "";
+  catalogBar.setAttribute("aria-label", progress);
+  catalogButton.textContent = active ? text.cancel_download : missing ? text.download : text.remove;
+  // Copperpour never deletes a file that the user chose.
+  catalogButton.hidden = !active && !missing && !(settled && detected.catalog.default);
+  catalogButton.disabled = busy;
+}
+
+function catalogMessage(text, error = false) {
+  show(catalogStatus, text, error);
+}
+
+async function followDownload() {
+  if (following) return;
+  following = true;
+  try {
+    do {
+      download = await request("GET", undefined, "/catalog");
+      syncControls();
+      if (downloading()) await new Promise(resolve => setTimeout(resolve, 500));
+    } while (downloading());
+  } catch (error) {
+    download = { state: "none" };
+    syncControls();
+    return catalogMessage(error.message, true);
+  } finally {
+    following = false;
+  }
+  if (download.state === "none") return;
+  await detect();
+  if (download.state === "done" && detected?.catalog?.bytes != null) catalogMessage(text.download_done);
+  else if (download.state === "failed") catalogMessage(text.download_failed.replace("{reason}", download.reason), true);
+  else if (download.state === "canceled") catalogMessage(text.download_canceled);
+}
+
+catalogButton.addEventListener("click", async () => {
+  if (!detected?.catalog && !downloading()) return;
+  if (!downloading() && detected.catalog.bytes != null) return openDialog("catalog");
+  catalogMessage("");
+  try {
+    if (downloading()) return await request("DELETE", undefined, "/catalog/download");
+    await request("POST", undefined, "/catalog/download");
+    await followDownload();
+  } catch (error) {
+    catalogMessage(error.message, true);
+  }
+});
+
 close.addEventListener("click", async () => {
-  if (Object.keys(edits()).length && !window.confirm(text.discard_question)) return;
+  const typed = items.some(({ parts }) => !parts.field.hidden && parts.editor.value !== parts.input.value);
+  if ((typed || Object.keys(edits()).length) && !window.confirm(text.discard_question)) return;
+  if (downloading() && !window.confirm(text.stop_download_question)) return;
   busy = true;
   syncControls();
   try {
@@ -251,6 +512,8 @@ request("GET").then(state => {
   syncControls();
   show(status, state.restored ? text.restored : "");
   detect();
+  // After a reload, a download may still run.
+  followDownload();
 }).catch(error => show(status, error.message, true));
 
 function setupMessage(text, error = false) {
@@ -304,12 +567,13 @@ function viewButton(parent, target, className) {
   return button;
 }
 
-function openDialog(target) {
+function openDialog(target, ask) {
   // A client opened from the list of clients leads back to it.
   if (!dialog.open) dialog.returnView = undefined;
   else if (view === "pick") dialog.returnView = "pick";
   const previous = view;
   view = target;
+  asking = ask;
   setupMessage("");
   renderDialog();
   if (!dialog.open) dialog.showModal();
@@ -322,7 +586,7 @@ dialog.addEventListener("cancel", event => {
 });
 // The card that opened the dialog may have been drawn again or be gone.
 dialog.addEventListener("close", () => {
-  const opener = clients.querySelector(`[data-view="${view}"]`) ?? clients.querySelector(".card");
+  const opener = view === "catalog" ? catalogButton : clients.querySelector(`[data-view="${view}"]`) ?? clients.querySelector(".card");
   view = undefined;
   opener?.focus();
 });
@@ -349,7 +613,29 @@ function appendTitle(title, symbol, back) {
 function renderDialog() {
   for (const part of [dialogHead, dialogView, dialogActions]) part.replaceChildren();
   if (view === "pick") return renderPick();
+  if (view === "catalog") return renderRemoveCatalog();
   renderClient(setupState.clients.find(client => client.id === view));
+}
+
+// Asks before something is taken away. The question stands in the dialog that led to it.
+function renderQuestion(question, label, cancel, act) {
+  appendText(dialogView, "p", question);
+  dialogButton(text.cancel, "", cancel);
+  dialogButton(label, "primary", act);
+}
+
+function renderRemoveCatalog() {
+  appendTitle(text.remove_title);
+  renderQuestion(text.remove_question.replace("{size}", sizeOf(detected.catalog.bytes)), text.remove, () => dialog.close(), async () => {
+    try {
+      await request("DELETE", undefined, "/catalog");
+      dialog.close();
+      catalogMessage(text.removed);
+      await detect();
+    } catch (error) {
+      setupMessage(error.message, true);
+    }
+  });
 }
 
 function renderClients() {
@@ -396,22 +682,32 @@ function renderClient(client) {
     if (message) return appendText(dialogView, tag, words(message));
   };
   // Connecting the last client leaves nothing to go back to.
-  appendTitle(client.name, client.id, setupState.clients.every(hasCopperpour) ? undefined : dialog.returnView);
+  appendTitle(client.name, client.id, asking || setupState.clients.every(hasCopperpour) ? undefined : dialog.returnView);
   if (hasCopperpour(client)) appendBadge(dialogHead, client);
 
+  if (asking) {
+    const [question, label, progress] = asking === "reconnect"
+      ? [text.reconnect_question, text.replace, text.reconnecting]
+      : [text.disconnect_question, text.disconnect, text.disconnecting];
+    return renderQuestion(words(question), label, () => openDialog(client.id), () => changeClient(client.id, asking, progress));
+  }
+
   const connect = client.mcp === "unconfigured";
+  const conflict = client.mcp === "conflict";
   const updateSkills = client.guidance?.can_update;
   say({
     undetected: text.missing,
     unconfigured: text.connect_hint,
     extension: text.extension,
     extension_conflict: text.extension_twice,
-    conflict: client.registered_command ? text.conflict_other_copy : text.conflict_differs,
+    conflict: client.registered_command ? text.reconnect_other_copy : text.reconnect_differs,
     unavailable: text.unreadable,
   }[client.mcp]);
-  if (client.registered_command) {
-    say(`${text.other_copy} ${client.registered_command}`, "small");
-    say(`${text.this_copy} ${setupState.executable}`, "small");
+  if (conflict) {
+    say(text.entry_title);
+    for (const entry of client.replaces) appendText(appendText(dialogView, "div", "", "entry"), "pre", entry);
+    if (client.replaces.some(entry => entry.includes("(hidden)"))) say(text.entry_hidden, "small");
+    if (client.registered_command) say(`${text.this_copy} ${setupState.executable}`, "small");
   }
   if (connect && client.id === "claude_desktop") {
     const hint = say(text.desktop_extension_hint + " ", "small");
@@ -425,10 +721,15 @@ function renderClient(client) {
   if (!client.mcp.startsWith("extension")) renderManualSetup(client);
 
   // The main action comes last, with the way out before it.
+  if (["configured", "conflict", "extension_conflict"].includes(client.mcp)) {
+    dialogButton(text.disconnect, "apart", () => openDialog(client.id, "disconnect"));
+  }
+  const main = connect || conflict;
   const update = className => dialogButton(text.skills_update, className, () => changeClient(client.id, "guidance", text.skills_updating));
-  if (connect && updateSkills) update("");
-  dialogButton(connect || updateSkills ? text.cancel : text.close, "", () => dialog.close());
+  if (main && updateSkills) update("");
+  dialogButton(main || updateSkills ? text.cancel : text.close, "", () => dialog.close());
   if (connect) dialogButton(text.connect, "primary", () => changeClient(client.id, "mcp", text.connecting));
+  else if (conflict) dialogButton(text.reconnect, "primary", () => openDialog(client.id, "reconnect"));
   else if (updateSkills) update("primary");
 }
 
@@ -445,7 +746,7 @@ function renderManualSetup(client) {
   const { instructions, snippet } = client.manual;
   const details = appendText(dialogView, "details", "");
   // Open where it is the way forward.
-  details.open = ["undetected", "conflict", "unavailable"].includes(client.mcp);
+  details.open = client.mcp === "undetected" || client.mcp === "unavailable";
   appendText(details, "summary", text.manual);
   appendText(details, "p", instructions);
   appendCopyBox(details, snippet);

@@ -4185,6 +4185,27 @@ pub fn kicad_config_dir() -> Option<std::path::PathBuf> {
     ))
 }
 
+/// Whether "Enable KiCad API" is on in the preferences of the KiCad with this
+/// `MAJOR.MINOR`, open or not: KiCad saves them as soon as the dialog closes.
+/// `None` when they cannot be found or read, as for a KiCad never opened.
+pub fn kicad_api_enabled(version: &str) -> Option<bool> {
+    let config_home = std::env::var_os("KICAD_CONFIG_HOME");
+    // KiCad follows this variable on Linux. Without it, a file left behind in
+    // `~/.config` would be taken for the current one.
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let platform_base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("kicad"))
+        .or_else(kicad_config_base);
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let platform_base = kicad_config_base();
+    let base = choose_kicad_config_base(config_home.as_deref(), platform_base)?;
+    let settings = std::fs::read(base.join(version).join("kicad_common.json")).ok()?;
+    let settings: serde_json::Value = serde_json::from_slice(&settings).ok()?;
+    settings["api"]["enable_server"].as_bool()
+}
+
 /// An absolute `KICAD_CONFIG_HOME` (KiCad appends its version dir to it too), else `platform_base`.
 fn choose_kicad_config_base(
     config_home: Option<&std::ffi::OsStr>,
