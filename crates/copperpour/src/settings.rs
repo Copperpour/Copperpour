@@ -1,3 +1,4 @@
+pub(crate) mod backup;
 pub(crate) mod client_setup;
 mod detected;
 
@@ -21,7 +22,7 @@ use std::{
     convert::Infallible,
     fs,
     future::IntoFuture,
-    io::ErrorKind,
+    io::{self, ErrorKind, Write},
     net::Ipv4Addr,
     path::{Path, PathBuf},
     process::Stdio,
@@ -54,6 +55,9 @@ struct Session {
     token: String,
     clients: Arc<Mutex<ClientState>>,
     closed: watch::Sender<bool>,
+    /// No `--config`: these are the settings the backup is for.
+    backed_up: bool,
+    restored: bool,
 }
 
 struct ClientGuard {
@@ -97,6 +101,8 @@ struct Snapshot {
     fields: Fields,
     revision: String,
     path: String,
+    /// The backup brought these settings back since Settings was last opened.
+    restored: bool,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +130,8 @@ pub async fn run(args: &[String]) -> Result<()> {
         }
     }
 
+    let backed_up = path.is_none();
+    let restored = backed_up && sync_backup(true);
     let path = std::path::absolute(path.unwrap_or_else(default_path))?;
     if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
         bail!("The settings page edits JSON files. Specify a .json path with --config.");
@@ -136,6 +144,8 @@ pub async fn run(args: &[String]) -> Result<()> {
         token: new_uuid(),
         clients: Arc::new(Mutex::new(ClientState::default())),
         closed: closed.clone(),
+        backed_up,
+        restored,
     };
     let url = format!("http://{}/#{}", session.host, session.token);
     if no_browser {
@@ -172,6 +182,15 @@ pub async fn run(args: &[String]) -> Result<()> {
         Err(_) => eprintln!("Copperpour Settings session expired."),
     }
     Ok(())
+}
+
+/// A failed backup never stops Settings from opening or saving.
+fn sync_backup(for_settings: bool) -> bool {
+    backup::sync(for_settings).unwrap_or_else(|error| {
+        // Unlike `eprintln!`, this does not panic when stderr is closed.
+        let _ = writeln!(io::stderr(), "Copperpour settings backup: {error:#}");
+        false
+    })
 }
 
 fn default_path() -> PathBuf {
@@ -392,6 +411,7 @@ fn snapshot(path: &Path, source: Option<&str>) -> SettingsResult<Snapshot> {
         fields,
         revision: revision(source),
         path: path.display().to_string(),
+        restored: false,
     })
 }
 
@@ -441,17 +461,25 @@ fn patch(mut settings: Settings, fields: Fields) -> SettingsResult<Settings> {
 
 async fn load(State(session): State<Session>) -> SettingsResult<Json<Snapshot>> {
     let source = read(&session.path)?;
-    snapshot(&session.path, source.as_deref()).map(Json)
+    let mut snapshot = snapshot(&session.path, source.as_deref())?;
+    snapshot.restored = session.restored;
+    Ok(Json(snapshot))
 }
 
 async fn save(
     State(session): State<Session>,
     Json(changes): Json<Changes>,
 ) -> SettingsResult<Json<Snapshot>> {
-    tokio::task::spawn_blocking(move || save_changes(&session.path, changes))
-        .await
-        .map_err(file_error)?
-        .map(Json)
+    tokio::task::spawn_blocking(move || {
+        let saved = save_changes(&session.path, changes)?;
+        if session.backed_up {
+            sync_backup(false);
+        }
+        Ok(saved)
+    })
+    .await
+    .map_err(file_error)?
+    .map(Json)
 }
 
 fn save_changes(path: &Path, changes: Changes) -> SettingsResult<Snapshot> {

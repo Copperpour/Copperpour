@@ -17,7 +17,7 @@ use config::{Config, TransportMode};
 use copperpour_core::mcp::handler::McpHandler;
 use std::io::IsTerminal;
 use std::path::PathBuf;
-use tracing::info;
+use tracing::{info, warn};
 
 /// What an invocation means, decided from the arguments alone.
 ///
@@ -128,6 +128,10 @@ async fn main() -> Result<()> {
     }
 
     let _client = install::client_from_server_args(&args[1..])?;
+    let settings_backup = match config_path {
+        None => settings::backup::sync(false),
+        Some(_) => Ok(false),
+    };
     let (mut config, ipc_source, config_resolution) =
         Config::load_resolved(config_path.as_deref())?;
     if stdio_only {
@@ -140,6 +144,13 @@ async fn main() -> Result<()> {
     info!("Copperpour v{} starting", env!("CARGO_PKG_VERSION"));
     ipc_source.log(&config.ipc_address);
     config::log_config_resolution(&config_resolution);
+    match settings_backup {
+        Ok(true) => {
+            warn!("The KiCad plugin's settings.json was missing; restored it from its backup")
+        }
+        Ok(false) => {}
+        Err(error) => warn!("KiCad plugin settings backup: {error:#}"),
+    }
 
     // Record this server, and reap the records of servers that are gone
     // (#103). This is shared by all MCP launch commands. The guard has to
