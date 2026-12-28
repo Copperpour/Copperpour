@@ -137,6 +137,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "get_netclasses",
     "get_predefined_sizes",
     "get_solder_mask_settings",
+    "get_tuning_profiles",
     "list_custom_rules",
     // autorouting
     "plan_routed_board_import",
@@ -263,6 +264,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "delete_footprint",
     "delete_graphics",
     "delete_netclass",
+    "delete_tuning_profile",
     "delete_no_connect",
     "delete_routing",
     "delete_schematic_component",
@@ -407,6 +409,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "set_symbol_graphics",
     "set_symbol_properties",
     "set_teardrop_settings",
+    "set_tuning_profile",
     "set_via_positions",
     "set_visual_baseline",
     "snapshot_project",

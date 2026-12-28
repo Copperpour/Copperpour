@@ -892,6 +892,9 @@ fn kicad_merge(held: &mut NetClass, sent: &NetClass) {
             held.drill = stack.drill;
         }
     }
+    if sent.tuning_profile.is_some() {
+        held.tuning_profile = sent.tuning_profile.clone();
+    }
 }
 
 /// [`LiveProject`] holding `board`. It answers `GetNetClasses` with the
@@ -1003,6 +1006,60 @@ async fn a_new_class_is_set_in_the_project_kicad_holds_and_neither_file_changes(
         pro
     );
     assert_eq!(std::fs::read(&board).unwrap(), pcb);
+}
+
+/// Over IPC the class is sent with the profile it names, its own when the call
+/// names none, `""` to clear it, and a name the saved project has no profile of
+/// is not sent.
+#[tokio::test]
+async fn a_tuning_profile_is_named_kept_and_cleared_in_the_project_kicad_holds() {
+    let (_dir, board) = kicad_fixture();
+    let pro = board.with_extension("kicad_pro");
+    let mut settings = project_json(&board);
+    let saved: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../copperpour-core/tests/fixtures/tuning_profiles_kicad10.kicad_pro"
+    ))
+    .unwrap();
+    settings["tuning_profiles"] = saved["tuning_profiles"].clone();
+    std::fs::write(&pro, serde_json::to_string_pretty(&settings).unwrap()).unwrap();
+    let kicad = kicad_holding_classes(&board, vec![kicad_default()], true);
+
+    let named = json!({ "name": "HV", "tuning_profile": "USB" });
+    let result = create_live(&kicad, &board, named).await;
+    assert!(!result.is_error, "{}", text_of(&result));
+    let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+    assert_eq!(body["source"], "ipc", "{body}");
+    assert_eq!(body["tuning_profile"], "USB", "{body}");
+
+    let widened = json!({ "name": "HV", "trace_width": 0.5 });
+    let result = create_live(&kicad, &board, widened).await;
+    assert!(!result.is_error, "{}", text_of(&result));
+    let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+    assert_eq!(body["tuning_profile"], "USB", "{body}");
+
+    let cleared = json!({ "name": "HV", "tuning_profile": "" });
+    let result = create_live(&kicad, &board, cleared).await;
+    assert!(!result.is_error, "{}", text_of(&result));
+    let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+    assert_eq!(body["tuning_profile"], serde_json::Value::Null, "{body}");
+
+    let unknown = json!({ "name": "HV", "tuning_profile": "DDR" });
+    let result = create_live(&kicad, &board, unknown).await;
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&result).as_deref(),
+        Some("stale_target"),
+        "{}",
+        text_of(&result)
+    );
+
+    let sent: Vec<Option<String>> = kicad
+        .sets
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|set| set.net_classes[0].board.clone().unwrap().tuning_profile)
+        .collect();
+    assert_eq!(sent, ["USB", "USB", ""].map(|name| Some(name.to_string())));
 }
 
 /// An update of a class KiCad holds sends its priority back, which KiCad
