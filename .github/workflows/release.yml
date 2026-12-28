@@ -47,7 +47,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: protoc@3.23.4
           fallback: none
@@ -97,7 +97,7 @@ jobs:
         run: rustup target add ${{ matrix.target }}
 
       - if: runner.os != 'Windows'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: protoc@3.23.4
           fallback: none
@@ -183,7 +183,7 @@ jobs:
         run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
 
       - if: runner.os != 'Windows'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: protoc@3.23.4
           fallback: none
@@ -479,7 +479,7 @@ jobs:
       # A draft: the maintainer replaces GitHub's generated list with written
       # notes (GOVERNANCE.md, "Releases") and publishes it by hand.
       - name: Create draft GitHub Release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: artifacts/*
           draft: true

@@ -28,6 +28,11 @@ properties and copper thieving settings. One that would erase such data, such as
 tools with `plan_blocked`
 ([migration note](docs/API_MIGRATIONS.md#live-pcb-edits-keep-data-only-a-newer-kicad-has-or-refuse-patch-release)).
 
+Schematic tools that keep clear of labels and pin text when they place or route measure it
+at the owning project's text offset and label size ratios. They return `text_ratios` only
+when they had to assume KiCad's defaults
+([the tools](docs/api-migrations/schematic-placement-project-text-ratios.md)).
+
 An empty footprint reference names no footprint, even on a board whose logos or
 mounting holes have none. `move_component`, `rotate_component`, `flip_component` (without
 `kiid`), `align_components`, `duplicate_component`, `delete_component`, `plan_bga_fanout`,
@@ -605,6 +610,7 @@ Compare pin connectivity, which bus sheet pins and bus labels the drawn buses jo
 Accepts proven export-neutral edits to unplaced pins or unused secondary-alias unit names.
 Refuses different schematic format versions for retained symbols and edits that could affect unresolved exports or Netclass assignments.
 Unchanged literal `${KIPRJMOD}/` paths can compare when both revisions prove the same saved project and text-variable context.
+Places labels and pin text of both sheets at the text ratios of the project that owns `schematic`, given in `text_ratios`.
 Does not write or run KiCad.
 
 #### `exchange_schematic_wires_and_labels`
@@ -619,7 +625,7 @@ Read-only drawing check on one saved sheet.
 #### `plan_schematic_cleanup`
 Preview net-preserving reroutes and permitted symbol moves on one saved schematic.
 Skips edits that introduce undotted wire crossings or wire-to-symbol clearance violations.
-Returns a revision, ordered steps and skip reasons without writing.
+Returns a revision, which also covers text ratios the project changes, ordered steps and skip reasons without writing.
 
 #### `plan_schematic_split`
 Report which nets an explicit block of placed symbol UUIDs and units would hide or expose on one saved sheet.
@@ -1417,7 +1423,7 @@ An item is copied when all of its points (segment start/end, arc start/mid/end, 
 Copies keep every attribute and get fresh UUIDs.
 
 ### `pcb_copper` · 10 tools
-**Purpose:** Copper edits on the board open in KiCad: create tracks and vias, add inner copper layers, batch-move existing vias, list the footprints, vias, tracks, arcs, zones, texts, text boxes and graphics in a region, move or turn board items and groups as one rigid block, and read or set native pad and via teardrops.
+**Purpose:** Copper edits on the board open in KiCad: create tracks, arcs and vias, add inner copper layers, batch-move existing vias, list the footprints, vias, tracks, arcs, zones, texts, text boxes and graphics in a region, move or turn board items and groups as one rigid block, and read or set native pad and via teardrops.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_copper.rs`](crates/copperpour-tools-pcb/src/tools/pcb_copper.rs)
 
 #### `set_via_positions`
@@ -1445,7 +1451,7 @@ An unresolved commit can make even an unchanged apply uncertain (`ipc_outcome_un
 Delete existing tracks, arcs and vias selected by `uuids`, by `nets` or with `all: true`, optionally narrowed by `item_types`.
 Locked items need `include_locked: true`.
 Live only, dry run by default; apply requires `expected_plan_revision`.
-Reports the deleted copper per net (track, arc and via counts, length per layer) and `restore_plan`, the deleted tracks and vias in `apply_copper`'s argument shape (no lock state); arcs, copper on no net, and vias without a padstack, of unknown type or whose copper differs by layer are listed in `not_restorable`.
+Reports the deleted copper per net (track, arc and via counts, length per layer) and `restore_plan`, the deleted tracks, arcs and vias in `apply_copper`'s argument shape (no lock state); copper on no net, arcs whose three points lie in line, and vias without a padstack, of unknown type or whose copper differs by layer are listed in `not_restorable`.
 `deleted_uuids` and `not_restorable` list up to `limit` items each (default 50), with `changed_count`, `changed_shown`/`changed_truncated` and `not_restorable_count`, `not_restorable_shown`/`not_restorable_truncated`.
 One commit plus readback proving every UUID absent; a refused commit is `plan_blocked` once every item reads back present, an unconfirmed one `mutation_outcome_uncertain` naming the UUIDs.
 No save or refill.
@@ -1492,13 +1498,13 @@ A board that changes while it is read is a `conflict`.
 Reads only.
 
 #### `apply_copper`
-Create a batch of straight tracks and vias (through, blind, buried or micro, with `start_layer` and `end_layer`) on the live board in one KiCad commit (one undo step), without saving.
-Dry run by default: checks every item (nets and copper layers the board has, sizes above zero, drill smaller than size, a via span that is its type's, no zero-length track) and returns the plan rounded to the nanometre with a `plan_revision`; apply needs it as `expected_plan_revision`.
+Create a batch of straight tracks, `arcs` (each through `start`, `mid` and `end`) and vias (through, blind, buried or micro, with `start_layer` and `end_layer`) on the live board in one KiCad commit (one undo step), without saving.
+Dry run by default: checks every item (nets and copper layers the board has, sizes above zero, drill smaller than size, a via span that is its type's, no zero-length track, no arc whose three points lie in line) and returns the plan rounded to the nanometre with a `plan_revision`; apply needs it as `expected_plan_revision`.
 The dry run and the apply test every item against the board's copper: one that would touch a pad, via, track or arc of another net is listed in `copper_check`, and the apply refuses it (`plan_blocked`) before writing; `allow_copper_conflicts` overrides conflicts but not a check that cannot complete (`plan_blocked`).
 Contact only: not clearance, holes, zones, copper graphic shapes or text, or rule areas, nor the batch's items against each other.
 With `drc: true` the dry run also runs kicad-cli's DRC on a copy of the board KiCad holds with the plan added, under the rules in the project's saved files with the zones refilled and no schematic parity (`skip_creepage` as in `run_drc`), and lists in `drc` each finding that names a planned item, at most 50, the item by its label (`planned`) for its copy-only UUID, and `rules_at_kicad_limit`; `drc.open_nets` counts the connections each net of the plan would still be missing, and an unlisted net is finished only when `open_nets_complete` is true (`open_nets_diagnostic` says why not); KiCad can move an item touching another net's copper onto that net and check it there, so that contact is `copper_check`'s.
 A DRC that cannot run fails the call; `drc` on an apply, or `skip_creepage` without it, is `invalid_argument`.
-An apply that omits `tracks` and `vias` takes that dry run's plan from the server process, which keeps its last 8 dry runs, and checks it against the board again; a plan of `plan_routed_board_import` is applied the same way, but is `stale_target` after any change of the board, its net classes or the project's saved rules or text variables, and its answer counts the items without listing them.
+An apply that omits `tracks`, `arcs` and `vias` takes that dry run's plan from the server process, which keeps its last 8 dry runs, and checks it against the board again; a plan of `plan_routed_board_import` is applied the same way, but is `stale_target` after any change of the board, its net classes or the project's saved rules or text variables, and its answer counts the items without listing them.
 Before contacting KiCad, a kept plan for a different board path is `stale_target`, and a revision the server does not hold is `invalid_argument`.
 One commit plus a read-back by UUID, not an atomic transaction: a batch KiCad stores partly on other nets is removed again in a second commit and refused with `plan_blocked`; a partial create is dropped; an unconfirmed removal is `mutation_outcome_uncertain` with the UUIDs.
 An unresolved commit can block the live write with `ipc_outcome_unknown`.
@@ -1606,13 +1612,14 @@ Return the current design rule constraints from the sibling `.kicad_pro` project
 `min_text_thickness` is read from `min_silk_line_width` in a project KiCad 11 saved.
 
 #### `get_solder_mask_settings`
-Read the board's solder mask settings (Board Setup > Solder Mask/Paste) from the saved `.kicad_pcb`: expansion (`pad_to_mask_clearance`), minimum web width, whether bridges are allowed inside footprints, the stackup's mask colours, and how many pads and footprints override the expansion with their own margin.
+Read the board's solder mask settings (Board Setup > Solder Mask/Paste) from the saved `.kicad_pcb`: expansion (`pad_to_mask_clearance`), minimum web width, whether bridges are allowed inside footprints, the stackup's mask colours, and how many pads and footprints override the expansion with their own margin; and from the sibling `.kicad_pro` the solder mask to copper clearance (`mask_to_copper_clearance_mm`, 0 where it holds none).
 
 #### `set_solder_mask_settings`
 Set `expansion_mm`, `min_web_width_mm` and `allow_bridges_in_footprints` in the board file's `(setup …)`, as KiCad writes them; a value left out is kept, and pad or footprint margins are not touched.
 The default dry run returns the old and new values and a `plan_revision`; apply takes it as `expected_plan_revision`.
 kicad-cli first loads and saves a copy and nothing is written unless KiCad reads back every value; the board is read back after the write.
 Refuses a board open in KiCad (KiCad 10's IPC API cannot set these) and a board saved in a format older than KiCad 7's 20220815.
+`mask_to_copper_clearance_mm` is written to the sibling `.kicad_pro` instead, so it is set in a call of its own, without the kicad-cli and board format checks, and a project that is missing or that KiCad holds is refused.
 
 #### `set_predefined_sizes`
 Write the PCB editor Pre-defined Sizes list (track widths and via pad/drill pairs) into the sibling `.kicad_pro`.
@@ -1748,7 +1755,7 @@ The file is compared by geometry (UUIDs, locks and zone fills ignored) and refus
 The new copper is tested against the board's and its own, and kicad-cli's DRC runs on copies of the board without and with it under the board's saved project, zones refilled: a new error, or a net with more missing connections between items the board already had, is `plan_blocked` with the findings; so are a missing `.kicad_pro` and net class sizes in KiCad that differ from it.
 Answers each net's status, open connections before and after, and copper below its class sizes (`narrowed`), and the new findings.
 `success` needs every net with new copper connected, nothing `narrowed`, and `unproven` empty: it lists what the checks could not vouch for.
-Apply the returned `plan_revision` with `apply_copper` (`dry_run: false`, no `tracks` or `vias`); a board, net classes, saved rules or text variables changed since are `stale_target`.
+Apply the returned `plan_revision` with `apply_copper` (`dry_run: false`, no `tracks`, `arcs` or `vias`); a board, net classes, saved rules or text variables changed since are `stale_target`.
 Other Board Setup changes count only once saved: KiCad does not tell of them.
 
 ---
@@ -2305,6 +2312,21 @@ The DRC summary names the checks KiCad's report lists as ignored.
 #### `check_bom_health`
 Analyze the BOM for supply-chain risks: parts with no MPN, lifecycle warnings, low stock, unavailable from preferred distributors.
 Defaults to one file; `schematic_scope: hierarchy` covers every reachable sheet instance.
+
+#### `check_design_requirements`
+Check a saved project against a JSON file of written requirements (`requirements_path`), such as what its datasheets demand, using KiCad's own netlist of the whole hierarchy.
+Kinds: `pin_net` and `pin_unconnected` (where a pin must be), `supply_pin` (a pin's rail, and the rail's voltage from the file's `rails` inside the range the pin accepts), `parts_between` (how many fitted two-pin parts of a value join two nets, or with `fitted: false` how many are drawn there and marked Do Not Populate) and `decoupling` (how many fitted capacitors, `C1`, `C2` and so on, of at least a value stand from a pin's net to ground).
+A part of another value between the nets fails `parts_between`, a fitted one also with `fitted: false`, unless `allow_other_values`.
+A part of more than two pins, all on the two nets, counts as one whose value cannot be read.
+`pin` is a number or a name, and a name covers every pin that has it; nets are KiCad's full names.
+A number wins over a name: where a pin's name is another pin's number, as on some BGA parts, give the pin by its own number.
+A name without its overbar finds the pin, `RESET` for `~{RESET}`, unless another pin is named just so.
+A part excluded from the board is never counted.
+Each requirement is `pass`, `fail` or `not_checked` with what was found, and its `citation` if the file gives one; `verdict` is `PASS` only when all pass, `INCOMPLETE` when none fails but some could not be checked.
+Lists up to `limit` (default 50) that do not pass, and those that do with `include_passed`.
+A mistake in the file is `malformed_file` with the reason: broken JSON by its line, a mistake in a requirement by its id.
+A file that is not text is `invalid_argument`.
+Pass the root schematic; reads saved files, needs kicad-cli, and checks no placement or copper.
 
 ---
 

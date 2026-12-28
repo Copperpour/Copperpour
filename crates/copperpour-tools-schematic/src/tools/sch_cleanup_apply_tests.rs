@@ -487,6 +487,29 @@ async fn stale_revision_refuses_before_planning_even_if_the_new_sheet_is_malform
 }
 
 #[tokio::test]
+async fn text_ratios_changed_since_the_preview_are_a_conflict() {
+    let sheet = SavedSheet::new("crowded").await;
+    let set_text_offset = |ratio: f64| {
+        let project = json!({"schematic": {"drawing": {"text_offset_ratio": ratio}}});
+        fs::write(sheet.path.with_extension("kicad_pro"), project.to_string()).unwrap();
+    };
+    let (_, at_defaults) = sheet.preview(&["C1"]).await;
+    set_text_offset(0.3);
+    let refusal = sheet.refuses(at_defaults, "conflict").await;
+    assert_eq!(refusal["paths"], json!([sheet.path]));
+    let (_, at_project) = sheet.preview(&["C1"]).await;
+    set_text_offset(0.15);
+    sheet.refuses(at_project.clone(), "conflict").await;
+    assert_eq!(sheet.written(), sheet.original);
+
+    set_text_offset(0.3);
+    let (result, applied) = sheet.apply(at_project).await;
+    assert!(!result.is_error, "{applied}");
+    let (next, _) = sheet.preview(&["C1"]).await;
+    assert_eq!(applied["revision"], next["revision"]);
+}
+
+#[tokio::test]
 async fn a_non_utf8_save_is_still_a_revision_conflict() {
     let sheet = SavedSheet::new("crowded").await;
     let (_, args) = sheet.preview(&[]).await;

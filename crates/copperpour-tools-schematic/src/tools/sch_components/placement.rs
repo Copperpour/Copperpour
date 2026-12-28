@@ -7,6 +7,7 @@ use super::readback::{
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::lcsc_catalog::{CatalogLookup, LcscCatalogProvider, LcscPartInfo};
 use crate::tools::sch_connectivity::{newly_merged_nets, report_joined_pins};
+use crate::tools::sch_project_text::{disclose_assumed_ratios, saved_label_ratios};
 use crate::tools::{
     ToolContext, get_path, invalid_arg, opt_bool_flag, opt_str, opt_u32, require_f64, require_str,
 };
@@ -146,14 +147,16 @@ pub async fn handle_add_schematic_component<F: crate::tools::ContextFlavor>(
                 .filter(|point| !existing.contains(point))
                 .collect()
         });
+        let (ratios, text_ratios) = saved_label_ratios(&sch_path);
         let (candidate, fields) = crate::tools::sch_field_autoplace::autoplace_authoring(
             &before,
             candidate,
             std::slice::from_ref(&placed.uuid),
+            ratios,
         );
         let saved = copperpour_sexp::write_atomic_if_unchanged(&sch_path, &before, &candidate)
             .map_err(anyhow::Error::from);
-        field_readback = Some((fields, candidate));
+        field_readback = Some((fields, candidate, text_ratios));
         saved
     } else {
         sch.overwrite().map_err(anyhow::Error::from)
@@ -281,7 +284,8 @@ pub async fn handle_add_schematic_component<F: crate::tools::ContextFlavor>(
     if !merged_nets.is_empty() {
         result["merged_nets"] = json!(merged_nets);
     }
-    if let Some((fields, candidate)) = field_readback {
+    if let Some((fields, candidate, text_ratios)) = field_readback {
+        disclose_assumed_ratios(&mut result, &text_ratios);
         match fields.observe(&saved, &sch_path, &candidate, "add_schematic_component") {
             Ok(fields) => result["autoplaced_fields"] = fields,
             // The symbol itself was read back; report it with the uncertainty.

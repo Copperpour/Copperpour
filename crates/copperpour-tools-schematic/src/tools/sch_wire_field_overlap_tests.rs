@@ -276,6 +276,7 @@ async fn a_visible_power_reference_is_not_checked_for_wire_crossings() {
         &wires,
         crate::tools::sch_analysis::OVERLAP_TOLERANCE,
         true,
+        Default::default(),
     );
     assert!(clearance.iter().any(|o| {
         o["a"]["uuid"] == wire

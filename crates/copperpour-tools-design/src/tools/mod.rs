@@ -1,5 +1,6 @@
 pub mod config;
 mod cross_probe;
+mod design_requirements;
 pub mod design_review;
 #[cfg(feature = "jlcpcb")]
 pub mod easyeda;
@@ -28,9 +29,7 @@ pub(crate) mod pcb_board {
     pub(crate) use copperpour_tool_api::test_support::board_mock;
     pub(crate) use copperpour_tools_pcb::tools::pcb_board::*;
 }
-#[cfg(test)]
-pub(crate) use copperpour_tools_schematic::tools::sch_analysis;
 pub(crate) use copperpour_tools_schematic::tools::{
-    sch_annotate, sch_batch, sch_components, sch_connectivity, sch_hierarchy,
+    sch_analysis, sch_annotate, sch_batch, sch_components, sch_connectivity, sch_hierarchy,
     schematic_drawing_area,
 };

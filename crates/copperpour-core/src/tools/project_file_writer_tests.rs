@@ -101,8 +101,27 @@ fn arguments_for(tool: &str) -> Value {
             "comment": "reviewed"
         }),
         "remove_drc_exclusion" => json!({ "exclusion": {} }),
+        // An apply; `planned` gives it the revision of its dry run.
+        "set_solder_mask_settings" => json!({
+            "mask_to_copper_clearance_mm": 0.15,
+            "dry_run": false,
+            "expected_plan_revision": "sha256:0",
+        }),
         other => panic!("no arguments for {other}"),
     }
+}
+
+/// `arguments_for`, with the revision of a dry run for the tool that applies
+/// only a planned change.
+async fn planned(handler: &McpHandler, tool: &str, board: &Path) -> Value {
+    let mut arguments = arguments_for(tool);
+    if arguments.get("expected_plan_revision").is_some() {
+        let mut dry_run = arguments.clone();
+        dry_run["dry_run"] = json!(true);
+        let plan = call(handler, tool, board, &dry_run).await;
+        arguments["expected_plan_revision"] = body_of(&plan)["plan_revision"].clone();
+    }
+    arguments
 }
 
 /// The fixture project, holding what `tool`'s arguments act on: it has only
@@ -233,12 +252,13 @@ async fn each_writer_still_writes_while_kicad_holds_a_different_board() {
 
 /// Every tool that writes the board's project file, but for the two that edit
 /// DRC exclusions, which first need a KiCad 11 kicad-cli.
-const PROJECT_FILE_WRITERS: [&str; 5] = [
+const PROJECT_FILE_WRITERS: [&str; 6] = [
     "set_design_rules",
     "set_predefined_sizes",
     "create_netclass",
     "assign_net_to_class",
     "delete_netclass",
+    "set_solder_mask_settings",
 ];
 
 /// KiCad's project lock, where pcbnew, Eeschema and the project manager each
@@ -323,8 +343,13 @@ async fn drc_exclusion_edits_refuse_while_kicad_holds_the_project() {
     assert_refused_while_kicad_holds_the_project("remove_drc_exclusion").await;
 }
 
+#[tokio::test]
+async fn set_solder_mask_settings_refuses_while_kicad_holds_the_project() {
+    assert_refused_while_kicad_holds_the_project("set_solder_mask_settings").await;
+}
+
 /// The control: the same project with no lock and no KiCad is written by
-/// every one of the five.
+/// every one of them.
 #[tokio::test]
 async fn each_writer_writes_when_no_kicad_program_holds_the_project() {
     for tool in PROJECT_FILE_WRITERS {
@@ -332,7 +357,8 @@ async fn each_writer_writes_when_no_kicad_program_holds_the_project() {
         let before = std::fs::read(&project.project_file).unwrap();
         let handler = handler_talking_to("").await;
 
-        let result = call(&handler, tool, &project.board, &arguments_for(tool)).await;
+        let arguments = planned(&handler, tool, &project.board).await;
+        let result = call(&handler, tool, &project.board, &arguments).await;
 
         assert!(!result.is_error, "{tool}: {}", text_of(&result));
         assert_ne!(
@@ -344,7 +370,7 @@ async fn each_writer_writes_when_no_kicad_program_holds_the_project() {
 }
 
 /// The project file as another writer leaves it: KiCad, another server or a
-/// concurrent call that changed a key none of the five writers touches.
+/// concurrent call that changed a key none of the writers touches.
 fn rewritten_elsewhere(project_file: &Path) -> String {
     let mut project: Value =
         serde_json::from_str(&std::fs::read_to_string(project_file).unwrap()).unwrap();
@@ -363,7 +389,8 @@ async fn each_writer_refuses_a_project_file_changed_after_its_read() {
         crate::tools::write_hook::set(newer.clone());
         let handler = handler_talking_to("").await;
 
-        let result = call(&handler, tool, &project.board, &arguments_for(tool)).await;
+        let arguments = planned(&handler, tool, &project.board).await;
+        let result = call(&handler, tool, &project.board, &arguments).await;
 
         assert!(
             !crate::tools::write_hook::armed(),
