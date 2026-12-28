@@ -2235,6 +2235,102 @@ command = "other-mcp"
 }
 
 /// Everything outside of Copperpour's entry stays as it is and where it is. `NEW` is the
+/// entry that Connect and Reconnect write.
+#[test]
+fn client_setup_changes_only_its_json_entry() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let page = isolated_page(home);
+    let file = home.join(".cursor/mcp.json");
+    fs::create_dir(file.parent().unwrap()).unwrap();
+    let act = |action: &str, source: &str| {
+        fs::write(&file, source).unwrap();
+        let route = format!("/client-setup/cursor/{action}");
+        let (code, body) = page.request("POST", &route, "");
+        assert_eq!(code, 200, "{action}: {body}\n{source}");
+        fs::read_to_string(&file).unwrap()
+    };
+    let connected = act("mcp", "{}");
+    let new = connected
+        .strip_prefix("{\n  \"mcpServers\": {\"copperpour\":")
+        .and_then(|rest| rest.strip_suffix("}\n}"))
+        .expect(&connected);
+
+    let several = r#"{
+    "zoom": 1.50,
+    "mcpServers": {
+        "other": {
+            "command": "o",
+            "args": ["b", "a"]
+        },
+        "abc" : { "command": "a" }
+    },
+    "autoUpdate": false
+}"#;
+    let several_connected =
+        several.replace("\"a\" }\n", "\"a\" },\n        \"copperpour\" : NEW\n");
+    // Connect, and Disconnect as its way back.
+    for (disconnected, connected) in [
+        (several, several_connected.as_str()),
+        (
+            r#"{"b":1,"mcpServers":{"z":{}},"a":2}"#,
+            r#"{"b":1,"mcpServers":{"z":{},"copperpour":NEW},"a":2}"#,
+        ),
+        (
+            "{\n\t\"b\": 1,\n\t\"mcpServers\": {},\n\t\"a\": 2\n}\n",
+            "{\n\t\"b\": 1,\n\t\"mcpServers\": {\"copperpour\":NEW},\n\t\"a\": 2\n}\n",
+        ),
+    ] {
+        for end in ["\n", "\r\n"] {
+            let text = |text: &str| text.replace("NEW", new).replace('\n', end);
+            let result = act("mcp", &text(disconnected));
+            assert_eq!(result, text(connected), "{end:?}");
+            assert_eq!(act("disconnect", &result), text(disconnected), "{end:?}");
+        }
+    }
+    assert_eq!(
+        act("mcp", "{}\r\n"),
+        connected.replace('\n', "\r\n") + "\r\n"
+    );
+    assert_eq!(
+        act("mcp", "{\r\n\t\"b\": 1,\r\n\t\"a\": 2\r\n}\r\n"),
+        format!(
+            "{{\r\n\t\"b\": 1,\r\n\t\"a\": 2,\r\n\t\"mcpServers\": {{\"copperpour\":{new}}}\r\n}}\r\n"
+        )
+    );
+
+    // Two old entries, the first and the last.
+    let old = r#"{
+    "mcpServers": {
+        "konnect": {
+            "command": "/old/konnect"
+        },
+        "other": { "command": "o" },
+        "abc": { "command": "a" },
+        "tools": { "command": "/old/copperpour" }
+    },
+    "autoUpdate": false
+}
+"#;
+    for end in ["\n", "\r\n"] {
+        let text = |text: &str| text.replace("NEW", new).replace('\n', end);
+        let disconnected = r#"{
+    "mcpServers": {
+        "other": { "command": "o" },
+        "abc": { "command": "a" }
+    },
+    "autoUpdate": false
+}
+"#;
+        assert_eq!(act("disconnect", &text(old)), text(disconnected));
+        let place = "\"mcpServers\": {\n";
+        let reconnected =
+            disconnected.replace(place, &format!("{place}        \"copperpour\": NEW,\n"));
+        assert_eq!(act("reconnect", &text(old)), text(&reconnected));
+    }
+}
+
+/// Everything outside of Copperpour's entry stays as it is and where it is. `NEW` is the
 /// entry that Reconnect writes. Comments inside of the old entry go with it.
 #[test]
 fn client_setup_changes_only_the_lines_of_its_codex_entry() {
@@ -2280,6 +2376,26 @@ fn client_setup_changes_only_the_lines_of_its_codex_entry() {
     let other = "# above other\n[mcp_servers.other]\ncommand = \"o\"\n\n# above more\n";
     assert_eq!(act("disconnect", pieces), format!("\n{other}"));
     assert_eq!(act("reconnect", pieces), format!("{new}\n{other}"));
+
+    // Connect adds its table at the end. Scattered dotted keys stay where they are.
+    assert_eq!(act("mcp", ""), new);
+    let only_line = "mcp_servers.konnect.command = \"k\"\r\n";
+    assert_eq!(act("reconnect", only_line), new.replace('\n', "\r\n"));
+    let one_table = act("mcp", "mcp_servers = { other = { command = \"o\" } }\r\n");
+    assert_eq!(
+        one_table.matches('\n').count(),
+        one_table.matches("\r\n").count()
+    );
+    let source = "# mine\ntui.a = 1\nmodel   =   \"x\"\ntui.b = 2\n\n[mcp_servers.other] # o\n\
+                  command = 'o'\n\n[profiles.p]\na = 1";
+    for end in ["\n", "\r\n"] {
+        for last in ["", "\n"] {
+            let source = format!("{source}{last}").replace('\n', end);
+            let added = format!("\n\n{}{last}", new.trim_end()).replace('\n', end);
+            let connected = format!("{}{added}", source.trim_end());
+            assert_eq!(act("mcp", &source), connected, "{end:?} {last:?}");
+        }
+    }
 
     for (name, source, disconnected, reconnected) in [
         (
@@ -2413,11 +2529,11 @@ a = 1
 # above other
 other = { command = "o" }
 
-NEW
 # above p
 [profiles.p]
 a = 1
-"#,
+
+NEW"#,
         ),
         (
             "dotted keys",
