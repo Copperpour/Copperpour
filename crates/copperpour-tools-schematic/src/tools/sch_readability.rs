@@ -92,6 +92,8 @@ pub(super) fn compare_tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          expressions. Refuse changes that could affect unresolved exports or Netclass assignments. \
          Unchanged literal ${KIPRJMOD}/ paths can compare when both revisions prove the same \
          saved project and text-variable context. \
+         Both sheets are measured at the text ratios in text_ratios, from the project that \
+         owns schematic. \
          Use verdict for decisions; reasons are human-readable diagnostics. \
          No writes, editor access, or ERC.",
         json!({ "type": "object",

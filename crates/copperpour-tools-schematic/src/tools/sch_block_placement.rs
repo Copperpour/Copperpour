@@ -12,6 +12,7 @@ use super::sch_analysis::{OVERLAP_TOLERANCE, overlap_findings};
 use super::sch_connectivity::same_schematic_point;
 use super::sch_layout_score::{LayoutComparison, compare_layout, read_saved_sheet};
 use super::sch_pin_contacts::pin_contact_findings;
+use super::sch_project_text::{disclose_assumed_ratios, saved_label_ratios};
 use super::{ToolContext, ToolDef, get_path, invalid_arg};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
@@ -288,30 +289,42 @@ async fn handle_preview_block_placement(
         Ok(sheet) => sheet,
         Err(error) => return Ok(error),
     };
-    let (suggestions, status, blockers, score, plan) = match preview(&tree, &request) {
+    let (ratios, text_ratios) = saved_label_ratios(&path);
+    let (suggestions, status, blockers, score, plan) = match preview(&tree, &request, ratios) {
         Ok(preview) => preview,
         Err(error) => return Ok(error),
     };
-    Ok(CallToolResult::json(&json!({
+    let mut body = json!({
         "source": "saved_file", "schematic": path, "revision": crate::hex::sha256_hex(source.as_bytes()),
         "suggestions": suggestions, "status": status, "blockers": blockers,
         "comparison": score, "plan": plan,
-    })))
+    });
+    disclose_assumed_ratios(&mut body, &text_ratios);
+    Ok(CallToolResult::json(&body))
 }
 
 type Preview = (Value, &'static str, Vec<String>, Value, Value);
 
-fn preview(tree: &SexpNode, request: &Request<'_>) -> Result<Preview, CallToolResult> {
+fn preview(
+    tree: &SexpNode,
+    request: &Request<'_>,
+    ratios: LabelRatios,
+) -> Result<Preview, CallToolResult> {
     request.validate_targets(tree)?;
     let inventory = match Inventory::new(tree) {
         Ok(inventory) => inventory,
         Err(e) => return Ok((json!([]), "blocked", vec![e], Value::Null, Value::Null)),
     };
     request.validate_pins(&inventory)?;
-    Ok(plan_preview(tree, request, &inventory))
+    Ok(plan_preview(tree, request, &inventory, ratios))
 }
 
-fn plan_preview(tree: &SexpNode, request: &Request<'_>, inventory: &Inventory<'_>) -> Preview {
+fn plan_preview(
+    tree: &SexpNode,
+    request: &Request<'_>,
+    inventory: &Inventory<'_>,
+    ratios: LabelRatios,
+) -> Preview {
     let refused =
         |suggestions, blockers| (suggestions, "blocked", blockers, Value::Null, Value::Null);
     let anchor = match inventory.symbol(request.anchor) {
@@ -372,7 +385,7 @@ fn plan_preview(tree: &SexpNode, request: &Request<'_>, inventory: &Inventory<'_
                     .insert(uuid, step((x, y), vectors[(trial - 1) % 4], distance));
             }
         }
-        let mut candidate = match candidate::build(tree, inventory, &topology, &changes) {
+        let mut candidate = match candidate::build(tree, inventory, &topology, &changes, ratios) {
             Ok(candidate) => candidate,
             Err(e) => {
                 failures = vec![e];
@@ -386,7 +399,7 @@ fn plan_preview(tree: &SexpNode, request: &Request<'_>, inventory: &Inventory<'_
             .chain(std::iter::once(anchor.id.uuid))
             .filter(|id| !request.fixed.contains(id))
             .collect();
-        candidate::clear_visible_fields(&mut candidate, &field_owners, anchor);
+        candidate::clear_visible_fields(&mut candidate, &field_owners, anchor, ratios);
         if let Err(e) = check_connector_runs(&candidate, request) {
             failures = vec![e];
             continue;
@@ -399,13 +412,13 @@ fn plan_preview(tree: &SexpNode, request: &Request<'_>, inventory: &Inventory<'_
             failures = vec![e];
             continue;
         }
-        if let Err(e) = check_fixed_and_notes(tree, &candidate, request) {
+        if let Err(e) = check_fixed_and_notes(tree, &candidate, request, ratios) {
             failures = vec![e];
             continue;
         }
         let removed: Vec<_> = changes.removed.into_iter().map(str::to_owned).collect();
-        let (comparison, excluded_supply_stubs) = match accept_candidate(tree, &candidate, &removed)
-        {
+        let accepted = accept_candidate(tree, &candidate, &removed, ratios);
+        let (comparison, excluded_supply_stubs) = match accepted {
             Ok(comparison) => comparison,
             Err(e) => {
                 rejected_candidate.get_or_insert(e);
@@ -1212,6 +1225,7 @@ fn check_fixed_and_notes(
     before: &SexpNode,
     after: &SexpNode,
     request: &Request<'_>,
+    ratios: LabelRatios,
 ) -> Result<(), String> {
     for &uuid in &request.fixed {
         let get = |tree: &SexpNode| {
@@ -1236,7 +1250,7 @@ fn check_fixed_and_notes(
                 .ok_or_else(|| format!("cannot measure geometry of {}", p.inst.reference))
         })
         .collect::<Result<_, _>>()?;
-    let text_extents = text_extents(after, LabelRatios::default());
+    let text_extents = text_extents(after, ratios);
     let mut other_notes = Vec::new();
     for note in after.find_all("text") {
         let uuid = note.find_str("uuid").unwrap_or_default();
@@ -1267,18 +1281,20 @@ fn accept_candidate(
     before: &SexpNode,
     after: &SexpNode,
     removed: &[String],
+    ratios: LabelRatios,
 ) -> Result<(LayoutComparison, Value), Vec<String>> {
     let before_inventory = inventory::Inventory::new(before).map_err(|e| vec![e])?;
     let after_inventory = inventory::Inventory::new(after).map_err(|e| vec![e])?;
     let before_stubs = mandatory_stubs(before, &before_inventory);
     let after_stubs = mandatory_stubs(after, &after_inventory);
-    let comparison = compare_layout(after, Some(before), removed, [&before_stubs, &after_stubs]);
+    let stubs = [&before_stubs, &after_stubs];
+    let comparison = compare_layout(after, Some(before), removed, stubs, ratios);
     if comparison.verdict == Some("blocked") {
         return Err(comparison.reasons);
     }
 
     let wires = extract_wires(after);
-    let (overlaps, _, unresolved) = overlap_findings(after, &wires, OVERLAP_TOLERANCE);
+    let (overlaps, _, unresolved) = overlap_findings(after, &wires, OVERLAP_TOLERANCE, ratios);
     if !unresolved.is_empty() {
         return Err(vec![format!(
             "cannot measure clearance of {}",

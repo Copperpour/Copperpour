@@ -6,6 +6,7 @@ use crate::tools::sch_connectivity::same_schematic_point;
 use crate::tools::sch_wiring::{RouteGuard, insert_wire_with_junctions, route_between_where};
 use copperpour_schematic_editor::sexp::{SexpNode as Editable, writer};
 use copperpour_sexp::schematic::{Wire, extract_junctions, extract_wires, format_wire, parse_at};
+use copperpour_sexp::text_bounds::LabelRatios;
 use copperpour_sexp::{SexpNode, parse_sexp};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +41,7 @@ pub(super) fn build(
     inventory: &Inventory<'_>,
     topology: &Topology<'_, '_>,
     changes: &Changes<'_>,
+    ratios: LabelRatios,
 ) -> Result<SexpNode, String> {
     let mut affected = changes.redraw.clone();
     for (id, p) in &inventory.parts {
@@ -255,7 +257,7 @@ pub(super) fn build(
                         .iter()
                         .any(|wire| on_wire(to, wire.ends()) && on_wire(on_path, wire.ends()))
                 };
-                match route_between_where(&content, from, to, allows_path)
+                match route_between_where(&content, from, to, ratios, allows_path)
                     .map_err(|e| e.to_string())?
                 {
                     Ok(route)
@@ -283,6 +285,7 @@ pub(super) fn clear_visible_fields(
     tree: &mut SexpNode,
     movable: &BTreeSet<&str>,
     anchor: &Part<'_>,
+    ratios: LabelRatios,
 ) {
     fn fields_of(finding: &Value) -> impl Iterator<Item = (&str, &str)> {
         ["a", "b"].into_iter().filter_map(|side| {
@@ -291,7 +294,7 @@ pub(super) fn clear_visible_fields(
         })
     }
     let wires = extract_wires(tree);
-    let findings = |tree: &SexpNode| overlap_findings(tree, &wires, OVERLAP_TOLERANCE).0;
+    let findings = |tree: &SexpNode| overlap_findings(tree, &wires, OVERLAP_TOLERANCE, ratios).0;
     let mut collisions = findings(tree);
     let mut pending: BTreeSet<_> = collisions
         .iter()

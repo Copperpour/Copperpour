@@ -11,6 +11,7 @@ use crate::tools::sch_annotate::{format_designator, parse_designator};
 use crate::tools::sch_components::place_one_component;
 use crate::tools::sch_components::placed_component_readback;
 use crate::tools::sch_connectivity::{newly_merged_nets, report_joined_pins};
+use crate::tools::sch_project_text::{disclose_assumed_ratios, saved_label_ratios};
 use copperpour_sexp::SexpNode;
 use copperpour_sexp::geometry::{points_coincident, round6, snap_point};
 use copperpour_sexp::parse_sexp;
@@ -369,14 +370,18 @@ pub async fn handle_batch_place_components<F: crate::tools::ContextFlavor>(
     let mut junctions_pruned = 0;
     let mut merged_nets = Vec::new();
     let mut field_readback = None;
+    let mut text_ratios = Value::Null;
     if !placements.is_empty() {
         let candidate = sch.to_source();
         let (candidate, added, pruned) =
             crate::tools::sch_wiring::reconcile_junctions_for_placement(&before_source, candidate);
+        let (ratios, report) = saved_label_ratios(&sch_path);
+        text_ratios = report;
         let (candidate, fields) = crate::tools::sch_field_autoplace::autoplace_authoring(
             &before_source,
             candidate,
             &autoplace_uuids,
+            ratios,
         );
         junctions_added = added;
         junctions_pruned = pruned;
@@ -517,6 +522,9 @@ pub async fn handle_batch_place_components<F: crate::tools::ContextFlavor>(
     in_use.disclose(&mut reply);
     if !merged_nets.is_empty() {
         reply["merged_nets"] = json!(merged_nets);
+    }
+    if field_readback.is_some() {
+        disclose_assumed_ratios(&mut reply, &text_ratios);
     }
     match field_readback {
         Some(Ok(fields)) => reply["autoplaced_fields"] = fields,

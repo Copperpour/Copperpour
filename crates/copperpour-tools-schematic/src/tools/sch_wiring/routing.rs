@@ -126,6 +126,7 @@ pub(crate) fn route_between_pins<'a>(
     from: &NamedPin,
     to: &NamedPin,
     detour: bool,
+    label_ratios: LabelRatios,
     instance_paths: impl FnOnce() -> Option<&'a [String]>,
 ) -> anyhow::Result<Result<PinRoute, ConnectionRefusal>> {
     let (Some(from_definition), Some(to_definition)) = (
@@ -165,6 +166,7 @@ pub(crate) fn route_between_pins<'a>(
         verify_saved_pins: true,
         detour,
         stop_at_wires: true,
+        label_ratios,
     };
     let routed = route_on_sheet(content, tree, from_raw, to_raw, options, |_| true)?;
     Ok(routed.map(PinRoute::Drawn))
@@ -183,10 +185,12 @@ pub(crate) fn route_between(
     y1: f64,
     x2: f64,
     y2: f64,
+    label_ratios: LabelRatios,
 ) -> anyhow::Result<Result<Routed, ConnectionRefusal>> {
     let tree = parse_sexp(content)?;
     let options = RouteOptions {
         stop_at_wires: true,
+        label_ratios,
         ..Default::default()
     };
     route_on_sheet(content, &tree, (x1, y1), (x2, y2), options, |_| true)
@@ -196,17 +200,15 @@ pub(crate) fn route_between_where(
     content: &str,
     from: (f64, f64),
     to: (f64, f64),
+    label_ratios: LabelRatios,
     allows_path: impl Fn(&[(f64, f64)]) -> bool,
 ) -> anyhow::Result<Result<Routed, ConnectionRefusal>> {
     let tree = parse_sexp(content)?;
-    route_on_sheet(
-        content,
-        &tree,
-        from,
-        to,
-        RouteOptions::default(),
-        allows_path,
-    )
+    let options = RouteOptions {
+        label_ratios,
+        ..Default::default()
+    };
+    route_on_sheet(content, &tree, from, to, options, allows_path)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -217,6 +219,8 @@ pub(super) struct RouteOptions {
     /// End a route at the first wire already drawn to its far end, and start it
     /// at the last one drawn to its near end.
     stop_at_wires: bool,
+    /// Where the project places the labels a route should keep clear of.
+    label_ratios: LabelRatios,
 }
 
 type Path = Vec<(f64, f64)>;
@@ -290,7 +294,7 @@ pub(super) fn route_on_sheet(
             path,
         });
     }
-    let clutter = SheetClutter::new(before);
+    let clutter = SheetClutter::new(before, options.label_ratios);
     let bounds = if detour {
         SymbolGeometry::envelope
     } else {
@@ -495,9 +499,10 @@ pub(crate) fn ordered_route_paths(
     tree: &copperpour_sexp::SexpNode,
     from: (f64, f64),
     to: (f64, f64),
+    label_ratios: LabelRatios,
 ) -> RoutePaths {
     let mut bends = route_paths(from, to);
-    let clutter = SheetClutter::new(tree);
+    let clutter = SheetClutter::new(tree, label_ratios);
     bends.sort_by_cached_key(|(_, path)| clutter.score(path, symbol_body));
     bends
 }
@@ -573,7 +578,7 @@ struct SheetClutter {
 }
 
 impl SheetClutter {
-    fn new(tree: &copperpour_sexp::SexpNode) -> Self {
+    fn new(tree: &copperpour_sexp::SexpNode, label_ratios: LabelRatios) -> Self {
         let libraries = tree
             .find("lib_symbols")
             .map(|node| node.find_all("symbol"))
@@ -591,7 +596,7 @@ impl SheetClutter {
             .collect();
         Self {
             symbols,
-            texts: text_extents(tree, LabelRatios::default()),
+            texts: text_extents(tree, label_ratios),
             wires: WireCrossings::new(tree),
         }
     }

@@ -31,6 +31,7 @@ use super::{
     sch_layout_score::{
         LayoutBaseline, decode_saved_source, layout_verdict, parse_saved_sheet, read_saved_bytes,
     },
+    sch_project_text::{disclose_assumed_ratios, saved_label_ratios},
 };
 use crate::{
     mcp::{error::ToolErrorKind, protocol::CallToolResult},
@@ -54,9 +55,10 @@ fn overlap_findings(
     tree: &SexpNode,
     wires: &[Wire],
     tolerance: f64,
+    ratios: LabelRatios,
 ) -> (Vec<Value>, usize, Vec<String>) {
     // A visible power Reference is a placement obstacle even though the legacy report omits it.
-    overlap_findings_with_field_clearance(tree, wires, tolerance, true)
+    overlap_findings_with_field_clearance(tree, wires, tolerance, true, ratios)
 }
 const POSITION_TOLERANCE: f64 = 0.001;
 const GAP_MM: f64 = 0.635;
@@ -335,7 +337,7 @@ fn touches_pin(run: SymbolBounds, pin: &PinSegment) -> bool {
 /// What the overlap findings and the symbols' geometry leave out: drawn pin
 /// numbers, pin names outside the body, and no-connect marks. Pin text that
 /// cannot be measured is not among them. A field move changes none of these.
-fn pin_marks(tree: &SexpNode) -> Vec<SymbolBounds> {
+fn pin_marks(tree: &SexpNode, ratios: LabelRatios) -> Vec<SymbolBounds> {
     // KiCad plots a no-connect mark as a 48 mil cross with a 6 mil pen.
     const HALF_CROSS_MM: f64 = (1.2192 + 0.1524) / 2.0;
     let crosses = tree
@@ -348,7 +350,7 @@ fn pin_marks(tree: &SexpNode) -> Vec<SymbolBounds> {
                 (x + HALF_CROSS_MM, y + HALF_CROSS_MM),
             )
         });
-    pin_text_runs(tree, LabelRatios::default())
+    pin_text_runs(tree, ratios)
         .0
         .into_iter()
         .filter(|pin| !pin.inside_body)
@@ -548,6 +550,7 @@ fn dedicated_power_lead(
     placed: &[Placed<'_>],
     wires: &[Wire],
     crossings: &[Value],
+    ratios: LabelRatios,
 ) -> Option<Value> {
     let first = crossings.first()?;
     let id = first["uuid"].as_str()?;
@@ -698,11 +701,12 @@ fn dedicated_power_lead(
     )?)
     .ok()?;
     if baseline.verdict(&after) != "improved"
-        || !field_collisions(&after).is_subset(&field_collisions(tree))
+        || !field_collisions(&after, ratios).is_subset(&field_collisions(tree, ratios))
     {
         return None;
     }
-    let (findings, _, _) = overlap_findings(&after, &extract_wires(&after), OVERLAP_TOLERANCE);
+    let wires = extract_wires(&after);
+    let (findings, _, _) = overlap_findings(&after, &wires, OVERLAP_TOLERANCE, ratios);
     if findings.iter().any(|finding| {
         (matches!(
             finding["type"].as_str(),
@@ -792,16 +796,17 @@ fn options(
     selected: impl Fn(&str) -> bool,
     authoring_eligible: Option<&FieldEligibility>,
     saved_angles_measurable: bool,
+    ratios: LabelRatios,
 ) -> Vec<SymbolPlan> {
     let geometry_allowed = saved_angles_measurable && saved_angles_are_measurable(tree);
     let placed = placed_symbols(tree, geometry_allowed);
     let wires = extract_wires(tree);
     let findings = if geometry_allowed {
-        overlap_findings(tree, &wires, OVERLAP_TOLERANCE).0
+        overlap_findings(tree, &wires, OVERLAP_TOLERANCE, ratios).0
     } else {
         Vec::new()
     };
-    let marks = pin_marks(tree);
+    let marks = pin_marks(tree, ratios);
     let baseline = std::cell::OnceCell::new();
     let mut reports = Vec::new();
     for part in &placed {
@@ -832,11 +837,12 @@ fn options(
                 .then(|| {
                     dedicated_power_lead(
                         source,
-                        baseline.get_or_init(|| LayoutBaseline::new(tree)),
+                        baseline.get_or_init(|| LayoutBaseline::new(tree, ratios)),
                         tree,
                         &placed,
                         &wires,
                         &crossings,
+                        ratios,
                     )
                 })
                 .flatten();
@@ -921,12 +927,12 @@ fn options(
                 let mut labels_neighbour = false;
                 let evaluate = |trial: &str, labels_neighbour: &mut bool| {
                     parse_sexp(trial).is_ok_and(|after| {
-                        let (clear, neighbour) = clearance(&after, uuid, &names);
+                        let (clear, neighbour) = clearance(&after, uuid, &names, ratios);
                         *labels_neighbour |= neighbour;
                         clear
                             && matches!(
                                 baseline
-                                    .get_or_init(|| LayoutBaseline::new(tree))
+                                    .get_or_init(|| LayoutBaseline::new(tree, ratios))
                                     .verdict(&after),
                                 "improved" | "unchanged"
                             )
@@ -1079,9 +1085,9 @@ struct FieldCollision {
 
 /// Compare *which objects* collide, not counts or moving bounds. Include
 /// stationary fields: a turned symbol's pins or body can hit those too.
-fn field_collisions(tree: &SexpNode) -> BTreeSet<FieldCollision> {
+fn field_collisions(tree: &SexpNode, ratios: LabelRatios) -> BTreeSet<FieldCollision> {
     let wires = extract_wires(tree);
-    let (findings, _, _) = overlap_findings(tree, &wires, OVERLAP_TOLERANCE);
+    let (findings, _, _) = overlap_findings(tree, &wires, OVERLAP_TOLERANCE, ratios);
     let mut collisions = BTreeSet::new();
     for (field, obstacle, bounds) in findings.iter().flat_map(reported_field_contacts) {
         let Some(symbol) = field["symbol_uuid"].as_str() else {
@@ -1147,9 +1153,9 @@ fn field_collisions(tree: &SexpNode) -> BTreeSet<FieldCollision> {
 }
 
 /// Return whether the fields are clear and whether ownership was the only objection.
-fn clearance(tree: &SexpNode, uuid: &str, names: &[&str]) -> (bool, bool) {
+fn clearance(tree: &SexpNode, uuid: &str, names: &[&str], ratios: LabelRatios) -> (bool, bool) {
     let wires = extract_wires(tree);
-    let (findings, _, _) = overlap_findings(tree, &wires, OVERLAP_TOLERANCE);
+    let (findings, _, _) = overlap_findings(tree, &wires, OVERLAP_TOLERANCE, ratios);
     if findings
         .iter()
         .flat_map(reported_field_contacts)
@@ -1250,6 +1256,7 @@ fn approved_candidate(
     source: &str,
     tree: &SexpNode,
     edits: &[(String, &'static str, Position)],
+    ratios: LabelRatios,
 ) -> Option<String> {
     if edits.is_empty() {
         return Some(source.to_owned());
@@ -1262,8 +1269,11 @@ fn approved_candidate(
     verified_positions(&after, edits)?;
     if edits
         .iter()
-        .any(|(uuid, name, _)| !clearance(&after, uuid, &[*name]).0)
-        || !matches!(layout_verdict(tree, &after), "improved" | "unchanged")
+        .any(|(uuid, name, _)| !clearance(&after, uuid, &[*name], ratios).0)
+        || !matches!(
+            layout_verdict(tree, &after, ratios),
+            "improved" | "unchanged"
+        )
     {
         return None;
     }
@@ -1333,6 +1343,7 @@ pub(super) fn autoplace_authoring(
     before: &str,
     mut source: String,
     selected: &[String],
+    ratios: LabelRatios,
 ) -> (String, AuthoringFields) {
     let eligible = selected
         .iter()
@@ -1352,6 +1363,7 @@ pub(super) fn autoplace_authoring(
             |id| id == uuid,
             Some(&eligible),
             saved_angles_measurable,
+            ratios,
         );
         let edits = plans
             .iter()
@@ -1362,7 +1374,7 @@ pub(super) fn autoplace_authoring(
             })
             .collect::<Vec<_>>();
         if !edits.is_empty() {
-            if let Some(candidate) = approved_candidate(&source, &tree, &edits) {
+            if let Some(candidate) = approved_candidate(&source, &tree, &edits, ratios) {
                 source = candidate;
             } else {
                 for field in plans.iter_mut().flat_map(|plan| &mut plan.fields) {
@@ -1525,7 +1537,7 @@ pub(super) fn field_preview_conflict(path: &Path) -> CallToolResult {
 }
 
 pub(super) enum RotationFields {
-    Preview(CallToolResult),
+    Preview(Value),
     Apply(String, RotationReadback),
 }
 
@@ -1561,6 +1573,7 @@ pub(super) fn rotation_fields(
     source: String,
     selected: &BTreeSet<String>,
     rotation: f64,
+    ratios: LabelRatios,
 ) -> anyhow::Result<Result<RotationFields, CallToolResult>> {
     let PreviewAuthorization {
         revision,
@@ -1574,7 +1587,7 @@ pub(super) fn rotation_fields(
             "Could not measure the sheet using quarter-turn symbol angles. Correct or resave the symbol orientations in KiCad before previewing the turn.",
         )));
     }
-    let baseline = LayoutBaseline::new(&before);
+    let baseline = LayoutBaseline::new(&before, ratios);
     let carried_verdict = baseline.verdict(&tree);
     if carried_verdict == "blocked" {
         return Ok(Err(plan_blocked(
@@ -1589,6 +1602,7 @@ pub(super) fn rotation_fields(
         |uuid| selected.contains(uuid),
         Some(&eligible),
         true,
+        ratios,
     );
     // JSON preserves the sign of a float zero. Equivalent turns must bind
     // the same token and field approvals, even for negative full turns.
@@ -1629,11 +1643,11 @@ pub(super) fn rotation_fields(
                 })
             })
             .collect();
-        return Ok(Ok(RotationFields::Preview(CallToolResult::json(&json!({
+        return Ok(Ok(RotationFields::Preview(json!({
             "source": "saved", "revision": revision, "turn": turn, "written": false,
             "rotation_degrees": rotation, "turns": turns, "symbols": plans,
             "layout_verdict_without_field_changes": carried_verdict,
-        })))));
+        }))));
     };
     if args["turn"].as_str() != Some(turn.as_str()) {
         return Ok(Err(invalid_arg(
@@ -1651,14 +1665,14 @@ pub(super) fn rotation_fields(
             "The turn and approved placements do not meet the saved sheet's layout and electrical gate.",
         )
     };
-    let Some(candidate) = approved_candidate(&source, &tree, &edits) else {
+    let Some(candidate) = approved_candidate(&source, &tree, &edits, ratios) else {
         return Ok(Err(layout_refusal()));
     };
     let after = parse_sexp(&candidate)?;
     if !matches!(baseline.verdict(&after), "improved" | "unchanged") {
         return Ok(Err(layout_refusal()));
     }
-    if !field_collisions(&after).is_subset(&field_collisions(&before)) {
+    if !field_collisions(&after, ratios).is_subset(&field_collisions(&before, ratios)) {
         return Ok(Err(plan_blocked(
             ROTATE_OPERATION,
             "The turn and approved placements introduce a new field collision.",
@@ -1699,23 +1713,28 @@ async fn handle_autoplace_schematic_fields(
         Ok(tree) => tree,
         Err(error) => return Ok(error),
     };
-    let mut plans = options(&source, &tree, |_| true, None, true);
+    let (ratios, text_ratios) = saved_label_ratios(&path);
+    let reply = |mut body: Value| {
+        disclose_assumed_ratios(&mut body, &text_ratios);
+        Ok(CallToolResult::json(&body))
+    };
+    let mut plans = options(&source, &tree, |_| true, None, true, ratios);
     bind_approvals(&mut plans, &revision, &json!(OPERATION));
     let Some(approvals) = approvals else {
-        return Ok(CallToolResult::json(
-            &json!({"source":"saved", "revision":revision, "written":false, "symbols":plans}),
-        ));
+        return reply(
+            json!({"source":"saved", "revision":revision, "written":false, "symbols":plans}),
+        );
     };
     let edits = match approved_edits(&plans, approvals) {
         Ok(edits) => edits,
         Err(error) => return Ok(error),
     };
     if edits.is_empty() {
-        return Ok(CallToolResult::json(
-            &json!({"source":"saved", "revision":revision, "written":false, "placements":[]}),
-        ));
+        return reply(
+            json!({"source":"saved", "revision":revision, "written":false, "placements":[]}),
+        );
     }
-    let Some(candidate) = approved_candidate(&source, &tree, &edits) else {
+    let Some(candidate) = approved_candidate(&source, &tree, &edits, ratios) else {
         return Ok(plan_blocked(
             OPERATION,
             "Approved placements are not clear together.",
@@ -1747,7 +1766,7 @@ async fn handle_autoplace_schematic_fields(
         // A field that still collides stays on offer, now as hand-placed text.
         // The symbol's other field was approved, so it is clear and has no offer.
         let selected = |id: &str| withdrawn.iter().any(|offer| offer["symbol_uuid"] == id);
-        let next = options(&candidate, &after, selected, None, true);
+        let next = options(&candidate, &after, selected, None, true, ratios);
         withdrawn.retain(|offer| {
             !next.iter().any(|symbol| {
                 offer["symbol_uuid"] == symbol.symbol_uuid
@@ -1755,10 +1774,10 @@ async fn handle_autoplace_schematic_fields(
             })
         });
     }
-    Ok(CallToolResult::json(&json!({
+    reply(json!({
         "source": "saved", "revision": revision, "written": true, "placements": positions,
         "withdrawn_offers": withdrawn,
-    })))
+    }))
 }
 
 fn document_revision(path: &Path, source: &[u8]) -> anyhow::Result<String> {
