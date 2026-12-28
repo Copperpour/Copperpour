@@ -1181,11 +1181,7 @@ pub(super) fn remaining_child_links(
             // left alone.
             let recorded = project_record_paths(&file, &before, &located.project_name)?;
             let own_root = located.instance_paths.first().map(|path| root_of(path));
-            if own_root.is_none()
-                || !recorded
-                    .iter()
-                    .all(|path| Some(root_of(path)) == own_root)
-            {
+            if own_root.is_none() || !recorded.iter().all(|path| Some(root_of(path)) == own_root) {
                 continue;
             }
             ChildLink::Dropped
