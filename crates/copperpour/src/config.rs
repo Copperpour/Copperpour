@@ -230,7 +230,7 @@ impl IpcAddressSource {
         }
     }
 
-    fn as_str(&self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::Config => "config",
             Self::Environment => "KICAD_API_SOCKET",
@@ -410,6 +410,11 @@ fn default_kicad_binary() -> String {
     }
 }
 
+/// KiCad's socket as a server started without `KICAD_API_SOCKET` finds it.
+pub fn detected_ipc_endpoint() -> copperpour_ipc::IpcDetection {
+    copperpour_ipc::socket::unprobed_candidate_endpoint(&copperpour_ipc::candidate_endpoints())
+}
+
 fn default_http_address() -> String {
     "127.0.0.1:3000".to_string()
 }
@@ -473,11 +478,7 @@ impl Config {
     /// tracing is up; a session that will silently fall back to file editing
     /// says so at startup rather than at the first confusing tool result.
     pub fn resolve_ipc_address(&mut self) -> IpcAddressSource {
-        self.resolve_ipc_address_with(|| {
-            copperpour_ipc::socket::unprobed_candidate_endpoint(
-                &copperpour_ipc::candidate_endpoints(),
-            )
-        })
+        self.resolve_ipc_address_with(detected_ipc_endpoint)
     }
 
     fn resolve_ipc_address_with(
@@ -497,7 +498,15 @@ impl Config {
                 return IpcAddressSource::Environment;
             }
         }
-        match detect_ipc_endpoint() {
+        self.adopt_ipc_endpoint(detect_ipc_endpoint())
+    }
+
+    /// Use what [`detected_ipc_endpoint`] found.
+    pub fn adopt_ipc_endpoint(
+        &mut self,
+        detection: copperpour_ipc::IpcDetection,
+    ) -> IpcAddressSource {
+        match detection {
             copperpour_ipc::IpcDetection::Found(address) => {
                 self.ipc_address = address;
                 IpcAddressSource::Detected

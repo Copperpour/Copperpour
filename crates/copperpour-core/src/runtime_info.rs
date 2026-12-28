@@ -231,6 +231,8 @@ impl VersionProbe {
 async fn probe_command_version(path: &Path, command_kind: VersionCommand) -> VersionProbe {
     let mut command = Command::new(path);
     command.arg("--version").kill_on_drop(true);
+    // It needs no access to the KiCad that started this program.
+    command.env_remove("KICAD_API_TOKEN");
     let _settings = matches!(command_kind, VersionCommand::KiCad)
         .then(|| copperpour_tool_api::kicad_install::use_throwaway_settings(command.as_std_mut()));
     let output = match tokio::time::timeout(COMMAND_TIMEOUT, command.output()).await {

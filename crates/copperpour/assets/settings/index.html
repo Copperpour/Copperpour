@@ -44,7 +44,7 @@
   }
   #status, #save-status, #dialog-status { margin: 0; color: var(--copper); }
   #status:not(:empty) { margin-top: 16px; }
-  #status[data-error], #save-status[data-error], #dialog-status[data-error], #http [data-error] { color: var(--error); }
+  #status[data-error], #save-status[data-error], #dialog-status[data-error], #http [data-error], #settings-problem { color: var(--error); }
   /* Takes the focus only when the session ends, and is not a control. */
   #status:focus { outline: none; }
   .settings-grid {
@@ -169,11 +169,52 @@
   .hint { margin: 6px 0 14px; }
   .hint:last-child { margin-bottom: 0; }
   #http { margin-bottom: 14px; }
+  #settings-problem { margin: 0; overflow-wrap: anywhere; }
+  #settings-problem:empty { display: none; }
   #update-instructions { margin: 12px 0; }
   #update-instructions ol { margin: 0; padding-inline-start: 24px; }
   #update-instructions li { margin-bottom: 6px; overflow-wrap: anywhere; }
   #update-instructions .entry { margin: 8px 0 10px; }
   main small a { color: inherit; }
+  .item, .item-field, .path { display: grid; gap: 6px; overflow-wrap: anywhere; }
+  .item + .item { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .item > * { margin: 0; }
+  .item-name { font-size: .95rem; font-weight: 600; }
+  .item-state { font-size: .95rem; }
+  .item-state[data-pending] { color: var(--copper); }
+  .item-state[data-error] { display: flex; gap: 8px; color: var(--error); }
+  .item-state[data-error]::before {
+    content: "!" / "";
+    flex: none;
+    width: 1.25rem;
+    height: 1.25rem;
+    margin-top: .15em;
+    border-radius: 50%;
+    background: var(--error);
+    color: var(--bg);
+    font-weight: 700;
+    line-height: 1.25rem;
+    text-align: center;
+  }
+  /* A long path loses its middle. With the focus on its button, it shows in full. */
+  .path { grid-template-columns: minmax(0, 1fr) auto; align-items: center; color: var(--muted); font-size: .86rem; }
+  .path > span { display: flex; min-width: 0; white-space: pre; }
+  .path > span > :first-child { overflow: hidden; text-overflow: ellipsis; }
+  .path > span > :last-child { flex: none; }
+  .path p { grid-column: 1 / -1; margin: 0; }
+  .path p:empty { display: none; }
+  .path:focus-within > span { display: block; white-space: pre-wrap; }
+  .item-links { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+  .link { padding: 2px 0; border: 0; border-radius: 4px; background: none; color: var(--copper); font-size: .9rem; text-decoration: underline; text-underline-offset: 3px; }
+  .item-field { grid-template-columns: 1fr auto auto; }
+  .item-field input { grid-column: 1 / -1; margin: 0; }
+  .item-field button { padding: 5px 14px; font-size: .9rem; }
+  .item-field button:first-of-type { grid-column: 2; }
+  #catalog-actions { display: grid; justify-items: start; gap: 8px; margin-top: 10px; }
+  #catalog-actions > * { margin: 0; }
+  #catalog-actions > :empty:not(progress) { display: none; }
+  #catalog-actions p { font-size: .9rem; }
+  progress { width: 100%; accent-color: var(--copper); }
   legend + small { margin: 0 0 12px; }
   #footer {
     position: sticky;
@@ -265,6 +306,7 @@
   .primary { background: var(--copper-deep); border-color: var(--copper-deep); color: var(--code-bg); }
   .primary:not(:disabled):hover { background: var(--copper); }
   #dialog-view > small { margin: 0 0 14px; }
+  #dialog-view > .entry + small { margin-top: 8px; }
   .entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; background: var(--code-bg); border-radius: 8px; }
   .entry pre {
     margin: 0;
@@ -286,6 +328,7 @@
   #updates .footer small { flex: 1 1 260px; }
   #check-update { margin-left: auto; }
   #dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; margin-top: 18px; }
+  #dialog-actions .apart { margin-right: auto; }
   #dialog summary { margin-bottom: 8px; font-weight: 600; cursor: pointer; }
   @media (max-width: 700px) { .settings-grid { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 440px) { main, #footer { padding-inline: 16px; } #footer button { padding-inline: 12px; } }
@@ -318,17 +361,18 @@
     <div class="settings-grid">
       <div class="settings-column">
         <fieldset>
-          <legend>Local paths</legend>
-          <small>Most people can leave these empty.</small>
-          <label>KiCad command-line tool (kicad-cli)
-            <input type="text" name="kicad_cli" spellcheck="false" placeholder="Detect automatically">
-          </label>
-          <label>KiCad API address
-            <input type="text" name="ipc_address" spellcheck="false" placeholder="Detect automatically">
-          </label>
-          <label>JLCPCB parts catalog
-            <input type="text" name="jlcpcb_db_path" spellcheck="false" placeholder="Use the default location">
-          </label>
+          <legend>KiCad</legend>
+          <p id="settings-problem" role="status"></p>
+          <div class="item" data-set="Set path" data-automatic="Detect automatically">
+            <span class="item-name" id="kicad_cli-name">Command-line tool (kicad-cli)</span>
+            <p class="item-state"></p>
+            <input type="hidden" name="kicad_cli">
+          </div>
+          <div class="item" data-set="Set address" data-automatic="Detect automatically">
+            <span class="item-name" id="ipc_address-name">API connection</span>
+            <p class="item-state"></p>
+            <input type="hidden" name="ipc_address">
+          </div>
         </fieldset>
         <fieldset>
           <legend>MCP server</legend>
@@ -390,6 +434,21 @@
           <label class="check"><input type="checkbox" name="issue_reporting.enabled"> Allow sending issue reports</label>
           <label class="check"><input type="checkbox" name="issue_reporting.capture"> Save crash and error reports on this computer</label>
           <label class="check"><input type="checkbox" name="issue_reporting.automatic"> Send saved reports without asking</label>
+        </fieldset>
+        <fieldset id="catalog">
+          <legend>JLCPCB parts catalog</legend>
+          <small>This optional local catalog is only for JLCPCB parts (built from an unofficial public GitHub feed). It lets your AI client search stock, prices, alternatives, and datasheets offline.</small>
+          <div class="item" data-set="Change" data-automatic="Use default location">
+            <span class="item-name" id="jlcpcb_db_path-name">Catalog file</span>
+            <p class="item-state"></p>
+            <input type="hidden" name="jlcpcb_db_path">
+          </div>
+          <div id="catalog-actions">
+            <progress max="190" hidden></progress>
+            <small></small>
+            <p role="status"></p>
+            <button type="button" hidden></button>
+          </div>
         </fieldset>
       </div>
     </div>

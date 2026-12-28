@@ -5,7 +5,7 @@ use super::{VersionCommand, VersionProbe, display_path, ipc_block, probe_command
 use crate::tools::{ContextInternals, IpcEndpoint, IpcEndpointOrigin, ToolContext};
 use copperpour_ipc::client::HealthProbePayloadError;
 use copperpour_ipc::proto::kiapi::common::ApiStatusCode;
-use copperpour_ipc::{ApiStatusError, IpcEditorKind, unreachable_reason};
+use copperpour_ipc::{ApiStatusError, IpcEditorKind, KiCadIpcClient, unreachable_reason};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -187,7 +187,11 @@ async fn assess(
         _ => None,
     };
     let ipc_location = ipc_block(&ctx.config.ipc_address, &endpoint, origin);
-    let (cli, ipc) = tokio::join!(cli_health(&ctx.config.kicad_cli), ipc_health(endpoint));
+    let client = endpoint.client();
+    let (cli, ipc) = tokio::join!(
+        cli_health(&ctx.config.kicad_cli, true),
+        ipc_health(endpoint, client)
+    );
     let mut ipc_health = ipc_location;
     if let Some(source) = ipc_source {
         ipc_health["source"] = json!(source);
@@ -215,18 +219,38 @@ async fn assess(
     }
 }
 
+/// The startup checks of a server with these settings, for a caller that runs no
+/// server: whether `kicad-cli` and the running KiCad answer. Both are bounded, and a
+/// blank `kicad_cli` runs none.
+/// The token of a KiCad that started this program is not sent, since the endpoint
+/// may be another KiCad's.
+pub async fn check_settings(kicad_cli: &str, endpoint: IpcEndpoint) -> Value {
+    let client = KiCadIpcClient::new_with_token(endpoint.address(), "");
+    let (cli, ipc) = tokio::join!(cli_health(kicad_cli, false), ipc_health(endpoint, client));
+    json!({
+        "kicad_cli": cli.health,
+        "ipc": {
+            "status": ipc.status,
+            "reason": ipc.reason,
+            "version": ipc.version,
+        },
+    })
+}
+
 struct CliAssessment {
     health: Value,
     legacy: Value,
 }
 
-async fn cli_health(configured: &str) -> CliAssessment {
+async fn cli_health(configured: &str, find_fallback: bool) -> CliAssessment {
     let configured = configured.trim();
     // The viewer and legacy diagnostics discover a CLI for an empty
     // setting. CLI-backed tools honor the blank value, which the health
     // finding reports separately from the viewer's fallback.
     let path = if configured.is_empty() {
-        crate::kicad_install::find_cli("")
+        find_fallback
+            .then(|| crate::kicad_install::find_cli(""))
+            .flatten()
     } else {
         Some(crate::tools::cli::resolve_cli_executable(configured))
     };
@@ -332,7 +356,7 @@ impl IpcAssessment {
     }
 }
 
-async fn ipc_health(endpoint: IpcEndpoint) -> IpcAssessment {
+async fn ipc_health(endpoint: IpcEndpoint, client: KiCadIpcClient) -> IpcAssessment {
     match &endpoint {
         IpcEndpoint::Ambiguous(_) => return ambiguous(),
         IpcEndpoint::Address(address) if address.trim().is_empty() => {
@@ -347,7 +371,7 @@ async fn ipc_health(endpoint: IpcEndpoint) -> IpcAssessment {
     // Leave a margin for the async report deadline to return the socket's
     // typed result. Both requests use this one deadline.
     let deadline = Instant::now() + IPC_BUDGET - Duration::from_millis(100);
-    let probe = tokio::task::spawn_blocking(move || probe_ipc(&endpoint, deadline));
+    let probe = tokio::task::spawn_blocking(move || probe_ipc(&client, deadline));
     match tokio::time::timeout(IPC_BUDGET, probe).await {
         Ok(Ok(observation)) => observation,
         Ok(Err(_)) => IpcAssessment::new(
@@ -371,8 +395,7 @@ fn ambiguous() -> IpcAssessment {
     )
 }
 
-fn probe_ipc(endpoint: &IpcEndpoint, deadline: Instant) -> IpcAssessment {
-    let client = endpoint.client();
+fn probe_ipc(client: &KiCadIpcClient, deadline: Instant) -> IpcAssessment {
     let version = match client.get_kicad_version_before(Some(deadline)) {
         Ok(version) => version,
         Err(error) => return ipc_failure(&error, false),

@@ -32,6 +32,13 @@ impl Page {
             .args(["settings", "--no-browser", "--config"])
             .arg(path)
             .env("COPPERPOUR_STATE_DIR", path.parent().unwrap().join("state"))
+            // Detection must not reach a KiCad that runs on this computer.
+            .env("TMPDIR", path.parent().unwrap())
+            .env("TMP", path.parent().unwrap())
+            .env_remove("KICAD_API_SOCKET")
+            .env_remove("KICAD_API_TOKEN")
+            // Nor may it read this computer's KiCad preferences.
+            .env("KICAD_CONFIG_HOME", path.parent().unwrap().join("kicad"))
             .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -268,7 +275,7 @@ fn automatic_settings_launch_does_not_print_the_session_url() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "jlcpcb"))]
 fn wait_for(timeout: Duration, ready: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
     while !ready() {
@@ -591,13 +598,203 @@ fn settings_page_shows_how_to_start_an_http_server() {
 
     fs::write(&path, r#"{"http_address": "127.0.0.1:4000"}"#).unwrap();
     assert_eq!(detected(&page)["http"]["url"], "http://127.0.0.1:4000/mcp");
+}
 
-    // The form still opens, so the page needs the reason that the command is missing.
-    fs::write(&path, r#"{"http_address": 3000}"#).unwrap();
-    page.load();
-    let (status, body) = page.request("GET", "/detected", "");
-    assert_eq!(status, 500, "{body}");
-    assert!(body.contains("expected a string"), "{body}");
+#[test]
+fn settings_page_names_a_wrong_setting_but_never_its_value() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("settings.json");
+    let page = Page::launch(&path);
+    for (settings, reason) in [
+        (
+            r#"{"http_address": 3000}"#,
+            "http_address must be text in quotes.",
+        ),
+        (
+            r#"{"eager_toolsets": "s3cret", "issue_reporting": {"capture": true, "enabled": "s3cret"}, "log_level": "info"}"#,
+            "eager_toolsets must be true or false; issue_reporting.enabled must be true or false.",
+        ),
+        (
+            r#"{"kicad_cli_timeout_seconds": "s3cret"}"#,
+            "kicad_cli_timeout_seconds must be a whole number.",
+        ),
+        (
+            r#"{"transport": "s3cret"}"#,
+            r#"transport must be "stdio", "http", or "both"."#,
+        ),
+        (
+            r#"{"dblib_sources": {"Parts": ["PWD=s3cret"]}}"#,
+            "dblib_sources.Parts must be text in quotes.",
+        ),
+        (
+            r#"{"kicad_cli": {"path": "s3cret"}, "startup_tools": {"s3cret": 1}}"#,
+            "kicad_cli must be text in quotes; startup_tools must be a list of tool or toolset names.",
+        ),
+        (
+            r#"{"startup_tools": ["s3cret"]}"#,
+            "startup_tools contains a name that is not a tool or toolset.",
+        ),
+        (
+            r#"{"http_address": ["s3cret"], "http_address": "127.0.0.1:3000"}"#,
+            "The file lists a setting more than once.",
+        ),
+        (
+            r#"{"dblib_sources": {"transport": ["PWD=s3cret"]}}"#,
+            "dblib_sources.transport must be text in quotes.",
+        ),
+        (
+            "{\"eager_toolsets\": \"s3cret\",\n}",
+            "The file is not valid JSON at line 2.",
+        ),
+        (
+            r#""s3cret""#,
+            "The file must be a group of settings in braces.",
+        ),
+    ] {
+        fs::write(&path, settings).unwrap();
+        // The form opens for a wrong value, so the page needs the reason.
+        if serde_json::from_str::<serde_json::Map<String, Value>>(settings).is_ok() {
+            page.load();
+        }
+        let requests = [
+            ("GET", "/detected"),
+            #[cfg(feature = "jlcpcb")]
+            ("POST", "/catalog/download"),
+        ];
+        for (method, route) in requests {
+            let (status, body) = page.request(method, route, "");
+            assert_eq!(status, 422, "{body}");
+            let action = format!("Edit {}, then reload this page.", path.display());
+            assert_eq!(body, format!("{reason} {action}"));
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), settings);
+    }
+}
+
+/// On macOS, detection also looks in `/tmp`, whatever `TMPDIR` says.
+fn kicad_may_answer() -> bool {
+    cfg!(target_os = "macos") && Path::new("/tmp/kicad/api.sock").exists()
+}
+
+/// A program that answers `--version` as kicad-cli does.
+/// Like the real one, it saves default preferences if there are none. It must not get
+/// the token of the KiCad that started Settings.
+#[cfg(unix)]
+fn fake_kicad_cli(path: &Path, version: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (series, _patch) = version.rsplit_once('.').unwrap();
+    // The page may run with another PATH, and not every system has /bin/mkdir.
+    let tools = std::env::var("PATH").unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+[ -z "$KICAD_API_TOKEN" ] || exit 1
+echo {version}
+dir="$KICAD_CONFIG_HOME/{series}"
+[ -z "$KICAD_CONFIG_HOME" ] || [ -e "$dir" ] || {{
+    PATH='{tools}'
+    mkdir -p "$dir"
+    echo '{{"api": {{"enable_server": false}}}}' > "$dir/kicad_common.json"
+}}
+"#
+    );
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_page_shows_what_it_detects_without_saving_it() {
+    if kicad_may_answer() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("settings.json");
+    let bin = temp.path().join("bin");
+    let cli = bin.join("kicad-cli");
+    fake_kicad_cli(&cli, "10.0.8");
+    let page = Page::launch_with(&path, &[("PATH", &bin), ("COPPERPOUR_HOME", temp.path())]);
+
+    let found = detected(&page);
+    assert_eq!(found["kicad_cli"]["status"], "ready", "{found}");
+    assert_eq!(found["kicad_cli"]["version"], "10.0.8");
+    assert_eq!(found["kicad_cli"]["executable_path"], cli.to_str().unwrap());
+    // No KiCad runs here.
+    assert_eq!(found["ipc"]["reason"], "not_configured", "{found}");
+    assert_eq!(found["ipc"]["source"], "unresolved");
+    assert_eq!(found["ipc"]["addresses"], json!([]));
+
+    assert!(!path.exists(), "detection must not write the settings file");
+    let settings = page.load();
+    assert_eq!(settings["fields"]["kicad_cli"], "");
+    assert_eq!(settings["fields"]["ipc_address"], "");
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_page_reports_overrides_and_returns_to_automatic() {
+    if kicad_may_answer() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("settings.json");
+    let bin = temp.path().join("bin");
+    fake_kicad_cli(&bin.join("kicad-cli"), "10.0.8");
+    let own = temp.path().join("own/kicad-cli");
+    fake_kicad_cli(&own, "11.0.0");
+    let address = format!("ipc://{}", temp.path().join("none.sock").display());
+    fs::write(
+        &path,
+        json!({"kicad_cli": own, "ipc_address": address}).to_string(),
+    )
+    .unwrap();
+    let page = Page::launch_with(&path, &[("PATH", &bin), ("COPPERPOUR_HOME", temp.path())]);
+
+    let found = detected(&page);
+    assert_eq!(found["kicad_cli"]["version"], "11.0.0", "{found}");
+    assert_eq!(found["ipc"]["source"], "config");
+    assert_eq!(found["ipc"]["addresses"], json!([address]));
+    assert_eq!(found["ipc"]["status"], "unreachable", "{found}");
+
+    // A broken path is reported, not replaced by the one that would be detected.
+    fs::remove_file(&own).unwrap();
+    let found = detected(&page);
+    assert_eq!(found["kicad_cli"]["reason"], "not_found", "{found}");
+    assert_eq!(found["kicad_cli"]["executable_path"], own.to_str().unwrap());
+
+    let revision = page.load()["revision"].clone();
+    let change = json!({"revision": revision, "fields": {"kicad_cli": "", "ipc_address": ""}});
+    let (status, body) = page.request("PUT", "/settings", &change.to_string());
+    assert_eq!(status, 200, "{body}");
+    let found = detected(&page);
+    assert_eq!(found["kicad_cli"]["version"], "10.0.8", "{found}");
+    assert_eq!(found["ipc"]["source"], "unresolved");
+}
+
+#[cfg(feature = "jlcpcb")]
+#[test]
+fn settings_page_shows_whether_the_parts_catalog_is_downloaded() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("settings.json");
+    let home = temp.path().join("home");
+    let page = Page::launch_with(&path, &[("COPPERPOUR_HOME", &home), ("APPDATA", &home)]);
+
+    let catalog = detected(&page)["catalog"].clone();
+    assert_eq!(catalog["bytes"], Value::Null, "{catalog}");
+    let default = PathBuf::from(catalog["path"].as_str().unwrap());
+    assert!(default.starts_with(&home), "{catalog}");
+    fs::create_dir_all(default.parent().unwrap()).unwrap();
+    fs::write(&default, [0; 1234]).unwrap();
+    let catalog = detected(&page)["catalog"].clone();
+    assert_eq!(catalog["bytes"], 1234, "{catalog}");
+    assert!(catalog["modified_unix"].is_u64(), "{catalog}");
+
+    // A saved location counts even before the catalog is downloaded to it.
+    let own = temp.path().join("own.db");
+    fs::write(&path, json!({"jlcpcb_db_path": own}).to_string()).unwrap();
+    let catalog = detected(&page)["catalog"].clone();
+    assert_eq!(catalog["path"], own.to_str().unwrap());
+    assert_eq!(catalog["bytes"], Value::Null);
 }
 
 #[test]
@@ -654,6 +851,168 @@ fn settings_page_checks_for_updates_only_when_asked() {
         assert_eq!(proxy.requests(), [""; 0]);
     }
     page.load();
+}
+
+/// The preferences of one KiCad version, as KiCad saves them.
+#[cfg(unix)]
+fn kicad_preferences(config: &Path, version: &str, preferences: &str) {
+    let dir = config.join(version);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("kicad_common.json"), preferences).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_page_reads_the_api_preference_of_the_kicad_it_found() {
+    const ON: &str = r#"{"api": {"enable_server": true}}"#;
+    const OFF: &str = r#"{"api": {"enable_server": false}}"#;
+    let temp = tempfile::tempdir().unwrap();
+    let bin = temp.path().join("bin");
+    let config = temp.path().join("kicad");
+    fake_kicad_cli(&bin.join("kicad-cli"), "10.0.8");
+    let path = temp.path().join("settings.json");
+    let env = [
+        ("PATH", bin.as_path()),
+        ("COPPERPOUR_HOME", temp.path()),
+        ("KICAD_API_TOKEN", Path::new("s3cret")),
+    ];
+    let page = Page::launch_with(&path, &env);
+    let enabled = || detected(&page)["ipc"]["api_enabled"].clone();
+
+    // Leftovers of older versions say nothing about this one, on, off or without the setting.
+    kicad_preferences(&config, "9.0", OFF);
+    kicad_preferences(&config, "7.0", r#"{"system": {}}"#);
+    assert_eq!(enabled(), Value::Null, "KiCad 10 was never opened");
+    kicad_preferences(&config, "10.0", ON);
+    assert_eq!(enabled(), true);
+    kicad_preferences(&config, "10.0", OFF);
+    assert_eq!(enabled(), false);
+    assert_eq!(detected(&page)["ipc"]["api_version"], "10.0");
+    kicad_preferences(&config, "9.0", ON);
+    assert_eq!(enabled(), false);
+    for unknown in ["{", "{}", r#"{"api": {}}"#] {
+        kicad_preferences(&config, "10.0", unknown);
+        assert_eq!(enabled(), Value::Null, "{unknown}");
+    }
+
+    // A flatpak keeps its preferences elsewhere, and without kicad-cli no version is known.
+    kicad_preferences(&config, "10.0", OFF);
+    let flatpak = temp.path().join("flatpak/exports/bin/org.kicad.KiCad");
+    fake_kicad_cli(&flatpak, "10.0.8");
+    for cli in [flatpak, temp.path().join("missing")] {
+        fs::write(&path, json!({"kicad_cli": cli}).to_string()).unwrap();
+        assert_eq!(enabled(), Value::Null, "{}", cli.display());
+    }
+}
+
+/// A server still looks for a fallback then, never on `PATH`. Only macOS has a place for
+/// it in the home folder, where a test can put a program.
+#[cfg(target_os = "macos")]
+#[test]
+fn settings_page_runs_no_program_for_a_blank_kicad_cli() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let cli = home.join("Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli");
+    fake_kicad_cli(&cli, "10.0.8");
+    let ran = home.join("ran");
+    let script = fs::read_to_string(&cli).unwrap();
+    fs::write(&cli, format!("{script}echo > '{}'\n", ran.display())).unwrap();
+    let path = home.join("settings.json");
+    let page = Page::launch_with(&path, &[("COPPERPOUR_HOME", home)]);
+    for (setting, runs) in [(json!(""), false), (json!(cli), true)] {
+        fs::write(&path, json!({"kicad_cli": setting}).to_string()).unwrap();
+        detected(&page);
+        assert_eq!(ran.exists(), runs, "{setting}");
+    }
+}
+
+/// KiCad follows this variable, so a file left in `~/.config` is not the current one.
+#[cfg(target_os = "linux")]
+#[test]
+fn settings_page_looks_for_kicad_preferences_where_kicad_does() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let bin = home.join("bin");
+    fake_kicad_cli(&bin.join("kicad-cli"), "10.0.8");
+    let off = r#"{"api": {"enable_server": false}}"#;
+    kicad_preferences(&home.join(".config/kicad"), "10.0", off);
+    let xdg = home.join("xdg");
+    for (config_home, expected) in [(&xdg, Value::Null), (&PathBuf::new(), json!(false))] {
+        let page = Page::launch_with(
+            &home.join("settings.json"),
+            &[
+                ("PATH", &bin),
+                ("COPPERPOUR_HOME", home),
+                ("KICAD_CONFIG_HOME", Path::new("")),
+                ("XDG_CONFIG_HOME", config_home),
+            ],
+        );
+        assert_eq!(detected(&page)["ipc"]["api_enabled"], expected);
+    }
+}
+
+#[cfg(feature = "jlcpcb")]
+#[test]
+fn settings_page_downloads_and_removes_the_catalog_only_when_asked() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let path = home.join("settings.json");
+    let proxy = refusing_proxy::RefusingProxy::start();
+    let env = proxy.env();
+    let mut env: Vec<_> = env
+        .iter()
+        .map(|(name, value)| (*name, Path::new(value)))
+        .collect();
+    env.extend([("COPPERPOUR_HOME", home), ("APPDATA", home), ("PATH", home)]);
+    let page = Page::launch_with(&path, &env);
+    let state = || -> Value {
+        let (status, body) = page.request("GET", "/catalog", "");
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let default = PathBuf::from(detected(&page)["catalog"]["path"].as_str().unwrap());
+    let host = page.endpoint.to_string();
+    for (method, path) in [
+        ("POST", "/catalog/download"),
+        ("DELETE", "/catalog/download"),
+        ("DELETE", "/catalog"),
+    ] {
+        assert_eq!(page.request_with(method, path, "", &host, "").0, 403);
+    }
+    assert_eq!(state(), json!({"state": "none"}));
+    assert_eq!(proxy.requests(), [""; 0]);
+
+    // A download that fails says why and leaves nothing behind.
+    assert_eq!(page.request("POST", "/catalog/download", "").0, 204);
+    assert!(wait_for(REQUEST_TIMEOUT, || state()["state"] != "downloading"));
+    let failed = state();
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert!(!failed["reason"].as_str().unwrap().is_empty());
+    let asked = proxy.requests();
+    let feed = |line: &String| line.contains("bouni.github.io");
+    assert!(!asked.is_empty() && asked.iter().all(feed), "{asked:?}");
+    assert_eq!(fs::read_dir(default.parent().unwrap()).unwrap().count(), 0);
+
+    // A catalog that is there is not replaced. The default one can be removed.
+    fs::write(&default, "catalog").unwrap();
+    assert_eq!(page.request("POST", "/catalog/download", "").0, 409);
+    assert_eq!(detected(&page)["catalog"]["default"], true);
+    let (status, body) = page.request("DELETE", "/catalog", "");
+    assert_eq!(status, 204, "{body}");
+    assert!(!default.exists());
+
+    // A file that the user chose is never deleted, and neither is the default one meanwhile.
+    let own = home.join("own.db");
+    for file in [&default, &own] {
+        fs::write(file, "catalog").unwrap();
+    }
+    fs::write(&path, json!({"jlcpcb_db_path": own}).to_string()).unwrap();
+    assert_eq!(detected(&page)["catalog"]["default"], false);
+    assert_eq!(page.request("DELETE", "/catalog", "").0, 409);
+    assert!(own.exists() && default.exists());
+    fs::write(&path, r#"{"jlcpcb_db_path": "relative.db"}"#).unwrap();
+    assert_eq!(page.request("POST", "/catalog/download", "").0, 409);
+    assert_eq!(proxy.requests(), [""; 0]);
 }
 
 /// Update steps go on after the session ends, so the page must not say to close it first.
@@ -1543,6 +1902,94 @@ fn client_setup_registers_cursor() {
     );
 }
 
+/// Its proxy takes the connection and never answers.
+#[cfg(feature = "jlcpcb")]
+#[test]
+fn settings_page_cancels_a_download_that_gets_no_answer() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", silent.local_addr().unwrap());
+    let env = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+        .map(|name| (name, Path::new(&proxy)));
+    // An exception that this computer makes must not lead to the real feed.
+    let direct = ["NO_PROXY", "no_proxy"].map(|name| (name, Path::new("")));
+    let home_env = [("COPPERPOUR_HOME", home), ("APPDATA", home)];
+    let env = [&env[..], &direct, &home_env].concat();
+    let settings = home.join("settings.json");
+    let page = Page::launch_with(&settings, &env);
+    let default = PathBuf::from(detected(&page)["catalog"]["path"].as_str().unwrap());
+    let state = || page.request("GET", "/catalog", "").1;
+    // Afterward it can start again.
+    for _ in 0..2 {
+        assert_eq!(page.request("POST", "/catalog/download", "").0, 204);
+        assert!(state().contains("downloading"), "{}", state());
+        // A second click does not start a second download, which the cancel would miss.
+        assert_eq!(page.request("POST", "/catalog/download", "").0, 204);
+        // Nor does it pass for the download of a path that was saved meanwhile.
+        let other = json!({"jlcpcb_db_path": home.join("other.db")});
+        fs::write(&settings, other.to_string()).unwrap();
+        let (code, body) = page.request("POST", "/catalog/download", "");
+        assert_eq!(code, 409, "{body}");
+        fs::remove_file(&settings).unwrap();
+        assert_eq!(page.request("DELETE", "/catalog/download", "").0, 204);
+        assert!(wait_for(REQUEST_TIMEOUT, || !state().contains("downloading")));
+        assert!(state().contains("canceled"), "{}", state());
+        assert_eq!(fs::read_dir(default.parent().unwrap()).unwrap().count(), 0);
+    }
+}
+
+/// KiCad gives its address to the programs it starts. An AI client's server will not have it.
+#[test]
+fn settings_page_ignores_the_address_from_the_kicad_that_started_it() {
+    if kicad_may_answer() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let socket = ("KICAD_API_SOCKET", Path::new("ipc:///nowhere.sock"));
+    for (env, source) in [
+        (vec![socket], "KICAD_API_SOCKET"),
+        (
+            vec![socket, ("KICAD_API_TOKEN", Path::new("token"))],
+            "unresolved",
+        ),
+    ] {
+        let path = temp.path().join("settings.json");
+        let page = Page::launch_with(&path, &env);
+        assert_eq!(detected(&page)["ipc"]["source"], source);
+        // An address that the user saved counts either way.
+        fs::write(&path, r#"{"ipc_address": "ipc:///saved.sock"}"#).unwrap();
+        assert_eq!(detected(&page)["ipc"]["source"], "config");
+        fs::remove_file(&path).unwrap();
+    }
+}
+
+/// The saved address may be another KiCad's than the one that started Settings.
+#[test]
+fn settings_page_does_not_send_the_token_of_the_kicad_that_started_it() {
+    use nng::options::{Options, RecvTimeout};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("settings.json");
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("tcp://{}", free.local_addr().unwrap());
+    drop(free);
+    let kicad = nng::Socket::new(nng::Protocol::Rep0).unwrap();
+    kicad.set_opt::<RecvTimeout>(Some(REQUEST_TIMEOUT)).unwrap();
+    kicad.listen(&address).unwrap();
+    fs::write(&path, json!({"ipc_address": address}).to_string()).unwrap();
+    let page = Page::launch_with(&path, &[("KICAD_API_TOKEN", Path::new("s3cret"))]);
+    let request = std::thread::spawn(move || {
+        let request = kicad.recv().unwrap();
+        kicad.send(nng::Message::new()).unwrap();
+        request.as_slice().to_vec()
+    });
+    let found = detected(&page);
+    assert_eq!(found["ipc"]["source"], "config");
+    let request = String::from_utf8_lossy(&request.join().unwrap()).into_owned();
+    assert!(request.contains("GetVersion"), "{request}");
+    assert!(!request.contains("s3cret"), "{request}");
+}
+
 #[test]
 fn client_setup_registers_claude_desktop() {
     let temp = tempfile::tempdir().unwrap();
@@ -1599,6 +2046,16 @@ fn client_setup_does_not_register_claude_desktop_beside_its_extension() {
         assert_eq!(status, if refused { 409 } else { 200 }, "{body}");
         assert_eq!(body.contains("start twice"), refused, "{body}");
         assert_eq!(fs::read_to_string(&config).unwrap(), manual);
+        // Disconnect removes the entry and leaves the extension.
+        let disconnect = || {
+            page.request("POST", "/client-setup/claude_desktop/disconnect", "")
+                .0
+        };
+        assert_eq!(disconnect(), 200);
+        assert_eq!(setup_client(&page, "claude_desktop")["mcp"], "extension");
+        assert_eq!(disconnect(), 409);
+        let reconnect = "/client-setup/claude_desktop/reconnect";
+        assert_eq!(page.request("POST", reconnect, "").0, 409);
 
         // An entry for another executable is named beside the extension too.
         let old = "/old/bin/copperpour";
@@ -1653,6 +2110,381 @@ fn client_setup_names_the_other_executable_for_toml_and_claude_code_entries() {
         let status = setup_client(&page, client);
         assert_eq!(status["mcp"], "conflict");
         assert_eq!(status["registered_command"], old, "{client}");
+    }
+}
+
+#[test]
+fn client_setup_disconnects_and_reconnects_only_copperpours_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let page = Page::launch_with(
+        &home.join("settings.json"),
+        &[
+            ("COPPERPOUR_HOME", home),
+            ("CODEX_HOME", home),
+            ("CLAUDE_CONFIG_DIR", home),
+        ],
+    );
+    let act = |client: &str, action: &str| {
+        page.request("POST", &format!("/client-setup/{client}/{action}"), "")
+    };
+    let json = r#"{"preferences": {"zoom": 1.50}, "mcpServers": {
+        "copperpour": {"type": "stdio", "command": "/old/copperpour", "env": {"NAME": "s3cret"},
+            "args": ["--stdio", "--client", "me", "--my-token", "s3cret", "--key=s3cret", "--key:s3cret",
+                "--config", "https://me:s3cret@host"],
+            "note": "stdio"},
+        "konnect": {"command": "npx s3cret", "type": "s3cret"}, "other": {"command": "other-mcp"},
+        "copperpour-helper": {"command": "/opt/copperpour/helper"}}}"#;
+    let toml = r#"# mine
+model = "x"
+
+# My servers: keep
+# [mcp_servers.disabled]
+# command = "disabled-mcp"
+
+[mcp_servers.konnect]
+command = "/old/konnect"
+enabled = false
+[mcp_servers.konnect.env]
+NAME = "s3cret"
+
+[mcp_servers.other]
+command = "other-mcp"
+"#;
+    let above = "# mine\nmodel = \"x\"\n\n# My servers: keep\n# [mcp_servers.disabled]\n# command = \"disabled-mcp\"\n\n";
+    for (client, file, source, entries, kept) in [
+        ("claude", ".claude.json", json, 2, "1.50"),
+        ("codex", "config.toml", toml, 1, above),
+    ] {
+        let file = home.join(file);
+        fs::write(&file, source).unwrap();
+        // The entries can be recognized, without their secrets.
+        let status = setup_client(&page, client);
+        assert_eq!(status["mcp"], "conflict");
+        let shown = status["replaces"].as_array().unwrap();
+        assert_eq!(shown.len(), entries, "{status}");
+        let first = shown[0].as_str().unwrap();
+        assert!(first.contains("command: /old/"), "{first}");
+        assert!(!first.contains("type: (hidden)"), "{first}");
+        assert!(first.contains("env.NAME: (hidden)"), "{first}");
+        assert!(!status.to_string().contains("s3cret"), "{status}");
+        if client == "claude" {
+            let entry = "copperpour\ncommand: /old/copperpour\n\
+                args: --stdio --client me --my-token (hidden) (hidden) (hidden) --config (hidden)\n\
+                env.NAME: (hidden)\nnote: (hidden)\ntype: stdio";
+            assert_eq!(first, entry);
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+
+        let (code, body) = act(client, "reconnect");
+        assert_eq!(code, 200, "{body}");
+        let status = setup_client(&page, client);
+        assert_eq!(status["mcp"], "configured", "{status}");
+        assert_eq!(status["replaces"], json!([]));
+        let connected = fs::read_to_string(&file).unwrap();
+        assert!(!connected.contains("s3cret") && !connected.contains("konnect"));
+        // Also when the entry with a whole command line is the only one.
+        if client == "claude" {
+            assert!(connected.contains("/opt/copperpour/helper"), "{connected}");
+            for command in [
+                "npx s3cret",
+                "/bin/env KEY=s3cret /old/copperpour",
+                "KEY=s3cret",
+                "https://me:s3cret@host",
+            ] {
+                let entry = json!({"mcpServers": {"konnect": {"command": command}}});
+                fs::write(&file, entry.to_string()).unwrap();
+                let status = setup_client(&page, client);
+                assert_eq!(status["registered_command"], "(hidden)", "{status}");
+                assert!(!status.to_string().contains("s3cret"), "{status}");
+            }
+            // The path of a program that is there says nothing secret, also with a space.
+            let other = home.join("other copy").join("copperpour");
+            fs::create_dir_all(other.parent().unwrap()).unwrap();
+            fs::write(&other, "").unwrap();
+            let entry = json!({"mcpServers": {"konnect": {"command": other}}});
+            fs::write(&file, entry.to_string()).unwrap();
+            assert_eq!(
+                setup_client(&page, client)["registered_command"],
+                json!(other)
+            );
+            fs::write(&file, &connected).unwrap();
+        }
+        // Nothing is wrong any more, so there is nothing to replace.
+        assert_eq!(act(client, "reconnect").0, 409);
+
+        let (code, body) = act(client, "disconnect");
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(setup_client(&page, client)["mcp"], "unconfigured");
+        assert_eq!(act(client, "disconnect").0, 409);
+        // A wrong entry can be removed too, with the same result.
+        let disconnected = fs::read_to_string(&file).unwrap();
+        fs::write(&file, source).unwrap();
+        assert_eq!(act(client, "disconnect").0, 200);
+        assert_eq!(fs::read_to_string(&file).unwrap(), disconnected);
+        for content in [&connected, &disconnected] {
+            assert!(
+                content.contains("other-mcp") && content.contains(kept),
+                "{content}"
+            );
+        }
+        fs::write(&file, "{").unwrap();
+        assert_eq!(act(client, "disconnect").0, 409);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{");
+    }
+}
+
+/// Everything outside of Copperpour's entry stays as it is and where it is. `NEW` is the
+/// entry that Reconnect writes. Comments inside of the old entry go with it.
+#[test]
+fn client_setup_changes_only_the_lines_of_its_codex_entry() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let page = Page::launch_with(
+        &home.join("settings.json"),
+        &[("COPPERPOUR_HOME", home), ("CODEX_HOME", home)],
+    );
+    let file = home.join("config.toml");
+    let act = |action: &str, source: &str| {
+        fs::write(&file, source).unwrap();
+        let route = format!("/client-setup/codex/{action}");
+        let (code, body) = page.request("POST", &route, "");
+        assert_eq!(code, 200, "{action}: {body}\n{source}");
+        fs::read_to_string(&file).unwrap()
+    };
+    let new = act(
+        "reconnect",
+        "[mcp_servers.konnect]\ncommand = \"/old/konnect\"\n",
+    );
+    assert!(
+        new.starts_with("[mcp_servers.copperpour]\ncommand = "),
+        "{new}"
+    );
+    assert_eq!(new.lines().count(), 3, "{new}");
+
+    // The byte order mark of some Windows editors is not a part of the first entry.
+    let marked = "\u{feff}[mcp_servers.konnect]\ncommand = \"k\"\n";
+    assert_eq!(act("disconnect", marked), "\u{feff}");
+    assert_eq!(act("reconnect", marked), format!("\u{feff}{new}"));
+
+    // Mixed line endings stay as they are, also in a text.
+    let kept = "model = \"x\"\ntext = \'\'\'\na\r\n\'\'\'\r\n";
+    let mixed = format!("{kept}[mcp_servers.konnect]\r\ncommand = \"k\"\n# b\n");
+    assert_eq!(act("disconnect", &mixed), format!("{kept}# b\n"));
+    assert_eq!(act("reconnect", &mixed), format!("{kept}{new}# b\n"));
+
+    // An entry in pieces, with another server in between.
+    let pieces = "[mcp_servers.konnect]\ncommand = \"k\"\nenv.A = \"1\"\n\n# above other\n\
+                  [mcp_servers.other]\ncommand = \"o\"\n\n[mcp_servers.copperpour]\nurl = \"u\"\n\n\
+                  # above more\n[mcp_servers.konnect.env.more]\nB = \"2\"\n";
+    let other = "# above other\n[mcp_servers.other]\ncommand = \"o\"\n\n# above more\n";
+    assert_eq!(act("disconnect", pieces), format!("\n{other}"));
+    assert_eq!(act("reconnect", pieces), format!("{new}\n{other}"));
+
+    for (name, source, disconnected, reconnected) in [
+        (
+            "the only table",
+            r#"# My Codex config: keep
+# model = "x"
+
+[mcp_servers.copperpour]
+command = "/old/copperpour"
+"#,
+            r#"# My Codex config: keep
+# model = "x"
+"#,
+            r#"# My Codex config: keep
+# model = "x"
+
+NEW"#,
+        ),
+        (
+            "first, with a subtable and comments inside",
+            r#"# above
+[mcp_servers.copperpour] # behind the header
+# inside
+command = "/old/copperpour" # behind a value
+args = [
+  "a", # inside
+]
+# below
+
+# above the subtable
+[mcp_servers.copperpour.env] # behind
+A = "b"
+
+# above other
+[mcp_servers.other] # behind other
+command = "o" # stays
+"#,
+            r#"# above
+# below
+
+# above the subtable
+
+# above other
+[mcp_servers.other] # behind other
+command = "o" # stays
+"#,
+            r#"# above
+NEW# below
+
+# above the subtable
+
+# above other
+[mcp_servers.other] # behind other
+command = "o" # stays
+"#,
+        ),
+        (
+            "in the middle, and a second one that is last",
+            r#"model   =   "x"
+
+[mcp_servers.other]
+command = 'o'
+# [mcp_servers.disabled]
+# command = "d"
+
+[mcp_servers.konnect]
+command = "/old/konnect"
+
+[[tools]]
+name = """
+[mcp_servers.copperpour]
+"""
+
+# above the last
+[mcp_servers.copperpour]
+command = "/old/copperpour"
+# end"#,
+            r#"model   =   "x"
+
+[mcp_servers.other]
+command = 'o'
+# [mcp_servers.disabled]
+# command = "d"
+
+[[tools]]
+name = """
+[mcp_servers.copperpour]
+"""
+
+# above the last
+# end"#,
+            r#"model   =   "x"
+
+[mcp_servers.other]
+command = 'o'
+# [mcp_servers.disabled]
+# command = "d"
+
+NEW
+[[tools]]
+name = """
+[mcp_servers.copperpour]
+"""
+
+# above the last
+# end"#,
+        ),
+        (
+            "an inline table",
+            r#"[mcp_servers] # servers
+# above
+copperpour = { command = "/old/copperpour" } # behind
+# above other
+other = { command = "o" }
+
+# above p
+[profiles.p]
+a = 1
+"#,
+            r#"[mcp_servers] # servers
+# above
+# above other
+other = { command = "o" }
+
+# above p
+[profiles.p]
+a = 1
+"#,
+            r#"[mcp_servers] # servers
+# above
+# above other
+other = { command = "o" }
+
+NEW
+# above p
+[profiles.p]
+a = 1
+"#,
+        ),
+        (
+            "dotted keys",
+            r#"# above
+mcp_servers.copperpour.command = "/old/copperpour"
+# between
+mcp_servers.other.command = "o"
+mcp_servers.copperpour.args = []
+model = "x"
+"#,
+            r#"# above
+# between
+mcp_servers.other.command = "o"
+model = "x"
+"#,
+            "",
+        ),
+        (
+            "a comma in the next line",
+            r#"# above
+mcp_servers = {
+  copperpour = { command = "/old/copperpour" }
+  ,
+  other = { command = "o" }
+}
+model = "x"
+"#,
+            r#"# above
+mcp_servers = {
+  other = { command = "o" }
+}
+model = "x"
+"#,
+            "",
+        ),
+        (
+            "all servers in one line",
+            r#"# above
+mcp_servers = { copperpour = { command = "/old/copperpour" }, other = { command = "o" } } # behind
+model = "x"
+"#,
+            r#"# above
+mcp_servers = { other = { command = "o" } } # behind
+model = "x"
+"#,
+            "",
+        ),
+    ] {
+        for end in ["\n", "\r\n"] {
+            let text = |text: &str| text.replace("NEW", &new).replace('\n', end);
+            let result = act("disconnect", &text(source));
+            assert_eq!(result, text(disconnected), "disconnect: {name}, {end:?}");
+            let result = act("reconnect", &text(source));
+            assert_eq!(
+                setup_client(&page, "codex")["mcp"],
+                "configured",
+                "{result}"
+            );
+            // Without a header of its own, the entry has no place for the new one.
+            if reconnected.is_empty() {
+                for kept in ["# above", "other", "o", "model = \"x\""] {
+                    assert!(result.contains(kept), "reconnect: {name}: {result}");
+                }
+            } else {
+                assert_eq!(result, text(reconnected), "reconnect: {name}, {end:?}");
+            }
+        }
     }
 }
 
