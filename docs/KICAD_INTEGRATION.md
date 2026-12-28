@@ -548,6 +548,28 @@ path is supplied. Nonblank configured paths are preserved without trimming;
 the download tool's per-call `output_path` takes precedence. This normalization does not rewrite
 your settings file or download a database at startup.
 
+### Settings backup
+
+Copperpour backs up the KiCad plugin's `settings.json` outside the plugin folder so a
+failed Windows update cannot lose your settings. Each plugin folder gets one file
+(naming it in `plugin_dir`), so KiCad versions stay apart:
+
+- Windows: `%APPDATA%\copperpour\plugin-settings`
+- macOS: `~/Library/Application Support/copperpour/plugin-settings`
+- Linux: `~/.copperpour/plugin-settings`
+
+The backup updates when the server or Settings starts and after each save. If
+`settings.json` is missing when another version starts, Copperpour restores it without
+asking and notes this in the log and Settings.
+
+The backup holds everything in `settings.json`, including any `dblib_sources` password.
+Only the user can read it on macOS and Linux; on Windows it has the same access list as
+`settings.json`.
+
+To reset to defaults, close Copperpour and delete `settings.json` and the backup file.
+KiCad does not remove the backup on uninstall; delete the backup file or
+`plugin-settings` so old settings do not return.
+
 ## Plugin, Viewer, And Packaging
 
 ### Copperpour Settings
