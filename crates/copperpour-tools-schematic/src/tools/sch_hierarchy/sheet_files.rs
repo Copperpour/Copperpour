@@ -632,7 +632,7 @@ fn transaction_failure_result(
                     reason: failure.error.to_string(),
                 },
                 format!(
-                    "{operation} persistence is uncertain: journal {} remains, so files may \
+                    "{operation} persistence is uncertain: journal {} may remain, so files may \
                      already have been written. Run `copperpour transaction status {}` on the \
                      journal's directory before retrying. {}",
                     journal.display(),
@@ -1128,15 +1128,15 @@ pub(super) fn remaining_child_links(
         .found
         .into_iter()
         .filter_map(|(file, _)| {
+            if !inside_journal_root(&file) {
+                return None;
+            }
             let remaining: Vec<String> = located
                 .live_paths_of(&file)?
                 .into_iter()
                 .filter(|path| !below_deleted(path))
                 .collect();
             let link = if remaining.is_empty() {
-                if !inside_journal_root(&file) {
-                    return None;
-                }
                 ChildLink::Dropped
             } else {
                 ChildLink::Exact(remaining)

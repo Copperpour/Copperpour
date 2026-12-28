@@ -364,6 +364,60 @@ async fn deleting_the_only_placement_of_a_child_outside_the_folder_still_succeed
     assert_eq!(body["unlinked_symbol_instances"], json!(0));
 }
 
+/// As above, but a second placement in `proj/` keeps the child in use: the
+/// child is still outside the journal root, so it is left alone and the
+/// delete still succeeds.
+#[tokio::test]
+async fn deleting_one_placement_of_a_child_outside_the_folder_still_succeeds() {
+    let (tmp, _root) = project();
+    let proj = tmp.path().join("proj");
+    let lib = tmp.path().join("lib");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&lib).unwrap();
+    for name in [
+        "demo.kicad_sch",
+        "demo.kicad_pro",
+        "shared.kicad_sch",
+        "mid.kicad_sch",
+        "leaf.kicad_sch",
+    ] {
+        std::fs::rename(tmp.path().join(name), proj.join(name)).unwrap();
+    }
+    let child = lib.join("child.kicad_sch");
+    std::fs::rename(tmp.path().join("child.kicad_sch"), &child).unwrap();
+    let root = proj.join("demo.kicad_sch");
+    let text = text_of(&root).replacen("\"child.kicad_sch\"", "\"../lib/child.kicad_sch\"", 1);
+    let block = format_hierarchical_sheet(HierarchicalSheetSpec {
+        name: "Other",
+        file: "../lib/child.kicad_sch",
+        x: 150.0,
+        y: 50.0,
+        width: 80.0,
+        height: 50.0,
+        project_name: "demo",
+        parent_instance_path: "/",
+        page: "3",
+    });
+    let closing = text.rfind("\n)").unwrap();
+    let mut text = text;
+    text.insert_str(closing, &format!("\n{block}"));
+    std::fs::write(&root, text).unwrap();
+    let before = std::fs::read(&child).unwrap();
+
+    let (failed, body) = served(
+        "delete_sheet",
+        json!({"schematic": root.display().to_string(), "sheet_name": "Child"}),
+    )
+    .await;
+    assert!(!failed, "{body}");
+
+    let loaded = cse::Schematic::load(&root).unwrap();
+    assert!(loaded.sheets.by_name("Child").is_none());
+    assert!(loaded.sheets.by_name("Other").is_some());
+    assert_eq!(std::fs::read(&child).unwrap(), before);
+    assert_eq!(body["unlinked_symbol_instances"], json!(0));
+}
+
 #[tokio::test]
 async fn deleting_the_only_placement_drops_its_record_from_the_file() {
     let (tmp, root) = project();
