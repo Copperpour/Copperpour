@@ -2304,6 +2304,7 @@ Defaults to one file; `schematic_scope: hierarchy` covers every reachable sheet 
 #### `audit_connections`
 Check that a part's first SDA and SCL pins, and its pins named RESET, NRST or RST, have a pull-up resistor when their net is named: one to a net that has a part's supply pin on it or a rail's name.
 For a reset pin, a resistor to ground counts too.
+Each resistor of an array counts alone, told apart by the pin names of KiCad's `R_Pack` and `R_Network` symbols; a part of more than two pins with other names counts for none.
 Nothing else is checked.
 Findings use primary net names.
 Defaults to one file; `schematic_scope: hierarchy` covers every reachable sheet instance, where a resistor on any sheet counts for a globally named net and a net that crosses by hierarchical labels is judged per sheet.
