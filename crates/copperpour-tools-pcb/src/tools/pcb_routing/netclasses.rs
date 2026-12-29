@@ -1,11 +1,12 @@
 //! Netclasses in `<project>.kicad_pro`: create, query, assign and delete, with the wildcard patterns that map nets to classes.
 
+use super::tuning_profiles::refuse_unknown_profile;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::board_source::{self, BoardSource};
 use crate::tools::pcb_board::{BoardWrite, attempt_ipc_write_in};
 use crate::tools::{
-    ToolContext, get_path, invalid_arg, opt_f64, opt_positive_f64, opt_str, require_str,
+    ToolContext, get_path, invalid_arg, opt_f64, opt_positive_f64, opt_str, opt_string, require_str,
 };
 use copperpour_ipc::builders::{mm_to_nm, nm_to_mm, vec2};
 use copperpour_ipc::proto::kiapi::common::project::{NetClass, NetClassBoardSettings};
@@ -13,7 +14,7 @@ use serde_json::json;
 use std::collections::HashSet;
 use std::path::Path;
 
-fn stale_routing_target(target: String, message: String) -> CallToolResult {
+pub(super) fn stale_routing_target(target: String, message: String) -> CallToolResult {
     CallToolResult::error_kind(
         ToolErrorKind::StaleTarget {
             target,
@@ -60,26 +61,26 @@ fn load_project_settings(
     Ok(Ok((pro, text, settings)))
 }
 
-/// The netclass writers' guard. Saving the board in KiCad also rewrites the
-/// project file from KiCad's own copy, so a netclass edit made here while it
-/// holds the board is reported and then silently reverted (#791). Eeschema
-/// rewrites it on save too and holds no board, so a project lock refuses as
-/// well (#804). It runs before the read as well as the write: while KiCad
-/// holds the project, the file can be older than what KiCad holds, so even an
-/// answer that changes nothing would come from a stale copy.
-async fn refuse_while_kicad_holds_the_project(
+/// The guard of the netclass and tuning profile writers. Saving the board in
+/// KiCad also rewrites the project file from KiCad's own copy, so an edit made
+/// here while it holds the board is reported and then silently reverted (#791).
+/// Eeschema rewrites it on save too and holds no board, so a project lock
+/// refuses as well (#804). It runs before the read as well as the write: while
+/// KiCad holds the project, the file can be older than what KiCad holds, so
+/// even an answer that changes nothing would come from a stale copy.
+pub(super) async fn refuse_while_kicad_holds_the_project(
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
     board_path: &std::path::Path,
+    what: &str,
 ) -> anyhow::Result<Option<CallToolResult>> {
     if let Some(refusal) =
-        crate::tools::pcb_board::refuse_if_board_open_in_kicad(ctx, board_path, "netclass change")
-            .await?
+        crate::tools::pcb_board::refuse_if_board_open_in_kicad(ctx, board_path, what).await?
     {
         return Ok(Some(refusal));
     }
     Ok(crate::tools::pcb_board::refuse_if_project_locked_by_kicad(
         &project_settings_path(board_path),
-        "netclass change",
+        what,
     ))
 }
 
@@ -117,10 +118,28 @@ fn kicad_default_class() -> serde_json::Value {
     })
 }
 
+/// Names `profile` in `class`, `""` clearing the one it has. A class without one
+/// stays without the key.
+fn set_tuning_profile_of(class: &mut serde_json::Value, profile: Option<&str>) {
+    if let Some(profile) = profile
+        && (!profile.is_empty() || own_tuning_profile(class).is_some())
+    {
+        class["tuning_profile"] = json!(profile);
+    }
+}
+
+/// The profile a class names itself.
+fn own_tuning_profile(class: &serde_json::Value) -> Option<&str> {
+    class["tuning_profile"]
+        .as_str()
+        .filter(|profile| !profile.is_empty())
+}
+
 /// A class as KiCad's API holds it, in the project file's keys and
 /// millimetres: its name, its priority and those of [`NETCLASS_FIELDS`] it
-/// sets. KiCad keeps a via's size on its first copper layer and its drill on
-/// the stack (`NETCLASS::Deserialize`, `common/netclass.cpp` in 10.0.8).
+/// sets, with the tuning profile it names. KiCad keeps a via's size on its first
+/// copper layer and its drill on the stack (`NETCLASS::Deserialize`,
+/// `common/netclass.cpp` in 10.0.8).
 fn class_from_kicad(class: &NetClass) -> serde_json::Value {
     let mut stored = json!({ "name": class.name });
     if let Some(priority) = class.priority {
@@ -147,6 +166,9 @@ fn class_from_kicad(class: &NetClass) -> serde_json::Value {
         if let Some(drill) = stack.drill.as_ref().and_then(|drill| drill.diameter) {
             stored["via_drill"] = json!(nm_to_mm(drill.x_nm));
         }
+    }
+    if let Some(profile) = board.tuning_profile.as_deref().filter(|p| !p.is_empty()) {
+        stored["tuning_profile"] = json!(profile);
     }
     stored
 }
@@ -191,6 +213,7 @@ fn class_to_kicad(class: &serde_json::Value) -> NetClass {
             diff_pair_gap: distance("diff_pair_gap"),
             diff_pair_via_gap: distance("diff_pair_via_gap"),
             via_stack,
+            tuning_profile: class["tuning_profile"].as_str().map(String::from),
             ..Default::default()
         }),
         ..Default::default()
@@ -255,6 +278,7 @@ fn set_netclass_over_ipc(
             intended[key] = json!(nm_to_mm(mm_to_nm(value)));
         }
     }
+    set_tuning_profile_of(&mut intended, args["tuning_profile"].as_str());
     if let Some(refusal) = refuse_impossible_dimensions(&intended, &effective_default(&classes)) {
         return Ok(NetclassIpcOutcome::Refused(refusal));
     }
@@ -266,6 +290,12 @@ fn set_netclass_over_ipc(
         });
     }
     client.merge_net_classes(vec![class_to_kicad(&intended)])?;
+    // KiCad reports a cleared profile as none.
+    if own_tuning_profile(&intended).is_none()
+        && let Some(class) = intended.as_object_mut()
+    {
+        class.remove("tuning_profile");
+    }
     Ok(match client.get_net_classes() {
         Ok(after) => match after
             .iter()
@@ -313,6 +343,7 @@ fn applied_in_kicad(
         "via_drill": stored["via_drill"], "via_diameter": stored["via_diameter"],
         "diff_pair_width": stored["diff_pair_width"], "diff_pair_gap": stored["diff_pair_gap"],
         "diff_pair_via_gap": stored["diff_pair_via_gap"],
+        "tuning_profile": own_tuning_profile(stored),
         "file": pro.display().to_string(),
         "source": "ipc",
         "saved": false,
@@ -337,11 +368,25 @@ pub(super) async fn handle_create_netclass(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
+    let profile = match opt_string(args, "tuning_profile") {
+        Ok(profile) => profile,
+        Err(refusal) => return Ok(refusal),
+    };
     // On both roads: pcbnew writes the classes it holds into the project file
     // on closing only when that file exists (`pcbnew_config.cpp:191`, 10.0.8).
     let pro = project_settings_path(&board_path);
     if !pro.exists() {
         return Ok(missing_project_file(&pro));
+    }
+    let named = profile.as_deref().filter(|profile| !profile.is_empty());
+    if let Some(named) = named {
+        let (_, _, settings) = match load_project_settings(&board_path)? {
+            Ok(v) => v,
+            Err(refusal) => return Ok(refusal),
+        };
+        if let Some(refusal) = refuse_unknown_profile(&settings, named, &pro) {
+            return Ok(refusal);
+        }
     }
     let live = (board_path.clone(), name.clone(), args.clone());
     let write = attempt_ipc_write_in(ctx, &board_path, "netclass change", move |client, _| {
@@ -387,6 +432,14 @@ pub(super) async fn handle_create_netclass(
         Err(refusal) => return Ok(refusal),
     };
 
+    // Against this read too: the profile may have gone since the first.
+    if let Some(named) = named
+        && let Some(refusal) = refuse_unknown_profile(&settings, named, &pro)
+            .or_else(|| refuse_profile_a_migration_drops(&settings))
+    {
+        return Ok(refusal);
+    }
+
     let net_settings = settings
         .as_object_mut()
         .ok_or_else(|| anyhow::anyhow!("{}: top level is not a JSON object", pro.display()))?
@@ -414,6 +467,7 @@ pub(super) async fn handle_create_netclass(
                 class[key] = json!(value);
             }
         }
+        set_tuning_profile_of(class, profile.as_deref());
         // KiCad backfills from the Default, never into it, so a Default left
         // incomplete by an older Copperpour can only be repaired here. Absent
         // keys only: overwriting one already set is #220.
@@ -444,6 +498,7 @@ pub(super) async fn handle_create_netclass(
                 class[key] = json!(value);
             }
         }
+        set_tuning_profile_of(&mut class, profile.as_deref());
         classes.push(class);
         false
     } else {
@@ -456,6 +511,7 @@ pub(super) async fn handle_create_netclass(
                 class[key] = json!(value);
             }
         }
+        set_tuning_profile_of(&mut class, profile.as_deref());
         classes.push(class);
         false
     };
@@ -505,12 +561,33 @@ pub(super) async fn handle_create_netclass(
         "via_drill": stored["via_drill"], "via_diameter": stored["via_diameter"],
         "diff_pair_width": stored["diff_pair_width"], "diff_pair_gap": stored["diff_pair_gap"],
         "diff_pair_via_gap": stored["diff_pair_via_gap"],
+        "tuning_profile": own_tuning_profile(&stored),
         "file": pro.display().to_string(),
         "source": "file",
         "saved": true,
         "fallback_reason": fallback.evidence(),
         "note": note
     })))
+}
+
+/// KiCad empties every class's profile when it loads net settings older than
+/// version 5 (`net_settings.cpp:486-498`).
+fn refuse_profile_a_migration_drops(settings: &serde_json::Value) -> Option<CallToolResult> {
+    let version = settings["net_settings"]["meta"]["version"].as_i64()?;
+    if version >= 5 {
+        return None;
+    }
+    let reason = format!(
+        "the project's net settings are version {version}, and KiCad drops a tuning profile \
+         named in them when it upgrades them; save the project in KiCad first"
+    );
+    Some(CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: "create_netclass".to_string(),
+            reasons: vec![reason.clone()],
+        },
+        format!("Nothing was written: {reason}."),
+    ))
 }
 
 /// What a key a named class omits resolves to. A Default in the file is the
@@ -740,6 +817,14 @@ pub(super) async fn handle_get_netclasses(
                 None => serde_json::Value::Null,
             };
         }
+        // KiCad gives a class without a profile the Default's
+        // (`net_settings.cpp:1130-1136`).
+        let own = own_tuning_profile(class);
+        let profile = own.or(own_tuning_profile(&effective_default));
+        if own.is_none() && profile.is_some() {
+            inherits.push("tuning_profile");
+        }
+        entry["tuning_profile"] = json!(profile);
         entry["inherits"] = json!(inherits);
 
         // Nothing backfills the Default, so a key missing here is missing
@@ -849,7 +934,9 @@ pub(super) async fn handle_assign_net_to_class(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    if let Some(refusal) = refuse_while_kicad_holds_the_project(ctx, &board_path).await? {
+    if let Some(refusal) =
+        refuse_while_kicad_holds_the_project(ctx, &board_path, "netclass change").await?
+    {
         return Ok(refusal);
     }
 
@@ -974,7 +1061,9 @@ pub(super) async fn handle_delete_netclass(
              KiCad's Board Setup refuses to delete it too.",
         ));
     }
-    if let Some(refusal) = refuse_while_kicad_holds_the_project(ctx, &board_path).await? {
+    if let Some(refusal) =
+        refuse_while_kicad_holds_the_project(ctx, &board_path, "netclass change").await?
+    {
         return Ok(refusal);
     }
 
