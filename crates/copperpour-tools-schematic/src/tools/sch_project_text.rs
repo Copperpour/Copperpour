@@ -1,7 +1,10 @@
 //! The text settings a saved sheet takes from its owning project.
 
 use super::{SchematicOwnership, canonical_or_raw, resolve_schematic_ownership};
-use copperpour_sexp::{text_bounds::LabelRatios, writer::read_consistent};
+use copperpour_sexp::{
+    text_bounds::{LabelRatios, UnitNotation},
+    writer::read_consistent,
+};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -82,4 +85,27 @@ pub(super) fn label_ratios(project: &ProjectSettings) -> LabelRatios {
         text_offset: loaded(text_offset, default.text_offset),
         label_size: loaded(label_size, default.label_size),
     }
+}
+
+/// The multi-unit reference notation KiCad loads from `project`.
+pub(super) fn unit_notation(project: &ProjectSettings) -> UnitNotation {
+    let setting = |key: &str, fallback: u32| {
+        let Some(value) = project.get("schematic").and_then(|s| s.get(key)) else {
+            return fallback;
+        };
+        let integer = value.as_i64().or_else(|| {
+            value
+                .as_f64()
+                .filter(|v| v.is_finite() && (-1e9..=1e9).contains(v))
+                .map(|v| v.trunc() as i64)
+        });
+        integer
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(fallback)
+    };
+    let default = UnitNotation::default();
+    UnitNotation::new(
+        setting("subpart_id_separator", default.separator),
+        setting("subpart_first_id", default.first_id),
+    )
 }

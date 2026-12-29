@@ -2,7 +2,7 @@ use super::sch_analysis::{PIN_SYMBOL_DIAMETER_MM, pin_symbol_shortens_stem};
 use super::{
     ToolDef, get_path, invalid_arg,
     sch_hierarchy::paper_dimensions,
-    sch_project_text::{ProjectSettings, label_ratios, owning_project},
+    sch_project_text::{ProjectSettings, label_ratios, owning_project, unit_notation},
     sch_shapes::{saved_arc_center, saved_shape_bounds},
 };
 use crate::{mcp::protocol::CallToolResult, tool};
@@ -17,9 +17,10 @@ use copperpour_sexp::{
         symbol_instance, symbol_parts_for_body_style,
     },
     text_bounds::{
-        LabelPlacement, LabelRatios, PinNameChoice, PinTextRole, TextExtent, check_text_extent,
-        free_note_bounds, label_placement, library_text_bounds, pin_text_bounds,
-        saved_field_bounds, symbol_field_extent, unwrapped_text_box_bounds,
+        LabelPlacement, LabelRatios, PinNameChoice, PinTextRole, TextExtent, UnitNotation,
+        check_text_extent, free_note_bounds, label_placement, library_text_bounds, pin_text_bounds,
+        saved_field_bounds, symbol_field_extent, symbol_field_extent_with_notation,
+        unwrapped_text_box_bounds,
     },
     transform_pin,
     writer::read_consistent,
@@ -31,7 +32,8 @@ pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "check_schematic_page_fit",
         "Check one saved schematic against its inner frame and title block without changing it. \
-         Includes labels at the project's text offset and label size ratios, pin graphic \
+         Includes labels at the project's text offset and label size ratios, multi-unit \
+         reference suffixes from project settings and symbol unit names, pin graphic \
          styles, visible no-connect pins, stacked pin numbers and selected pin alternates at \
          the default pin symbol size and line width, single-line quarter-turn library-symbol \
          graphic text, and the X over a do-not-populate symbol whose visible pins are plain \
@@ -232,7 +234,7 @@ struct PlotSettings {
     variable_wire_width: bool,
     intersheet_refs: bool,
     overbar_ratio: f64,
-    nondefault_unit_names: bool,
+    unit_notation: UnitNotation,
     multiple_sheet_placements: bool,
 }
 
@@ -248,7 +250,7 @@ impl Default for PlotSettings {
             variable_wire_width: false,
             intersheet_refs: false,
             overbar_ratio: 1.23,
-            nondefault_unit_names: false,
+            unit_notation: UnitNotation::default(),
             multiple_sheet_placements: false,
         }
     }
@@ -308,14 +310,7 @@ impl PlotSettings {
                 .and_then(|d| d["intersheets_ref_show"].as_bool())
                 .unwrap_or(false),
             overbar_ratio: number("overbar_offset_ratio", 1.23),
-            nondefault_unit_names: project.get("schematic").is_some_and(|s| {
-                s["subpart_id_separator"]
-                    .as_u64()
-                    .is_some_and(|v| (1..=126).contains(&v))
-                    || s["subpart_first_id"]
-                        .as_u64()
-                        .is_some_and(|v| (49..=122).contains(&v) && v != 65)
-            }),
+            unit_notation: unit_notation(project),
             multiple_sheet_placements: false,
         }
     }
@@ -825,24 +820,16 @@ fn measure_symbol(
     // Check the parts separately: the space between a field and its symbol
     // is not an intrusion, even if their reported envelope covers that space.
     for property in node.find_all("property") {
-        let field = symbol_field_extent(property, &instance, lib).and_then(|extent| {
+        let is_reference = property.get(1).and_then(SexpNode::as_str) == Some("Reference");
+        let extent = if is_reference && (reference_varies || unit_varies) {
+            symbol_field_extent(property, &instance, lib).map(|_| None)
+        } else if is_reference {
+            symbol_field_extent_with_notation(property, &instance, lib, plot.unit_notation)
+        } else {
+            symbol_field_extent(property, &instance, lib)
+        };
+        let field = extent.and_then(|extent| {
             if let Some(extent) = extent {
-                if property.get(1).and_then(SexpNode::as_str) == Some("Reference") {
-                    if reference_varies || unit_varies {
-                        return Ok(());
-                    }
-                    if lib.is_some_and(|lib| {
-                        copperpour_sexp::text_bounds::unit_count(lib) > 1
-                            && (plot.nondefault_unit_names
-                                || lib.find("unit_name").is_some()
-                                || lib
-                                    .find_all("symbol")
-                                    .iter()
-                                    .any(|unit| unit.find("unit_name").is_some()))
-                    }) {
-                        return Err("symbol_unit_suffix_not_measured");
-                    }
-                }
                 if lib.is_some_and(|lib| lib.find_str("power") == Some("local"))
                     && property.get(1).and_then(SexpNode::as_str) == Some("Value")
                 {
