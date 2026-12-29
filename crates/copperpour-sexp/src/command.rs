@@ -367,6 +367,27 @@ impl SchematicCommand {
         Self::repair_symbol_instances(source, project_name, paths, &[], label)
     }
 
+    /// Remove every instance record `project_name` holds on a placed symbol,
+    /// its whole `(project …)` block, for when the project no longer places
+    /// the file at all. A symbol left with no project keeps no `(instances …)`
+    /// block, as KiCad saves it. Other projects' records are left as they are.
+    /// Returns `None` when no symbol changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the source cannot be parsed.
+    pub fn drop_symbol_instance_project(
+        source: &str,
+        project_name: &str,
+        label: impl Into<String>,
+    ) -> Result<Option<Self>, SexpError> {
+        Self::patch_placed_symbols(source, label, |symbol, _node, _reference, _unit| {
+            let replacement = remove_instance_projects(symbol, &[project_name.to_owned()])?;
+            let replacement = remove_empty_instances(&replacement)?;
+            Ok((replacement != symbol).then_some(replacement))
+        })
+    }
+
     /// Make every placed symbol record exactly `paths` under `project_name`,
     /// as [`Self::set_symbol_instance_paths`] does, and remove the instances
     /// of every project `dropped` names, its whole `(project …)` block. A
@@ -1269,6 +1290,32 @@ fn remove_instance_projects(symbol: &str, dropped: &[String]) -> Result<String, 
         }
     }
     Ok(apply_edits(symbol.to_owned(), edits))
+}
+
+/// Remove the symbol's `(instances …)` block when it holds no `(project …)`
+/// block, which is how KiCad saves a symbol with no instances.
+fn remove_empty_instances(symbol: &str) -> Result<String, SexpError> {
+    let Some((start, end)) =
+        find_direct_child_blocks(symbol, "symbol")
+            .into_iter()
+            .find(|(start, end)| {
+                parse_sexp(&symbol[*start..*end]).is_ok_and(|node| node.head() == Some("instances"))
+            })
+    else {
+        return Ok(symbol.to_owned());
+    };
+    let instances = parse_sexp(&symbol[start..end])?;
+    if instances
+        .children()
+        .is_some_and(|children| children.len() > 1)
+    {
+        return Ok(symbol.to_owned());
+    }
+    let (start, end) = deletion_span(symbol, start, end);
+    Ok(apply_edits(
+        symbol.to_owned(),
+        vec![SexpEdit::delete(start, end)],
+    ))
 }
 
 fn insert_symbol_instance_path(

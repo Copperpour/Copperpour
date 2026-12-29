@@ -6,8 +6,8 @@ use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tools::{TopLevelSheet, invalid_arg, project_name_for};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
-    FileTransition, ItemId, SchematicCommand, commit_command, commit_file_transaction, parse_sexp,
-    prepare_command, read_consistent,
+    FileTransition, ItemId, SchematicCommand, SexpError, TransactionFailure, commit_command,
+    parse_sexp, prepare_command, read_consistent, try_commit_file_transaction,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -613,6 +613,38 @@ pub(super) fn commit_verified_sheet_mutation(
     )
 }
 
+/// A failed sheet transaction. A failure that leaves its journal behind may
+/// already have replaced some targets, so it is reported as
+/// `mutation_outcome_uncertain` with the journal to inspect. A readback
+/// mismatch, and a failure with no journal, which changed nothing, propagate
+/// as errors for dispatch to classify.
+fn transaction_failure_result(
+    failure: TransactionFailure,
+    operation: &str,
+) -> Result<CallToolResult, SexpError> {
+    match failure.journal {
+        Some(journal) if !matches!(failure.error, SexpError::ReadbackMismatch { .. }) => {
+            let directory = journal.parent().unwrap_or(Path::new("."));
+            Ok(CallToolResult::error_kind(
+                ToolErrorKind::MutationOutcomeUncertain {
+                    operation: operation.to_owned(),
+                    path: journal.display().to_string(),
+                    reason: failure.error.to_string(),
+                },
+                format!(
+                    "{operation} persistence is uncertain: journal {} may remain, so files may \
+                     already have been written. Run `copperpour transaction status {}` on the \
+                     journal's directory before retrying. {}",
+                    journal.display(),
+                    directory.display(),
+                    failure.error,
+                ),
+            ))
+        }
+        _ => Err(failure.error),
+    }
+}
+
 pub(super) fn commit_verified_sheet_mutation_from_base(
     path: &Path,
     before: &str,
@@ -644,7 +676,9 @@ pub(super) fn commit_verified_sheet_mutation_from_base(
     } else {
         let mut transitions = vec![FileTransition::replace(path, before.to_owned(), prepared)];
         transitions.extend(children);
-        commit_file_transaction(parent_dir(path), transitions)?;
+        if let Err(failure) = try_commit_file_transaction(parent_dir(path), transitions) {
+            return Ok(Some(transaction_failure_result(failure, operation)?));
+        }
     }
     let committed = match cse::Schematic::load(path) {
         Ok(schematic) => schematic,
@@ -890,6 +924,9 @@ pub(super) enum ChildLink {
     Exact(Vec<String>),
     /// These paths besides the recorded ones, which cannot be proven stale.
     Added(Vec<String>),
+    /// No path at all: the project no longer places the file, so its whole
+    /// instance record in the file goes.
+    Dropped,
 }
 
 impl ChildLink {
@@ -905,6 +942,9 @@ impl ChildLink {
             }
             Self::Added(paths) => {
                 SchematicCommand::ensure_symbol_instance_paths(source, project_name, paths, label)
+            }
+            Self::Dropped => {
+                SchematicCommand::drop_symbol_instance_project(source, project_name, label)
             }
         }
     }
@@ -1041,6 +1081,32 @@ pub(super) fn files_below(file: &Path) -> FilesBelow {
     FilesBelow { found, left_out }
 }
 
+/// The root sheet UUID a hierarchy path starts from: `ROOT` for `/ROOT/child`.
+fn root_of(path: &str) -> String {
+    path.trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The paths `project_name` records on the placed symbols of `source`, the
+/// text of `file`.
+fn project_record_paths(
+    file: &Path,
+    source: &str,
+    project_name: &str,
+) -> anyhow::Result<Vec<String>> {
+    let schematic = cse::Schematic::from_source(file, source)?;
+    Ok(schematic
+        .symbols
+        .iter()
+        .flat_map(|symbol| symbol.instance_paths())
+        .filter(|(project, _)| project == project_name)
+        .map(|(_, path)| path)
+        .collect())
+}
+
 /// The edit that drops a deleted sheet's paths from the symbols of one file
 /// below it.
 pub(super) struct ChildUnlink {
@@ -1055,16 +1121,23 @@ pub(super) struct ChildUnlink {
 /// still place them. A file is left out when nothing changes, nothing else
 /// places it, the hierarchy cannot be read in full to prove which of its paths
 /// are gone, it cannot be read or patched, or it lies past the depth limit;
-/// none of these stops the sheet itself being deleted. An unplaced file keeps
-/// its paths, so adding the sheet back reconciles them.
+/// none of these stops the sheet itself being deleted. A file that no placement
+/// remains for has the project's whole symbol-instance record dropped from it,
+/// unless that record holds a path from another root, which belongs to another
+/// hierarchy under the same project name; the file is then left alone. If that
+/// file cannot be read or patched, the error is returned, before anything is
+/// written, so the record is never left behind silently.
+/// The transaction's journal root is the parent's folder, so a file outside
+/// it cannot join the transaction: such a file keeps its record, and the
+/// delete still goes through. A symlink is skipped for the same reason.
 pub(super) fn remaining_child_links(
     parent_path: &Path,
     parent_uuid: &str,
     child_path: &Path,
     sheet_uuid: &str,
-) -> Vec<ChildUnlink> {
+) -> Result<Vec<ChildUnlink>, CallToolResult> {
     let Ok(located) = locate_sheet_parent(parent_path, parent_uuid, None) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let deleted: Vec<String> = located
         .instance_paths
@@ -1076,35 +1149,143 @@ pub(super) fn remaining_child_links(
             .iter()
             .any(|gone| path == gone || path.starts_with(&format!("{gone}/")))
     };
-    files_below(child_path)
-        .found
-        .into_iter()
-        .filter_map(|(file, _)| {
-            let remaining: Vec<String> = located
-                .live_paths_of(&file)?
-                .into_iter()
-                .filter(|path| !below_deleted(path))
-                .collect();
-            if remaining.is_empty() {
-                return None;
+    let journal_root = parent_dir(parent_path).canonicalize().ok();
+    let inside_journal_root = |file: &Path| {
+        let dir = file.parent().and_then(|dir| dir.canonicalize().ok());
+        matches!((dir, &journal_root), (Some(dir), Some(root)) if dir.starts_with(root))
+    };
+    let mut unlinks = Vec::new();
+    for (file, _) in files_below(child_path).found {
+        if !inside_journal_root(&file) {
+            continue;
+        }
+        // A symlink cannot be a transaction target, so it is left alone, as a
+        // file outside the journal root is.
+        if std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            continue;
+        }
+        let Some(live) = located.live_paths_of(&file) else {
+            continue;
+        };
+        let remaining: Vec<String> = live
+            .into_iter()
+            .filter(|path| !below_deleted(path))
+            .collect();
+        let dropped = remaining.is_empty();
+        // A dropped record that cannot be removed is an error; other files
+        // that cannot be edited are left out and keep their records.
+        let before = match read_consistent(&file) {
+            Ok(before) => before,
+            Err(error) if dropped => return Err(malformed_child(&file, &error.to_string())),
+            Err(_) => continue,
+        };
+        let link = if dropped {
+            // The whole block goes only when every path it records starts at
+            // the deleting project's root. A path from another root belongs to
+            // another hierarchy under the same project name, so the file is
+            // left alone.
+            let recorded = project_record_paths(&file, &before, &located.project_name)
+                .map_err(|error| malformed_child(&file, &error.to_string()))?;
+            let own_root = located.instance_paths.first().map(|path| root_of(path));
+            if own_root.is_none() || !recorded.iter().all(|path| Some(root_of(path)) == own_root) {
+                continue;
             }
-            let link = ChildLink::Exact(remaining);
-            let before = read_consistent(&file).ok()?;
-            let (after, changed) = link
-                .prepare(
-                    &file,
-                    &before,
-                    &located.project_name,
-                    "Unlink deleted sheet's symbols",
-                )
-                .ok()??;
-            Some(ChildUnlink {
-                transition: FileTransition::replace(&file, before, after),
-                file,
-                project_name: located.project_name.clone(),
-                link,
-                changed,
-            })
-        })
-        .collect()
+            ChildLink::Dropped
+        } else {
+            ChildLink::Exact(remaining)
+        };
+        let edit = link.prepare(
+            &file,
+            &before,
+            &located.project_name,
+            "Unlink deleted sheet's symbols",
+        );
+        let (after, changed) = match edit {
+            Ok(Some(edit)) => edit,
+            Ok(None) => continue,
+            Err(error) if dropped => return Err(malformed_child(&file, &error.to_string())),
+            Err(_) => continue,
+        };
+        unlinks.push(ChildUnlink {
+            transition: FileTransition::replace(&file, before, after),
+            file,
+            project_name: located.project_name.clone(),
+            link,
+            changed,
+        });
+    }
+    Ok(unlinks)
+}
+
+/// A dropped child that cannot be read or patched stops the delete before
+/// anything is written, with its path named.
+fn malformed_child(file: &Path, reason: &str) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::MalformedFile {
+            path: file.display().to_string(),
+            reason: reason.to_owned(),
+        },
+        format!(
+            "Cannot delete the sheet: {} cannot be patched ({reason}). Nothing was written.",
+            file.display()
+        ),
+    )
+}
+
+#[cfg(test)]
+mod transaction_failure_tests {
+    use super::*;
+    use crate::mcp::protocol::ToolContent;
+
+    fn failure(error: SexpError, journal: Option<&str>) -> TransactionFailure {
+        TransactionFailure {
+            error,
+            journal: journal.map(|path| Path::new(path).into()),
+        }
+    }
+
+    fn text_of(result: &CallToolResult) -> &str {
+        match &result.content[0] {
+            ToolContent::Text { text } => text,
+            _ => panic!("expected text content"),
+        }
+    }
+
+    #[test]
+    fn a_failure_with_a_retained_journal_names_the_journal() {
+        let io = SexpError::Io(std::io::Error::other("disk full"));
+        let result = transaction_failure_result(
+            failure(io, Some("/proj/.copperpour-journal-1.json")),
+            "delete_sheet",
+        )
+        .unwrap();
+        let text = text_of(&result);
+        assert!(text.contains("mutation_outcome_uncertain"), "{text}");
+        assert!(text.contains("/proj/.copperpour-journal-1.json"), "{text}");
+        assert!(text.contains("transaction status /proj`"), "{text}");
+        assert!(text.contains("disk full"), "{text}");
+    }
+
+    #[test]
+    fn a_failure_without_a_journal_propagates_for_dispatch() {
+        let io = SexpError::Io(std::io::Error::other("disk full"));
+        let error = transaction_failure_result(failure(io, None), "delete_sheet").unwrap_err();
+        assert!(matches!(error, SexpError::Io(_)), "{error:?}");
+    }
+
+    #[test]
+    fn a_readback_mismatch_propagates_even_with_a_journal() {
+        let mismatch = SexpError::ReadbackMismatch {
+            path: PathBuf::from("/proj/root.kicad_sch"),
+        };
+        let error = transaction_failure_result(
+            failure(mismatch, Some("/proj/.copperpour-journal-1.json")),
+            "delete_sheet",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, SexpError::ReadbackMismatch { .. }),
+            "{error:?}"
+        );
+    }
 }

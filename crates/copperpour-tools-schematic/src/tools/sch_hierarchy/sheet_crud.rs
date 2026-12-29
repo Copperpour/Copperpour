@@ -641,9 +641,15 @@ pub(super) async fn handle_delete_sheet(
                 SchematicCommand::delete_item(&before, ItemId::new(uuid.clone())?, "Delete sheet")?;
             let intent = SheetMutationIntent::Absent { uuid: uuid.clone() };
             let child_path = parent_dir(&sch_path).join(&child_file);
-            let unlinks = sch.uuid.as_deref().map_or_else(Vec::new, |parent_uuid| {
-                remaining_child_links(&sch_path, parent_uuid, &child_path, &uuid)
-            });
+            let unlinks = match sch.uuid.as_deref() {
+                Some(parent_uuid) => {
+                    match remaining_child_links(&sch_path, parent_uuid, &child_path, &uuid) {
+                        Ok(unlinks) => unlinks,
+                        Err(error) => return Ok(error),
+                    }
+                }
+                None => Vec::new(),
+            };
             let (transitions, unlinked): (Vec<_>, Vec<_>) = unlinks
                 .into_iter()
                 .map(|unlink| {
