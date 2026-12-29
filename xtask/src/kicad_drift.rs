@@ -354,6 +354,11 @@ fn added<'a>(list: &str, old: &'a Names, new: &'a Names) -> Vec<&'a (String, Str
 }
 
 pub fn protocol(protos: &BTreeMap<String, String>) -> Result<Protocol, String> {
+    Ok(by_file(protos)?.into_values().flatten().collect())
+}
+
+/// What each file declares, by its path from the protocol's root.
+pub fn by_file(protos: &BTreeMap<String, String>) -> Result<BTreeMap<String, Protocol>, String> {
     let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
     let mut copies = Vec::new();
     for (path, text) in protos {
@@ -369,13 +374,14 @@ pub fn protocol(protos: &BTreeMap<String, String>) -> Result<Protocol, String> {
         .protoc_arg("--experimental_allow_proto3_optional")
         .load_fds(&copies, &[dir.path()])
         .map_err(|error| error.to_string())?;
-    let mut protocol = Protocol::new();
-    for file in &set.file {
+    let files = set.file.iter().map(|file| {
+        let mut protocol = Protocol::new();
         let scope = format!(".{}", file.package());
         add_messages(&scope, &file.message_type, &mut protocol);
         add_enums(&scope, &file.enum_type, &mut protocol);
-    }
-    Ok(protocol)
+        (file.name().to_string(), protocol)
+    });
+    Ok(files.collect())
 }
 
 fn add_messages(scope: &str, messages: &[DescriptorProto], protocol: &mut Protocol) {
@@ -503,7 +509,7 @@ const GREP: [&str; 5] = [
     "--text",
 ];
 
-fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
+pub fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
     let mut git = Command::new("git");
     // A hook's environment names the repository it runs in.
     for variable in ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"] {
