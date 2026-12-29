@@ -1,6 +1,7 @@
 //! Component, pad, and 2D board view query handlers.
 
 use super::edit::{ambiguous_footprint_result, optional_kiid};
+use super::placement::typed_failure_result;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::opt_string;
 use crate::tools::{
@@ -21,7 +22,8 @@ pub(super) async fn handle_find_component(
         Ok(kiid) => kiid,
         Err(e) => return Ok(e),
     };
-    let lookup = ipc!(ctx, args, |c, document| c.find_footprint_in(
+    let failed = |failure| typed_failure_result("find_component", "reference", failure);
+    let lookup = ipc!(ctx, args, failed, |c, document| c.find_footprint_in(
         document,
         &reference,
         kiid.as_deref()
