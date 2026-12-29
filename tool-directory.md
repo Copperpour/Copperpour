@@ -1241,6 +1241,9 @@ An unresolved commit can block the live write with `ipc_outcome_unknown`.
 #### `edit_component`
 Change a placed footprint's value, lock, DNP, BOM and position-file exclusions, or rename a board-owned footprint in place (`new_reference`, optional `kiid`), in one KiCad undo step, read back.
 Returns `editor_unavailable` when no PCB editor answers at the IPC endpoint (`AS_UNHANDLED` or `AS_UNIMPLEMENTED`), and `plan_blocked` when KiCad is busy or not ready before a live change stands.
+An empty `reference` without `kiid`, a `reference` no footprint carries, or a shared `reference` whose footprints have no distinct KIIDs to choose by returns `invalid_argument` on `reference`; a shared `reference` with distinct KIIDs returns `ambiguous_target`.
+It also returns `plan_blocked` when KiCad's list of footprints cannot be read in full, the footprint has no KIID or no editable reference or value field, the edit would erase data from a newer KiCad that Copperpour cannot read, or KiCad refuses a request with a status that explains it (for the update itself, only after a fresh read shows the footprint unchanged).
+Nothing is applied in any of these cases, and a lookup with no property to edit gives the same refusals.
 Live edits can return `ipc_outcome_unknown` if an unresolved commit could undo the requested state.
 
 #### `repair_corrupted_footprints`

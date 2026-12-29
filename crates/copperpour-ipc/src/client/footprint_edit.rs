@@ -103,7 +103,13 @@ impl SelectedTarget<'_> {
 /// footprint, so it must not pick one whose reference is empty. A `kiid` does.
 fn refuse_unnamed_target(reference: &str, kiid: Option<&str>) -> Result<()> {
     if reference.is_empty() && kiid.is_none() {
-        return Err(PreflightRefusal::missing_footprint(reference).into());
+        return Err(PreflightRefusal::new(
+            PreflightCause::MissingReferences {
+                references: vec![reference.to_string()],
+            },
+            "an empty reference names no footprint; pass kiid to name one that has no reference",
+        )
+        .into());
     }
     Ok(())
 }
