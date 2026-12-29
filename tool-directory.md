@@ -2355,6 +2355,18 @@ A mistake in the file is `malformed_file` with the reason: broken JSON by its li
 A file that is not text is `invalid_argument`.
 Pass the root schematic; reads saved files, needs kicad-cli, and checks no placement or copper.
 
+#### `compare_kicad_files`
+Compare two saved versions (`before` and `after`) of a KiCad board (`.kicad_pcb`), schematic (`.kicad_sch`), symbol library (`.kicad_sym`), or footprint library folder (`.pretty`) using KiCad 11's `kicad-cli pcb|sch|sym|fp diff`.
+Requires KiCad 11 or later; on KiCad 10 it returns `unsupported_capability`.
+For a single `.kicad_mod` file, pass the `.pretty` folder that holds it.
+Returns `differences_found`, `counts` and `counts_by_type` across all changes, and up to `limit` items (default 50; `0` for counts only) with `box_mm`, old and new `properties`, and nested `items` for modified objects.
+A schematic is compared across its whole hierarchy from the given root, so each version needs its child sheet files beside it; a change on a sheet used twice is listed once per use, and a missing or unparseable child sheet is refused as `file_not_found` or `malformed_file`.
+Single sheet files can also be compared alone.
+If a compared file (including a child sheet or a file inside a `.pretty` folder) is saved between KiCad runs in a call with modified items or an image, the call is refused as `conflict` with `error.paths` naming the changed files; comparing again is safe because nothing is written.
+For boards, `not_compared` states what KiCad omits (net-only moves, changed pad shapes, moved or resized items inside a footprint, and teardrops), so no differences does not prove two boards equal.
+With `include_image: true` (boards only), returns a PNG rendered from KiCad's SVG with added items in green, removed in red, and modified in amber.
+Reads saved files only, does not see unsaved editor changes, and does not compare git revisions or merge files.
+
 ---
 
 ## Templates

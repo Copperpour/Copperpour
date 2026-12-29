@@ -1,0 +1,328 @@
+{
+  "changes": [
+    {
+      "bbox": [
+        52898810,
+        37419699,
+        5154762,
+        5160602
+      ],
+      "children": [
+        {
+          "bbox": [
+            53946429,
+            40883801,
+            4107143,
+            1696500
+          ],
+          "children": [],
+          "id": "/00000000-0000-4000-8000-000000000001/22fc83f9-cfea-84b9-078b-61115016964d",
+          "kind": "modified",
+          "properties": [
+            {
+              "after": {
+                "type": "string",
+                "v": "10kΩ"
+              },
+              "before": {
+                "type": "string",
+                "v": "4k7"
+              },
+              "name": "Text"
+            },
+            {
+              "after": {
+                "type": "string",
+                "v": "10kΩ"
+              },
+              "before": {
+                "type": "string",
+                "v": "4k7"
+              },
+              "name": "Text"
+            }
+          ],
+          "refdes": "R1",
+          "typeName": "Value"
+        }
+      ],
+      "id": "/00000000-0000-4000-8000-000000000001",
+      "kind": "modified",
+      "properties": [
+        {
+          "after": {
+            "type": "double",
+            "v": 30.0
+          },
+          "before": {
+            "type": "double",
+            "v": 0.0
+          },
+          "name": "Orientation"
+        },
+        {
+          "after": {
+            "type": "int",
+            "v": 55000000
+          },
+          "before": {
+            "type": "int",
+            "v": 50000000
+          },
+          "name": "Position X"
+        },
+        {
+          "after": {
+            "type": "string",
+            "v": "10kΩ"
+          },
+          "before": {
+            "type": "string",
+            "v": "4k7"
+          },
+          "name": "Value"
+        }
+      ],
+      "refdes": "R1",
+      "typeName": "FOOTPRINT"
+    },
+    {
+      "bbox": [
+        59825000,
+        39825000,
+        40350001,
+        350001
+      ],
+      "children": [],
+      "id": "/00000000-0000-4000-8000-000000000020",
+      "kind": "modified",
+      "properties": [
+        {
+          "after": {
+            "type": "int",
+            "v": 350000
+          },
+          "before": {
+            "type": "int",
+            "v": 200000
+          },
+          "name": "Width"
+        }
+      ],
+      "refdes": "/SDA",
+      "typeName": "PCB_TRACK"
+    },
+    {
+      "bbox": [
+        99900000,
+        39900000,
+        200001,
+        10200001
+      ],
+      "children": [],
+      "id": "/00000000-0000-4000-8000-000000000021",
+      "kind": "removed",
+      "properties": [
+        {
+          "after": {
+            "type": "none"
+          },
+          "before": {
+            "type": "int",
+            "v": 100000000
+          },
+          "name": "End X"
+        },
+        {
+          "after": {
+            "type": "none"
+          },
+          "before": {
+            "type": "int",
+            "v": 50000000
+          },
+          "name": "End Y"
+        },
+        {
+          "after": {
+            "type": "none"
+          },
+          "before": {
+            "type": "layer",
+            "v": 0
+          },
+          "name": "Layer"
+        },
+        {
+          "after": {
+            "type": "none"
+          },
+          "before": {
+            "type": "bool",
+            "v": false
+          },
+          "name": "Locked"
+        },
+        {
+          "after": {
+            "type": "none"
+          },
+          "before": {
+            "type": "int",
+            "v": 1
+          },
+          "name": "Net"
+        },
+        {
+          "after": {
+            "type": "none"
+          },
+          "before": {
+            "type": "bool",
+            "v": false
+          },
+          "name": "Soldermask"
+        },
+        {
+          "after": {
+            "type": "none"
+          },
+          "before": {
+            "type": "int",
+            "v": 100000000
+          },
+          "name": "Start X"
+        },
+        {
+          "after": {
+            "type": "none"
+          },
+          "before": {
+            "type": "int",
+            "v": 40000000
+          },
+          "name": "Start Y"
+        },
+        {
+          "after": {
+            "type": "none"
+          },
+          "before": {
+            "type": "int",
+            "v": 200000
+          },
+          "name": "Width"
+        }
+      ],
+      "refdes": "/SDA",
+      "typeName": "PCB_TRACK"
+    },
+    {
+      "bbox": [
+        439900000,
+        29900000,
+        20200001,
+        200001
+      ],
+      "children": [],
+      "id": "/00000000-0000-4000-8000-000000000022",
+      "kind": "added",
+      "properties": [
+        {
+          "after": {
+            "type": "int",
+            "v": 460000000
+          },
+          "before": {
+            "type": "none"
+          },
+          "name": "End X"
+        },
+        {
+          "after": {
+            "type": "int",
+            "v": 30000000
+          },
+          "before": {
+            "type": "none"
+          },
+          "name": "End Y"
+        },
+        {
+          "after": {
+            "type": "layer",
+            "v": 0
+          },
+          "before": {
+            "type": "none"
+          },
+          "name": "Layer"
+        },
+        {
+          "after": {
+            "type": "bool",
+            "v": false
+          },
+          "before": {
+            "type": "none"
+          },
+          "name": "Locked"
+        },
+        {
+          "after": {
+            "type": "int",
+            "v": 1
+          },
+          "before": {
+            "type": "none"
+          },
+          "name": "Net"
+        },
+        {
+          "after": {
+            "type": "bool",
+            "v": false
+          },
+          "before": {
+            "type": "none"
+          },
+          "name": "Soldermask"
+        },
+        {
+          "after": {
+            "type": "int",
+            "v": 440000000
+          },
+          "before": {
+            "type": "none"
+          },
+          "name": "Start X"
+        },
+        {
+          "after": {
+            "type": "int",
+            "v": 30000000
+          },
+          "before": {
+            "type": "none"
+          },
+          "name": "Start Y"
+        },
+        {
+          "after": {
+            "type": "int",
+            "v": 200000
+          },
+          "before": {
+            "type": "none"
+          },
+          "name": "Width"
+        }
+      ],
+      "refdes": "/SDA",
+      "typeName": "PCB_TRACK"
+    }
+  ],
+  "docType": "kicad_pcb",
+  "path": "after.kicad_pcb"
+}

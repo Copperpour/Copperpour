@@ -570,7 +570,9 @@ name = "copperpour-tools-design"
 version = "0.22.0"
 dependencies = [
  "anyhow",
+ "base64",
  "copperpour-ipc",
+ "copperpour-render",
  "copperpour-schematic-editor",
  "copperpour-sexp",
  "copperpour-tool-api",

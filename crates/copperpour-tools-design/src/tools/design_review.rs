@@ -195,6 +195,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             |args, ctx| async move { handle_check_bom_health(args, ctx).await }
         ),
         super::design_requirements::tool(),
+        super::file_compare::tool(),
     ]
 }
 
