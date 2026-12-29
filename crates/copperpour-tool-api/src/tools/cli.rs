@@ -22,6 +22,7 @@ use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
 pub mod api_server;
+pub mod downgrade;
 pub mod gerber;
 pub mod import;
 

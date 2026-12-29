@@ -2051,6 +2051,70 @@ pub fn quote_lib_table_string(value: &str) -> String {
     format!("\"{}\"", escape_library_string(value))
 }
 
+/// Give the library tables of `copy`, which `kicad-cli project downgrade` made
+/// of `project`, the paths that the project's own have, also in its subfolders.
+///
+/// KiCad 11.0.0-rc1 puts the directory it writes to in front of every path, also
+/// of `${KIPRJMOD}/own.pretty` and of one outside the project
+/// (`legacyLibraryTables`, `kicad/project_downgrade.cpp`), so that an older KiCad
+/// finds none of the libraries.
+pub fn restore_downgraded_library_paths(project: &Path, copy: &Path) -> anyhow::Result<()> {
+    let mut tables = Vec::new();
+    let mut folders = vec![copy.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            } else if entry.file_name() == "fp-lib-table" {
+                tables.push((entry.path(), "fp_lib_table"));
+            } else if entry.file_name() == "sym-lib-table" {
+                tables.push((entry.path(), "sym_lib_table"));
+            }
+        }
+    }
+    for (table, root) in tables {
+        let name = table.strip_prefix(copy)?;
+        let rows = parse_lib_table(&std::fs::read_to_string(project.join(name))?);
+        let written = std::fs::read_to_string(&table)?;
+        // Where each row, in the order of the project's own, has its `(uri …)`.
+        let uris: Vec<(usize, usize)> = find_direct_child_blocks(&written, root)
+            .into_iter()
+            .filter_map(|(row, row_end)| {
+                find_direct_child_blocks(&written[row..row_end], "lib")
+                    .into_iter()
+                    .map(|(start, end)| (row + start, row + end))
+                    .find(|&(start, end)| {
+                        parse_sexp(&written[start..end]).is_ok_and(|n| n.head() == Some("uri"))
+                    })
+            })
+            .collect();
+        anyhow::ensure!(
+            uris.len() == rows.len(),
+            "kicad-cli wrote {} of the {} rows of {}",
+            uris.len(),
+            rows.len(),
+            name.display()
+        );
+        let edits = uris.into_iter().zip(&rows).map(|((start, end), row)| {
+            let uri = row["uri"].as_str().unwrap_or_default();
+            let uri = if Path::new(uri).is_absolute() {
+                project_relative_uri(Path::new(uri), project)
+            } else {
+                uri.to_owned()
+            };
+            SexpEdit::replace(
+                start,
+                end,
+                format!("(uri {})", quote_lib_table_string(&uri)),
+            )
+        });
+        let edits = edits.collect();
+        std::fs::write(&table, apply_edits(written, edits))?;
+    }
+    Ok(())
+}
+
 pub(super) fn persist_lib_table_registration(
     table_path: &Path,
     expected: &str,

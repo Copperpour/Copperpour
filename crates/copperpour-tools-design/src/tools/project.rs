@@ -173,6 +173,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             }),
             |args, ctx| async move { handle_snapshot_project(args, ctx).await }
         ),
+        super::downgrade::tool(),
         tool!(
             "open_schematic_viewer",
             "Open a live browser schematic viewer for saved files. Returns an authenticated loopback URL; \

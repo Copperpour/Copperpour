@@ -2,6 +2,7 @@ pub mod config;
 mod cross_probe;
 mod design_requirements;
 pub mod design_review;
+mod downgrade;
 #[cfg(feature = "jlcpcb")]
 pub mod easyeda;
 pub mod editor_navigation;

@@ -139,7 +139,7 @@ Same-version development rebuilds require `allow_same_version=true`; downgrades 
 ## Project
 
 ### `project` · 7 tools
-**Purpose:** Create, import, open, save, rename, snapshot KiCAD projects, and launch the live schematic viewer.
+**Purpose:** Create, import, open, save, rename, snapshot KiCAD projects, copy a design for an older KiCad, and launch the live schematic viewer.
 **Source:** [`crates/copperpour-tools-design/src/tools/project.rs`](crates/copperpour-tools-design/src/tools/project.rs)
 
 #### `create_project`
@@ -178,6 +178,13 @@ Supports `dry_run` and reports destination collisions detected during preflight,
 Export the schematic and PCB to PDF as a timestamped snapshot/checkpoint.
 Useful before major edits.
 A child sheet that KiCad 11 refuses is plotted from the project root and reported as `plotted_from_root`.
+
+#### `downgrade_design`
+Write a copy of a saved project, root schematic, board, symbol library or footprint library that KiCad 10.0 (default) or 9.0 opens, with KiCad 11's `kicad-cli`; the source is never changed.
+A project copy holds the design files, libraries, library tables and design rules, not 3D models or datasheets.
+The dry run (default) makes the whole conversion, keeps no copy, and lists in `changes` each feature KiCad approximates or drops; applying with `dry_run: false` is refused as `plan_blocked` when there are any, unless `allow_data_loss` is true.
+`output` must not exist yet (`conflict`), but its parent folder must.
+Returns `unsupported_capability` on KiCad 10 and `plan_blocked` for a design KiCad cannot convert.
 
 #### `open_schematic_viewer`
 Open a context-owned browser viewer for saved schematics; returns a private loopback URL.
