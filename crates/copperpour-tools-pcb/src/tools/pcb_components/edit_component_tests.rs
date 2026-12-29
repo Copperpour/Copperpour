@@ -1369,6 +1369,50 @@ async fn find_component_refuses_a_shared_reference_and_finds_each_by_kiid() {
     );
 }
 
+/// A reference no footprint carries, empty or not, is the caller's mistake,
+/// not an issue to report.
+#[tokio::test]
+async fn find_component_refuses_a_reference_no_footprint_carries() {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("board.kicad_pcb");
+    std::fs::write(&board, "(kicad_pcb (version 20240108))").unwrap();
+    let (server, sent) = spawn(&board, c_0603(false), Kicad::Keeps);
+    let mut config = context(server.address().to_string()).config;
+    config.eager_toolsets = true;
+    let handler = crate::test_handler(config).await.unwrap();
+    let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+    for (reference, reason) in [
+        ("R99", "Footprint 'R99' not found"),
+        ("", "Footprint '' not found"),
+    ] {
+        sent.lock().unwrap().commands.clear();
+        let arguments = json!({ "board": board, "reference": reference });
+        let result = crate::test_support::served_call(&handler, "find_component", arguments).await;
+        assert_edit_preflight(&result, bad_reference, reason, &sent, &NO_EDIT_READS);
+    }
+    assert!(reporter.captured().is_empty());
+}
+
+/// A KIID KiCad lists on two footprints picks neither (#2086).
+#[tokio::test]
+async fn find_component_refuses_a_kiid_two_footprints_carry() {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("board.kicad_pcb");
+    std::fs::write(&board, "(kicad_pcb (version 20240108))").unwrap();
+    let footprints = vec![ref_star(SHARED_FIRST_UUID), ref_star(SHARED_FIRST_UUID)];
+    let (server, _) = spawn_many(&board, footprints, Kicad::Keeps);
+    let arguments = json!({ "kiid": SHARED_FIRST_UUID });
+    let result = find(&board, server.address().to_string(), arguments).await;
+    assert!(result.is_error, "{}", text(&result));
+    let body: serde_json::Value = serde_json::from_str(&text(&result)).unwrap();
+    let reason = format!("KiCad listed 2 footprints with KIID '{SHARED_FIRST_UUID}'");
+    assert_eq!(
+        body["error"],
+        json!({ "kind": "plan_blocked", "operation": "find_component", "reasons": [reason] }),
+        "{body}"
+    );
+}
+
 /// A reference one footprint carries is found without `kiid`, and the
 /// answer now carries its KIID.
 #[tokio::test]

@@ -1258,6 +1258,9 @@ Footprints that share a reference are each rebuilt from their own placement and 
 #### `find_component`
 Find a footprint by reference designator and return its position and KIID; optional `kiid` chooses one of several footprints sharing a reference.
 Returns `editor_unavailable` when no PCB editor answers at the IPC endpoint (`AS_UNHANDLED` or `AS_UNIMPLEMENTED`), and `plan_blocked` when KiCad is busy or not ready.
+A `reference` no footprint carries (including `""` when no footprint has an empty reference) or a shared `reference` whose footprints have no distinct KIIDs to choose by returns `invalid_argument` on `reference`; a shared `reference` with distinct KIIDs returns `ambiguous_target`, and a `kiid` that is not on the board or belongs to another reference returns `stale_target`.
+It also returns `plan_blocked` when KiCad lists several footprints with the requested `kiid`.
+An empty `reference` finds the one footprint that has an empty reference.
 
 #### `update_footprints_from_library`
 Plan or atomically apply KiCad's Update Footprints from Library operation to placed footprints on the live board.
