@@ -562,11 +562,17 @@ pub(super) async fn handle_get_board_2d_view(
     let width = args["width"].as_u64().unwrap_or(800).clamp(100, 4000) as u32;
     let height = args["height"].as_u64().unwrap_or(600).clamp(100, 4000) as u32;
 
-    let tmp = board_path.with_extension("render.png");
+    // Keep the temporary render under the OS temp directory inside a unique
+    // per-call directory so concurrent calls cannot collide, read-only project
+    // folders work, and the drop guard cleans up on every return path.
+    let tempdir = tempfile::Builder::new()
+        .prefix("copperpour-board-2d-view-")
+        .tempdir()?;
+    let tmp = tempdir.path().join("render.png");
     crate::tools::cli::render_pcb_png(&ctx.config.kicad_cli, &board_path, &tmp, width, height)
         .await?;
     let bytes = tokio::fs::read(&tmp).await?;
-    let _ = tokio::fs::remove_file(&tmp).await;
+    drop(tempdir);
 
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     let mut metadata = json!({

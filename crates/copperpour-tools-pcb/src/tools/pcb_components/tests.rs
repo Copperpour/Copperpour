@@ -1,3 +1,4 @@
+mod board_2d_view;
 mod component_list;
 mod fallback;
 mod flip;
