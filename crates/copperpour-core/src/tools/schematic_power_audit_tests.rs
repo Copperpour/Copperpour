@@ -144,8 +144,9 @@ async fn a_pull_up_on_another_sheet_counts_only_for_a_global_net() {
     let sheet = Witness::from_fixture(Path::new(
         "cross_sheet_pull_ups_kicad10/cross_sheet_pull_ups.kicad_sch",
     ));
-    // KiCad exports U1.1 with R1.2 on SDA, but U1.4 on /SCL apart from R2.2 on
-    // SCL, and U1.6 on NRST apart from R3.2 on /B/NRST.
+    // KiCad exports U1.1 with R1.2 on AUX_SDA, B's other global name for SDA,
+    // but U1.4 on /SCL apart from R2.2 on SCL, and U1.6 on NRST apart from R3.2
+    // on AUX_RST, which B's local label also calls NRST.
     let nrst = "Reset pin '~{RESET}' on U1 (net: NRST) has no pull-up resistor";
     let scl = "I2C SCL pin on U1 (net: SCL) has no pull-up resistor";
     let sda = "I2C SDA pin on U1 (net: SDA) has no pull-up resistor";
@@ -169,7 +170,11 @@ async fn a_pull_up_on_another_sheet_counts_only_for_a_global_net() {
     );
     assert_eq!(
         hierarchy["sheet_results"][1]["pulled_up_global_nets"],
-        json!(["+3V3", "SCL", "SDA"])
+        json!(["+3V3", "AUX_RST", "AUX_SDA", "SCL"])
+    );
+    assert_eq!(
+        hierarchy["sheet_results"][1]["global_net_aliases"],
+        json!([["AUX_SDA", "SDA"]])
     );
     let review = sheet.ok(&handler, "run_design_review", json!({})).await;
     let review = &review["design_review"];
