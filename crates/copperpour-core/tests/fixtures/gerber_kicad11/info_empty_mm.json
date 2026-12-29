@@ -1,0 +1,14 @@
+{
+  "aperture_count": 0,
+  "bounding_box": {
+    "height": 0.0,
+    "origin_x": 0.0,
+    "origin_y": 0.0,
+    "width": 0.0
+  },
+  "copper_area": 0.0,
+  "filename": "empty-B_Cu.gbl",
+  "item_count": 0,
+  "type": "Gerber",
+  "units": "mm"
+}

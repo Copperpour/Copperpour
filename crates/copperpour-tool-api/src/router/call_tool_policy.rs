@@ -181,7 +181,10 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "list_template_categories",
     "search_templates",
     // manufacturing
+    "compare_gerbers",
     "estimate_cost",
+    "get_gerber_info",
+    "render_gerber_png",
 ];
 
 /// Every other domain tool: `call_tool` runs these only with

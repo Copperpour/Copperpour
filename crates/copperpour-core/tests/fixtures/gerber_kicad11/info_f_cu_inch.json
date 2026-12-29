@@ -1,0 +1,14 @@
+{
+  "aperture_count": 3,
+  "bounding_box": {
+    "height": 0.43700826771653545,
+    "origin_x": 3.905511811023622,
+    "origin_y": 1.541338188976378,
+    "width": 1.0492129921259843
+  },
+  "copper_area": 0.017810289790439582,
+  "filename": "board1-F_Cu.gtl",
+  "item_count": 8,
+  "type": "Gerber",
+  "units": "in"
+}

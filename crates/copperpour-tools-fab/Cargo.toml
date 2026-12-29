@@ -13,6 +13,7 @@ copperpour-tools-pcb.workspace = true
 copperpour-ipc.workspace = true
 copperpour-sexp.workspace = true
 anyhow.workspace = true
+base64.workspace = true
 csv.workspace = true
 prost.workspace = true
 serde.workspace = true

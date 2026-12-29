@@ -16,10 +16,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// What `kicad-cli version` prints, unless it is KiCad 11 or later, the first
 /// with an `api-server`.
 pub async fn version_before_kicad_11(cli: &str) -> Result<Option<String>> {
-    let printed = run_cli(cli, &["version"], long_timeout()).await?;
-    let version = printed.trim();
-    let kicad_11 = parse_kicad_version(version).is_some_and(|(major, _, _)| major >= 11);
-    Ok((!kicad_11).then(|| version.to_owned()))
+    let version = kicad_cli_version(cli).await?;
+    Ok((!is_kicad_11_or_later(&version)).then_some(version))
 }
 
 /// Open `board` in a headless KiCad, run `work` on it there, and end that

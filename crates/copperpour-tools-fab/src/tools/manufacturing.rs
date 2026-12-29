@@ -16,7 +16,7 @@ use super::{cli, pcb_export};
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
 pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
-    vec![
+    let mut tools = vec![
         tool!(
             "export_manufacturing_package",
             "Generate ALL files needed for PCB fabrication and assembly in one call: \
@@ -184,7 +184,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             |args, ctx| async move { handle_generate_jlcpcb_order_link(args, ctx).await }
         )
         .with_board_access(crate::tools::BoardAccess::MixedSource),
-    ]
+    ];
+    tools.extend(super::gerber::tools());
+    tools
 }
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
