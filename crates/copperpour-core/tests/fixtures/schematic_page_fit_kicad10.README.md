@@ -553,3 +553,36 @@ at (177.0022, 166.0072)):
 | --- | --- | --- | --- |
 | (148.0, 0.0) | x_max 278.7554 | x_max 287.8872 | Default fits; named overflows right by 2.8850 mm. |
 | (41.0, 70.0) | (168.3373, 165.7533) to (171.7554, 167.1757) | (168.3373, 165.7533) to (180.8872, 167.5991) | Default fits; named intrudes title block only. |
+
+## Reused sheets
+
+`multichannel_mixer.kicad_sch` places `multichannel_channel_strip.kicad_sch` (as
+`channel_strip.kicad_sch`) four times. KiCad 10.0.9's `kicad-cli sch export svg
+--exclude-drawing-sheet` on the root plots each placement to its own file. These are the
+plots with the Reference field of the saved `R7` moved to (13.3, 100). The frame's left
+edge is at x = 12.
+
+| Placement | Text | Ink from x | Left overflow |
+| --- | --- | --- | --- |
+| CH1 | `R7` | 12.2864 | none |
+| CH2 | `R18` | 11.6816 | 0.3184 |
+| CH3 | `R29` | 11.6816 | 0.3184 |
+| CH4 | `R40` | 11.6816 | 0.3184 |
+
+Edits to the instance records in a copy of the sheet show which one KiCad uses:
+
+| Edit | Plotted |
+| --- | --- |
+| a `R1234567` record for a path that does not exist, under project `dupa` | unchanged |
+| a second CH2 record, `R99999`, under another project, after the first | CH2 shows `R99999`, 6.9257 mm wide |
+| CH2's `R18` changed to `""` | CH2 shows `R7`, the text drawn before it |
+| CH3's record removed | CH3 shows `R18`, the text drawn before it |
+| CH2's `IC3` record changed to unit 2 | CH2 shows `IC3B`, the others stay unit A |
+
+With that last edit and `IC2`'s Reference field moved to (13.9, 100), `IC3B` starts at
+x = 11.9490, 0.0510 past the frame, and the unit A texts start at 12.0397. With CH3's
+`IC4` record also renamed to `IC44444`, `IC44444A` starts at x = 9.6207.
+
+On a copy of [the do-not-populate fixture](#schematic_page_fit_dnp_kicad10kicad_sch) with
+R1's record changed to unit 2, and its saved `(unit 1)` left alone, KiCad draws R1 without
+its pins. The centreline corners of the X become (49.6570, 48.1330) to (51.9430, 53.4670).
