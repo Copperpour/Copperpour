@@ -139,12 +139,21 @@ Same-version development rebuilds require `allow_same_version=true`; downgrades 
 ## Project
 
 ### `project` · 7 tools
-**Purpose:** Create, open, save, rename, snapshot KiCAD projects, and launch the live schematic viewer.
+**Purpose:** Create, import, open, save, rename, snapshot KiCAD projects, and launch the live schematic viewer.
 **Source:** [`crates/copperpour-tools-design/src/tools/project.rs`](crates/copperpour-tools-design/src/tools/project.rs)
 
 #### `create_project`
 Create a new KiCAD project at the given path.
 Creates the directory, a blank `.kicad_pro`, empty `.kicad_sch`, and blank `.kicad_pcb`; refuses to replace any existing project file.
+
+#### `import_design`
+Import a board (`board_file`), a schematic (`schematic_file`) or both from another EDA program as a new KiCad project, with the importers of the configured `kicad-cli`, which detects the format.
+Writes only to `output_dir`, which must not exist yet and names the project; an existing one is a `conflict`, and a failed import leaves nothing there.
+Returns `project`, `schematic`, `boards`, all `files`, `notes`, and KiCad's import `reports` with warnings, counts and `layer_mapping`.
+KiCad 11 leaves out text and graphics on a source layer whose `kicad_layer` is `UNDEFINED` or empty.
+A schematic needs KiCad 11 (`unsupported_capability` on KiCad 10); KiCad 10 imports a board without a project file, its report names no skipped items, and items on unmapped source layers stay on a layer named `UNDEFINED` (which `kicad-cli` refuses to load until resolved in KiCad's PCB Editor and saved, and `notes` counts them).
+A file that KiCad cannot import is `malformed_file`.
+Review the result, starting with `run_erc` and `run_drc`.
 
 #### `open_project`
 List PCB documents open in the running KiCad UI and optionally check a specific `.kicad_pro` or `.kicad_pcb` path over IPC; when KiCad does not answer, `ipc_failure` names why.

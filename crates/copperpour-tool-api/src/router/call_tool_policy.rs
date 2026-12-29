@@ -326,6 +326,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "get_effective_config",
     "get_schematic_view",
     "group_components",
+    "import_design",
     "import_jlcpcb_part",
     "import_sheet_pins",
     "import_svg_logo",

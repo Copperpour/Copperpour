@@ -23,6 +23,7 @@ use tracing::{debug, info, warn};
 
 pub mod api_server;
 pub mod gerber;
+pub mod import;
 
 const LOG_TARGET: &str = "copperpour_core::tools::cli";
 
@@ -521,8 +522,12 @@ async fn run_cli_captured(cli: &str, args: &[&str], timeout_dur: Duration) -> Re
             .context("create temporary KiCad settings directory for gerber command")?;
         cmd.env("KICAD_CONFIG_HOME", settings.path());
         Some(settings)
-    } else if args == ["version"] || args.get(1) == Some(&"diff") {
-        // `diff` compares two files as they are, and writes settings files.
+    } else if matches!(
+        args,
+        ["version"] | ["import", ..] | [_, "import" | "diff", ..]
+    ) {
+        // `diff` compares two files as they are, an import needs no user
+        // settings, and both write settings files.
         crate::kicad_install::use_throwaway_settings(cmd.as_std_mut())
     } else {
         None
