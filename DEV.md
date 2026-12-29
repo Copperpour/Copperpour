@@ -63,7 +63,9 @@ another release changes in it, and which API commands, `kicad-cli` commands and 
 file format versions, design rule keywords, and DRC and ERC checks are new or gone.
 `cargo xtask kicad-matrix` prints a table of KiCad's API commands and what of Copperpour
 sends each. One it doesn't send has its outcome in `kicad-outcomes.toml`, beside the
-manifest.
+manifest. `cargo xtask kicad-sync <kicad-checkout> <tag>` replaces the vendored protocol
+with another release's and rewrites the manifest, for review: `build.rs`, the code and
+the supported versions are changed by hand.
 
 ### S-expression file editing (schematic, offline)
 

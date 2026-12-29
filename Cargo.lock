@@ -4475,8 +4475,11 @@ dependencies = [
  "copperpour-core",
  "prost-build",
  "prost-types",
+ "sha2",
  "tempfile",
+ "time",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]

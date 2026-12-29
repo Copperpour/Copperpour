@@ -22,11 +22,15 @@
 //! has, what of it Copperpour uses, and what is still to decide;
 //! `cargo xtask kicad-outcomes <kicad-checkout> <tag>...` fails while a supported KiCad
 //! release has something to decide; see `kicad_matrix`.
+//!
+//! `cargo xtask kicad-sync <kicad-checkout> <tag>` replaces the vendored protocol with a
+//! KiCad release's; see `kicad_sync`.
 
 mod api_migrations;
 mod fixtures;
 mod kicad_drift;
 mod kicad_matrix;
+mod kicad_sync;
 mod markdown_links;
 
 use copperpour_core::router::{meta_tools, registry};
@@ -44,6 +48,7 @@ fn main() {
         Some("kicad-drift") => kicad_drift::run(&args[2..]),
         Some("kicad-matrix") => kicad_matrix::matrix(&args[2..]),
         Some("kicad-outcomes") => kicad_matrix::outcomes(&args[2..]),
+        Some("kicad-sync") => kicad_sync::run(&args[2..]),
         other => {
             eprintln!("unknown task: {other:?}");
             eprintln!("usage: cargo xtask fix-doc-counts");
@@ -52,6 +57,7 @@ fn main() {
             eprintln!("       cargo xtask kicad-drift <kicad-checkout> <tag> [<since>]");
             eprintln!("       cargo xtask kicad-matrix <kicad-checkout> <live-log> <tag>...");
             eprintln!("       cargo xtask kicad-outcomes <kicad-checkout> <tag>...");
+            eprintln!("       cargo xtask kicad-sync <kicad-checkout> <tag>");
             std::process::exit(2);
         }
     }

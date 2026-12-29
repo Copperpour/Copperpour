@@ -2,10 +2,15 @@
 #
 # proto/ is one KiCad tag's api/proto tree, byte for byte, except for the files
 # under [newer], which hold a later tag's messages: generated Rust is built from
-# it, never from hand-written message definitions. A sync replaces
-# the whole tree from a new tag and rewrites this file. The test
-# tests/proto_manifest_test.rs checks offline that proto/ holds exactly the
-# files below with these SHA-256 hashes.
+# it, never from hand-written message definitions. `cargo xtask kicad-sync`
+# replaces the whole tree from a new tag and updates this file, except for
+# [supported]. The test tests/proto_manifest_test.rs checks offline that proto/
+# holds exactly the files below with these SHA-256 hashes.
+#
+# Files with what a later tag has and `tag` does not stand under [newer]: the later
+# tag's whole file, or, with `excerpt_of`, only some messages of that upstream file,
+# verbatim, where the whole file would change or drop messages `tag` has. A sync to a
+# tag that has them, or to one no older than theirs, drops the entry.
 
 upstream = "https://gitlab.com/kicad/code/kicad"
 tag = "10.0.8"
@@ -22,11 +27,6 @@ source_root = "api/proto"
 [supported]
 oldest = "10.0.0"
 newest = "11.0.0-rc1"
-
-# Files with what a later tag has and `tag` does not: the later tag's whole file,
-# or, with `excerpt_of`, only some messages of that upstream file, verbatim, where
-# the whole file would change or drop messages `tag` has. A sync to a tag that has
-# them drops the entry and the excerpt.
 
 # BoardStackupLayer.layer_color (#1241)
 [newer."board/board.proto"]

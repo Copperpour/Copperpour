@@ -8,5 +8,8 @@ publish = false
 copperpour-core = { path = "../crates/copperpour-core" }
 prost-build = { version = "0.13", default-features = false }
 prost-types.workspace = true
+sha2.workspace = true
 tempfile = "3"
+time = { version = "0.3", default-features = false, features = ["std"] }
 toml.workspace = true
+toml_edit = "0.25"

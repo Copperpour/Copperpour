@@ -117,7 +117,9 @@ fn the_vendored_proto_tree_is_the_one_the_manifest_records() {
 
     let listed = listed_files(&manifest);
     assert!(!listed.is_empty(), "the manifest lists the vendored files");
-    for (path, source) in manifest["newer"].as_table().expect("[newer] is a table") {
+    // A sync to a tag that has every message leaves no [newer].
+    let newer = manifest.get("newer").and_then(toml::Value::as_table);
+    for (path, source) in newer.into_iter().flatten() {
         assert!(listed.contains_key(path), "[newer] {path} is not listed");
         let source = source.as_table().expect("each [newer] file is a table");
         assert_names_its_source(source, &["tag", "commit_date", "synced"]);
