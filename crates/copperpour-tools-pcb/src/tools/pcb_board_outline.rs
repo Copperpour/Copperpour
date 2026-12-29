@@ -176,6 +176,35 @@ impl Primitive {
         }
     }
 
+    /// The same primitive, an arc given so that KiCad stores it as sent:
+    /// turning from +x towards +y, its mid point near halfway. KiCad swaps the
+    /// ends of an arc whose mid point is more than a radius from halfway
+    /// between them in that direction (`EDA_SHAPE::SetArcGeometry`), and works
+    /// the mid point out again from a centre it may round to 100 nm
+    /// (`CalcArcCenter`). That moves an arc running the other way off the one
+    /// asked for, and turns one with its mid point near an end into the rest
+    /// of its circle (#2020).
+    fn as_kicad_stores(self) -> Self {
+        let Self::Arc { start, mid, end } = self else {
+            return self;
+        };
+        let (start, end) = if orient(start, mid, end) < 0 {
+            (end, start)
+        } else {
+            (start, end)
+        };
+        let circle = ArcCircle::of(start, mid, end);
+        let (x, y) = circle.point_at(circle.start_angle + circle.sweep / 2.0);
+        // Half a radius keeps clear of KiCad's limit, which its own rounding
+        // blurs.
+        let mid = if (x - mid.0 as f64).hypot(y - mid.1 as f64) > circle.radius / 2.0 {
+            (x.round() as i64, y.round() as i64)
+        } else {
+            mid
+        };
+        Self::Arc { start, mid, end }
+    }
+
     /// The primitive with each of its points moved by `place`.
     fn map(self, place: impl Fn(Point) -> Point) -> Self {
         match self {
@@ -1369,7 +1398,7 @@ fn ipc_item(primitive: &Primitive) -> prost_types::Any {
         GraphicArcAttributes, GraphicSegmentAttributes, Vector2, graphic_shape::Geometry,
     };
     let vector = |(x_nm, y_nm): Point| Some(Vector2 { x_nm, y_nm });
-    let geometry = match *primitive {
+    let geometry = match primitive.as_kicad_stores() {
         Primitive::Line { start, end } => Geometry::Segment(GraphicSegmentAttributes {
             start: vector(start),
             end: vector(end),
@@ -1393,7 +1422,7 @@ fn format_primitives(contours: &[Vec<Primitive>]) -> String {
     contours
         .iter()
         .flatten()
-        .map(|primitive| match *primitive {
+        .map(|primitive| match primitive.as_kicad_stores() {
             Primitive::Line { start, end } => format_gr_line(
                 nm_to_mm(start.0),
                 nm_to_mm(start.1),
@@ -2364,6 +2393,41 @@ mod tests {
 
     use copperpour_tool_api::test_support::test_ctx as file_ctx;
 
+    /// A 100 mm by 80 mm board with 3 mm corners at (100, 100), the corners'
+    /// mid points given to four decimals.
+    fn rounded_by_four_decimals() -> Value {
+        json!([
+            line((103.0, 100.0), (197.0, 100.0)),
+            arc((197.0, 100.0), (199.1213, 100.8787), (200.0, 103.0)),
+            line((200.0, 103.0), (200.0, 177.0)),
+            arc((200.0, 177.0), (199.1213, 179.1213), (197.0, 180.0)),
+            line((197.0, 180.0), (103.0, 180.0)),
+            arc((103.0, 180.0), (100.8787, 179.1213), (100.0, 177.0)),
+            line((100.0, 177.0), (100.0, 103.0)),
+            arc((100.0, 103.0), (100.8787, 100.8787), (103.0, 100.0))
+        ])
+    }
+
+    /// A half disc of radius 25 mm about (100, 100), its arc given by `mid`.
+    fn half_disc_through(mid: (f64, f64)) -> Value {
+        json!([
+            line((75.0, 100.0), (125.0, 100.0)),
+            arc((125.0, 100.0), mid, (75.0, 100.0))
+        ])
+    }
+
+    /// `contour` followed the other way round.
+    fn backwards(contour: &Value) -> Value {
+        let mut primitives = contour.as_array().unwrap().clone();
+        primitives.reverse();
+        for primitive in &mut primitives {
+            let start = primitive["start"].take();
+            primitive["start"] = primitive["end"].take();
+            primitive["end"] = start;
+        }
+        json!(primitives)
+    }
+
     #[tokio::test]
     async fn a_dry_run_lists_the_outline_and_writes_nothing() {
         let (_dir, board) = board_file(BOARD);
@@ -2432,6 +2496,55 @@ mod tests {
         assert_eq!(edge.shapes.len(), 4);
         assert_eq!(edge.footprint_shapes, 1);
         parse_sexp(&after).expect("the board still parses");
+    }
+
+    /// The saved file holds every arc the way KiCad stores it, so KiCad keeps
+    /// the arc when it opens the board (#2020).
+    #[tokio::test]
+    async fn an_apply_writes_arcs_the_way_kicad_stores_them() {
+        let cases = [
+            (
+                rounded_by_four_decimals(),
+                vec![
+                    "(start 197 100) (mid 199.1213 100.8787) (end 200 103)",
+                    "(start 200 177) (mid 199.1213 179.1213) (end 197 180)",
+                    "(start 103 180) (mid 100.8787 179.1213) (end 100 177)",
+                    "(start 100 103) (mid 100.8787 100.8787) (end 103 100)",
+                ],
+            ),
+            (
+                half_disc_through((107.0, 124.0)),
+                vec!["(start 125 100) (mid 107 124) (end 75 100)"],
+            ),
+            (
+                half_disc_through((124.0, 107.0)),
+                vec!["(start 125 100) (mid 100 125) (end 75 100)"],
+            ),
+        ];
+        for (contour, arcs) in cases {
+            for contour in [backwards(&contour), contour] {
+                let (_dir, board) = board_file(BOARD);
+                let ctx = file_ctx();
+                let contours = json!([contour]);
+                let plan = body(&call(json!({"board": board, "contours": contours}), &ctx).await);
+                let result = call(
+                    json!({
+                        "board": board,
+                        "contours": contours,
+                        "dry_run": false,
+                        "expected_plan_revision": plan["plan_revision"]
+                    }),
+                    &ctx,
+                )
+                .await;
+                assert!(!result.is_error, "{}", body(&result));
+                let after = std::fs::read_to_string(&board).unwrap();
+                let after = after.split_whitespace().collect::<Vec<_>>().join(" ");
+                for arc in &arcs {
+                    assert!(after.contains(arc), "{arc} is not in {after}");
+                }
+            }
+        }
     }
 
     /// On a board pcbnew saved in CRLF, the new outline goes in in CRLF too
@@ -2764,6 +2877,19 @@ mod tests {
             ("half disc", json!([half_disc(0.0, 100.0, 0.0)])),
             ("notch", json!([notched])),
             ("uneven arcs", json!([uneven])),
+            ("corners", json!([rounded_by_four_decimals()])),
+            (
+                "corners backwards",
+                json!([backwards(&rounded_by_four_decimals())]),
+            ),
+            (
+                "mid point near an end",
+                json!([half_disc_through((124.0, 107.0))]),
+            ),
+            (
+                "mid point near an end, backwards",
+                json!([backwards(&half_disc_through((124.0, 107.0)))]),
+            ),
             (
                 "rounded with a hole",
                 json!([
@@ -2902,8 +3028,9 @@ mod tests {
 
     /// A KiCad holding `board` whose text is `held`: it serialises that text,
     /// deletes blocks by UUID and appends created shapes the way KiCad 10
-    /// may write them, an arc reversed and its mid point moved `mid_shift`
-    /// nanometres in y, off the top of a half disc's arc. `log` records each
+    /// writes them: an arc whose mid point is more than a radius from halfway,
+    /// going from +x towards +y, has its ends swapped and its mid point worked
+    /// out again, here `mid_shift` nanometres off in y. `log` records each
     /// command.
     fn spawn_kicad(
         board: &Path,
@@ -2991,13 +3118,29 @@ mod tests {
                                 xy(&s.end)
                             ),
                             Geometry::Arc(a) => {
-                                let mid = a.mid.as_ref().unwrap();
+                                let point = |v: &Option<kiapi::common::types::Vector2>| {
+                                    let v = v.as_ref().unwrap();
+                                    (v.x_nm, v.y_nm)
+                                };
+                                let mid = point(&a.mid);
+                                let circle = ArcCircle::of(point(&a.start), mid, point(&a.end));
+                                let (x, y) = circle.point_at(
+                                    circle.start_angle + circle.sweep.rem_euclid(TAU) / 2.0,
+                                );
+                                let off = (x - mid.0 as f64).hypot(y - mid.1 as f64);
+                                let (from, mid, to) = if off > circle.radius {
+                                    let x = (2.0 * circle.center.0 - x).round() as i64;
+                                    let y = (2.0 * circle.center.1 - y).round() as i64;
+                                    (&a.end, (x, y + mid_shift), &a.start)
+                                } else {
+                                    (&a.start, mid, &a.end)
+                                };
                                 format!(
                                     "\n\t(gr_arc\n\t\t(start {})\n\t\t(mid {} {})\n\t\t(end {})\n\t\t(layer \"Edge.Cuts\")\n\t\t(uuid \"{uuid}\")\n\t)",
-                                    xy(&a.end),
-                                    mm_text(mid.x_nm),
-                                    mm_text(mid.y_nm + mid_shift),
-                                    xy(&a.start)
+                                    xy(from),
+                                    mm_text(mid.0),
+                                    mm_text(mid.1),
+                                    xy(to)
                                 )
                             }
                             other => panic!("unexpected shape {other:?}"),
@@ -3137,7 +3280,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_live_read_back_that_differs_is_reported_uncertain() {
-        let live = live(ARC_MID_TOLERANCE_NM + 5);
+        let live = live(0);
+        // Read four times up to the commit's own check, KiCad then holds the
+        // old outline again.
+        live.held.lock().unwrap().change = Some((4, BOARD.to_string()));
         let result = plan_then_apply(&live, &json!([half_disc(0.0, 100.0, 0.0)])).await;
         assert!(result.is_error);
         assert_eq!(
@@ -3146,6 +3292,22 @@ mod tests {
             "{}",
             body(&result)
         );
+    }
+
+    /// Whichever way round a contour runs and wherever on its arc a mid point
+    /// lies, KiCad is sent arcs it stores as they are (#2020).
+    #[tokio::test]
+    async fn a_live_outline_reads_back_whichever_way_its_arcs_run() {
+        for contour in [
+            rounded_by_four_decimals(),
+            half_disc_through((124.0, 107.0)),
+        ] {
+            for contour in [backwards(&contour), contour] {
+                let live = live(ARC_MID_TOLERANCE_NM + 5);
+                let result = plan_then_apply(&live, &json!([contour])).await;
+                assert!(!result.is_error, "{}", body(&result));
+            }
+        }
     }
 
     #[tokio::test]
