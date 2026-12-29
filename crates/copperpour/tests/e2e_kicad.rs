@@ -1504,3 +1504,104 @@ fn e2e_macos_open_board_live_kicad() {
     let _ = manager.kill();
     let _ = manager.wait();
 }
+
+/// The `actual` figure of each violation of one type in a DRC report, in the
+/// unit its rule was written in.
+fn drc_actuals(kicad_cli: &str, board: &std::path::Path, violation: &str) -> Vec<f64> {
+    let report = board.with_extension("drc.json");
+    // kicad-cli saves default settings into the folder it finds.
+    let settings = tempfile::tempdir().unwrap();
+    let drc = Command::new(kicad_cli)
+        .env("KICAD_CONFIG_HOME", settings.path())
+        .args(["pcb", "drc", "--format", "json", "--output"])
+        .arg(&report)
+        .arg(board)
+        .output()
+        .expect("failed to run KiCad DRC");
+    assert!(drc.status.success(), "DRC failed: {drc:?}");
+    let report: Value = serde_json::from_str(&std::fs::read_to_string(report).unwrap()).unwrap();
+    report["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|found| found["type"] == violation)
+        .map(|found| {
+            let text = found["description"].as_str().unwrap();
+            let actual = text.split("actual ").nth(1).unwrap();
+            actual
+                .split([' ', ')'])
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap_or_else(|_| panic!("no figure in {text}"))
+        })
+        .collect()
+}
+
+/// A rule in ps measures a net by the tuning profile its class names, both
+/// written by this server: without one every delay is 0. The rules are written
+/// here, as `set_custom_rule` gives lengths in mm only.
+#[test]
+#[ignore = "requires kicad-cli; run via e2e workflow"]
+fn a_named_tuning_profile_gives_kicads_rules_in_ps_their_delays() {
+    let kicad_cli =
+        find_kicad_cli().expect("kicad-cli not found — set KICAD_CLI or install KiCAD 10");
+    let tmp = tempfile::tempdir().unwrap();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let board = tmp.path().join("board.kicad_pcb");
+    std::fs::copy(
+        fixtures.join(
+            "copperpour-core/tests/fixtures/pcb_item_transform_kicad10/\
+             pcb_item_transform_kicad10.kicad_pcb",
+        ),
+        &board,
+    )
+    .unwrap();
+    std::fs::copy(
+        fixtures.join("copperpour-sexp/tests/fixtures/placement/placement_fixture.kicad_pro"),
+        board.with_extension("kicad_pro"),
+    )
+    .unwrap();
+    std::fs::write(
+        board.with_extension("kicad_dru"),
+        "(version 1)\n\
+         (rule \"skew\" (condition \"A.hasNetclass('Timed')\") (constraint skew (max 10ps)))\n\
+         (rule \"length\" (condition \"A.NetName == 'ARCS'\") (constraint length (min 2000ps)))\n",
+    )
+    .unwrap();
+    let pcb = board.to_string_lossy().into_owned();
+
+    let mut p = Mcp::spawn(&kicad_cli);
+    p.load("pcb_rules");
+    p.tool(
+        "set_tuning_profile",
+        json!({"board": pcb, "name": "T", "type": "single", "layers": [
+            {"layer": "F.Cu", "delay_ps_per_mm": 7.0},
+            {"layer": "B.Cu", "delay_ps_per_mm": 7.0}
+        ]}),
+    );
+    p.tool("create_netclass", json!({"board": pcb, "name": "Timed"}));
+    for net in ["ARCS", "THREE"] {
+        p.tool(
+            "assign_net_to_class",
+            json!({"board": pcb, "net_name": net, "netclass": "Timed"}),
+        );
+    }
+    assert!(drc_actuals(&kicad_cli, &board, "skew_out_of_range").is_empty());
+    assert_eq!(
+        drc_actuals(&kicad_cli, &board, "length_out_of_range"),
+        [0.0]
+    );
+
+    p.tool(
+        "create_netclass",
+        json!({"board": pcb, "name": "Timed", "tuning_profile": "T"}),
+    );
+    assert!(!drc_actuals(&kicad_cli, &board, "skew_out_of_range").is_empty());
+    let length = drc_actuals(&kicad_cli, &board, "length_out_of_range");
+    // 17.9333 mm of ARCS at 7 ps/mm.
+    assert!(
+        matches!(length[..], [ps] if (ps - 125.5).abs() < 0.5),
+        "{length:?}"
+    );
+}

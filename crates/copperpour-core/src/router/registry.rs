@@ -140,7 +140,7 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "pcb_rules",
-        description: "Board design rules, custom rules, layer constraints, solder mask settings, predefined track and via sizes, and netclasses",
+        description: "Board design rules, custom rules, layer constraints, solder mask settings, predefined track and via sizes, netclasses and tuning profiles",
         category: "pcb",
     },
     ToolsetMeta {

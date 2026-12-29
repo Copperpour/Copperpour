@@ -107,6 +107,12 @@ fn arguments_for(tool: &str) -> Value {
             "dry_run": false,
             "expected_plan_revision": "sha256:0",
         }),
+        "set_tuning_profile" => json!({
+            "name": "New", "type": "single",
+            "layers": [{ "layer": "F.Cu", "delay_ps_per_mm": 7.0 }]
+        }),
+        // A profile `project_for` adds.
+        "delete_tuning_profile" => json!({ "name": "USB" }),
         other => panic!("no arguments for {other}"),
     }
 }
@@ -125,7 +131,7 @@ async fn planned(handler: &McpHandler, tool: &str, board: &Path) -> Value {
 }
 
 /// The fixture project, holding what `tool`'s arguments act on: it has only
-/// `Default`, so `delete_netclass` is given a class to delete.
+/// `Default` and no tuning profile, so each delete is given one to delete.
 fn project_for(tool: &str) -> Project {
     let project = project();
     if tool == "delete_netclass" {
@@ -135,6 +141,20 @@ fn project_for(tool: &str) -> Project {
             .as_array_mut()
             .unwrap()
             .push(json!({ "name": "Power", "priority": 0 }));
+        std::fs::write(
+            &project.project_file,
+            serde_json::to_string_pretty(&settings).unwrap(),
+        )
+        .unwrap();
+    }
+    if tool == "delete_tuning_profile" {
+        let mut settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(&project.project_file).unwrap()).unwrap();
+        let saved: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/tuning_profiles_kicad10.kicad_pro"
+        ))
+        .unwrap();
+        settings["tuning_profiles"] = saved["tuning_profiles"].clone();
         std::fs::write(
             &project.project_file,
             serde_json::to_string_pretty(&settings).unwrap(),
@@ -194,6 +214,16 @@ async fn drc_exclusion_edits_refuse_while_kicad_holds_the_board() {
     assert_refused_while_kicad_holds_the_board("remove_drc_exclusion").await;
 }
 
+#[tokio::test]
+async fn set_tuning_profile_refuses_while_kicad_holds_the_board() {
+    assert_refused_while_kicad_holds_the_board("set_tuning_profile").await;
+}
+
+#[tokio::test]
+async fn delete_tuning_profile_refuses_while_kicad_holds_the_board() {
+    assert_refused_while_kicad_holds_the_board("delete_tuning_profile").await;
+}
+
 /// The control: a KiCad holding some other board does not own this project
 /// file, so each writer still writes, and the file says so.
 #[tokio::test]
@@ -211,6 +241,8 @@ async fn each_writer_still_writes_while_kicad_holds_a_different_board() {
         "create_netclass",
         "assign_net_to_class",
         "delete_netclass",
+        "set_tuning_profile",
+        "delete_tuning_profile",
     ] {
         let project = project_for(tool);
         let kicad = spawn_kicad_holding_boards(&[&other_board], |_| None);
@@ -245,6 +277,13 @@ async fn each_writer_still_writes_while_kicad_holds_a_different_board() {
                     .iter()
                     .any(|class| class["name"] == "Power")
             ),
+            "set_tuning_profile" | "delete_tuning_profile" => {
+                let profiles = &written["tuning_profiles"]["tuning_profiles_impedance_geometric"];
+                assert_eq!(
+                    profiles.as_array().unwrap().len(),
+                    usize::from(tool == "set_tuning_profile")
+                );
+            }
             _ => unreachable!(),
         }
     }
@@ -252,13 +291,15 @@ async fn each_writer_still_writes_while_kicad_holds_a_different_board() {
 
 /// Every tool that writes the board's project file, but for the two that edit
 /// DRC exclusions, which first need a KiCad 11 kicad-cli.
-const PROJECT_FILE_WRITERS: [&str; 6] = [
+const PROJECT_FILE_WRITERS: [&str; 8] = [
     "set_design_rules",
     "set_predefined_sizes",
     "create_netclass",
     "assign_net_to_class",
     "delete_netclass",
     "set_solder_mask_settings",
+    "set_tuning_profile",
+    "delete_tuning_profile",
 ];
 
 /// KiCad's project lock, where pcbnew, Eeschema and the project manager each
@@ -346,6 +387,16 @@ async fn drc_exclusion_edits_refuse_while_kicad_holds_the_project() {
 #[tokio::test]
 async fn set_solder_mask_settings_refuses_while_kicad_holds_the_project() {
     assert_refused_while_kicad_holds_the_project("set_solder_mask_settings").await;
+}
+
+#[tokio::test]
+async fn set_tuning_profile_refuses_while_kicad_holds_the_project() {
+    assert_refused_while_kicad_holds_the_project("set_tuning_profile").await;
+}
+
+#[tokio::test]
+async fn delete_tuning_profile_refuses_while_kicad_holds_the_project() {
+    assert_refused_while_kicad_holds_the_project("delete_tuning_profile").await;
 }
 
 /// The control: the same project with no lock and no KiCad is written by
