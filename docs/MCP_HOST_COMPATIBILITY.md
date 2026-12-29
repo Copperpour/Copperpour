@@ -166,6 +166,31 @@ transports. For the Vibe runs, logging proxies recorded the JSON-RPC messages.
   `Unknown tool ... Did you mean ...` until a `search` query matched the name. See
   [Troubleshooting](TROUBLESHOOTING.md#opencode-code-mode-rejects-a-newly-loaded-tool-as-unknown).
 
+## Context cost of the full list
+
+On `2026-07-28` the default is the full catalogue. The hosts below defer tool
+definitions, so listing every tool costs them far less than the roughly 134,000 tokens
+of a client that loads every definition up front. Each figure is the input tokens the
+host reported for a one-word reply over stdio.
+
+| Host | No Copperpour | Short list | Full list | Full list adds to short list |
+|---|---|---|---|---|
+| Claude Code 2.1.355 | Not measured | 17,270 (24 tools) | 23,332 (337 tools) | 6,062 |
+| Codex CLI 0.179.0 | Not measured | 14,174 (24 tools) | 14,174 (337 tools) | 0 |
+| Antigravity CLI 1.6.4 | 13,644 | 13,777 (24 tools) | 15,748 (347 tools) | 1,971 |
+
+- **Claude Code and Codex CLI**: one run each on macOS arm64, from
+  [issue #944](https://github.com/Copperpour/Copperpour/issues/944).
+- **Antigravity CLI**: mean of three runs on Fedora Linux 45, 2026-12-29, against
+  `copperpour 0.22.0+53e85de6` with the model `gemini-4-neon-low`. Runs of one setup
+  differed by at most 14 tokens. The short list is `startup_tools = []`. With the full
+  list, the model gave the required parameters of `add_schematic_component` after
+  reading its definition, and a `get_guidance` call succeeded.
+- **VS Code (Copilot harness)**: not measured.
+
+A host setting or model that turns tool search off brings the full cost back. Shorten
+the list with [`startup_tools`](CONFIGURATION.md#startup-tool-list) in that case.
+
 ## Not tested
 
 - **Cursor**: the Cursor app itself was not run, only Grok Build, which is
