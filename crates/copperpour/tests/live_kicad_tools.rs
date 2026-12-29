@@ -311,6 +311,20 @@ fn place_component_loads_real_library_geometry() {
     let edited: Value = serde_json::from_str(edited["content"][0]["text"].as_str().unwrap())
         .expect("edit_component did not return JSON");
     assert_eq!(edited["value"], "10k");
+    // A reference that names no footprint is the caller's mistake (#2022).
+    for absent in ["", "R899"] {
+        let refused = mcp.request(
+            "tools/call",
+            json!({
+                "name": "edit_component",
+                "arguments": { "board": board, "reference": absent, "value": "1k" }
+            }),
+        );
+        let text = refused["result"]["content"][0]["text"].as_str().unwrap();
+        let refused: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(refused["error"]["kind"], "invalid_argument", "{refused}");
+        assert_eq!(refused["error"]["field"], "reference", "{refused}");
+    }
 
     let array = mcp.tool(
         "place_component_array",

@@ -35,6 +35,8 @@ enum Kicad {
     IgnoresReference,
     /// Refuses the update and stores nothing.
     Refuses,
+    /// Times out on the update and stores nothing, which explains nothing.
+    TimesOut,
     /// Lists the footprint twice, as a board with a repeated reference.
     ListsTwice,
     MissingItemsResponse,
@@ -129,9 +131,16 @@ fn ok(message: Option<prost_types::Any>) -> kiapi::common::ApiResponse {
 }
 
 fn bad_request(error_message: String) -> kiapi::common::ApiResponse {
+    failed(kiapi::common::ApiStatusCode::AsBadRequest, error_message)
+}
+
+fn failed(
+    status: kiapi::common::ApiStatusCode,
+    error_message: String,
+) -> kiapi::common::ApiResponse {
     kiapi::common::ApiResponse {
         status: Some(kiapi::common::ApiResponseStatus {
-            status: kiapi::common::ApiStatusCode::AsBadRequest as i32,
+            status: status as i32,
             error_message,
         }),
         header: None,
@@ -245,6 +254,10 @@ fn spawn_many(
             if kicad == Kicad::Refuses {
                 return bad_request("mock refusal".to_string());
             }
+            if kicad == Kicad::TimesOut {
+                let status = kiapi::common::ApiStatusCode::AsTimeout;
+                return failed(status, "mock timeout".to_string());
+            }
             if kicad == Kicad::RefusesItemUpdate {
                 return ok(Some(pack_any(
                     &kiapi::common::commands::UpdateItemsResponse {
@@ -330,10 +343,25 @@ const EDIT_READS: [&str; 3] = ["GetOpenDocuments", "SaveDocumentToString", "GetI
 /// The commands a refused call without an edit sends.
 const NO_EDIT_READS: [&str; 2] = ["GetOpenDocuments", "GetItems"];
 
-fn assert_preflight(body: &serde_json::Value, reason: &str, sent: &Mutex<Sent>, commands: &[&str]) {
+/// The refusal of a `reference` that names no single footprint.
+fn bad_reference(reason: &str) -> serde_json::Value {
+    json!({ "kind": "invalid_argument", "field": "reference", "reason": reason })
+}
+
+fn blocked(reason: &str) -> serde_json::Value {
+    json!({ "kind": "plan_blocked", "operation": "edit_component", "reasons": [reason] })
+}
+
+fn assert_preflight(
+    body: &serde_json::Value,
+    error: fn(&str) -> serde_json::Value,
+    reason: &str,
+    sent: &Mutex<Sent>,
+    commands: &[&str],
+) {
     assert_eq!(sent.lock().unwrap().commands, commands);
     assert_eq!(body["message"], reason);
-    assert_eq!(body["error"]["kind"], "handler_error");
+    assert_eq!(body["error"], error(reason), "{body}");
     let recovery = &body["recovery"];
     assert_eq!(recovery["cause"], "preflight_refusal", "{body}");
     assert_eq!(recovery["mutation_outcome"], "none");
@@ -344,6 +372,7 @@ fn assert_preflight(body: &serde_json::Value, reason: &str, sent: &Mutex<Sent>, 
 
 fn assert_edit_preflight(
     result: &CallToolResult,
+    error: fn(&str) -> serde_json::Value,
     reason: &str,
     sent: &Mutex<Sent>,
     commands: &[&str],
@@ -351,6 +380,7 @@ fn assert_edit_preflight(
     assert!(result.is_error, "{}", text(result));
     assert_preflight(
         &serde_json::from_str(&text(result)).unwrap(),
+        error,
         reason,
         sent,
         commands,
@@ -615,22 +645,35 @@ async fn a_lock_kicad_did_not_keep_is_an_uncertain_outcome() {
     assert_eq!(sent.lock().unwrap().begins, 1);
 }
 
+/// The answer to a request KiCad refused with `status`: typed, with KiCad's
+/// reason, and with nothing applied.
+fn assert_kicad_refused(result: &CallToolResult, status: &str) {
+    assert!(result.is_error);
+    let body: serde_json::Value = serde_json::from_str(&text(result)).unwrap();
+    let message = body["message"].as_str().unwrap();
+    assert!(message.contains(status), "{body}");
+    assert_eq!(body["error"], blocked(message), "{body}");
+    assert_eq!(body["recovery"]["cause"], "kicad_api_rejection", "{body}");
+    assert_eq!(body["recovery"]["evidence"]["status"], status, "{body}");
+    assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
+    assert_eq!(body["recovery"]["retry_safe"], false, "{body}");
+}
+
+/// A fresh read proved the footprint unchanged. An answer that explains
+/// nothing is still reported as unexpected (#2022).
 #[tokio::test]
 async fn an_update_kicad_refused_is_an_error_not_an_uncertain_outcome() {
     let (result, _, _) = edit(c_0603(false), Kicad::Refuses, json!({ "dnp": true })).await;
-    assert!(result.is_error);
-    assert_ne!(
+    assert_kicad_refused(&result, "AS_BAD_REQUEST");
+    assert!(text(&result).contains("rejected"), "{}", text(&result));
+
+    let (result, _, _) = edit(c_0603(false), Kicad::TimesOut, json!({ "dnp": true })).await;
+    assert_eq!(
         crate::mcp::error::extract_error_kind(&result).as_deref(),
-        Some("mutation_outcome_uncertain"),
-        "a fresh read proved nothing changed: {}",
+        Some("handler_error"),
+        "{}",
         text(&result)
     );
-    assert!(text(&result).contains("rejected"), "{}", text(&result));
-    let body: serde_json::Value = serde_json::from_str(&text(&result)).unwrap();
-    assert_eq!(body["recovery"]["cause"], "kicad_api_rejection", "{body}");
-    assert_eq!(body["recovery"]["evidence"]["status"], "AS_BAD_REQUEST");
-    assert_eq!(body["recovery"]["mutation_outcome"], "unknown");
-    assert_eq!(body["recovery"]["retry_safe"], false);
 }
 
 #[tokio::test]
@@ -641,13 +684,7 @@ async fn an_item_request_rejection_is_from_kicad_not_copperpour() {
         json!({ "dnp": true }),
     )
     .await;
-    assert!(result.is_error);
-    let body: serde_json::Value = serde_json::from_str(&text(&result)).unwrap();
-    assert_eq!(body["recovery"]["cause"], "kicad_api_rejection", "{body}");
-    assert_eq!(
-        body["recovery"]["evidence"]["status"],
-        "IRS_DOCUMENT_NOT_FOUND"
-    );
+    assert_kicad_refused(&result, "IRS_DOCUMENT_NOT_FOUND");
     assert_eq!(sent.lock().unwrap().commands, EDIT_READS);
 }
 
@@ -659,10 +696,7 @@ async fn a_per_item_update_rejection_is_from_kicad_not_copperpour() {
         json!({ "dnp": true }),
     )
     .await;
-    assert!(result.is_error);
-    let body: serde_json::Value = serde_json::from_str(&text(&result)).unwrap();
-    assert_eq!(body["recovery"]["cause"], "kicad_api_rejection", "{body}");
-    assert_eq!(body["recovery"]["evidence"]["status"], "ISC_INVALID_DATA");
+    assert_kicad_refused(&result, "ISC_INVALID_DATA");
     assert_eq!(sent.lock().unwrap().updates.len(), 1);
 }
 
@@ -713,14 +747,16 @@ async fn a_missing_reference_is_refused_before_a_commit() {
         .unwrap();
     assert_eq!(result["isError"], true);
     let body = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_preflight(&body, "Footprint 'R99' not found", &sent, &EDIT_READS);
+    let reason = "Footprint 'R99' not found";
+    assert_preflight(&body, bad_reference, reason, &sent, &EDIT_READS);
     assert_eq!(std::fs::read(board).unwrap(), saved);
 }
 
 #[tokio::test]
 async fn a_missing_reference_is_reported_when_no_edit_is_requested() {
     let (result, sent, _) = edit(c_0603(false), Kicad::Keeps, json!({ "reference": "R99" })).await;
-    assert_edit_preflight(&result, "Footprint 'R99' not found", &sent, &NO_EDIT_READS);
+    let reason = "Footprint 'R99' not found";
+    assert_edit_preflight(&result, bad_reference, reason, &sent, &NO_EDIT_READS);
 }
 
 async fn assert_incomplete_footprint_inventory(kicad: Kicad) {
@@ -731,7 +767,7 @@ async fn assert_incomplete_footprint_inventory(kicad: Kicad) {
         reason.starts_with("Cannot read footprint inventory:"),
         "{body}"
     );
-    assert_edit_preflight(&result, reason, &sent, &EDIT_READS);
+    assert_edit_preflight(&result, blocked, reason, &sent, &EDIT_READS);
 }
 
 #[tokio::test]
@@ -796,6 +832,7 @@ async fn a_footprint_without_a_value_field_refuses_a_value_edit() {
     let (result, sent, reference) = edit(footprint, Kicad::Keeps, json!({ "value": "1u" })).await;
     assert_edit_preflight(
         &result,
+        blocked,
         &format!("Footprint '{reference}' has no editable value field"),
         &sent,
         &EDIT_READS,
@@ -809,6 +846,7 @@ async fn a_footprint_without_a_kiid_refuses_an_edit() {
     let (result, sent, reference) = edit(footprint, Kicad::Keeps, json!({ "dnp": true })).await;
     assert_edit_preflight(
         &result,
+        blocked,
         &format!("footprint '{reference}' has no KIID"),
         &sent,
         &EDIT_READS,
@@ -824,6 +862,7 @@ async fn assert_repeated_reference(arguments: serde_json::Value) {
     let (result, sent, reference) = edit(c_0603(false), Kicad::ListsTwice, arguments).await;
     assert_edit_preflight(
         &result,
+        bad_reference,
         &format!("Footprint reference '{reference}' is ambiguous: KiCad returned 2 matches"),
         &sent,
         commands,
@@ -1072,8 +1111,9 @@ async fn kiid_disambiguates_duplicate_board_only_references_through_served_dispa
 }
 
 /// The report behind #1881: one footprint with an empty reference anywhere on
-/// the board refused the edit of every other one. It no longer does, an empty
-/// `reference` alone picks nothing, and its KIID reaches it.
+/// the board refused the edit of every other one. It no longer does. An empty
+/// `reference` alone picks nothing and is the caller's mistake, not an issue
+/// to report (#2022), and the footprint's KIID reaches it.
 #[tokio::test]
 async fn an_unreferenced_footprint_does_not_block_edits_and_needs_its_kiid() {
     let temp = tempfile::tempdir().unwrap();
@@ -1090,6 +1130,7 @@ async fn an_unreferenced_footprint_does_not_block_edits_and_needs_its_kiid() {
     let mut config = context(server.address().to_string()).config;
     config.eager_toolsets = true;
     let handler = crate::test_handler(config).await.unwrap();
+    let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
     let call = async |mut arguments: serde_json::Value| {
         arguments["board"] = json!(board);
         let result = crate::test_support::served_call(&handler, "edit_component", arguments).await;
@@ -1110,9 +1151,12 @@ async fn an_unreferenced_footprint_does_not_block_edits_and_needs_its_kiid() {
     ] {
         let (is_error, body) = call(arguments).await;
         assert!(is_error, "{body}");
-        assert_eq!(body["message"], "Footprint '' not found", "{body}");
+        let reason = body["message"].as_str().unwrap();
+        assert!(reason.contains("pass kiid"), "{body}");
+        assert_eq!(body["error"], bad_reference(reason), "{body}");
         assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
     }
+    assert!(reporter.captured().is_empty());
     assert_eq!(sent.lock().unwrap().updates.len(), 1);
 
     let (is_error, body) =

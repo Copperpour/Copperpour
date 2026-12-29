@@ -1125,7 +1125,7 @@ pub(super) async fn handle_delete_component(
 /// The result for a failed live call of `tool`. A refusal Copperpour made is
 /// typed, naming `argument` when it is about a footprint; every other failure
 /// keeps the shared classification.
-fn typed_failure_result(
+pub(super) fn typed_failure_result(
     tool: &str,
     argument: &str,
     failure: copperpour_ipc::IpcFailure,

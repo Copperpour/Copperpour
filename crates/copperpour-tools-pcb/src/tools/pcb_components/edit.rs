@@ -1,5 +1,6 @@
 //! Component property, flag, lock, and reference editing (`edit_component`).
 
+use super::placement::typed_failure_result;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::{
     BoardBinding, ToolContext, get_path, require_str, with_bound_board_ipc_classified,
@@ -54,11 +55,8 @@ pub(super) async fn handle_edit_component(
     let live_reference = reference.clone();
     let live_kiid = kiid.clone();
     if edit.is_empty() {
-        let lookup = ipc!(ctx, args, |c, document| c.footprint_state_in(
-            document,
-            &live_reference,
-            live_kiid.as_deref()
-        ));
+        let lookup = ipc!(ctx, args, edit_failure_result, |c, document| c
+            .footprint_state_in(document, &live_reference, live_kiid.as_deref()));
         return Ok(match lookup {
             copperpour_ipc::IpcFootprintLookupOutcome::Found(state) => {
                 CallToolResult::json(&edit_component_body(&state, "unchanged", None, None))
@@ -83,7 +81,7 @@ pub(super) async fn handle_edit_component(
             ),
         });
     }
-    let outcome = ipc!(ctx, args, |c, document| {
+    let outcome = ipc!(ctx, args, edit_failure_result, |c, document| {
         match crate::tools::pcb_footprint_update::refuse_owned_groups(
             c,
             &document,
@@ -102,6 +100,39 @@ pub(super) async fn handle_edit_component(
         Err(refused) => return Ok(refused),
     };
     Ok(edit_component_result(outcome, &get_path(args, "board")?))
+}
+
+/// The result for a failed `edit_component`. A refusal Copperpour made is typed
+/// as the other footprint tools type it. One KiCad explained is `plan_blocked`
+/// with nothing applied: it came before the call's one write, or
+/// `edit_footprint_in` read the footprint back unchanged after it. Every other
+/// failure keeps the shared classification.
+fn edit_failure_result(failure: copperpour_ipc::IpcFailure) -> CallToolResult {
+    const TOOL: &str = "edit_component";
+    let message = match &failure {
+        // A status KiCad gave an item or an item request always explains itself.
+        copperpour_ipc::IpcFailure::Rejected {
+            message,
+            status: Some(status),
+        } if copperpour_ipc::client::is_explicit_refusal(status) || !status.starts_with("AS_") => {
+            message.clone()
+        }
+        _ => return typed_failure_result(TOOL, "reference", failure),
+    };
+    let recovery = crate::tools::ipc_recovery::for_refused_footprint_write(
+        &failure,
+        "KiCad refused the request, and the footprint is unchanged.".to_string(),
+        "Address KiCad's reason, or list the board's footprints again.",
+        "List the live board's footprints to see whether this one is still there.",
+    );
+    CallToolResult::error_kind_with_recovery(
+        crate::mcp::error::ToolErrorKind::PlanBlocked {
+            operation: TOOL.to_string(),
+            reasons: vec![message.clone()],
+        },
+        message,
+        recovery,
+    )
 }
 
 /// Sent with every footprint `edit_component` sent back to KiCad.
