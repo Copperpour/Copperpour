@@ -1047,6 +1047,7 @@ Replace the board's own Edge.Cuts shapes with contours of lines and arcs (`start
 The default dry run lists what would go and returns a `plan_revision`; apply takes it as `expected_plan_revision`.
 Refuses, before writing, a joint whose points differ, a line or arc of 0.001 mm or less, primitives that cross or touch other than at their shared joint, and any plan while a footprint's Edge.Cuts cannot be placed.
 One KiCad commit on a live board, else the saved file; read back either way.
+Arcs are written the way KiCad stores them, so `start` and `end` may read back swapped and `mid` may be the arc's halfway point.
 With no pending commit, a busy or not-ready live editor blocks the plan or write as `plan_blocked`.
 An unresolved commit can block the live write with `ipc_outcome_unknown`.
 
