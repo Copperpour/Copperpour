@@ -45,6 +45,7 @@ pub use lib_tables::{
     footprint_lib_nickname_for_dir, handle_register_footprint_library,
     handle_register_symbol_library, handle_unregister_footprint_library,
     handle_unregister_symbol_library, is_lib_id, new_design_block_library, resolve_footprint_path,
+    restore_downgraded_library_paths,
 };
 use lib_tables::{handle_list_footprint_libraries, handle_list_symbol_libraries};
 #[cfg(any(test, feature = "test-support"))]

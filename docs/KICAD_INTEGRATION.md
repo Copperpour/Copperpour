@@ -23,6 +23,7 @@ These features depend on the version:
 | `get_gerber_info`, `compare_gerbers`, and `render_gerber_png` | Refused (`unsupported_capability`) | Available (`--strict`; `compare_gerbers` uses `--no-align` by default) |
 | File comparison (`compare_kicad_files`) | Refused (`unsupported_capability`) | Available |
 | `import_design` | Boards only, without a project file | Boards and schematics, as one project |
+| `downgrade_design`, a copy that KiCad 10 or 9 opens | Refused | Available |
 
 The merge and split check follows the version that the server's
 [`kicad_cli`](CONFIGURATION.md#set-executable-paths) reports, not the version that saved
