@@ -36,9 +36,9 @@ Aim for 90 columns when adding or editing prose in Markdown files. The
 **Markdown prose wrap** CI check annotates added or edited lines as an advisory
 during the trial. It skips headings, tables, code blocks, standalone URLs,
 inline link destinations and code spans, the released migration history in
-`docs/API_MIGRATIONS.md`, and `tool-directory.md`, whose tool entries have one sentence
-per line. A long bare URL with prose can move to its own line.
-For a list item containing only a long URL, use Markdown autolink syntax
+`docs/API_MIGRATIONS.md` and `docs/api-migrations/archive/`, and `tool-directory.md`,
+whose tool entries have one sentence per line. A long bare URL with prose can move to its
+own line. For a list item containing only a long URL, use Markdown autolink syntax
 (`<https://example.com/...>`).
 
 Use rumdl 0.3.6 to check a file with the same policy as CI. The fix command can

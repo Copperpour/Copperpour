@@ -71,6 +71,8 @@ class TestMarkdownWrap(unittest.TestCase):
         self.write("directory.md/new.md", "Different short words.")
         (self.repo / "docs").mkdir()
         self.write("docs/API_MIGRATIONS.md", f"Released history. {LONG_PROSE}")
+        (self.repo / "docs/api-migrations/archive").mkdir(parents=True)
+        self.write("docs/api-migrations/archive/v0.20.0.md", f"Archived history. {LONG_PROSE}")
         self.write("tool-directory.md", f"Tool entry. {LONG_PROSE}")
         self.commit("head")
 

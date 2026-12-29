@@ -527,7 +527,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("calls.jsonl");
         // The backup name is a documented promise (DEV.md and
-        // docs/API_MIGRATIONS.md#callsjsonl-honors-copperpour_state_dir-and-rotates-at-10-mib-patch-release),
+        // docs/api-migrations/archive/v0.20.0.md#callsjsonl-honors-copperpour_state_dir-and-rotates-at-10-mib-patch-release),
         // so pin the literal instead of taking it from rotated_log_path().
         let backup = dir.path().join("calls.jsonl.1");
 
@@ -618,7 +618,7 @@ mod tests {
     #[test]
     fn default_max_log_bytes_is_the_documented_ten_mib() {
         // DEV.md and
-        // docs/API_MIGRATIONS.md#callsjsonl-honors-copperpour_state_dir-and-rotates-at-10-mib-patch-release
+        // docs/api-migrations/archive/v0.20.0.md#callsjsonl-honors-copperpour_state_dir-and-rotates-at-10-mib-patch-release
         // promise a 10 MiB rotation cap; restate the literal so changing the
         // constant fails here instead of silently drifting from the docs.
         assert_eq!(DEFAULT_MAX_LOG_BYTES, 10 * 1024 * 1024);

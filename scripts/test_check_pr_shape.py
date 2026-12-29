@@ -87,6 +87,12 @@ class MigrationNote(unittest.TestCase):
         deleted = "D\tdocs/api-migrations/old.md"
         self.assertEqual(len(problems(self.BODY, [TOOL, readme, deleted])), 1)
 
+    def test_archived_release_note_does_not_count(self):
+        added = "A\tdocs/api-migrations/archive/v0.20.0.md"
+        edited = "M\tdocs/api-migrations/archive/v0.20.0.md"
+        self.assertEqual(len(problems(self.BODY, [TOOL, added])), 1)
+        self.assertEqual(len(problems(self.BODY, [TOOL, edited])), 1)
+
     def test_stated_none_passes(self):
         body = self.BODY + "API migration: none — internal refactor\n"
         self.assertEqual(problems(body, [TOOL]), [])

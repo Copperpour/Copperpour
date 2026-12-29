@@ -77,6 +77,7 @@ def problems(body: str, name_status: list[str]) -> list[str]:
         for s, p in changed
         if s in ("A", "M")
         and p.startswith(NOTES_DIR)
+        and "/" not in p[len(NOTES_DIR):]
         and p.endswith(".md")
         and p != NOTES_DIR + "README.md"
     ]
