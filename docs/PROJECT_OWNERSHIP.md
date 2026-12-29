@@ -16,8 +16,9 @@ walking ancestors, so the same saved hierarchy remains discoverable.
 | No ancestor project candidate | Allow the loose schematic and keep its own directory as the library context. |
 | Candidates exist but no hierarchy contains the target | Return the existing structured `conflict`. |
 | A candidate root is missing, unreadable, malformed, or lacks its root UUID | Retain that candidate in the conflict evidence. |
-| Multiple hierarchies contain the target | Return `conflict`; never choose by directory enumeration order. |
-| A competing root or intermediate sheet cannot be inspected, or traversal reaches its depth limit | Return `conflict` even if another path to the target was found; incomplete observation does not prove uniqueness. |
+| Hierarchies of several projects in one folder contain the target | An edit within the sheet applies to all of them, as described in [Sheets shared by projects](#sheets-shared-by-projects). An operation on one project's hierarchy returns `conflict`. |
+| Hierarchies of projects in different folders contain the target | Return `conflict`; never choose by directory enumeration order. |
+| A competing root or intermediate sheet cannot be inspected, or traversal reaches its depth limit | Return `conflict` naming the project whose hierarchy could not be read, even if another path to the target was found; incomplete observation does not prove uniqueness. |
 | An ancestor directory cannot be enumerated | Return a `file_not_found` refusal naming that directory; do not report the schematic as projectless. |
 
 Conflict `error.paths` contains the schematic directory and every candidate root
@@ -61,6 +62,30 @@ separate entries, and the instance lists are always given in full — those are
 what a repair has to write back. Read it as prose, not as a parsed list: to
 enumerate every affected symbol, inspect the file.
 
+## Sheets shared by projects
+
+KiCad lets several projects in one folder place the same sheet file. Each project
+reads its own `(project ...)` record from every symbol
+([#2021](https://github.com/Copperpour/Copperpour/issues/2021)).
+
+- Placing a component, power symbol or template writes a record for every owning
+  project. A component's reference must be free in all of them. Power symbols are
+  numbered within each project.
+- The reply's `project` and `instance_paths` are the first project's, by root
+  schematic path. `shared_with` lists the others.
+- Editing, moving or rotating a symbol needs each project it records to be a proven
+  owner. A record of any other project returns `ambiguous_target`.
+- Every write is refused while KiCad has any owning project's root schematic open.
+- A table's `${R1:VALUE}` is stored as a KIID path only when it names the same symbol in
+  every project, because KiCad shows the KIID of a symbol a project lacks as unresolved.
+- A symbol placed in KiCad has no record of the other projects until they are opened
+  and saved. Writes that place symbols return `stale_target` until then.
+  `repair_instance_metadata` adds the missing records.
+- `annotate_schematic` with file scope takes `project` to choose whose records to
+  number, and reads that project's other sheets.
+- Adding, editing or deleting a sheet inside the shared one, moving objects between
+  sheets and renaming labels from it still return `conflict`.
+
 ## Hierarchy annotation
 
 `annotate_schematic` with `schematic_scope: "hierarchy"`
@@ -92,7 +117,8 @@ selects its library context.
 
 `repair_instance_metadata` drops a sheet's symbol instance records of
 projects no candidate defines, and paths of the owning project its sheet tree
-no longer gives the file, and adds the owning project's missing paths. A sheet
+no longer gives the file, and adds the owning project's missing paths. It does so
+for every project when several in one folder share the sheet. A sheet
 carrying a record of another candidate project is not repaired, and stays
 refused.
 

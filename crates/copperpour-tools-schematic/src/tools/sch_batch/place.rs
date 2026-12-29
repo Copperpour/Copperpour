@@ -184,7 +184,7 @@ pub async fn handle_batch_place_components<F: crate::tools::ContextFlavor>(
     let mut failures: Vec<Value> = Vec::new();
     let mut in_use = crate::tools::sch_annotate::DesignatorsInUse::new(
         &sch_path,
-        &context.project_name,
+        &context,
         "batch_place_components",
         "reference",
     );
@@ -265,8 +265,7 @@ pub async fn handle_batch_place_components<F: crate::tools::ContextFlavor>(
                 let reference = reference.map(|reference| Repeat::reference(reference, copy));
                 let placed = place_one_component(
                     &mut sch,
-                    &context.instance_paths,
-                    &context.project_name,
+                    &context,
                     lib_id,
                     x,
                     y,

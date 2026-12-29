@@ -75,7 +75,11 @@ pub(crate) fn style_source(
     let symbol = cse::Symbol::from_sexp(node)
         .map_err(|e| malformed_file_refusal(path, "Cannot read style_from", e.to_string()))?;
     let instances = symbol.instance_paths();
-    if instances.len() > 1 {
+    // One record in each project sharing the sheet is still one instance; the
+    // target's own check proved that those projects place it.
+    let projects: std::collections::BTreeSet<_> =
+        instances.iter().map(|(project, _)| project).collect();
+    if instances.len() > projects.len() {
         return Err(ComponentDeleteTargetError::Ambiguous {
             target: format!("style_from {reference} sheet instances"),
             candidates: instances

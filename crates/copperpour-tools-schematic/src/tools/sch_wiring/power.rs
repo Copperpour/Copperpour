@@ -50,16 +50,27 @@ pub(super) fn number_in_series(designator: &str, prefix: &str) -> Option<u32> {
 pub(super) struct PwrNumbering {
     /// The series numbered, such as `#PWR` or `#FLG`.
     prefix: String,
-    held: std::collections::HashSet<u32>,
-    /// The file's instance paths in eeschema's hierarchy order, as it numbers
-    /// its pages. The first is the instance whose designator eeschema saves
-    /// as the file's `Reference` property.
-    hierarchy_order: Vec<String>,
+    /// Each project that places the sheet, numbered on its own.
+    projects: Vec<ProjectNumbers>,
     /// The other sheet files read for their numbers, and those that could not
     /// be, whose numbers stayed invisible. Reported like `annotate_schematic`.
     consulted: Vec<String>,
     unreadable: Vec<String>,
 }
+
+/// One project's record paths, and the numbers it already holds.
+#[derive(Clone)]
+struct ProjectNumbers {
+    instances: crate::tools::ProjectInstances,
+    held: std::collections::HashSet<u32>,
+    /// The file's instance paths in eeschema's hierarchy order, as it numbers
+    /// its pages. The first is the instance whose designator eeschema saves
+    /// as the file's `Reference` property.
+    hierarchy_order: Vec<String>,
+}
+
+/// A project, the path at which it places the sheet, and the designator there.
+type InstanceRecord = (String, String, String);
 
 impl PwrNumbering {
     /// The series of `lib_id`, whose definition `sch` must already embed:
@@ -89,60 +100,31 @@ impl PwrNumbering {
             prefix => prefix,
         };
         let numbered = |designator: &str| number_in_series(designator, &prefix);
-        let mut held = std::collections::HashSet::new();
-        for symbol in &sch.symbols {
-            held.extend(symbol.reference().and_then(numbered));
-            for instance in symbol.instances() {
-                if instance.project.as_deref() == Some(context.project_name.as_str()) {
-                    held.extend(instance.reference.as_deref().and_then(numbered));
-                }
-            }
-        }
-        let mut hierarchy_order = Vec::new();
         let mut consulted = Vec::new();
         let mut unreadable = Vec::new();
-        if let Ok(Some(ownership)) = crate::tools::resolve_schematic_ownership(sch_path) {
-            for top_level in &ownership.top_level_sheets {
-                let (reserved, seen, missed) = crate::tools::sch_annotate::reserved_on_other_sheets(
-                    &top_level.schematic,
-                    sch_path,
-                    &context.project_name,
-                );
-                held.extend(reserved.get(&prefix).into_iter().flatten().copied());
-                consulted.extend(seen);
-                unreadable.extend(missed);
-            }
-            match crate::tools::sch_hierarchy::load_saved_hierarchy(&ownership.root_schematic) {
-                Ok(hierarchy) => {
-                    hierarchy_order = hierarchy
-                        .instances
-                        .iter()
-                        .filter(|instance| {
-                            crate::tools::same_schematic_document(
-                                &hierarchy.files[instance.file].path,
-                                sch_path,
-                            )
-                        })
-                        .map(|instance| instance.path.clone())
-                        .collect();
+        let projects = context
+            .projects()
+            .into_iter()
+            .enumerate()
+            .map(|(index, instances)| {
+                // `projects()` follows `owners`, which a loose sheet has none of.
+                let owner = context.owners.get(index);
+                let mut numbers = ProjectNumbers::on_sheet(sch, instances, numbered);
+                if let Some(owner) = owner {
+                    let (seen, missed) = numbers.read_project(owner, sch_path, &prefix);
+                    consulted.extend(seen);
+                    unreadable.extend(missed);
                 }
-                // Without the saved hierarchy there is no page order: the
-                // paths are numbered as given, and the file it stopped at is
-                // named.
-                Err(
-                    crate::tools::sch_hierarchy::SavedHierarchyError::Missing { path }
-                    | crate::tools::sch_hierarchy::SavedHierarchyError::Invalid { path, .. },
-                ) => unreadable.push(path.display().to_string()),
-            }
-            consulted.sort();
-            consulted.dedup();
-            unreadable.sort();
-            unreadable.dedup();
-        }
+                numbers
+            })
+            .collect();
+        consulted.sort();
+        consulted.dedup();
+        unreadable.sort();
+        unreadable.dedup();
         Self {
             prefix,
-            held,
-            hierarchy_order,
+            projects,
             consulted,
             unreadable,
         }
@@ -154,10 +136,103 @@ impl PwrNumbering {
         reply["other_sheets_unreadable"] = json!(self.unreadable);
     }
 
+    /// One number per instance path of each project, and the `Reference`
+    /// property eeschema would save for the file from the first project.
+    fn issue(&mut self) -> (String, Vec<InstanceRecord>) {
+        let mut property = None;
+        let mut records = Vec::new();
+        for project in &mut self.projects {
+            let (reference, issued) = project.issue(&self.prefix);
+            property.get_or_insert(reference);
+            let name = &project.instances.project_name;
+            records.extend(
+                issued
+                    .into_iter()
+                    .map(|(path, reference)| (name.clone(), path, reference)),
+            );
+        }
+        (property.unwrap_or_default(), records)
+    }
+}
+
+impl ProjectNumbers {
+    /// The numbers the project holds on the sheet itself: those of its own
+    /// instance records, or of the `Reference` property of a symbol it does not
+    /// record. The property of one it does may be another project's number.
+    fn on_sheet(
+        sch: &cse::Schematic,
+        instances: crate::tools::ProjectInstances,
+        numbered: impl Fn(&str) -> Option<u32>,
+    ) -> Self {
+        let mut held = std::collections::HashSet::new();
+        for symbol in &sch.symbols {
+            let mut recorded = false;
+            for instance in symbol.instances() {
+                if instance.project.as_deref() == Some(instances.project_name.as_str()) {
+                    recorded = true;
+                    held.extend(instance.reference.as_deref().and_then(&numbered));
+                }
+            }
+            if !recorded {
+                held.extend(symbol.reference().and_then(&numbered));
+            }
+        }
+        Self {
+            instances,
+            held,
+            hierarchy_order: Vec::new(),
+        }
+    }
+
+    /// Add the numbers of the project's other sheets, and read the page order.
+    /// Returns the sheet files read, and those that could not be.
+    fn read_project(
+        &mut self,
+        owner: &crate::tools::SchematicOwnership,
+        sch_path: &std::path::Path,
+        prefix: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let (mut consulted, mut unreadable) = (Vec::new(), Vec::new());
+        for top_level in &owner.top_level_sheets {
+            let (reserved, seen, missed) = crate::tools::sch_annotate::reserved_on_other_sheets(
+                &top_level.schematic,
+                sch_path,
+                &self.instances.project_name,
+            );
+            self.held
+                .extend(reserved.get(prefix).into_iter().flatten().copied());
+            consulted.extend(seen);
+            unreadable.extend(missed);
+        }
+        match crate::tools::sch_hierarchy::load_saved_hierarchy(&owner.root_schematic) {
+            Ok(hierarchy) => {
+                self.hierarchy_order = hierarchy
+                    .instances
+                    .iter()
+                    .filter(|instance| {
+                        crate::tools::same_schematic_document(
+                            &hierarchy.files[instance.file].path,
+                            sch_path,
+                        )
+                    })
+                    .map(|instance| instance.path.clone())
+                    .collect();
+            }
+            // Without the saved hierarchy there is no page order: the paths
+            // are numbered as given, and the file it stopped at is named.
+            Err(
+                crate::tools::sch_hierarchy::SavedHierarchyError::Missing { path }
+                | crate::tools::sch_hierarchy::SavedHierarchyError::Invalid { path, .. },
+            ) => unreadable.push(path.display().to_string()),
+        }
+        (consulted, unreadable)
+    }
+
     /// One number per instance path, each the lowest still free, in
     /// hierarchy order (a path the walk did not see follows, in the order
     /// given); and the `Reference` property eeschema would save for the file.
-    fn issue(&mut self, instance_paths: &[String]) -> (String, Vec<(String, String)>) {
+    fn issue(&mut self, prefix: &str) -> (String, Vec<(String, String)>) {
+        let instance_paths = &self.instances.instance_paths;
         let walked = self
             .hierarchy_order
             .iter()
@@ -173,7 +248,7 @@ impl PwrNumbering {
                 self.held.insert(number);
                 (
                     path.clone(),
-                    crate::tools::sch_annotate::format_designator(&self.prefix, number),
+                    crate::tools::sch_annotate::format_designator(prefix, number),
                 )
             })
             .collect();
@@ -507,7 +582,7 @@ pub(super) fn add_power_symbol_to(
     // Spelled by the rule `annotate_schematic` uses, which is eeschema's:
     // `#PWR01`, `#PWR010`, `#PWR0100`. `{:03}` put a second spelling of the
     // same number beside every eeschema-numbered symbol (#583).
-    let (pwr_ref, records) = numbering.issue(&context.instance_paths);
+    let (pwr_ref, records) = numbering.issue();
     let metadata = cse::library::symbol_metadata(sch, lib_id);
     let placement_fields = crate::tools::sch_components::PlacementFields::resolve(
         lib_id,
@@ -604,8 +679,8 @@ pub(super) fn add_power_symbol_to(
     // Instance entry, keyed to the root sheet UUID like eeschema writes it —
     // without a resolvable "/<root-uuid>" path KiCAD's netlister drops the
     // symbol from net formation.
-    for (instance_path, reference) in &records {
-        sym.set_instance_path(&context.project_name, instance_path, reference, 1);
+    for (project_name, instance_path, reference) in &records {
+        sym.set_instance_path(project_name, instance_path, reference, 1);
     }
 
     let uuid = sym.uuid.clone();
@@ -623,7 +698,7 @@ pub(super) fn add_power_symbol_to(
         &placement_fields,
         1,
     )
-    .with_instance_references(records.iter().map(|(_, reference)| reference.as_str()));
+    .with_instance_references(records.iter().map(|(.., reference)| reference.as_str()));
     sch.add_symbol(sym);
     (pwr_ref, uuid, placement)
 }

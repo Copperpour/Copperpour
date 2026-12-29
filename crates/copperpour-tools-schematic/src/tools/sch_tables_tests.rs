@@ -185,18 +185,21 @@ fn the_designs_symbols_are_named_as_eeschema_shows_them() {
     // In file order; a unit of the LM358 carries its unit letter.
     assert_eq!(
         symbol_references(&path).unwrap(),
-        [
+        [vec![
             (kiid(U1B), "U1B".to_owned()),
             (kiid(U1C), "U1C".to_owned()),
             (kiid(R1), "R1".to_owned()),
             (kiid(U1A), "U1A".to_owned()),
-        ]
+        ]]
     );
 }
 
 #[test]
 fn cross_references_are_converted_as_kicad_converts_them() {
-    let references = [(kiid(R1), "R1".to_owned()), (kiid(U1B), "U1B".to_owned())];
+    let references = vec![vec![
+        (kiid(R1), "R1".to_owned()),
+        (kiid(U1B), "U1B".to_owned()),
+    ]];
     let stored = format!("${{{}:VALUE}} and ${{{}:REFERENCE}}", kiid(R1), kiid(U1B));
     for (typed, kiids) in [
         ("${R1:VALUE} and ${U1B:REFERENCE}", stored.as_str()),
@@ -586,7 +589,7 @@ fn symbols_are_found_under_the_projects_root_uuid() {
         .to_owned();
     let root = "b7704a08-6d46-4716-b137-fec3fc7158cf";
     assert_ne!(own, root);
-    let references = symbol_references(&sheet).unwrap();
+    let references = symbol_references(&sheet).unwrap().concat();
     let named: Vec<&str> = references
         .iter()
         .map(|(_, reference)| reference.as_str())

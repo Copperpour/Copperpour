@@ -161,10 +161,16 @@ pub(crate) fn contact_instance_paths(
     schematic: &std::path::Path,
     tree: &copperpour_sexp::SexpNode,
 ) -> Option<Vec<String>> {
-    match crate::tools::resolve_schematic_ownership(schematic).ok()? {
-        Some(owner) => Some(owner.instance_paths),
-        None => tree.find_str("uuid").map(|uuid| vec![format!("/{uuid}")]),
+    let owners = crate::tools::resolve_schematic_owners(schematic).ok()?;
+    if owners.is_empty() {
+        return tree.find_str("uuid").map(|uuid| vec![format!("/{uuid}")]);
     }
+    Some(
+        owners
+            .into_iter()
+            .flat_map(|owner| owner.instance_paths)
+            .collect(),
+    )
 }
 
 pub(super) fn is_canonical_instance_path(path: &str) -> bool {

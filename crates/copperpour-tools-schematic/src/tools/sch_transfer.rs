@@ -1345,6 +1345,7 @@ fn validate_instances(
         instance_path: instance.into(),
         instance_paths: vec![instance.into()],
         is_child_sheet: is_child,
+        owners: Vec::new(),
     };
     super::validate_sheet_instance_state(path, &schematic, &context)
         .map_err(|error| anyhow::anyhow!("Stale hierarchy state: {error:?}"))

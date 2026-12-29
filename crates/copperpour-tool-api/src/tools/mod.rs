@@ -2564,7 +2564,8 @@ pub fn kicad_editor_lock<'e>(
 }
 
 /// The editor schematics whose KiCad lock also guards a write to `path`
-/// (#428). With several candidate projects, any of them may hold the sheet.
+/// (#428): each project proven to place the sheet, or every candidate when
+/// ownership is not proven.
 fn schematic_editor_owners(path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
     if path
         .extension()
@@ -2572,10 +2573,10 @@ fn schematic_editor_owners(path: &std::path::Path) -> Result<Vec<std::path::Path
     {
         return Ok(Vec::new());
     }
-    match resolve_schematic_ownership(path) {
-        Ok(ownership) => Ok(ownership
-            .map(|o| o.editor_schematic())
-            .into_iter()
+    match resolve_schematic_owners(path) {
+        Ok(owners) => Ok(owners
+            .iter()
+            .map(SchematicOwnership::editor_schematic)
             .collect()),
         Err(SchematicTargetError::ProjectConflict { .. }) => Ok(candidate_project_files(path)
             .map_err(|error| error.to_string())?
@@ -4853,6 +4854,70 @@ pub struct SheetInstanceContext {
     pub instance_paths: Vec<String>,
     /// Whether this sheet was reached from a root other than itself.
     pub is_child_sheet: bool,
+    /// Every project that places this file, none for a loose sheet and several
+    /// when projects of one folder share it (#2021). The fields above describe
+    /// the first. Each reads its own records from the file, so a new symbol
+    /// needs one for every project.
+    pub owners: Vec<SchematicOwnership>,
+}
+
+/// A project and every path at which it places a sheet file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ProjectInstances {
+    #[serde(rename = "project")]
+    pub project_name: String,
+    pub instance_paths: Vec<String>,
+}
+
+impl ProjectInstances {
+    /// Write `projects` to a tool's `reply`: the first as `project` and
+    /// `instance_paths`, and any others as `shared_with`.
+    pub fn report(projects: &[Self], reply: &mut serde_json::Value) {
+        let Some((first, others)) = projects.split_first() else {
+            return;
+        };
+        reply["project"] = serde_json::json!(first.project_name);
+        reply["instance_paths"] = serde_json::json!(first.instance_paths);
+        if !others.is_empty() {
+            reply["shared_with"] = serde_json::json!(others);
+        }
+    }
+}
+
+impl SheetInstanceContext {
+    /// Each project that places the sheet, with its paths; for a loose sheet,
+    /// the one it stands in for.
+    pub fn projects(&self) -> Vec<ProjectInstances> {
+        if self.owners.len() > 1 {
+            return self
+                .owners
+                .iter()
+                .map(SchematicOwnership::instances)
+                .collect();
+        }
+        vec![ProjectInstances {
+            project_name: self.project_name.clone(),
+            instance_paths: self.instance_paths.clone(),
+        }]
+    }
+
+    /// The `(project, path)` records every symbol of the sheet must hold,
+    /// sorted.
+    pub fn instances(&self) -> Vec<(String, String)> {
+        let mut instances: Vec<_> = self
+            .projects()
+            .into_iter()
+            .flat_map(|project| {
+                let name = project.project_name;
+                project
+                    .instance_paths
+                    .into_iter()
+                    .map(move |path| (name.clone(), path))
+            })
+            .collect();
+        instances.sort();
+        instances
+    }
 }
 
 /// One structurally proven project owner of a schematic file.
@@ -4878,6 +4943,19 @@ pub struct SchematicOwnership {
 }
 
 impl SchematicOwnership {
+    /// The name the project's records in a sheet carry.
+    pub fn project_name(&self) -> String {
+        project_name_for(&self.project_file)
+    }
+
+    /// The project with the paths at which it places the target.
+    pub fn instances(&self) -> ProjectInstances {
+        ProjectInstances {
+            project_name: self.project_name(),
+            instance_paths: self.instance_paths.clone(),
+        }
+    }
+
     /// The schematic eeschema opens for this project, and so the one it
     /// locks: it takes the project from that file's name (`OpenProjectFiles`).
     pub fn editor_schematic(&self) -> std::path::PathBuf {
@@ -5077,7 +5155,7 @@ pub fn top_level_instance_paths(
 
 /// Why [`resolve_schematic_ownership`] could not establish a single owning
 /// project when candidate projects exist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectConflictReason {
     /// Every candidate project hierarchy parsed cleanly, and none of them owns
     /// the target schematic (neither as a top-level sheet nor as a linked child).
@@ -5085,8 +5163,9 @@ pub enum ProjectConflictReason {
     /// More than one candidate project owns the target schematic.
     MultipleOwners,
     /// At least one candidate root or child sheet could not be read or parsed,
-    /// so ownership could not be established.
-    IncompleteHierarchy,
+    /// so ownership could not be established. `projects` are the project files
+    /// of those hierarchies.
+    IncompleteHierarchy { projects: Vec<std::path::PathBuf> },
 }
 
 /// Candidate projects exist, but unique schematic ownership is not proven.
@@ -5134,18 +5213,38 @@ impl std::fmt::Display for SchematicTargetError {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Self::ProjectConflict { target, roots, .. } => write!(
+            Self::ProjectConflict {
+                target,
+                roots,
+                reason,
+            } => write!(
                 formatter,
                 "Cannot establish unique project ownership for schematic '{}' in '{}'. \
-                 Candidate root schematics: {}. Restore the saved sheet hierarchy or \
-                 separate the independent document from unrelated projects before retrying.",
+                 Candidate root schematics: {}. {}",
                 target.display(),
                 copperpour_sexp::writer::parent_directory(target).display(),
                 roots
                     .iter()
                     .map(|root| root.display().to_string())
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", "),
+                match reason {
+                    ProjectConflictReason::IncompleteHierarchy { projects } => format!(
+                        "The sheet hierarchy of {} could not be read completely. Restore the \
+                         saved sheet hierarchy or separate the independent document from \
+                         unrelated projects before retrying.",
+                        projects
+                            .iter()
+                            .map(|project| format!("'{}'", project.display()))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    _ => "More than one project places it, and this operation needs a single one. \
+                          Where the operation covers a whole project, call it on that project's \
+                          root schematic; otherwise give one project its own copy of the sheet in \
+                          a separate folder before retrying."
+                        .to_string(),
+                }
             ),
             Self::StaleTarget { target, reason } => {
                 write!(
@@ -5350,21 +5449,57 @@ pub fn resolve_schematic_ownership_with(
     load: LoadHierarchySheet<'_>,
     preserve_placements: bool,
 ) -> Result<Option<SchematicOwnership>, SchematicTargetError> {
+    Ok(proven_owners(target, current_dir, load, preserve_placements, true)?.pop())
+}
+
+/// Every project that owns `target`, ordered by root schematic: none for a
+/// loose schematic, one as [`resolve_schematic_ownership`] resolves it, and
+/// several when projects in one folder place the same sheet file, which KiCad
+/// supports through a record per project (#2021). For an edit that holds in
+/// each of them. Everything else that function refuses is refused here too,
+/// owners in different folders included: those need not share library tables.
+pub fn resolve_schematic_owners(
+    target: &std::path::Path,
+) -> Result<Vec<SchematicOwnership>, SchematicTargetError> {
+    resolve_schematic_owners_from(target, std::env::current_dir)
+}
+
+/// [`resolve_schematic_owners`], with a relative `target` scanned from
+/// `current_dir()`.
+pub fn resolve_schematic_owners_from(
+    target: &std::path::Path,
+    current_dir: impl FnOnce() -> std::io::Result<std::path::PathBuf>,
+) -> Result<Vec<SchematicOwnership>, SchematicTargetError> {
+    let load = |path: &std::path::Path| copperpour_schematic_editor::Schematic::load(path).ok();
+    proven_owners(target, current_dir, &load, false, false)
+}
+
+/// The proven owners of `target`: at most one with `single_owner`, otherwise
+/// several only within one folder.
+fn proven_owners(
+    target: &std::path::Path,
+    current_dir: impl FnOnce() -> std::io::Result<std::path::PathBuf>,
+    load: LoadHierarchySheet<'_>,
+    preserve_placements: bool,
+    single_owner: bool,
+) -> Result<Vec<SchematicOwnership>, SchematicTargetError> {
     let project_files = candidate_project_files_from(target, current_dir)?;
 
     let mut roots = Vec::new();
     let mut owners = Vec::new();
-    let mut complete = true;
+    let mut unread = Vec::new();
     for project_file in project_files {
         let listed = listed_top_level_sheets(&project_file);
         roots.extend(listed.iter().map(|(schematic, _)| schematic.clone()));
         let Some(top_level_sheets) = key_top_level_sheets_with(listed, None, load) else {
-            complete = false;
+            unread.push(project_file);
             continue;
         };
 
         let found = paths_under_each(&top_level_sheets, target, None, load, preserve_placements);
-        complete &= found.iter().all(Option::is_some);
+        if found.iter().any(Option::is_none) {
+            unread.push(project_file.clone());
+        }
         let places = |index: &usize| {
             found[*index]
                 .as_ref()
@@ -5393,11 +5528,15 @@ pub fn resolve_schematic_ownership_with(
     }
 
     owners.sort_by(|left, right| left.root_schematic.cmp(&right.root_schematic));
-    if !roots.is_empty() && (owners.len() != 1 || !complete) {
-        let reason = if owners.len() > 1 {
+    let one_folder = owners
+        .windows(2)
+        .all(|pair| pair[0].project_file.parent() == pair[1].project_file.parent());
+    let too_many = owners.len() > 1 && (single_owner || !one_folder);
+    if !roots.is_empty() && (owners.is_empty() || too_many || !unread.is_empty()) {
+        let reason = if too_many {
             ProjectConflictReason::MultipleOwners
-        } else if !complete {
-            ProjectConflictReason::IncompleteHierarchy
+        } else if !unread.is_empty() {
+            ProjectConflictReason::IncompleteHierarchy { projects: unread }
         } else {
             ProjectConflictReason::Unlinked
         };
@@ -5407,7 +5546,7 @@ pub fn resolve_schematic_ownership_with(
             reason,
         });
     }
-    Ok(owners.pop())
+    Ok(owners)
 }
 
 /// Every `.kicad_pro` in `target`'s directory and each directory above it:
@@ -5590,19 +5729,18 @@ pub fn extension_is(path: &std::path::Path, expected: &str) -> bool {
 /// Resolve `sch_path`'s place in its project.
 ///
 /// Falls back to treating the file as its own root only when no candidate
-/// project exists. Unproven or ambiguous ownership is a structured conflict.
+/// project exists. A sheet several projects of one folder place belongs to all
+/// of them; other unproven or ambiguous ownership is a structured conflict.
 pub fn sheet_instance_context(
     sch_path: &std::path::Path,
     sch: &mut copperpour_schematic_editor::Schematic,
 ) -> Result<SheetInstanceContext, SchematicTargetError> {
     let own_root = ensure_root_uuid(sch);
-    let ownership = resolve_schematic_ownership(sch_path)?;
-    Ok(instance_context_from_ownership(
-        sch_path, &own_root, ownership,
-    ))
+    let owners = resolve_schematic_owners(sch_path)?;
+    Ok(instance_context_from_owners(sch_path, &own_root, owners))
 }
 
-/// Same ownership rules as the edit path, without creating cooperative
+/// The one project's ownership rules, without creating cooperative
 /// lockfiles. The requested document is the same snapshot the caller analyses.
 pub fn saved_sheet_instance_context(
     path: &std::path::Path,
@@ -5621,38 +5759,31 @@ pub fn saved_sheet_instance_context(
         },
         true,
     )?;
-    Ok(instance_context_from_ownership(path, own_root, ownership))
+    let owners = ownership.into_iter().collect();
+    Ok(instance_context_from_owners(path, own_root, owners))
 }
 
-fn instance_context_from_ownership(
+fn instance_context_from_owners(
     sch_path: &std::path::Path,
     own_root: &str,
-    ownership: Option<SchematicOwnership>,
+    owners: Vec<SchematicOwnership>,
 ) -> SheetInstanceContext {
-    let standalone = SheetInstanceContext {
-        project_name: project_name_for(sch_path),
-        instance_path: format!("/{own_root}"),
-        instance_paths: vec![format!("/{own_root}")],
-        is_child_sheet: false,
+    let own_path = format!("/{own_root}");
+    let Some(first) = owners.first() else {
+        return SheetInstanceContext {
+            project_name: project_name_for(sch_path),
+            instance_path: own_path.clone(),
+            instance_paths: vec![own_path],
+            is_child_sheet: false,
+            owners,
+        };
     };
-    let Some(ownership) = ownership else {
-        return standalone;
-    };
-    let instance_path = ownership
-        .instance_paths
-        .first()
-        .cloned()
-        .unwrap_or_else(|| standalone.instance_path.clone());
     SheetInstanceContext {
-        project_name: ownership
-            .project_file
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_string(),
-        instance_path,
-        instance_paths: ownership.instance_paths,
-        is_child_sheet: !same_schematic_document(&ownership.root_schematic, sch_path),
+        project_name: first.project_name(),
+        instance_path: first.instance_paths.first().cloned().unwrap_or(own_path),
+        instance_paths: first.instance_paths.clone(),
+        is_child_sheet: !same_schematic_document(&first.root_schematic, sch_path),
+        owners,
     }
 }
 
@@ -5707,12 +5838,7 @@ pub fn validate_sheet_instance_state(
     schematic: &copperpour_schematic_editor::Schematic,
     context: &SheetInstanceContext,
 ) -> Result<(), SchematicTargetError> {
-    let mut expected = context
-        .instance_paths
-        .iter()
-        .map(|path| (context.project_name.clone(), path.clone()))
-        .collect::<Vec<_>>();
-    expected.sort();
+    let expected = context.instances();
 
     // Never sampled. An instance list has one entry per placement of the sheet
     // in the hierarchy, not one per symbol, so it is not what grew with the
@@ -5818,10 +5944,15 @@ pub fn validate_sheet_instance_state(
     Err(SchematicTargetError::StaleTarget {
         target: sch_path.to_path_buf(),
         reason: format!(
-            "placed-symbol instance metadata disagrees with project '{}': \
+            "placed-symbol instance metadata disagrees with project {}: \
              {stale_count} of {} placed symbols are stale; every symbol must record \
              exactly [{}]; {diagnoses}",
-            context.project_name,
+            context
+                .projects()
+                .iter()
+                .map(|project| format!("'{}'", project.project_name))
+                .collect::<Vec<_>>()
+                .join(" and "),
             schematic.symbols.len(),
             format_paths(&expected)
         ),

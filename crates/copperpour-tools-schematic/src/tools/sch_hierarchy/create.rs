@@ -217,14 +217,18 @@ fn ownership_report(
         }
         Err(
             ref error @ crate::tools::SchematicTargetError::ProjectConflict {
-                ref roots, reason, ..
+                ref roots,
+                ref reason,
+                ..
             },
         ) => {
             let candidate_roots: Vec<String> =
                 roots.iter().map(|r| r.display().to_string()).collect();
             let reason_str = match reason {
                 crate::tools::ProjectConflictReason::MultipleOwners => "multiple_owners",
-                crate::tools::ProjectConflictReason::IncompleteHierarchy => "incomplete_hierarchy",
+                crate::tools::ProjectConflictReason::IncompleteHierarchy { .. } => {
+                    "incomplete_hierarchy"
+                }
                 crate::tools::ProjectConflictReason::Unlinked => "unlinked",
             };
             json!({

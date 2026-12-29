@@ -31,6 +31,8 @@ mod sch_placement_check;
 mod sch_project_text;
 pub mod sch_readability;
 mod sch_shapes;
+#[cfg(test)]
+mod sch_shared_sheet_tests;
 mod sch_split_plan;
 #[cfg(test)]
 mod sch_split_plan_tests;

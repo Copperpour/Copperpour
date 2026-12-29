@@ -1091,7 +1091,7 @@ fn snapshot_symbol_nets(
 /// (`eeschema/schematic_settings.cpp`). KiCad's defaults, no separator and
 /// `A`, stand for a key the project leaves out or sets out of range, and for a
 /// sheet no project owns.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct UnitNotation {
     separator: u32,
     first_id: u32,
@@ -1107,17 +1107,22 @@ impl Default for UnitNotation {
 }
 
 impl UnitNotation {
-    /// The notation of the project that owns `schematic`.
+    /// The notation of the project that owns `schematic`, or the one all
+    /// projects sharing it agree on.
     pub(crate) fn for_schematic(schematic: &std::path::Path) -> Self {
         Self::project_notation(schematic).unwrap_or_default()
     }
 
     pub(crate) fn project_notation(schematic: &std::path::Path) -> Option<Self> {
-        let text = crate::tools::resolve_schematic_ownership(schematic)
-            .ok()
-            .flatten()
-            .and_then(|ownership| std::fs::read_to_string(ownership.project_file).ok())?;
-        Self::from_project_source(&text)
+        let owners = crate::tools::resolve_schematic_owners(schematic).ok()?;
+        let mut notations = owners.iter().map(Self::of_project);
+        let first = notations.next()??;
+        notations.all(|other| other == Some(first)).then_some(first)
+    }
+
+    /// The notation of one project, or `None` when its file cannot be read.
+    pub(crate) fn of_project(owner: &crate::tools::SchematicOwnership) -> Option<Self> {
+        Self::from_project_source(&std::fs::read_to_string(&owner.project_file).ok()?)
     }
 
     /// The notation a project file's text gives, or `None` when it is not JSON.

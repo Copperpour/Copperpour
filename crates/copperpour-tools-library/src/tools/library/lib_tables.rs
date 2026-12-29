@@ -106,8 +106,9 @@ pub fn searched_libraries(
 ///
 /// A library table sitting beside `file` is the most specific answer. An
 /// ancestor project is accepted only when its parsed root schematic reaches
-/// this file. Unproven or multiple owners produce the existing structured
-/// conflict, naming the schematic directory and all candidate roots (#189).
+/// this file; several in one folder share its tables. Unproven owners, or
+/// owners in different folders, produce the existing structured conflict,
+/// naming the schematic directory and all candidate roots (#189).
 pub fn project_root_for(
     file: &Path,
 ) -> Result<Option<PathBuf>, crate::tools::SchematicTargetError> {
@@ -127,7 +128,8 @@ pub fn project_root_for_from(
         return Ok(Some(start.to_path_buf()));
     }
     Ok(
-        crate::tools::resolve_schematic_ownership_from(file, current_dir)?
+        crate::tools::resolve_schematic_owners_from(file, current_dir)?
+            .first()
             .and_then(|ownership| ownership.project_file.parent().map(Path::to_path_buf))
             .or_else(|| Some(start.to_path_buf())),
     )

@@ -364,7 +364,7 @@ impl SchematicCommand {
         paths: &[String],
         label: impl Into<String>,
     ) -> Result<Option<Self>, SexpError> {
-        Self::repair_symbol_instances(source, project_name, paths, &[], label)
+        Self::repair_symbol_instances(source, &[(project_name, paths)], &[], label)
     }
 
     /// Remove every instance record `project_name` holds on a placed symbol,
@@ -388,10 +388,10 @@ impl SchematicCommand {
         })
     }
 
-    /// Make every placed symbol record exactly `paths` under `project_name`,
-    /// as [`Self::set_symbol_instance_paths`] does, and remove the instances
-    /// of every project `dropped` names, its whole `(project …)` block. A
-    /// path added that a dropped project records takes that record's
+    /// Make every placed symbol record exactly its paths under the name of each
+    /// of `owners`, as [`Self::set_symbol_instance_paths`] does, and remove the
+    /// instances of every project `dropped` names, its whole `(project …)`
+    /// block. A path added that a dropped project records takes that record's
     /// reference and unit: eeschema reads a record at a symbol's path as its
     /// instance whatever project it names (`SCH_SYMBOL::GetInstance`) and
     /// saves it under its own project's name. Any other path takes the
@@ -399,31 +399,32 @@ impl SchematicCommand {
     ///
     /// # Errors
     ///
-    /// As [`Self::set_symbol_instance_paths`], and when `dropped` names
-    /// `project_name`, whose records `paths` alone decides.
+    /// As [`Self::set_symbol_instance_paths`], for each owner, and when
+    /// `dropped` names an owner, whose records its paths alone decide.
     pub fn repair_symbol_instances(
         source: &str,
-        project_name: &str,
-        paths: &[String],
+        owners: &[(&str, &[String])],
         dropped: &[String],
         label: impl Into<String>,
     ) -> Result<Option<Self>, SexpError> {
-        if paths.is_empty() {
-            return Err(SexpError::InvalidValue(
-                "a symbol instance set needs at least one path".to_owned(),
-            ));
+        let mut wanted = Vec::with_capacity(owners.len());
+        for &(project_name, paths) in owners {
+            if paths.is_empty() {
+                return Err(SexpError::InvalidValue(
+                    "a symbol instance set needs at least one path".to_owned(),
+                ));
+            }
+            if dropped.iter().any(|project| project == project_name) {
+                return Err(SexpError::InvalidValue(format!(
+                    "project '{project_name}' keeps exactly its wanted paths; it is not dropped"
+                )));
+            }
+            let mut paths = paths.to_vec();
+            paths.sort();
+            paths.dedup();
+            wanted.push((project_name, paths));
         }
-        if dropped.iter().any(|project| project == project_name) {
-            return Err(SexpError::InvalidValue(format!(
-                "project '{project_name}' keeps exactly its wanted paths; it is not dropped"
-            )));
-        }
-        let mut wanted = paths.to_vec();
-        wanted.sort();
-        wanted.dedup();
         Self::patch_placed_symbols(source, label, |symbol, node, reference, unit| {
-            let mut recorded = symbol_instance_paths(node, project_name);
-            recorded.sort();
             let dropped_projects: Vec<&SexpNode> = node
                 .find("instances")
                 .map(|instances| instances.find_all("project"))
@@ -436,7 +437,12 @@ impl SchematicCommand {
                         .is_some_and(|name| dropped.iter().any(|drop| drop == name))
                 })
                 .collect();
-            if recorded == wanted && dropped_projects.is_empty() {
+            let recorded = wanted.iter().all(|(project_name, paths)| {
+                let mut recorded = symbol_instance_paths(node, project_name);
+                recorded.sort();
+                recorded == *paths
+            });
+            if recorded && dropped_projects.is_empty() {
                 return Ok(None);
             }
             // Each dropped record's path, reference and unit.
@@ -450,18 +456,26 @@ impl SchematicCommand {
                     Some((path, reference, unit))
                 })
                 .collect();
-            let symbol = remove_instance_projects(symbol, dropped)?;
-            let (mut replacement, kept) =
-                remove_symbol_instance_paths(&symbol, project_name, &wanted)?;
-            for path in wanted.iter().filter(|path| !kept.contains(path)) {
-                let (reference, unit) = carried
-                    .iter()
-                    .find(|(at, _, _)| at == path)
-                    .map_or((reference, unit), |(_, reference, unit)| {
-                        (*reference, *unit)
-                    });
-                replacement =
-                    insert_symbol_instance_path(&replacement, project_name, path, reference, unit)?;
+            let mut replacement = remove_instance_projects(symbol, dropped)?;
+            for (project_name, paths) in &wanted {
+                let (trimmed, kept) =
+                    remove_symbol_instance_paths(&replacement, project_name, paths)?;
+                replacement = trimmed;
+                for path in paths.iter().filter(|path| !kept.contains(path)) {
+                    let (reference, unit) = carried
+                        .iter()
+                        .find(|(at, _, _)| at == path)
+                        .map_or((reference, unit), |(_, reference, unit)| {
+                            (*reference, *unit)
+                        });
+                    replacement = insert_symbol_instance_path(
+                        &replacement,
+                        project_name,
+                        path,
+                        reference,
+                        unit,
+                    )?;
+                }
             }
             Ok(Some(replacement))
         })
@@ -1916,10 +1930,14 @@ mod tests {
             "/0283ae14-46d1-4035-9465-08c9d058cabd/df588be5-ee17-47a5-bff4-d80bef7e7401".to_owned(),
         ];
         let dropped = [String::new(), "other".to_owned()];
-        let command =
-            SchematicCommand::repair_symbol_instances(source, "owner", &owner, &dropped, "Repair")
-                .expect("repair prepares")
-                .expect("the symbols need repairing");
+        let command = SchematicCommand::repair_symbol_instances(
+            source,
+            &[("owner", &owner)],
+            &dropped,
+            "Repair",
+        )
+        .expect("repair prepares")
+        .expect("the symbols need repairing");
         let (patched, _) =
             prepare_command(Path::new("leaf.kicad_sch"), source, &command).expect("applies");
 
@@ -1938,7 +1956,10 @@ mod tests {
         assert_eq!(patched, expected);
         assert!(
             SchematicCommand::repair_symbol_instances(
-                &patched, "owner", &owner, &dropped, "Repair"
+                &patched,
+                &[("owner", &owner)],
+                &dropped,
+                "Repair"
             )
             .expect("idempotence check succeeds")
             .is_none()
@@ -1946,8 +1967,7 @@ mod tests {
         assert!(
             SchematicCommand::repair_symbol_instances(
                 source,
-                "owner",
-                &owner,
+                &[("owner", &owner)],
                 &["owner".to_owned()],
                 "Repair"
             )
@@ -1969,8 +1989,7 @@ mod tests {
         ];
         let command = SchematicCommand::repair_symbol_instances(
             source,
-            "new",
-            &paths,
+            &[("new", &paths)],
             &["old".to_owned()],
             "Repair",
         )

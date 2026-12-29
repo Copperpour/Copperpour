@@ -1055,15 +1055,31 @@ fn select_project(
     }
     // Ownership is consulted even for an explicit project: it is what makes
     // the other sheets' numbers visible.
-    let owner = match crate::tools::resolve_schematic_ownership(path) {
-        Ok(owner) => owner,
+    let mut owners = match crate::tools::resolve_schematic_owners(path) {
+        Ok(owners) => owners,
         Err(error) if requested.is_some() => {
             info!(target: "copperpour_core::tools::sch_annotate", "[annotate] project ownership not proven ({error}); only this file's numbers are reserved");
-            None
+            Vec::new()
         }
         Err(error) => {
             return Err(refuse(format!("project ownership is not proven: {error}")));
         }
+    };
+    let owner = if owners.len() > 1 {
+        let Some(requested) = requested else {
+            return Err(refuse(format!(
+                "projects {:?} all place this sheet",
+                owners
+                    .iter()
+                    .map(|owner| owner.project_name())
+                    .collect::<Vec<_>>()
+            )));
+        };
+        owners
+            .into_iter()
+            .find(|owner| owner.project_name() == requested)
+    } else {
+        owners.pop()
     };
     // The numbers kept free are those of one top-level sheet's hierarchy, so
     // this refuses as the hierarchy scope does.
@@ -1210,10 +1226,13 @@ fn placements_on_other_sheets(
 /// placements holding it are one package by [`package_identity`], the rule by
 /// which this annotator keeps a designator. The other sheets are read once, at
 /// the first numbered designator a call places, as `add_power_symbol` reads
-/// them for its numbers; a sheet no project owns is checked against itself.
+/// them for its numbers; a sheet no project owns is checked against itself,
+/// and one several projects place against each of them.
 pub struct DesignatorsInUse {
     schematic: std::path::PathBuf,
-    project: String,
+    projects: Vec<String>,
+    /// The top-level sheets of those projects.
+    roots: Vec<std::path::PathBuf>,
     operation: &'static str,
     /// The argument that named the designator, which a refusal names.
     argument: &'static str,
@@ -1224,13 +1243,23 @@ pub struct DesignatorsInUse {
 impl DesignatorsInUse {
     pub fn new(
         schematic: &Path,
-        project: &str,
+        context: &crate::tools::SheetInstanceContext,
         operation: &'static str,
         argument: &'static str,
     ) -> Self {
         Self {
             schematic: schematic.to_path_buf(),
-            project: project.to_string(),
+            projects: context
+                .projects()
+                .into_iter()
+                .map(|project| project.project_name)
+                .collect(),
+            roots: context
+                .owners
+                .iter()
+                .flat_map(|owner| &owner.top_level_sheets)
+                .map(|top_level| top_level.schematic.clone())
+                .collect(),
             operation,
             argument,
             other_sheets: None,
@@ -1256,21 +1285,11 @@ impl DesignatorsInUse {
         let tree = parse_sexp(&sheet.to_source())
             .map_err(|error| self.designator_read_refusal(error.to_string()))?;
         let own = placed_symbols(&tree).map_err(|error| self.designator_read_refusal(error))?;
-        let (others, _) =
-            self.other_sheets.get_or_insert_with(
-                || match crate::tools::resolve_schematic_ownership(&self.schematic) {
-                    Ok(Some(ownership)) => {
-                        let roots = ownership
-                            .top_level_sheets
-                            .iter()
-                            .map(|top_level| top_level.schematic.clone());
-                        let (placements, _, unreadable) =
-                            placements_on_other_sheets(roots, &self.schematic);
-                        (placements, unreadable)
-                    }
-                    _ => (Vec::new(), Vec::new()),
-                },
-            );
+        let (others, _) = self.other_sheets.get_or_insert_with(|| {
+            let roots = self.roots.iter().cloned();
+            let (placements, _, unreadable) = placements_on_other_sheets(roots, &self.schematic);
+            (placements, unreadable)
+        });
         let file = self.schematic.display().to_string();
         // A placement holds the designator once, however many of its instance
         // records carry it: on a sheet placed more than once each does.
@@ -1279,10 +1298,9 @@ impl DesignatorsInUse {
             .map(|symbol| (file.as_str(), symbol))
             .chain(others.iter().map(|(file, symbol)| (file.as_str(), symbol)))
             .filter(|(_, symbol)| {
-                symbol
-                    .paths
-                    .iter()
-                    .any(|entry| entry.project == self.project && entry.reference == reference)
+                symbol.paths.iter().any(|entry| {
+                    self.projects.contains(&entry.project) && entry.reference == reference
+                })
             })
             .collect();
         if holders.is_empty() {
