@@ -22,9 +22,10 @@
 //!
 //! `apply_copper` plans tracks, arcs and vias that are not on the board yet (#1699):
 //! [`check_planned`] tests each against the same pad outlines of other nets on
-//! its layers, and against the vias, tracks and arcs of other nets. Again only
-//! contact counts: not clearance, holes, zones or rule areas, and the items of
-//! one batch are not tested against each other.
+//! its layers, and against the vias, tracks and arcs of other nets, less those
+//! the same commit removes. Again only contact counts: not clearance, holes,
+//! zones or rule areas, and the items of one batch are not tested against each
+//! other.
 
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
@@ -1155,15 +1156,16 @@ pub(crate) fn planned_contacts(planned: &[PlannedCopper]) -> Vec<String> {
 
 /// Test `planned` against the board KiCad holds: each item against the pads
 /// of other nets on its layers, with KiCad's own outlines, and against the
-/// vias, tracks and arcs of other nets. Reads only. A check that cannot
-/// complete is Copperpour's `check_incomplete` refusal, but KiCad turning a
-/// read away as busy keeps its retry guidance.
+/// vias, tracks and arcs of other nets, less those in `ignored`. Reads only. A
+/// check that cannot complete is Copperpour's `check_incomplete` refusal, but
+/// KiCad turning a read away as busy keeps its retry guidance.
 pub(crate) fn check_planned(
     client: &KiCadIpcClient,
     document: DocumentSpecifier,
     planned: &[PlannedCopper],
+    ignored: &HashSet<String>,
 ) -> anyhow::Result<PlannedCheck> {
-    test_planned(client, document, planned).map_err(|error| {
+    test_planned(client, document, planned, ignored).map_err(|error| {
         if copperpour_ipc::ApiStatusError::refused_before_any_change(&error).is_some() {
             return error;
         }
@@ -1177,6 +1179,7 @@ fn test_planned(
     client: &KiCadIpcClient,
     document: DocumentSpecifier,
     planned: &[PlannedCopper],
+    ignored: &HashSet<String>,
 ) -> anyhow::Result<PlannedCheck> {
     let copper = enabled_copper(client, &document)?;
     let footprints = inventory::<kiapi::board::types::FootprintInstance>(
@@ -1186,27 +1189,30 @@ fn test_planned(
         "kiapi.board.types.FootprintInstance",
         |footprint| footprint.id.as_ref(),
     )?;
-    let vias = inventory::<kiapi::board::types::Via>(
+    let mut vias = inventory::<kiapi::board::types::Via>(
         client,
         &document,
         Kot::KotPcbVia,
         "kiapi.board.types.Via",
         |via| via.id.as_ref(),
     )?;
-    let tracks = inventory::<kiapi::board::types::Track>(
+    let mut tracks = inventory::<kiapi::board::types::Track>(
         client,
         &document,
         Kot::KotPcbTrace,
         "kiapi.board.types.Track",
         |track| track.id.as_ref(),
     )?;
-    let arcs = inventory::<kiapi::board::types::Arc>(
+    let mut arcs = inventory::<kiapi::board::types::Arc>(
         client,
         &document,
         Kot::KotPcbArc,
         "kiapi.board.types.Arc",
         |arc| arc.id.as_ref(),
     )?;
+    vias.retain(|via| !ignored.contains(&kiid(&via.id)));
+    tracks.retain(|track| !ignored.contains(&kiid(&track.id)));
+    arcs.retain(|arc| !ignored.contains(&kiid(&arc.id)));
 
     let capsules: Vec<Capsule> = planned
         .iter()

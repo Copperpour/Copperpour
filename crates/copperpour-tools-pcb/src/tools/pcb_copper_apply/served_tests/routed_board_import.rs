@@ -565,7 +565,8 @@ async fn an_import_is_applied_by_its_revision() {
     assert!(!is_error, "{answer:#}");
     assert_eq!(answer["track_count"], 1, "{answer:#}");
     assert_eq!(answer["via_count"], 1, "{answer:#}");
-    for list in ["tracks", "arcs", "vias"] {
+    assert_eq!(answer["removed_count"], 0, "{answer:#}");
+    for list in ["tracks", "arcs", "vias", "removed"] {
         assert!(answer.get(list).is_none(), "{answer:#}");
     }
     assert_eq!(scene.kicad.count("BeginCommit"), 1);

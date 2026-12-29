@@ -300,7 +300,7 @@ geometry field is unavailable evidence, not a zero-size pad.
 | `route_differential_pair` | Matched-length USB/LVDS/Ethernet pairs      |
 | `add_via`                 | Layer transition                            |
 | `apply_copper` (`pcb_copper`) | Planned batch of tracks, arcs and vias, one undo |
-| `plan_routed_board_import` (`autorouting`) | Grade the new copper of a `.kicad_pcb` routed elsewhere; apply the revision it returns with `apply_copper` (`expected_plan_revision`, `dry_run: false`, no `tracks`, `arcs` or `vias`) |
+| `plan_routed_board_import` (`autorouting`) | Grade the new copper of a `.kicad_pcb` routed elsewhere; apply the revision it returns with `apply_copper` (`expected_plan_revision`, `dry_run: false`, no `tracks`, `arcs`, `vias` or `remove`) |
 | `set_teardrop_settings` (`pcb_copper`) | Native pad and via teardrops, one undo |
 | `create_netclass`         | Define width/clearance rules for net groups |
 
@@ -343,29 +343,34 @@ route_trace(board, net_name, layer, x1, y1, x2, y2, width?)
 ### apply_copper
 
 In the `pcb_copper` toolset. A planned batch of straight tracks, arc tracks and through
-vias, created in one KiCad commit.
+vias, created, and old ones removed, in one KiCad commit.
 
 ```
-apply_copper(board, tracks?: [{start, end, width, layer, net}], arcs?: [{start, mid, end, width, layer, net}], vias?: [{position, drill, size, net}], dry_run?, expected_plan_revision?, allow_copper_conflicts?, drc?, skip_creepage?)
+apply_copper(board, tracks?: [{start, end, width, layer, net}], arcs?: [{start, mid, end, width, layer, net}], vias?: [{position, drill, size, net}], remove?: [uuid], dry_run?, expected_plan_revision?, allow_copper_conflicts?, drc?, skip_creepage?)
 ```
 
 - Dry run first (the default), then apply with `dry_run: false` and the revision
-  it returned as `expected_plan_revision`. The apply can omit `tracks`, `arcs` and
-  `vias`: the server keeps its last 8 dry-run plans. If it does not hold the plan, the
-  apply is refused before anything is sent to KiCad; send the arrays again, or
-  for a plan of `plan_routed_board_import` run that tool again
+  it returned as `expected_plan_revision`. The apply can omit `tracks`, `arcs`,
+  `vias` and `remove`: the server keeps its last 8 dry-run plans. If it does not hold
+  the plan, the apply is refused before anything is sent to KiCad; send the arrays
+  again, or for a plan of `plan_routed_board_import` run that tool again
+- `remove` takes unlocked tracks, arcs and vias off by UUID, in the same commit as the
+  new copper, which may lie where they lay. A plan may only remove
 - The dry run lists each item that would touch a pad, via, track or arc of another
   net, and the apply refuses those with `plan_blocked` unless
   `allow_copper_conflicts: true`. Only contact is checked: `drc: true` on the dry
   run checks the plan with KiCad's DRC on a copy of the board, and `drc.findings`
   lists each finding that names a planned item
-- `drc.open_nets` lists the plan's nets that would still be missing connections. An
-  empty list means they are finished only when `drc.open_nets_complete` is true
+- `drc.open_nets` lists the plan's nets, those of the items in `remove` included, that
+  would still be missing connections. An empty list means they are finished only when
+  `drc.open_nets_complete` is true
 - One undo step, and the board is not saved: `save_project` saves it
 - One commit plus a read-back, not an atomic transaction: KiCad can store an item
-  on the net of the copper it touches. Such a batch is removed again and refused
-  with `plan_blocked`, naming each item; on `mutation_outcome_uncertain`, inspect
-  the listed UUIDs first
+  on the net of the copper it touches. Such a batch is removed again, what it removed
+  is put back, and it is refused with `plan_blocked`, naming each item; on
+  `mutation_outcome_uncertain`, inspect the listed UUIDs first. An item not put back
+  as it was (KiCad before 10.0.7 loses a track's solder mask and a via's free flag
+  and teardrops) comes back by undoing this call's steps in KiCad
 - Copper already on the board is not skipped, so applying a plan twice adds it twice
 
 ### get_teardrop_settings / set_teardrop_settings

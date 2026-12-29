@@ -202,7 +202,13 @@ pub(super) async fn handle_route_pad_to_pad(
             .collect();
         // A check that cannot complete is plan_blocked, as apply_copper's;
         // KiCad turning a read away as busy keeps its retry guidance.
-        let check = match pcb_copper_check::check_planned(c, document.clone(), &planned) {
+        let nothing_removed = std::collections::HashSet::new();
+        let check = match pcb_copper_check::check_planned(
+            c,
+            document.clone(),
+            &planned,
+            &nothing_removed,
+        ) {
             Ok(check) => check,
             Err(error) => match error.downcast_ref::<copperpour_ipc::PreflightRefusal>() {
                 Some(refusal) => return Ok(Err(check_incomplete(refusal))),

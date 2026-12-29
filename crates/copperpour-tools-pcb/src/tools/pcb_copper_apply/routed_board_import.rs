@@ -72,8 +72,8 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "Take the new copper of a board routed outside Copperpour, by a script or another \
          router, and grade it as a plan for the board KiCad holds open. Never changes or saves \
          the board: apply the plan with apply_copper (dry_run=false, the returned plan_revision \
-         as expected_plan_revision, tracks, arcs and vias omitted), one undo step. The routed file is \
-         compared with KiCad's board by geometry, ignoring UUIDs, locks and zone fills, and is \
+         as expected_plan_revision, tracks, arcs, vias and remove omitted), one undo step. The \
+         routed file is compared with KiCad's board by geometry, ignoring UUIDs, locks and zone fills, and is \
          refused as plan_blocked unless it is that board plus straight tracks and vias: when it \
          lacks copper the board has, when a footprint, pad net, zone, rule area, outline, copper \
          drawing or copper layer differs, or when new copper is an arc or has its own filling, \
@@ -425,7 +425,7 @@ fn read(
     };
     let revision = plan_revision(&document, &nets, &enabled, &plan);
     let copper = plan.planned_copper(|label| place(&comparison, &label));
-    let check = pcb_copper_check::check_planned(client, document, &copper)?;
+    let check = pcb_copper_check::check_planned(client, document, &copper, &HashSet::new())?;
     let mut touching = check.conflict_reasons();
     touching.extend(pcb_copper_check::planned_contacts(&copper));
     let copper_check = check.report();
