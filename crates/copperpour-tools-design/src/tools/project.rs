@@ -76,7 +76,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "rename_project",
             "Rename a KiCAD project: renames the .kicad_pro/.kicad_sch/.kicad_pcb/.kicad_prl \
-             files and rewrites the internal references that carry the old name. Renaming the \
+             files and the .kicad_dru custom rules, which KiCad loads by the board's name, \
+             and rewrites the internal references that carry the old name. Renaming the \
              files alone is NOT enough — every symbol instance stores (project \"name\"), and \
              a mismatch there makes KiCAD treat the design as unannotated, losing every \
              reference designator. Equivalent to eeschema's File > Save As. Use dry_run first. \
@@ -2133,6 +2134,12 @@ mod tests {
 /// Project files that carry the project name, in the order they are renamed.
 const PROJECT_EXTS: [&str; 4] = ["kicad_pro", "kicad_sch", "kicad_pcb", "kicad_prl"];
 
+/// The custom rules. KiCad loads `<board>.kicad_dru` by name and says nothing
+/// when there is none, so a rename that leaves the file behind stops applying
+/// the rules. It is renamed with the rest but never rewritten: a quoted project
+/// name in the user's rules can mean anything.
+const RULES_EXT: &str = "kicad_dru";
+
 /// Every other `.kicad_sch` in the project directory — the child sheets.
 ///
 /// A hierarchical design keeps each sheet in its own file, and **every one of
@@ -2411,9 +2418,13 @@ async fn handle_rename_project(
 
     let mut planned_files = Vec::new();
     let mut collisions = Vec::new();
-    for ext in PROJECT_EXTS {
+    let board_moves = dir.join(format!("{old_name}.kicad_pcb")).exists();
+    for ext in PROJECT_EXTS.into_iter().chain([RULES_EXT]) {
         let from = dir.join(format!("{old_name}.{ext}"));
-        if !from.exists() {
+        let present = from.exists();
+        // Rules already at the new name would start to apply to a board moved
+        // there, so they are a collision even with none of our own to rename.
+        if !present && !(board_moves && ext == RULES_EXT) {
             continue;
         }
         let to = dir.join(format!("{new_name}.{ext}"));
@@ -2422,7 +2433,9 @@ async fn handle_rename_project(
         if std::fs::symlink_metadata(&to).is_ok() {
             collisions.push(to.display().to_string());
         }
-        planned_files.push((from, to));
+        if present {
+            planned_files.push((from, to));
+        }
     }
     // The auto-backup folder and, on request, the directory are named after
     // the project too. Their destinations are checked with the files: once
@@ -2459,7 +2472,11 @@ async fn handle_rename_project(
     // that key in every sheet file, and the children are never renamed, so
     // rewriting only the root would de-annotate them.
     let sources: Vec<PathBuf> = planned_files.iter().map(|(from, _)| from.clone()).collect();
-    let mut targets = planned_files.clone();
+    let mut targets: Vec<(PathBuf, PathBuf)> = planned_files
+        .iter()
+        .filter(|(from, _)| from.extension().is_none_or(|ext| ext != RULES_EXT))
+        .cloned()
+        .collect();
     targets.extend(
         sibling_sheets(&dir, &sources)
             .into_iter()
@@ -3311,5 +3328,136 @@ mod rename_revision_tests {
             "{error}"
         );
         assert_eq!(read(&dir.path().join("mixer.kicad_sch")), ROOT);
+    }
+}
+
+/// KiCad's split project with its board (`sheet_split_kicad10/README.md`), and
+/// custom rules beside it. KiCad finds the rules by the board's file name, so
+/// a rename has to take them along.
+#[cfg(test)]
+mod rename_board_companion_tests {
+    use super::rename_hierarchy_tests::body;
+    use super::*;
+    use copperpour_tool_api::test_support::test_ctx;
+
+    const PRO: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/sheet_split_kicad10/split/split.kicad_pro"
+    );
+    const SCH: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/sheet_split_kicad10/split/split.kicad_sch"
+    );
+    const PCB: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/sheet_split_kicad10/split_populated.kicad_pcb"
+    );
+    /// A rule named like the project must come through unchanged.
+    const RULES: &str = "(version 1)\n(rule \"split\"\n\t(constraint clearance (min 0.3mm)))\n";
+
+    fn project(dir: &Path) -> PathBuf {
+        std::fs::write(dir.join("split.kicad_sch"), SCH).unwrap();
+        std::fs::write(dir.join("split.kicad_pcb"), PCB).unwrap();
+        let pro = dir.join("split.kicad_pro");
+        std::fs::write(&pro, PRO).unwrap();
+        pro
+    }
+
+    async fn rename(args: serde_json::Value) -> CallToolResult {
+        handle_rename_project(&args, &test_ctx()).await.unwrap()
+    }
+
+    fn read(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn custom_rules_follow_the_board_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let pro = project(dir.path());
+        std::fs::write(dir.path().join("split.kicad_dru"), RULES).unwrap();
+
+        for dry_run in [true, false] {
+            let result =
+                rename(json!({ "project": pro, "new_name": "bench", "dry_run": dry_run })).await;
+            assert!(!result.is_error, "{:?}", body(&result));
+            let answer = body(&result);
+            assert!(
+                answer["files"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!({ "from": "split.kicad_dru", "to": "bench.kicad_dru" })),
+                "{answer}"
+            );
+            let [there, gone] = if dry_run {
+                ["split.kicad_dru", "bench.kicad_dru"]
+            } else {
+                ["bench.kicad_dru", "split.kicad_dru"]
+            };
+            assert_eq!(read(&dir.path().join(there)), RULES);
+            assert!(!dir.path().join(gone).exists());
+        }
+    }
+
+    /// With or without rules of its own to move: KiCad would load the file
+    /// already at the new name either way.
+    #[tokio::test]
+    async fn rules_already_at_the_new_name_refuse_the_rename() {
+        for own_rules in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let pro = project(dir.path());
+            if own_rules {
+                std::fs::write(dir.path().join("split.kicad_dru"), RULES).unwrap();
+            }
+            let occupied = dir.path().join("bench.kicad_dru");
+            std::fs::write(&occupied, "(version 1)\n").unwrap();
+
+            let result = rename(json!({ "project": pro, "new_name": "bench" })).await;
+            assert!(result.is_error, "own rules: {own_rules}");
+            let error = &body(&result)["error"];
+            assert_eq!(error["kind"], "conflict");
+            assert_eq!(error["paths"], json!([occupied.display().to_string()]));
+            assert_eq!(read(&pro), PRO);
+            assert_eq!(read(&dir.path().join("split.kicad_pcb")), PCB);
+            assert_eq!(read(&occupied), "(version 1)\n");
+        }
+    }
+
+    /// A board that already has the new name keeps the rules it already uses.
+    #[tokio::test]
+    async fn a_project_renamed_to_match_its_board_keeps_the_boards_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let pro = project(dir.path());
+        let board = dir.path().join("bench.kicad_pcb");
+        std::fs::rename(dir.path().join("split.kicad_pcb"), &board).unwrap();
+        let rules = dir.path().join("bench.kicad_dru");
+        std::fs::write(&rules, RULES).unwrap();
+
+        let result = rename(json!({ "project": pro, "new_name": "bench" })).await;
+        assert!(!result.is_error, "{:?}", body(&result));
+        assert!(dir.path().join("bench.kicad_pro").exists());
+        assert_eq!(read(&board), PCB);
+        assert_eq!(read(&rules), RULES);
+    }
+
+    /// The usual project: a board and no custom rules. The missing file is not
+    /// planned, so there is nothing for the rename to fail on.
+    #[tokio::test]
+    async fn a_board_without_custom_rules_renames_without_a_rules_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let pro = project(dir.path());
+
+        for dry_run in [true, false] {
+            let result =
+                rename(json!({ "project": pro, "new_name": "bench", "dry_run": dry_run })).await;
+            assert!(!result.is_error, "{:?}", body(&result));
+            assert_eq!(
+                body(&result)["files"],
+                json!([
+                    { "from": "split.kicad_pro", "to": "bench.kicad_pro" },
+                    { "from": "split.kicad_sch", "to": "bench.kicad_sch" },
+                    { "from": "split.kicad_pcb", "to": "bench.kicad_pcb" },
+                ])
+            );
+        }
+        assert!(dir.path().join("bench.kicad_pcb").exists());
+        assert!(!dir.path().join("bench.kicad_dru").exists());
     }
 }
