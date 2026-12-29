@@ -257,3 +257,34 @@ fn the_exclusions_passed_are_the_only_ones_sent() {
         .unwrap();
     assert_eq!(*received.lock().unwrap(), ["SetBoardDesignRules"]);
 }
+
+/// The rules are read from the board named, and a reply without them is an
+/// error rather than a board whose every setting is zero.
+#[test]
+fn the_design_rules_of_the_named_board_are_read() {
+    let rules = kiapi::board::BoardDesignRules {
+        severities: vec![kiapi::board::DrcSeveritySetting {
+            rule_type: kiapi::board::DrcErrorType::DrcetClearance as i32,
+            severity: kiapi::common::types::RuleSeverity::RsIgnore as i32,
+        }],
+        ..Default::default()
+    };
+    for rules in [Some(rules), None] {
+        let held = rules.clone();
+        let (mock, _) = kicad(move |name, value| {
+            assert_eq!(name, "GetBoardDesignRules");
+            let command = kiapi::board::commands::GetBoardDesignRules::decode(value).unwrap();
+            assert_eq!(command.board, Some(doc_for("test.kicad_pcb")));
+            reply_with(pack_any(
+                &kiapi::board::commands::BoardDesignRulesResponse {
+                    rules: held.clone(),
+                    ..Default::default()
+                },
+                "kiapi.board.commands.BoardDesignRulesResponse",
+            ))
+        });
+        let read =
+            KiCadIpcClient::new(&mock.url).get_board_design_rules_in(doc_for("test.kicad_pcb"));
+        assert_eq!(read.ok(), rules);
+    }
+}

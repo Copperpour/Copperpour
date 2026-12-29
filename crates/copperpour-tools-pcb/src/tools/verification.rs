@@ -46,6 +46,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                 "properties": {
                     "board": { "type": "string", "description": "Path to .kicad_pcb file" },
                     "output": { "type": "string", "description": "Optional path to write DRC report JSON" },
+                    "live_board": { "type": "boolean", "default": false, "description": "Run KiCad 11's own DRC on the board open in the PCB Editor, unsaved changes included, without saving. Replaces the editor's DRC markers. Checks zone fills as they are (call refill_zones first) and no schematic parity. Not with sync_live_board, refill_zones or skip_creepage." },
                     "sync_live_board": { "type": "boolean", "default": false, "description": "Bind the requested open board, optionally refill, save and verify its persisted snapshot before CLI DRC. Finish other mutations first." },
                     "refill_zones": { "type": "boolean", "default": false, "description": "Refill before checking: persisted IPC fill with sync_live_board, analysis-only CLI fill otherwise." },
                     "skip_creepage": { "type": "boolean", "default": false, "description": "Check without the project's creepage constraints (KiCad checks creepage single-threaded over every net pair: minutes to hours on a large board). Every other rule still applies; the result says creepage_skipped. For iterations only: run the full DRC before manufacturing." },

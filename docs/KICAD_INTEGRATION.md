@@ -20,6 +20,7 @@ These features depend on the version:
 | BOM and netlist export from a child sheet | Exported | Refused, naming the project root to use |
 | Merge and split check of `rename_schematic_net_label` | KiCad 10's net joins | KiCad 11's net joins |
 | `add_drc_exclusion` and `remove_drc_exclusion` | Refused | Available for a board saved by KiCad 11 |
+| `live_board` of `run_drc` and `get_drc_violations`: DRC of the open board, unsaved | Refused (`unsupported_capability`) | Available |
 | `get_gerber_info`, `compare_gerbers`, and `render_gerber_png` | Refused (`unsupported_capability`) | Available (`--strict`; `compare_gerbers` uses `--no-align` by default) |
 | File comparison (`compare_kicad_files`) | Refused (`unsupported_capability`) | Available |
 
@@ -261,7 +262,8 @@ The DRC result model preserves design-rule violations, unconnected items, and
 schematic parity. `verification.rs`, `pcb_export.rs`, `design_review.rs`, and
 `manufacturing.rs` consume that complete result; unavailable categories or a
 failed CLI run cannot be treated as a clean board. Parity is opt-in on the
-kicad-cli side (`--schematic-parity`), so `run_drc` always requests it. When
+kicad-cli side (`--schematic-parity`), so `run_drc` always requests it, except with
+`live_board`, which does not use kicad-cli and leaves parity unchecked. When
 the board's project has no root schematic beside the board, KiCad writes an
 empty parity array and states on stderr, in KiCad's language, that it failed
 to fetch the schematic netlist. `run_drc` checks for that root itself and

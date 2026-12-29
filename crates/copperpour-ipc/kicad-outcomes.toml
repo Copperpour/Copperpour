@@ -34,7 +34,7 @@ names = [
 [[outcome]]
 is = "waiting"
 why = "The rules of the open board (#1896)."
-names = ["GetBoardDesignRules", "GetCustomDesignRules", "SetCustomDesignRules"]
+names = ["GetCustomDesignRules", "SetCustomDesignRules"]
 
 [[outcome]]
 is = "waiting"

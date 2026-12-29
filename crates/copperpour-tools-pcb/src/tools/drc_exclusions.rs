@@ -199,6 +199,14 @@ pub(super) const KICAD_11_CHECKS: &[(&str, &str)] = &[
     ("DRCET_VIA_DIAMETER", "via_diameter"),
 ];
 
+/// The key of the check that KiCad 11's API calls `name`.
+pub(super) fn kicad_11_check(name: &str) -> Option<&'static str> {
+    KICAD_11_CHECKS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, check)| *check)
+}
+
 pub(super) struct Exclusion {
     /// As the project stores it: KiCad 10's key or KiCad 11's marker.
     pub(super) stored: Value,
@@ -242,10 +250,9 @@ impl Exclusion {
         Some(Self {
             stored: marker.clone(),
             comment: Some(comment.to_owned()),
-            check: KICAD_11_CHECKS
-                .iter()
-                .find(|(name, _)| error_type.is_some_and(|error_type| error_type == name))
-                .map(|(_, check)| (*check).to_owned()),
+            check: error_type
+                .and_then(|name| kicad_11_check(name.as_str()?))
+                .map(str::to_owned),
             items,
             any_items: false,
         })

@@ -2213,6 +2213,7 @@ Omitting both identifiers returns `invalid_argument`.
 Run KiCad's configured DRC on the saved board and return up to `limit` violations (default 50), with per-rule `by_rule` counts and `shown`/`truncated`.
 Reports the saved snapshot checked, `ignored_checks`, `rules_at_kicad_limit` (each rule whose count reached KiCad's per-rule limit, a floor), and `outcome` coverage, including unchecked schematic parity or skipped creepage.
 Optional `sync_live_board` saves the exact live board first; busy or not ready before any sync change gives `plan_blocked`.
+Optional `live_board` runs KiCad 11's own DRC on the board open in the PCB Editor, unsaved changes included, without saving; it leaves schematic parity out, replaces the editor's DRC markers, and is `unsupported_capability` on KiCad 10.
 `rules` filters the summary by exact name (KiCad 11 reports `text_thickness` as `line_width`), and `output` writes the full report.
 Finding items identify ownership by exact UUID where available.
 An unresolved commit can block live sync with `ipc_outcome_unknown` before DRC runs.
@@ -2259,6 +2260,7 @@ Neither mode measures copper clearance; use `run_drc` for that.
 Run KiCad's configured DRC on the saved board and return up to `limit` violations (default 50).
 Reports totals before `limit`, `shown`/`truncated`, the saved snapshot checked, `ignored_checks`, `rules_at_kicad_limit` (each rule whose count reached KiCad's per-rule limit, a floor), and `outcome` coverage.
 Optional `sync_live_board` saves the exact live board first; busy or not ready before any sync change gives `plan_blocked`.
+Optional `live_board` runs KiCad 11's own DRC on the board open in the PCB Editor, unsaved changes included, without saving; it leaves schematic parity out, replaces the editor's DRC markers, and is `unsupported_capability` on KiCad 10.
 `output` writes the full report.
 Finding items identify ownership by exact UUID where available.
 An unresolved commit can block live sync with `ipc_outcome_unknown` before DRC runs.

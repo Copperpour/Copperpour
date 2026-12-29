@@ -19,6 +19,7 @@ before each operation; another open board is never substituted.
 | `refill_zones` only | CLI fills for analysis; `zone_refill_source: kicad_cli`; live state is not saved. |
 | `sync_live_board` | Exact target -> save -> native snapshot/persisted comparison -> CLI -> saved-source stability check. |
 | Both options | Exact target -> refill -> read-only readiness barrier -> save -> verification -> CLI. One refill and one save, no mutation retries. |
+| `live_board` | Exact target -> KiCad 11's DRC on the open board; no save, refill or CLI. See below. |
 | Wrong/ambiguous/stale target before mutation | Existing structured target error; no other document touched and no CLI invocation. |
 | Unavailable/rejected initial IPC observation | `editor_unavailable`; no mutation and no CLI invocation. |
 | Failed refill/save or unprovable persistence | `mutation_outcome_uncertain`; stop before CLI; inspect/reconcile editor and file before retry. |
@@ -70,6 +71,26 @@ and whether live refill completed. If the saved file still matches, the caller
 can run a new saved-file DRC against the current project files without repeating
 the live steps. A matching PCB digest does not pin the rules or schematic to
 their earlier contents.
+
+## Checking the open board without saving
+
+With `live_board: true`, KiCad 11 checks the board it has open, unsaved changes
+included (`StartDrcTask`, #1896). Nothing is saved, and `sources` names `ipc`.
+KiCad 10 has no such command and gives `unsupported_capability`.
+
+- As after a run from its DRC dialog, the editor shows the markers of this run in
+  place of the earlier ones.
+- Zone fills are checked as they are. Call `refill_zones` first after moving copper.
+- Schematic parity is not run and stays `null`, so `outcome` is `partial`. For it, the
+  editor fetches a netlist from the Schematic Editor and can stop at a dialog.
+- KiCad reads custom rules from the saved `.kicad_dru`; the other rules are the open
+  board's.
+- A finding's `pos` is that of its marker. KiCad's API gives each item as a UUID only, so
+  its `description` is Copperpour's, from the open board, and its `pos` is `null`.
+- Findings of a custom rule of severity `ignore` are left out, as kicad-cli does.
+- A board that differs before and after the DRC gives `conflict` and no result.
+- `sync_live_board`, `refill_zones` and `skip_creepage` belong to the kicad-cli check and
+  are refused with `invalid_argument`.
 
 ## Bounded responses and complete reports
 

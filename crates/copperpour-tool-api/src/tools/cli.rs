@@ -132,7 +132,7 @@ pub enum ErcCoordinateStatus {
 /// path only — ERC has no board to index — and every one of them serialises
 /// away when it was never set, so the ERC response and any caller that ignores
 /// them see exactly the shape they saw before (#413).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReportItem {
     pub description: String,
     pub pos: Option<ReportPos>,
@@ -208,6 +208,9 @@ impl ReportItem {
         match index.get(uuid) {
             Some(UuidIndexEntry::Unique(identity)) => {
                 self.ownership_status = Some(OwnershipStatus::Resolved);
+                if self.description.is_empty() {
+                    self.description = identity.describe();
+                }
                 self.item_kind = Some(identity.item_kind.clone());
                 self.layer = identity.layer.clone();
                 self.owner = Some(Some(identity.owner.clone()));
@@ -289,7 +292,7 @@ pub struct DrcViolation {
 /// the other two were dropped, so a board with an unrouted net — which is what
 /// `unconnected_items` is for — came back clean from every tool that gates on
 /// DRC (#245).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DrcReport {
     pub violations: Vec<DrcViolation>,
     /// `None` means this kicad-cli did not report the category at all, which
@@ -2122,7 +2125,10 @@ fn apply_parity_evidence(report: &mut DrcReport, stderr: &str, pcb: &Path) {
 /// as KiCad reported it, because withholding DRC results over a failed lookup
 /// would be a worse answer than an unannotated one. Split out of [`run_drc`] so
 /// it is testable against a board/report pair with no `kicad-cli` present.
-fn enrich_drc_items(report: &mut DrcReport, board_source: &str) {
+///
+/// An item without KiCad's wording, as KiCad's API gives it, gets one from the
+/// board.
+pub fn enrich_drc_items(report: &mut DrcReport, board_source: &str) {
     let tree = match copperpour_sexp::parse_sexp(board_source) {
         Ok(tree) => tree,
         Err(error) => {
