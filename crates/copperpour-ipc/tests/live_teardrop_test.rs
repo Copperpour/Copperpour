@@ -30,7 +30,11 @@ use serde_json::json;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+#[path = "../../test-support/live_kicad_socket.rs"]
+mod live_kicad_socket;
 mod teardrop_common;
+
+use live_kicad_socket::live_kicad_socket;
 use teardrop_common::{file_items, file_settings};
 
 const CAPTURED_BOARD: &str = "teardrops_kicad10.kicad_pcb";
@@ -142,7 +146,7 @@ fn refill_and_settle(
 fn native_teardrop_settings_reach_the_board_and_its_copper() {
     let board =
         test_env("LIVE_KICAD_BOARD").expect("COPPERPOUR_LIVE_KICAD_BOARD must name the open board");
-    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let socket = live_kicad_socket();
     let client = KiCadIpcClient::new(socket);
     let document = client
         .find_open_board(Path::new(&board))

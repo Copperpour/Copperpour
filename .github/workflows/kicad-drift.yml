@@ -5,10 +5,11 @@ name: KiCad drift
 # it. `cargo xtask kicad-drift` reports on the newest stable release, on the
 # newest of the vendored series if that is an older one, on a candidate for the
 # next release and on the development branch, each in its own section of one
-# issue. It changes no code.
+# issue. `cargo xtask kicad-matrix` lists in another issue what KiCad's API has,
+# what of it Copperpour uses and what is still to decide. It changes no code.
 #
 # Runs weekly and on demand. A PR that touches this file runs it too, without
-# the issue; no other PR check needs KiCad's server.
+# the issues; no other PR check needs KiCad's server.
 
 on:
   schedule:
@@ -20,10 +21,11 @@ on:
       - ".github/workflows/kicad-drift.yml"
 
 permissions:
+  actions: read # the live tests' log
   contents: read
   issues: write
 
-# Two runs at once could each open the issue.
+# Two runs at once could each open the issues.
 concurrency:
   group: kicad-drift-${{ github.ref }}
   cancel-in-progress: false
@@ -49,7 +51,27 @@ jobs:
       - name: Build the command
         run: cargo build --locked --package xtask
 
-      - name: Write the report
+      # From the newest run on main that kept one, as this week's may not be done.
+      # Without a log, the matrix says so.
+      - name: Fetch the live tests' log
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A fork's branch can be called main too.
+          runs=$(gh run list --workflow e2e-kicad.yml --branch main --limit 10 \
+            --json databaseId,event --jq '.[] | select(.event != "pull_request").databaseId')
+          for run in $runs; do
+            rm -rf "$RUNNER_TEMP/live"
+            if gh run download "$run" --name live-ipc-logs --dir "$RUNNER_TEMP/live" \
+              && grep -q ' AS_OK ' "$RUNNER_TEMP/live/commands.txt"; then
+              exit 0
+            fi
+          done
+          rm -rf "$RUNNER_TEMP/live"
+          echo "::notice::no run of the live tests kept a log of the commands"
+
+      - name: Write the reports
         id: report
         run: |
           set -euo pipefail
@@ -66,7 +88,7 @@ jobs:
           # Without KiCad's files the report is git's error, and it covers no release.
           unreachable() {
             entry "KiCad's repository" "The fetch failed" "$(< "$RUNNER_TEMP/git.log")" \
-              | tee "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+              | tee "$RUNNER_TEMP/report.md" "$RUNNER_TEMP/matrix.md" >> "$GITHUB_STEP_SUMMARY"
             echo "failed=true" >> "$GITHUB_OUTPUT"
             exit 0
           }
@@ -84,14 +106,18 @@ jobs:
           # A candidate counts until its release is out.
           later=$(printf '%s\n' "$stable" "${candidate%-rc*}" | sort -V | tail -n 1)
           if [[ "$later" == "$stable" ]]; then candidate=""; fi
+          # Every release from the oldest supported one on, a candidate before its release.
+          matrix=$({
+            grep -E '^[0-9]+\.0(\.[0-9]+)+$' <<< "$tags"
+            printf '%s\n' "$(pinned newest)" $candidate
+          } | sed 's/-rc/~rc/' | sort -uV | sed "s/~rc/-rc/; /^$(pinned oldest)\$/,\$!d")
 
           # Git fetches a file over 1 MB only if the command reads it. With all of
           # them, one release is some 250 MB.
           kicad="$RUNNER_TEMP/kicad"
           git init --quiet --bare "$kicad"
           git -C "$kicad" fetch --quiet --depth 1 --filter=blob:limit=1m "$upstream" \
-            tag "$vendored" tag "$supported" tag "$stable" ${candidate:+tag "$candidate"} \
-            master:master 2> "$RUNNER_TEMP/git.log" || unreachable
+            $(sed 's/^/tag /' <<< "$matrix") master:master 2> "$RUNNER_TEMP/git.log" || unreachable
 
           failed=false
           # section <title> <tag> [<since>]
@@ -118,7 +144,14 @@ jobs:
           } > "$RUNNER_TEMP/report.md"
           releases=$(printf '%s\n' "$supported" "$stable" ${candidate:+"$candidate"} | uniq)
 
-          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          if ! target/debug/xtask kicad-matrix "$kicad" "$RUNNER_TEMP/live/commands.txt" \
+            $matrix > "$RUNNER_TEMP/matrix.md" 2> "$RUNNER_TEMP/matrix.log"; then
+            entry "KiCad's API" "The comparison failed" "$(< "$RUNNER_TEMP/matrix.log")" \
+              > "$RUNNER_TEMP/matrix.md"
+            failed=true
+          fi
+
+          cat "$RUNNER_TEMP/report.md" "$RUNNER_TEMP/matrix.md" >> "$GITHUB_STEP_SUMMARY"
           echo "releases=${releases//$'\n'/, }" >> "$GITHUB_OUTPUT"
           echo "failed=$failed" >> "$GITHUB_OUTPUT"
 
@@ -165,7 +198,31 @@ jobs:
               await update(marker);
             }
 
-      # Last, so that the issue shows why.
+      - name: Open or update the matrix's issue
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { readFileSync } = require("fs");
+            const { owner, repo } = context.repo;
+            const marker = "<!-- kicad-matrix -->";
+            const body = marker +
+              "\n`kicad-drift.yml` compares KiCad's IPC API with what Copperpour uses every week " +
+              "and overwrites this text. Comments stay. The outcomes are in " +
+              "`crates/copperpour-ipc/kicad-outcomes.toml`.\n\n" +
+              readFileSync(`${process.env.RUNNER_TEMP}/matrix.md`, "utf8");
+
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: "all", creator: "github-actions[bot]", per_page: 100
+            });
+            const issue = issues.find(issue => issue.body?.startsWith(marker));
+            if (issue) {
+              await github.rest.issues.update({ owner, repo, issue_number: issue.number, body });
+            } else {
+              await github.rest.issues.create({ owner, repo, title: "KiCad API matrix", body });
+            }
+
+      # Last, so that the issues show why.
       - name: Fail if the fetch or a comparison failed
         if: steps.report.outputs.failed == 'true'
         run: |

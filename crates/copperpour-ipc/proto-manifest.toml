@@ -16,10 +16,12 @@ source_root = "api/proto"
 
 # KiCad versions this snapshot is meant to work with. Fields newer than the
 # running KiCad are absent on the wire, so older 10.0 releases read the
-# messages as they always did.
+# messages as they always did. A release needs an outcome in kicad-outcomes.toml
+# for each of these versions' API commands that Copperpour doesn't send, and for
+# each change to the messages in proto/ that it hasn't taken.
 [supported]
 oldest = "10.0.0"
-newest = "10.0.8"
+newest = "11.0.0-rc1"
 
 # Files with what a later tag has and `tag` does not: the later tag's whole file,
 # or, with `excerpt_of`, only some messages of that upstream file, verbatim, where

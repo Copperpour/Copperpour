@@ -61,6 +61,9 @@ KiCad edits remain external and are caught by per-tool revision checks where sup
 names the KiCad release. `cargo xtask kicad-drift <kicad-checkout> <tag>` lists what
 another release changes in it, and which API commands, `kicad-cli` commands and options,
 file format versions, design rule keywords, and DRC and ERC checks are new or gone.
+`cargo xtask kicad-matrix` prints a table of KiCad's API commands and what of Copperpour
+sends each. One it doesn't send has its outcome in `kicad-outcomes.toml`, beside the
+manifest.
 
 ### S-expression file editing (schematic, offline)
 
