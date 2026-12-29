@@ -162,6 +162,27 @@ pub fn svg_region_to_png(svg: &[u8], width_px: u32, region: Region) -> Result<Re
     Ok(rendered)
 }
 
+/// Rasterize everything an SVG draws, on its page or off it, with the longer
+/// side `side_px` long. `kicad-cli pcb diff` draws on an A3 page whatever the
+/// board's size.
+pub fn svg_drawing_to_png(svg: &[u8], side_px: u32) -> Result<Rendered> {
+    let tree = parse_svg(svg, side_px)?;
+    let drawn = tree
+        .root()
+        .abs_stroke_bounding_box()
+        .context("SVG draws nothing")?;
+    let scale = side_px as f32 / drawn.width().max(drawn.height());
+    let pixels = |length: f32| (length * scale).round().max(1.0) as u32;
+    let transform =
+        tiny_skia::Transform::from_scale(scale, scale).pre_translate(-drawn.left(), -drawn.top());
+    paint(
+        &tree,
+        transform,
+        pixels(drawn.width()),
+        pixels(drawn.height()),
+    )
+}
+
 /// The box of each string on the sheet, from its strokes: kicad-cli draws a
 /// string as paths in absolute coordinates inside `<g class="stroked-text">`.
 /// An overbar in an outline font ends that group early, and with it the
@@ -420,6 +441,20 @@ mod tests {
             "rect body"
         );
         assert_eq!(img.get_pixel(5, 5).0, [255, 255, 255, 255], "white ground");
+    }
+
+    #[test]
+    fn a_drawing_wider_than_its_page_is_rendered_whole() {
+        let svg =
+            include_bytes!("../../copperpour-core/tests/fixtures/board_diff_kicad11/diff.svg");
+        let out = svg_drawing_to_png(svg, 8000).unwrap();
+        assert_eq!(out.width_px, 8000);
+        let img = image::load_from_memory(&out.png).unwrap().to_rgba8();
+        // The added track lies past the right edge of KiCad's A3 page.
+        let green = img
+            .enumerate_pixels()
+            .find(|(_, _, pixel)| pixel.0 == [0x33, 0xA5, 0x33, 255]);
+        assert!(green.is_some_and(|(x, _, _)| x > 7000), "{green:?}");
     }
 
     #[test]

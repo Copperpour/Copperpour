@@ -21,6 +21,7 @@ These features depend on the version:
 | Merge and split check of `rename_schematic_net_label` | KiCad 10's net joins | KiCad 11's net joins |
 | `add_drc_exclusion` and `remove_drc_exclusion` | Refused | Available for a board saved by KiCad 11 |
 | `get_gerber_info`, `compare_gerbers`, and `render_gerber_png` | Refused (`unsupported_capability`) | Available (`--strict`; `compare_gerbers` uses `--no-align` by default) |
+| File comparison (`compare_kicad_files`) | Refused (`unsupported_capability`) | Available |
 
 The merge and split check follows the version that the server's
 [`kicad_cli`](CONFIGURATION.md#set-executable-paths) reports, not the version that saved

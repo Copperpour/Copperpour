@@ -176,6 +176,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "audit_power_rails",
     "check_bom_health",
     "check_design_requirements",
+    "compare_kicad_files",
     // templates
     "get_template",
     "list_template_categories",

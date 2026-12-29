@@ -1,0 +1,31 @@
+diff before.kicad_pcb after.kicad_pcb
+4 change(s)
+  modified FOOTPRINT /00000000-0000-4000-8000-000000000001 [R1]
+    Orientation:  -> 
+    Position X: 50 mm -> 55 mm
+    Value: 4k7 -> 
+    modified Value /00000000-0000-4000-8000-000000000001/22fc83f9-cfea-84b9-078b-61115016964d [R1]
+      Text: 4k7 -> 
+      Text: 4k7 -> 
+  modified PCB_TRACK /00000000-0000-4000-8000-000000000020 [/SDA]
+    Width: 0.2 mm -> 0.35 mm
+  removed PCB_TRACK /00000000-0000-4000-8000-000000000021 [/SDA]
+    End X: 100 mm -> <none>
+    End Y: 50 mm -> <none>
+    Layer: F.Cu -> <none>
+    Locked: false -> <none>
+    Net: 1 -> <none>
+    Soldermask: false -> <none>
+    Start X: 100 mm -> <none>
+    Start Y: 40 mm -> <none>
+    Width: 0.2 mm -> <none>
+  added PCB_TRACK /00000000-0000-4000-8000-000000000022 [/SDA]
+    End X: <none> -> 460 mm
+    End Y: <none> -> 30 mm
+    Layer: <none> -> F.Cu
+    Locked: <none> -> false
+    Net: <none> -> 1
+    Soldermask: <none> -> false
+    Start X: <none> -> 440 mm
+    Start Y: <none> -> 30 mm
+    Width: <none> -> 0.2 mm

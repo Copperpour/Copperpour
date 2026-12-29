@@ -521,7 +521,8 @@ async fn run_cli_captured(cli: &str, args: &[&str], timeout_dur: Duration) -> Re
             .context("create temporary KiCad settings directory for gerber command")?;
         cmd.env("KICAD_CONFIG_HOME", settings.path());
         Some(settings)
-    } else if args == ["version"] {
+    } else if args == ["version"] || args.get(1) == Some(&"diff") {
+        // `diff` compares two files as they are, and writes settings files.
         crate::kicad_install::use_throwaway_settings(cmd.as_std_mut())
     } else {
         None
@@ -582,6 +583,36 @@ pub async fn upgrade_library_into(
     )
     .await?;
     Ok(output.exists())
+}
+
+/// kicad-cli's `ERR_RC_VIOLATIONS`: `diff` ran and found differences.
+const EXIT_DIFFERENCES: i32 = 5;
+
+/// Run `kicad-cli <command> diff` of KiCad 11 into `output`, `command` being
+/// `pcb`, `sch`, `sym` or `fp`. Returns whether KiCad found differences.
+pub async fn diff(
+    cli: &str,
+    command: &str,
+    before: &Path,
+    after: &Path,
+    format: &str,
+    output: &Path,
+) -> Result<bool> {
+    let [before, after, output] = [before, after, output].map(Path::to_string_lossy);
+    let args = [
+        command, "diff", "--format", format, "-o", &output, &before, &after,
+    ];
+    match run_cli(cli, &args, long_timeout()).await {
+        Ok(_) => Ok(false),
+        Err(error)
+            if error
+                .downcast_ref::<CliExitError>()
+                .is_some_and(|exit| exit.code == Some(EXIT_DIFFERENCES)) =>
+        {
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// An export command returning success is necessary but not sufficient: KiCad
