@@ -176,9 +176,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         .with_board_access(crate::tools::BoardAccess::MixedSource),
         tool!(
             "check_bom_health",
-            "Analyze the BOM for supply chain risks: parts with no MPN, lifecycle warnings, \
-             low stock, parts not available from preferred distributors. Defaults to one \
-             file; set schematic_scope to 'hierarchy' to audit every reachable sheet instance.",
+            "Check the BOM for missing values and footprints, and for U-reference parts with \
+             no MPN or LCSC (a blank value counts as missing). It does not check stock, \
+             lifecycle or distributor availability. Defaults to one file; set schematic_scope \
+             to 'hierarchy' to audit every reachable sheet instance.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1776,7 +1777,9 @@ async fn handle_check_bom_health_file(
         }
 
         // Check for missing MPN (per-component check via properties)
-        let has_mpn = sym.property("MPN").is_some() || sym.property("LCSC").is_some();
+        // A blank MPN or LCSC value is no part number, so it counts as missing.
+        let has_value = |name: &str| sym.property(name).is_some_and(|v| !v.trim().is_empty());
+        let has_mpn = has_value("MPN") || has_value("LCSC");
         if reference.starts_with('U') && !has_mpn {
             missing_mpn += 1;
             findings.push(AuditFinding {
@@ -2542,6 +2545,49 @@ mod review_completion_tests {
         assert_eq!(result["coverage"]["sheet_instances"], 1);
         assert_eq!(result["coverage"]["schematic_files"], 1);
         assert_eq!(result["coverage"]["symbol_instances"], 0);
+    }
+
+    #[tokio::test]
+    async fn blank_mpn_and_lcsc_count_as_missing_for_u_references() {
+        let tmp = TempDir::new().unwrap();
+        let sch = tmp.path().join("blank_mpn.kicad_sch");
+        std::fs::write(
+            &sch,
+            r#"(kicad_sch
+  (version 20250610)
+  (generator "copperpour")
+  (generator_version "10.0")
+  (uuid "11111111-1111-4111-8111-111111111111")
+  (paper "A4")
+  (lib_symbols)
+  (symbol
+    (lib_id "Missing:Part")
+    (at 20 20 0)
+    (unit 1)
+    (in_bom yes)
+    (on_board yes)
+    (dnp no)
+    (uuid "33333333-3333-4333-8333-333333333333")
+    (property "Reference" "U1" (at 20 20 0))
+    (property "Value" "IC" (at 20 20 0))
+    (property "Footprint" "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm" (at 20 20 0))
+    (property "MPN" "" (at 20 20 0))
+    (property "LCSC" "   " (at 20 20 0))
+  )
+)
+"#,
+        )
+        .unwrap();
+
+        let result = tool_json(
+            handle_check_bom_health(
+                &json!({"schematic": sch.display().to_string()}),
+                &test_ctx(),
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(result["missing_mpn"], 1, "{result}");
     }
 
     #[tokio::test]

@@ -2311,7 +2311,8 @@ Returns `INCOMPLETE` rather than approval when coverage is partial or failed.
 The DRC summary names the checks KiCad's report lists as ignored.
 
 #### `check_bom_health`
-Analyze the BOM for supply-chain risks: parts with no MPN, lifecycle warnings, low stock, unavailable from preferred distributors.
+Check the BOM for missing values and footprints, and for `U` references with no `MPN` or `LCSC` (a blank value counts as missing).
+It does not check stock, lifecycle or distributor availability.
 Defaults to one file; `schematic_scope: hierarchy` covers every reachable sheet instance.
 
 #### `check_design_requirements`
