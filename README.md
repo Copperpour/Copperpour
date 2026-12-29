@@ -46,7 +46,7 @@ source in October 2026, and Konnect was the successor to
 - **One binary.** A single self-contained Rust executable, with no Node.js,
   Python or bindings to install.
 - **KiCad's IPC API.** Board edits go through KiCad's official IPC API in real
-  time, with KiCad's own undo/redo, not the SWIG bindings KiCad is deprecating.
+  time, with KiCad's own undo/redo, not the SWIG bindings that KiCad 11 removes.
 - **Safe schematic writes.** Its own S-expression engine edits `.kicad_sch` files
   with revision-checked atomic writes.
 - **Low context use.** Clients with their own tool search, such as Claude Code, Codex

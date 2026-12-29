@@ -33,6 +33,20 @@ Schematic items are edited in the saved file on both versions.
 Known KiCad 11 problems have the
 [`KiCad 11` label](https://github.com/Copperpour/Copperpour/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22KiCad%2011%22).
 
+### SWIG, the IPC API and `kicad-python`
+
+KiCad 11 removes only the first of these:
+
+- **SWIG bindings:** KiCad's older Python module, `pcbnew`. KiCad
+  [deprecated it in 9.0 and removed it in 11](https://dev-docs.kicad.org/en/apis-and-binding/pcbnew/).
+  Copperpour uses it on KiCad 10 alone, for the optional native Specctra bridge.
+- **IPC API:** [KiCad's interface](https://dev-docs.kicad.org/en/apis-and-binding/ipc-api/)
+  for controlling it from another program, in any language. Copperpour uses it
+  [directly from Rust](#kicad-ipc).
+- **`kicad-python`:** KiCad's
+  [official Python library](https://gitlab.com/kicad/code/kicad-python) for the IPC API.
+  Copperpour doesn't need it.
+
 ## Schematic File Editing
 
 Schematic handlers under `crates/copperpour-tools-schematic/src/tools/sch_*.rs` operate on
