@@ -43,8 +43,8 @@ AGPL-3.0 fork of [Konnect](https://github.com/mixelpixx/Konnect), which went clo
 source in October 2026, and Konnect was the successor to
 [KiCAD-MCP-Server](https://github.com/mixelpixx/KiCAD-MCP-Server).
 
-- **One binary.** A single static Rust binary, a ~9 MB download, with no Node.js,
-  Python or bindings to install. A tool call is a function call.
+- **One binary.** A single self-contained Rust executable, with no Node.js,
+  Python or bindings to install.
 - **KiCad's IPC API.** Board edits go through KiCad's official IPC API in real
   time, with KiCad's own undo/redo, not the SWIG bindings KiCad is deprecating.
 - **Safe schematic writes.** Its own S-expression engine edits `.kicad_sch` files
