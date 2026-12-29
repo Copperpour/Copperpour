@@ -108,7 +108,11 @@ evidence.
 
 `kicad-drift.yml` compares KiCad with the vendored IPC protocol, weekly and on
 demand (`gh workflow run kicad-drift.yml`), and keeps its report in one issue,
-*KiCad drift report*.
+*KiCad drift report*. A second issue, *KiCad API matrix*, has a row per API
+command: the KiCad release that first has a handler for it, what of Copperpour
+sends it, and what the live tests saw KiCad answer. It begins with what is still
+to decide: each command Copperpour doesn't send and each protocol change it
+hasn't vendored needs an outcome in `crates/copperpour-ipc/kicad-outcomes.toml`.
 
 Before creating a release tag, run `cargo xtask collect-api-migrations
 <version>` and `cargo xtask fix-doc-counts`, and commit the result. The first
@@ -116,7 +120,9 @@ moves the notes in `docs/api-migrations/` into `docs/API_MIGRATIONS.md`; the
 second rewrites the tool counts in the docs, which PRs leave alone. Then a
 maintainer runs `release.yml` against the exact candidate ref
 (`gh workflow run release.yml --ref <candidate> -f version=<version>`). It runs
-the `doc-counts` check, which fails on a stale count, builds the Linux x86_64
+the `doc-counts` check, which fails on a stale count, and the `kicad-outcomes`
+check, which fails while anything in a supported KiCad version still needs an
+outcome or blocks the release. It builds the Linux x86_64
 and aarch64, Windows and both macOS release binaries, the four PCM packages and
 Claude Desktop extensions (`.mcpb`), validates them (the Linux aarch64 binary
 must need no glibc newer than GLIBC_2.36, the x86_64 release's floor), merges

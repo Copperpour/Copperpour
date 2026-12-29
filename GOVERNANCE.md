@@ -146,9 +146,10 @@ scoped fix may land while broader expansion is deferred.
   every public repository its account can. So it belongs to a bot account with no
   access to this repository. Keep it in the `winget` environment, restricted to `main`
   and `v*` tags like `homebrew-tap`.
-- The pre-release gate is CI, the real-KiCad E2E job, the live IPC tests,
-  and an end-to-end benchmark run against the candidate. The benchmark has
-  twice found what CI could not; it is a step, not a nicety.
+- The pre-release gate is CI, the real-KiCad E2E job, the live IPC tests, the
+  `kicad-outcomes` check, and an end-to-end benchmark run against the
+  candidate. The benchmark has twice found what CI could not; it is a step, not
+  a nicety.
 
 ## Evidence
 

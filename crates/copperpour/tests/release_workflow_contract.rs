@@ -47,12 +47,13 @@ fn release_publication_requires_real_kicad_acceptance() {
         serde_json::json!([
             "real-kicad-acceptance",
             "doc-counts",
+            "kicad-outcomes",
             "build",
             "pcm-package",
             "pcm-submission-metadata",
             "mcp-registry-metadata"
         ]),
-        "the release publication job must require real-KiCad acceptance, current doc counts and every artifact job"
+        "the release publication job must require real-KiCad acceptance, current doc counts, the KiCad API's outcomes and every artifact job"
     );
 }
 

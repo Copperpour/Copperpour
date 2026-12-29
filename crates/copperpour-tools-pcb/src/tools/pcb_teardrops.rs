@@ -2189,7 +2189,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a running KiCad GUI with its IPC API enabled"]
     async fn live_teardrop_tools_change_settings_and_copper() {
-        let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET");
+        let socket = crate::live_kicad_socket::live_kicad_socket();
         let board = std::env::var("COPPERPOUR_LIVE_TEARDROP_BOARD").expect("board");
         let ctx = ctx_talking_to(socket);
         let call = |args: Value, set: bool| {
