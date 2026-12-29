@@ -1,57 +1,69 @@
-//! `apply_copper`: create a batch of tracks, arcs and vias on the live board
-//! in one KiCad commit (#95).
+//! `apply_copper`: create a batch of tracks, arcs and vias on the live board,
+//! and take existing ones off it, in one KiCad commit (#95).
 //!
 //! The plan is checked before anything is written: every length rounded to the
 //! nanometre as KiCad's board reader rounds, each layer a copper layer the
 //! board has, each net one the board has (never net 0, no net), no size of zero
 //! or less, no drill as large as its via, no via span that is not its type's,
-//! no zero-length track, no arc whose three points lie in line. A dry run, the
+//! no zero-length track, no arc whose three points lie in line, and each item
+//! to remove a track, arc or via the board has, not locked. A dry run, the
 //! default, returns that normalized plan and a `plan_revision` bound to it, to
-//! the document KiCad named for the board, and to the board's net table and
-//! enabled layers, so a renamed net makes the revision stale. An apply needs
-//! the revision, and may name the plan by it alone: the server keeps its last
-//! few dry runs' plans (#1018).
+//! the document KiCad named for the board, to the board's net table and enabled
+//! layers, and to KiCad's message of each item to remove, so a renamed net or a
+//! moved old track makes the revision stale. An apply needs the revision, and
+//! may name the plan by it alone: the server keeps its last few dry runs' plans
+//! (#1018).
 //!
-//! The dry run and the apply alike then test every item against the copper on
-//! the board (#1699, [`pcb_copper_check::check_planned`]): a track, arc or via
-//! that would touch a pad, via, track or arc of another net is reported, and an
-//! apply with any is refused before anything is sent unless the caller allows
-//! it. Only contact counts; clearance, holes, zones and rule areas are DRC's.
+//! The dry run and the apply alike then test every item against the copper that
+//! stays on the board (#1699, [`pcb_copper_check::check_planned`]): a track, arc
+//! or via that would touch a pad, via, track or arc of another net is reported,
+//! and an apply with any is refused before anything is sent unless the caller
+//! allows it. Only contact counts; clearance, holes, zones and rule areas are
+//! DRC's.
 //!
 //! A dry run with `drc` also runs kicad-cli's DRC on a copy of the board KiCad
-//! holds with the plan added (#1699's second road): KiCad's text of the board
-//! (`SaveDocumentToString`) with each planned item written as KiCad writes it,
-//! checked under the rules in the project's saved files with the zones
-//! refilled, as they would be around that copper, and without the schematic
-//! parity test. Each finding that names a planned item is listed, the item by
-//! its label, as its UUID is the copy's alone; a rule KiCad stopped recording
-//! at its limit is named, as a finding of it may be missing. A gap the plan
-//! leaves between two of the board's own items names no planned item, so each
-//! of the plan's nets KiCad still reports a missing connection of is listed
-//! too, and whether that list is known to be whole. The board is read
-//! under KiCad's binding and checked after it is released; a DRC that cannot
-//! run is an error, as it is to `run_drc`. KiCad's connectivity can move a
-//! planned item that touches copper of another net onto that net as it loads
-//! the copy, unless that copper joins pads of two nets (`propagateConnections`,
-//! `pcbnew/connectivity/connectivity_algo.cpp`), as it does on apply, so the
-//! DRC checks that item there and the copper check is what reports the contact.
+//! holds with the plan carried out (#1699's second road): KiCad's text of the
+//! board (`SaveDocumentToString`) without the items to remove and with each
+//! planned item written as KiCad writes it, checked under the rules in the
+//! project's saved files with the zones refilled, as they would be around that
+//! copper, and without the schematic parity test. Each finding that names a
+//! planned item is listed, the item by its label, as its UUID is the copy's
+//! alone; a rule KiCad stopped recording at its limit is named, as a finding of
+//! it may be missing. A gap the plan leaves between two of the board's own
+//! items names no planned item, so each of the plan's nets, those of the items
+//! it removes included, KiCad still reports a missing connection of is listed
+//! too, and whether that list is known to be whole. The board is read under KiCad's binding and checked after
+//! it is released; a DRC that cannot run is an error, as it is to `run_drc`.
+//! KiCad's connectivity can move a planned item that touches copper of another
+//! net onto that net as it loads the copy, unless that copper joins pads of two
+//! nets (`propagateConnections`, `pcbnew/connectivity/connectivity_algo.cpp`),
+//! as it does on apply, so the DRC checks that item there and the copper check
+//! is what reports the contact.
 //!
 //! An apply is one commit plus a read-back, not an atomic transaction. KiCad
 //! answers `CreateItems` per item, and its answer echoes the request: it names
 //! the requested net even for an item it then stores on the net of the copper
 //! it touches (recorded on KiCad 10.0.8, `tests/fixtures/issue_95_ipc.README.md`).
 //! So every created item is read back by KIID after the commit, and the
-//! response is built from that read-back. If KiCad stored any item on another
-//! net, the whole batch is removed again in a second commit and the call is
-//! refused; if KiCad created only some of the items, the commit is dropped.
-//! Either way the items are then looked up once more, and a removal that
-//! cannot be confirmed is reported as uncertain, naming the KIIDs to inspect.
+//! response is built from that read-back; the same lookup must find none of the
+//! removed items. If KiCad stored any item on another net, the whole batch is
+//! removed again in a second commit, which puts the items it had removed back
+//! from KiCad's own messages of them, and the call is refused; if KiCad created
+//! only some of the items, the commit is dropped. Either way the items are then
+//! looked up once more, those put back are compared in KiCad's board text too,
+//! and a board that is not confirmed to be as before is reported as uncertain,
+//! naming the KIIDs to inspect. So is a commit with removals whose outcome is
+//! unknown.
+//!
+//! The commit first reads the items to remove again: another call's commit may
+//! have changed one after the revision was compared, and the plan is then stale
+//! too. It deletes before it creates, and KiCad stages both until `EndCommit`.
 //!
 //! `plan_routed_board_import` ([`routed_board_import`]) keeps its plans here
 //! too. Such a plan was graded against the whole board and the project's
 //! rules, so its revision covers both, and any change to them since makes the
-//! apply stale. Its answer counts the items instead of listing them: a routed
-//! board has thousands.
+//! apply stale. It removes nothing, and its answer counts the items instead of
+//! listing them: a routed board has thousands.
 
 use crate::hex::encode_hex;
 use crate::mcp::error::ToolErrorKind;
@@ -61,7 +73,7 @@ use crate::tools::cli;
 use crate::tools::footprint_graphics::point_schema;
 use crate::tools::pcb_board_outline::{beyond_board_limit, board_coordinate_nm, mm_text};
 use crate::tools::pcb_copper_check::{self, PlannedCheck, PlannedCopper};
-use crate::tools::pcb_routing_items::Item;
+use crate::tools::pcb_routing_items::{Item, read_inside};
 use crate::tools::{
     BoardAccess, BoardBinding, ContextInternals, ToolContext, ToolDef, get_path, invalid_arg,
     ipc_failure_result, with_bound_board_ipc_classified,
@@ -73,12 +85,16 @@ use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::{IpcEnabledLayers, IpcNet};
 use copperpour_sexp::text_bounds::unescape;
 use copperpour_sexp::title_block::quote;
+use copperpour_sexp::writer::{
+    SexpEdit, apply_edits, block_tag, find_block_with_leading_whitespace, find_direct_child_blocks,
+};
 use kiapi::board::types::{BoardLayer, ViaType};
 use kiapi::common::project::NetClass;
 use kiapi::common::types::{Distance, DocumentSpecifier, Vector2};
 use prost::Message;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -90,7 +106,7 @@ const ARC: &str = "kiapi.board.types.Arc";
 const VIA: &str = "kiapi.board.types.Via";
 
 /// The arguments that hold a plan's items.
-const PLAN_FIELDS: [&str; 3] = ["tracks", "arcs", "vias"];
+const PLAN_FIELDS: [&str; 4] = ["tracks", "arcs", "vias", "remove"];
 
 /// What KiCad's Edit > Undo names the batch.
 const UNDO_DESCRIPTION: &str = "Apply copper";
@@ -154,13 +170,15 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
     tool!(
         "apply_copper",
-        "Create a batch of straight tracks, arc tracks and vias on the board KiCad holds open, in \
-         one KiCad commit (one undo step), without saving. A dry run, the default, checks every \
+        "Create a batch of straight tracks, arc tracks and vias on the board KiCad holds open, \
+         and take the tracks, arcs and vias named by UUID in remove off it, in one KiCad commit \
+         (one undo step), without saving. A dry run, the default, checks every \
          item and returns the normalized plan (millimetres rounded to the nanometre, layers and \
-         nets resolved) and a plan_revision; apply with dry_run=false and that plan_revision as \
-         expected_plan_revision. The apply may omit tracks, arcs and vias: it then takes the plan from \
-         that dry run, which this server process keeps for its last 8 dry runs, and is refused \
-         as invalid_argument before anything is sent to KiCad when it does not hold it. A \
+         nets resolved, the items to remove as KiCad holds them) and a plan_revision; apply with \
+         dry_run=false and that plan_revision as expected_plan_revision. The apply may omit \
+         tracks, arcs, vias and remove: it then takes the plan from that dry run, which this \
+         server process keeps for its last 8 dry runs, and is refused as invalid_argument before \
+         anything is sent to KiCad when it does not hold it. A \
          kept plan for a different board path is refused as stale_target before contacting \
          KiCad. The plan is checked against the board again before any edit. It applies a plan of \
          plan_routed_board_import by its plan_revision the same way; that one is stale_target \
@@ -169,9 +187,10 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          anything is written: a net the board does not have (an empty net is refused, never bound to no \
          net), a layer that is not a copper layer of the board, a width, drill or size of zero \
          or less, a drill not smaller than its via, a via span that is not its via_type's, a \
-         zero-length track, an arc whose three points coincide or lie in line, an empty plan, a \
-         missing or stale revision. Then the dry run and \
-         the apply test every item against the copper on the board: a track, arc or via that would \
+         zero-length track, an arc whose three points coincide or lie in line, an item in remove \
+         that is repeated, locked or no track, arc or via of the board, an empty plan, a \
+         missing or stale revision (KiCad's message of an item to remove is part of it). Then the dry run and \
+         the apply test every item against the copper that stays on the board: a track, arc or via that would \
          touch a pad (KiCad's own outline), via, track or arc of another net is listed in \
          copper_check, and an apply with any is refused as plan_blocked before anything is \
          sent, unless allow_copper_conflicts is true; a check that cannot complete is \
@@ -179,22 +198,27 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          graphic shapes or text, or rule areas, and the items of one batch are not tested \
          against each other: a dry run with drc=true checks those on a copy, or run_drc \
          after a save. With drc, the dry run also runs kicad-cli's DRC on a copy of the board \
-         KiCad holds with the plan added, under the rules in the project's saved files, \
+         KiCad holds with the plan carried out, under the rules in the project's saved files, \
          zones refilled, no schematic parity; drc lists each finding that names a planned \
          item, the item by its label (planned) for its copy-only UUID, and names in \
          rules_at_kicad_limit each rule KiCad stopped recording, whose findings may be \
-         missing; drc.open_nets lists each net of the plan that would still be missing \
-         connections, and is whole only when open_nets_complete is true. KiCad can move \
-         an item touching another net's copper onto that net and check it there, so that \
-         contact is copper_check's; pads keep their net, so open_nets has every gap \
-         between two pads. A DRC that cannot run fails the call. KiCad answers per item \
+         missing; drc.open_nets lists each net of the plan, those of the items it removes \
+         included, that would still be missing connections, and is whole only when \
+         open_nets_complete is true. KiCad can move an item touching another net's copper \
+         onto that net and check it there, so that contact is copper_check's; pads keep their \
+         net, so open_nets has every gap between two pads. A DRC that cannot run fails the call. KiCad answers per item \
          and can store an item on the net of the copper it touches, so this \
          is one commit plus a read-back, not an atomic transaction: every created item is read \
-         back by UUID after the commit and the response comes from that read-back. If KiCad \
-         stored any item on another net, the whole batch is removed again in a second commit \
+         back by UUID after the commit and the response comes from that read-back, which must \
+         find none of the removed items. If KiCad stored any item on another net, the whole \
+         batch is removed again in a second commit, which puts the items it had removed back, \
          and the call fails with plan_blocked naming each item and the net KiCad chose; if \
-         KiCad created only some items, the commit is dropped and the call fails. A removal \
-         that cannot be confirmed returns mutation_outcome_uncertain with the UUIDs to inspect. \
+         KiCad created only some items, the commit is dropped and the call fails. KiCad's \
+         message of an item does not carry every setting (before 10.0.7: a track's or arc's \
+         solder mask, a via's free flag and teardrops), so an item put back must also read in \
+         KiCad's board text as before. A removal or an item put back that cannot be confirmed, \
+         or an unconfirmed commit that was to remove items, returns \
+         mutation_outcome_uncertain with the UUIDs to inspect. \
          An item equal to copper already on the board is not matched or skipped.",
         json!({
             "type": "object",
@@ -227,6 +251,11 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                         "required": ["position", "drill", "size", "net"]
                     }
                 },
+                "remove": {
+                    "type": "array",
+                    "description": "UUIDs of unlocked tracks, arcs or vias to take off the board in the same commit, so new copper may lie where they lay",
+                    "items": { "type": "string", "minLength": 1 }
+                },
                 "dry_run": {
                     "type": "boolean",
                     "default": true,
@@ -234,17 +263,17 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 },
                 "expected_plan_revision": {
                     "type": "string",
-                    "description": "Required when dry_run is false: the plan_revision of a current dry run, or of plan_routed_board_import. With tracks, arcs and vias omitted, as they must be for an import, the apply takes that plan from this server process"
+                    "description": "Required when dry_run is false: the plan_revision of a current dry run, or of plan_routed_board_import. With tracks, arcs, vias and remove omitted, as they must be for an import, the apply takes that plan from this server process"
                 },
                 "allow_copper_conflicts": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Apply even when an item would touch a pad, via, track or arc of another net, for a caller that removes that copper next. The conflicts are still reported, and an item KiCad stores on another net still removes the whole batch. This cannot override a check that cannot complete (plan_blocked)"
+                    "description": "Apply even when an item would touch a pad, via, track or arc of another net, for a caller that removes that copper next (copper named in remove is no conflict). The conflicts are still reported, and an item KiCad stores on another net still removes the whole batch. This cannot override a check that cannot complete (plan_blocked)"
                 },
                 "drc": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Dry run only: also check the plan with kicad-cli's DRC on a copy of the board KiCad holds, as run_drc checks a saved board, and list each finding that names a planned item and each net of the plan that would still be missing connections. Findings are reported, not refused"
+                    "description": "Dry run only: also check the plan with kicad-cli's DRC on a copy of the board KiCad holds, as run_drc checks a saved board, and list each finding that names a planned item and each net of the plan, those of the items it removes included, that would still be missing connections. Findings are reported, not refused"
                 },
                 "skip_creepage": {
                     "type": "boolean",
@@ -352,6 +381,8 @@ struct Request {
     tracks: Vec<TrackRequest>,
     arcs: Vec<ArcRequest>,
     vias: Vec<ViaRequest>,
+    /// The KIIDs of the tracks, arcs and vias to take off, in lower case.
+    remove: Vec<String>,
 }
 
 /// Why the plan cannot be applied, under the argument path that names it, as
@@ -428,6 +459,13 @@ fn parse_request(args: &Value) -> Result<Request, Vec<Fault>> {
         };
         for (index, item) in items.iter().enumerate() {
             let field = format!("{key}[{index}]");
+            if key == "remove" {
+                match removed_uuid(item, &request.remove) {
+                    Ok(uuid) => request.remove.push(uuid),
+                    Err(reason) => faults.push(Fault::new(field, reason)),
+                }
+                continue;
+            }
             if !item.is_object() {
                 faults.push(Fault::new(field, "must be an object"));
                 continue;
@@ -444,13 +482,26 @@ fn parse_request(args: &Value) -> Result<Request, Vec<Fault>> {
     if faults.is_empty() && request == Request::default() {
         faults.push(Fault::new(
             "tracks",
-            "tracks, arcs and vias are all empty, so there is nothing to create",
+            "tracks, arcs, vias and remove are all empty, so there is nothing to do",
         ));
     }
     if faults.is_empty() {
         Ok(request)
     } else {
         Err(faults)
+    }
+}
+
+/// A UUID to remove, in lower case: KiCad writes KIIDs so and reads them in
+/// either case.
+fn removed_uuid(value: &Value, before: &[String]) -> Result<String, String> {
+    let uuid = value.as_str().unwrap_or_default().to_ascii_lowercase();
+    if uuid.is_empty() {
+        Err("must be the UUID of a track, arc or via".to_string())
+    } else if before.contains(&uuid) {
+        Err(format!("repeats {uuid}"))
+    } else {
+        Ok(uuid)
     }
 }
 
@@ -746,15 +797,64 @@ fn layer_text(layer: BoardLayer) -> &'static str {
 // ─── The plan against the board ───────────────────────────────────────────────
 
 /// The request resolved against the board KiCad holds: each net's code read
-/// from KiCad's net table.
+/// from KiCad's net table, and each item to remove as KiCad holds it.
 #[derive(Debug, Clone, PartialEq)]
 struct Plan {
     tracks: Vec<(TrackRequest, i32)>,
     arcs: Vec<(ArcRequest, i32)>,
     vias: Vec<(ViaRequest, i32)>,
+    removed: Vec<Removed>,
 }
 
-/// Resolve every net and check every layer, collecting all faults.
+/// An item to remove as KiCad held it when the plan was resolved.
+#[derive(Debug, Clone, PartialEq)]
+struct Removed {
+    held: Stored,
+    /// KiCad's own message of it, which creates it again as it was.
+    message: prost_types::Any,
+}
+
+/// The items `remove` names, or why one of them cannot be removed.
+fn read_removed(
+    client: &KiCadIpcClient,
+    document: DocumentSpecifier,
+    remove: &[String],
+) -> anyhow::Result<Result<Vec<Removed>, Vec<Fault>>> {
+    let mut found = HashMap::new();
+    for message in client.get_items_by_id_in(document, remove)? {
+        if let Some(item) = Item::decode(&message)?
+            && let Some(held) = stored(&item)
+        {
+            let removed = Removed { held, message };
+            found.insert(removed.held.kiid.clone(), (item.is_unlocked(), removed));
+        }
+    }
+    let mut removed = Vec::with_capacity(remove.len());
+    let mut faults = Vec::new();
+    for (index, uuid) in remove.iter().enumerate() {
+        let reason = match found.remove(uuid) {
+            Some((true, item)) => {
+                removed.push(item);
+                continue;
+            }
+            Some((false, item)) => format!(
+                "the {} {uuid} is locked or of unknown lock state: unlock it first \
+                 (set_routing_lock)",
+                item.held.kind.noun()
+            ),
+            None => format!("the board has no track, arc or via with the UUID {uuid}"),
+        };
+        faults.push(Fault::new(format!("remove[{index}]"), reason));
+    }
+    Ok(if faults.is_empty() {
+        Ok(removed)
+    } else {
+        Err(faults)
+    })
+}
+
+/// Resolve every net and check every layer, collecting all faults. The items
+/// to remove are read apart, by [`read_removed`].
 fn resolve(
     request: &Request,
     nets: &[IpcNet],
@@ -796,6 +896,7 @@ fn resolve(
         tracks: Vec::with_capacity(request.tracks.len()),
         arcs: Vec::with_capacity(request.arcs.len()),
         vias: Vec::with_capacity(request.vias.len()),
+        removed: Vec::new(),
     };
     for (index, track) in request.tracks.iter().enumerate() {
         if let Some(code) = line(track, format!("tracks[{index}]"), &mut faults) {
@@ -837,7 +938,8 @@ fn copper_layers_text(layers: &BTreeSet<i32>) -> String {
 
 /// What a dry run promises an apply: this plan, on the document KiCad named
 /// for the board, with this net table and these enabled layers. A renamed,
-/// added or removed net, or a changed layer set, makes it stale.
+/// added or removed net, a changed layer set, or an item to remove that KiCad
+/// no longer holds as it was, makes it stale.
 fn plan_revision(
     document: &DocumentSpecifier,
     nets: &[IpcNet],
@@ -902,6 +1004,11 @@ fn plan_revision(
         }
         field(&mut digest, via.net.as_bytes());
         digest.update(code.to_le_bytes());
+    }
+    digest.update((plan.removed.len() as u64).to_le_bytes());
+    for removed in &plan.removed {
+        field(&mut digest, removed.message.type_url.as_bytes());
+        field(&mut digest, &removed.message.value);
     }
     format!("sha256:{}", encode_hex(&digest.finalize()))
 }
@@ -1015,8 +1122,23 @@ fn plan_json(plan: &Plan, revision: &str) -> Value {
             "start_layer": layer_text(via.span().0),
             "end_layer": layer_text(via.span().1),
         })).collect::<Vec<_>>(),
+        "removed_count": plan.removed.len(),
+        "removed": removed_json(&plan.removed),
         "source": "ipc",
     })
+}
+
+/// The removed items as the answers list them: as the read-back lists items,
+/// with their `kind`.
+fn removed_json(removed: &[Removed]) -> Vec<Value> {
+    removed
+        .iter()
+        .map(|removed| {
+            let mut report = removed.held.report.clone();
+            report["kind"] = json!(removed.held.kind.noun());
+            report
+        })
+        .collect()
 }
 
 /// How many dry-run plans this server process keeps.
@@ -1072,12 +1194,13 @@ struct Requested {
 }
 
 impl Plan {
-    /// Every net the plan puts copper on.
+    /// Every net the plan puts copper on or takes it off.
     fn net_names(&self) -> BTreeSet<&str> {
         let tracks = self.tracks.iter().map(|(track, _)| track.net.as_str());
         let arcs = self.arcs.iter().map(|(arc, _)| arc.track.net.as_str());
         let vias = self.vias.iter().map(|(via, _)| via.net.as_str());
-        tracks.chain(arcs).chain(vias).collect()
+        let removed = self.removed.iter().map(|item| item.held.net.as_str());
+        tracks.chain(arcs).chain(vias).chain(removed).collect()
     }
 
     /// The items in the order they are sent: tracks, arcs, then vias.
@@ -1124,6 +1247,11 @@ impl Plan {
                 place: format!("at {}", point_text(via.position)),
             });
         tracks.chain(arcs).chain(vias).collect()
+    }
+
+    /// The KIIDs of the items to remove.
+    fn removed_kiids(&self) -> Vec<String> {
+        kiids_of(&self.removed)
     }
 
     /// The items as the copper check tests them, in the order they are sent,
@@ -1341,7 +1469,8 @@ fn created_kiids(
     }
 }
 
-/// One created item as KiCad holds it after the commit.
+/// A track, arc or via as KiCad holds it.
+#[derive(Debug, Clone, PartialEq)]
 struct Stored {
     kiid: String,
     kind: Kind,
@@ -1350,7 +1479,11 @@ struct Stored {
 }
 
 fn stored_item(item: &prost_types::Any) -> Option<Stored> {
-    let item = Item::decode(item).ok()??;
+    stored(&Item::decode(item).ok()??)
+}
+
+/// `None` for an item without a KIID.
+fn stored(item: &Item) -> Option<Stored> {
     let kiid = item.id()?.to_string();
     let net = item.net().to_string();
     let layer = |id: i32| BoardLayer::try_from(id).ok().and_then(builders::layer_name);
@@ -1366,7 +1499,7 @@ fn stored_item(item: &prost_types::Any) -> Option<Stored> {
             "net": net,
         })
     };
-    let report = match &item {
+    let report = match item {
         Item::Track(track) => line(track.start, track.end, track.width, track.layer),
         Item::Arc(arc) => {
             let mut report = line(arc.start, arc.end, arc.width, arc.layer);
@@ -1394,7 +1527,7 @@ fn stored_item(item: &prost_types::Any) -> Option<Stored> {
         }
     };
     Some(Stored {
-        kind: Kind::of(&item),
+        kind: Kind::of(item),
         kiid,
         net,
         report,
@@ -1402,10 +1535,12 @@ fn stored_item(item: &prost_types::Any) -> Option<Stored> {
 }
 
 /// The read-back of every created item, in request order, or why it does
-/// not account for the batch.
+/// not account for the batch: `items` is what a lookup of the created
+/// `kiids` and of the `removed` ones found.
 fn read_back(
     requested: &[Requested],
     kiids: &[String],
+    removed: &[String],
     items: &[prost_types::Any],
 ) -> Result<Vec<Stored>, String> {
     let created: HashSet<&str> = kiids.iter().map(String::as_str).collect();
@@ -1417,6 +1552,13 @@ fn read_back(
                 item.type_url
             )
         })?;
+        if removed.contains(&stored.kiid) {
+            return Err(format!(
+                "the {} {}, which this call removed, is still on the board",
+                stored.kind.noun(),
+                stored.kiid
+            ));
+        }
         if !created.contains(stored.kiid.as_str()) {
             return Err(format!(
                 "KiCad read back {}, which this call did not create",
@@ -1452,14 +1594,74 @@ fn read_back(
         .collect()
 }
 
-/// The KIIDs of the items a lookup still found.
-fn found_kiids(items: &[prost_types::Any]) -> Vec<String> {
-    items
-        .iter()
-        .map(|item| {
-            stored_item(item).map_or_else(|| format!("an unreadable {}", item.type_url), |s| s.kiid)
-        })
-        .collect()
+fn kiids_of(removed: &[Removed]) -> Vec<String> {
+    removed.iter().map(|item| item.held.kiid.clone()).collect()
+}
+
+/// KiCad's text of each of these items on the board it holds, by KIID; none is
+/// asked for no item. The text has the settings KiCad's message of an item does
+/// not carry.
+fn held_blocks(
+    client: &KiCadIpcClient,
+    document: DocumentSpecifier,
+    kiids: &[String],
+) -> anyhow::Result<HashMap<String, String>> {
+    if kiids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let board = client.save_document_to_string_in(document)?;
+    Ok(item_blocks(&board, kiids)
+        .into_iter()
+        .map(|(kiid, start, end)| (kiid, board[start..end].to_string()))
+        .collect())
+}
+
+/// What a lookup finds amiss on the board after a batch was taken back.
+struct NotUndone {
+    /// Items the batch created that are still there.
+    left: Vec<String>,
+    /// Items the batch removed that are not there as they were.
+    missing: Vec<String>,
+}
+
+impl NotUndone {
+    /// Looks up the `created` items and the `removed` ones.
+    fn read(
+        client: &KiCadIpcClient,
+        document: DocumentSpecifier,
+        created: &[String],
+        removed: &[Removed],
+    ) -> anyhow::Result<Self> {
+        let mut missing = kiids_of(removed);
+        let mut left = Vec::new();
+        for item in client.get_items_by_id_in(document, &[created, &missing].concat())? {
+            match stored_item(&item) {
+                Some(stored) if removed.iter().any(|was| was.message == item) => {
+                    missing.retain(|kiid| *kiid != stored.kiid);
+                }
+                Some(stored) if missing.contains(&stored.kiid) => {}
+                Some(stored) => left.push(stored.kiid),
+                None => left.push(format!("an unreadable {}", item.type_url)),
+            }
+        }
+        Ok(Self { left, missing })
+    }
+
+    fn is_nothing(&self) -> bool {
+        self.left.is_empty() && self.missing.is_empty()
+    }
+
+    /// The missing items, as they end a sentence on those left.
+    fn missing_text(&self) -> String {
+        match self.missing.len() {
+            0 => String::new(),
+            count => format!(", and {count} item(s) it was to remove are not there as they were"),
+        }
+    }
+
+    fn kiids(self) -> Vec<String> {
+        [self.left, self.missing].concat()
+    }
 }
 
 fn net_text(net: &str) -> String {
@@ -1472,9 +1674,9 @@ fn net_text(net: &str) -> String {
 
 // ─── The refusals ─────────────────────────────────────────────────────────────
 
-const STALE_PLAN: &str = "The plan revision is stale: the plan, the board's nets or layers, or the board KiCad \
-     holds changed since the dry run. Nothing was written; run the dry run again and apply \
-     its plan_revision.";
+const STALE_PLAN: &str = "The plan revision is stale: the plan, an item it removes, the board's nets or layers, or \
+     the board KiCad holds changed since the dry run. Nothing was written; run the dry run again \
+     and apply its plan_revision.";
 
 const STALE_GRADED_PLAN: &str = "The plan revision is stale: the board KiCad holds or its project's rules or text variables changed since \
      plan_routed_board_import graded the routed board against them. Nothing was written; plan \
@@ -1485,14 +1687,15 @@ fn no_kept_plan() -> CallToolResult {
         ToolErrorKind::InvalidArgument {
             field: "expected_plan_revision".to_string(),
             reason: format!(
-                "names no plan this server keeps: tracks, arcs and vias were omitted, and only the \
-                 last {KEPT_PLANS} dry runs of this server process are kept"
+                "names no plan this server keeps: tracks, arcs, vias and remove were omitted, and \
+                 only the last {KEPT_PLANS} dry runs of this server process are kept"
             ),
         },
         "apply_copper has no dry-run plan with that revision: the server may have restarted, \
          the plan may have given way to newer dry runs, or the dry run went to another server \
-         process. Nothing was sent to KiCad; send tracks, arcs and vias with the revision, or \
-         dry-run again. For a plan of plan_routed_board_import, run that tool again.",
+         process. Nothing was sent to KiCad; send tracks, arcs, vias and remove with the \
+         revision, or dry-run again. For a plan of plan_routed_board_import, run that tool \
+         again.",
     )
 }
 
@@ -1510,10 +1713,26 @@ fn blocked(summary: &str, reasons: Vec<String>, restored: &str) -> CallToolResul
     )
 }
 
-/// The board may hold some of this call's items: the caller inspects these
-/// KIIDs before doing anything else.
-fn uncertain(board_path: &Path, reason: String, kiids: &[String]) -> CallToolResult {
+/// The board may hold some of this call's items, or lack some it was to
+/// remove (`removals`): the caller inspects these KIIDs before doing anything
+/// else.
+fn uncertain(
+    board_path: &Path,
+    reason: String,
+    kiids: &[String],
+    removals: bool,
+) -> CallToolResult {
     let reason = format!("{reason}; inspect these items: {}", kiids.join(", "));
+    let restore = if removals {
+        format!(
+            " An item it was to remove that is missing or not as it was comes back with KiCad's \
+             Edit > Undo while this call's steps, '{UNDO_DESCRIPTION}' and \
+             '{ROLLBACK_DESCRIPTION}', are the latest. Undo no other edit for it: under a later \
+             one, create the item again."
+        )
+    } else {
+        String::new()
+    };
     CallToolResult::error_kind(
         ToolErrorKind::MutationOutcomeUncertain {
             operation: "apply_copper".to_string(),
@@ -1523,7 +1742,8 @@ fn uncertain(board_path: &Path, reason: String, kiids: &[String]) -> CallToolRes
         format!(
             "apply_copper could not confirm what the board KiCad holds now contains: {reason}. \
              Do not repeat the call: inspect those UUIDs on the live board (query_traces, \
-             query_vias, and query_pcb_items for arcs), remove or keep them, then dry-run again."
+             query_vias, and query_pcb_items for arcs), remove or keep them, then dry-run \
+             again.{restore}"
         ),
     )
 }
@@ -1588,11 +1808,13 @@ struct DrcCopy {
     board_text: String,
 }
 
-/// KiCad's text of the board with the plan's items added before its closing
-/// parenthesis, a line each, and each item's label by the UUID it is written
-/// with: one derived from its label and text, so a finding names the item it
-/// was written for. `None` when the text does not end in a parenthesis.
+/// KiCad's text of the board without the plan's removed items and with its new
+/// ones added before its closing parenthesis, a line each, and each new item's
+/// label by the UUID it is written with: one derived from its label and text,
+/// so a finding names the item it was written for. `None` when the text does
+/// not end in a parenthesis or lacks an item to remove.
 fn candidate_text(board: &str, plan: &Plan) -> Option<(String, HashMap<String, String>)> {
+    let board = without_items(board, plan.removed_kiids())?;
     let mut text = board.trim_end().strip_suffix(')')?.to_string();
     if !text.ends_with('\n') {
         text.push('\n');
@@ -1614,6 +1836,42 @@ fn candidate_text(board: &str, plan: &Plan) -> Option<(String, HashMap<String, S
     }
     text.push_str(")\n");
     Some((text, planned))
+}
+
+/// The board text without the tracks, arcs and vias with these KIIDs; `None`
+/// when it lacks one of them.
+fn without_items(board: &str, kiids: Vec<String>) -> Option<Cow<'_, str>> {
+    if kiids.is_empty() {
+        return Some(Cow::Borrowed(board));
+    }
+    let blocks = item_blocks(board, &kiids);
+    if blocks.len() != kiids.len() {
+        return None;
+    }
+    let mut edits = Vec::with_capacity(blocks.len());
+    for (_, start, _) in blocks {
+        let (start, end) = find_block_with_leading_whitespace(board, start)?;
+        edits.push(SexpEdit::delete(start, end));
+    }
+    Some(Cow::Owned(apply_edits(board.to_string(), edits)))
+}
+
+/// Where the board text holds each of the tracks, arcs and vias with these
+/// KIIDs: its KIID, start and end.
+fn item_blocks(board: &str, kiids: &[String]) -> Vec<(String, usize, usize)> {
+    let mut kiids: HashSet<&str> = kiids.iter().map(String::as_str).collect();
+    let mut blocks = Vec::with_capacity(kiids.len());
+    for (start, end) in find_direct_child_blocks(board, "kicad_pcb") {
+        let block = &board[start..end];
+        if matches!(block_tag(block), Some("segment" | "arc" | "via"))
+            && let Ok(item) = copperpour_sexp::parse_sexp(block)
+            && let Some(uuid) = item.find_str("uuid")
+            && kiids.remove(uuid)
+        {
+            blocks.push((uuid.to_string(), start, end));
+        }
+    }
+    blocks
 }
 
 /// kicad-cli's DRC of `text`, written to a temporary file removed when the
@@ -1648,7 +1906,7 @@ async fn check_copy(
 }
 
 /// The dry run's answer with the DRC of a copy of the board with the plan
-/// added. A DRC that cannot run is an error, as it is to `run_drc`.
+/// carried out. A DRC that cannot run is an error, as it is to `run_drc`.
 async fn checked_on_copy(
     cli_path: &str,
     board_path: &Path,
@@ -1662,7 +1920,10 @@ async fn checked_on_copy(
         board_text,
     } = copy;
     let (text, planned) = candidate_text(&board_text, &plan).with_context(|| {
-        format!("{NOT_RUN}: KiCad's text of the board does not end in a parenthesis")
+        format!(
+            "{NOT_RUN}: KiCad's text of the board does not end in a parenthesis or lacks an item \
+             to remove"
+        )
     })?;
     let findings = cli::ExcludedFindings::Include;
     let report = check_copy(cli_path, board_path, &text, skip_creepage, findings)
@@ -2036,21 +2297,29 @@ fn apply_live(
 ) -> anyhow::Result<Live> {
     let nets = client.get_nets_in(document.clone())?;
     let enabled = client.get_enabled_layers_in(document.clone())?;
-    let plan = match resolve(request, &nets, &enabled) {
-        Ok(plan) => plan,
+    let removed = read_removed(client, document.clone(), &request.remove)?;
+    let plan = match (resolve(request, &nets, &enabled), removed) {
+        (Ok(plan), Ok(removed)) => Plan { removed, ..plan },
         // The board had each net and layer of a graded plan, and the caller
         // never saw the items a fault would name.
-        Err(_) if graded.is_some() => {
+        _ if graded.is_some() => {
             return Ok(Live::Done(crate::tools::stale_plan_result(
                 board_path,
                 STALE_GRADED_PLAN,
             )));
         }
-        Err(faults) => return Ok(Live::Done(refusal(&faults))),
+        (plan, removed) => {
+            let faults = [
+                plan.err().unwrap_or_default(),
+                removed.err().unwrap_or_default(),
+            ];
+            return Ok(Live::Done(refusal(&faults.concat())));
+        }
     };
     let copper = plan.planned_copper(|label| label);
+    let removed = plan.removed_kiids().into_iter().collect();
     let check = |client: &KiCadIpcClient| {
-        pcb_copper_check::check_planned(client, document.clone(), &copper)
+        pcb_copper_check::check_planned(client, document.clone(), &copper, &removed)
     };
     let mut revision = plan_revision(&document, &nets, &enabled, &plan);
     if let Some(project_board) = graded {
@@ -2129,49 +2398,96 @@ fn apply_checked(
 
     let requested = plan.requested();
     let items = plan.items();
-    // A create-only batch is invisible until EndCommit, so a CreateItems
-    // answer that arrives too late can still be dropped and the board's
-    // snapshot compared, instead of leaving an open commit of unknown
-    // outcome; the snapshot read is the price.
+    let removed = plan.removed_kiids();
+    let blocks = held_blocks(client, document.clone(), &removed)?;
+    // The batch is invisible until EndCommit, so an answer that arrives too
+    // late can still be dropped and the board's snapshot compared, instead of
+    // leaving an open commit of unknown outcome; the snapshot read is the
+    // price.
+    let mut stale = false;
     let mut unapplied = None;
+    let mut removal_sent = false;
+    let mut created = Vec::new();
     let committed = client.run_commit_recovering_in(document.clone(), UNDO_DESCRIPTION, |client| {
+        // Another call's commit may have changed these since the revision was
+        // compared, and the deletion goes by UUID alone.
+        let now = read_inside(read_removed(client, document.clone(), &removed))?;
+        if !now.is_ok_and(|now| now == plan.removed) {
+            stale = true;
+            anyhow::bail!("an item to remove changed before the KiCad commit");
+        }
+        removal_sent = !removed.is_empty();
+        client.delete_items_in(document.clone(), removed.clone())?;
         let results = client.create_items_in_reporting(document.clone(), items)?;
-        created_kiids(&requested, &results).map_err(|answer| {
-            let summary = format!(
-                "KiCad did not create the batch as planned ({} refused, {} unreadable)",
-                answer.refused.len(),
-                answer.unreadable.len()
-            );
-            unapplied = Some(answer);
-            anyhow::anyhow!(summary)
-        })
+        created_kiids(&requested, &results)
+            .inspect(|kiids| created.clone_from(kiids))
+            .map_err(|answer| {
+                let summary = format!(
+                    "KiCad did not create the batch as planned ({} refused, {} unreadable)",
+                    answer.refused.len(),
+                    answer.unreadable.len()
+                );
+                unapplied = Some(answer);
+                anyhow::anyhow!(summary)
+            })
     });
     let kiids = match (committed, unapplied) {
         (Ok(kiids), _) => kiids,
         (Err(error), Some(answer)) => {
-            return Ok(dropped(client, document, board_path, error, answer));
+            return Ok(dropped(
+                client,
+                document,
+                board_path,
+                error,
+                answer,
+                &plan.removed,
+            ));
+        }
+        (Err(error), None) if stale && error.downcast_ref::<IpcOutcomeUnknown>().is_none() => {
+            return Ok(crate::tools::stale_plan_result(board_path, STALE_PLAN));
+        }
+        // Items may be gone with nothing else to say which.
+        (Err(error), None)
+            if removal_sent && error.downcast_ref::<IpcOutcomeUnknown>().is_some() =>
+        {
+            let unnamed = if created.is_empty() && !requested.is_empty() {
+                ", and the UUIDs of its new items are not known: look for them where the plan \
+                 puts them"
+            } else {
+                ""
+            };
+            return Ok(uncertain(
+                board_path,
+                format!(
+                    "whether the batch was committed could not be confirmed ({error:#}){unnamed}"
+                ),
+                &[created, removed].concat(),
+                true,
+            ));
         }
         (Err(error), None) => return Err(error),
     };
 
-    let items = match client.get_items_by_id_in(document.clone(), &kiids) {
+    let touched = [kiids.as_slice(), &removed].concat();
+    let items = match client.get_items_by_id_in(document.clone(), &touched) {
         Ok(items) => items,
         Err(error) => {
             return Ok(uncertain(
                 board_path,
                 format!("the batch was committed but could not be read back ({error:#})"),
-                &kiids,
+                &touched,
+                !removed.is_empty(),
             ));
         }
     };
-    let stored = match read_back(&requested, &kiids, &items) {
+    let stored = match read_back(&requested, &kiids, &removed, &items) {
         Ok(stored) => stored,
         Err(reason) => {
             let reason = format!(
                 "the batch was committed but its read-back does not account for it: \
                  {reason}"
             );
-            return Ok(uncertain(board_path, reason, &kiids));
+            return Ok(uncertain(board_path, reason, &touched, !removed.is_empty()));
         }
     };
 
@@ -2192,7 +2508,15 @@ fn apply_checked(
         })
         .collect();
     if !moved.is_empty() {
-        return Ok(remove_batch(client, document, board_path, &kiids, moved));
+        return Ok(remove_batch(
+            client,
+            document,
+            board_path,
+            &kiids,
+            &plan.removed,
+            &blocks,
+            moved,
+        ));
     }
 
     let of = |kind| {
@@ -2203,16 +2527,21 @@ fn apply_checked(
             .collect::<Vec<_>>()
     };
     let (tracks, arcs, vias) = (of(Kind::Track), of(Kind::Arc), of(Kind::Via));
+    let undoes = if plan.removed.is_empty() {
+        "removes the whole batch"
+    } else {
+        "removes the new items and puts the removed ones back"
+    };
     let mut answer = json!({
         "dry_run": false,
         "plan_revision": revision,
         "track_count": tracks.len(),
         "arc_count": arcs.len(),
         "via_count": vias.len(),
+        "removed_count": plan.removed.len(),
         "source": "ipc_readback",
         "undo": format!(
-            "One KiCad undo step ('{UNDO_DESCRIPTION}') removes the whole batch. The board \
-             was not saved."
+            "One KiCad undo step ('{UNDO_DESCRIPTION}') {undoes}. The board was not saved."
         ),
         "copper_check": check.report(),
     });
@@ -2220,6 +2549,7 @@ fn apply_checked(
         answer["tracks"] = json!(tracks);
         answer["arcs"] = json!(arcs);
         answer["vias"] = json!(vias);
+        answer["removed"] = json!(removed_json(&plan.removed));
     }
     if check.has_conflicts() {
         let count = check.conflict_count();
@@ -2233,14 +2563,16 @@ fn apply_checked(
 }
 
 /// KiCad created only part of the batch: the commit was dropped, so check
-/// that what it did create is gone.
+/// that what it did create is gone and what it was to remove still there.
 fn dropped(
     client: &KiCadIpcClient,
     document: DocumentSpecifier,
     board_path: &Path,
     error: anyhow::Error,
     answer: Unapplied,
+    removed: &[Removed],
 ) -> CallToolResult {
+    let touched = [answer.staged.as_slice(), &kiids_of(removed)].concat();
     let mut reasons = answer.refused;
     reasons.extend(answer.unreadable);
     if error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
@@ -2251,30 +2583,37 @@ fn dropped(
                  not be confirmed ({error:#})",
                 reasons.join("; ")
             ),
-            &answer.staged,
+            &touched,
+            !removed.is_empty(),
         );
     }
-    match client.get_items_by_id_in(document, &answer.staged) {
-        Ok(left) if left.is_empty() => blocked(
+    match NotUndone::read(client, document, &answer.staged, removed) {
+        Ok(amiss) if amiss.is_nothing() => blocked(
             "KiCad did not create the batch as planned",
             reasons,
             &format!(
                 "The commit was dropped, and a lookup of the {} item(s) KiCad did create finds \
-                 none of them, so the board holds nothing from this call. Fix or remove those \
+                 none of them{}, so the board holds nothing from this call. Fix or remove those \
                  items, then dry-run again.",
-                answer.staged.len()
+                answer.staged.len(),
+                match removed.len() {
+                    0 => String::new(),
+                    count => format!(" and all {count} item(s) it was to remove as they were"),
+                }
             ),
         ),
-        Ok(left) => uncertain(
+        Ok(amiss) => uncertain(
             board_path,
             format!(
                 "KiCad did not create the batch as planned ({}); its commit was dropped, but a \
-                 lookup still finds {} of the {} item(s) it did create",
+                 lookup still finds {} of the {} item(s) it did create{}",
                 reasons.join("; "),
-                left.len(),
-                answer.staged.len()
+                amiss.left.len(),
+                answer.staged.len(),
+                amiss.missing_text()
             ),
-            &found_kiids(&left),
+            &amiss.kiids(),
+            !removed.is_empty(),
         ),
         Err(lookup) => uncertain(
             board_path,
@@ -2283,57 +2622,97 @@ fn dropped(
                  whether the items it created are gone could not be read ({lookup:#})",
                 reasons.join("; ")
             ),
-            &answer.staged,
+            &touched,
+            !removed.is_empty(),
         ),
     }
 }
 
 /// KiCad stored some of the batch on other nets: remove all of it in a second
-/// commit, then check it is gone.
+/// commit and put the items it had removed back, then check the board holds
+/// them again and none of the batch. An item is put back outside any group it
+/// was in: KiCad 10.0.6 takes a deleted item out of its group
+/// (`BOARD_COMMIT::Push`, `pcbnew/board_commit.cpp`), and its message of the
+/// item does not name one. Nor does that message carry every setting (before
+/// 10.0.7: a track's or arc's solder mask, a via's free flag and teardrops;
+/// `Serialize` in `pcbnew/pcb_track.cpp`), so each item put back must also
+/// read in KiCad's board text as `blocks` had it.
 fn remove_batch(
     client: &KiCadIpcClient,
     document: DocumentSpecifier,
     board_path: &Path,
     kiids: &[String],
+    removed: &[Removed],
+    blocks: &HashMap<String, String>,
     moved: Vec<String>,
 ) -> CallToolResult {
+    // The first commit has left the KIIDs of the removed items free.
     let removal = client.run_commit(ROLLBACK_DESCRIPTION, |client| {
-        client.delete_items_in(document.clone(), kiids.to_vec())
+        client.delete_items_in(document.clone(), kiids.to_vec())?;
+        let messages = removed.iter().map(|item| item.message.clone()).collect();
+        client.create_items_in(document.clone(), messages)
     });
-    let left = removal.and_then(|()| client.get_items_by_id_in(document, kiids));
+    let left = removal.and_then(|()| {
+        let mut amiss = NotUndone::read(client, document.clone(), kiids, removed)?;
+        let removed = kiids_of(removed);
+        let now = held_blocks(client, document, &removed)?;
+        for kiid in removed {
+            let as_it_was = blocks
+                .get(&kiid)
+                .is_some_and(|was| now.get(&kiid) == Some(was));
+            if !as_it_was && !amiss.missing.contains(&kiid) {
+                amiss.missing.push(kiid);
+            }
+        }
+        Ok(amiss)
+    });
     let summary = format!(
         "KiCad stored {} of the {} created items on another net than requested (an end or via \
          touches copper of that net)",
         moved.len(),
         kiids.len()
     );
+    let (put_back, found_back, putting_back) = match removed.len() {
+        0 => Default::default(),
+        count => (
+            format!(", which put the {count} item(s) it had removed back"),
+            " and each of those as it was, but outside any group it was in".to_string(),
+            format!(" and putting the {count} item(s) it had removed back"),
+        ),
+    };
     match left {
-        Ok(left) if left.is_empty() => blocked(
+        Ok(amiss) if amiss.is_nothing() => blocked(
             &summary,
             moved,
-            "The whole batch was removed again in a second commit, and a lookup finds none of \
-             its items, so the board holds nothing from this call (KiCad's undo history holds \
-             both commits). Move those items clear of the other nets' copper, or give them the \
-             net KiCad chose, then dry-run again.",
+            &format!(
+                "The whole batch was removed again in a second commit{put_back}, and a lookup \
+                 finds none of its items{found_back}, so the board holds nothing from this call \
+                 (KiCad's undo history holds both commits). Move those items clear of the other \
+                 nets' copper, or give them the net KiCad chose, then dry-run again."
+            ),
         ),
-        Ok(left) => uncertain(
+        Ok(amiss) => uncertain(
             board_path,
             format!(
-                "{summary}: {}. Removing the batch again was answered, but a lookup still finds \
-                 {} of its {} items",
+                "{summary}: {}. Removing the batch again{putting_back} was answered, but a \
+                 lookup still finds {} of its {} items{}",
                 moved.join("; "),
-                left.len(),
-                kiids.len()
+                amiss.left.len(),
+                kiids.len(),
+                amiss.missing_text()
             ),
-            &found_kiids(&left),
+            &amiss.kiids(),
+            !removed.is_empty(),
         ),
         Err(error) => uncertain(
             board_path,
             format!(
-                "{summary}: {}. Removing the batch again could not be confirmed ({error:#})",
+                "{summary}: {}. Removing the batch again{putting_back} could not be confirmed \
+                 ({error:#})",
                 moved.join("; ")
             ),
-            kiids,
+            &[kiids, &kiids_of(removed)].concat(),
+            !removed.is_empty(),
         ),
     }
 }
@@ -3353,6 +3732,28 @@ mod plan_tests {
         assert_eq!(arcs.len(), 2, "{text}");
         assert_eq!(arcs[0], arcs[1]);
     }
+
+    #[test]
+    fn a_uuid_to_remove_is_given_once_and_not_empty() {
+        let request = parse_request(&json!({ "remove": ["AB-1", "ab-2"] })).unwrap();
+        assert_eq!(request.remove, ["ab-1", "ab-2"], "as KiCad writes them");
+        let faults =
+            parse_request(&json!({ "remove": ["ab-1", "", "AB-1", 4, "ab-2"] })).unwrap_err();
+        assert_eq!(fields(&faults), ["remove[1]", "remove[2]", "remove[3]"]);
+        assert_eq!(faults[1].reason, "repeats ab-1");
+    }
+
+    /// The copy leaves out an item to remove, and needs KiCad's text to hold
+    /// each of them.
+    #[test]
+    fn the_copy_leaves_out_what_is_removed() {
+        const HELD: &str = "37d64abc-9509-4951-b192-03a717da9b67";
+        let board =
+            include_str!("../../../copperpour-core/tests/fixtures/issue_96_layers.kicad_pcb");
+        let without = without_items(board, vec![HELD.to_string()]).unwrap();
+        assert!(board.contains(HELD) && !without.contains(HELD));
+        assert!(without_items(&without, vec![HELD.to_string()]).is_none());
+    }
 }
 
 /// `apply_copper` through served `tools/call`, against a KiCad double that
@@ -3448,6 +3849,9 @@ mod served_tests {
     const R2_TRACK: &str = "0335fe60-230b-4695-95ac-698836799eeb";
     const LONE_VIA: &str = "424e71ba-90b9-4287-835a-410e3510db12";
 
+    /// The board's NET_C track (125, 100)-(128, 100) on F.Cu.
+    const LONE_TRACK: &str = "3236141c-2c15-4b0f-9c9f-b39f826067c1";
+
     // The KIIDs KiCad gave the recorded batch.
     const T1: &str = "a9120183-d94c-4e22-98e1-75ae01dacf05";
     const V1: &str = "97fb9c73-15ec-4507-bd0d-27f94c7eb709";
@@ -3465,7 +3869,7 @@ mod served_tests {
         first_item_without_kiid: bool,
         /// `CreateItems` answers one result fewer than it was sent items.
         one_result_short: bool,
-        /// Dropping a commit leaves its items on the board.
+        /// Dropping a commit leaves its changes on the board.
         drop_keeps_items: bool,
         /// `EndCommit` refuses to drop, so the commit stays open.
         drop_refused: bool,
@@ -3478,6 +3882,28 @@ mod served_tests {
         /// `GetItemsById` reads every item back on the net it was requested
         /// on.
         read_back_as_requested: bool,
+        /// `DeleteItems` refuses every item (`IDS_IMMUTABLE`).
+        delete_refused: bool,
+        /// `CreateItems` refuses a removed item that is put back
+        /// (`ISC_INVALID_DATA`).
+        refuse_put_back: bool,
+        /// `CreateItems` answers an item put back as created, but the board
+        /// never holds it.
+        lose_put_back: bool,
+        /// The board holds a track put back locked, which the report of it
+        /// does not say.
+        change_put_back: bool,
+        /// The board's text gives [`LONE_TRACK`] a solder-mask opening, which
+        /// its message does not carry, until the track is put back.
+        put_back_loses_mask: bool,
+        /// `BeginCommit` answers with no payload.
+        lose_begin_reply: bool,
+        /// `GetItemsById` answers without a status once a commit has opened.
+        lose_lookup_in_commit: bool,
+        /// `CreateItems` answers with no payload.
+        lose_create_reply: bool,
+        /// `EndCommit` publishes the commit and answers with no payload.
+        lose_publish_reply: bool,
     }
 
     #[cfg(unix)]
@@ -3489,6 +3915,12 @@ mod served_tests {
         sent: Vec<String>,
         staged: Vec<String>,
         on_board: BTreeSet<String>,
+        /// The board's own tracks, arcs and vias.
+        own: Vec<prost_types::Any>,
+        /// Removed items put back, staged in the commit.
+        staged_own: Vec<prost_types::Any>,
+        /// KIIDs staged for deletion in the commit.
+        staged_deletions: Vec<String>,
         created: Vec<command::CreateItems>,
         deleted: Vec<Vec<String>>,
         /// What KiCad now calls NET_B.
@@ -3511,6 +3943,9 @@ mod served_tests {
         text: Option<String>,
         /// What that text becomes when a commit goes through.
         text_after_commit: Option<String>,
+        /// What the board's own items are once a commit opens: another call's
+        /// commit came first.
+        own_at_begin: Option<Vec<prost_types::Any>>,
         /// The clearance KiCad gives each net, when not 0.2 mm.
         clearance_mm: Option<f64>,
     }
@@ -3714,7 +4149,16 @@ mod served_tests {
                     [kind] if *kind == Kot::KotPcbFootprint as i32 => FOOTPRINTS,
                     [kind] if *kind == Kot::KotPcbTrace as i32 => TRACKS,
                     [kind] if *kind == Kot::KotPcbVia as i32 => VIAS,
-                    [kind] if *kind == Kot::KotPcbArc as i32 => ARCS,
+                    // The board's own arcs, for a test that adds one.
+                    [kind] if *kind == Kot::KotPcbArc as i32 => {
+                        let mut answer = command::GetItemsResponse::decode(ARCS).unwrap();
+                        let arcs = board.own.iter();
+                        answer.items = arcs
+                            .filter(|item| any_is(item, "kiapi.board.types.Arc"))
+                            .cloned()
+                            .collect();
+                        return Some(pack_any(&answer, "kiapi.common.commands.GetItemsResponse"));
+                    }
                     _ => return None,
                 };
                 recorded("kiapi.common.commands.GetItemsResponse", recorded_items)
@@ -3814,10 +4258,17 @@ mod served_tests {
             "SaveDocumentToString" => {
                 let asked =
                     command::SaveDocumentToString::decode(command.value.as_slice()).unwrap();
+                let mut contents = board.text.clone().unwrap_or_else(|| BOARD_TEXT.to_string());
+                // The second `CreateItems` puts the removed items back.
+                if quirks.put_back_loses_mask && board.created.len() < 2 {
+                    let uuid = format!("(uuid \"{LONE_TRACK}\")");
+                    assert!(contents.contains(&uuid));
+                    contents = contents.replace(&uuid, &format!("(solder_mask_margin 0.1) {uuid}"));
+                }
                 ok(pack_any(
                     &command::SavedDocumentResponse {
                         document: asked.document,
-                        contents: board.text.clone().unwrap_or_else(|| BOARD_TEXT.to_string()),
+                        contents,
                     },
                     "kiapi.common.commands.SavedDocumentResponse",
                 ))
@@ -3836,14 +4287,27 @@ mod served_tests {
                     "kiapi.board.commands.NetClassForNetsResponse",
                 ))
             }
-            "BeginCommit" => ok(pack_any(
-                &command::BeginCommitResponse {
-                    id: Some(kiapi::common::types::Kiid {
-                        value: "commit-95".to_string(),
-                    }),
-                },
-                "kiapi.common.commands.BeginCommitResponse",
-            )),
+            "BeginCommit" if quirks.lose_begin_reply => reply(ApiStatusCode::AsOk, "", None),
+            "GetItemsById"
+                if quirks.lose_lookup_in_commit
+                    && board.sent.iter().any(|s| s == "BeginCommit") =>
+            {
+                ApiResponse::default()
+            }
+            "CreateItems" if quirks.lose_create_reply => reply(ApiStatusCode::AsOk, "", None),
+            "BeginCommit" => {
+                if let Some(own) = board.own_at_begin.take() {
+                    board.own = own;
+                }
+                ok(pack_any(
+                    &command::BeginCommitResponse {
+                        id: Some(kiapi::common::types::Kiid {
+                            value: "commit-95".to_string(),
+                        }),
+                    },
+                    "kiapi.common.commands.BeginCommitResponse",
+                ))
+            }
             "CreateItems" => {
                 let asked = command::CreateItems::decode(command.value.as_slice()).unwrap();
                 let mut kicad = command::CreateItemsResponse::decode(CREATED).unwrap();
@@ -3863,6 +4327,11 @@ mod served_tests {
                 let mut results = Vec::new();
                 let mut via_seen = false;
                 for item in &asked.items {
+                    // Only an item put back comes with its KIID.
+                    if routed(item).id().is_some() {
+                        results.push(put_back(&mut board, quirks, item));
+                        continue;
+                    }
                     let is_via = any_is(item, "kiapi.board.types.Via");
                     if quirks.refuse_first_via && is_via && !via_seen {
                         via_seen = true;
@@ -3895,8 +4364,10 @@ mod served_tests {
                 if quirks.one_result_short {
                     results.pop();
                 }
-                for result in &results {
-                    if let Some(item) = &result.item {
+                for (sent, result) in asked.items.iter().zip(&results) {
+                    if let Some(item) = &result.item
+                        && routed(sent).id().is_none()
+                    {
                         board.staged.push(kiid(item));
                     }
                 }
@@ -3921,17 +4392,22 @@ mod served_tests {
                     );
                 }
                 let staged = std::mem::take(&mut board.staged);
-                if end.action == command::CommitAction::CmaCommit as i32 {
-                    board.sent.push("EndCommit:commit".to_string());
-                    if let Some(text) = board.text_after_commit.take() {
-                        board.text = Some(text);
-                    }
+                let staged_own = std::mem::take(&mut board.staged_own);
+                let deleted = std::mem::take(&mut board.staged_deletions);
+                let commit = end.action == command::CommitAction::CmaCommit as i32;
+                let action = if commit { "commit" } else { "drop" };
+                board.sent.push(format!("EndCommit:{action}"));
+                if commit && let Some(text) = board.text_after_commit.take() {
+                    board.text = Some(text);
+                }
+                if commit || quirks.drop_keeps_items {
+                    board.on_board.retain(|id| !deleted.contains(id));
+                    board.own.retain(|item| !deleted.contains(&kiid(item)));
                     board.on_board.extend(staged);
-                } else {
-                    board.sent.push("EndCommit:drop".to_string());
-                    if quirks.drop_keeps_items {
-                        board.on_board.extend(staged);
-                    }
+                    board.own.extend(staged_own);
+                }
+                if commit && quirks.lose_publish_reply {
+                    return reply(ApiStatusCode::AsOk, "", None);
                 }
                 ok(pack_any(
                     &command::EndCommitResponse {},
@@ -3968,6 +4444,17 @@ mod served_tests {
                 } else {
                     items
                 };
+                let is_asked = |id: &str| asked.items.iter().any(|asked| asked.value == id);
+                let mut items = items;
+                let own = board.own.iter().filter(|item| is_asked(&kiid(item)));
+                items.extend(own.cloned());
+                let footprints = command::GetItemsResponse::decode(FOOTPRINTS).unwrap();
+                items.extend(footprints.items.into_iter().filter(|item| {
+                    kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
+                        .unwrap()
+                        .id
+                        .is_some_and(|id| is_asked(&id.value))
+                }));
                 if items.is_empty() {
                     return reply(
                         ApiStatusCode::AsBadRequest,
@@ -3991,10 +4478,21 @@ mod served_tests {
                 kicad
                     .deleted_items
                     .retain(|result| ids.contains(&result.id.as_ref().unwrap().value));
-                if !quirks.delete_keeps_items {
-                    for id in &ids {
-                        board.on_board.remove(id);
+                for item in &board.own {
+                    let id = kiid(item);
+                    if ids.contains(&id) {
+                        kicad.deleted_items.push(command::ItemDeletionResult {
+                            id: Some(kiapi::common::types::Kiid { value: id }),
+                            status: command::ItemDeletionStatus::IdsOk as i32,
+                        });
                     }
+                }
+                if quirks.delete_refused {
+                    for result in &mut kicad.deleted_items {
+                        result.status = command::ItemDeletionStatus::IdsImmutable as i32;
+                    }
+                } else if !quirks.delete_keeps_items {
+                    board.staged_deletions.extend(ids.clone());
                 }
                 board.deleted.push(ids);
                 ok(pack_any(
@@ -4055,6 +4553,36 @@ mod served_tests {
         }
     }
 
+    /// The answer for a removed item that is put back, staged when it is
+    /// created.
+    fn put_back(
+        board: &mut Board,
+        quirks: Quirks,
+        item: &prost_types::Any,
+    ) -> command::ItemCreationResult {
+        let mut held = item.clone();
+        if quirks.change_put_back {
+            let mut track = kiapi::board::types::Track::decode(held.value.as_slice()).unwrap();
+            track.locked = kiapi::common::types::LockedState::LsLocked as i32;
+            held = pack_any(&track, "kiapi.board.types.Track");
+        }
+        if !quirks.refuse_put_back && !quirks.lose_put_back {
+            board.staged_own.push(held);
+        }
+        let code = if quirks.refuse_put_back {
+            command::ItemStatusCode::IscInvalidData
+        } else {
+            command::ItemStatusCode::IscOk
+        };
+        command::ItemCreationResult {
+            status: Some(command::ItemStatus {
+                code: code as i32,
+                error_message: String::new(),
+            }),
+            item: (!quirks.refuse_put_back).then(|| item.clone()),
+        }
+    }
+
     /// `item` read back on the net of the item requested at its place.
     fn as_requested(item: prost_types::Any, asked: &[prost_types::Any]) -> prost_types::Any {
         let requested = asked
@@ -4105,7 +4633,12 @@ mod served_tests {
         let dir = tempfile::tempdir().unwrap();
         let board_path = dir.path().join("issue96.kicad_pcb");
         std::fs::write(&board_path, "(kicad_pcb (version 20260206))").unwrap();
-        let board = Arc::new(Mutex::new(Board::default()));
+        let own = [TRACKS, VIAS, ARCS]
+            .map(|answer| command::GetItemsResponse::decode(answer).unwrap().items);
+        let board = Arc::new(Mutex::new(Board {
+            own: own.concat(),
+            ..Default::default()
+        }));
         let shared = board.clone();
         let path = board_path.to_string_lossy().to_string();
         let server = MockIpcServer::spawn("apply-copper", move |request| {
@@ -4187,6 +4720,33 @@ mod served_tests {
 
         fn on_board(&self) -> BTreeSet<String> {
             self.board.lock().unwrap().on_board.clone()
+        }
+
+        /// The commands sent that open, fill or end a commit.
+        fn changes(&self) -> Vec<String> {
+            const CHANGES: [&str; 5] = [
+                "BeginCommit",
+                "DeleteItems",
+                "CreateItems",
+                "EndCommit:commit",
+                "EndCommit:drop",
+            ];
+            let mut sent = self.sent();
+            sent.retain(|sent| CHANGES.contains(&sent.as_str()));
+            sent
+        }
+
+        /// The board's own item `id` as KiCad holds it, if it does.
+        fn own(&self, id: &str) -> Option<prost_types::Any> {
+            let board = self.board.lock().unwrap();
+            board.own.iter().find(|item| kiid(item) == id).cloned()
+        }
+
+        /// Replaces the board's own item `id`.
+        fn edit_own(&self, id: &str, edit: impl FnOnce(Item) -> Item) {
+            let mut board = self.board.lock().unwrap();
+            let item = board.own.iter_mut().find(|item| kiid(item) == id).unwrap();
+            *item = edit(routed(item)).pack();
         }
 
         /// Nothing that could change the board reached KiCad.
@@ -4599,7 +5159,12 @@ mod served_tests {
             .await;
         assert!(is_error, "{answer}");
         assert_eq!(answer["error"]["field"], "tracks", "{answer}");
-        for (key, item) in [("tracks", t1()), ("arcs", a1()), ("vias", v1())] {
+        for (key, item) in [
+            ("tracks", t1()),
+            ("arcs", a1()),
+            ("vias", v1()),
+            ("remove", json!(R2_TRACK)),
+        ] {
             let mut one_array = by_revision(&revision);
             one_array[key] = json!([item]);
             let (is_error, answer) = kicad.call(one_array).await;
@@ -4635,8 +5200,9 @@ mod served_tests {
         let message = answer["message"].as_str().unwrap();
         assert!(
             message.contains("no dry-run plan with that revision")
-                && message
-                    .contains("send tracks, arcs and vias with the revision, or dry-run again")
+                && message.contains(
+                    "send tracks, arcs, vias and remove with the revision, or dry-run again"
+                )
                 && message.contains("plan_routed_board_import, run that tool again"),
             "{message}"
         );
@@ -5122,6 +5688,522 @@ mod served_tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_plan_may_only_remove() {
+        let kicad = kicad().await;
+        let batch = json!({ "remove": [R2_TRACK, LONE_VIA] });
+        let (is_error, plan) = kicad.call(batch.clone()).await;
+        assert!(!is_error, "{plan}");
+        assert_eq!(plan["removed_count"], 2);
+        assert_eq!(
+            plan["removed"][0],
+            json!({
+                "uuid": R2_TRACK,
+                "kind": "track",
+                "start": { "x": 99.175, "y": 110.0 },
+                "end": { "x": 99.175, "y": 106.0 },
+                "width": 0.25,
+                "layer": "F.Cu",
+                "net": "NET_C",
+            })
+        );
+        kicad.assert_untouched();
+        assert!(kicad.own(R2_TRACK).is_some());
+
+        let (is_error, answer) = kicad.apply(&batch).await;
+        assert!(!is_error, "{answer}");
+        assert_eq!(
+            kicad.changes(),
+            ["BeginCommit", "DeleteItems", "EndCommit:commit"]
+        );
+        assert_eq!(answer["removed"], plan["removed"]);
+        assert_eq!(answer["removed_count"], 2);
+        assert_eq!(
+            (&answer["track_count"], &answer["via_count"]),
+            (&json!(0), &json!(0))
+        );
+        assert!(
+            answer["undo"]
+                .as_str()
+                .unwrap()
+                .contains("puts the removed ones back"),
+            "{answer}"
+        );
+        assert!(kicad.own(R2_TRACK).is_none() && kicad.own(LONE_VIA).is_none());
+        assert!(kicad.own(LONE_TRACK).is_some());
+    }
+
+    #[tokio::test]
+    async fn removal_and_creation_are_one_commit_that_deletes_first() {
+        let kicad = kicad().await;
+        let mut batch = clear_batch();
+        batch["remove"] = json!([LONE_TRACK]);
+        let (is_error, answer) = kicad.apply(&batch).await;
+        assert!(!is_error, "{answer}");
+        assert_eq!(
+            kicad.changes(),
+            [
+                "BeginCommit",
+                "DeleteItems",
+                "CreateItems",
+                "EndCommit:commit"
+            ]
+        );
+        assert_eq!(kicad.board.lock().unwrap().deleted, [[LONE_TRACK]]);
+        assert_eq!(answer["tracks"][0]["uuid"], T1);
+        assert_eq!(answer["removed"][0]["uuid"], LONE_TRACK);
+        assert!(kicad.own(LONE_TRACK).is_none());
+        assert_eq!(kicad.on_board(), BTreeSet::from([T1, V1].map(String::from)));
+    }
+
+    /// Each UUID `remove` may not hold is refused under its index, by the dry
+    /// run and the apply alike.
+    #[tokio::test]
+    async fn an_item_that_cannot_be_removed_is_refused() {
+        let kicad = kicad().await;
+        kicad.edit_own(LONE_VIA, |item| {
+            item.with_locked(kiapi::common::types::LockedState::LsLocked)
+        });
+        let footprint = recorded_pads().remove(0).0;
+        let unknown = "00000000-0000-4000-8000-000000000000";
+        for (uuid, reason) in [
+            (unknown, "the board has no track, arc or via with the UUID"),
+            (
+                &footprint,
+                "the board has no track, arc or via with the UUID",
+            ),
+            (LONE_VIA, "is locked or of unknown lock state"),
+            (R2_TRACK, "repeats 0335fe60-230b-4695-95ac-698836799eeb"),
+        ] {
+            let mut batch = clear_batch();
+            batch["remove"] = json!([R2_TRACK, uuid]);
+            let mut apply = batch.clone();
+            apply["dry_run"] = json!(false);
+            apply["expected_plan_revision"] = json!("sha256:any");
+            for arguments in [batch, apply] {
+                let (is_error, answer) = kicad.call(arguments).await;
+                assert!(is_error, "{answer}");
+                assert_eq!(kind(&answer), "invalid_argument", "{answer}");
+                assert_eq!(answer["error"]["field"], "remove[1]", "{answer}");
+                assert!(
+                    answer["error"]["reason"].as_str().unwrap().contains(reason),
+                    "{answer}"
+                );
+            }
+        }
+        kicad.assert_untouched();
+    }
+
+    /// Faults of the board's nets and of the items to remove come in one
+    /// refusal.
+    #[tokio::test]
+    async fn faults_of_new_and_removed_items_are_reported_together() {
+        let kicad = kicad().await;
+        let mut batch = clear_batch();
+        batch["tracks"][0]["net"] = json!("NET_Z");
+        batch["remove"] = json!(["gone"]);
+        let (is_error, answer) = kicad.call(batch).await;
+        assert!(is_error, "{answer}");
+        let message = answer["message"].as_str().unwrap();
+        assert!(
+            message.contains("(2 faults): tracks[0].net: ") && message.contains("; remove[0]: "),
+            "{message}"
+        );
+        kicad.assert_untouched();
+    }
+
+    #[tokio::test]
+    async fn a_removed_item_that_changed_since_the_dry_run_makes_the_plan_stale() {
+        let kicad = kicad().await;
+        let mut batch = clear_batch();
+        batch["remove"] = json!([LONE_TRACK]);
+        let revision = kicad.plan(&batch).await;
+        kicad.edit_own(LONE_TRACK, |item| {
+            let Item::Track(mut track) = item else {
+                panic!("a track")
+            };
+            track.end.as_mut().unwrap().x_nm += 1;
+            Item::Track(track)
+        });
+        let mut whole = batch.clone();
+        whole["dry_run"] = json!(false);
+        whole["expected_plan_revision"] = json!(revision);
+        for arguments in [whole, by_revision(&revision)] {
+            let (is_error, answer) = kicad.call(arguments).await;
+            assert!(is_error, "{answer}");
+            assert_eq!(kind(&answer), "stale_target", "{answer}");
+        }
+
+        // Locked since, it is refused as in a dry run.
+        kicad.edit_own(LONE_TRACK, |item| {
+            let Item::Track(mut track) = item else {
+                panic!("a track")
+            };
+            track.locked = kiapi::common::types::LockedState::LsLocked as i32;
+            Item::Track(track)
+        });
+        let (is_error, answer) = kicad.call(by_revision(&revision)).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "invalid_argument", "{answer}");
+        assert_eq!(answer["error"]["field"], "remove[0]");
+        kicad.assert_untouched();
+    }
+
+    /// Another call's commit can come between the revision check and this
+    /// commit: an item to remove that it took off its net or off the board is
+    /// found inside the commit, before anything is sent. A drop KiCad refuses
+    /// leaves that commit open, so the answer is not `stale_target`.
+    #[tokio::test]
+    async fn a_removed_item_that_changed_before_the_commit_makes_the_plan_stale() {
+        let mut batch = clear_batch();
+        batch["remove"] = json!([LONE_TRACK]);
+        for (gone, drop_refused, expected) in [
+            (false, false, "stale_target"),
+            (true, false, "stale_target"),
+            (false, true, "ipc_outcome_unknown"),
+        ] {
+            let kicad = kicad_with(Quirks {
+                drop_refused,
+                ..Default::default()
+            })
+            .await;
+            let mut own = kicad.board.lock().unwrap().own.clone();
+            if gone {
+                own.retain(|item| kiid(item) != LONE_TRACK);
+            } else {
+                let item = own.iter_mut().find(|item| kiid(item) == LONE_TRACK);
+                let item = item.unwrap();
+                *item = routed(item).with_net(None).pack();
+            }
+            kicad.board.lock().unwrap().own_at_begin = Some(own.clone());
+            let (is_error, answer) = kicad.apply(&batch).await;
+            assert!(is_error, "{answer}");
+            assert_eq!(kind(&answer), expected, "{answer}");
+            assert_eq!(kicad.changes(), ["BeginCommit", "EndCommit:drop"]);
+            assert_eq!(kicad.board.lock().unwrap().own, own);
+        }
+    }
+
+    /// A read inside the commit that gets no usable reply sends no deletion: the
+    /// commit is dropped, not left open.
+    #[tokio::test]
+    async fn a_lost_read_inside_the_commit_drops_it() {
+        let kicad = kicad_with(Quirks {
+            lose_lookup_in_commit: true,
+            ..Default::default()
+        })
+        .await;
+        let mut batch = clear_batch();
+        batch["remove"] = json!([LONE_TRACK]);
+        let (is_error, answer) = kicad.apply(&batch).await;
+        assert!(is_error, "{answer}");
+        assert!(
+            answer
+                .to_string()
+                .contains("a read before the change got no usable reply"),
+            "{answer}"
+        );
+        assert_eq!(kicad.changes(), ["BeginCommit", "EndCommit:drop"]);
+        assert!(kicad.own(LONE_TRACK).is_some());
+    }
+
+    #[tokio::test]
+    async fn new_copper_may_lie_where_removed_copper_lay() {
+        let kicad = kicad().await;
+        kicad.board.lock().unwrap().own.push(held_arcs().remove(0));
+        // NET_D tracks across the board's NET_C track, via and arc.
+        let across = [(126.5, 98.0), (120.0, 98.0), (155.0, 88.0)].map(|(x, y)| {
+            let mut track = t1();
+            track["start"] = json!({ "x": x, "y": y });
+            track["end"] = json!({ "x": x, "y": y + 4.0 });
+            track
+        });
+        let mut batch = json!({ "tracks": across });
+        let (_, answer) = kicad.call(batch.clone()).await;
+        let conflicts = answer["copper_check"]["conflicts"].as_array().unwrap();
+        let touched: Vec<&Value> = conflicts.iter().map(|c| &c["item_uuid"]).collect();
+        assert_eq!(touched, [LONE_TRACK, LONE_VIA, A1], "{answer:#}");
+
+        batch["remove"] = json!([LONE_TRACK, LONE_VIA, A1]);
+        let (is_error, answer) = kicad.call(batch).await;
+        assert!(!is_error, "{answer}");
+        assert_eq!(answer["removed"][2]["kind"], "arc", "{answer:#}");
+        let check = &answer["copper_check"];
+        assert_eq!(check["status"], "clear", "{answer:#}");
+        assert_eq!(check["coverage"]["track_count"], 2, "{answer:#}");
+        assert_eq!(check["coverage"]["via_count"], 1, "{answer:#}");
+        assert_eq!(check["coverage"]["arc_count"], 0, "{answer:#}");
+    }
+
+    /// A commit whose publish KiCad does not confirm may have taken items off:
+    /// the answer names them, and the new ones. Without a removal sent, the
+    /// lost reply stays what it is.
+    #[tokio::test]
+    async fn a_removal_whose_commit_is_not_confirmed_is_uncertain() {
+        let publish_lost = Quirks {
+            lose_publish_reply: true,
+            ..Default::default()
+        };
+        let mut batch = clear_batch();
+        batch["remove"] = json!([LONE_TRACK]);
+        let kicad = kicad_with(publish_lost).await;
+        let (is_error, answer) = kicad.apply(&batch).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "mutation_outcome_uncertain", "{answer}");
+        let reason = answer["error"]["reason"].as_str().unwrap();
+        for kiid in [T1, V1, LONE_TRACK] {
+            assert!(reason.contains(kiid), "{kiid} missing from {reason}");
+        }
+        assert!(!reason.contains("not known"), "{reason}");
+        let message = answer["message"].as_str().unwrap();
+        for part in ["'Apply copper'", "Undo no other edit for it"] {
+            assert!(message.contains(part), "{part} missing from {message}");
+        }
+
+        // The open commit may hold new items KiCad never named.
+        let create_lost = Quirks {
+            lose_create_reply: true,
+            drop_refused: true,
+            ..Default::default()
+        };
+        let (is_error, answer) = kicad_with(create_lost).await.apply(&batch).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "mutation_outcome_uncertain", "{answer}");
+        let reason = answer["error"]["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("UUIDs of its new items are not known") && reason.contains(LONE_TRACK),
+            "{reason}"
+        );
+
+        let begin_lost = Quirks {
+            lose_begin_reply: true,
+            ..Default::default()
+        };
+        for (quirks, batch) in [(publish_lost, clear_batch()), (begin_lost, batch)] {
+            let kicad = kicad_with(quirks).await;
+            let (is_error, answer) = kicad.apply(&batch).await;
+            assert!(is_error, "{answer}");
+            assert_eq!(kind(&answer), "ipc_outcome_unknown", "{answer}");
+        }
+    }
+
+    /// When KiCad stores T2 and V2 on other nets, the second commit takes the
+    /// batch off and creates the removed items from KiCad's own messages of
+    /// them.
+    #[tokio::test]
+    async fn a_batch_removed_again_puts_the_removed_items_back() {
+        let kicad = kicad().await;
+        let before = [LONE_TRACK, LONE_VIA].map(|id| kicad.own(id).unwrap());
+        let mut batch = allowing(full_batch());
+        batch["remove"] = json!([LONE_TRACK, LONE_VIA]);
+        let (is_error, answer) = kicad.apply(&batch).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "plan_blocked", "{answer}");
+        assert_eq!(
+            kicad.changes(),
+            [
+                "BeginCommit",
+                "DeleteItems",
+                "CreateItems",
+                "EndCommit:commit",
+                "BeginCommit",
+                "DeleteItems",
+                "CreateItems",
+                "EndCommit:commit",
+            ]
+        );
+        let message = answer["message"].as_str().unwrap();
+        assert!(
+            message.contains("which put the 2 item(s) it had removed back")
+                && message.contains("outside any group it was in"),
+            "{message}"
+        );
+        assert_eq!(kicad.board.lock().unwrap().created[1].items, before);
+        assert_eq!(
+            [LONE_TRACK, LONE_VIA].map(|id| kicad.own(id).unwrap()),
+            before
+        );
+        assert!(kicad.on_board().is_empty());
+    }
+
+    /// Unless a lookup finds the removed items again as they were, the outcome
+    /// is uncertain: KiCad refuses to create them, so that the batch stays too,
+    /// or says it did and holds none, another, or one whose text on the board
+    /// differs.
+    #[tokio::test]
+    async fn removed_items_not_found_again_are_uncertain_with_their_kiids() {
+        const NOT_THERE: &str =
+            "still finds 0 of its 4 items, and 1 item(s) it was to remove are not there";
+        for (quirks, held, reason_text) in [
+            (
+                Quirks {
+                    refuse_put_back: true,
+                    ..Default::default()
+                },
+                4,
+                "could not be confirmed",
+            ),
+            (
+                Quirks {
+                    lose_put_back: true,
+                    ..Default::default()
+                },
+                0,
+                NOT_THERE,
+            ),
+            (
+                Quirks {
+                    change_put_back: true,
+                    ..Default::default()
+                },
+                0,
+                NOT_THERE,
+            ),
+            (
+                Quirks {
+                    put_back_loses_mask: true,
+                    ..Default::default()
+                },
+                0,
+                NOT_THERE,
+            ),
+        ] {
+            let kicad = kicad_with(quirks).await;
+            let mut batch = allowing(full_batch());
+            batch["remove"] = json!([LONE_TRACK]);
+            let (is_error, answer) = kicad.apply(&batch).await;
+            assert!(is_error, "{answer}");
+            assert_eq!(kind(&answer), "mutation_outcome_uncertain", "{answer}");
+            let reason = answer["error"]["reason"].as_str().unwrap();
+            assert!(
+                reason.contains(reason_text) && reason.contains(LONE_TRACK),
+                "{reason}"
+            );
+            assert_eq!(kicad.on_board().len(), held);
+        }
+    }
+
+    /// The read-back after the commit: a removed item it still finds, or a
+    /// lookup that fails, leaves the outcome uncertain.
+    #[tokio::test]
+    async fn a_removal_the_read_back_does_not_confirm_is_uncertain() {
+        for (quirks, reason_text) in [
+            (
+                Quirks {
+                    delete_keeps_items: true,
+                    ..Default::default()
+                },
+                "which this call removed, is still on the board",
+            ),
+            (
+                Quirks {
+                    lookup_after_delete: Some((ApiStatusCode::AsBusy, "KiCad is busy")),
+                    ..Default::default()
+                },
+                "could not be read back",
+            ),
+        ] {
+            let kicad = kicad_with(quirks).await;
+            let mut batch = clear_batch();
+            batch["remove"] = json!([LONE_TRACK]);
+            let (is_error, answer) = kicad.apply(&batch).await;
+            assert!(is_error, "{answer}");
+            assert_eq!(kind(&answer), "mutation_outcome_uncertain", "{answer}");
+            let reason = answer["error"]["reason"].as_str().unwrap();
+            assert!(reason.contains(reason_text), "{reason}");
+            for kiid in [T1, V1, LONE_TRACK] {
+                assert!(reason.contains(kiid), "{kiid} missing from {reason}");
+            }
+        }
+    }
+
+    /// A partial create with a removal: the dropped commit is confirmed only
+    /// when the item to remove is still there.
+    #[tokio::test]
+    async fn a_dropped_batch_leaves_the_removed_items_or_is_uncertain() {
+        let refused = Quirks {
+            refuse_first_via: true,
+            ..Default::default()
+        };
+        let mut batch = clear_batch();
+        batch["remove"] = json!([LONE_TRACK]);
+
+        let kicad = kicad_with(refused).await;
+        let before = kicad.own(LONE_TRACK);
+        let (is_error, answer) = kicad.apply(&batch).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "plan_blocked", "{answer}");
+        assert!(
+            answer["message"]
+                .as_str()
+                .unwrap()
+                .contains("all 1 item(s) it was to remove as they were"),
+            "{answer}"
+        );
+        assert_eq!(kicad.own(LONE_TRACK), before);
+
+        for quirks in [
+            Quirks {
+                drop_keeps_items: true,
+                ..refused
+            },
+            Quirks {
+                drop_refused: true,
+                ..refused
+            },
+            Quirks {
+                lookup_after_delete: Some((ApiStatusCode::AsBusy, "KiCad is busy")),
+                ..refused
+            },
+        ] {
+            let kicad = kicad_with(quirks).await;
+            let (is_error, answer) = kicad.apply(&batch).await;
+            assert!(is_error, "{answer}");
+            assert_eq!(kind(&answer), "mutation_outcome_uncertain", "{answer}");
+            let reason = answer["error"]["reason"].as_str().unwrap();
+            assert!(
+                reason.contains(T1) && reason.contains(LONE_TRACK),
+                "{reason}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removal_kicad_refuses_drops_the_commit_before_anything_is_created() {
+        let kicad = kicad_with(Quirks {
+            delete_refused: true,
+            ..Default::default()
+        })
+        .await;
+        let mut batch = clear_batch();
+        batch["remove"] = json!([LONE_TRACK]);
+        let (is_error, answer) = kicad.apply(&batch).await;
+        assert!(is_error, "{answer}");
+        assert!(answer.to_string().contains("IDS_IMMUTABLE"), "{answer}");
+        assert_eq!(
+            kicad.changes(),
+            ["BeginCommit", "DeleteItems", "EndCommit:drop"]
+        );
+        assert!(kicad.own(LONE_TRACK).is_some());
+    }
+
+    /// The copy the DRC checks has the plan's removals too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dry_run_with_drc_checks_a_copy_without_the_removed_items() {
+        let seen = tempfile::tempdir().unwrap();
+        let kicad = kicad_checking_with(&recording_kicad_cli(seen.path())).await;
+        let batch = json!({ "remove": [LONE_TRACK, LONE_VIA], "drc": true });
+        let (is_error, answer) = kicad.call(batch).await;
+        assert!(!is_error, "{answer}");
+        let copy = std::fs::read_to_string(seen.path().join("board")).unwrap();
+        for (uuid, kept) in [(LONE_TRACK, false), (LONE_VIA, false), (R2_TRACK, true)] {
+            assert!(BOARD_TEXT.contains(uuid));
+            assert_eq!(copy.contains(uuid), kept, "{uuid}");
+        }
+        assert!(kicad.changes().is_empty(), "{:?}", kicad.sent());
+    }
+
     /// The full batch and T3, a NET_D track along R1's pads 0.1 mm from their
     /// copper, touching none, with `drc`.
     #[cfg(unix)]
@@ -5319,6 +6401,19 @@ mod served_tests {
                 { "net": "NET_C", "unconnected_count": 2 },
                 { "net": "NET_D", "unconnected_count": 2 },
             ]),
+            "{drc:#}"
+        );
+    }
+
+    /// A net the plan only takes copper off is one of the plan's nets.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_net_with_only_a_removed_item_is_listed_as_open() {
+        let batch = json!({ "remove": [LONE_TRACK], "drc": true });
+        let drc = drc_answering(batch, PLANNED_DRC).await;
+        assert_eq!(
+            drc["open_nets"],
+            json!([{ "net": "NET_C", "unconnected_count": 2 }]),
             "{drc:#}"
         );
     }
