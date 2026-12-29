@@ -551,7 +551,7 @@ A board routed by a script or another program needs no session file:
 tracks and vias with KiCad's DRC, and `apply_copper` adds them in one undo step.
 
 Fixed straight tracks and through vias are preserved. Netted copper zones export
-as planes, and [supported rule areas](docs/API_MIGRATIONS.md#the-specctra-round-trip-keeps-rule-areas-as-keep-outs-minor-release)
+as planes, and [supported rule areas](docs/api-migrations/archive/v0.17.0.md#the-specctra-round-trip-keeps-rule-areas-as-keep-outs-minor-release)
 export as keep-outs with whole-micrometre vertices. Routed arcs, unlocked routing
 and unsupported zone/rule-area forms are refused before export.
 
@@ -587,8 +587,8 @@ or normal discovery, and a browser; no Tauri runtime is needed.
 The browser viewer is embedded in the MCP server and PCM package. No separate
 viewer executable or GTK/WebKit/WebView build is needed. The standalone
 `schematic-viewer` command has been retired; use `open_schematic_viewer` instead.
-See the [retirement migration](docs/API_MIGRATIONS.md#standalone-tauri-schematic-viewer-retired-minor-release) and
-[browser response contract](docs/API_MIGRATIONS.md#open_schematic_viewer-uses-the-browser-service-standalone-tauri-viewer-deprecated-minor-release).
+See the [retirement migration](docs/api-migrations/archive/v0.17.0.md#standalone-tauri-schematic-viewer-retired-minor-release) and
+[browser response contract](docs/api-migrations/archive/v0.17.0.md#open_schematic_viewer-uses-the-browser-service-standalone-tauri-viewer-deprecated-minor-release).
 
 ## Requirements
 

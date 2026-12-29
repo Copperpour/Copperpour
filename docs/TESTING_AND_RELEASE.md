@@ -116,9 +116,11 @@ hasn't vendored needs an outcome in `crates/copperpour-ipc/kicad-outcomes.toml`.
 
 Before creating a release tag, run `cargo xtask collect-api-migrations
 <version>` and `cargo xtask fix-doc-counts`, and commit the result. The first
-moves the notes in `docs/api-migrations/` into `docs/API_MIGRATIONS.md`; the
-second rewrites the tool counts in the docs, which PRs leave alone. Then a
-maintainer runs `release.yml` against the exact candidate ref
+moves the notes in `docs/api-migrations/` into `docs/API_MIGRATIONS.md` and
+archives releases older than the two most recent minor series into
+`docs/api-migrations/archive/`; the second rewrites the tool counts in the
+docs, which PRs leave alone. Then a maintainer runs `release.yml` against the
+exact candidate ref
 (`gh workflow run release.yml --ref <candidate> -f version=<version>`). It runs
 the `doc-counts` check, which fails on a stale count, and the `kicad-outcomes`
 check, which fails while anything in a supported KiCad version still needs an

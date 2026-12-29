@@ -9,7 +9,8 @@
 //! fails on a stale one.
 //!
 //! `cargo xtask collect-api-migrations <version>` folds the unreleased notes in
-//! `docs/api-migrations/` into `docs/API_MIGRATIONS.md`; see `api_migrations`.
+//! `docs/api-migrations/` into `docs/API_MIGRATIONS.md` and archives older
+//! releases into `docs/api-migrations/archive/`; see `api_migrations`.
 //!
 //! `cargo xtask check-fixtures [--fix]` finds fixtures whose working copy went
 //! stale on an old checkout; see `fixtures`.
