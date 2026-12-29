@@ -3436,4 +3436,28 @@ mod rename_board_companion_tests {
         assert_eq!(read(&board), PCB);
         assert_eq!(read(&rules), RULES);
     }
+
+    /// The usual project: a board and no custom rules. The missing file is not
+    /// planned, so there is nothing for the rename to fail on.
+    #[tokio::test]
+    async fn a_board_without_custom_rules_renames_without_a_rules_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let pro = project(dir.path());
+
+        for dry_run in [true, false] {
+            let result =
+                rename(json!({ "project": pro, "new_name": "bench", "dry_run": dry_run })).await;
+            assert!(!result.is_error, "{:?}", body(&result));
+            assert_eq!(
+                body(&result)["files"],
+                json!([
+                    { "from": "split.kicad_pro", "to": "bench.kicad_pro" },
+                    { "from": "split.kicad_sch", "to": "bench.kicad_sch" },
+                    { "from": "split.kicad_pcb", "to": "bench.kicad_pcb" },
+                ])
+            );
+        }
+        assert!(dir.path().join("bench.kicad_pcb").exists());
+        assert!(!dir.path().join("bench.kicad_dru").exists());
+    }
 }
