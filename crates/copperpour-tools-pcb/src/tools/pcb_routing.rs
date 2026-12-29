@@ -49,6 +49,7 @@ mod netclasses;
 mod nets;
 mod specctra_ses;
 mod traces;
+mod tuning_profiles;
 mod vias;
 
 pub(crate) use netclasses::wildcard_matches;
@@ -62,6 +63,9 @@ use specctra_ses::{handle_apply_specctra_ses, handle_plan_specctra_ses_import};
 use traces::{
     handle_delete_trace, handle_modify_trace, handle_query_traces, handle_route_diff_pair,
     handle_route_pad_to_pad, handle_route_trace,
+};
+use tuning_profiles::{
+    handle_delete_tuning_profile, handle_get_tuning_profiles, handle_set_tuning_profile,
 };
 use vias::{handle_add_via, handle_delete_via, handle_move_via, handle_query_vias};
 
@@ -393,7 +397,9 @@ pub(super) fn netclass_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>
              program holds the project (its ~<project>.kicad_pro.lck), because Eeschema \
              rewrites the project file from its own copy when it saves, and refuses \
              'Default' while KiCad holds the board. An update changes only \
-             the settings you name. Writes nothing when the class would end up \
+             the settings you name. 'tuning_profile' names one of the project's \
+             profiles (set_tuning_profile), which is what KiCad's length and skew \
+             rules in ps measure by. Writes nothing when the class would end up \
              with a track width of zero or less, a negative clearance, or a via \
              drill not smaller than its via diameter, counting the values it \
              keeps, takes by default or inherits from the Default. To see what a \
@@ -418,7 +424,8 @@ pub(super) fn netclass_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>
                     "via_diameter": { "type": "number", "description": "Via pad diameter in mm", "default": 0.8 },
                     "diff_pair_width":   { "type": "number", "exclusiveMinimum": 0, "description": "Differential-pair width in mm; unset, the Default's applies" },
                     "diff_pair_gap":     { "type": "number", "exclusiveMinimum": 0, "description": "Differential-pair gap in mm; unset, the Default's applies" },
-                    "diff_pair_via_gap": { "type": "number", "exclusiveMinimum": 0, "description": "Differential-pair via gap in mm; a named class never inherits the Default's" }
+                    "diff_pair_via_gap": { "type": "number", "exclusiveMinimum": 0, "description": "Differential-pair via gap in mm; a named class never inherits the Default's" },
+                    "tuning_profile":    { "type": "string", "description": "Tuning profile the class names; \"\" clears it, omitted keeps it" }
                 },
                 "required": ["board", "name"]
             }),
@@ -439,7 +446,8 @@ pub(super) fn netclass_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>
              property from the highest-priority class that sets it (lower number = \
              higher priority) and falls back to Default. Settings are reported \
              resolved, with 'inherits' naming the ones a class takes from the \
-             Default rather than setting itself; 'missing_fields' on the \
+             Default rather than setting itself, and 'tuning_profile' the profile \
+             KiCad takes the class's delays from; 'missing_fields' on the \
              Default names settings nothing can resolve. KiCad never fills a \
              class's diff_pair_via_gap from the Default, so one without its own \
              reports null. 'orphan_patterns' \
@@ -500,6 +508,104 @@ pub(super) fn netclass_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>
                 "required": ["board"]
             }),
             |args, ctx| async move { handle_delete_netclass(args, ctx).await }
+        )
+        .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly),
+    ]
+}
+
+/// The tuning profile tools, served in the `pcb_rules` toolset.
+pub(super) fn tuning_profile_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+    let number = |description: &str| {
+        json!({ "type": "number", "minimum": 0, "maximum": tuning_profiles::MAX_VALUE,
+                "description": description })
+    };
+    let layer = |description: &str| json!({ "type": "string", "description": description });
+    let board = |what: &str| {
+        json!({ "type": "string",
+                "description": format!("Path to .kicad_pcb file; the sibling .kicad_pro is {what}") })
+    };
+    vec![
+        tool!(
+            "get_tuning_profiles",
+            "Read the project's tuning profiles from the saved .kicad_pro, in mm and \
+             ps: each profile's layers, via delays, the netclasses naming it and the \
+             board's copper layers it gives no delay, where KiCad counts 0. 'missing' \
+             lists netclasses naming a profile the project does not have.",
+            json!({
+                "type": "object",
+                "properties": { "board": board("read") },
+                "required": ["board"]
+            }),
+            |args, ctx| async move { handle_get_tuning_profiles(args, ctx).await }
+        )
+        .with_board_access(crate::tools::BoardAccess::SavedSnapshot),
+        tool!(
+            "set_tuning_profile",
+            "Create a tuning profile in the project's .kicad_pro, or replace the whole \
+             profile of that exact name. KiCad's length and skew rules in ps measure a \
+             net by the profile its netclass names (create_netclass tuning_profile); \
+             a track on a layer without an entry adds no delay. A width also becomes \
+             KiCad's track width for the class on that layer; in a differential \
+             profile only beside a gap, which becomes the pair gap, and for pairs \
+             alone. Refuses while KiCad holds the board or the project.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "board": board("edited"),
+                    "name": { "type": "string", "minLength": 1, "description": "Profile name" },
+                    "type": { "type": "string", "enum": ["single", "differential"] },
+                    "layers": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "layer": layer("Signal layer, e.g. F.Cu"),
+                                "delay_ps_per_mm": number("Propagation delay of a track"),
+                                "width_mm": number("Track width; 0 sets none"),
+                                "gap_mm": number("Differential gap; 0 sets none"),
+                                "top_reference": layer("Reference layer above"),
+                                "bottom_reference": layer("Reference layer below")
+                            },
+                            "required": ["layer", "delay_ps_per_mm"]
+                        }
+                    },
+                    "target_impedance_ohm": { "type": "number", "minimum": 0, "default": 0 },
+                    "time_domain": { "type": "boolean", "default": true, "description": "false makes KiCad count no track or via delay" },
+                    "via_delay_ps_per_mm": number("Delay of a via per mm of the stackup it crosses"),
+                    "via_overrides": {
+                        "type": "array",
+                        "description": "Fixed via delays, by the layers the route changes between and the via's span",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "signal_from": layer("Route's layer on one side"),
+                                "signal_to": layer("Route's layer on the other"),
+                                "via_from": layer("Via's first layer"),
+                                "via_to": layer("Via's last layer"),
+                                "delay_ps": number("Delay of the via")
+                            },
+                            "required": ["signal_from", "signal_to", "via_from", "via_to", "delay_ps"]
+                        }
+                    }
+                },
+                "required": ["board", "name", "type", "layers"]
+            }),
+            |args, ctx| async move { handle_set_tuning_profile(args, ctx).await }
+        )
+        .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly),
+        tool!(
+            "delete_tuning_profile",
+            "Delete a tuning profile from the project's .kicad_pro. Refused while a \
+             netclass names it, and while KiCad holds the board or the project.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "board": board("edited"),
+                    "name": { "type": "string", "description": "Profile to delete" }
+                },
+                "required": ["board", "name"]
+            }),
+            |args, ctx| async move { handle_delete_tuning_profile(args, ctx).await }
         )
         .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly),
     ]

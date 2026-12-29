@@ -1,0 +1,332 @@
+# What becomes of the KiCad API commands Copperpour doesn't send, and of KiCad's changes to
+# the messages it vendors that it hasn't taken (#67).
+#
+# `cargo xtask kicad-outcomes` stops a release while a KiCad version it supports has one
+# without an outcome. Each group's outcome, `is`, is one of:
+#
+#   not exposed         Copperpour doesn't want it
+#   waiting             it needs what `why` names first
+#   deferred            not now; `why` says when to look again
+#   blocks the release  no release goes out before it is in
+#
+# A command that Copperpour sends and a change it vendors leave this file. Which those are
+# comes from the source, so nothing here says "adopted". An outcome covers what KiCad later
+# changes in the same field.
+
+# Commands
+
+[[outcome]]
+is = "waiting"
+why = """
+Live schematic editing, whose issue names each of these (#1883). The PCB Editor answers the
+first two as well."""
+names = [
+    "FocusOnItems",
+    "GetDocumentModifiedState",
+    "GetErcTaskResult",
+    "GetSchematicHierarchy",
+    "GetSchematicNetlist",
+    "PlaceSymbolFromLibrary",
+    "StartErcTask",
+    "UpdateSchematicFromBoard",
+]
+
+[[outcome]]
+is = "waiting"
+why = "The rules of the open board (#1896)."
+names = ["GetBoardDesignRules", "GetCustomDesignRules", "SetCustomDesignRules"]
+
+[[outcome]]
+is = "waiting"
+why = """
+Only a headless `kicad-cli api-server` opens, creates and closes documents or saves them
+under another name. #1883 asks whether that is a supported target, so far for schematics."""
+names = [
+    "CloseAllDocuments",
+    "CloseDocument",
+    "CreateDocument",
+    "OpenDocument",
+    "SaveDocumentAs",
+]
+
+[[outcome]]
+is = "deferred"
+why = """
+`set_active_layer` refuses every call: it says that KiCad has no such command, though KiCad
+10.0.0 has. Look again when an issue asks for that tool to work."""
+names = ["GetActiveLayer", "SetActiveLayer"]
+
+[[outcome]]
+is = "deferred"
+why = "`set_board_page` refuses a board KiCad holds. Look again once KiCad 11.0.0 is out."
+names = ["SetPageSettings"]
+
+[[outcome]]
+is = "deferred"
+why = """
+Copperpour's own tools do this on KiCad 10 too, and show their plan first. Look again when
+KiCad 10 support ends."""
+names = ["ImportSpecctraSession", "UpdateBoardFromSchematic"]
+
+[[outcome]]
+is = "deferred"
+why = """
+The tools read and write the library and project files, as KiCad 10 needs. Look again when
+KiCad 10 support ends."""
+names = [
+    "GetItemsFromLibrary",
+    "GetLibraryItems",
+    "GetNetClassAssignments",
+    "PlaceFootprintFromLibrary",
+    "SetNetClassAssignments",
+]
+
+[[outcome]]
+is = "deferred"
+why = """
+It makes KiCad read a library again that a tool has changed. Look again once KiCad 11.0.0 is
+out."""
+names = ["ReloadLibrary"]
+
+[[outcome]]
+is = "deferred"
+why = "No tool needs these. Look again when an issue asks for one."
+names = ["GetTextAsShapes", "GetTextExtents", "HitTest", "ImportNetlist"]
+
+[[outcome]]
+is = "deferred"
+why = "No tool handles design variants. Look again when an issue asks for one."
+names = [
+    "AddVariant",
+    "CopyVariant",
+    "DeleteVariant",
+    "GetCurrentVariant",
+    "GetVariants",
+    "RenameVariant",
+    "SetCurrentVariant",
+    "SetVariantDescription",
+]
+
+[[outcome]]
+is = "deferred"
+why = "No tool handles these settings of a board. Look again when an issue asks for one."
+names = [
+    "AddEmbeddedFiles",
+    "ExpandTextVariables",
+    "GetBoardOrigin",
+    "GetBoardPlotSettings",
+    "GetEmbeddedFiles",
+    "GetGraphicsDefaults",
+    "GetTextVariables",
+    "SetBoardOrigin",
+    "SetBoardPlotSettings",
+    "SetEmbeddedFiles",
+    "SetTextVariables",
+]
+
+[[outcome]]
+is = "not exposed"
+why = """
+Apart from Specctra DSN, exports read the saved file through `kicad-cli`, on every KiCad
+version."""
+names = [
+    "RunBoardJobExport3D",
+    "RunBoardJobExportDrill",
+    "RunBoardJobExportDxf",
+    "RunBoardJobExportGencad",
+    "RunBoardJobExportGerbers",
+    "RunBoardJobExportIdf",
+    "RunBoardJobExportIpc2581",
+    "RunBoardJobExportIpcD356",
+    "RunBoardJobExportODB",
+    "RunBoardJobExportPdf",
+    "RunBoardJobExportPng",
+    "RunBoardJobExportPosition",
+    "RunBoardJobExportPs",
+    "RunBoardJobExportRender",
+    "RunBoardJobExportStats",
+    "RunBoardJobExportSvg",
+    "RunSchematicJobExportBOM",
+    "RunSchematicJobExportDxf",
+    "RunSchematicJobExportNetlist",
+    "RunSchematicJobExportPdf",
+    "RunSchematicJobExportPng",
+    "RunSchematicJobExportPs",
+    "RunSchematicJobExportSvg",
+]
+
+[[outcome]]
+is = "not exposed"
+why = "What the editor shows, and the mouse, are the user's."
+names = [
+    "GetVisibleLayers",
+    "HighlightNets",
+    "InteractiveMoveItems",
+    "OpenLibraryItem",
+    "SetBoardEditorAppearanceSettings",
+    "SetVisibleLayers",
+]
+
+[[outcome]]
+is = "not exposed"
+why = "KiCad's editors use these between themselves."
+names = ["CrossProbeAnnounce", "SyncSelection"]
+
+[[outcome]]
+is = "not exposed"
+why = "Commands that Copperpour sends already give this, from KiCad 10.0.0 on."
+names = [
+    "GetBoardBoundingBox",
+    "GetBoardLayerByName",
+    "GetItemsByNet",
+    "GetItemsByNetClass",
+    "ParseAndCreateItemsFromString",
+    "SaveCopyOfDocument",
+    "SaveSelectionToString",
+    "StartRefillZonesTask",
+]
+
+[[outcome]]
+is = "not exposed"
+why = "Copperpour does this itself, so that it works with no KiCad running."
+names = ["GetKiCadBinaryPath", "GetPaths", "GetPluginSettingsPath"]
+
+[[outcome]]
+is = "not exposed"
+why = "It would drop the user's unsaved work."
+names = ["RevertDocument"]
+
+[[outcome]]
+is = "not exposed"
+why = "Copperpour reports what KiCad's DRC finds and adds nothing to it."
+names = ["InjectDrcError"]
+
+# Changes to the vendored protocol
+
+[[outcome]]
+is = "waiting"
+why = """
+KiCad 11's whole protocol, once 11.0.0 is out. Until then, a tool that lists the vias of an
+open board fails if one is post-machined: its size is now a message."""
+names = [
+    "board.types.PostMachiningProperties 2",
+    "board.types.PostMachiningProperties 3",
+    "board.types.PostMachiningProperties 4",
+]
+
+[[outcome]]
+is = "waiting"
+why = """
+KiCad 11's whole protocol, once 11.0.0 is out. Until then, an update of an item with one of
+these fields sends it back unread, refuses, or warns that it is lost
+(`client/unread_fields.rs`)."""
+names = [
+    "board.types.Arc 11",
+    "board.types.Barcode 16",
+    "board.types.BoardGraphicShape 8",
+    "board.types.BoardGraphicShape 9",
+    "board.types.BoardText 7",
+    "board.types.BoardTextBox 7",
+    "board.types.BoardTextBox 8",
+    "board.types.CopperZoneSettings 10",
+    "board.types.Dimension 25",
+    "board.types.Field 5",
+    "board.types.Footprint 13",
+    "board.types.FootprintAttributes 10",
+    "board.types.FootprintInstance 19",
+    "board.types.FootprintVariant 5",
+    "board.types.Group 7",
+    "board.types.Pad 12",
+    "board.types.Pad 17",
+    "board.types.ReferenceImage 10",
+    "board.types.ReferenceImage 11",
+    "board.types.ReferenceImage 9",
+    "board.types.ReferencePoint 7",
+    "board.types.Table 15",
+    "board.types.TableCell 4",
+    "board.types.Track 10",
+    "board.types.Via 11",
+    "board.types.Zone 15",
+    "common.types.GraphicShape 10",
+    "common.types.GraphicShape 11",
+    "common.types.GraphicShape 12",
+    "common.types.GraphicShape 13",
+    "common.types.TextAttributes 15",
+]
+
+[[outcome]]
+is = "waiting"
+why = """
+KiCad 11's whole protocol, once 11.0.0 is out. Until then, an internal error in KiCad 11,
+such as a board it could not save, is reported as an unreadable reply with an unknown
+outcome."""
+names = ["common.ApiStatusCode 9"]
+
+[[outcome]]
+is = "waiting"
+why = """
+KiCad 11's whole protocol, once 11.0.0 is out. Until then, a value has a number and no name
+here, and an unset line spacing reads as 0."""
+names = [
+    "board.types.PadType 5",
+    "board.types.ZoneFillMode 3",
+    "common.types.GraphicFillType 3",
+    "common.types.GraphicFillType 4",
+    "common.types.GraphicFillType 5",
+    "common.types.GraphicFillType 6",
+    "common.types.GraphicFillType 7",
+    "common.types.KiCadObjectType 53",
+    "common.types.KiCadObjectType 54",
+    "common.types.KiCadObjectType 55",
+    "common.types.KiCadObjectType 57",
+    "common.types.KiCadObjectType 58",
+    "common.types.KiCadObjectType 59",
+    "common.types.KiCadObjectType 60",
+    "common.types.TextAttributes 5",
+]
+
+[[outcome]]
+is = "not exposed"
+why = "KiCad then takes the project it has open, the only one Copperpour asks about."
+names = ["common.commands.GetNetClasses 1", "common.commands.SetNetClasses 4"]
+
+[[outcome]]
+is = "waiting"
+why = """
+Live schematic editing (#1883). KiCad 11's lines and symbols are vendored under the names it
+gives them now, for the selection tools (#1884)."""
+names = [
+    "schematic.types.DirectiveLabel 10",
+    "schematic.types.DirectiveLabel 11",
+    "schematic.types.DirectiveLabel 3",
+    "schematic.types.DirectiveLabel 4",
+    "schematic.types.DirectiveLabel 5",
+    "schematic.types.DirectiveLabel 6",
+    "schematic.types.DirectiveLabel 7",
+    "schematic.types.DirectiveLabel 8",
+    "schematic.types.DirectiveLabel 9",
+    "schematic.types.GlobalLabel 10",
+    "schematic.types.GlobalLabel 3",
+    "schematic.types.GlobalLabel 4",
+    "schematic.types.GlobalLabel 5",
+    "schematic.types.GlobalLabel 6",
+    "schematic.types.GlobalLabel 7",
+    "schematic.types.GlobalLabel 8",
+    "schematic.types.GlobalLabel 9",
+    "schematic.types.HierarchicalLabel 3",
+    "schematic.types.HierarchicalLabel 4",
+    "schematic.types.HierarchicalLabel 5",
+    "schematic.types.HierarchicalLabel 6",
+    "schematic.types.HierarchicalLabel 7",
+    "schematic.types.HierarchicalLabel 8",
+    "schematic.types.HierarchicalLabel 9",
+    "schematic.types.Line",
+    "schematic.types.LocalLabel 3",
+    "schematic.types.LocalLabel 4",
+    "schematic.types.LocalLabel 5",
+    "schematic.types.LocalLabel 6",
+    "schematic.types.LocalLabel 7",
+    "schematic.types.LocalLabel 8",
+    "schematic.types.SchematicLayer",
+    "schematic.types.Text",
+]

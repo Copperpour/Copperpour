@@ -564,6 +564,18 @@ impl NetGraph {
         aliases
     }
 
+    /// The global names that share a net on this sheet: the winner and each
+    /// other one. KiCad joins the nets of both on every sheet of the design.
+    pub fn global_net_aliases(&mut self) -> BTreeSet<(String, String)> {
+        self.named_net_aliases()
+            .into_iter()
+            .filter(|((name, scope), (alias, alias_scope))| {
+                (scope, alias_scope) == (&0, &0) && name != alias
+            })
+            .map(|((name, _), (alias, _))| (name, alias))
+            .collect()
+    }
+
     /// Every name on the net at `root`, sorted, empty when nothing names it.
     ///
     /// [`name_of_root`](Self::name_of_root) answers what the net is *called*;

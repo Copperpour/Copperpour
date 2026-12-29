@@ -285,6 +285,26 @@
 			(embedded_fonts no)
 		)
 	)
+	(wire
+		(pts
+			(xy 127 67.31) (xy 132.08 67.31)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "2f730a45-2e9b-4252-9be5-9b20a97fd7f1")
+	)
+	(wire
+		(pts
+			(xy 76.2 67.31) (xy 81.28 67.31)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "d8478a34-edd3-4ae0-b32c-9e3472c99b3d")
+	)
 	(label "NRST"
 		(at 127 67.31 270)
 		(effects
@@ -317,6 +337,28 @@
 			)
 		)
 	)
+	(global_label "AUX_RST"
+		(shape input)
+		(at 132.08 67.31 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "ad6a4914-760f-4b1b-a619-5784da64e078")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 132.08 67.31 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
 	(global_label "SDA"
 		(shape bidirectional)
 		(at 76.2 67.31 270)
@@ -329,6 +371,28 @@
 		(uuid "bbaf61ea-0180-449a-8b8a-12dd52a3b50f")
 		(property "Intersheetrefs" "${INTERSHEET_REFS}"
 			(at 76.2 67.31 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "AUX_SDA"
+		(shape input)
+		(at 81.28 67.31 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "f6253de4-6fd8-4f78-b5a7-8c3cc1933ab3")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 81.28 67.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)

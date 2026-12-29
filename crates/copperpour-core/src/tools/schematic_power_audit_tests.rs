@@ -144,8 +144,9 @@ async fn a_pull_up_on_another_sheet_counts_only_for_a_global_net() {
     let sheet = Witness::from_fixture(Path::new(
         "cross_sheet_pull_ups_kicad10/cross_sheet_pull_ups.kicad_sch",
     ));
-    // KiCad exports U1.1 with R1.2 on SDA, but U1.4 on /SCL apart from R2.2 on
-    // SCL, and U1.6 on NRST apart from R3.2 on /B/NRST.
+    // KiCad exports U1.1 with R1.2 on AUX_SDA, B's other global name for SDA,
+    // but U1.4 on /SCL apart from R2.2 on SCL, and U1.6 on NRST apart from R3.2
+    // on AUX_RST, which B's local label also calls NRST.
     let nrst = "Reset pin '~{RESET}' on U1 (net: NRST) has no pull-up resistor";
     let scl = "I2C SCL pin on U1 (net: SCL) has no pull-up resistor";
     let sda = "I2C SDA pin on U1 (net: SDA) has no pull-up resistor";
@@ -169,7 +170,11 @@ async fn a_pull_up_on_another_sheet_counts_only_for_a_global_net() {
     );
     assert_eq!(
         hierarchy["sheet_results"][1]["pulled_up_global_nets"],
-        json!(["+3V3", "SCL", "SDA"])
+        json!(["+3V3", "AUX_RST", "AUX_SDA", "SCL"])
+    );
+    assert_eq!(
+        hierarchy["sheet_results"][1]["global_net_aliases"],
+        json!([["AUX_SDA", "SDA"]])
     );
     let review = sheet.ok(&handler, "run_design_review", json!({})).await;
     let review = &review["design_review"];
@@ -194,6 +199,12 @@ async fn a_pull_up_on_another_sheet_counts_only_for_a_global_net() {
     }
 }
 
+/// What sheet `B` of `pull_up_rails_kicad10` lacks, beside its arrays.
+const ARRAY_FINDINGS: [&str; 2] = [
+    "I2C SDA pin on U3 (net: TIED) has no pull-up resistor",
+    "Reset pin '~{RESET}' on U3 (net: RST3) has no pull-up resistor",
+];
+
 #[tokio::test]
 async fn a_rail_is_known_by_its_supply_pin_and_ground_pulls_up_nothing() {
     let handler = handler().await;
@@ -217,18 +228,34 @@ async fn a_rail_is_known_by_its_supply_pin_and_ground_pulls_up_nothing() {
             json!({"schematic_scope": "hierarchy"}),
         )
         .await;
-    assert_eq!(string_column(&hierarchy["findings"], "issue"), [scl]);
+    let [sda3, rst3] = ARRAY_FINDINGS;
+    assert_eq!(
+        string_column(&hierarchy["findings"], "issue"),
+        [scl, sda3, rst3]
+    );
     let [root, child] = rows(&hierarchy["sheet_results"]) else {
         panic!("{hierarchy}");
     };
     assert_eq!(root["pulled_up_global_nets"], json!(["IOVDD", "SDA"]));
     assert_eq!(root["pulled_down_global_nets"], json!(["GND", "SCL"]));
-    assert_eq!(child["findings"], json!([]));
-    assert_eq!(child["pulled_up_global_nets"], json!([]));
     assert_eq!(
         child["pulled_down_global_nets"],
         json!(["0V", "GND", "NRST"])
     );
+}
+
+#[tokio::test]
+async fn each_resistor_of_an_array_pulls_alone() {
+    let handler = handler().await;
+    let sheet = Witness::from_fixture(Path::new("pull_up_rails_kicad10/B.kicad_sch"));
+    // Of the array RN1, KiCad exports one resistor with both ends on TIED, with
+    // U3's SDA and VDD; one from U3's reset to DRIVE; one from 0V to ENABLE; and
+    // one from PULLED to IOVDD. The network RN2 has its common pin on IOVDD and
+    // R1 on U3's SCL. RN3, a divider from IOVDD to 0V with its tap on DIVIDED,
+    // names no pin.
+    let body = sheet.ok(&handler, "audit_connections", json!({})).await;
+    assert_eq!(string_column(&body["findings"], "issue"), ARRAY_FINDINGS);
+    assert_eq!(body["pulled_up_global_nets"], json!(["IOVDD", "PULLED"]));
 }
 
 #[tokio::test]

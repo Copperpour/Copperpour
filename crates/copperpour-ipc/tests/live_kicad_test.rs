@@ -61,6 +61,10 @@ use copperpour_sexp::{SexpNode, parse_sexp};
 use std::path::Path;
 
 mod common;
+#[path = "../../test-support/live_kicad_socket.rs"]
+mod live_kicad_socket;
+
+use live_kicad_socket::live_kicad_socket;
 
 /// `COPPERPOUR_<name>`. An empty value counts as unset, as in
 /// `copperpour_core::app_dirs::env_var`.
@@ -165,7 +169,7 @@ fn load_board(path: &Path) -> SexpNode {
 #[test]
 #[ignore = "requires a running KiCad GUI with its IPC API enabled"]
 fn editor_state_observation_reports_real_version_and_honest_capabilities() {
-    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let socket = live_kicad_socket();
     let observation = KiCadIpcClient::new(socket)
         .observe_editor_state()
         .expect("editor-state observation failed");
@@ -216,7 +220,7 @@ fn kicad_reports_an_empty_sheet_path_for_a_board_only_footprint() {
 
     let board = test_env("LIVE_KICAD_BOARD")
         .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board");
-    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let socket = live_kicad_socket();
     let client = KiCadIpcClient::new(socket);
 
     // The board on disk is the authority for *which* footprints are board-only:
@@ -354,7 +358,7 @@ fn kicad_reports_the_same_reference_for_two_board_only_footprints() {
         "COPPERPOUR_LIVE_KICAD_SHARED_REFERENCE_BOARD must name the open copy of \
          fixtures/board_only_shared_reference.kicad_pcb",
     );
-    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let socket = live_kicad_socket();
     let client = KiCadIpcClient::new(socket);
 
     // The file is the authority for which footprints are board-only and what
@@ -461,7 +465,7 @@ fn moving_and_rotating_footprint_preserves_child_geometry() {
     let board = test_env("LIVE_KICAD_BOARD")
         .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board");
     let reference = test_env("LIVE_KICAD_REFERENCE").unwrap_or_else(|| "MH1".into());
-    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let socket = live_kicad_socket();
     let client = KiCadIpcClient::new(socket);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
@@ -546,7 +550,7 @@ fn placed_footprint_model_entries_round_trip_through_live_kicad() {
     let board = test_env("LIVE_KICAD_BOARD")
         .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board");
     let reference = test_env("LIVE_KICAD_REFERENCE").unwrap_or_else(|| "P3".into());
-    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let socket = live_kicad_socket();
     let client = KiCadIpcClient::new(socket);
     let document = client
         .find_open_board(Path::new(&board))
@@ -684,7 +688,7 @@ fn native_flip_round_trip_preserves_models_and_unrelated_footprint_content() {
     let board = test_env("LIVE_KICAD_BOARD")
         .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board");
     let reference = test_env("LIVE_KICAD_REFERENCE").unwrap_or_else(|| "P3".into());
-    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let socket = live_kicad_socket();
     let client = KiCadIpcClient::new(socket);
 
     client.save_board().expect("initial board save failed");
@@ -765,7 +769,7 @@ fn native_flip_round_trip_preserves_models_and_unrelated_footprint_content() {
 fn adding_a_via_actually_creates_it_on_the_board() {
     let board = test_env("LIVE_KICAD_BOARD")
         .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board");
-    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let socket = live_kicad_socket();
     let client = KiCadIpcClient::new(socket);
 
     let net = client
@@ -824,7 +828,7 @@ fn adding_a_via_actually_creates_it_on_the_board() {
 fn verified_trace_delete_round_trips_through_live_kicad() {
     let board = test_env("LIVE_KICAD_BOARD")
         .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board");
-    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let socket = live_kicad_socket();
     let client = KiCadIpcClient::new(socket);
     let net = client
         .get_nets()
@@ -886,7 +890,7 @@ fn adding_a_zone_creates_it_on_the_live_board() {
     };
     use prost::Message;
 
-    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let socket = live_kicad_socket();
     let client = KiCadIpcClient::new(socket);
 
     // GND by preference, not merely the first named net: the fill assertion
@@ -1054,7 +1058,7 @@ fn the_live_stackup_is_the_one_the_board_file_declares() {
 
     let board =
         test_env("LIVE_KICAD_BOARD").expect("COPPERPOUR_LIVE_KICAD_BOARD must name the open board");
-    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let socket = live_kicad_socket();
     let client = KiCadIpcClient::new(socket);
     let document = client
         .find_open_board(Path::new(&board))

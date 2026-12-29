@@ -530,12 +530,7 @@ impl KiCadIpcClient {
             } else {
                 status.error_message.clone()
             };
-            if deadline.is_some() {
-                // A deadline is a health probe's or a save's; name which.
-                debug!("[BETA] IPC {} ← {}", type_name, code.as_str_name());
-            } else {
-                debug!("[BETA] IPC ← error: {} ({})", msg, code.as_str_name());
-            }
+            debug!("[BETA] IPC {} ← {}: {}", type_name, code.as_str_name(), msg);
             return Err(anyhow::Error::new(ApiStatusError {
                 code: code as i32,
                 code_name: code.as_str_name().to_string(),
@@ -545,7 +540,7 @@ impl KiCadIpcClient {
             }));
         }
 
-        debug!("[BETA] IPC ← OK");
+        debug!("[BETA] IPC {} ← {}", type_name, code.as_str_name());
         if let Some(id) = staged_pending {
             let _ = self.staged_read.set(id);
         }

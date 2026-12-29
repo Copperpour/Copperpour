@@ -1,5 +1,5 @@
 //! The `pcb_rules` toolset: board design rules, custom rules, solder mask
-//! settings, predefined sizes and netclasses.
+//! settings, predefined sizes, netclasses and tuning profiles.
 
 use crate::tools::ToolDef;
 
@@ -12,5 +12,6 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     ]);
     tools.extend(super::board_mask_settings::tools());
     tools.extend(super::pcb_routing::netclass_tools());
+    tools.extend(super::pcb_routing::tuning_profile_tools());
     tools
 }

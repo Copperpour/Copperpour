@@ -1601,7 +1601,7 @@ Refusals are those of `plan_zone_stitching`, plus `invalid_argument` for `spacin
 ---
 
 ### `pcb_rules` · 14 tools
-**Purpose:** Board design rules, custom rules, layer constraints, solder mask settings, predefined track and via sizes, and netclasses.
+**Purpose:** Board design rules, custom rules, layer constraints, solder mask settings, predefined track and via sizes, netclasses and tuning profiles.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_rules.rs`](crates/copperpour-tools-pcb/src/tools/pcb_rules.rs)
 
 #### `set_design_rules`
@@ -1657,7 +1657,8 @@ A board with no rules file gives `exists: false` and no rules.
 Create or update a netclass in the project's `net_settings` (the sibling `.kicad_pro`, where KiCad keeps netclasses since v7).
 While KiCad holds the board, sets it in KiCad's project over IPC, unsaved, until KiCad saves the board or closes the PCB Editor (`source` `ipc`); the `Default` is refused there (`conflict`).
 Never touches the board file.
-An update changes only the settings named; use `get_netclasses` to look, since naming an unknown class here creates it.
+An update changes only the settings named; `tuning_profile` names one of the project's tuning profiles (`""` clears it), and a name with no profile is `stale_target`.
+Use `get_netclasses` to look, since naming an unknown class here creates it.
 Refuses (`invalid_argument`) a class that would end up with a track width of zero or less, a negative clearance, or a via drill not smaller than its via diameter, counting kept, default and inherited values.
 Requires the sibling project file (`file_not_found` if absent).
 
@@ -1665,7 +1666,7 @@ Requires the sibling project file (`file_not_found` if absent).
 Read every netclass with its settings and patterns from the sibling `.kicad_pro`, and match its patterns against live or saved PCB nets (`board_source` selects that).
 KiCad need not be running.
 `sources` identifies each part's origin and reports nets and matches as `unavailable` if saved PCB nets could not be read.
-Reports `Default` (marked) and patterns naming absent classes.
+Reports `Default` (marked), each class's `tuning_profile` and patterns naming absent classes.
 Requires the sibling project file (`file_not_found` if absent).
 
 #### `assign_net_to_class`
@@ -1676,6 +1677,19 @@ Refuses with `file_not_found` if the project is missing and `stale_target` if th
 Delete a netclass, or one `netclass_patterns` entry by its exact text, in the `.kicad_pro`, as Board Setup does: a deleted class's patterns move to `Default`, and `Default` cannot be deleted.
 Schematic netclass labels are reported, not edited.
 Refuses with `file_not_found` if the project is missing and `stale_target` if the selected class or pattern assignment is missing.
+
+#### `get_tuning_profiles`
+Read the tuning profiles of the saved `.kicad_pro` in mm and ps, each with the netclasses naming it and the board's copper layers it gives no delay; `missing` lists netclasses naming a profile that is not there.
+
+#### `set_tuning_profile`
+Create a tuning profile in the `.kicad_pro`, or replace the whole profile of that exact name: per copper layer a delay in ps/mm, width, gap and reference layers, a via delay and via overrides.
+KiCad's length and skew rules in ps use the profile a netclass names (`create_netclass`).
+Refuses while KiCad holds the board or the project, a layer the board has no copper on, and a project whose profiles KiCad 11 has saved (`plan_blocked`).
+
+#### `delete_tuning_profile`
+Delete a tuning profile from the `.kicad_pro`.
+`plan_blocked` while a netclass names it or when KiCad 11 has saved the profiles, `stale_target` when there is none of that name.
+Refuses while KiCad holds the board or the project.
 
 ---
 
@@ -2294,6 +2308,7 @@ Defaults to one file; `schematic_scope: hierarchy` covers every reachable sheet 
 #### `audit_connections`
 Check that a part's first SDA and SCL pins, and its pins named RESET, NRST or RST, have a pull-up resistor when their net is named: one to a net that has a part's supply pin on it or a rail's name.
 For a reset pin, a resistor to ground counts too.
+Each resistor of an array counts alone, told apart by the pin names of KiCad's `R_Pack` and `R_Network` symbols; a part of more than two pins with other names counts for none.
 Nothing else is checked.
 Findings use primary net names.
 Defaults to one file; `schematic_scope: hierarchy` covers every reachable sheet instance, where a resistor on any sheet counts for a globally named net and a net that crosses by hierarchical labels is judged per sheet.

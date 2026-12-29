@@ -73,6 +73,10 @@ impl McpProcess {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
+        // scripts/live-ipc-tests.sh credits the commands logged after this to the tool.
+        if let Some(tool) = params["name"].as_str() {
+            eprintln!("tool: {tool}");
+        }
         let id = self.next_id;
         self.next_id += 1;
         writeln!(

@@ -22,6 +22,10 @@ macro_rules! tool {
 pub(crate) use tool;
 
 #[cfg(test)]
+#[path = "../../test-support/live_kicad_socket.rs"]
+mod live_kicad_socket;
+
+#[cfg(test)]
 pub(crate) async fn test_handler(
     config: copperpour_tool_api::tools::ServerConfig,
 ) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
