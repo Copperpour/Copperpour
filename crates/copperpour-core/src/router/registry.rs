@@ -50,7 +50,7 @@ impl ToolCatalogue<ToolRouter> for CoreCatalogue {
 pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     ToolsetMeta {
         name: "project",
-        description: "Create, open, save, rename, snapshot KiCAD projects, and launch the live schematic viewer",
+        description: "Create, import from other EDA programs, open, save, rename, snapshot KiCAD projects, and launch the live schematic viewer",
         category: "project",
     },
     ToolsetMeta {

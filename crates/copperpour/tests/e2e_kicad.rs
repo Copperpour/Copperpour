@@ -244,6 +244,75 @@ fn subtract_soldermask_clears_the_silkscreen_over_the_pads() {
     assert_eq!(openings.matches("D03*").count(), 4, "{cleared}");
 }
 
+/// Both sheets of the Eagle schematic have to be in the project: DRC compares
+/// the board with the whole schematic, and R2 is on the second sheet.
+#[test]
+#[ignore = "requires kicad-cli; run via e2e workflow"]
+fn import_design_imports_an_eagle_project() {
+    let kicad_cli = find_kicad_cli().expect("kicad-cli not found — set KICAD_CLI");
+    let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../copperpour-core/tests/fixtures/import_design");
+    let dir = tempfile::tempdir().unwrap();
+    let mut mcp = Mcp::spawn(&kicad_cli);
+
+    let imported = body(&mcp.tool(
+        "import_design",
+        json!({
+            "board_file": fixtures.join("divider.brd"), "output_dir": dir.path().join("board"),
+        }),
+    ));
+    let report = &imported["reports"]["board"];
+    assert_eq!(report["source_format"], "Eagle", "{imported}");
+    assert_eq!(report["statistics"]["footprints"], 2, "{imported}");
+    let saved = std::fs::read_to_string(dir.path().join("board/board.kicad_pcb")).unwrap();
+    assert!(saved.contains("\"R2\""));
+
+    let args = |sources: &std::path::Path, project: &std::path::Path| {
+        json!({
+            "board_file": sources.join("divider.brd"),
+            "schematic_file": sources.join("divider.sch"),
+            "output_dir": project,
+        })
+    };
+    let project = dir.path().join("divider");
+    if imported["project"].is_null() {
+        // KiCad 10, which writes no project file and keeps the unmapped text.
+        assert!(saved.contains("glue here"));
+        assert!(imported["notes"].to_string().contains("layer UNDEFINED"));
+        let call = json!({ "name": "import_design", "arguments": args(&fixtures, &project) });
+        let refused = mcp.request("tools/call", call)["result"].clone();
+        assert_eq!(body(&refused)["error"]["kind"], "unsupported_capability");
+        assert!(!project.exists());
+        return;
+    }
+    assert!(!saved.contains("glue here"));
+    let unmapped = &report["layer_mapping"]["Assembly_notes"]["kicad_layer"];
+    assert_eq!(unmapped, "UNDEFINED");
+    mcp.load("verification");
+    let eagle = dir.path().join("eagle");
+    std::fs::create_dir(&eagle).unwrap();
+    for file in ["divider.brd", "divider.sch"] {
+        std::fs::copy(fixtures.join(file), eagle.join(file)).unwrap();
+    }
+    // The second project goes beside its source files.
+    for (sources, project) in [(&fixtures, project), (&eagle, eagle.join("divider"))] {
+        let imported = body(&mcp.tool("import_design", args(sources, &project)));
+        let sheets = &imported["reports"]["schematic"]["statistics"]["sheets"];
+        assert_eq!(sheets, 2, "{imported}");
+        assert!(project.join("divider_2.kicad_sch").exists(), "{imported}");
+        let drc = body(&mcp.tool(
+            "run_drc",
+            json!({ "board": project.join("divider.kicad_pcb") }),
+        ));
+        assert!(drc["schematic_parity"].is_number(), "{drc}");
+        let drc = drc.to_string();
+        assert!(
+            !drc.contains("extra_footprint") && !drc.contains("net_conflict"),
+            "{drc}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires kicad-cli; run via e2e workflow"]
 fn structural_scan_fixture_reloads_through_real_kicad() {
