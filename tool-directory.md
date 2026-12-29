@@ -899,7 +899,7 @@ Does not delete the child file.
 When no placement of the child file remains after the delete, the call also removes the deleting project's `(project ...)` symbol-instance record from that file.
 A child file outside the deleted sheet's parent folder is not changed, so its record stays in place.
 A symlinked child file is not changed either, and neither is a child whose same-named project record holds a path from another root; those records stay in place.
-A child that loads but cannot be read again or patched returns `malformed_file` with its path, and the sheet stays.
+When no placement remains, a child that loads but cannot be read again or patched returns `malformed_file` with its path, and the sheet stays.
 
 #### `duplicate_sheet`
 Copy an existing sheet and its child file under a new name/file, offset from the source, with an independent internal UUID.
