@@ -425,28 +425,27 @@ async fn a_missing_schematic_is_a_file_error_not_a_clear_verdict() {
     assert!(body.get("fits").is_none());
 }
 
-#[tokio::test]
-async fn saved_channel_references_are_not_assumed_to_match_every_placement() {
+const R7: &str = "dbc7d674-eca6-4b2e-ac5e-602a6ec1f246";
+
+/// The sheet `multichannel_mixer` places four times, as R7, R18, R29 and R40.
+async fn channel_strip() -> Sheet {
     let mut sheet = Sheet::new("multichannel_channel_strip.kicad_sch").await;
     let channel = sheet.dir.path().join("channel_strip.kicad_sch");
     fs::rename(&sheet.path, &channel).unwrap();
     sheet.path = channel;
     copy_fixture(sheet.dir.path(), "multichannel_mixer.kicad_sch");
     copy_fixture(sheet.dir.path(), "multichannel_mixer.kicad_pro");
-    let body = sheet.report().await;
-    assert_eq!(body["drawing_sheet"]["kind"], "builtin", "{body}");
-    assert_eq!(body["coverage_complete"], false);
-    assert_ne!(body["fits"], true);
-    assert!(
-        body["unmeasured"].as_array().unwrap().iter().any(|row| {
-            row["kind"] == "symbol"
-                && (row["reason"] == "per_instance_reference_not_measured"
-                    || row["reasons"].as_array().is_some_and(|reasons| {
-                        reasons.contains(&json!("per_instance_reference_not_measured"))
-                    }))
-        }),
-        "{body}"
-    );
+    sheet
+}
+
+/// The path of the CH2 placement, which shows R18.
+const CH2: &str = "/203cc2bf-f6fc-43f5-9a16-6804dfef98e8/28f12a69-adb8-432e-b16f-23450e62f642";
+
+fn instance_record(path: &str, reference: &str) -> String {
+    format!(
+        "\t\t\t\t(path \"{path}\"\n\t\t\t\t\t(reference \"{reference}\")\n\
+         \t\t\t\t\t(unit 1)\n\t\t\t\t)\n"
+    )
 }
 
 /// The reasons `uuid` is listed under in `unmeasured`.
@@ -462,93 +461,159 @@ fn missing_reasons(body: &Value, uuid: &str) -> Vec<Value> {
     }
 }
 
-/// The saved Reference is one placement's text, so where it crosses the frame
-/// says nothing about the other placements.
+/// Every expected distance is from KiCad's plots of the four placements, recorded
+/// in the fixture README.
 #[tokio::test]
-async fn a_reference_that_differs_between_placements_yields_no_finding() {
-    const R7: &str = "dbc7d674-eca6-4b2e-ac5e-602a6ec1f246";
-    let mut sheet = Sheet::new("multichannel_channel_strip.kicad_sch").await;
-    let channel = sheet.dir.path().join("channel_strip.kicad_sch");
-    fs::rename(&sheet.path, &channel).unwrap();
-    sheet.path = channel;
-    copy_fixture(sheet.dir.path(), "multichannel_mixer.kicad_sch");
-    copy_fixture(sheet.dir.path(), "multichannel_mixer.kicad_pro");
-    let place_on_frame = |field: &str| {
-        json!({"reference": "R7", "field_placements": {
-            field: {"x": 11.0, "y": 100.0, "hide": false}
-        }})
+async fn a_reused_sheet_is_checked_with_the_reference_of_every_placement() {
+    let sheet = channel_strip().await;
+    let body = sheet.report().await;
+    assert_eq!(body["fits"], true, "{body}");
+    assert_eq!(body["unmeasured"], json!([]), "{body}");
+
+    // At this place only the saved R7 fits: R18, R29 and R40 are wider.
+    let on_frame = json!({"reference": "R7", "field_placements": {
+        "Reference": {"x": 13.3, "y": 100.0}
+    }});
+    sheet.setup("edit_schematic_component", on_frame).await;
+    let body = sheet.report().await;
+    assert_eq!(body["unmeasured"], json!([]), "{body}");
+    assert_eq!(body["findings"].as_array().unwrap().len(), 1, "{body}");
+    near(&finding(&body, R7)["frame_overflow_mm"]["left"], 0.3184);
+
+    let source = fs::read_to_string(&sheet.path).unwrap();
+    let source = source.replace("\r\n", "\n");
+    let r18 = instance_record(CH2, "R18");
+    let (before, after) = source.split_once(&r18).unwrap();
+    let project = "\t\t\t(project \"multichannel_mixer\"\n";
+    let before = before.strip_suffix(project).unwrap();
+    // `records` for CH2, after another project's `other`.
+    let save = |other: &str, records: &str| {
+        let other = format!("\t\t\t(project \"dupa\"\n{other}\t\t\t)\n");
+        let text = format!("{before}{other}{project}{records}{after}");
+        fs::write(&sheet.path, text).unwrap();
     };
 
-    sheet
-        .setup("edit_schematic_component", place_on_frame("Reference"))
-        .await;
+    // KiCad ignores a record for a path the sheet isn't placed at.
+    let elsewhere = "/11111111-2222-4333-8444-555555555555";
+    save(&instance_record(elsewhere, "R1234567"), &r18);
     let body = sheet.report().await;
-    assert!(
-        missing_reasons(&body, R7).contains(&json!("per_instance_reference_not_measured")),
-        "{body}"
-    );
-    assert!(
-        body["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["uuid"] != R7),
-        "{body}"
-    );
+    assert_eq!(body["unmeasured"], json!([]), "{body}");
+    near(&finding(&body, R7)["frame_overflow_mm"]["left"], 0.3184);
 
-    // Value is the same in every placement, so in the same place it is a finding.
-    sheet
-        .setup("edit_schematic_component", place_on_frame("Value"))
-        .await;
+    // The path alone picks the record, whatever project it is listed under.
+    save(&instance_record(CH2, "R99999"), "");
     let body = sheet.report().await;
-    let left = &finding(&body, R7)["frame_overflow_mm"]["left"];
-    assert!(left.as_f64().unwrap() > 0.0, "{body}");
+    assert_eq!(body["unmeasured"], json!([]), "{body}");
+    near(&finding(&body, R7)["frame_overflow_mm"]["left"], 2.1326);
+
+    // One placement without a usable record: what it shows is not known.
+    let elsewhere = instance_record(elsewhere, "R7");
+    for (other, records) in [
+        (elsewhere.clone(), String::new()),
+        (elsewhere, instance_record(CH2, "")),
+        (instance_record(CH2, "R99999"), r18.clone()),
+    ] {
+        save(&other, &records);
+        let body = sheet.report().await;
+        assert_eq!(
+            missing_reasons(&body, R7),
+            [json!("per_instance_reference_not_measured")],
+            "{body}"
+        );
+        assert_eq!(body["fits"], Value::Null, "{body}");
+    }
 }
 
-/// As above, for a placement that differs in its unit alone.
+/// Only CH2 shows unit B here, whose suffix reaches past the frame in KiCad's plot.
 #[tokio::test]
-async fn a_reference_whose_unit_differs_between_placements_yields_no_finding() {
-    let sheet = Sheet::new(DNP).await;
-    sheet
-        .setup(
-            "edit_schematic_component",
-            json!({"reference": "U1", "unit": 2, "field_placements": {
-                "Reference": {"x": 11.0, "y": 100.0}
-            }}),
-        )
-        .await;
-    let body = sheet.report().await;
-    assert_complete(&body, 11, false);
-    let left = &finding(&body, U1_UNIT_2)["frame_overflow_mm"]["left"];
-    assert!(left.as_f64().unwrap() > 0.0, "{body}");
+async fn a_reused_sheet_is_checked_with_the_unit_suffix_of_every_placement() {
+    let sheet = channel_strip().await;
+    let on_frame = json!({"reference": "IC2", "unit": 1, "field_placements": {
+        "Reference": {"x": 13.9, "y": 100.0}
+    }});
+    sheet.setup("edit_schematic_component", on_frame).await;
+    assert_eq!(sheet.report().await["fits"], true);
 
-    // Only the instance record changes: no tool saves one that disagrees.
     let source = fs::read_to_string(&sheet.path).unwrap();
-    let (before, symbol) = source
-        .split_once(&format!("(uuid \"{U1_UNIT_2}\")"))
-        .unwrap();
-    let (fields, instances) = symbol.split_once("(instances").unwrap();
-    assert!(
-        !fields.contains("(lib_id"),
-        "the record must be unit 2's own"
+    let source = source.replace("\r\n", "\n");
+    let unit_a = instance_record(CH2, "IC3");
+    assert_eq!(source.matches(&unit_a).count(), 1);
+    let unit_b = unit_a.replace("(unit 1)", "(unit 2)");
+    let source = source.replace(&unit_a, &unit_b);
+    // Then CH3 gets the widest text, with unit A's suffix.
+    let ch3 = CH2.replace(
+        "28f12a69-adb8-432e-b16f-23450e62f642",
+        "b924e033-d20d-4b7d-8c8a-6be6c11f2802",
     );
-    let changed = instances.replacen("(unit 2)", "(unit 1)", 1);
-    assert_ne!(changed, instances);
-    fs::write(
-        &sheet.path,
-        format!("{before}(uuid \"{U1_UNIT_2}\"){fields}(instances{changed}"),
-    )
-    .unwrap();
-    let body = sheet.report().await;
-    assert_eq!(
-        missing_reasons(&body, U1_UNIT_2),
-        [
-            json!("per_instance_unit_not_measured"),
-            json!("dnp_marker_not_measured")
-        ],
-        "{body}"
-    );
-    assert_eq!(body["findings"], json!([]), "{body}");
+    let ic4 = instance_record(&ch3, "IC4");
+    assert_eq!(source.matches(&ic4).count(), 1);
+    let wide = source.replace(&ic4, &instance_record(&ch3, "IC44444"));
+    for (source, left) in [(source, 0.0510), (wide, 2.3793)] {
+        fs::write(&sheet.path, source).unwrap();
+        let body = sheet.report().await;
+        assert_eq!(body["unmeasured"], json!([]), "{body}");
+        assert_eq!(body["findings"].as_array().unwrap().len(), 1, "{body}");
+        near(&body["findings"][0]["frame_overflow_mm"]["left"], left);
+    }
+}
+
+/// Block-order previews read connections from the saved Reference and unit.
+#[tokio::test]
+async fn block_order_previews_refuse_symbols_shown_differently_from_the_saved_one() {
+    let refusal = |sheet: &Sheet, reference: &str| {
+        let (_, tree) = read_schematic(&sheet.path).unwrap();
+        let library = tree.find("lib_symbols").unwrap().find_all("symbol");
+        let symbols = tree.find_all("symbol");
+        let symbol = symbols
+            .iter()
+            .find(|symbol| symbol.property_value("Reference") == Some(reference))
+            .unwrap();
+        let page = SheetBounds::new(&sheet.path, &tree).unwrap();
+        page.item(symbol, &library).unwrap_err()
+    };
+    let strip = channel_strip().await;
+    assert_eq!(refusal(&strip, "R7"), "per_instance_reference_not_measured");
+
+    let sheet = Sheet::new(DNP).await;
+    let source = fs::read_to_string(&sheet.path).unwrap();
+    let unit_2 = R1_RECORD.replace("(unit 1)", "(unit 2)");
+    fs::write(&sheet.path, source.replace(R1_RECORD, &unit_2)).unwrap();
+    assert_eq!(refusal(&sheet, "R1"), "per_instance_unit_not_measured");
+
+    // A record for a path the sheet isn't placed at leaves only the DNP refusal.
+    let elsewhere = format!("{R1_RECORD}) (path \"/elsewhere\" (reference \"R9\") (unit 2)");
+    fs::write(&sheet.path, source.replace(R1_RECORD, &elsewhere)).unwrap();
+    assert_eq!(refusal(&sheet, "R1"), "dnp_marker_not_measured");
+}
+
+/// R1's only instance record in `DNP`, from its Reference on.
+const R1_RECORD: &str = "(reference \"R1\")\n\t\t\t\t\t(unit 1)";
+
+/// The record decides the unit too. KiCad draws R1 as unit 2 without its pins, so
+/// the X over it is smaller.
+#[tokio::test]
+async fn a_symbol_is_drawn_as_the_unit_in_its_instance_record() {
+    let sheet = Sheet::new(DNP).await;
+    let region = json!({
+        "include": "all", "x1": 44, "y1": 44, "x2": 65, "y2": 58, "dx": -38.9, "dy": 0.0
+    });
+    sheet.setup("move_region", region).await;
+    let source = fs::read_to_string(&sheet.path).unwrap();
+    assert_eq!(source.matches(R1_RECORD).count(), 1);
+    let unit_2 = source.replace(R1_RECORD, &R1_RECORD.replace("(unit 1)", "(unit 2)"));
+    // The X's corners in KiCad's plot, widened by half its line.
+    for (source, left, y) in [
+        (source, 1.9288, [46.9138, 54.6862]),
+        (unit_2, 1.4716, [47.9044, 53.6956]),
+    ] {
+        fs::write(&sheet.path, source).unwrap();
+        let body = sheet.report().await;
+        assert_complete(&body, 11, false);
+        let row = &body["findings"][0];
+        near(&row["frame_overflow_mm"]["left"], left);
+        near(&row["bounds"]["y_min"], y[0]);
+        near(&row["bounds"]["y_max"], y[1]);
+    }
 }
 
 #[tokio::test]
@@ -900,37 +965,69 @@ async fn a_dashed_outline_does_not_prove_an_intrusion_at_the_title_block() {
     );
 }
 
-#[test]
-fn a_mismatched_unit_keeps_violations_from_common_graphics() {
-    let lib = parse_sexp(
-        r#"(symbol "Test:U"
-        (symbol "U_0_1" (rectangle (start -1 1) (end 1 -1)))
-        (symbol "U_1_1" (rectangle (start 200 1) (end 500 -1))))"#,
-    )
-    .unwrap();
-    let symbol = parse_sexp(
-        r#"(symbol (lib_id "Test:U") (at 12.5 25 0) (unit 1)
-        (property "Reference" "U1" (hide yes))
-        (instances (project "p" (path "/root" (reference "U1") (unit 2)))))"#,
-    )
-    .unwrap();
+/// The symbol's reasons and its overflow over the left and right edge of an A4 frame.
+fn measure_built(lib: &str, symbol: &str, sheet_paths: &[&str]) -> (Vec<&'static str>, f64, f64) {
+    let (lib, symbol) = (parse_sexp(lib).unwrap(), parse_sexp(symbol).unwrap());
     let area = DrawingArea::builtin((297.0, 210.0)).unwrap();
     let mut measured = Measurement {
         frame: area.frame,
         ..Default::default()
     };
-    measure_symbol(
-        &symbol,
-        &[&lib],
-        from_bbox(area.title_block),
-        &PlotSettings::default(),
-        &mut measured,
-    )
-    .unwrap();
-    assert_eq!(measured.missing, ["per_instance_unit_not_measured"]);
+    let plot = PlotSettings {
+        sheet_paths: sheet_paths.iter().map(|path| path.to_string()).collect(),
+        ..Default::default()
+    };
+    let title = from_bbox(area.title_block);
+    measure_symbol(&symbol, &[&lib], title, &plot, &mut measured).unwrap();
     let [left, _, right, _] = frame_overflow(measured.bounds.unwrap(), area.frame);
+    (measured.missing, left, right)
+}
+
+#[test]
+fn a_mismatched_unit_keeps_violations_from_common_graphics() {
+    let lib = r#"(symbol "Test:U"
+        (symbol "U_0_1" (rectangle (start -1 1) (end 1 -1)))
+        (symbol "U_1_1" (rectangle (start 200 1) (end 500 -1))))"#;
+    let symbol = r#"(symbol (lib_id "Test:U") (at 12.5 25 0) (unit 1)
+        (property "Reference" "U1" (hide yes))
+        (instances (project "p" (path "/root" (reference "U1") (unit 2)))))"#;
+    let (missing, left, right) = measure_built(lib, symbol, &[]);
+    assert_eq!(missing, ["per_instance_unit_not_measured"]);
     assert!((left - 0.5762).abs() < 1e-6);
     assert_eq!(right, 0.0, "must exclude the wrong unit's artwork");
+}
+
+#[test]
+fn the_saved_reference_stands_in_for_a_record_only_when_nothing_disagrees() {
+    let lib = r#"(symbol "Test:U" (symbol "U_1_1" (rectangle (start -1 1) (end 1 -1))))"#;
+    let missing = |reference: &str, sheet_paths: &[&str]| {
+        let symbol = format!(
+            r#"(symbol (lib_id "Test:U") (at 25 25 0) (unit 1)
+            (property "Reference" "U1" (hide yes))
+            (instances (project "p" (path "/a" (reference "{reference}") (unit 1)))))"#
+        );
+        measure_built(lib, &symbol, sheet_paths).0
+    };
+    let unknown = ["per_instance_reference_not_measured"];
+    assert!(missing("U1", &["/b"]).is_empty());
+    assert_eq!(missing("U2", &["/b"]), unknown);
+    assert_eq!(missing("U1", &["/a", "/b"]), unknown);
+}
+
+#[test]
+fn a_symbol_with_a_different_unit_in_each_placement_is_checked_as_every_unit() {
+    let lib = r#"(symbol "Test:U"
+        (symbol "U_1_1" (rectangle (start -20 1) (end 1 -1)))
+        (symbol "U_2_1" (rectangle (start -1 1) (end 300 -1))))"#;
+    let symbol = r#"(symbol (lib_id "Test:U") (at 25 25 0) (unit 1)
+        (property "Reference" "U1" (hide yes))
+        (instances (project "p"
+            (path "/root/a" (reference "U1") (unit 1))
+            (path "/root/b" (reference "U1") (unit 2)))))"#;
+    let (missing, left, right) = measure_built(lib, symbol, &["/root/a", "/root/b"]);
+    assert!(missing.is_empty(), "{missing:?}");
+    assert!(left > 0.0, "unit 1 crosses the left edge");
+    assert!(right > 0.0, "unit 2 crosses the right edge");
 }
 
 #[tokio::test]
@@ -1591,15 +1688,14 @@ async fn a_dnp_symbol_whose_cross_is_not_known_stays_unmeasured() {
     let text = r#"(text "A" (at 0 0 0) (effects (font (size 1.27 1.27))))"#;
     let bezier = "(bezier (pts (xy 0 0) (xy 0 1) (xy 1 1) (xy 1 0)) \
                   (stroke (width 0) (type default)) (fill (type none)))";
-    let placement = "(reference \"R1\")\n\t\t\t\t\t(unit 1)";
     let source = read_fixture(DNP);
-    assert_eq!(source.matches(placement).count(), 1);
-    let other_unit = source.replace(placement, "(reference \"R1\") (unit 2)");
+    assert_eq!(source.matches(R1_RECORD).count(), 1);
+    let no_unit = source.replace(R1_RECORD, "(reference \"R1\")");
     for (source, symbols) in [
         (resistor_with(text), 2),
         (resistor_with(bezier), 2),
         (resistor_with_pins("passive inverted"), 2),
-        (other_unit, 1),
+        (no_unit, 1),
     ] {
         let sheet = Sheet::new(DNP).await;
         fs::write(&sheet.path, source).unwrap();

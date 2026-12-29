@@ -596,6 +596,7 @@ Places labels and pin text at the owning project's text offset and label size ra
 
 #### `check_schematic_page_fit`
 Check a saved schematic against its inner frame and title block, including labels at the project's text offset and label size ratios, multi-unit reference suffixes from project settings and symbol unit names, pin graphic styles, visible no-connect pins, stacked pin numbers and selected pin alternates at the default pin symbol size and line width, single-line quarter-turn library-symbol graphic text, and the X over a do-not-populate symbol whose visible pins are plain lines and whose body has no text.
+A symbol on a reused sheet is checked with its Reference and unit in every placement.
 Report per-item overflow, intrusion and missing coverage without editing the schematic or changing paper size.
 
 #### `check_schematic_wire_runs`

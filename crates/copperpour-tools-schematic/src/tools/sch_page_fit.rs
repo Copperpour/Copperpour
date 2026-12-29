@@ -13,8 +13,8 @@ use copperpour_sexp::{
     geometry::{point_segment_distance, round6},
     parse_sexp,
     schematic::{
-        LabelKind, LibPin, SymbolBounds, find_lib_symbol, parse_lib_pin, read_schematic,
-        symbol_instance, symbol_parts_for_body_style,
+        LabelKind, LibPin, SymbolBounds, SymbolInstance, find_lib_symbol, parse_lib_pin,
+        read_schematic, symbol_instance, symbol_parts_for_body_style,
     },
     text_bounds::{
         LabelPlacement, LabelRatios, PinNameChoice, PinTextRole, TextExtent, UnitNotation,
@@ -26,7 +26,7 @@ use copperpour_sexp::{
     writer::read_consistent,
 };
 use serde_json::{Value, json};
-use std::{ops::RangeInclusive, path::Path};
+use std::{collections::BTreeSet, ops::RangeInclusive, path::Path};
 
 pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
@@ -37,7 +37,8 @@ pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          styles, visible no-connect pins, stacked pin numbers and selected pin alternates at \
          the default pin symbol size and line width, single-line quarter-turn library-symbol \
          graphic text, and the X over a do-not-populate symbol whose visible pins are plain \
-         lines and whose body has no text. \
+         lines and whose body has no text. A symbol on a reused sheet is checked with its \
+         Reference and unit in every placement. \
          Reports per-item overflow and intrusion in millimetres. fits is null when there is \
          no known conflict but the drawing area or some item bounds could not be checked.",
         json!({
@@ -72,7 +73,7 @@ fn handle_check_schematic_page_fit(args: &Value) -> anyhow::Result<CallToolResul
         return Ok(invalid_arg("schematic", "must be a KiCad schematic"));
     }
     let mut plot = PlotSettings::default();
-    let (source, area) = drawing_area(&path, paper_size(&tree), &mut plot);
+    let (source, area) = drawing_area(&path, &tree, &mut plot);
     let mut findings = Vec::new();
     let mut unmeasured = Vec::new();
     let mut measured_count = 0;
@@ -128,7 +129,7 @@ fn handle_check_schematic_page_fit(args: &Value) -> anyhow::Result<CallToolResul
 /// The saved sheet's inner frame and title block, as `check_schematic_page_fit`
 /// reads them.
 pub fn schematic_drawing_area(path: &Path, tree: &SexpNode) -> Result<DrawingArea, &'static str> {
-    drawing_area(path, paper_size(tree), &mut PlotSettings::default()).1
+    drawing_area(path, tree, &mut PlotSettings::default()).1
 }
 
 fn paper_size(tree: &SexpNode) -> Result<(f64, f64), &'static str> {
@@ -152,12 +153,15 @@ fn paper_size(tree: &SexpNode) -> Result<(f64, f64), &'static str> {
 
 fn drawing_area(
     path: &Path,
-    paper: Result<(f64, f64), &'static str>,
+    tree: &SexpNode,
     plot: &mut PlotSettings,
 ) -> (Value, Result<DrawingArea, &'static str>) {
+    let paper = paper_size(tree);
     let (owner, settings) = match owning_project(path) {
         Ok(Some(owned)) => owned,
         Ok(None) => {
+            let root = tree.find_str("uuid").map(|uuid| format!("/{uuid}"));
+            plot.sheet_paths = root.into_iter().collect();
             return (
                 json!({ "kind": "builtin" }),
                 paper.and_then(DrawingArea::builtin),
@@ -168,7 +172,7 @@ fn drawing_area(
     let project = owner.project_file;
     let source = json!({ "project": project });
     *plot = PlotSettings::from_project(&settings);
-    plot.multiple_sheet_placements = owner.instance_paths.len() > 1;
+    plot.sheet_paths = owner.instance_paths;
     let setting = match settings.get("schematic") {
         None => None,
         Some(Value::Object(schematic)) => schematic.get("page_layout_descr_file"),
@@ -214,6 +218,9 @@ fn unresolved(
     (source, Err(reason))
 }
 
+const REFERENCE_NOT_MEASURED: &str = "per_instance_reference_not_measured";
+const UNIT_NOT_MEASURED: &str = "per_instance_unit_not_measured";
+
 type Point = (f64, f64);
 /// The two strokes of an X.
 type Cross = [(Point, Point); 2];
@@ -235,7 +242,8 @@ struct PlotSettings {
     intersheet_refs: bool,
     overbar_ratio: f64,
     unit_notation: UnitNotation,
-    multiple_sheet_placements: bool,
+    /// Every hierarchy path the sheet is placed at, or none when not known.
+    sheet_paths: Vec<String>,
 }
 
 impl Default for PlotSettings {
@@ -251,7 +259,7 @@ impl Default for PlotSettings {
             intersheet_refs: false,
             overbar_ratio: 1.23,
             unit_notation: UnitNotation::default(),
-            multiple_sheet_placements: false,
+            sheet_paths: Vec::new(),
         }
     }
 }
@@ -311,7 +319,7 @@ impl PlotSettings {
                 .unwrap_or(false),
             overbar_ratio: number("overbar_offset_ratio", 1.23),
             unit_notation: unit_notation(project),
-            multiple_sheet_placements: false,
+            sheet_paths: Vec::new(),
         }
     }
 
@@ -609,6 +617,76 @@ fn dnp_marker(parts: &[&SexpNode], transform: PinTransform) -> Option<Cross> {
     Some([(a, c), (b, d)])
 }
 
+/// The Reference and unit KiCad shows for the symbol at each place its sheet is
+/// used, or the reasons when its records don't tell.
+fn placements(
+    node: &SexpNode,
+    saved: &SymbolInstance,
+    sheet_paths: &[String],
+) -> Result<BTreeSet<(String, u32)>, Vec<&'static str>> {
+    let records = node
+        .find("instances")
+        .into_iter()
+        .flat_map(|records| records.find_all("project"))
+        .flat_map(|project| project.find_all("path"))
+        .collect::<Vec<_>>();
+    // KiCad looks a record up by its path alone, so a project's name doesn't
+    // matter, and a record for a path the sheet isn't placed at has no effect.
+    let placed = sheet_paths
+        .iter()
+        .map(|sheet| {
+            let mut shown = records
+                .iter()
+                .filter(|record| record.get(1).and_then(SexpNode::as_str) == Some(sheet))
+                .map(|record| {
+                    let reference = record.find_str("reference").filter(|r| !r.is_empty())?;
+                    let unit = record.find_f64("unit").filter(|unit| {
+                        (1.0..=f64::from(u32::MAX)).contains(unit) && unit.fract() == 0.0
+                    })?;
+                    Some((reference.to_string(), unit as u32))
+                });
+            let first = shown.next()??;
+            shown
+                .all(|other| other.as_ref() == Some(&first))
+                .then_some(first)
+        })
+        .collect::<Option<BTreeSet<_>>>();
+    if let Some(placed) = placed.filter(|placed| !placed.is_empty()) {
+        return Ok(placed);
+    }
+    // Without a record, KiCad shows the text of the placement it drew before.
+    let mut missing = Vec::new();
+    if sheet_paths.len() > 1
+        || records
+            .iter()
+            .any(|record| record.find_str("reference") != Some(saved.reference.as_str()))
+    {
+        missing.push(REFERENCE_NOT_MEASURED);
+    }
+    if records
+        .iter()
+        .any(|record| record.find_f64("unit") != Some(f64::from(saved.unit)))
+    {
+        missing.push(UNIT_NOT_MEASURED);
+    }
+    if missing.is_empty() {
+        Ok(BTreeSet::from([(saved.reference.clone(), saved.unit)]))
+    } else {
+        Err(missing)
+    }
+}
+
+/// `property` with another text.
+fn with_text(property: &SexpNode, text: &str) -> SexpNode {
+    let mut property = property.clone();
+    if let SexpNode::List(items) = &mut property
+        && let Some(value) = items.get_mut(2)
+    {
+        *value = SexpNode::Str(text.to_string());
+    }
+    property
+}
+
 fn measure_symbol(
     node: &SexpNode,
     library: &[&SexpNode],
@@ -624,27 +702,79 @@ fn measure_symbol(
         return Err("invalid_symbol");
     }
     let lib = find_lib_symbol(library, &instance);
-    let placements = node
-        .find("instances")
-        .into_iter()
-        .flat_map(|records| records.find_all("project"))
-        .flat_map(|project| project.find_all("path"))
-        .collect::<Vec<_>>();
-    let reference_varies = plot.multiple_sheet_placements
-        || placements
-            .iter()
-            .any(|placement| placement.find_str("reference") != Some(instance.reference.as_str()));
-    let unit_varies = placements
-        .iter()
-        .any(|placement| placement.find_f64("unit") != Some(f64::from(instance.unit)));
-    if reference_varies {
-        measured.record(Err("per_instance_reference_not_measured"));
+    let shown = placements(node, &instance, &plot.sheet_paths);
+    let units = match &shown {
+        Ok(shown) => shown.iter().map(|(_, unit)| *unit).collect(),
+        Err(reasons) => {
+            for reason in reasons {
+                measured.record(Err(reason));
+            }
+            // Unit zero selects only the parts shared by all placements.
+            let unit_known = !reasons.contains(&UNIT_NOT_MEASURED);
+            BTreeSet::from([if unit_known { instance.unit } else { 0 }])
+        }
+    };
+    for unit in units {
+        instance.unit = unit;
+        measure_unit(node, &instance, lib, title, plot, measured);
     }
-    if unit_varies {
-        measured.record(Err("per_instance_unit_not_measured"));
-        // Unit zero selects only the parts shared by all placements.
-        instance.unit = 0;
+    // Check the parts separately: the space between a field and its symbol
+    // is not an intrusion, even if their reported envelope covers that space.
+    for property in node.find_all("property") {
+        let name = property.get(1).and_then(SexpNode::as_str);
+        if name == Some("Reference") {
+            for (reference, unit) in shown.iter().flatten() {
+                instance.unit = *unit;
+                let property = with_text(property, reference);
+                let field = symbol_field_extent_with_notation(
+                    &property,
+                    &instance,
+                    lib,
+                    plot.unit_notation,
+                )
+                .and_then(|extent| measure_field(&property, extent, title, plot, measured));
+                measured.record(field);
+            }
+            continue;
+        }
+        let field = symbol_field_extent(property, &instance, lib).and_then(|extent| {
+            if extent.is_some()
+                && name == Some("Value")
+                && lib.is_some_and(|lib| lib.find_str("power") == Some("local"))
+            {
+                measured.record(Err("local_power_icon_not_measured"));
+            }
+            measure_field(property, extent, title, plot, measured)
+        });
+        measured.record(field);
     }
+    Ok(())
+}
+
+fn measure_field(
+    property: &SexpNode,
+    extent: Option<TextExtent>,
+    title: SymbolBounds,
+    plot: &PlotSettings,
+    measured: &mut Measurement,
+) -> Result<(), &'static str> {
+    let Some(extent) = extent else {
+        return Ok(());
+    };
+    plot.default_text_pen()?;
+    plot.overbar(&extent.text)?;
+    measure_text(property, extent, title, measured)
+}
+
+/// The drawing and pins of the symbol's `instance.unit`, without its fields.
+fn measure_unit(
+    node: &SexpNode,
+    instance: &SymbolInstance,
+    lib: Option<&SexpNode>,
+    title: SymbolBounds,
+    plot: &PlotSettings,
+    measured: &mut Measurement,
+) {
     let dnp = node.find_str("dnp") == Some("yes");
     let mut dnp_strokes = None;
     if let Some(lib) = lib {
@@ -683,7 +813,7 @@ fn measure_symbol(
             let style = style as u32;
             let transform = instance.pin_transform();
             let parts = symbol_parts_for_body_style(lib, instance.unit, style);
-            if dnp && !unit_varies {
+            if dnp && instance.unit != 0 {
                 dnp_strokes = dnp_marker(&parts, transform);
             }
             for part in parts {
@@ -767,7 +897,7 @@ fn measure_symbol(
             }
             for text in pin_text_bounds(
                 lib,
-                &instance,
+                instance,
                 style,
                 plot.pen,
                 plot.label_ratios.text_offset,
@@ -817,33 +947,6 @@ fn measure_symbol(
     } else if dnp {
         measured.record(Err("dnp_marker_not_measured"));
     }
-    // Check the parts separately: the space between a field and its symbol
-    // is not an intrusion, even if their reported envelope covers that space.
-    for property in node.find_all("property") {
-        let is_reference = property.get(1).and_then(SexpNode::as_str) == Some("Reference");
-        let extent = if is_reference && (reference_varies || unit_varies) {
-            symbol_field_extent(property, &instance, lib).map(|_| None)
-        } else if is_reference {
-            symbol_field_extent_with_notation(property, &instance, lib, plot.unit_notation)
-        } else {
-            symbol_field_extent(property, &instance, lib)
-        };
-        let field = extent.and_then(|extent| {
-            if let Some(extent) = extent {
-                if lib.is_some_and(|lib| lib.find_str("power") == Some("local"))
-                    && property.get(1).and_then(SexpNode::as_str) == Some("Value")
-                {
-                    measured.record(Err("local_power_icon_not_measured"));
-                }
-                plot.default_text_pen()?;
-                plot.overbar(&extent.text)?;
-                measure_text(property, extent, title, measured)?;
-            }
-            Ok(())
-        });
-        measured.record(field);
-    }
-    Ok(())
 }
 
 fn measure_text(
@@ -1322,7 +1425,7 @@ pub(super) struct SheetBounds {
 impl SheetBounds {
     pub fn new(path: &Path, sheet: &SexpNode) -> Result<Self, &'static str> {
         let mut plot = PlotSettings::default();
-        let (_, area) = drawing_area(path, paper_size(sheet), &mut plot);
+        let (_, area) = drawing_area(path, sheet, &mut plot);
         // Block-order previews still require undecorated pins.
         plot.measure_pin_decorations = false;
         Ok(Self { area: area?, plot })
@@ -1355,6 +1458,20 @@ impl SheetBounds {
         let measured = measure_layout_item(node, kind, library, frame, title, &self.plot);
         if let Some(reason) = measured.missing.first() {
             return Err(reason);
+        }
+        // Block-order previews read connections from the saved Reference and unit.
+        if kind == "symbol"
+            && let Some(saved) = symbol_instance(node)
+        {
+            let shown = placements(node, &saved, &self.plot.sheet_paths);
+            for (reference, unit) in shown.iter().flatten() {
+                if *unit != saved.unit {
+                    return Err(UNIT_NOT_MEASURED);
+                }
+                if *reference != saved.reference {
+                    return Err(REFERENCE_NOT_MEASURED);
+                }
+            }
         }
         // Block-order previews still refuse parts marked do-not-populate.
         if node.find_str("dnp") == Some("yes") {
