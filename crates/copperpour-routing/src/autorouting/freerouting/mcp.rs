@@ -243,14 +243,7 @@ pub async fn route_local(
     validate_inputs(jar, dsn, ses_output, settings)?;
     let java = crate::java_runtime::java_executable();
     check_route_java(jar, &java).await?;
-    if let Some(parent) = ses_output
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|error| ses_directory_error(parent, error))?;
-    }
+    prepare_ses_directory(copperpour_sexp::writer::parent_directory(ses_output))?;
     let temporary = temporary_output_path(ses_output)?;
     if temporary.exists() {
         bail!(
@@ -354,12 +347,22 @@ pub async fn route_local(
     })
 }
 
-/// A folder the caller's `ses_output_path` cannot have is theirs to correct;
-/// any other failure to create it stays unexpected.
+/// Creates the SES folder if missing, and a file in it that is removed at
+/// once: permission bits do not show a read-only mount or a Windows ACL, and
+/// the routed board would be lost if the folder took no file (#2040).
+fn prepare_ses_directory(directory: &Path) -> Result<()> {
+    std::fs::create_dir_all(directory)
+        .and_then(|()| tempfile::NamedTempFile::with_prefix_in(".copperpour-", directory))
+        .and_then(tempfile::NamedTempFile::close)
+        .map_err(|error| ses_directory_error(directory, error))
+}
+
+/// A folder the caller's `ses_output_path` cannot have or write to is theirs
+/// to correct; any other failure stays unexpected.
 fn ses_directory_error(directory: &Path, error: std::io::Error) -> anyhow::Error {
     use std::io::ErrorKind;
     let message = format!(
-        "create SES output directory {}: {error}",
+        "cannot write to SES output directory {}: {error}",
         directory.display()
     );
     match error.kind() {
@@ -6456,18 +6459,23 @@ done
         assert!(refused(ErrorKind::StorageFull).is_none());
     }
 
-    /// A file where the SES folder should go is refused on `ses_output_path`
-    /// before Freerouting starts.
+    /// A file where the SES folder should go, or a folder that takes no file,
+    /// is refused on `ses_output_path` before Freerouting starts.
     #[cfg(unix)]
     #[test]
-    fn a_file_in_place_of_the_ses_directory_is_refused() {
+    fn a_ses_directory_that_cannot_be_written_to_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let jar = temp.path().join("freerouting.jar");
         let dsn = temp.path().join("board.dsn");
-        let blocked = temp.path().join("out");
+        let file = temp.path().join("file");
+        let read_only = temp.path().join("read-only");
+        let launched = temp.path().join("launched");
         std::fs::write(&jar, "not a jar").unwrap();
         std::fs::write(&dsn, "(pcb board)").unwrap();
-        std::fs::write(&blocked, "").unwrap();
+        std::fs::write(&file, "").unwrap();
+        std::fs::create_dir(&read_only).unwrap();
+        std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o555)).unwrap();
         let settings = RouteSettings {
             max_passes: None,
             optimizer_enabled: None,
@@ -6481,20 +6489,27 @@ done
             poll_interval: Duration::from_secs(2),
             overall_timeout: Duration::from_secs(30),
         };
-        let error = with_fake_java(
-            temp.path(),
-            "exit 1",
-            route_local(&jar, &dsn, &blocked.join("board.ses"), &settings),
-        )
-        .expect_err("a file is in the way");
+        for directory in [&file, &read_only] {
+            // Root writes to a folder whatever its permission bits say.
+            if std::fs::write(directory.join("probe"), "").is_ok() {
+                continue;
+            }
+            let error = with_fake_java(
+                temp.path(),
+                &format!("touch '{}'; exit 1", launched.display()),
+                route_local(&jar, &dsn, &directory.join("board.ses"), &settings),
+            )
+            .expect_err("no SES can be written there");
 
-        let refused = InputRefused::in_error(&error).expect("a typed refusal");
-        assert!(
-            matches!(&refused.kind, ToolErrorKind::InvalidArgument { field, .. }
-                if field == "ses_output_path"),
-            "{:?}",
-            refused.kind
-        );
+            let refused = InputRefused::in_error(&error).expect("a typed refusal");
+            assert!(
+                matches!(&refused.kind, ToolErrorKind::InvalidArgument { field, .. }
+                    if field == "ses_output_path"),
+                "{:?}",
+                refused.kind
+            );
+            assert!(!launched.exists(), "Freerouting was started");
+        }
     }
 
     #[test]
