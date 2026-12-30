@@ -476,6 +476,45 @@ impl CliExitError {
     }
 }
 
+/// kicad-cli exited 0 without creating the temporary JSON report file Copperpour
+/// asked it to write. KiCad 10's ERC and DRC JSON report writers open
+/// `std::ofstream` without checking whether it succeeded, so a sandboxed
+/// `kicad-cli` with a private `/tmp` (for example Flatpak, Snap or a container)
+/// or an unwritable temp directory can print success and exit 0 without writing
+/// to the host path.
+#[derive(Debug, thiserror::Error)]
+#[error("kicad-cli exited 0 without creating the temporary {check} report at {}: {diagnostics}", .path.display())]
+pub struct CliReportMissingError {
+    pub check: &'static str,
+    pub path: PathBuf,
+    pub diagnostics: String,
+}
+
+async fn read_temporary_report(
+    check: &'static str,
+    path: &Path,
+    output: &CliOutput,
+) -> Result<String> {
+    match tokio::fs::read_to_string(path).await {
+        Ok(content) => Ok(content),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            Err(CliReportMissingError {
+                check,
+                path: path.to_path_buf(),
+                diagnostics: cli_failure_diagnostics(
+                    output.stdout.as_bytes(),
+                    output.stderr.as_bytes(),
+                ),
+            }
+            .into())
+        }
+        Err(source) => Err(anyhow::Error::new(source).context(format!(
+            "failed to read temporary {check} report at {}",
+            path.display()
+        ))),
+    }
+}
+
 /// kicad-cli's exit code when Gerber/Excellon PNG rendering fails (for example,
 /// a file with no draw items).
 pub const EXIT_GERBER_RENDER_FAILED: i32 = 2;
@@ -1178,11 +1217,9 @@ async fn run_erc_with_decoder(
             "mm",
             schematic.to_str().context("schematic path is not UTF-8")?,
         ];
-        run_cli(cli, &args, long_timeout()).await?;
+        let output = run_cli_captured(cli, &args, long_timeout()).await?;
 
-        let json_str = tokio::fs::read_to_string(&out_path)
-            .await
-            .context("ERC output file not found")?;
+        let json_str = read_temporary_report("ERC", &out_path, &output).await?;
         let raw: serde_json::Value =
             serde_json::from_str(&json_str).context("kicad-cli's ERC report is not valid JSON")?;
         decode(&raw)
@@ -1782,9 +1819,7 @@ async fn run_drc_checking(
         );
         let output = run_cli_captured(cli, &args, long_timeout()).await?;
 
-        let json_str = tokio::fs::read_to_string(&out_path)
-            .await
-            .context("DRC output file not found")?;
+        let json_str = read_temporary_report("DRC", &out_path, &output).await?;
         let raw: serde_json::Value = serde_json::from_str(&json_str)?;
 
         let mut report = parse_drc_report(&raw)?;
@@ -4436,6 +4471,94 @@ mod erc_parse_tests {
             assert!(format!("{error:#}").contains("'sheets'"), "{error:#}");
             assert_empty(scratch.path());
         }
+    }
+
+    #[tokio::test]
+    async fn run_erc_missing_report_returns_typed_error_with_diagnostics_and_cleans_up() {
+        let project = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let control = tempfile::tempdir().unwrap();
+        let schematic = project.path().join("clock.kicad_sch");
+        std::fs::write(
+            &schematic,
+            include_bytes!("../../../copperpour-core/tests/fixtures/single_pin_nets.kicad_sch"),
+        )
+        .unwrap();
+        let cli = test_support::write_script(
+            control.path(),
+            "erc-missing-report",
+            "#!/bin/sh\nprintf 'Found 0 violations\\nSaved ERC Report to %s\\n' \"$4\"\nexit 0\n",
+            "@echo off\r\necho Found 0 violations\r\necho Saved ERC Report to %~4\r\nexit /b 0\r\n",
+        );
+
+        let error = run_erc_with_temp_root(cli.to_str().unwrap(), &schematic, Some(scratch.path()))
+            .await
+            .expect_err("a missing temporary ERC report is not success");
+        let missing = error
+            .downcast_ref::<CliReportMissingError>()
+            .expect("must return CliReportMissingError");
+        assert_eq!(missing.check, "ERC");
+        assert!(missing.path.starts_with(scratch.path()));
+        assert!(
+            missing.diagnostics.contains("Found 0 violations"),
+            "{}",
+            missing.diagnostics
+        );
+        assert_empty(scratch.path());
+
+        let silent_cli = test_support::write_script(
+            control.path(),
+            "erc-silent-missing-report",
+            "#!/bin/sh\nexit 0\n",
+            "@exit /b 0\r\n",
+        );
+        let error = run_erc_with_temp_root(
+            silent_cli.to_str().unwrap(),
+            &schematic,
+            Some(scratch.path()),
+        )
+        .await
+        .expect_err("a silent missing temporary ERC report is not success");
+        let missing = error
+            .downcast_ref::<CliReportMissingError>()
+            .expect("must return CliReportMissingError");
+        assert_eq!(missing.diagnostics, "no diagnostic output");
+        assert_empty(scratch.path());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_erc_non_utf8_report_is_not_misreported_as_missing() {
+        let project = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let control = tempfile::tempdir().unwrap();
+        let schematic = project.path().join("clock.kicad_sch");
+        std::fs::write(
+            &schematic,
+            include_bytes!("../../../copperpour-core/tests/fixtures/single_pin_nets.kicad_sch"),
+        )
+        .unwrap();
+        let cli = test_support::write_script(
+            control.path(),
+            "erc-bad-utf8",
+            "#!/bin/sh\nprintf '\\377' > \"$4\"\nexit 0\n",
+            "",
+        );
+
+        let error = run_erc_with_temp_root(cli.to_str().unwrap(), &schematic, Some(scratch.path()))
+            .await
+            .expect_err("invalid UTF-8 report must fail");
+        assert!(
+            error.downcast_ref::<CliReportMissingError>().is_none(),
+            "unreadable report must not be classified as missing: {error:#}"
+        );
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("failed to read temporary ERC report"),
+            "{text}"
+        );
+        assert!(!text.contains("not found"), "{text}");
+        assert_empty(scratch.path());
     }
 }
 

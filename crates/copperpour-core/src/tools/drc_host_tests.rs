@@ -2008,6 +2008,72 @@ async fn a_report_name_the_system_refuses_is_an_output_refusal_before_cli() {
     }
 }
 
+#[cfg(feature = "issue-reporting")]
+#[tokio::test]
+async fn saved_drc_refuses_missing_temporary_report_across_all_drc_tools() {
+    for tool in ["run_drc", "get_drc_violations", "list_drc_exclusions"] {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("clock.kicad_pcb");
+        std::fs::write(&board, OLD).unwrap();
+        std::fs::write(
+            board.with_extension("kicad_pro"),
+            r#"{"board":{"design_settings":{"drc_exclusions":[]}}}"#,
+        )
+        .unwrap();
+        let executable = cli::test_support::write_script(
+            dir.path(),
+            "drc-no-report",
+            "#!/bin/sh\nprintf 'Found 0 violations\\nSaved DRC Report\\n'\nexit 0\n",
+            "@echo off\r\necho Found 0 violations\r\necho Saved DRC Report\r\nexit /b 0\r\n",
+        );
+        let handler = handler("", &executable).await;
+        let reporter = isolated_reporter(&handler, dir.path());
+        let result = call_served(&handler, tool, &board, json!({})).await;
+        assert_eq!(result["isError"], true, "{tool}: {result}");
+        assert_eq!(result["error"]["kind"], "plan_blocked", "{tool}: {result}");
+        assert_eq!(
+            result["error"]["operation"], "saved_file_drc",
+            "{tool}: {result}"
+        );
+        let message = result["message"].as_str().unwrap();
+        for expected in [
+            "without creating the temporary DRC report",
+            "Found 0 violations",
+            if cfg!(windows) { "TMP/TEMP" } else { "TMPDIR" },
+        ] {
+            assert!(message.contains(expected), "{tool}: {message}");
+        }
+        assert!(reporter.list_pending().is_empty(), "{tool}: {result}");
+    }
+
+    // With live synchronization, a missing report after save stays uncertain.
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("clock.kicad_pcb");
+    std::fs::write(&board, OLD).unwrap();
+    let executable = cli::test_support::write_script(
+        dir.path(),
+        "drc-no-report-live",
+        "#!/bin/sh\nprintf 'Saved DRC Report\\n'\nexit 0\n",
+        "@echo off\r\necho Saved DRC Report\r\nexit /b 0\r\n",
+    );
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let server = mock(&board, commands, "ok");
+    let result = call(
+        "run_drc",
+        &board,
+        server.address(),
+        &executable,
+        json!({"sync_live_board": true, "refill_zones": false}),
+    )
+    .await;
+    assert_eq!(result["isError"], true, "{result}");
+    assert_eq!(
+        result["error"]["kind"], "mutation_outcome_uncertain",
+        "{result}"
+    );
+    assert_eq!(result["outcome"]["status"], "uncertain", "{result}");
+}
+
 /// The served result when DRC ran and only its report could not be written.
 #[cfg(feature = "issue-reporting")]
 async fn assert_unwritable_report(tool: &str, dir: &Path, output: &Path, advice: &str) {
