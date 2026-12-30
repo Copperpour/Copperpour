@@ -257,19 +257,28 @@ pub(super) fn design_rule_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef
         .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly),
         tool!(
             "get_design_rules",
-            "Return the current design rule constraints defined in the sibling KiCAD project file. \
-             Reads the saved .kicad_pro file on disk (unsaved editor changes are excluded) and \
-             reports provenance.",
+            "Return the current board-level design rule constraints. 'board_source' selects \
+             'auto' (default), 'live', or 'saved'. When 'board_source' is 'auto' or 'live' and \
+             the exact board is open in KiCad 11, reads live rules over KiCad 11's IPC API, \
+             including unsaved editor changes. 'board_source'='saved' skips IPC and reads the \
+             saved sibling .kicad_pro project file even when the board is open. \
+             'board_source'='live' never falls back: it refuses with editor_unavailable when \
+             KiCad is unreachable, a wrong-document refusal when the board is not open, or \
+             unsupported_capability on KiCad 10. Under 'auto', falls back to the saved \
+             .kicad_pro file when KiCad is unreachable, the board is not open, or KiCad \
+             predates KiCad 11, but refuses with unsafe_file_fallback if the board is lost \
+             after a live observation. Reports provenance.",
             json!({
                 "type": "object",
                 "properties": {
-                    "board": { "type": "string", "description": "Path to .kicad_pcb file" }
+                    "board": { "type": "string", "description": "Path to .kicad_pcb file" },
+                    "board_source": super::board_source::board_source_schema()
                 },
                 "required": ["board"]
             }),
             |args, ctx| async move { handle_get_design_rules(args, ctx).await }
         )
-        .with_board_access(crate::tools::BoardAccess::SavedSnapshot),
+        .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
         tool!(
             "set_predefined_sizes",
             "Write the PCB editor Pre-defined Sizes list (track widths and via pad/drill \
@@ -751,12 +760,103 @@ fn design_rules_json(project: &Value) -> Value {
         .into()
 }
 
+enum LiveDesignRules {
+    Rules(Box<copperpour_ipc::proto::kiapi::board::BoardDesignRules>),
+    Unsupported { kicad_version: Option<String> },
+}
+
+fn live_design_rules_json(
+    constraints: &copperpour_ipc::proto::kiapi::board::MinimumConstraints,
+) -> Value {
+    use copperpour_ipc::builders::nm_to_mm;
+    let mm = |d: &Option<copperpour_ipc::proto::kiapi::common::types::Distance>| {
+        d.as_ref().map(|d| nm_to_mm(d.value_nm))
+    };
+    json!({
+        "min_clearance": mm(&constraints.min_clearance),
+        "min_trace_width": mm(&constraints.min_track_width),
+        "min_via_drill": mm(&constraints.min_through_drill),
+        "min_via_size": mm(&constraints.min_via_size),
+        "min_hole_to_hole": mm(&constraints.hole_to_hole_min),
+        "min_via_annular_width": mm(&constraints.min_via_annular_width),
+        "min_hole_clearance": mm(&constraints.hole_clearance),
+        "min_copper_edge_clearance": mm(&constraints.copper_edge_clearance),
+        "min_text_height": mm(&constraints.min_silk_text_height),
+        "min_text_thickness": mm(&constraints.min_silk_text_thickness),
+    })
+}
+
 async fn handle_get_design_rules(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
+    use super::board_source::{self, BoardRead, BoardSource};
+    use copperpour_ipc::client::ApiStatusError;
+
     let board = get_path(args, "board")?;
+    let source = match BoardSource::from_args(args) {
+        Ok(source) => source,
+        Err(refusal) => return Ok(refusal),
+    };
     let project_path = sibling_project_path(&board);
+
+    let observation =
+        board_source::read_board(ctx, &board, source, "design rules", |client, document| {
+            match client.get_board_design_rules_in(document) {
+                Ok(rules) => Ok(LiveDesignRules::Rules(Box::new(rules))),
+                Err(error)
+                    if ApiStatusError::from_error(&error)
+                        .is_some_and(ApiStatusError::is_unsupported) =>
+                {
+                    Ok(LiveDesignRules::Unsupported {
+                        kicad_version: client.get_kicad_version().ok().map(|v| v.full_version),
+                    })
+                }
+                Err(error) => Err(error),
+            }
+        })
+        .await?;
+
+    let evidence = match observation {
+        BoardRead::Refused(refusal) => return Ok(refusal),
+        BoardRead::Live(LiveDesignRules::Rules(rules)) => {
+            let Some(constraints) = rules.constraints else {
+                return Ok(crate::tools::malformed_reply_result(
+                    "KiCad's GetBoardDesignRules reply holds no constraints",
+                ));
+            };
+            let mut body = json!({
+                "board": board.to_str().unwrap_or(""),
+                "project": project_path.to_str().unwrap_or(""),
+                "rules": live_design_rules_json(&constraints)
+            });
+            board_source::provenance(
+                &mut body,
+                json!({ "rules": board_source::FROM_IPC }),
+                board_source::live_evidence(),
+            );
+            return Ok(CallToolResult::text(serde_json::to_string(&body).unwrap()));
+        }
+        BoardRead::Live(LiveDesignRules::Unsupported { kicad_version }) => {
+            if source == BoardSource::Live {
+                return Ok(CallToolResult::error_kind(
+                    ToolErrorKind::UnsupportedCapability {
+                        capability: "live_design_rules".into(),
+                        kicad_version,
+                    },
+                    "The running KiCad cannot read design rules over its API, which needs KiCad \
+                     11. Pass board_source='saved' to inspect the saved project file instead.",
+                ));
+            }
+            board_source::unsupported_live_evidence(
+                board_source::FROM_PROJECT_FILE,
+                "The running KiCad does not support GetBoardDesignRules (requires KiCad 11), so \
+                 the saved .kicad_pro file was read instead; unsaved editor changes are excluded.",
+            )
+        }
+        BoardRead::Saved(why) => why.project_evidence(&board),
+    };
+
     let content = tokio::fs::read_to_string(&project_path).await?;
     let project: serde_json::Value = serde_json::from_str(&content)?;
 
@@ -765,10 +865,10 @@ async fn handle_get_design_rules(
         "project": project_path.to_str().unwrap_or(""),
         "rules": design_rules_json(&project)
     });
-    super::board_source::provenance(
+    board_source::provenance(
         &mut body,
-        json!({ "rules": super::board_source::FROM_PROJECT_FILE }),
-        super::board_source::saved_project_evidence(ctx, &board),
+        json!({ "rules": board_source::FROM_PROJECT_FILE }),
+        evidence,
     );
     Ok(CallToolResult::text(serde_json::to_string(&body).unwrap()))
 }

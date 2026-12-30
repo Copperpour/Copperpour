@@ -158,6 +158,18 @@ impl KiCadIpcClient {
             .context("KiCad's GetBoardDesignRules reply holds no rules")
     }
 
+    /// The custom design rules KiCad parses for `board`.
+    pub fn get_custom_design_rules_in(
+        &self,
+        board: DocumentSpecifier,
+    ) -> Result<kiapi::board::commands::CustomRulesResponse> {
+        let response = self.send_command(
+            &kiapi::board::commands::GetCustomDesignRules { board: Some(board) },
+            "kiapi.board.commands.GetCustomDesignRules",
+        )?;
+        unpack_required(response, "GetCustomDesignRules")
+    }
+
     /// Make `exclusions` the only DRC exclusions of the board KiCad holds.
     ///
     /// For a session that is thrown away: `SetBoardDesignRules` also replaces

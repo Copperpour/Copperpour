@@ -216,28 +216,46 @@ pub(super) fn delete_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 pub(super) fn list_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "list_custom_rules",
-        "List the rules in the board's sibling .kicad_dru custom rules file in file order, \
-         each with its name, line and text as written, and the faults set_custom_rule's check \
-         of the file finds. A fault the check cannot read past, such as a rule never closed, \
-         hides the rules after it; a string left open, or a text variable, which KiCad expands \
-         from the board and the check does not, hides them all. A line_width \
-         constraint, which KiCad 11 reads and KiCad 10 does not, is no fault; net chain \
+        "List the rules in the board's sibling .kicad_dru custom rules file. 'board_source' \
+         selects 'auto' (default), 'live', or 'saved'. When 'board_source' is 'auto' or 'live' \
+         and the exact board is open in KiCad 11, reads them through KiCad 11's \
+         GetCustomDesignRules IPC command, mapping KiCad's parse status to exists, rules, and \
+         faults (no raw status field is returned): no file sets exists=false, invalid sets \
+         exists=true with KiCad's error text in faults, and valid returns structured rules with \
+         severity, condition, layer, layer_reported, comments, and constraints; line and raw \
+         text are null because KiCad returns parsed rules rather than file slices. On KiCad \
+         11.0.0-rc1, GetCustomDesignRules parses the .kicad_dru on disk and omits \
+         layer_condition for outer, inner, and wildcard/user-defined layer names; whenever \
+         KiCad IPC omits layer_condition (or sends CRLM_UNKNOWN), the rule sets layer to null, \
+         layer_reported to false, and includes layer_note explaining that a rule with no layer \
+         filter cannot be distinguished from an unreported layer limit (pass \
+         board_source='saved' to read raw (layer ...) clauses). board_source='saved' skips \
+         IPC and reads the saved .kicad_dru file even when the board is open. \
+         board_source='live' never falls back: it refuses with editor_unavailable when KiCad \
+         is unreachable, a wrong-document refusal when the board is not open, or \
+         unsupported_capability on KiCad 10. Under 'auto', falls back to the saved .kicad_pcb \
+         and .kicad_dru files when KiCad is unreachable, the board is not open, or KiCad \
+         predates KiCad 11, but refuses with unsafe_file_fallback if the board is lost after a \
+         live observation. On the saved path, rules are returned in file order, each with its \
+         name, line and text as written, and the faults set_custom_rule's check of the file \
+         finds; a fault the check cannot read past hides the rules after it; a string \
+         left open, or a text variable, hides them all; line_width is no fault; net chain \
          constraints, microvia_stack_depth and hole_aspect_ratio are faults unless KiCad 11 \
-         saved the board. A rule with no name is not listed. kicad-cli is not run, so \
-         property names come back unchecked. A board with no rules file has none. Reads the \
-         saved .kicad_pcb and sibling .kicad_dru files on disk (unsaved editor changes are \
-         excluded) and reports provenance.",
+         saved the board; a rule with no name is not listed; kicad-cli is not run, so \
+         property names come back unchecked. A board with no rules file has none. Reports \
+         provenance.",
         json!({
             "type": "object",
             "properties": {
-                "board": { "type": "string", "description": "Path to .kicad_pcb file" }
+                "board": { "type": "string", "description": "Path to .kicad_pcb file" },
+                "board_source": super::board_source::board_source_schema()
             },
             "required": ["board"],
             "additionalProperties": false
         }),
         |args, ctx| async move { handle_list_custom_rules(args, ctx).await }
     )
-    .with_board_access(crate::tools::BoardAccess::SavedSnapshot)
+    .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback)
 }
 
 /// One constraint of the requested rule.
@@ -713,14 +731,388 @@ async fn handle_delete_custom_rule(
     })))
 }
 
+enum LiveCustomRules {
+    Response(copperpour_ipc::proto::kiapi::board::commands::CustomRulesResponse),
+    Unsupported { kicad_version: Option<String> },
+}
+
+fn live_rule_severity(raw: i32) -> serde_json::Value {
+    use copperpour_ipc::proto::kiapi::common::types::RuleSeverity;
+    match RuleSeverity::try_from(raw) {
+        Ok(RuleSeverity::RsError) => json!("error"),
+        Ok(RuleSeverity::RsWarning) => json!("warning"),
+        Ok(RuleSeverity::RsExclusion) => json!("exclusion"),
+        Ok(RuleSeverity::RsIgnore) => json!("ignore"),
+        Ok(RuleSeverity::RsInfo) => json!("info"),
+        Ok(RuleSeverity::RsAction) => json!("action"),
+        Ok(RuleSeverity::RsDebug) => json!("debug"),
+        Ok(RuleSeverity::RsUnknown | RuleSeverity::RsUndefined) => serde_json::Value::Null,
+        Err(_) => json!(format!("unknown_{raw}")),
+    }
+}
+
+fn live_rule_layer(
+    condition: Option<&copperpour_ipc::proto::kiapi::board::custom_rule::LayerCondition>,
+) -> (serde_json::Value, bool) {
+    use copperpour_ipc::proto::kiapi::board::{
+        CustomRuleLayerMode, custom_rule::LayerCondition, types::BoardLayer,
+    };
+    match condition {
+        None => (serde_json::Value::Null, false),
+        Some(LayerCondition::LayerMode(mode)) => match CustomRuleLayerMode::try_from(*mode) {
+            Ok(CustomRuleLayerMode::CrlmOuter) => (json!("outer"), true),
+            Ok(CustomRuleLayerMode::CrlmInner) => (json!("inner"), true),
+            Ok(CustomRuleLayerMode::CrlmUnknown) => (serde_json::Value::Null, false),
+            Err(_) => (json!(format!("unknown_{mode}")), true),
+        },
+        Some(LayerCondition::SingleLayer(layer)) => {
+            let value = match BoardLayer::try_from(*layer) {
+                Ok(layer) => match copperpour_ipc::builders::layer_name(layer) {
+                    Some(name) => json!(name),
+                    None => json!(format!("unknown_{}", layer as i32)),
+                },
+                Err(_) => json!(format!("unknown_{layer}")),
+            };
+            (value, true)
+        }
+    }
+}
+
+fn live_disallow_type(raw: i32) -> String {
+    use copperpour_ipc::proto::kiapi::board::CustomRuleDisallowType;
+    match CustomRuleDisallowType::try_from(raw) {
+        Ok(CustomRuleDisallowType::CrdtThroughVias) => "through_via".into(),
+        Ok(CustomRuleDisallowType::CrdtMicroVias) => "micro_via".into(),
+        Ok(CustomRuleDisallowType::CrdtBlindVias) => "blind_via".into(),
+        Ok(CustomRuleDisallowType::CrdtBuriedVias) => "buried_via".into(),
+        Ok(CustomRuleDisallowType::CrdtTracks) => "track".into(),
+        Ok(CustomRuleDisallowType::CrdtPads) => "pad".into(),
+        Ok(CustomRuleDisallowType::CrdtZones) => "zone".into(),
+        Ok(CustomRuleDisallowType::CrdtTexts) => "text".into(),
+        Ok(CustomRuleDisallowType::CrdtGraphics) => "graphic".into(),
+        Ok(CustomRuleDisallowType::CrdtHoles) => "hole".into(),
+        Ok(CustomRuleDisallowType::CrdtFootprints) => "footprint".into(),
+        Ok(CustomRuleDisallowType::CrdtUnknown) | Err(_) => format!("unknown_{raw}"),
+    }
+}
+
+fn live_constraint_json(
+    constraint: &copperpour_ipc::proto::kiapi::board::CustomRuleConstraint,
+) -> serde_json::Value {
+    use copperpour_ipc::builders::nm_to_mm;
+    use copperpour_ipc::proto::kiapi::board::{
+        CustomRuleConstraintOption, CustomRuleConstraintType, custom_rule_constraint::Value,
+        types::ZoneConnectionStyle,
+    };
+
+    let mut within_diff_pairs = constraint
+        .options
+        .contains(&(CustomRuleConstraintOption::CrcoSkewWithinDiffPairs as i32));
+    let time_domain = constraint
+        .options
+        .contains(&(CustomRuleConstraintOption::CrcoTimeDomain as i32));
+
+    let kind_enum = CustomRuleConstraintType::try_from(constraint.r#type).ok();
+    let kind = match kind_enum {
+        Some(CustomRuleConstraintType::CrctClearance) => "clearance".into(),
+        Some(CustomRuleConstraintType::CrctCreepage) => "creepage".into(),
+        Some(CustomRuleConstraintType::CrctHoleClearance) => "hole_clearance".into(),
+        Some(CustomRuleConstraintType::CrctHoleToHole) => "hole_to_hole".into(),
+        Some(CustomRuleConstraintType::CrctEdgeClearance) => "edge_clearance".into(),
+        Some(CustomRuleConstraintType::CrctHoleSize) => "hole_size".into(),
+        Some(CustomRuleConstraintType::CrctCourtyardClearance) => "courtyard_clearance".into(),
+        Some(CustomRuleConstraintType::CrctSilkClearance) => "silk_clearance".into(),
+        Some(CustomRuleConstraintType::CrctTextHeight) => "text_height".into(),
+        // CrctLineWidth and CrctTextThickness share tag 10 (alias in proto).
+        Some(CustomRuleConstraintType::CrctLineWidth) => "line_width".into(),
+        Some(CustomRuleConstraintType::CrctTrackWidth) => "track_width".into(),
+        Some(CustomRuleConstraintType::CrctTrackSegmentLength) => "track_segment_length".into(),
+        Some(CustomRuleConstraintType::CrctAnnularWidth) => "annular_width".into(),
+        Some(CustomRuleConstraintType::CrctZoneConnection) => "zone_connection".into(),
+        Some(CustomRuleConstraintType::CrctThermalReliefGap) => "thermal_relief_gap".into(),
+        Some(CustomRuleConstraintType::CrctThermalSpokeWidth) => "thermal_spoke_width".into(),
+        Some(CustomRuleConstraintType::CrctMinResolvedSpokes) => "min_resolved_spokes".into(),
+        Some(CustomRuleConstraintType::CrctSolderMaskExpansion) => "solder_mask_expansion".into(),
+        Some(CustomRuleConstraintType::CrctSolderPasteAbsMargin) => {
+            "solder_paste_abs_margin".into()
+        }
+        Some(CustomRuleConstraintType::CrctSolderPasteRelMargin) => {
+            "solder_paste_rel_margin".into()
+        }
+        Some(CustomRuleConstraintType::CrctDisallow) => "disallow".into(),
+        Some(CustomRuleConstraintType::CrctViaDiameter) => "via_diameter".into(),
+        Some(CustomRuleConstraintType::CrctLength) => "length".into(),
+        Some(CustomRuleConstraintType::CrctSkew) => "skew".into(),
+        Some(CustomRuleConstraintType::CrctDiffPairGap) => "diff_pair_gap".into(),
+        Some(CustomRuleConstraintType::CrctMaxUncoupled) => "diff_pair_uncoupled".into(),
+        Some(CustomRuleConstraintType::CrctDiffPairIntraSkew) => {
+            within_diff_pairs = true;
+            "skew".into()
+        }
+        Some(CustomRuleConstraintType::CrctViaCount) => "via_count".into(),
+        Some(CustomRuleConstraintType::CrctPhysicalClearance) => "physical_clearance".into(),
+        Some(CustomRuleConstraintType::CrctPhysicalHoleClearance) => {
+            "physical_hole_clearance".into()
+        }
+        Some(CustomRuleConstraintType::CrctAssertion) => "assertion".into(),
+        Some(CustomRuleConstraintType::CrctConnectionWidth) => "connection_width".into(),
+        Some(CustomRuleConstraintType::CrctTrackAngle) => "track_angle".into(),
+        Some(CustomRuleConstraintType::CrctViaDangling) => "via_dangling".into(),
+        Some(CustomRuleConstraintType::CrctBridgedMask) => "bridged_mask".into(),
+        Some(CustomRuleConstraintType::CrctSolderMaskSliver) => "solder_mask_sliver".into(),
+        Some(CustomRuleConstraintType::CrctNetChainLength) => "net_chain_length".into(),
+        Some(CustomRuleConstraintType::CrctNetChainStubLength) => "stub_length".into(),
+        Some(CustomRuleConstraintType::CrctNetChainReturnPath) => "return_path".into(),
+        Some(CustomRuleConstraintType::CrctMicroviaStackDepth) => "microvia_stack_depth".into(),
+        Some(CustomRuleConstraintType::CrctHoleAspectRatio) => "hole_aspect_ratio".into(),
+        Some(CustomRuleConstraintType::CrctUnknown) | None => {
+            format!("unknown_{}", constraint.r#type)
+        }
+    };
+
+    let mut obj = serde_json::Map::new();
+    obj.insert("type".into(), json!(kind));
+    if let Some(name) = constraint.name.as_deref().filter(|s| !s.is_empty()) {
+        obj.insert("name".into(), json!(name));
+    }
+    if within_diff_pairs {
+        obj.insert("within_diff_pairs".into(), json!(true));
+    }
+
+    match &constraint.value {
+        Some(Value::Numeric(numeric)) => {
+            enum Scale {
+                Mm,
+                Ps,
+                Deg,
+                Ratio,
+                Int,
+            }
+            let scale = match kind_enum {
+                Some(CustomRuleConstraintType::CrctTrackAngle) => Scale::Deg,
+                Some(CustomRuleConstraintType::CrctHoleAspectRatio) => Scale::Ratio,
+                // Solder paste relative margin is not a length (KiCad 11.0.0-rc1
+                // rejects '%' and bare numbers in its parser), and unknown future
+                // types may carry non-length units; keep both raw without "mm".
+                Some(
+                    CustomRuleConstraintType::CrctViaCount
+                    | CustomRuleConstraintType::CrctMinResolvedSpokes
+                    | CustomRuleConstraintType::CrctViaDangling
+                    | CustomRuleConstraintType::CrctBridgedMask
+                    | CustomRuleConstraintType::CrctMicroviaStackDepth
+                    | CustomRuleConstraintType::CrctSolderPasteRelMargin
+                    | CustomRuleConstraintType::CrctUnknown,
+                )
+                | None => Scale::Int,
+                _ if time_domain => Scale::Ps,
+                _ => Scale::Mm,
+            };
+            let convert = |raw: i32| match scale {
+                Scale::Mm => json!(nm_to_mm(i64::from(raw))),
+                // Verified on KiCad 11.0.0-rc1: 100ps -> 100_000_000 (1e6 per ps).
+                Scale::Ps => json!(f64::from(raw) / 1_000_000.0),
+                Scale::Deg => json!(raw),
+                // Verified on KiCad 11.0.0-rc1: 8.5 -> 8_500 (thousandths).
+                Scale::Ratio => json!(f64::from(raw) / 1_000.0),
+                Scale::Int => json!(raw),
+            };
+            let has_any = numeric.min.is_some() || numeric.opt.is_some() || numeric.max.is_some();
+            if has_any {
+                if let Some(min) = numeric.min {
+                    obj.insert("min".into(), convert(min));
+                }
+                if let Some(opt) = numeric.opt {
+                    obj.insert("opt".into(), convert(opt));
+                }
+                if let Some(max) = numeric.max {
+                    obj.insert("max".into(), convert(max));
+                }
+                match scale {
+                    Scale::Mm => {
+                        obj.insert("unit".into(), json!("mm"));
+                    }
+                    Scale::Ps => {
+                        obj.insert("unit".into(), json!("ps"));
+                    }
+                    Scale::Deg => {
+                        obj.insert("unit".into(), json!("deg"));
+                    }
+                    Scale::Ratio => {
+                        obj.insert("unit".into(), json!("ratio"));
+                    }
+                    Scale::Int => {}
+                }
+            }
+        }
+        Some(Value::Disallow(disallow)) => {
+            let items: Vec<String> = disallow
+                .types
+                .iter()
+                .map(|raw| live_disallow_type(*raw))
+                .collect();
+            obj.insert("items".into(), json!(items));
+        }
+        Some(Value::ZoneConnection(style)) => {
+            let name = match ZoneConnectionStyle::try_from(*style) {
+                Ok(ZoneConnectionStyle::ZcsFull) => "solid".into(),
+                Ok(ZoneConnectionStyle::ZcsThermal) => "thermal_reliefs".into(),
+                Ok(ZoneConnectionStyle::ZcsNone) => "none".into(),
+                Ok(
+                    ZoneConnectionStyle::ZcsUnknown
+                    | ZoneConnectionStyle::ZcsInherited
+                    | ZoneConnectionStyle::ZcsPthThermal,
+                )
+                | Err(_) => format!("unknown_{style}"),
+            };
+            obj.insert("zone_connection".into(), json!(name));
+        }
+        Some(Value::AssertionExpression(expr)) => {
+            obj.insert("assertion".into(), json!(expr));
+        }
+        Some(Value::ReturnPath(rp)) => {
+            obj.insert("reference_layer".into(), json!(rp.reference_layer));
+            if !rp.reference_net.is_empty() {
+                obj.insert("reference_net".into(), json!(rp.reference_net));
+            }
+        }
+        None => {}
+    }
+
+    serde_json::Value::Object(obj)
+}
+
+fn live_custom_rule_json(
+    rule: &copperpour_ipc::proto::kiapi::board::CustomRule,
+) -> serde_json::Value {
+    let constraints: Vec<serde_json::Value> =
+        rule.constraints.iter().map(live_constraint_json).collect();
+    let (layer, layer_reported) = live_rule_layer(rule.layer_condition.as_ref());
+    let mut obj = serde_json::Map::new();
+    obj.insert("name".into(), json!(rule.name));
+    obj.insert("line".into(), serde_json::Value::Null);
+    obj.insert("text".into(), serde_json::Value::Null);
+    obj.insert("severity".into(), live_rule_severity(rule.severity));
+    obj.insert(
+        "condition".into(),
+        json!((!rule.condition.is_empty()).then_some(rule.condition.as_str())),
+    );
+    obj.insert("layer".into(), layer);
+    obj.insert("layer_reported".into(), json!(layer_reported));
+    if !layer_reported {
+        obj.insert(
+            "layer_note".into(),
+            json!(
+                "KiCad IPC did not report a layer condition; cannot distinguish a rule with no \
+                 layer filter from one limited to outer, inner, or wildcard/user-defined layers. \
+                 Pass board_source='saved' to read raw (layer ...) clauses."
+            ),
+        );
+    }
+    obj.insert("comments".into(), json!(rule.comments));
+    obj.insert("constraints".into(), json!(constraints));
+    serde_json::Value::Object(obj)
+}
+
 async fn handle_list_custom_rules(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
+    use super::board_source::{self, BoardRead, BoardSource};
+    use copperpour_ipc::client::ApiStatusError;
+    use copperpour_ipc::proto::kiapi::board::commands::CustomRulesStatus;
+
     let board = get_path(args, "board")?;
-    let BoardFacts { rules_board, .. } = read_board(&board)?;
+    let source = match BoardSource::from_args(args) {
+        Ok(source) => source,
+        Err(refusal) => return Ok(refusal),
+    };
     let rules_path = sibling_custom_rules_path(&board);
-    let evidence = super::board_source::saved_snapshot_evidence(ctx, &board);
+
+    let observation = board_source::read_board(
+        ctx,
+        &board,
+        source,
+        "custom design rules",
+        |client, document| match client.get_custom_design_rules_in(document) {
+            Ok(response) => Ok(LiveCustomRules::Response(response)),
+            Err(error)
+                if ApiStatusError::from_error(&error)
+                    .is_some_and(ApiStatusError::is_unsupported) =>
+            {
+                Ok(LiveCustomRules::Unsupported {
+                    kicad_version: client.get_kicad_version().ok().map(|v| v.full_version),
+                })
+            }
+            Err(error) => Err(error),
+        },
+    )
+    .await?;
+
+    let evidence = match observation {
+        BoardRead::Refused(refusal) => return Ok(refusal),
+        BoardRead::Live(LiveCustomRules::Response(response)) => {
+            let status = CustomRulesStatus::try_from(response.status).ok();
+            let (exists, rules, faults) = match status {
+                Some(CustomRulesStatus::CrsNone) => (false, Vec::new(), Vec::new()),
+                Some(CustomRulesStatus::CrsInvalid) => {
+                    let message = response.error_text.trim();
+                    let fault = if message.is_empty() {
+                        "KiCad reported the custom rules file as invalid"
+                    } else {
+                        message
+                    };
+                    (true, Vec::new(), vec![fault.to_string()])
+                }
+                Some(CustomRulesStatus::CrsValid) => (
+                    true,
+                    response.rules.iter().map(live_custom_rule_json).collect(),
+                    Vec::new(),
+                ),
+                Some(CustomRulesStatus::CrsUnknown) | None => {
+                    return Ok(crate::tools::malformed_reply_result(&format!(
+                        "KiCad's GetCustomDesignRules reply reported unexpected status {}",
+                        response.status
+                    )));
+                }
+            };
+            let mut body = json!({
+                "rules_file": rules_path,
+                "exists": exists,
+                "count": rules.len(),
+                "rules": rules,
+                "faults": faults,
+                "unchecked_properties": [],
+            });
+            board_source::provenance(
+                &mut body,
+                json!({ "rules": board_source::FROM_IPC }),
+                board_source::live_evidence(),
+            );
+            return Ok(CallToolResult::json(&body));
+        }
+        BoardRead::Live(LiveCustomRules::Unsupported { kicad_version }) => {
+            if source == BoardSource::Live {
+                return Ok(CallToolResult::error_kind(
+                    ToolErrorKind::UnsupportedCapability {
+                        capability: "live_custom_rules".into(),
+                        kicad_version,
+                    },
+                    "The running KiCad cannot read custom design rules over its API, which needs \
+                     KiCad 11. Pass board_source='saved' to inspect the saved .kicad_dru file \
+                     instead.",
+                ));
+            }
+            board_source::unsupported_live_evidence(
+                board_source::FROM_SAVED_BOARD,
+                "The running KiCad does not support GetCustomDesignRules (requires KiCad 11), so \
+                 the saved .kicad_dru file path was checked instead; unsaved editor changes are \
+                 excluded.",
+            )
+        }
+        BoardRead::Saved(why) => why.evidence(),
+    };
+
+    let BoardFacts { rules_board, .. } = read_board(&board)?;
     let text =
         match super::read_optional_file_or_refusal(&rules_path, "Cannot read custom rules file")? {
             Ok(Some(text)) => text,
@@ -733,11 +1125,11 @@ async fn handle_list_custom_rules(
                     "faults": [],
                     "unchecked_properties": [],
                 });
-                super::board_source::provenance(
+                board_source::provenance(
                     &mut body,
                     json!({
-                        "rules": super::board_source::FROM_UNAVAILABLE,
-                        "user_layers": super::board_source::FROM_SAVED_BOARD,
+                        "rules": board_source::FROM_UNAVAILABLE,
+                        "user_layers": board_source::FROM_SAVED_BOARD,
                     }),
                     evidence,
                 );
@@ -765,11 +1157,11 @@ async fn handle_list_custom_rules(
         "faults": checked.faults,
         "unchecked_properties": checked.properties,
     });
-    super::board_source::provenance(
+    board_source::provenance(
         &mut body,
         json!({
-            "rules": super::board_source::FROM_CUSTOM_RULES_FILE,
-            "user_layers": super::board_source::FROM_SAVED_BOARD,
+            "rules": board_source::FROM_CUSTOM_RULES_FILE,
+            "user_layers": board_source::FROM_SAVED_BOARD,
         }),
         evidence,
     );
@@ -2792,8 +3184,8 @@ mod tests {
                 "source_evidence": {
                     "board_state": "saved_board",
                     "excludes_unsaved_editor_state": true,
-                    "reason": "saved_snapshot_only",
-                    "detail": "This tool inspects the saved files on disk without consulting KiCad IPC; any unsaved editor changes are excluded.",
+                    "reason": "kicad_ipc_unreachable",
+                    "detail": "KiCad IPC is unreachable, and no exact-board sibling lock was present.",
                 },
                 "is_error": false
             })

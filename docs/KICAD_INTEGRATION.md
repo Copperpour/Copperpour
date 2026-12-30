@@ -229,14 +229,21 @@ provenance keys:
   board itself was captured from live IPC.
 
 Saved-snapshot analysis tools (`audit_manufacturing`, `validate_for_manufacturing`,
-`estimate_cost`, `check_3d_models`, `run_design_review`, `get_design_rules`,
-`get_predefined_sizes`, `list_custom_rules`) and `kicad-cli` render/export tools
+`estimate_cost`, `check_3d_models`, `run_design_review`, `get_predefined_sizes`) and
+`kicad-cli` render/export tools
 (`export_gerber`, `export_pdf`, `export_svg`, `export_3d`, `export_netlist`,
 `export_position_file`, `export_dxf`, `export_gencad`, `export_ipc2581`,
 `export_odb`, `get_board_2d_view`) always inspect saved files on disk without
 implicit KiCad saves and disclose `saved_snapshot_only`,
 `saved_snapshot_only_with_editor_lock`, or
 `saved_snapshot_only_after_live_observation` in `source_evidence.reason`.
+`get_design_rules` and `list_custom_rules` accept `board_source` (`auto`, `live`,
+or `saved`): `saved` skips IPC and reads the saved `.kicad_pro` or `.kicad_dru` file;
+`live` reads the open board over KiCad 11 IPC and never falls back (`editor_unavailable`
+when unreachable, wrong-document refusal when not open, `unsupported_capability` on
+KiCad 10); and `auto` reads live on KiCad 11, falls back to the saved file when
+unreachable, not open, or on KiCad 10, and refuses with `unsafe_file_fallback` if the
+board is lost after a live observation.
 For DRC workflows that need live-board refill and save before `kicad-cli`, see
 [DRC source synchronization](DRC_SYNCHRONIZATION.md).
 

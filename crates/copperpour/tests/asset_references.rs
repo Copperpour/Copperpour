@@ -1072,6 +1072,9 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         "open_nets_complete",
         "nets_opened",
         "nets_opened_complete",
+        // Structured error kind named in `kicad-review` for `board_source='live'`
+        // refusals, not a callable tool (#1896).
+        "editor_unavailable",
     ];
 
     let mut phantom = Vec::new();

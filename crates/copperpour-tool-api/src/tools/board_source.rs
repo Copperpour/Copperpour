@@ -120,6 +120,48 @@ impl SavedBoard {
             "detail": self.detail,
         })
     }
+
+    /// Observed provenance for a `.kicad_pro` answer read off disk.
+    ///
+    /// Keeps any board-lock or session reason already recorded; when no board
+    /// lock was found for an unreachable, unserved, or `board_not_open_in_kicad`
+    /// fallback, checks the sibling `.kicad_pro` lock so an open Eeschema
+    /// session is disclosed too.
+    pub fn project_evidence(&self, board_path: &Path) -> Value {
+        let base = match self.reason {
+            "kicad_ipc_unreachable"
+            | "no_pcb_editor_at_endpoint"
+            | "open_documents_unimplemented_at_endpoint"
+            | "board_not_open_in_kicad" => Some(self.reason),
+            _ => None,
+        };
+        let (reason, detail) = match base {
+            Some(base) => {
+                let lock = live_board::project_lock(&board_path.with_extension("kicad_pro"));
+                if matches!(lock, live_board::EditorLock::Absent) {
+                    (self.reason, self.detail.clone())
+                } else {
+                    let observed = self
+                        .detail
+                        .strip_suffix(", and no exact-board sibling lock was present.")
+                        .or_else(|| {
+                            self.detail
+                                .strip_suffix(", so it holds no unsaved state for it.")
+                        })
+                        .unwrap_or(&self.detail);
+                    let upgraded = no_live_board(lock, base, observed);
+                    (upgraded.reason, upgraded.detail)
+                }
+            }
+            None => (self.reason, self.detail.clone()),
+        };
+        json!({
+            "board_state": FROM_PROJECT_FILE,
+            "excludes_unsaved_editor_state": true,
+            "reason": reason,
+            "detail": detail,
+        })
+    }
 }
 
 /// The two provenance keys every consumer reports, built in one place so the
@@ -138,6 +180,17 @@ pub fn live_evidence() -> Value {
         "excludes_unsaved_editor_state": false,
         "reason": Value::Null,
         "detail": "KiCad answered for the exact requested board over its IPC API.",
+    })
+}
+
+/// Observed provenance when KiCad holds the exact requested board but does not
+/// implement the live IPC command, so `board_source='auto'` fell back to disk.
+pub fn unsupported_live_evidence(board_state: &'static str, detail: impl Into<String>) -> Value {
+    json!({
+        "board_state": board_state,
+        "excludes_unsaved_editor_state": true,
+        "reason": "live_capability_unsupported",
+        "detail": detail.into(),
     })
 }
 
@@ -533,6 +586,10 @@ fn with_lock_suffix(base: &'static str, suffix: &'static str) -> &'static str {
         ("open_documents_unimplemented_at_endpoint", _) => {
             "open_documents_unimplemented_at_endpoint_with_uninspectable_lock"
         }
+        ("board_not_open_in_kicad", "_with_editor_lock") => {
+            "board_not_open_in_kicad_with_editor_lock"
+        }
+        ("board_not_open_in_kicad", _) => "board_not_open_in_kicad_with_uninspectable_lock",
         (other, _) => other,
     }
 }
@@ -1014,5 +1071,85 @@ mod tests {
                 .contains("permission denied"),
             "{evidence}"
         );
+    }
+
+    #[test]
+    fn project_evidence_upgrades_bare_fallback_reasons_with_project_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::write(&board, "").unwrap();
+
+        for (base, detail) in [
+            (
+                "kicad_ipc_unreachable",
+                "KiCad status, and no exact-board sibling lock was present.",
+            ),
+            (
+                "no_pcb_editor_at_endpoint",
+                "KiCad status, and no exact-board sibling lock was present.",
+            ),
+            (
+                "open_documents_unimplemented_at_endpoint",
+                "KiCad status, and no exact-board sibling lock was present.",
+            ),
+            (
+                "board_not_open_in_kicad",
+                "KiCad is reachable and board is not open, so it holds no unsaved state for it.",
+            ),
+        ] {
+            let saved = SavedBoard {
+                reason: base,
+                detail: detail.into(),
+            };
+            let absent = saved.project_evidence(&board);
+            assert_eq!(absent["board_state"], json!(FROM_PROJECT_FILE));
+            assert_eq!(absent["reason"], json!(base));
+            assert_eq!(absent["excludes_unsaved_editor_state"], json!(true));
+            assert_eq!(absent["detail"], json!(detail));
+        }
+
+        let pro_lock =
+            copperpour_sexp::writer::kicad_project_lock_path(&board.with_extension("kicad_pro"))
+                .unwrap();
+        std::fs::write(&pro_lock, "locked").unwrap();
+        for (base, detail) in [
+            (
+                "kicad_ipc_unreachable",
+                "KiCad status, and no exact-board sibling lock was present.",
+            ),
+            (
+                "no_pcb_editor_at_endpoint",
+                "KiCad status, and no exact-board sibling lock was present.",
+            ),
+            (
+                "open_documents_unimplemented_at_endpoint",
+                "KiCad status, and no exact-board sibling lock was present.",
+            ),
+            (
+                "board_not_open_in_kicad",
+                "KiCad is reachable and board is not open, so it holds no unsaved state for it.",
+            ),
+        ] {
+            let saved = SavedBoard {
+                reason: base,
+                detail: detail.into(),
+            };
+            let locked = saved.project_evidence(&board);
+            assert_eq!(locked["board_state"], json!(FROM_PROJECT_FILE));
+            assert_eq!(locked["reason"], json!(format!("{base}_with_editor_lock")));
+            let locked_detail = locked["detail"].as_str().unwrap();
+            assert!(locked_detail.contains("sibling lock"), "{locked}");
+            assert!(
+                !locked_detail.contains("holds no unsaved state"),
+                "{locked}"
+            );
+            assert!(!locked_detail.contains(".,"), "{locked}");
+        }
+
+        let unsupported = unsupported_live_evidence(FROM_PROJECT_FILE, "needs KiCad 11");
+        assert_eq!(unsupported["board_state"], json!(FROM_PROJECT_FILE));
+        assert_eq!(unsupported["excludes_unsaved_editor_state"], json!(true));
+        assert_eq!(unsupported["reason"], json!("live_capability_unsupported"));
+        assert_eq!(unsupported["detail"], json!("needs KiCad 11"));
     }
 }

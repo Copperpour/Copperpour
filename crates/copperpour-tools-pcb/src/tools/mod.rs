@@ -6,6 +6,8 @@ mod board_stackup_table;
 #[cfg(test)]
 mod copy_routing_pattern_tests;
 mod custom_rules;
+#[cfg(test)]
+mod design_rules_live_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod design_rules_tests;
 #[cfg(test)]
