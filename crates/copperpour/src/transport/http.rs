@@ -29,7 +29,10 @@ use anyhow::Result;
 use axum::{
     Json, Router,
     extract::State,
-    http::{HeaderMap, StatusCode, header::ACCEPT},
+    http::{
+        HeaderMap, StatusCode, Uri,
+        header::{ACCEPT, ORIGIN},
+    },
     middleware::{self, Next},
     response::{
         IntoResponse, Response,
@@ -82,6 +85,62 @@ pub async fn run_http(handler: McpHandler, addr: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether an `Origin` header value is an HTTP(S) loopback origin
+/// (`scheme://host[:port]` with no userinfo, path, query, or fragment).
+fn is_allowed_origin(origin: &str) -> bool {
+    let Ok(uri) = origin.parse::<Uri>() else {
+        return false;
+    };
+    if !uri
+        .scheme_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
+    {
+        return false;
+    }
+    let Some(authority) = uri.authority() else {
+        return false;
+    };
+    // `http::Uri` normalizes an absent path to `/`, so compare against the raw
+    // substring after `://` to reject any path (including `/`), query, or fragment.
+    let Some((_, rest)) = origin.split_once("://") else {
+        return false;
+    };
+    if rest != authority.as_str() {
+        return false;
+    }
+    let host = authority.host();
+    if !(host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]") {
+        return false;
+    }
+    // Match the full authority against `<host>` or `<host>:<u16-digits>`, rejecting
+    // userinfo (`http://user@localhost`, `http://localhost:80@evil.com`), IPv6 host
+    // suffixes (`http://[::1].evil.com:8080`, which `http::uri::Authority::host()`
+    // parses as `[::1]`), empty ports, signed ports (`+8080`), and out-of-range ports.
+    let Some(port) = authority.as_str().strip_prefix(host) else {
+        return false;
+    };
+    if port.is_empty() {
+        return true;
+    }
+    let Some(digits) = port.strip_prefix(':') else {
+        return false;
+    };
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<u16>().is_ok()
+}
+
+/// Whether a request's `Origin` header(s) pass the localhost check.
+/// Absent `Origin` passes; non-ASCII or repeated `Origin` headers fail closed.
+fn has_allowed_origin(headers: &HeaderMap) -> bool {
+    let mut origins = headers.get_all(ORIGIN).iter();
+    match (origins.next(), origins.next()) {
+        (None, _) => true,
+        (Some(origin), None) => origin.to_str().ok().is_some_and(is_allowed_origin),
+        (Some(_), Some(_)) => false,
+    }
+}
+
 /// Reject any request whose `Origin` header is present and not a localhost
 /// origin (MCP spec: servers MUST validate Origin to prevent DNS rebinding).
 /// Requests without an Origin header (curl, native MCP clients) pass through.
@@ -90,18 +149,8 @@ async fn validate_origin(
     request: axum::extract::Request,
     next: Next,
 ) -> Response {
-    if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) {
-        let allowed = origin
-            .strip_prefix("http://")
-            .or_else(|| origin.strip_prefix("https://"))
-            .map(|rest| {
-                let host = rest.split(':').next().unwrap_or("");
-                host == "localhost" || host == "127.0.0.1" || host == "[::1]"
-            })
-            .unwrap_or(false);
-        if !allowed {
-            return (StatusCode::FORBIDDEN, "Origin not allowed").into_response();
-        }
+    if !has_allowed_origin(&headers) {
+        return (StatusCode::FORBIDDEN, "Origin not allowed").into_response();
     }
     next.run(request).await
 }
@@ -313,6 +362,108 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, value.parse().unwrap());
         headers
+    }
+
+    #[test]
+    fn allows_loopback_origins_with_and_without_ports() {
+        for origin in [
+            "http://localhost",
+            "https://localhost",
+            "http://localhost:3000",
+            "https://localhost:8443",
+            "HTTP://LOCALHOST:3000",
+            "http://127.0.0.1",
+            "https://127.0.0.1",
+            "http://127.0.0.1:8080",
+            "https://127.0.0.1:8443",
+            "http://[::1]",
+            "https://[::1]",
+            "http://[::1]:8080",
+            "https://[::1]:8443",
+            "HTTP://[::1]:8080",
+        ] {
+            assert!(
+                is_allowed_origin(origin),
+                "expected origin to be allowed: {origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_non_loopback_and_malformed_origins() {
+        for origin in [
+            // Non-loopback hosts
+            "https://evil.example.com",
+            "http://127.0.0.1.evil.com",
+            "http://localhost.evil.com",
+            "http://[::2]:8080",
+            "http://[fe80::1]:8080",
+            // Spoofed authority / userinfo / IPv6 suffix
+            "http://[::1].evil.com:8080",
+            "http://[::1]evil.com:8080",
+            "http://[::1]+bar:8080",
+            "http://localhost:80@evil.com",
+            "http://localhost:80@localhost:3000",
+            "http://user@localhost",
+            "http://user@[::1]:8080",
+            "http://[::1]:80@evil.com",
+            // Path / query / fragment
+            "http://localhost/",
+            "http://localhost:3000/mcp",
+            "http://[::1]:8080/path",
+            "http://localhost?x=1",
+            "http://localhost#frag",
+            // Bad or missing scheme
+            "ftp://localhost:8080",
+            "ws://localhost:8080",
+            "//localhost:8080",
+            "null",
+            "",
+            // Bad port / syntax
+            "http://localhost:",
+            "http://localhost:+8080",
+            "http://[::1]:",
+            "http://[::1]:+8080",
+            "http://[::1]:99999",
+            "http://[::1]:abc",
+            "http://[::1",
+            "http://::1",
+        ] {
+            assert!(
+                !is_allowed_origin(origin),
+                "expected origin to be rejected: {origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn origin_header_check_handles_absent_non_ascii_and_repeated_headers() {
+        assert!(has_allowed_origin(&HeaderMap::new()));
+
+        let mut valid = HeaderMap::new();
+        valid.insert(ORIGIN, "http://[::1]:8080".parse().unwrap());
+        assert!(has_allowed_origin(&valid));
+
+        let mut invalid = HeaderMap::new();
+        invalid.insert(ORIGIN, "https://evil.example.com".parse().unwrap());
+        assert!(!has_allowed_origin(&invalid));
+
+        let mut non_ascii = HeaderMap::new();
+        non_ascii.insert(
+            ORIGIN,
+            axum::http::HeaderValue::from_bytes(b"http://localhost/\xff").unwrap(),
+        );
+        assert!(!has_allowed_origin(&non_ascii));
+
+        let mut valid_then_invalid = HeaderMap::new();
+        valid_then_invalid.append(ORIGIN, "http://localhost:3000".parse().unwrap());
+        valid_then_invalid.append(ORIGIN, "https://evil.example.com".parse().unwrap());
+        assert!(!has_allowed_origin(&valid_then_invalid));
+
+        let mut repeated_valid = HeaderMap::new();
+        repeated_valid.append(ORIGIN, "http://localhost:3000".parse().unwrap());
+        repeated_valid.append(ORIGIN, "http://127.0.0.1:8080".parse().unwrap());
+        assert!(!has_allowed_origin(&repeated_valid));
     }
 
     #[test]

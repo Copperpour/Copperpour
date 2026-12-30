@@ -248,27 +248,66 @@ fn streamable_http_conformance() {
     let (status, _, _) = server.raw_request("DELETE", "/mcp", &[], None).unwrap();
     assert_eq!(status, 405);
 
-    // 4. Non-localhost Origin → 403 (DNS-rebinding protection is MUST).
-    let (status, _, _) = server
-        .raw_request(
-            "POST",
-            "/mcp",
-            &[("Origin", "https://evil.example.com")],
-            Some(r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#),
-        )
-        .unwrap();
-    assert_eq!(status, 403);
+    // 4. Non-localhost, spoofed, path-bearing, or repeated Origin → 403
+    //    (DNS-rebinding protection is MUST).
+    for (label, headers) in [
+        (
+            "non-loopback",
+            &[("Origin", "https://evil.example.com")][..],
+        ),
+        (
+            "userinfo spoof",
+            &[("Origin", "http://localhost:80@evil.com")][..],
+        ),
+        (
+            "subdomain spoof",
+            &[("Origin", "http://127.0.0.1.evil.com")][..],
+        ),
+        (
+            "ipv6 suffix spoof",
+            &[("Origin", "http://[::1].evil.com:8080")][..],
+        ),
+        (
+            "path suffix",
+            &[("Origin", "http://localhost:3000/path")][..],
+        ),
+        (
+            "repeated origin",
+            &[
+                ("Origin", "http://localhost:3000"),
+                ("Origin", "https://evil.example.com"),
+            ][..],
+        ),
+    ] {
+        let (status, _, _) = server
+            .raw_request(
+                "POST",
+                "/mcp",
+                headers,
+                Some(r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#),
+            )
+            .unwrap();
+        assert_eq!(status, 403, "expected 403 for {label} origin ({headers:?})");
+    }
 
-    // 5. Localhost Origin → allowed.
-    let (status, _, _) = server
-        .raw_request(
-            "POST",
-            "/mcp",
-            &[("Origin", "http://localhost:3000")],
-            Some(r#"{"jsonrpc":"2.0","id":10,"method":"ping"}"#),
-        )
-        .unwrap();
-    assert_eq!(status, 200);
+    // 5. Loopback Origins (localhost, IPv4, IPv6 with and without port) → allowed.
+    for origin in [
+        "http://[::1]",
+        "http://[::1]:8080",
+        "https://[::1]:8443",
+        "http://localhost:3000",
+        "http://127.0.0.1:8080",
+    ] {
+        let (status, _, _) = server
+            .raw_request(
+                "POST",
+                "/mcp",
+                &[("Origin", origin)],
+                Some(r#"{"jsonrpc":"2.0","id":10,"method":"ping"}"#),
+            )
+            .unwrap();
+        assert_eq!(status, 200, "expected 200 for allowed origin {origin}");
+    }
 }
 
 #[test]
