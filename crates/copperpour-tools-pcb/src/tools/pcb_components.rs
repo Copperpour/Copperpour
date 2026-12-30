@@ -66,6 +66,7 @@ pub use footprint_data::{
 };
 
 use edit::handle_edit_component;
+pub(super) use placement::typed_failure_result;
 use placement::{
     handle_align_components, handle_delete_component, handle_duplicate_component,
     handle_edit_board_footprint_graphic, handle_flip_component,
