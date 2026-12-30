@@ -1779,10 +1779,19 @@ struct LocalMcpClient {
     server_protocol_version: String,
     /// Freerouting's release, as its `initialize` answer gives it.
     server_version: Option<String>,
-    /// How long `call_tool` waits for each answer: `REQUEST_TIMEOUT`, shorter
-    /// in tests.
-    request_timeout: Duration,
+    /// Whether `call_tool` gives up on this call to the named tool after
+    /// `GIVEN_UP_AFTER`. Asked once a call, so a test shortens only the waits
+    /// its scripted server leaves unanswered, and a slow machine cannot time
+    /// out the others.
+    #[cfg(test)]
+    gives_up_on: Option<GivesUpOn>,
 }
+
+#[cfg(test)]
+type GivesUpOn = Box<dyn FnMut(&str) -> bool + Send>;
+
+#[cfg(test)]
+const GIVEN_UP_AFTER: Duration = Duration::from_millis(100);
 
 impl LocalMcpClient {
     async fn start(jar: &Path, java: &Path) -> Result<Self> {
@@ -1846,7 +1855,8 @@ impl LocalMcpClient {
             next_id: 1,
             server_protocol_version: String::new(),
             server_version: None,
-            request_timeout: REQUEST_TIMEOUT,
+            #[cfg(test)]
+            gives_up_on: None,
         })
     }
 
@@ -1898,7 +1908,14 @@ impl LocalMcpClient {
     }
 
     async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value> {
-        let limit = self.request_timeout;
+        let limit = REQUEST_TIMEOUT;
+        #[cfg(test)]
+        let given_up = self
+            .gives_up_on
+            .as_mut()
+            .is_some_and(|gives_up| gives_up(name));
+        #[cfg(test)]
+        let limit = if given_up { GIVEN_UP_AFTER } else { limit };
         self.call_tool_within(name, arguments, limit).await
     }
 
@@ -4013,12 +4030,9 @@ done
         let temporary = temp.path().join("board.ses.tmp");
         std::fs::write(&dsn, "(pcb board)").unwrap();
         let asked = json!({ "autorouter": { "max_passes": 7 } });
-        let (mut client, _sent, calls) = settings_server_reading_back(
-            temp.path(),
-            Some(asked.clone()),
-            Duration::from_millis(500),
-        );
-        client.request_timeout = Duration::from_millis(100);
+        let (mut client, _sent, calls) =
+            settings_server_reading_back(temp.path(), Some(asked.clone()), GIVEN_UP_AFTER * 5);
+        client.gives_up_on = Some(Box::new(|tool| tool == "get_effective_settings"));
 
         let evidence = timeout(
             Duration::from_secs(20),
@@ -5363,7 +5377,9 @@ done
     /// A server scripted in sh whose `get_job_details` answers follow
     /// `polls`, one word per poll: `miss` leaves the poll unanswered, `late`
     /// answers it after the client has given up on it, `error` answers it
-    /// with a JSON-RPC error, any other word is the job state returned. Each poll it receives is appended to `poll_log`.
+    /// with a JSON-RPC error, any other word is the job state returned; polls
+    /// past the last word are a `miss`. Only `miss` and `late` polls are given
+    /// up early. Each poll it receives is appended to `poll_log`.
     #[cfg(unix)]
     fn polled_server(
         temp: &Path,
@@ -5408,7 +5424,14 @@ done
         )
         .unwrap();
         let mut client = scripted_client(&format!("exec sh '{}'", script.display()));
-        client.request_timeout = Duration::from_millis(100);
+        let mut unanswered = polls
+            .iter()
+            .map(|poll| matches!(*poll, "miss" | "late"))
+            .collect::<Vec<_>>()
+            .into_iter();
+        client.gives_up_on = Some(Box::new(move |tool| {
+            tool == "get_job_details" && unanswered.next().unwrap_or(true)
+        }));
         client
     }
 
