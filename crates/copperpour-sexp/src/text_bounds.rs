@@ -1899,6 +1899,21 @@ impl UnitNotation {
         }
     }
 
+    /// `SCH_SYMBOL::GetRef` with the unit: `reference`, followed by the
+    /// [`Self::unit_suffix`] of `unit` when `lib_symbol` has several units.
+    pub fn reference(
+        self,
+        lib_symbol: &SexpNode,
+        reference: &str,
+        unit: u32,
+    ) -> Result<String, &'static str> {
+        if unit_count(lib_symbol) < 2 {
+            return Ok(reference.to_owned());
+        }
+        let suffix = self.unit_suffix(lib_symbol, unit)?;
+        Ok(format!("{reference}{suffix}"))
+    }
+
     /// Format the suffix appended to a multi-unit symbol's reference, using
     /// the last `(unit_name ...)` record across matching sub-symbols for `unit`
     /// when non-empty, or `self` otherwise.

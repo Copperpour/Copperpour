@@ -6,10 +6,10 @@ use crate::tools::{
     opt_str_list,
     sch_connectivity::{
         COINCIDENT_TOLERANCE, ConnectivityIndex, NamingPin, NetRoot, PinNetNames, SymbolPower,
-        UnitNotation, add_symbol_power_drivers, drawn_net_graph_for, label_roots,
-        schematic_pin_endpoint,
+        add_symbol_power_drivers, drawn_net_graph_for, label_roots, schematic_pin_endpoint,
     },
     sch_hierarchy::natural_compare,
+    sch_project_text::agreed_unit_notation,
     symbol_body_style,
 };
 use copperpour_sexp::SexpNode;
@@ -248,7 +248,7 @@ async fn handle_check_connector_pin_signals(
             .collect(),
     );
     let mut nets = nets.into_named_nets();
-    let notation = UnitNotation::project_notation(&path);
+    let notation = agreed_unit_notation(&path);
     let pin_nets = PinNetNames::build_with_pins(
         &tree,
         &mut nets,

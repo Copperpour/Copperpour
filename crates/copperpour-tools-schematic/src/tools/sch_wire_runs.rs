@@ -8,9 +8,10 @@ use super::{
     ToolDef, drawn_pins_for_power_drivers, drawn_symbol_pin_inventory, get_path, invalid_arg,
     opt_positive_f64,
     sch_connectivity::{
-        COINCIDENT_TOLERANCE, PinNetNames, UnitNotation, WireIndex, bus_entry_wire_ends,
-        net_graph_for, schematic_pin_endpoint,
+        COINCIDENT_TOLERANCE, PinNetNames, WireIndex, bus_entry_wire_ends, net_graph_for,
+        schematic_pin_endpoint,
     },
+    sch_project_text::unit_notation_or_default,
 };
 use crate::{
     mcp::{error::ToolErrorKind, protocol::CallToolResult},
@@ -283,7 +284,7 @@ fn handle_check_schematic_wire_runs(args: &Value) -> anyhow::Result<CallToolResu
         let (net_graph, pin_names) = names.get_or_insert_with(|| {
             let mut graph = net_graph_for(&tree, &wires, &labels);
             let pin_names = pin_geometry_resolved
-                .then(|| PinNetNames::build(&tree, &mut graph, UnitNotation::for_schematic(&path)));
+                .then(|| PinNetNames::build(&tree, &mut graph, unit_notation_or_default(&path)));
             (graph, pin_names)
         });
         let first = &run.segments[0];

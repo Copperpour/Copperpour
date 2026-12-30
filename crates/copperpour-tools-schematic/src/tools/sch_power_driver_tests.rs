@@ -473,8 +473,9 @@ async fn pin_derived_names_use_the_selected_alternate_type() {
 
 #[test]
 fn an_inactive_power_pin_and_a_hidden_passive_alternate_cannot_supply_a_name() {
-    use super::{PinNetNames, UnitNotation};
+    use super::PinNetNames;
     use copperpour_sexp::schematic::extract_placed_pins;
+    use copperpour_sexp::text_bounds::UnitNotation;
     use copperpour_sexp::{SexpNode, parse_sexp};
 
     // Small parser-level witness: no full schematic fixture or file mutation.

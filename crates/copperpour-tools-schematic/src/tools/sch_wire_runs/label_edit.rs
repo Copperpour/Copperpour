@@ -8,12 +8,14 @@ use crate::{
         ToolDef, get_path, invalid_arg, non_regular_write_refusal, resolve_schematic_ownership,
         revision_conflict_result, same_schematic_document,
         sch_connectivity::{
-            NamingPin, NetRoot, PinNetNames, UnitNotation, kicad_schematic_mm, net_graph_for,
+            NamingPin, NetRoot, PinNetNames, kicad_schematic_mm, net_graph_for,
             placed_pin_alternates, redraw_net_graph, same_schematic_point,
             saved_label_touches_wire, schematic_pin_endpoint, schematic_point_on_wire,
             select_pin_alternate,
         },
-        sch_project_text::{disclose_assumed_ratios, saved_label_ratios},
+        sch_project_text::{
+            disclose_assumed_ratios, saved_label_ratios, unit_notation_from_source,
+        },
     },
 };
 use copperpour_schematic_editor::{
@@ -31,7 +33,7 @@ use copperpour_sexp::{
         Label, LabelKind, extract_bus_entries, extract_buses, extract_junctions, extract_wires,
         parse_at, pin_endpoint, read_schematic,
     },
-    text_bounds::LabelRatios,
+    text_bounds::{LabelRatios, UnitNotation},
     writer::write_atomic_if_unchanged,
 };
 use serde::Deserialize;
@@ -164,7 +166,7 @@ fn handle_exchange_schematic_wires_and_labels(args: &Value) -> anyhow::Result<Ca
     };
     let notation = project
         .as_ref()
-        .and_then(|(_, source)| UnitNotation::from_project_source(source))
+        .and_then(|(_, source)| unit_notation_from_source(source))
         .unwrap_or_default();
     let (ratios, text_ratios) = saved_label_ratios(&path);
     let settings = TextSettings { notation, ratios };
@@ -1979,6 +1981,40 @@ mod tests {
             }))
             .await;
         assert_ne!(result["isError"], true, "{applied:#}");
+    }
+
+    /// J2 given a second unit and a name for its first. KiCad 10.0.9's netlist
+    /// has the first rename's net, and it cannot load the second sheet.
+    #[tokio::test]
+    async fn a_rename_needs_a_unit_name_that_can_be_read() {
+        const PART: &str = "Conn_ARM_SWD_TagConnect_TC2030-NL";
+        for (records, from) in [
+            (
+                "(unit_name \"Left\") (unit_name \"Right\")",
+                Some("Net-(J2Right-SWCLK-Pad4)"),
+            ),
+            ("(unit_name \"A\" \"B\")", None),
+        ] {
+            let (sheet, edit) = alternate_case().await;
+            let source = fs::read_to_string(&sheet.path).unwrap();
+            let common = format!("(symbol \"{PART}_0_1\"");
+            assert_eq!(source.matches(&common).count(), 1);
+            let units =
+                format!("(symbol \"{PART}_1_1\" {records}) (symbol \"{PART}_2_1\") {common}");
+            fs::write(&sheet.path, source.replace(&common, &units)).unwrap();
+            let (result, body) = sheet.readonly(json!({"edit":edit})).await;
+            if let Some(from) = from {
+                assert_ne!(result["isError"], true, "{body:#}");
+                assert_eq!(body["rename"], json!({"from":from, "to":"/TEST_ALT"}));
+            } else {
+                assert_eq!(result["isError"], true, "{body:#}");
+                assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
+                assert_eq!(
+                    body["error"]["reasons"],
+                    json!(["the exact netlist rename could not be established"])
+                );
+            }
+        }
     }
 
     #[tokio::test]
