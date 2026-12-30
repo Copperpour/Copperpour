@@ -5,17 +5,16 @@
 //! A record is dropped only when it is dead. Under the owning project's name,
 //! that is a path its sheet tree does not give the file, which eeschema prunes
 //! on loading the project (`eeschema/sch_screen.cpp:1628-1636` at 10.0.6) and
-//! `add_hierarchical_sheet` relinks by. Under another name, it is a record of a
-//! project no candidate `.kicad_pro` defines: the candidates are the project
-//! files in the sheet's directory and those above it, among which
-//! `resolve_schematic_owners` finds the owners. When several projects of one
-//! folder place the sheet, each one's records are repaired. A record of a
-//! project a candidate defines, but which is no owner, may still be that
-//! project's: it is kept and named, and the repair is refused. A project in
-//! another directory that places the sheet through `../` is not a candidate,
-//! and its records are dropped; KiCad supports sharing a sheet file between projects but its Schematic
-//! Editor manual does not recommend it (Adding hierarchical subsheets to a
-//! design). The owning project's missing paths are added, each with the
+//! `add_hierarchical_sheet` relinks by. When several projects of one folder
+//! place the sheet, each one's records are repaired.
+//!
+//! Under another name, [`judge`] asks for evidence. The candidates, among which
+//! `resolve_schematic_owners` finds the owners, are only the project files in
+//! the sheet's directory and those above it, so a project in another directory
+//! that places the sheet through `../` is not seen, and a name no candidate
+//! defines may be a live project's (#2045). A record that may be one is kept
+//! and named, and the repair refused, until the caller names its project in
+//! `drop_projects`. The owning project's missing paths are added, each with the
 //! reference and unit of a dropped record at that path, as a renamed project's
 //! records keep theirs, else with the symbol's Reference and unit.
 
@@ -23,9 +22,10 @@ use crate::hex::encode_hex;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::sch_hierarchy::commit_sheets;
+use crate::tools::sch_hierarchy::{commit_sheets, load_saved_hierarchy};
 use crate::tools::{
     ProjectInstances, SchematicOwnership, ToolContext, ToolDef, get_path, invalid_arg, opt_str,
+    opt_str_list,
 };
 use copperpour_schematic_editor::Schematic;
 use copperpour_sexp::writer::{apply_edits, find_direct_child_blocks};
@@ -45,10 +45,12 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "repair_instance_metadata",
         "Repair the symbol instance records that make writes to a sheet fail as \
          stale_target: drop the owning project's paths its sheet tree no longer gives the \
-         file and records of projects no candidate project file defines, and add the owning \
-         project's missing paths. Projects in one folder that share the sheet are repaired \
-         together. A record of another candidate project is kept and named, \
-         and the repair refused. Defaults to a dry run; apply requires its plan_revision \
+         file and other projects' records proven dead, and add the owning project's missing \
+         paths. Projects in one folder that share the sheet are repaired together. A record \
+         that may belong to another project, such as one placing the sheet through ../, is \
+         kept and named, and the repair refused unless drop_projects names its project. The \
+         dry run lists each dropped record's lost_references. \
+         Defaults to a dry run; apply requires its plan_revision \
          and is refused while KiCad holds the sheet or its project's root schematic open.",
         json!({
             "type": "object",
@@ -62,6 +64,11 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 "expected_plan_revision": {
                     "type": "string",
                     "description": "Exact plan_revision returned by a current dry run; required for apply"
+                },
+                "drop_projects": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Projects whose records to drop though they may be live, as named in the dry run's keep. Each loses the references the sheet stores for it"
                 }
             },
             "required": ["schematic"],
@@ -78,6 +85,8 @@ struct Owner {
     /// The project's root schematic, or the sheet itself when no project
     /// owns it; the transaction is journaled beside it.
     root: PathBuf,
+    /// The uuids of the sheet files below `root`.
+    sheets: Vec<String>,
 }
 
 impl Owner {
@@ -92,6 +101,7 @@ impl Owner {
                     instance_paths: vec![format!("/{own_uuid}")],
                 },
                 root: path.to_path_buf(),
+                sheets: Vec::new(),
             }]);
         }
         owners.into_iter().map(Self::of).collect()
@@ -106,26 +116,91 @@ impl Owner {
             &owner.root_uuid,
         )
         .map_err(|reason| invalid_arg("schematic", &reason))?;
+        // A tree that cannot be walked proves nothing about any record.
+        let sheets = load_saved_hierarchy(&owner.root_schematic)
+            .map(|hierarchy| hierarchy.files)
+            .unwrap_or_default()
+            .iter()
+            .skip(1)
+            // A sheet with a project file of its own can still be a root.
+            .filter(|file| {
+                let project = file.path.with_extension("kicad_pro");
+                matches!(project.try_exists(), Ok(false))
+            })
+            .filter_map(|file| file.tree.find_str("uuid").map(str::to_owned))
+            .collect();
         Ok(Self {
             instances: owner.instances(),
             root: owner.root_schematic,
+            sheets,
         })
     }
 }
 
-/// Whether another project's record is dead, and why: dead when no candidate
-/// project file defines its project.
-fn judge(project: &str, candidates: &BTreeSet<PathBuf>) -> Result<String, String> {
-    match candidates
+/// What another project's record is judged by.
+struct Evidence<'a> {
+    owners: &'a [ProjectInstances],
+    candidates: &'a BTreeSet<PathBuf>,
+    /// The uuids of the sheet files below the owners' roots, this sheet's
+    /// among them, that have no project file of their own. A path that starts
+    /// at one was saved when it was a root.
+    /// The owners' own roots are not among them: a copied project keeps its
+    /// root's uuid, so such a path may be a live project's.
+    sheets: &'a BTreeSet<String>,
+    /// The caller's `drop_projects`.
+    named: &'a [String],
+}
+
+/// Whether another project's record is to be dropped, or else why it is kept.
+/// `differs`: the symbol has a record with another reference at the same path.
+fn judge(
+    project: &str,
+    record: &str,
+    differs: bool,
+    evidence: &Evidence<'_>,
+) -> Result<String, String> {
+    if evidence.named.iter().any(|named| named == project) {
+        return Ok("drop_projects names its project".to_owned());
+    }
+    if let Some(file) = evidence
+        .candidates
         .iter()
         .find(|file| crate::tools::project_name_for(file) == project)
     {
-        Some(file) => Err(format!(
+        return Err(format!(
             "{} defines project '{project}', which may share this sheet",
             file.display()
-        )),
-        None => Ok(format!("no candidate project file defines '{project}'")),
+        ));
     }
+    if let Some(owner) = evidence
+        .owners
+        .iter()
+        .find(|owner| owner.instance_paths.iter().any(|path| path == record))
+    {
+        let owner = &owner.project_name;
+        return if differs {
+            Err(format!(
+                "project '{owner}' places the sheet at this path too, and another record \
+                 there holds another reference"
+            ))
+        } else {
+            Ok(format!(
+                "project '{owner}' places the sheet at this path, as after a rename"
+            ))
+        };
+    }
+    let start = record.trim_start_matches('/').split('/').next();
+    if start.is_some_and(|start| evidence.sheets.contains(start)) {
+        return Ok(
+            "its path starts at this sheet or another of its project's child sheets, which has \
+             no project file of its own"
+                .to_owned(),
+        );
+    }
+    Err(format!(
+        "project '{project}' may be in another folder and still place this sheet: no project \
+         file beside or above the sheet defines it, which does not show that it is gone"
+    ))
 }
 
 /// One record of the sheet, and the symbols that carry it.
@@ -133,27 +208,41 @@ fn judge(project: &str, candidates: &BTreeSet<PathBuf>) -> Result<String, String
 struct Entry {
     reason: String,
     symbols: Vec<String>,
+    /// Each symbol's uuid and the reference the record gives it.
+    references: Vec<(String, String)>,
 }
 
 type Entries = BTreeMap<(String, String), Entry>;
 
-fn note(entries: &mut Entries, project: &str, path: &str, reason: String, symbol: &str) {
+fn note(
+    entries: &mut Entries,
+    project: &str,
+    path: &str,
+    reason: String,
+    symbol: &str,
+    held: Option<(String, String)>,
+) {
     let entry = entries
         .entry((project.to_owned(), path.to_owned()))
         .or_default();
     entry.reason = reason;
     entry.symbols.push(symbol.to_owned());
+    entry.references.extend(held);
 }
 
-fn listed(entries: &Entries, with_reason: bool) -> Vec<Value> {
+/// `entries` for the reply. `references` is the key for the references the
+/// records hold; without it neither those nor the reason is listed.
+fn listed(entries: &Entries, references: Option<&str>) -> Vec<Value> {
     entries
         .iter()
         .map(|((project, path), entry)| {
             let mut symbols = entry.symbols.clone();
             symbols.sort();
             let mut item = json!({ "project": project, "path": path, "symbols": symbols });
-            if with_reason {
+            if let Some(key) = references {
+                let held: BTreeSet<_> = entry.references.iter().map(|(_, held)| held).collect();
                 item["reason"] = json!(entry.reason);
+                item[key] = json!(held);
             }
             item
         })
@@ -203,6 +292,7 @@ struct Plan {
     projects: Vec<ProjectInstances>,
     /// The first project's [`Owner::root`].
     root: PathBuf,
+    /// Its `references` are those the repaired sheet no longer holds.
     drop: Entries,
     add: Entries,
     keep: Entries,
@@ -218,9 +308,9 @@ impl Plan {
         let mut reply = json!({
             "status": status,
             "plan_revision": self.revision,
-            "drop": listed(&self.drop, true),
-            "add": listed(&self.add, false),
-            "keep": listed(&self.keep, true),
+            "drop": listed(&self.drop, Some("lost_references")),
+            "add": listed(&self.add, None),
+            "keep": listed(&self.keep, Some("references")),
             "stale_after": self.stale_after,
             "applied": applied,
             "source": "file"
@@ -230,7 +320,11 @@ impl Plan {
     }
 }
 
-fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResult>> {
+fn plan(
+    path: &Path,
+    content: &str,
+    named: &[String],
+) -> anyhow::Result<Result<Plan, CallToolResult>> {
     let schematic = match Schematic::from_source(path, content) {
         Ok(schematic) => schematic,
         Err(error) => {
@@ -254,10 +348,31 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
         Err(refusal) => return Ok(Err(refusal)),
     };
     let root = owners[0].root.clone();
+    let sheets: BTreeSet<_> = owners.iter().flat_map(|o| o.sheets.clone()).collect();
     let projects: Vec<_> = owners.into_iter().map(|owner| owner.instances).collect();
     let candidates = match crate::tools::candidate_project_files(path) {
         Ok(candidates) => candidates,
         Err(error) => return Ok(Err(error.into_tool_result())),
+    };
+    // Without a candidate the sheet only stands in for a project of its name.
+    let owned = !candidates.is_empty();
+    if let Some(owner) = projects
+        .iter()
+        .find(|owner| owned && named.contains(&owner.project_name))
+    {
+        return Ok(Err(invalid_arg(
+            "drop_projects",
+            format!(
+                "project '{}' places this sheet, so its records are repaired, not dropped",
+                owner.project_name
+            ),
+        )));
+    }
+    let evidence = Evidence {
+        owners: &projects,
+        candidates: &candidates,
+        sheets: &sheets,
+        named,
     };
     let (mut drop, mut add, mut keep) = (Entries::new(), Entries::new(), Entries::new());
     for symbol in &schematic.symbols {
@@ -267,46 +382,81 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
             .unwrap_or(symbol.uuid.as_str());
         let mut recorded = BTreeSet::new();
         for instance in symbol.instances() {
+            let held = instance
+                .reference
+                .clone()
+                .map(|reference| (symbol.uuid.clone(), reference));
             let (Some(project), Some(record)) = (&instance.project, &instance.path) else {
                 let reason = "a record with no project name or no path".to_owned();
                 let project = instance.project.clone().unwrap_or_default();
                 let record = instance.path.clone().unwrap_or_default();
-                note(&mut keep, &project, &record, reason, name);
+                note(&mut keep, &project, &record, reason, name, held);
                 continue;
             };
             let (project, record) = (project.clone(), record.clone());
-            if let Some(owner) = projects.iter().find(|owner| owner.project_name == project) {
-                if !owner.instance_paths.contains(&record) {
-                    let reason = format!(
-                        "not a sheet instance of this file in project '{}', which eeschema \
-                         prunes on loading it",
-                        owner.project_name
-                    );
-                    note(&mut drop, &project, &record, reason, name);
-                } else if recorded.contains(&(project.clone(), record.clone())) {
-                    let reason = "repeats a record the symbol keeps".to_owned();
-                    note(&mut drop, &project, &record, reason, name);
-                } else {
-                    recorded.insert((project, record));
+            let owner = projects.iter().find(|owner| owner.project_name == project);
+            let verdict = match owner {
+                Some(owner) if owner.instance_paths.contains(&record) => {
+                    if recorded.insert((project.clone(), record.clone())) {
+                        continue;
+                    }
+                    Ok("repeats a record the symbol keeps".to_owned())
                 }
-                continue;
-            }
-            match judge(&project, &candidates) {
-                Ok(reason) => note(&mut drop, &project, &record, reason, name),
-                Err(reason) => note(&mut keep, &project, &record, reason, name),
+                Some(owner) if owned => Ok(format!(
+                    "not a sheet instance of this file in project '{}', which eeschema \
+                     prunes on loading it",
+                    owner.project_name
+                )),
+                _ => {
+                    let differs = symbol.instances().iter().any(|other| {
+                        other.path.as_ref() == Some(&record)
+                            && other.reference != instance.reference
+                    });
+                    judge(&project, &record, differs, &evidence)
+                }
+            };
+            match verdict {
+                Ok(reason) => note(&mut drop, &project, &record, reason, name, held),
+                Err(reason) => note(&mut keep, &project, &record, reason, name, held),
             }
         }
         for owner in &projects {
             for missing in &owner.instance_paths {
                 if !recorded.contains(&(owner.project_name.clone(), missing.clone())) {
-                    note(&mut add, &owner.project_name, missing, String::new(), name);
+                    note(
+                        &mut add,
+                        &owner.project_name,
+                        missing,
+                        String::new(),
+                        name,
+                        None,
+                    );
                 }
             }
         }
     }
 
-    // A project no candidate defines is dead in every record, so its whole
-    // block goes; `drop` is sorted by project, so each name comes once.
+    // Another project's block goes or stays whole, so one kept record keeps
+    // the project's others.
+    let partly_kept: Vec<_> = drop
+        .keys()
+        .filter(|(project, _)| projects.iter().all(|owner| owner.project_name != *project))
+        .filter(|(project, _)| keep.keys().any(|(kept, _)| kept == project))
+        .cloned()
+        .collect();
+    for key in partly_kept {
+        let Some(entry) = drop.remove(&key) else {
+            continue;
+        };
+        let reason = format!("another record of project '{}' is kept", key.0);
+        let kept = keep.entry(key).or_insert_with(|| Entry {
+            reason,
+            ..Entry::default()
+        });
+        kept.symbols.extend(entry.symbols);
+        kept.references.extend(entry.references);
+    }
+    // `drop` is sorted by project, so each name comes once.
     let mut dropped: Vec<String> = drop
         .keys()
         .map(|(project, _)| project.clone())
@@ -363,6 +513,26 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
             )));
         }
     };
+    // KiCad reads a symbol's instance by its path, whatever project it names.
+    let held_after: BTreeSet<_> = after
+        .symbols
+        .iter()
+        .flat_map(|symbol| {
+            let uuid = &symbol.uuid;
+            symbol.instances().into_iter().filter_map(move |instance| {
+                Some(((uuid.clone(), instance.reference?), instance.path?))
+            })
+        })
+        .collect();
+    for ((_, record), entry) in &mut drop {
+        entry
+            .references
+            .retain(|held| !held_after.contains(&(held.clone(), record.clone())));
+    }
+    // A blocked repair leaves the sheet as it is.
+    if !keep.is_empty() {
+        after = schematic;
+    }
     let stale_after = match crate::tools::sheet_instance_context(path, &mut after) {
         Ok(context) => crate::tools::validate_sheet_instance_state(path, &after, &context)
             .err()
@@ -417,6 +587,10 @@ async fn handle_repair_instance_metadata(
             "Apply requires the plan revision returned by a current dry run.",
         ));
     }
+    let named = match opt_str_list(args, "drop_projects") {
+        Ok(named) => named.unwrap_or_default(),
+        Err(refusal) => return Ok(refusal),
+    };
     if !schematic.is_file() {
         return Ok(CallToolResult::error_kind(
             ToolErrorKind::file_not_found(&schematic),
@@ -424,7 +598,7 @@ async fn handle_repair_instance_metadata(
         ));
     }
     let content = read_consistent(&schematic)?;
-    let plan = match plan(&schematic, &content)? {
+    let plan = match plan(&schematic, &content, &named)? {
         Ok(plan) => plan,
         Err(refusal) => return Ok(refusal),
     };
@@ -456,7 +630,8 @@ async fn handle_repair_instance_metadata(
             },
             format!(
                 "No record was changed: these records are not proven dead, so the sheet is \
-                 not repaired: {}",
+                 not repaired. To drop a project's records and the references they hold, name \
+                 it in drop_projects: {}",
                 reasons.join("; ")
             ),
         ));
@@ -620,6 +795,35 @@ mod tests {
         .await
     }
 
+    async fn naming(sheet: &Path, projects: Value, revision: Option<&Value>) -> CallToolResult {
+        let mut args = json!({ "drop_projects": projects, "dry_run": revision.is_none() });
+        if let Some(revision) = revision {
+            args["expected_plan_revision"] = revision.clone();
+        }
+        repair(sheet, args).await
+    }
+
+    /// The project, path and `key`'s references of each of a plan's `entries`.
+    fn held(entries: &Value, key: &str) -> Vec<(String, String, Value)> {
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    text(&entry["project"]),
+                    text(&entry["path"]),
+                    entry[key].clone(),
+                )
+            })
+            .collect()
+    }
+
+    fn record(project: &str, path: &str, references: Value) -> (String, String, Value) {
+        (project.to_owned(), path.to_owned(), references)
+    }
+
     use copperpour_tool_api::test_support::result_text as text;
 
     use copperpour_tool_api::test_support::ok_json as body;
@@ -733,30 +937,41 @@ mod tests {
     }
 
     /// The shared case's `other` record is what a project in a sibling
-    /// directory that places `../owner/leaf.kicad_sch` leaves in the file. No
-    /// candidate project file defines `other`, so it is dropped with the
-    /// record `kicad-cli` resaved under no project, and the dry run names both.
+    /// directory that places `../owner/leaf.kicad_sch` leaves in the file, so
+    /// it goes only when the caller names `other`. The record `kicad-cli`
+    /// resaved under no project starts at the leaf itself and is dead.
     #[tokio::test]
-    async fn records_of_projects_no_candidate_defines_are_dropped() {
+    async fn a_project_in_another_folder_keeps_its_references_until_named() {
         let (_dir, leaf) = case("shared");
+        let before = read(&leaf);
+        let both = || json!(["R1", "R2"]);
         let plan = dry_run(&leaf).await;
-        assert_eq!(plan["status"], "ready");
-        assert_eq!(plan["keep"], json!([]));
-        let dropped: Vec<(&str, &str)> = plan["drop"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| {
-                (
-                    entry["project"].as_str().unwrap(),
-                    entry["path"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(dropped, vec![("", LEAF_ROOT), ("other", OTHER)]);
-        assert_eq!(plan["drop"][1]["symbols"], json!(["R1", "R2"]));
+        assert_eq!(plan["status"], "blocked");
+        assert_eq!(
+            held(&plan["drop"], "lost_references"),
+            [record("", LEAF_ROOT, both())]
+        );
+        assert_eq!(
+            held(&plan["keep"], "references"),
+            [record("other", OTHER, both())]
+        );
+        let message = refused(
+            &apply(&leaf, plan["plan_revision"].as_str().unwrap()).await,
+            "plan_blocked",
+        );
+        assert!(message.contains("drop_projects"), "{message}");
+        assert_eq!(read(&leaf), before);
 
-        body(&apply(&leaf, plan["plan_revision"].as_str().unwrap()).await);
+        let named = body(&naming(&leaf, json!(["other"]), None).await);
+        assert_eq!(named["status"], "ready");
+        assert_eq!(
+            held(&named["drop"], "lost_references"),
+            [
+                record("", LEAF_ROOT, both()),
+                record("other", OTHER, both())
+            ]
+        );
+        body(&naming(&leaf, json!(["other"]), Some(&named["plan_revision"])).await);
         let owner = |reference: &str| {
             [OWNER_B, OWNER_A]
                 .map(|path| ("owner".to_owned(), path.to_owned(), reference.to_owned(), 1))
@@ -764,6 +979,14 @@ mod tests {
         };
         assert_eq!(records(&leaf), vec![owner("R2"), owner("R1")]);
         assert_eq!(refusal(&leaf), None);
+    }
+
+    #[tokio::test]
+    async fn an_owning_project_cannot_be_named_for_dropping() {
+        let (_dir, leaf) = case("shared");
+        let result = naming(&leaf, json!(["owner"]), None).await;
+        let message = refused(&result, "invalid_argument");
+        assert!(message.contains("project 'owner' places"), "{message}");
     }
 
     /// A project of the record's name in a directory above the sheet keeps
@@ -792,6 +1015,8 @@ mod tests {
         assert_eq!(plan["keep"][0]["path"], LEAF_ROOT);
         let reason = plan["keep"][0]["reason"].as_str().unwrap();
         assert!(reason.contains("leaf.kicad_pro"), "{reason}");
+        let named = body(&naming(&leaf, json!(["leaf"]), None).await);
+        assert_eq!(named["status"], "ready");
         refused(
             &apply(&leaf, plan["plan_revision"].as_str().unwrap()).await,
             "plan_blocked",
@@ -826,6 +1051,55 @@ mod tests {
             )]]
         );
         assert_eq!(refusal(&leaf), None);
+    }
+
+    /// The nested case with `mid.kicad_sch` in a folder of its own: with a
+    /// `mid.kicad_pro` beside it, `mid` is still a project that shows R7.
+    #[tokio::test]
+    async fn a_child_sheet_with_its_own_project_file_keeps_its_records() {
+        let (dir, leaf) = case("nested");
+        let below = dir.path().join("mid");
+        std::fs::create_dir(&below).unwrap();
+        std::fs::remove_file(dir.path().join("mid.kicad_sch")).unwrap();
+        for (file, from, to) in [
+            (
+                "owner.kicad_sch",
+                "\"mid.kicad_sch\"",
+                "\"mid/mid.kicad_sch\"",
+            ),
+            (
+                "mid.kicad_sch",
+                "\"leaf.kicad_sch\"",
+                "\"../leaf.kicad_sch\"",
+            ),
+            ("leaf.kicad_sch", "(reference \"R1\")", "(reference \"R7\")"),
+        ] {
+            let source = fixture("nested", file);
+            assert!(source.contains(from), "{file}");
+            let folder = if file == "mid.kicad_sch" {
+                &below
+            } else {
+                dir.path()
+            };
+            std::fs::write(folder.join(file), source.replace(from, to)).unwrap();
+        }
+        assert_eq!(dry_run(&leaf).await["status"], "ready");
+
+        let project = fixture("nested", "owner.kicad_pro");
+        std::fs::write(below.join("mid.kicad_pro"), project).unwrap();
+        let before = read(&leaf);
+        let plan = dry_run(&leaf).await;
+        assert_eq!(plan["status"], "blocked", "{plan}");
+        assert_eq!(plan["drop"], json!([]));
+        assert_eq!(
+            held(&plan["keep"], "references"),
+            [record("mid", MID, json!(["R7"]))]
+        );
+        refused(
+            &apply(&leaf, plan["plan_revision"].as_str().unwrap()).await,
+            "plan_blocked",
+        );
+        assert_eq!(read(&leaf), before);
     }
 
     /// `owner.kicad_pro` listing `sheets` as its top-level sheets. No tool
@@ -927,6 +1201,11 @@ mod tests {
         assert_eq!(read(&leaf), misreferenced());
     }
 
+    const RENAMED_A: &str =
+        "/4e248827-0def-461b-af97-fa182d8a4130/24f983cc-504c-4e18-bfb8-690f4a305c3f";
+    const RENAMED_B: &str =
+        "/4e248827-0def-461b-af97-fa182d8a4130/9b6ba800-6b78-4f4d-9f50-4a619da31709";
+
     /// The renamed case: project `old`, its leaf placed twice and annotated R1
     /// and R2 at one placement and R3 and R4 at the other, renamed `new` by
     /// renaming its files. The leaf still records `old` at `new`'s own paths;
@@ -934,15 +1213,18 @@ mod tests {
     /// eeschema saves it in project `new`.
     #[tokio::test]
     async fn a_renamed_projects_records_keep_their_references() {
-        const RENAMED_A: &str =
-            "/4e248827-0def-461b-af97-fa182d8a4130/24f983cc-504c-4e18-bfb8-690f4a305c3f";
-        const RENAMED_B: &str =
-            "/4e248827-0def-461b-af97-fa182d8a4130/9b6ba800-6b78-4f4d-9f50-4a619da31709";
         let (_dir, leaf) = case("renamed");
         let before = read(&leaf);
         let plan = dry_run(&leaf).await;
         assert_eq!(plan["status"], "ready");
         assert_eq!(plan["project"], "new");
+        assert_eq!(
+            held(&plan["drop"], "lost_references"),
+            [
+                record("old", RENAMED_A, json!([])),
+                record("old", RENAMED_B, json!([]))
+            ]
+        );
         assert_eq!(plan["keep"], json!([]));
         assert_eq!(
             plan["add"],
@@ -964,29 +1246,123 @@ mod tests {
         assert_eq!(refusal(&leaf), None);
     }
 
-    /// A sheet no project owns is its own project, keyed at its own uuid: the
-    /// dead leaf alone keeps the `leaf` record and drops `owner`'s.
+    /// Once `new` no longer places the sheet at one of `old`'s paths, nothing
+    /// shows that record dead: a copy of the project keeps the root's uuid.
+    /// `old`'s block then stays whole until the caller names it.
     #[tokio::test]
-    async fn a_loose_sheet_is_judged_as_its_own_project() {
-        let dir = tempfile::tempdir().unwrap();
-        let leaf = dir.path().join("leaf.kicad_sch");
-        std::fs::write(&leaf, fixture("dead", "leaf.kicad_sch")).unwrap();
-        let plan = dry_run(&leaf).await;
-        assert_eq!(plan["status"], "ready");
-        assert_eq!(plan["project"], "leaf");
-        assert_eq!(plan["instance_paths"], json!([LEAF_ROOT]));
-        let dropped: Vec<(&str, &str)> = plan["drop"]
-            .as_array()
+    async fn a_path_from_the_projects_root_it_does_not_give_is_kept() {
+        let (dir, leaf) = case("renamed");
+        let source = read(&leaf);
+        let root = dir.path().join("new.kicad_sch");
+        let sheet = Schematic::load(&root)
             .unwrap()
+            .sheets
             .iter()
-            .map(|entry| {
-                (
-                    entry["project"].as_str().unwrap(),
-                    entry["path"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(dropped, vec![("owner", OWNER_B), ("owner", OWNER_A)]);
+            .find(|sheet| RENAMED_B.ends_with(&sheet.uuid))
+            .map(|sheet| sheet.name().to_owned())
+            .unwrap();
+        let args = json!({ "schematic": root.to_str().unwrap(), "sheet_name": sheet });
+        let deleted = served("delete_sheet", args).await;
+        assert!(!deleted.is_error, "{}", text(&deleted));
+        std::fs::write(&leaf, &source).unwrap();
+
+        let plan = dry_run(&leaf).await;
+        assert_eq!(plan["status"], "blocked");
+        assert_eq!(plan["drop"], json!([]));
+        assert_eq!(
+            held(&plan["keep"], "references"),
+            [
+                record("old", RENAMED_A, json!(["R1", "R2"])),
+                record("old", RENAMED_B, json!(["R3", "R4"]))
+            ]
+        );
+        let message = refused(
+            &apply(&leaf, plan["plan_revision"].as_str().unwrap()).await,
+            "plan_blocked",
+        );
+        assert!(
+            message.contains("project 'old'") && message.contains("drop_projects"),
+            "{message}"
+        );
+        assert_eq!(read(&leaf), source);
+
+        let named = body(&naming(&leaf, json!(["old"]), None).await);
+        assert_eq!(named["status"], "ready");
+        assert_eq!(
+            held(&named["drop"], "lost_references"),
+            [
+                record("old", RENAMED_A, json!([])),
+                record("old", RENAMED_B, json!(["R3", "R4"]))
+            ]
+        );
+    }
+
+    /// `new` was linked to the renamed leaf with each symbol's Reference, beside
+    /// `old`'s records. KiCad 10.0.9 shows the last record at a path, so
+    /// dropping `old`'s R3 and R4 can rename those parts.
+    #[tokio::test]
+    async fn a_record_whose_reference_the_owner_does_not_hold_is_kept() {
+        let (_dir, leaf) = case("renamed");
+        let source = read(&leaf);
+        let link = |paths: &[String]| {
+            let command =
+                SchematicCommand::set_symbol_instance_paths(&source, "new", paths, "link")
+                    .unwrap()
+                    .unwrap();
+            let (linked, _) = prepare_command(&leaf, &source, &command).unwrap();
+            std::fs::write(&leaf, linked).unwrap();
+        };
+        // At the first path both hold R1 and R2, and `new` lacks the second.
+        link(&[RENAMED_A.to_owned()]);
+        assert_eq!(dry_run(&leaf).await["status"], "ready");
+
+        link(&[RENAMED_A.to_owned(), RENAMED_B.to_owned()]);
+        let plan = dry_run(&leaf).await;
+        assert_eq!(plan["status"], "blocked", "{plan}");
+        let reason = plan["keep"][1]["reason"].as_str().unwrap();
+        assert!(reason.contains("another reference"), "{reason}");
+
+        let named = body(&naming(&leaf, json!(["old"]), None).await);
+        assert_eq!(named["status"], "ready");
+        assert_eq!(
+            held(&named["drop"], "lost_references"),
+            [
+                record("old", RENAMED_A, json!([])),
+                record("old", RENAMED_B, json!(["R3", "R4"]))
+            ]
+        );
+    }
+
+    /// A sheet no project owns is judged as its own project, keyed at its own
+    /// uuid. That shows no other record dead, not even one of a project that
+    /// shares the sheet's name.
+    #[tokio::test]
+    async fn a_loose_sheet_keeps_other_projects_records_until_named() {
+        for (stem, dropped) in [("leaf", vec![]), ("owner", vec![("leaf", LEAF_ROOT)])] {
+            let dir = tempfile::tempdir().unwrap();
+            let sheet = dir.path().join(format!("{stem}.kicad_sch"));
+            std::fs::write(&sheet, fixture("dead", "leaf.kicad_sch")).unwrap();
+            let kept = [OWNER_B, OWNER_A].map(|path| record("owner", path, json!(["R1", "R2"])));
+            let mut lost: Vec<_> = dropped
+                .into_iter()
+                .map(|(project, path)| record(project, path, json!([])))
+                .collect();
+
+            let plan = dry_run(&sheet).await;
+            assert_eq!(plan["status"], "blocked", "{stem}");
+            assert_eq!(plan["project"], stem);
+            assert_eq!(plan["instance_paths"], json!([LEAF_ROOT]));
+            assert_eq!(held(&plan["drop"], "lost_references"), lost, "{stem}");
+            assert_eq!(held(&plan["keep"], "references"), kept, "{stem}");
+            assert!(plan["stale_after"].is_string(), "{stem}: {plan}");
+
+            let named = body(&naming(&sheet, json!(["owner"]), None).await);
+            assert_eq!(named["status"], "ready", "{stem}");
+            lost.extend(kept);
+            assert_eq!(held(&named["drop"], "lost_references"), lost, "{stem}");
+            body(&naming(&sheet, json!(["owner"]), Some(&named["plan_revision"])).await);
+            assert_eq!(refusal(&sheet), None, "{stem}");
+        }
     }
 
     /// A project file named after the leaf beside it makes the leaf a root of

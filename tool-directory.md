@@ -941,9 +941,10 @@ Recursively walk the sheet tree, returning nested JSON with each sheet's name/fi
 Walk the whole sheet tree and reassign sequential page numbers in depth-first order, fixing gaps left by delete/duplicate.
 
 #### `repair_instance_metadata`
-Repair the placed-symbol instance records that refuse a sheet's writes as `stale_target`: drop the owning project's paths its sheet tree no longer gives the file and the records of projects no candidate `.kicad_pro` defines, and add the owning project's missing paths.
+Repair the placed-symbol instance records that refuse a sheet's writes as `stale_target`: drop the owning project's paths its sheet tree no longer gives the file and other projects' records proven dead, and add the owning project's missing paths.
 Projects in one folder that share the sheet are repaired together, with the others listed in `shared_with`.
-A record of another candidate project is kept and named, and the repair refused.
+A record that may belong to another project, such as one in another folder that places the sheet through `../`, is kept and named, and the repair refused unless `drop_projects` names its project.
+Each `drop` entry lists the `lost_references` the sheet would no longer hold, and each `keep` entry the `references` at stake.
 A dry run by default; apply takes its `plan_revision`.
 
 #### `move_schematic_objects_between_sheets`

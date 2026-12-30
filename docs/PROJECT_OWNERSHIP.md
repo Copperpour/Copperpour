@@ -115,12 +115,20 @@ selects its library context.
 
 ## Repairing stale instance records
 
-`repair_instance_metadata` drops a sheet's symbol instance records of
-projects no candidate defines, and paths of the owning project its sheet tree
-no longer gives the file, and adds the owning project's missing paths. It does so
-for every project when several in one folder share the sheet. A sheet
-carrying a record of another candidate project is not repaired, and stays
-refused.
+`repair_instance_metadata` drops the owning project's paths that its sheet tree
+no longer gives the file, and adds its missing paths. It does so for every
+project when several in one folder share the sheet.
+
+Candidates are only the project files beside the sheet and above it, so a project
+in another folder that places the sheet through `../` is not seen. A record of a
+project no candidate defines is dropped only when its path is one the owning
+project gives the sheet, as after a rename, and no other record there holds another
+reference, or when it starts at the uuid of the sheet itself or of another child
+sheet of that project, and that sheet has no `.kicad_pro` of its own beside it. Any
+other record, and any record of another candidate project, is kept with the rest of
+its project's and the repair refused with `plan_blocked`, also when no project owns
+the sheet. If the kept project no longer uses the sheet, name it in `drop_projects`.
+The dry run lists the references each record holds.
 
 ## Evidence and limits
 
