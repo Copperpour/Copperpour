@@ -427,6 +427,8 @@ async fn style_from_copies_matching_fields_and_explicit_settings_win() {
 #[tokio::test]
 async fn style_from_rename_writes_and_counts_only_the_bound_unit() {
     let (_dir, path) = fixture();
+    let apart = copperpour_tool_api::test_support::with_a_unit_apart(ECC83);
+    std::fs::write(&path, apart).unwrap();
     let handler = handler().await;
     let single = "edit_schematic_component";
     let (error, body) = served(&handler, &path, single, json!({
@@ -438,13 +440,13 @@ async fn style_from_rename_writes_and_counts_only_the_bound_unit() {
         &path,
         single,
         json!({
-            "reference":"R1","new_reference":"R3","style_from":"R2","fields":{"Note":"target"}
+            "reference":"U2","new_reference":"U1","style_from":"R2","fields":{"Note":"target"}
         }),
     )
     .await;
     assert!(!error && body.get("errors").is_none(), "{body}");
     let note = &body["units"][0]["field_placements"]["Note"];
-    assert_eq!(note["x"], 160.42);
+    assert_eq!(note["x"], 154.54);
     assert_eq!(note["bold"], true);
     assert!(
         body["changes"]
@@ -452,12 +454,11 @@ async fn style_from_rename_writes_and_counts_only_the_bound_unit() {
             .unwrap()
             .contains(&json!("Reference placement (1 unit(s))"))
     );
-    let (start, end) = find_all_symbol_instance_blocks(ECC83, "R3")[0];
-    assert!(
-        std::fs::read_to_string(path)
-            .unwrap()
-            .contains(&ECC83[start..end])
-    );
+    let after = std::fs::read_to_string(path).unwrap();
+    let units = find_all_symbol_instance_blocks(ECC83, "U1");
+    for (start, end) in [units[0], units[2]] {
+        assert!(after.contains(&ECC83[start..end]));
+    }
 }
 
 #[tokio::test]

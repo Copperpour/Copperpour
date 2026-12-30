@@ -264,6 +264,8 @@ Update or remove shared fields, and set KiCad's native `dnp`, `in_bom`, `on_boar
 `style_from` copies matching fields' relative positions and text style from one placed symbol on the saved sheet.
 Values and visibility stay with the target; explicit placement settings win.
 `hide: true` also works when `(at …)` shares the property's line.
+A numbered `new_reference` held by another part on this sheet or any other sheet of an owning project is refused as `invalid_argument` before writing, unless the renamed symbol is another unit of that multi-unit part with its value; to swap two designators, move one to a free designator first.
+When a sheet's owning project cannot be determined (including an unreadable sheet in a candidate project when renaming on a child sheet), a numbered rename returns `conflict`; on a project's top-level sheet, unreadable peer sheets are listed in `other_sheets_unreadable`, and if the check cannot read the designators of this sheet's own symbols, the call returns `plan_blocked`.
 A new field name wrapped in double quotes refuses the whole call as `invalid_argument`; an existing field of that name can still be edited or removed.
 A missing schematic returns `file_not_found`, a directory `invalid_argument`, and a non-UTF-8, unparseable or non-`kicad_sch` sheet `malformed_file`, before writing.
 

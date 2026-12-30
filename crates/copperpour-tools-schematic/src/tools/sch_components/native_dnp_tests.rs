@@ -694,17 +694,17 @@ async fn a_malformed_dnp_token_aborts_the_whole_edit() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), doubled);
 }
 
-/// The edit is bound to the component's own units by UUID. Renamed onto a
-/// designator another part already carries, it writes and counts only its
-/// own unit; the other part keeps its state.
+/// The edit is bound to the component's own units by UUID. Renamed to join
+/// the other units of its part, it writes and counts only its own unit; the
+/// others keep their state.
 #[tokio::test]
 async fn a_rename_onto_an_existing_designator_writes_only_the_bound_units() {
-    let (_dir, path) = fixture(SHEET);
+    let (_dir, path) = fixture(&copperpour_tool_api::test_support::with_a_unit_apart(SHEET));
     let result = body(
         &call(
             "edit_schematic_component",
             &path,
-            json!({ "reference": "R1", "new_reference": "C1", "dnp": false }),
+            json!({ "reference": "U2", "new_reference": "U1", "dnp": true }),
         )
         .await,
     );
@@ -713,16 +713,16 @@ async fn a_rename_onto_an_existing_designator_writes_only_the_bound_units() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|change| change == "dnp → no (1 unit(s))"),
+            .any(|change| change == "dnp → yes (1 unit(s))"),
         "{result}"
     );
     let saved = std::fs::read_to_string(&path).unwrap();
-    let mut states = native_dnp(&saved, "C1");
+    let mut states = native_dnp(&saved, "U1");
     states.sort();
     assert_eq!(
         states,
-        vec![(1, Some("no".to_owned())), (1, Some("yes".to_owned()))],
-        "the original C1 keeps (dnp yes)"
+        [(1, "yes"), (2, "no"), (3, "no")].map(|(unit, dnp)| (unit, Some(dnp.to_owned()))),
+        "units 2 and 3 keep (dnp no)"
     );
 }
 

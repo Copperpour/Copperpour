@@ -8,6 +8,7 @@ use super::readback::{
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::footprint_metadata::indent_before;
+use crate::tools::sch_annotate::DesignatorsInUse;
 use crate::tools::symbol_fields;
 use crate::tools::{
     ToolContext, find_all_symbol_instance_blocks, get_path, invalid_arg, opt_str, opt_u32,
@@ -1770,6 +1771,21 @@ pub(super) async fn handle_edit_schematic_component(
         return Ok(CallToolResult::error_kind(kind, message));
     }
 
+    // On the finished edit, since a unit joins a designator with its value.
+    let mut in_use = None;
+    if edit_reference != reference {
+        in_use = match DesignatorsInUse::check_rename(
+            &sch_path,
+            "edit_schematic_component",
+            &content,
+            &uuids,
+            edit_reference,
+        ) {
+            Ok(in_use) => in_use,
+            Err(refusal) => return Ok(refusal),
+        };
+    }
+
     let intent = ComponentMutationIntent::new(
         updated
             .with_dnp(applied_dnp)
@@ -1788,8 +1804,9 @@ pub(super) async fn handle_edit_schematic_component(
             item_ids,
             format!("Edit {reference}"),
         )?;
-        // The source and its uniqueness are outside the target UUIDs.
-        if args.get("style_from").is_some() {
+        // The style source, and the other holders of a new designator, are
+        // outside the target UUIDs.
+        if args.get("style_from").is_some() || in_use.is_some() {
             command = command.requiring_unchanged_document();
         }
         match commit_verified_component_mutation(
@@ -1820,6 +1837,9 @@ pub(super) async fn handle_edit_schematic_component(
     if !remove_names.is_empty() {
         result["removed_fields"] = json!(removed_fields);
         result["absent_fields"] = json!(absent_fields);
+    }
+    if let Some(in_use) = in_use {
+        in_use.disclose(&mut result);
     }
     if !errors.is_empty() {
         result["errors"] = json!(errors);

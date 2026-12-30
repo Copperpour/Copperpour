@@ -158,16 +158,117 @@ async fn a_symbol_of_the_sheet_can_be_edited_moved_and_deleted() {
 #[tokio::test]
 async fn a_designator_either_project_holds_is_refused() {
     for held in ["R5", "R9"] {
-        let (_directory, sheet) = projects();
-        let before = std::fs::read(&sheet).unwrap();
-        let result = served("add_schematic_component", &sheet, resistor(held)).await;
+        let rename = json!({ "reference": "R1", "new_reference": held });
+        for (tool, args) in [
+            ("add_schematic_component", resistor(held)),
+            ("edit_schematic_component", rename),
+        ] {
+            let (_directory, sheet) = projects();
+            let before = std::fs::read(&sheet).unwrap();
+            let result = served(tool, &sheet, args).await;
+            assert_eq!(
+                extract_error_kind(&result).as_deref(),
+                Some("invalid_argument"),
+                "{tool} {held}: {}",
+                result_text(&result)
+            );
+            assert_eq!(std::fs::read(&sheet).unwrap(), before);
+        }
+    }
+}
+
+/// Leave the sheet's symbols with alpha's records alone.
+fn drop_beta_records(sheet: &Path) {
+    let source = std::fs::read_to_string(sheet).unwrap();
+    let command = copperpour_sexp::SchematicCommand::drop_symbol_instance_project(
+        &source,
+        "beta",
+        "placed from alpha",
+    )
+    .unwrap()
+    .unwrap();
+    let (without_beta, _) = copperpour_sexp::prepare_command(sheet, &source, &command).unwrap();
+    std::fs::write(sheet, without_beta).unwrap();
+}
+
+/// Without a record for beta, KiCad shows beta the designator the symbol has,
+/// so a rename there and one on beta's own sheet both see it.
+#[tokio::test]
+async fn a_symbol_a_project_has_no_record_for_holds_its_designator_there() {
+    for (file, reference, held) in [
+        ("shared.kicad_sch", "R1", "R9"),
+        ("beta.kicad_sch", "R9", "R1"),
+    ] {
+        let (directory, sheet) = projects();
+        drop_beta_records(&sheet);
+        let target = directory.path().join(file);
+        let before = std::fs::read(&target).unwrap();
+        let args = json!({ "reference": reference, "new_reference": held });
+        let result = served("edit_schematic_component", &target, args).await;
         assert_eq!(
             extract_error_kind(&result).as_deref(),
             Some("invalid_argument"),
-            "{held}: {}",
+            "{file}: {}",
             result_text(&result)
         );
-        assert_eq!(std::fs::read(&sheet).unwrap(), before);
+        assert_eq!(std::fs::read(&target).unwrap(), before);
+    }
+}
+
+/// The shared R2 is R8 in beta, which leaves R8 free in alpha.
+#[tokio::test]
+async fn a_designator_only_the_other_project_gives_a_shared_symbol_is_free() {
+    let (directory, sheet) = projects();
+    let source = std::fs::read_to_string(&sheet).unwrap();
+    let r2 = source.find("(property \"Reference\" \"R2\"").unwrap();
+    let record = r2 + source[r2..].find("(project \"beta\"").unwrap();
+    let numbered_apart = source[record..].replacen("\"R2\"", "\"R8\"", 1);
+
+    // Beta holds it, also when the record still carries a name beta had before.
+    let beta = directory.path().join("beta.kicad_sch");
+    for (project, target, reference) in [
+        ("beta", &beta, "R9"),
+        ("old", &beta, "R9"),
+        ("old", &sheet, "R1"),
+    ] {
+        let named = numbered_apart.replacen("\"beta\"", &format!("\"{project}\""), 1);
+        std::fs::write(&sheet, source[..record].to_string() + &named).unwrap();
+        let rename = json!({ "reference": reference, "new_reference": "R8" });
+        let refused = served("edit_schematic_component", target, rename).await;
+        assert_eq!(
+            extract_error_kind(&refused).as_deref(),
+            Some("invalid_argument"),
+            "{project} {reference}: {}",
+            result_text(&refused)
+        );
+    }
+    let rename = json!({ "reference": "R5", "new_reference": "R8" });
+    let alpha = directory.path().join("alpha.kicad_sch");
+    ok_json(&served("edit_schematic_component", &alpha, rename).await);
+}
+
+/// Alpha places the shared sheet twice, with R2 as R8 in the second instance.
+/// Beta, which has no records on it, shows R2 alone, so R8 is free there.
+#[tokio::test]
+async fn a_second_instance_of_another_project_leaves_its_designator_free() {
+    let rename = json!({ "reference": "R9", "new_reference": "R8" });
+    for (tool, args) in [
+        ("edit_schematic_component", rename),
+        ("add_schematic_component", resistor("R8")),
+    ] {
+        let (directory, sheet) = projects();
+        drop_beta_records(&sheet);
+        let source = std::fs::read_to_string(&sheet).unwrap();
+        let r2 = source.find("(property \"Reference\" \"R2\"").unwrap();
+        let start = r2 + source[r2..].find("\n\t\t\t\t(path ").unwrap();
+        let end = start + source[start..].find("\n\t\t\t\t)").unwrap() + "\n\t\t\t\t)".len();
+        let second = source[start..end]
+            .replace(ALPHA, &format!("{ALPHA}2"))
+            .replace("\"R2\"", "\"R8\"");
+        assert!(second.contains("R8") && second.contains(&format!("{ALPHA}2")));
+        std::fs::write(&sheet, source[..end].to_string() + &second + &source[end..]).unwrap();
+        let beta = directory.path().join("beta.kicad_sch");
+        ok_json(&served(tool, &beta, args).await);
     }
 }
 
@@ -258,16 +359,7 @@ async fn text_table_and_title_block_edits_apply_unless_a_project_is_open() {
 #[tokio::test]
 async fn a_repair_covers_every_project_that_places_the_sheet() {
     let (_directory, sheet) = projects();
-    let source = std::fs::read_to_string(&sheet).unwrap();
-    let command = copperpour_sexp::SchematicCommand::drop_symbol_instance_project(
-        &source,
-        "beta",
-        "placed from alpha",
-    )
-    .unwrap()
-    .unwrap();
-    let (without_beta, _) = copperpour_sexp::prepare_command(&sheet, &source, &command).unwrap();
-    std::fs::write(&sheet, without_beta).unwrap();
+    drop_beta_records(&sheet);
 
     let refused = served("add_schematic_component", &sheet, resistor("R3")).await;
     assert_eq!(

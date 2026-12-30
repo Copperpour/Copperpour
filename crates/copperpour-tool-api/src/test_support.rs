@@ -114,6 +114,14 @@ pub fn temp_file(
     (dir, path)
 }
 
+/// `sheet` with the second placed unit of its `U1` under the free `U2`, so a
+/// rename back joins a designator other placements hold.
+pub fn with_a_unit_apart(sheet: &str) -> String {
+    let (start, end) = crate::tools::find_all_symbol_instance_blocks(sheet, "U1")[1];
+    let apart = sheet[start..end].replace("\"U1\"", "\"U2\"");
+    format!("{}{apart}{}", &sheet[..start], &sheet[end..])
+}
+
 /// Root directory holding the shared KiCad test fixtures
 /// (`crates/copperpour-core/tests/fixtures`).
 pub fn core_fixtures_dir() -> PathBuf {
