@@ -3190,16 +3190,18 @@ pub async fn render_pcb_png(
 ) -> Result<()> {
     let width_str = width.to_string();
     let height_str = height.to_string();
+    let output_str = output.to_str().context("render output path is not UTF-8")?;
+    let pcb_str = pcb.to_str().context("board path is not UTF-8")?;
     let args = vec![
         "pcb",
         "render",
         "--output",
-        output.to_str().unwrap(),
+        output_str,
         "--width",
         &width_str,
         "--height",
         &height_str,
-        pcb.to_str().unwrap(),
+        pcb_str,
     ];
     run_cli(cli, &args, long_timeout()).await?;
     Ok(())
