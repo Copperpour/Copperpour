@@ -6,13 +6,13 @@
 //! board has, each net one the board has (never net 0, no net), no size of zero
 //! or less, no drill as large as its via, no via span that is not its type's,
 //! no zero-length track, no arc whose three points lie in line, and each item
-//! to remove a track, arc or via the board has, not locked. A dry run, the
-//! default, returns that normalized plan and a `plan_revision` bound to it, to
-//! the document KiCad named for the board, to the board's net table and enabled
-//! layers, and to KiCad's message of each item to remove, so a renamed net or a
-//! moved old track makes the revision stale. An apply needs the revision, and
-//! may name the plan by it alone: the server keeps its last few dry runs' plans
-//! (#1018).
+//! to remove a track, arc or via the board has, not locked, named by UUID or by
+//! a place that fits it alone. A dry run, the default, returns that normalized
+//! plan and a `plan_revision` bound to it, to the document KiCad named for the
+//! board, to the board's net table and enabled layers, and to KiCad's message
+//! of each item to remove, so a renamed net or a moved old track makes the
+//! revision stale. An apply needs the revision, and may name the plan by it
+//! alone: the server keeps its last few dry runs' plans (#1018).
 //!
 //! The dry run and the apply alike then test every item against the copper that
 //! stays on the board (#1699, [`pcb_copper_check::check_planned`]): a track, arc
@@ -90,9 +90,9 @@ use copperpour_sexp::writer::{
 };
 use kiapi::board::types::{BoardLayer, ViaType};
 use kiapi::common::project::NetClass;
-use kiapi::common::types::{Distance, DocumentSpecifier, Vector2};
+use kiapi::common::types::{Distance, DocumentSpecifier, KiCadObjectType as Kot, Vector2};
 use prost::Message;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -116,6 +116,9 @@ const ROLLBACK_DESCRIPTION: &str = "Remove apply_copper batch stored on other ne
 
 /// How many faults a refusal spells out before it only counts the rest.
 const LISTED_FAULTS: usize = 20;
+
+/// How far a point of a place given in `remove` may lie from the item's own.
+const PLACE_TOLERANCE_NM: i64 = 1_000;
 
 pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     let mut track = serde_json::Map::new();
@@ -171,8 +174,8 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "apply_copper",
         "Create a batch of straight tracks, arc tracks and vias on the board KiCad holds open, \
-         and take the tracks, arcs and vias named by UUID in remove off it, in one KiCad commit \
-         (one undo step), without saving. A dry run, the default, checks every \
+         and take the tracks, arcs and vias named in remove, by UUID or by place, off it, \
+         in one KiCad commit (one undo step), without saving. A dry run, the default, checks every \
          item and returns the normalized plan (millimetres rounded to the nanometre, layers and \
          nets resolved, the items to remove as KiCad holds them) and a plan_revision; apply with \
          dry_run=false and that plan_revision as expected_plan_revision. The apply may omit \
@@ -188,8 +191,10 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          net), a layer that is not a copper layer of the board, a width, drill or size of zero \
          or less, a drill not smaller than its via, a via span that is not its via_type's, a \
          zero-length track, an arc whose three points coincide or lie in line, an item in remove \
-         that is repeated, locked or no track, arc or via of the board, an empty plan, a \
-         missing or stale revision (KiCad's message of an item to remove is part of it). Then the dry run and \
+         that is repeated, locked or no track, arc or via of the board, a place in remove that \
+         fits no item (invalid_argument) or several (ambiguous_target with their UUIDs), an \
+         empty plan, a missing or stale revision (KiCad's message of an item to remove is part \
+         of it). Then the dry run and \
          the apply test every item against the copper that stays on the board: a track, arc or via that would \
          touch a pad (KiCad's own outline), via, track or arc of another net is listed in \
          copper_check, and an apply with any is refused as plan_blocked before anything is \
@@ -253,8 +258,19 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 },
                 "remove": {
                     "type": "array",
-                    "description": "UUIDs of unlocked tracks, arcs or vias to take off the board in the same commit, so new copper may lie where they lay",
-                    "items": { "type": "string", "minLength": 1 }
+                    "description": "Unlocked tracks, arcs or vias to take off the board in the same commit, so new copper may lie where they lay: each by its UUID, or by its place, {net, layer, start, end} for a track or arc (either end first) and {net, position} for a via. A place must fit exactly one item of the board, each point within 0.001 mm",
+                    "items": {
+                        "type": ["string", "object"],
+                        "minLength": 1,
+                        "properties": {
+                            "net": { "type": "string", "description": "Name of its net; empty for copper on no net" },
+                            "layer": { "type": "string", "description": "Copper layer of a track or arc" },
+                            "start": point_schema(),
+                            "end": point_schema(),
+                            "position": point_schema()
+                        },
+                        "required": ["net"]
+                    }
                 },
                 "dry_run": {
                     "type": "boolean",
@@ -376,13 +392,95 @@ impl ViaRequest {
     }
 }
 
+/// A track, arc or via to take off the board, as the request names it.
+#[derive(Debug, Clone, PartialEq)]
+enum Removal {
+    /// Its KIID, in lower case.
+    Uuid(String),
+    /// Where it lies. It must be the one item there.
+    At(Place),
+}
+
+/// Where a track, arc or via lies: a via has no layer, and its position for both
+/// ends.
+#[derive(Debug, Clone, PartialEq)]
+struct Place {
+    net: String,
+    layer: Option<i32>,
+    ends: [Point; 2],
+}
+
+impl Place {
+    /// The place of an item KiCad holds; `None` when KiCad left a point out.
+    fn of(item: &Item) -> Option<Self> {
+        let (layer, start, end) = match item {
+            Item::Track(track) => (Some(track.layer), track.start, track.end),
+            Item::Arc(arc) => (Some(arc.layer), arc.start, arc.end),
+            Item::Via(via) => (None, via.position, via.position),
+        };
+        let point = |vector: Vector2| (vector.x_nm, vector.y_nm);
+        Some(Self {
+            net: item.net().to_string(),
+            layer,
+            ends: [point(start?), point(end?)],
+        })
+    }
+
+    /// Whether an item at `self` is the one `asked` for: on its net and layer,
+    /// with its ends, in either order, within [`PLACE_TOLERANCE_NM`].
+    fn fits(&self, asked: &Self) -> bool {
+        let near = |a: Point, b: Point| {
+            let (dx, dy) = (i128::from(a.0 - b.0), i128::from(a.1 - b.1));
+            dx * dx + dy * dy <= i128::from(PLACE_TOLERANCE_NM).pow(2)
+        };
+        let ([a, b], [start, end]) = (self.ends, asked.ends);
+        // The ends first: they tell nearly all items apart, at the least cost.
+        ((near(a, start) && near(b, end)) || (near(a, end) && near(b, start)))
+            && self.layer == asked.layer
+            && self.net == asked.net
+    }
+
+    /// The KIIDs of the `pieces` it fits.
+    fn among(&self, pieces: &[(String, Self)]) -> Vec<String> {
+        pieces
+            .iter()
+            .filter(|(_, piece)| piece.fits(self))
+            .map(|(kiid, _)| kiid.clone())
+            .collect()
+    }
+
+    /// Why the `found` items, none or several, do not settle which one it is.
+    fn not_one(&self, found: &[String]) -> String {
+        let [start, end] = self.ends.map(point_text);
+        let (kind, place) = match self.layer {
+            Some(layer) => (
+                "tracks or arcs",
+                format!(
+                    "from {start} to {end} on {}",
+                    BoardLayer::try_from(layer).map_or("an unnamed layer", layer_text)
+                ),
+            ),
+            None => ("vias", format!("at {start}")),
+        };
+        format!(
+            "fits {} {kind} of the board{}{}, not exactly one: {place}, {}, each point within {} mm",
+            found.len(),
+            if found.is_empty() { "" } else { ": " },
+            found.join(", "),
+            net_text(&self.net),
+            mm_text(PLACE_TOLERANCE_NM)
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Request {
     tracks: Vec<TrackRequest>,
     arcs: Vec<ArcRequest>,
     vias: Vec<ViaRequest>,
-    /// The KIIDs of the tracks, arcs and vias to take off, in lower case.
-    remove: Vec<String>,
+    /// The tracks, arcs and vias to take off the board; no UUID is given twice,
+    /// and `read_removed` refuses a place that names an item already named.
+    remove: Vec<Removal>,
 }
 
 /// Why the plan cannot be applied, under the argument path that names it, as
@@ -391,6 +489,8 @@ struct Request {
 struct Fault {
     field: String,
     reason: String,
+    /// The KIIDs to choose from, for a place that fits several items.
+    candidates: Vec<String>,
 }
 
 impl Fault {
@@ -398,12 +498,13 @@ impl Fault {
         Self {
             field: field.into(),
             reason: reason.into(),
+            candidates: Vec::new(),
         }
     }
 }
 
 /// Every fault at once, so a large plan is corrected in one pass. The first
-/// one fills the structured `invalid_argument`; the message lists them all.
+/// one is the structured error; the message lists them all.
 fn refusal(faults: &[Fault]) -> CallToolResult {
     let first = &faults[0];
     let listed: Vec<String> = faults
@@ -412,11 +513,19 @@ fn refusal(faults: &[Fault]) -> CallToolResult {
         .map(|fault| format!("{}: {}", fault.field, fault.reason))
         .collect();
     let more = faults.len().saturating_sub(LISTED_FAULTS);
-    CallToolResult::error_kind(
+    let kind = if first.candidates.is_empty() {
         ToolErrorKind::InvalidArgument {
             field: first.field.clone(),
             reason: first.reason.clone(),
-        },
+        }
+    } else {
+        ToolErrorKind::AmbiguousTarget {
+            target: first.field.clone(),
+            candidates: first.candidates.clone(),
+        }
+    };
+    CallToolResult::error_kind(
+        kind,
         format!(
             "apply_copper refused the plan before writing anything ({} fault{}): {}{}. Nothing \
              was written.",
@@ -460,6 +569,11 @@ fn parse_request(args: &Value) -> Result<Request, Vec<Fault>> {
         for (index, item) in items.iter().enumerate() {
             let field = format!("{key}[{index}]");
             if key == "remove" {
+                if let Some(place) = item.as_object() {
+                    let place = parse_place(place, &field, &mut faults);
+                    request.remove.extend(place.map(Removal::At));
+                    continue;
+                }
                 match removed_uuid(item, &request.remove) {
                     Ok(uuid) => request.remove.push(uuid),
                     Err(reason) => faults.push(Fault::new(field, reason)),
@@ -494,15 +608,62 @@ fn parse_request(args: &Value) -> Result<Request, Vec<Fault>> {
 
 /// A UUID to remove, in lower case: KiCad writes KIIDs so and reads them in
 /// either case.
-fn removed_uuid(value: &Value, before: &[String]) -> Result<String, String> {
+fn removed_uuid(value: &Value, before: &[Removal]) -> Result<Removal, String> {
     let uuid = value.as_str().unwrap_or_default().to_ascii_lowercase();
     if uuid.is_empty() {
-        Err("must be the UUID of a track, arc or via".to_string())
-    } else if before.contains(&uuid) {
-        Err(format!("repeats {uuid}"))
-    } else {
-        Ok(uuid)
+        return Err("must be the UUID of a track, arc or via, or its place".to_string());
     }
+    let repeats = format!("repeats {uuid}");
+    let removal = Removal::Uuid(uuid);
+    if before.contains(&removal) {
+        Err(repeats)
+    } else {
+        Ok(removal)
+    }
+}
+
+/// The place of an item to remove: a via's when it gives a `position`, else a
+/// track's or an arc's.
+fn parse_place(place: &Map<String, Value>, field: &str, faults: &mut Vec<Fault>) -> Option<Place> {
+    let before = faults.len();
+    let via = place.contains_key("position");
+    let (kind, known): (_, &[&str]) = if via {
+        ("a via", &["net", "position"])
+    } else {
+        ("a track or arc", &["net", "layer", "start", "end"])
+    };
+    for key in place.keys().filter(|key| !known.contains(&key.as_str())) {
+        faults.push(Fault::new(
+            format!("{field}.{key}"),
+            format!(
+                "is no field of the place of {kind}, which has {}",
+                known.join(", ")
+            ),
+        ));
+    }
+    let given = |key: &str| place.get(key).unwrap_or(&Value::Null);
+    let net = given("net").as_str();
+    if net.is_none() {
+        faults.push(Fault::new(format!("{field}.net"), "must be a net name"));
+    }
+    let mut end = |key: &str| point(given(key), &format!("{field}.{key}"), faults);
+    let (layer, ends) = if via {
+        let position = end("position");
+        (None, [position, position])
+    } else {
+        let ends = [end("start"), end("end")];
+        let layer = copper_layer(given("layer"), &format!("{field}.layer"), faults);
+        (layer.map(|layer| layer as i32), ends)
+    };
+    if faults.len() != before {
+        return None;
+    }
+    let [start, end] = ends;
+    Some(Place {
+        net: net?.to_string(),
+        layer,
+        ends: [start?, end?],
+    })
 }
 
 fn parse_track(value: &Value, field: &str, faults: &mut Vec<Fault>) -> Option<TrackRequest> {
@@ -814,14 +975,83 @@ struct Removed {
     message: prost_types::Any,
 }
 
-/// The items `remove` names, or why one of them cannot be removed.
+/// The board's items of the kinds `places` ask for: each one's KIID and place.
+fn read_places(
+    client: &KiCadIpcClient,
+    document: &DocumentSpecifier,
+    places: &[&Place],
+) -> anyhow::Result<Vec<(String, Place)>> {
+    let mut kinds = Vec::new();
+    if places.iter().any(|place| place.layer.is_some()) {
+        kinds.extend([Kot::KotPcbTrace, Kot::KotPcbArc]);
+    }
+    if places.iter().any(|place| place.layer.is_none()) {
+        kinds.push(Kot::KotPcbVia);
+    }
+    let mut pieces = Vec::new();
+    for kind in kinds {
+        for message in client.get_items_of_types_verified_in(document.clone(), &[kind])? {
+            let piece = Item::decode(&message)?
+                .and_then(|item| Some((item.id()?.to_string(), Place::of(&item)?)))
+                .context("KiCad sent a track, arc or via without its UUID or its place")?;
+            pieces.push(piece);
+        }
+    }
+    Ok(pieces)
+}
+
+/// The items `remove` names, or why one of them cannot be removed. A place is
+/// looked up here, at the dry run and again at the apply; what is found counts
+/// from then on as if its UUID had been given.
 fn read_removed(
     client: &KiCadIpcClient,
     document: DocumentSpecifier,
-    remove: &[String],
+    nets: &[IpcNet],
+    remove: &[Removal],
 ) -> anyhow::Result<Result<Vec<Removed>, Vec<Fault>>> {
+    let places: Vec<&Place> = remove
+        .iter()
+        .filter_map(|removal| match removal {
+            Removal::At(place) => Some(place),
+            Removal::Uuid(_) => None,
+        })
+        .collect();
+    let pieces = read_places(client, &document, &places)?;
+    let mut seen = HashSet::new();
+    let named: Vec<Result<String, Fault>> = remove
+        .iter()
+        .enumerate()
+        .map(|(index, removal)| {
+            let field = format!("remove[{index}]");
+            let uuid = match removal {
+                Removal::Uuid(uuid) => uuid.clone(),
+                Removal::At(place) => {
+                    let mut found = place.among(&pieces);
+                    match found.len() {
+                        1 => found.remove(0),
+                        0 if nets.iter().all(|net| net.name != place.net) => {
+                            return Err(Fault::new(format!("{field}.net"), no_net(&place.net)));
+                        }
+                        _ => {
+                            return Err(Fault {
+                                reason: place.not_one(&found),
+                                field,
+                                candidates: found,
+                            });
+                        }
+                    }
+                }
+            };
+            if seen.insert(uuid.clone()) {
+                Ok(uuid)
+            } else {
+                Err(Fault::new(field, format!("repeats {uuid}")))
+            }
+        })
+        .collect();
+    let uuids: Vec<String> = named.iter().flatten().cloned().collect();
     let mut found = HashMap::new();
-    for message in client.get_items_by_id_in(document, remove)? {
+    for message in client.get_items_by_id_in(document, &uuids)? {
         if let Some(item) = Item::decode(&message)?
             && let Some(held) = stored(&item)
         {
@@ -831,8 +1061,15 @@ fn read_removed(
     }
     let mut removed = Vec::with_capacity(remove.len());
     let mut faults = Vec::new();
-    for (index, uuid) in remove.iter().enumerate() {
-        let reason = match found.remove(uuid) {
+    for (index, named) in named.into_iter().enumerate() {
+        let uuid = match named {
+            Ok(uuid) => uuid,
+            Err(fault) => {
+                faults.push(fault);
+                continue;
+            }
+        };
+        let reason = match found.remove(&uuid) {
             Some((true, item)) => {
                 removed.push(item);
                 continue;
@@ -871,7 +1108,7 @@ fn resolve(
     let lookup = |net: &str, field: String, faults: &mut Vec<Fault>| match codes.get(net) {
         Some(code) => Some(*code),
         None => {
-            faults.push(Fault::new(field, format!("the board has no net '{net}'")));
+            faults.push(Fault::new(field, no_net(net)));
             None
         }
     };
@@ -1176,10 +1413,13 @@ impl KeptPlans {
         }
     }
 
+    /// The latest of that revision: a dry run that names an item by its UUID and
+    /// one that names it by its place have the same.
     fn get(&self, revision: &str) -> Option<KeptPlan> {
         let plans = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         plans
             .iter()
+            .rev()
             .find(|(kept, _)| kept == revision)
             .map(|(_, plan)| plan.clone())
     }
@@ -1662,6 +1902,10 @@ impl NotUndone {
     fn kiids(self) -> Vec<String> {
         [self.left, self.missing].concat()
     }
+}
+
+fn no_net(net: &str) -> String {
+    format!("the board has no net '{net}'")
 }
 
 fn net_text(net: &str) -> String {
@@ -2297,7 +2541,7 @@ fn apply_live(
 ) -> anyhow::Result<Live> {
     let nets = client.get_nets_in(document.clone())?;
     let enabled = client.get_enabled_layers_in(document.clone())?;
-    let removed = read_removed(client, document.clone(), &request.remove)?;
+    let removed = read_removed(client, document.clone(), &nets, &request.remove)?;
     let plan = match (resolve(request, &nets, &enabled), removed) {
         (Ok(plan), Ok(removed)) => Plan { removed, ..plan },
         // The board had each net and layer of a graded plan, and the caller
@@ -2410,8 +2654,9 @@ fn apply_checked(
     let mut created = Vec::new();
     let committed = client.run_commit_recovering_in(document.clone(), UNDO_DESCRIPTION, |client| {
         // Another call's commit may have changed these since the revision was
-        // compared, and the deletion goes by UUID alone.
-        let now = read_inside(read_removed(client, document.clone(), &removed))?;
+        // compared, and the deletion goes by UUID alone, for a place too.
+        let named: Vec<Removal> = removed.iter().cloned().map(Removal::Uuid).collect();
+        let now = read_inside(read_removed(client, document.clone(), &[], &named))?;
         if !now.is_ok_and(|now| now == plan.removed) {
             stale = true;
             anyhow::bail!("an item to remove changed before the KiCad commit");
@@ -3736,11 +3981,15 @@ mod plan_tests {
     #[test]
     fn a_uuid_to_remove_is_given_once_and_not_empty() {
         let request = parse_request(&json!({ "remove": ["AB-1", "ab-2"] })).unwrap();
-        assert_eq!(request.remove, ["ab-1", "ab-2"], "as KiCad writes them");
+        let uuids = ["ab-1", "ab-2"].map(|id| Removal::Uuid(id.to_string()));
+        assert_eq!(request.remove, uuids, "as KiCad writes them");
         let faults =
             parse_request(&json!({ "remove": ["ab-1", "", "AB-1", 4, "ab-2"] })).unwrap_err();
         assert_eq!(fields(&faults), ["remove[1]", "remove[2]", "remove[3]"]);
         assert_eq!(faults[1].reason, "repeats ab-1");
+        let nowhere = json!({ "remove": [{ "position": { "x": 1, "y": 1 } }] });
+        let faults = parse_request(&nowhere).unwrap_err();
+        assert_eq!(fields(&faults), ["remove[0].net"], "a place names its net");
     }
 
     /// The copy leaves out an item to remove, and needs KiCad's text to hold
@@ -4147,14 +4396,25 @@ mod served_tests {
                 let asked = command::GetItems::decode(bytes).unwrap();
                 let recorded_items = match asked.types.as_slice() {
                     [kind] if *kind == Kot::KotPcbFootprint as i32 => FOOTPRINTS,
-                    [kind] if *kind == Kot::KotPcbTrace as i32 => TRACKS,
-                    [kind] if *kind == Kot::KotPcbVia as i32 => VIAS,
-                    // The board's own arcs, for a test that adds one.
-                    [kind] if *kind == Kot::KotPcbArc as i32 => {
-                        let mut answer = command::GetItemsResponse::decode(ARCS).unwrap();
-                        let arcs = board.own.iter();
-                        answer.items = arcs
-                            .filter(|item| any_is(item, "kiapi.board.types.Arc"))
+                    // The board's own tracks, arcs and vias, as a test left
+                    // them.
+                    [kind]
+                        if [Kot::KotPcbTrace, Kot::KotPcbArc, Kot::KotPcbVia]
+                            .iter()
+                            .any(|own| *own as i32 == *kind) =>
+                    {
+                        let (recorded_items, type_name) = if *kind == Kot::KotPcbTrace as i32 {
+                            (TRACKS, "kiapi.board.types.Track")
+                        } else if *kind == Kot::KotPcbArc as i32 {
+                            (ARCS, "kiapi.board.types.Arc")
+                        } else {
+                            (VIAS, "kiapi.board.types.Via")
+                        };
+                        let mut answer = command::GetItemsResponse::decode(recorded_items).unwrap();
+                        answer.items = board
+                            .own
+                            .iter()
+                            .filter(|item| any_is(item, type_name))
                             .cloned()
                             .collect();
                         return Some(pack_any(&answer, "kiapi.common.commands.GetItemsResponse"));
@@ -5905,6 +6165,272 @@ mod served_tests {
         );
         assert_eq!(kicad.changes(), ["BeginCommit", "EndCommit:drop"]);
         assert!(kicad.own(LONE_TRACK).is_some());
+    }
+
+    fn track_at(start: (f64, f64), end: (f64, f64)) -> Value {
+        json!({
+            "net": "NET_C", "layer": "F.Cu",
+            "start": { "x": start.0, "y": start.1 }, "end": { "x": end.0, "y": end.1 },
+        })
+    }
+
+    fn via_at(at: (f64, f64)) -> Value {
+        json!({ "net": "NET_C", "position": { "x": at.0, "y": at.1 } })
+    }
+
+    /// The place of [`LONE_TRACK`] from its end to its start, and of
+    /// [`LONE_VIA`].
+    fn lone_places() -> [Value; 2] {
+        [
+            track_at((128.0, 100.0), (125.0, 100.0)),
+            via_at((120.0, 100.0)),
+        ]
+    }
+
+    /// Another item where the board's own `id` lies.
+    fn twin(kicad: &Kicad, id: &str) -> prost_types::Any {
+        let Item::Track(mut track) = routed(&kicad.own(id).unwrap()) else {
+            panic!("a track");
+        };
+        track.id = Some(kiapi::common::types::Kiid {
+            value: TWIN.to_string(),
+        });
+        Item::Track(track).pack()
+    }
+
+    const TWIN: &str = "00000000-0000-4000-8000-0000000000aa";
+
+    /// A track, an arc and a via named by their places, a track's and an arc's
+    /// ends in either order, are the items named by their UUIDs, with the same
+    /// plan and revision. A place on no net gives its net as "".
+    #[tokio::test]
+    async fn an_item_to_remove_can_be_named_by_its_place() {
+        let kicad = kicad().await;
+        kicad.board.lock().unwrap().own.push(held_arcs().remove(0));
+        kicad.edit_own(LONE_VIA, |item| item.with_net(None));
+        let [track, mut via] = lone_places();
+        via["net"] = json!("");
+        let arc = json!({
+            "net": a1()["net"], "layer": a1()["layer"], "start": a1()["end"], "end": a1()["start"],
+        });
+        let mut by_uuid = clear_batch();
+        by_uuid["remove"] = json!([LONE_TRACK, A1, LONE_VIA]);
+        let mut by_place = clear_batch();
+        by_place["remove"] = json!([track, arc, via]);
+        let (is_error, planned) = kicad.call(by_uuid).await;
+        assert!(!is_error, "{planned}");
+        assert_eq!(planned["removed_count"], 3);
+        assert_eq!(kicad.call(by_place.clone()).await, (false, planned.clone()));
+
+        let (is_error, applied) = kicad.apply(&by_place).await;
+        assert!(!is_error, "{applied}");
+        assert_eq!(applied["plan_revision"], planned["plan_revision"]);
+        assert_eq!(
+            kicad.board.lock().unwrap().deleted,
+            [[LONE_TRACK, A1, LONE_VIA]]
+        );
+        assert!(kicad.own(LONE_TRACK).is_none() && kicad.own(LONE_VIA).is_none());
+    }
+
+    /// Each end, and a via's position, may be 0.001 mm from where it was given.
+    #[tokio::test]
+    async fn a_place_fits_within_a_thousandth_of_a_millimetre() {
+        let kicad = kicad().await;
+        for ((x, y), fits) in [
+            ((0.0009, 0.0), true),
+            ((0.0, -0.0009), true),
+            ((0.0011, 0.0), false),
+            ((0.0, -0.0011), false),
+            ((0.0009, 0.0009), false),
+        ] {
+            for place in [
+                track_at((125.0 + x, 100.0 + y), (128.0, 100.0)),
+                track_at((125.0, 100.0), (128.0 + x, 100.0 + y)),
+                track_at((128.0, 100.0), (125.0 + x, 100.0 + y)),
+                via_at((120.0 + x, 100.0 + y)),
+            ] {
+                let (is_error, answer) = kicad.call(json!({ "remove": [place] })).await;
+                assert_eq!(is_error, !fits, "{place}: {answer}");
+                if !fits {
+                    assert_eq!(answer["error"]["field"], "remove[0]", "{answer}");
+                    let reason = answer["error"]["reason"].as_str().unwrap();
+                    assert!(reason.starts_with("fits 0 "), "{reason}");
+                }
+            }
+        }
+        kicad.assert_untouched();
+    }
+
+    /// A place that names no single item to remove is refused under its path.
+    #[tokio::test]
+    async fn a_place_that_does_not_name_one_item_is_refused() {
+        let kicad = kicad().await;
+        let with = |mut place: Value, key: &str, value: Value| {
+            place[key] = value;
+            place
+        };
+        let without = |mut place: Value, key: &str| {
+            place.as_object_mut().unwrap().remove(key);
+            place
+        };
+        let [track, via] = lone_places();
+        let turned = track_at((125.0, 100.0), (128.0, 100.0));
+        let repeats = format!("repeats {LONE_TRACK}");
+        for (first, second, field, reason) in [
+            (
+                json!(LONE_VIA),
+                with(track.clone(), "net", json!("NET_A")),
+                "",
+                "fits 0 tracks",
+            ),
+            (
+                json!(LONE_VIA),
+                with(track.clone(), "layer", json!("B.Cu")),
+                "",
+                "fits 0 tracks",
+            ),
+            (
+                track.clone(),
+                with(via.clone(), "net", json!("NET_A")),
+                "",
+                "fits 0 vias",
+            ),
+            (json!(LONE_TRACK), track.clone(), "", &repeats),
+            (track.clone(), json!(LONE_TRACK), "", &repeats),
+            (track.clone(), turned, "", &repeats),
+            (
+                json!(LONE_TRACK),
+                with(via.clone(), "layer", json!("F.Cu")),
+                ".layer",
+                "a via",
+            ),
+            (
+                json!(LONE_VIA),
+                with(track.clone(), "net", json!("NET_Z")),
+                ".net",
+                "the board has no net 'NET_Z'",
+            ),
+            (
+                json!(LONE_VIA),
+                without(track.clone(), "end"),
+                ".end",
+                "must be a point",
+            ),
+            (
+                json!(LONE_VIA),
+                without(track.clone(), "layer"),
+                ".layer",
+                "must be a layer",
+            ),
+        ] {
+            let remove = json!([first, second]);
+            let (is_error, answer) = kicad.call(json!({ "remove": remove })).await;
+            assert!(is_error, "{remove}: {answer}");
+            assert_eq!(kind(&answer), "invalid_argument", "{answer}");
+            assert_eq!(
+                answer["error"]["field"],
+                format!("remove[1]{field}"),
+                "{answer}"
+            );
+            let given = answer["error"]["reason"].as_str().unwrap();
+            assert!(given.contains(reason), "{remove}: {given}");
+        }
+
+        kicad.edit_own(LONE_VIA, |item| {
+            item.with_locked(kiapi::common::types::LockedState::LsLocked)
+        });
+        let second = twin(&kicad, LONE_TRACK);
+        kicad.board.lock().unwrap().own.push(second);
+        let (is_error, answer) = kicad.call(json!({ "remove": [track, via] })).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "ambiguous_target", "{answer}");
+        assert_eq!(answer["error"]["target"], "remove[0]");
+        let candidates = &answer["error"]["candidates"];
+        assert_eq!(*candidates, json!([LONE_TRACK, TWIN]));
+        let (is_error, chosen) = kicad.call(json!({ "remove": [candidates[1]] })).await;
+        assert!(!is_error, "{chosen}");
+        assert_eq!(chosen["removed"][0]["uuid"], TWIN);
+        let message = answer["message"].as_str().unwrap();
+        for part in [
+            &format!("remove[0]: fits 2 tracks or arcs of the board: {LONE_TRACK}, {TWIN}"),
+            &format!("remove[1]: the via {LONE_VIA} is locked"),
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+        kicad.assert_untouched();
+    }
+
+    /// The apply looks the place up again. It takes the item the dry run found
+    /// or none: not when that is gone, when a second one lies there, or when
+    /// another lies there in its stead.
+    #[tokio::test]
+    async fn a_place_is_looked_up_again_at_the_apply() {
+        for (gone, second, code) in [
+            (true, false, "invalid_argument"),
+            (false, true, "ambiguous_target"),
+            (true, true, "stale_target"),
+        ] {
+            let kicad = kicad().await;
+            let batch = json!({ "remove": [lone_places()[0]] });
+            let revision = kicad.plan(&batch).await;
+            let other = twin(&kicad, LONE_TRACK);
+            {
+                let mut board = kicad.board.lock().unwrap();
+                board.own.retain(|item| !gone || kiid(item) != LONE_TRACK);
+                board.own.extend(second.then_some(other));
+            }
+            let mut again = by_revision(&revision);
+            again["remove"] = batch["remove"].clone();
+            for apply in [by_revision(&revision), again] {
+                let (is_error, answer) = kicad.call(apply).await;
+                assert!(is_error, "{answer}");
+                assert_eq!(kind(&answer), code, "{answer}");
+            }
+            kicad.assert_untouched();
+        }
+    }
+
+    /// When a second item comes to lie at a place, a new dry run by UUID has the
+    /// revision of the one by place, and an apply by revision takes the new one.
+    #[tokio::test]
+    async fn an_apply_by_revision_takes_the_latest_dry_run() {
+        let kicad = kicad().await;
+        let by_place = kicad.plan(&json!({ "remove": [lone_places()[0]] })).await;
+        let other = twin(&kicad, LONE_TRACK);
+        kicad.board.lock().unwrap().own.push(other);
+        let by_uuid = kicad.plan(&json!({ "remove": [LONE_TRACK] })).await;
+        assert_eq!(by_uuid, by_place);
+        let (is_error, answer) = kicad.call(by_revision(&by_uuid)).await;
+        assert!(!is_error, "{answer}");
+        assert!(kicad.own(LONE_TRACK).is_none() && kicad.own(TWIN).is_some());
+    }
+
+    /// A place is not looked up among items KiCad does not answer with, or
+    /// answers without their place.
+    #[tokio::test]
+    async fn a_place_that_cannot_be_looked_up_fails_the_call() {
+        let kicad = kicad().await;
+        let batch = json!({ "remove": [lone_places()[0]] });
+        kicad.board.lock().unwrap().busy_item_reads = true;
+        let (is_error, answer) = kicad.call(batch.clone()).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(answer["recovery"]["evidence"]["status"], "AS_BUSY");
+
+        kicad.board.lock().unwrap().busy_item_reads = false;
+        kicad.edit_own(LONE_TRACK, |item| {
+            let Item::Track(mut track) = item else {
+                panic!("a track")
+            };
+            track.end = None;
+            Item::Track(track)
+        });
+        let (is_error, answer) = kicad.call(batch).await;
+        assert!(is_error, "{answer}");
+        assert!(
+            answer.to_string().contains("without its UUID or its place"),
+            "{answer}"
+        );
+        kicad.assert_untouched();
     }
 
     #[tokio::test]
