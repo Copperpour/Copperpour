@@ -701,8 +701,18 @@ impl KiCadIpcClient {
     /// Data from a newer KiCad that decoding an item dropped is put back, or
     /// the update is refused with a [`PreflightRefusal`] before it is sent
     /// (#1899). Read the items through this client, not another one: it
-    /// compares them with what it read.
+    /// compares them with what it read. So is an update that would erase the
+    /// teardrop settings of a via on KiCad before 10.0.7 (#2111).
     pub fn update_items_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        items: Vec<prost_types::Any>,
+    ) -> Result<()> {
+        self.check_via_teardrops_in(&document, &items)?;
+        self.send_update_in(document, items)
+    }
+
+    pub(super) fn send_update_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
         mut items: Vec<prost_types::Any>,

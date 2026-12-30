@@ -9,7 +9,9 @@ use crate::tools::{
     opt_bool_flag, require_array, require_f64, require_str, with_bound_board_ipc_classified,
 };
 use copperpour_ipc::builders::{any_is, mm_to_nm, nm_to_mm, pack_any};
-use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
+use copperpour_ipc::client::{
+    IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient, refuse_lost_via_teardrops,
+};
 use copperpour_ipc::proto::kiapi::{
     board::types::Via,
     common::types::{DocumentSpecifier, LockedState, Vector2},
@@ -475,6 +477,11 @@ fn apply(
         Ok(value) => value,
         Err(result) => return Ok(result),
     };
+    if before != after
+        && let Err(error) = refuse_lost_via_teardrops(&contents, &packed(&after))
+    {
+        return Ok(blocked(OPERATION, vec![format!("{error:#}")]));
+    }
     let rev = revision(document, &contents, &before, &after);
     if dry {
         return Ok(CallToolResult::json(
@@ -602,7 +609,9 @@ fn apply(
                 read_vias(scoped, document, &ids)? == observed,
                 "vias changed before restoration"
             );
-            scoped.update_items_in(document.clone(), packed(&before))
+            scoped
+                .put_back_items_in(document.clone(), packed(&before))
+                .map(drop)
         },
     );
     match restoration {

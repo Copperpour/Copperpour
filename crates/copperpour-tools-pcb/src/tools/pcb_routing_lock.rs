@@ -12,7 +12,9 @@ use super::pcb_via_positions::uncertain;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{BoardAccess, BoundedList, ToolContext, ToolDef, invalid_arg, response_limit};
-use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
+use copperpour_ipc::client::{
+    IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient, refuse_lost_via_teardrops,
+};
 use copperpour_ipc::proto::kiapi::common::types::{DocumentSpecifier, LockedState};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -121,6 +123,10 @@ fn apply(
         .iter()
         .map(|(id, item)| (id.clone(), item.with_locked(target)))
         .collect();
+    let updates: Vec<_> = after.values().map(Item::pack).collect();
+    if let Err(error) = refuse_lost_via_teardrops(&contents, &updates) {
+        return Ok(blocked(OPERATION, vec![format!("{error:#}")]));
+    }
     // Only the list is bounded: the revision above and the commit below take
     // every selected item.
     let changed_ids: Vec<_> = after.keys().collect();
@@ -173,7 +179,7 @@ fn apply(
             anyhow::bail!("live board changed before the batch update");
         }
         update_attempted = true;
-        scoped.update_items_in(document.clone(), after.values().map(Item::pack).collect())
+        scoped.update_items_in(document.clone(), updates)
     });
     let inspect_these = |uuids: &[String], reason: String| {
         uncertain(OPERATION, "routing item", path, uuids, reason)

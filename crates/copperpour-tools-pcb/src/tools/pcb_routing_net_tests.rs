@@ -1035,3 +1035,8 @@ async fn staged_post_commit_failed_commit_and_restoration_readbacks_are_uncertai
     );
     assert_eq!(body["uuids"], json!([ROW1_TRACK]));
 }
+
+#[tokio::test]
+async fn renetting_a_via_whose_teardrop_settings_would_be_erased_is_refused() {
+    Scene::refuses_to_erase_teardrops(TOOL, json!({"net": "VCC"})).await;
+}

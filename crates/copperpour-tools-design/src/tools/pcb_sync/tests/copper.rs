@@ -1936,6 +1936,38 @@ async fn the_vias_and_pour_of_a_renamed_net_move_in_the_same_commit() {
     );
 }
 
+/// The apply sends the footprints before the copper, so a via whose teardrop
+/// settings this KiCad would erase refuses the plan, before any write (#2111).
+#[tokio::test]
+async fn a_plan_that_would_erase_a_vias_teardrop_settings_is_refused() {
+    use copperpour_ipc::proto::kiapi::board::types::Via;
+    let served = served_with_gnd_copper().await;
+    // As KiCad before 10.0.7 sends them.
+    for item in served.vias.lock().unwrap().iter_mut() {
+        let mut via = Via::decode(item.value.as_slice()).unwrap();
+        via.teardrop = None;
+        item.value = via.encode_to_vec();
+    }
+    let netlist = netlist_moving_off("GND");
+    let (ready, acknowledged) = acknowledged_dry_run(&served, &netlist).await;
+    assert_eq!(ready["status"], "ready", "{ready:#}");
+    let text = served.board_text.lock().unwrap().clone();
+    served.hold_board_text(&format!(
+        "{}(via (teardrops (enabled yes)) (uuid \"via-gnd\")))",
+        text.trim_end().strip_suffix(')').unwrap()
+    ));
+
+    let (plan, _) = acknowledged_dry_run(&served, &netlist).await;
+    let (is_error, applied) = apply_acknowledged(&served, &netlist, &ready, &acknowledged).await;
+
+    assert!(is_error, "{applied:#}");
+    for refused in [plan, applied] {
+        assert_eq!(refused["error"]["kind"], "plan_blocked", "{refused:#}");
+        assert!(refused.to_string().contains("via-gnd"), "{refused:#}");
+    }
+    assert_eq!(served.sent("BeginCommit"), 0);
+}
+
 #[tokio::test]
 async fn sync_needs_the_planned_and_observed_copper_inventories() {
     let netlist = netlist_moving_off("GND");

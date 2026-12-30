@@ -403,6 +403,8 @@ struct Faults {
     failed_restore: bool,
     failed_drop: bool,
     busy_drop: bool,
+    /// KiCad is busy once, when the restoring commit is to be pushed.
+    busy_restore: bool,
     /// `GetItemsById` answers changed by this once an update was sent.
     misread: Option<Misread>,
     /// `GetItemsById` finds nothing inside the first commit.
@@ -1165,8 +1167,9 @@ impl Scene {
         std::fs::write(&path, state.capture.board).unwrap();
         let unreadable = state.faults.groups_unreadable;
         let busy_drop = std::cell::Cell::new(state.faults.busy_drop);
+        let busy_restore = std::cell::Cell::new(state.faults.busy_restore);
         let state = std::sync::Arc::new(Mutex::new(state));
-        let held = state.clone();
+        let (held, seen) = (state.clone(), state.clone());
         let server = spawn_kicad_holding_board_with_reply_override(
             &path,
             if unreadable {
@@ -1175,8 +1178,10 @@ impl Scene {
                 vec![]
             },
             move |command| {
-                (command.type_url.ends_with("EndCommit") && busy_drop.replace(false))
-                    .then(super::super::pcb_routing_items::tests::busy_reply)
+                let restoring = || seen.lock().unwrap().updates == 2;
+                (command.type_url.ends_with("EndCommit")
+                    && (busy_drop.replace(false) || restoring() && busy_restore.replace(false)))
+                .then(super::super::pcb_routing_items::tests::busy_reply)
             },
             move |command| answer(&mut held.lock().unwrap(), command),
         );
@@ -3962,6 +3967,83 @@ async fn an_unselected_track_kicad_renets_is_restored_with_the_batch() {
     );
     assert_eq!(scene.items(), before);
     assert_eq!(scene.state.lock().unwrap().updates, 2);
+}
+
+/// [`LONE_VIA`] with teardrop settings, in the board text only, as KiCad
+/// before 10.0.7 has them (#2111).
+fn with_teardrops_on_the_lone_via() -> State {
+    let mut state = State::of(&ISSUE_96);
+    state.edit(LONE_VIA, |item| {
+        let Item::Via(via) = item else {
+            panic!("{LONE_VIA} is not a via")
+        };
+        via.teardrop = None;
+    });
+    state.change_text(
+        LONE_VIA,
+        "(uuid",
+        "(teardrops\n\t\t\t(enabled yes)\n\t\t)\n\t\t(uuid",
+    );
+    state
+}
+
+#[tokio::test]
+async fn moving_a_via_whose_teardrop_settings_would_be_erased_is_refused() {
+    let scene = Scene::new(with_teardrops_on_the_lone_via()).await;
+    let (error, result) = scene
+        .call(json!({"uuids": [LONE_VIA], "offset": {"x": 1, "y": 0}}))
+        .await;
+    assert!(error, "{result}");
+    assert_eq!(result["error"]["kind"], "plan_blocked", "{result}");
+    let reason = result["error"]["reasons"][0].as_str().unwrap();
+    assert!(reason.contains(LONE_VIA), "{result}");
+    // A move by nothing sends nothing, so it has nothing to erase.
+    let (error, result) = scene
+        .call(json!({"uuids": [LONE_VIA], "offset": {"x": 0, "y": 0}}))
+        .await;
+    assert!(!error, "{result}");
+    assert_eq!(scene.state.lock().unwrap().count("BeginCommit"), 0);
+}
+
+/// A via KiCad moved to another net still goes back on it, and the answer
+/// says what it lost (#2111).
+#[tokio::test]
+async fn an_unselected_via_restored_without_its_teardrop_settings_is_named() {
+    let mut state = with_teardrops_on_the_lone_via();
+    state.faults.renet = Some(LONE_VIA);
+    let before = state.items.clone();
+    let scene = Scene::new(state).await;
+    let (error, result) = scene
+        .apply(json!({"references": ["R2"], "uuids": [TIED_VIA], "offset": {"x": 1, "y": 0}}))
+        .await;
+    assert!(error, "{result}");
+    assert_eq!(result["error"]["kind"], "plan_blocked", "{result}");
+    let lost = result["error"]["reasons"][1].as_str().unwrap();
+    assert!(lost.starts_with("putting copper back"), "{result}");
+    assert!(lost.contains(LONE_VIA), "{result}");
+    assert_eq!(scene.items(), before);
+}
+
+/// The settings are only gone once the restoring commit is in.
+#[tokio::test]
+async fn a_failed_restoration_does_not_claim_teardrop_settings_were_reset() {
+    let mut state = with_teardrops_on_the_lone_via();
+    state.faults.renet = Some(LONE_VIA);
+    state.faults.busy_restore = true;
+    let scene = Scene::new(state).await;
+    let (error, result) = scene
+        .apply(json!({"references": ["R2"], "uuids": [TIED_VIA], "offset": {"x": 1, "y": 0}}))
+        .await;
+    assert!(error, "{result}");
+    assert_eq!(
+        result["error"]["kind"], "mutation_outcome_uncertain",
+        "{result}"
+    );
+    let message = result["message"].as_str().unwrap();
+    assert!(
+        message.contains("if the restoration took effect, putting copper back on its net reset"),
+        "{result}"
+    );
 }
 
 /// The restoring commit stages its group removals first too; a removal KiCad

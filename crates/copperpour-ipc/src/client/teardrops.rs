@@ -1179,6 +1179,133 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// The UUIDs of the vias in `items` that carry no teardrop settings, as every
+/// via read from KiCad before 10.0.7 does. Later releases always send them.
+fn vias_without_teardrops(items: &[prost_types::Any]) -> BTreeSet<String> {
+    items
+        .iter()
+        .filter_map(|item| decode_as::<board::Via>(item, VIA))
+        .filter(|via| via.teardrop.is_none())
+        .map(|via| kiid_value(via.id))
+        .collect()
+}
+
+/// The vias whose teardrop settings an update with `items` would erase (#2111).
+///
+/// `UpdateItems` replaces the whole via, and KiCad before 10.0.7 gives one
+/// that comes without settings the defaults. Only `board_text`, KiCad's
+/// serialization of the live board, shows them there: it has a via's
+/// `(teardrops …)` when they are not the defaults.
+fn vias_losing_teardrops(board_text: &str, items: &[prost_types::Any]) -> Result<Vec<String>> {
+    let sent = vias_without_teardrops(items);
+    if sent.is_empty() {
+        return Ok(Vec::new());
+    }
+    let board = copperpour_sexp::parse_sexp(board_text)
+        .ok()
+        .filter(|board| board.head() == Some("kicad_pcb"))
+        .ok_or_else(|| {
+            PreflightRefusal::check_failed(
+                "KiCad's board text cannot be read, so the update could erase via teardrop settings",
+            )
+        })?;
+    Ok(board
+        .find_all("via")
+        .into_iter()
+        .filter(|via| via.find("teardrops").is_some())
+        .filter_map(|via| via.find_str("uuid"))
+        .filter(|id| sent.contains(*id))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Refuse an update with `items` that would erase the teardrop settings of a
+/// via, as `board_text` shows them.
+pub fn refuse_lost_via_teardrops(board_text: &str, items: &[prost_types::Any]) -> Result<()> {
+    refuse_losing(&vias_losing_teardrops(board_text, items)?)
+}
+
+fn refuse_losing(vias: &[String]) -> Result<()> {
+    if vias.is_empty() {
+        return Ok(());
+    }
+    let (major, minor, patch) = TEARDROP_SETTINGS_MIN_KICAD_VERSION;
+    Err(PreflightRefusal::check_failed(format!(
+        "this KiCad's API does not carry via teardrop settings, so the update would erase those \
+         of {} via(s): {}. Update to KiCad {major}.{minor}.{patch} or newer, or make this change \
+         in KiCad",
+        vias.len(),
+        vias.join(", "),
+    ))
+    .into())
+}
+
+/// What a caller is told of the `vias` [`KiCadIpcClient::put_back_items_in`]
+/// returns.
+pub fn lost_via_teardrops_note(vias: &[String]) -> String {
+    format!(
+        "putting copper back on its net reset the teardrop settings of via(s) {} to KiCad's \
+         defaults, because this KiCad's API does not carry them; set them again in KiCad",
+        vias.join(", ")
+    )
+}
+
+impl KiCadIpcClient {
+    /// Refuse an update with `items` that would erase the teardrop settings of
+    /// a via. [`Self::update_items_in`] runs this itself; a caller that writes
+    /// something else first runs it before that.
+    pub fn check_via_teardrops_in(
+        &self,
+        document: &common::DocumentSpecifier,
+        items: &[prost_types::Any],
+    ) -> Result<()> {
+        refuse_losing(&self.vias_losing_teardrops_in(document, items)?)
+    }
+
+    /// [`Self::update_items_in`] for items that go back as they were after
+    /// KiCad moved copper to another net. A via on the wrong net is worse than
+    /// one without its teardrop settings, so those are lost, not refused.
+    /// Returns the vias that lost them: all that could have, when the board
+    /// text cannot be read.
+    pub fn put_back_items_in(
+        &self,
+        document: common::DocumentSpecifier,
+        items: Vec<prost_types::Any>,
+    ) -> Result<Vec<String>> {
+        let lost = self
+            .vias_losing_teardrops_in(&document, &items)
+            .unwrap_or_else(|_| vias_without_teardrops(&items).into_iter().collect());
+        self.send_update_in(document, items)?;
+        Ok(lost)
+    }
+
+    /// The board text is read only when a via comes without the settings.
+    fn vias_losing_teardrops_in(
+        &self,
+        document: &common::DocumentSpecifier,
+        items: &[prost_types::Any],
+    ) -> Result<Vec<String>> {
+        if vias_without_teardrops(items).is_empty() {
+            return Ok(Vec::new());
+        }
+        let text = self
+            .save_document_to_string_in(document.clone())
+            .map_err(|error| {
+                let reason = format!(
+                    "cannot read whether the vias have teardrop settings to lose: {}",
+                    IpcOutcomeUnknown::format_read_error(&error)
+                );
+                // A malformed reply is no expected refusal: it stays reportable.
+                if error.is::<MalformedReply>() {
+                    anyhow::Error::new(MalformedReply).context(reason)
+                } else {
+                    PreflightRefusal::check_failed(reason).into()
+                }
+            })?;
+        vias_losing_teardrops(&text, items)
+    }
+}
+
 /// Whether a board serialization declares `(legacy_teardrops yes)` in its
 /// `(general …)` block. KiCad 10 writes `no` on every board it saves; an
 /// absent token is a board that predates it and is read as `no` too.

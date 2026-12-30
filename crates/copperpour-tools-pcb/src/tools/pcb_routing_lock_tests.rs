@@ -882,3 +882,8 @@ async fn concurrent_served_apply_calls_serialize_without_mixing_commits() {
         "published commit must contain only winner's items"
     );
 }
+
+#[tokio::test]
+async fn locking_a_via_whose_teardrop_settings_would_be_erased_is_refused() {
+    Scene::refuses_to_erase_teardrops(TOOL, json!({"locked": true})).await;
+}

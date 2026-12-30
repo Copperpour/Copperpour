@@ -14,7 +14,7 @@ use crate::tools::{
 use copperpour_ipc::builders::{any_is, any_type_name, nm_to_mm, pack_any};
 use copperpour_ipc::client::{
     DIFF_NODES_LIMIT, IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient, diff_nodes,
-    without_unused_rule_area_settings,
+    lost_via_teardrops_note, refuse_lost_via_teardrops, without_unused_rule_area_settings,
 };
 use copperpour_ipc::proto::kiapi::{
     board::types::{
@@ -2062,6 +2062,16 @@ fn apply(
         Ok(value) => value,
         Err(result) => return Ok(result),
     };
+    // `after` holds its footprints and graphics as sent ([`Item::as_sent`]); a transform
+    // that moves nothing is unchanged though it would open an outline.
+    let unchanged = before.len() == after.len()
+        && before
+            .iter()
+            .all(|(id, was)| after.get(id) == Some(&was.as_sent()));
+    let updates: Vec<_> = after.values().map(Item::pack).collect();
+    if !unchanged && let Err(error) = refuse_lost_via_teardrops(&contents, &updates) {
+        return Ok(blocked(TOOL, vec![format!("{error:#}")]));
+    }
     // The check tests the moved pads against the copper that stays, and the
     // pads that stay against the selected copper where it is planned to go.
     let poses: Vec<_> = before
@@ -2134,13 +2144,7 @@ fn apply(
             check.report(),
         ));
     }
-    // `after` holds its footprints and graphics as sent ([`Item::as_sent`]); a transform
-    // that moves nothing is unchanged though it would open an outline.
-    if before.len() == after.len()
-        && before
-            .iter()
-            .all(|(id, was)| after.get(id) == Some(&was.as_sent()))
-    {
+    if unchanged {
         if let Err(error) = client.check_staged_read(TOOL) {
             let ids: Vec<_> = before.into_keys().collect();
             return Ok(super::pcb_via_positions::blocked_plan(&error, &ids));
@@ -2338,9 +2342,10 @@ fn apply(
         .map(|id| copper[id].pack())
         .collect();
     let items = update_order(&before, others, &touched);
-    let summary = reasons.join("; ");
+    let mut summary = reasons.join("; ");
     let read = (&observed, &held);
     let mut restore_sent_groups = false;
+    let mut lost_teardrops = Vec::new();
     let restored = restore(
         client,
         document,
@@ -2348,8 +2353,16 @@ fn apply(
         read,
         &copper,
         items,
-        (&touched, &mut restore_sent_groups),
+        (&touched, &mut restore_sent_groups, &mut lost_teardrops),
     );
+    if !lost_teardrops.is_empty() {
+        let mut note = lost_via_teardrops_note(&lost_teardrops);
+        if restored.is_err() {
+            note = format!("if the restoration took effect, {note}");
+        }
+        summary = format!("{summary}; {note}");
+        reasons.push(note);
+    }
     Ok(match restored {
         Ok(true) => {
             reasons.push(
@@ -2385,7 +2398,8 @@ fn apply(
 /// holds every target as `before` was sent (a zone but for its fill, which
 /// KiCad may rebuild; a footprint or graphic with its repeated closing points kept open,
 /// [`Item::as_sent`]), the board's copper as `copper` and every touched group
-/// as it was. `groups_sent` is set once an update carrying `touched` was sent.
+/// as it was. `groups_sent` is set once an update carrying `touched` was sent, and
+/// `lost_teardrops` names the vias put back without their teardrop settings.
 fn restore(
     client: &KiCadIpcClient,
     document: &DocumentSpecifier,
@@ -2393,7 +2407,7 @@ fn restore(
     (observed, held): (&Items, &Items),
     copper: &Items,
     items: Vec<prost_types::Any>,
-    (touched, groups_sent): (&[Group], &mut bool),
+    (touched, groups_sent, lost_teardrops): (&[Group], &mut bool, &mut Vec<String>),
 ) -> anyhow::Result<bool> {
     let ids: Vec<_> = before.keys().cloned().collect();
     let unchanged =
@@ -2412,7 +2426,9 @@ fn restore(
                 "the board's copper changed before restoration"
             );
             stage_group_removals(scoped, document, touched)?;
-            let updated = scoped.update_items_in(document.clone(), items);
+            let updated = scoped
+                .put_back_items_in(document.clone(), items)
+                .map(|vias| *lost_teardrops = vias);
             *groups_sent = !touched.is_empty() && !refused_unsent(&updated);
             updated
         },

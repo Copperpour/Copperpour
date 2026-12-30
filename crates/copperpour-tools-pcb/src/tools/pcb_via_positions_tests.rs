@@ -76,7 +76,14 @@ fn answer(
                 &commands::SavedDocumentResponse {
                     document: Some(document.clone()),
                     // Snapshot changes with every native property and deliberate foreign-copper edit.
-                    contents: format!("{BOARD}\n{:?}/{}", state.vias, state.snapshot_generation),
+                    contents: format!(
+                        "{}\t(copperpour_test_state \"{}\")\n)\n",
+                        BOARD.trim_end().strip_suffix(')').unwrap(),
+                        encode_hex(&Sha256::digest(format!(
+                            "{:?}/{}",
+                            state.vias, state.snapshot_generation
+                        )))
+                    ),
                 },
                 "kiapi.common.commands.SavedDocumentResponse",
             ))
@@ -338,6 +345,30 @@ async fn absolute_positions_round_to_nanometres_and_dry_run_never_writes() {
     scene.assert_no_writes();
     let (error, result) = scene.apply(args).await;
     assert!(!error, "{result}");
+}
+
+/// Before 10.0.7 KiCad sends no teardrop settings, so a move would erase them
+/// (#2111).
+#[tokio::test]
+async fn a_dry_run_refuses_to_erase_a_vias_teardrop_settings() {
+    let via = crate::tools::pcb_routing_items::tests::teardrop_via_before_10_0_7();
+    let id = via.id.clone().unwrap().value;
+    let mut state = State::default();
+    state.vias.insert(id.clone(), via);
+    let scene = Scene::new(state).await;
+    let (error, result) = scene
+        .call(json!({"uuids": [id], "offset": {"x": 1, "y": 0}}))
+        .await;
+    assert!(error, "{result}");
+    assert_eq!(result["error"]["kind"], "plan_blocked", "{result}");
+    let reason = result["error"]["reasons"][0].as_str().unwrap();
+    assert!(reason.contains(&id), "{result}");
+    // A move by nothing sends nothing, so it has nothing to erase.
+    let (error, result) = scene
+        .call(json!({"uuids": [id], "offset": {"x": 0, "y": 0}}))
+        .await;
+    assert!(!error, "{result}");
+    scene.assert_no_writes();
 }
 
 #[tokio::test]

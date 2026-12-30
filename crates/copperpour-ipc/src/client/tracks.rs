@@ -473,6 +473,7 @@ impl KiCadIpcClient {
         let mut ids = vec![uuid.clone()];
         ids.extend(others.iter().map(|change| change.uuid.clone()));
         let mut changed_since = Vec::new();
+        let mut lost_teardrops = Vec::new();
         // A commit whose outcome is unknown stays unresolved and blocks the
         // next write, whatever a read shows, so it is never reported as done.
         let put_back = self.run_commit(
@@ -504,7 +505,8 @@ impl KiCadIpcClient {
                     changed_since.is_empty(),
                     "copper changed before it could be put back"
                 );
-                client.update_items_in(document.clone(), items)
+                lost_teardrops = client.put_back_items_in(document.clone(), items)?;
+                Ok(())
             },
         );
         if let Err(error) = put_back {
@@ -537,7 +539,10 @@ impl KiCadIpcClient {
             "these do not read back on their nets: {}",
             astray.join(", ")
         );
-        Ok(IpcTraceModify::NetChanged { changes })
+        Ok(IpcTraceModify::NetChanged {
+            changes,
+            lost_teardrops,
+        })
     }
 
     /// The straight track carrying `uuid` on one exact open board, as KiCad's
@@ -834,7 +839,7 @@ impl KiCadIpcClient {
             return Ok(IpcViaMove::Moved { before, after });
         }
         let restored = self
-            .update_items_in(
+            .put_back_items_in(
                 document.clone(),
                 vec![crate::builders::pack_any(
                     &original,
