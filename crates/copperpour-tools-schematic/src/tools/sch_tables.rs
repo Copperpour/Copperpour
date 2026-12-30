@@ -18,14 +18,15 @@ use crate::tool;
 use crate::tools::library::skip_sexp_token;
 use crate::tools::sch_batch::escaped_text;
 use crate::tools::sch_components::malformed_schematic_error;
-use crate::tools::sch_connectivity::UnitNotation;
 use crate::tools::sch_hierarchy::{SavedHierarchyError, load_saved_hierarchy};
+use crate::tools::sch_project_text::unit_notation_of_project;
 use crate::tools::sch_shapes::{millimetres, new_item_anchor, num};
 use crate::tools::sch_texts::{commit_checked, number_tokens, only_child};
 use crate::tools::{
     ToolContext, ToolDef, get_path, invalid_arg, opt_bool_flag, opt_string, require_str,
 };
 use copperpour_sexp::schematic::{find_lib_symbol, symbol_instance};
+use copperpour_sexp::text_bounds::UnitNotation;
 use copperpour_sexp::writer::{
     apply_edits, as_written_into, direct_children_with_tag, find_direct_child_blocks, new_uuid,
 };
@@ -419,7 +420,7 @@ fn symbol_references(schematic: &Path) -> Result<References, CallToolResult> {
     owners
         .into_iter()
         .map(|owner| {
-            let notation = UnitNotation::of_project(&owner).unwrap_or_default();
+            let notation = unit_notation_of_project(&owner).unwrap_or_default();
             // A project's paths start at the uuid it gives each top-level
             // sheet, which the sheet's own `(uuid …)` need not be.
             let tops = owner
@@ -479,10 +480,10 @@ fn design_references(
                 let unit = record
                     .find_f64("unit")
                     .map_or(placed.unit, |unit| unit as u32);
-                references.push((
-                    format!("{path}/{uuid}"),
-                    notation.reference(lib, reference, unit),
-                ));
+                // A symbol whose unit suffix cannot be read is not linked.
+                if let Ok(reference) = notation.reference(lib, reference, unit) {
+                    references.push((format!("{path}/{uuid}"), reference));
+                }
             }
         }
     }

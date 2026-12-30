@@ -22,6 +22,7 @@
 //! intentionally absent from [`NetGraph`]: a bus is a bundle, not one electrical
 //! net.
 
+use super::sch_project_text::unit_notation_or_default;
 use copperpour_sexp::{
     SexpNode,
     geometry::{PinTransform, point_on_segment, points_coincident, round6},
@@ -30,6 +31,7 @@ use copperpour_sexp::{
         extract_junctions, extract_no_connects, extract_sheet_pins, extract_symbol_instances,
         extract_wires, find_lib_symbol, pin_endpoint, wire_end_needs_junction,
     },
+    text_bounds::UnitNotation,
 };
 use serde_json::json;
 use std::cell::OnceCell;
@@ -828,7 +830,7 @@ pub(crate) fn report_joined_pins(
         placed.clone(),
     );
     let mut graph = net_graph_for(tree, &wires, &labels);
-    let pin_nets = PinNetNames::build(tree, &mut graph, UnitNotation::for_schematic(sch_path));
+    let pin_nets = PinNetNames::build(tree, &mut graph, unit_notation_or_default(sch_path));
     for entry in entries {
         let Some((uuid, pins)) = placed.iter().find_map(|(instance, pins)| {
             let uuid = instance.uuid.as_deref()?;
@@ -1086,121 +1088,6 @@ fn snapshot_symbol_nets(
 
 // ─── Nets named after a pin ───────────────────────────────────────────────────
 
-/// How KiCad writes a unit after a reference, `U1A` or `U1.1`: the project's
-/// `schematic.subpart_id_separator` and `subpart_first_id`
-/// (`eeschema/schematic_settings.cpp`). KiCad's defaults, no separator and
-/// `A`, stand for a key the project leaves out or sets out of range, and for a
-/// sheet no project owns.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct UnitNotation {
-    separator: u32,
-    first_id: u32,
-}
-
-impl Default for UnitNotation {
-    fn default() -> Self {
-        UnitNotation {
-            separator: 0,
-            first_id: u32::from('A'),
-        }
-    }
-}
-
-impl UnitNotation {
-    /// The notation of the project that owns `schematic`, or the one all
-    /// projects sharing it agree on.
-    pub(crate) fn for_schematic(schematic: &std::path::Path) -> Self {
-        Self::project_notation(schematic).unwrap_or_default()
-    }
-
-    pub(crate) fn project_notation(schematic: &std::path::Path) -> Option<Self> {
-        let owners = crate::tools::resolve_schematic_owners(schematic).ok()?;
-        let mut notations = owners.iter().map(Self::of_project);
-        let first = notations.next()??;
-        notations.all(|other| other == Some(first)).then_some(first)
-    }
-
-    /// The notation of one project, or `None` when its file cannot be read.
-    pub(crate) fn of_project(owner: &crate::tools::SchematicOwnership) -> Option<Self> {
-        Self::from_project_source(&std::fs::read_to_string(&owner.project_file).ok()?)
-    }
-
-    /// The notation a project file's text gives, or `None` when it is not JSON.
-    pub(super) fn from_project_source(source: &str) -> Option<Self> {
-        let default = Self::default();
-        let project = serde_json::from_str::<serde_json::Value>(source).ok()?;
-        let setting = |key: &str, range: std::ops::RangeInclusive<u32>, fallback: u32| {
-            project["schematic"][key]
-                .as_u64()
-                .and_then(|value| u32::try_from(value).ok())
-                .filter(|value| range.contains(value))
-                .unwrap_or(fallback)
-        };
-        Some(UnitNotation {
-            separator: setting("subpart_id_separator", 0..=126, default.separator),
-            first_id: setting(
-                "subpart_first_id",
-                u32::from('1')..=u32::from('z'),
-                default.first_id,
-            ),
-        })
-    }
-
-    /// `SCH_SYMBOL::GetRef` with the unit: `reference`, and for library
-    /// symbol `lib` of several units, unit `unit`'s suffix.
-    pub(crate) fn reference(self, lib: &SexpNode, reference: &str, unit: u32) -> String {
-        use copperpour_sexp::schematic::parse_subsymbol_unit;
-        let units = lib.find_all("symbol");
-        let unit_count = units
-            .iter()
-            .filter_map(|unit| parse_subsymbol_unit(unit.get(1)?.as_str()?))
-            .max()
-            .unwrap_or(1);
-        if unit_count < 2 {
-            return reference.to_owned();
-        }
-        let display_name = units.iter().find_map(|named| {
-            (named.get(1)?.as_str().and_then(parse_subsymbol_unit)? == unit)
-                .then(|| named.find_str("unit_name"))
-                .flatten()
-        });
-        format!("{reference}{}", self.suffix(unit, display_name))
-    }
-
-    /// `SCH_SYMBOL::SubReference`: the library's display name for the unit
-    /// when it gives one, else `SCHEMATIC_SETTINGS::SubReference`.
-    fn suffix(self, unit: u32, display_name: Option<&str>) -> String {
-        let mut suffix = String::new();
-        if display_name.is_none() && unit < 1 {
-            return suffix;
-        }
-        if let Some(separator) = char::from_u32(self.separator).filter(|_| self.separator != 0) {
-            suffix.push(separator);
-        }
-        match display_name {
-            Some(name) => suffix.push_str(name),
-            None if (u32::from('0')..=u32::from('9')).contains(&self.first_id) => {
-                suffix.push_str(&unit.to_string());
-            }
-            None => {
-                // `LIB_SYMBOL::LetterSubReference`.
-                let mut letters = Vec::new();
-                let mut rest = unit;
-                loop {
-                    let digit = (rest - 1) % 26;
-                    letters.extend(char::from_u32(self.first_id + digit));
-                    rest = (rest - digit) / 26;
-                    if rest == 0 {
-                        break;
-                    }
-                }
-                suffix.extend(letters.iter().rev());
-            }
-        }
-        suffix
-    }
-}
-
 /// `CONNECTION_SUBGRAPH::PRIORITY` for the pins that reach [`PinNetNames`]:
 /// a pin of a symbol kept off the board, or whose library reference starts
 /// with `#`, names nothing while another pin can; a hidden `power_in` pin of an
@@ -1216,8 +1103,9 @@ struct PinDriver {
     priority: u8,
     /// The symbol's reference ends with `?`.
     unannotated: bool,
-    /// The reference with its unit, as a named pin's net carries it.
-    unit_reference: String,
+    /// The reference with its unit, as a named pin's net carries it, or `None`
+    /// when the library symbol's `(unit_name …)` cannot be read.
+    unit_reference: Option<String>,
     reference: String,
     name: String,
     number: String,
@@ -1235,10 +1123,12 @@ impl PinDriver {
     /// `SCH_PIN::GetDefaultNetName`. `no_connect` is a no-connect flag on the
     /// net, which makes it `unconnected-(…)` whatever reaches it.
     ///
-    /// An unannotated symbol's pin is `Err` with the name up to the hash of the
-    /// symbol's UUID KiCad writes next (`Net-(R?-1a2b3c4d-Pad1)`), which
-    /// `KIID::Hash` takes from the Boost KiCad was built with.
-    fn net_name(&self, no_connect: bool) -> Result<String, String> {
+    /// A name with a part this crate cannot tell is `Err` with whether it has a
+    /// `-Pad` and the text before that part. For an unannotated symbol's pin
+    /// that is the hash of the symbol's UUID (`Net-(R?-1a2b3c4d-Pad1)`), which
+    /// `KIID::Hash` takes from the Boost KiCad was built with. For a named pin
+    /// it is a unit suffix that cannot be read.
+    fn net_name(&self, no_connect: bool) -> Result<String, (bool, String)> {
         use super::sch_label_rename::stored_name;
         if self.priority == GLOBAL_POWER_PIN_PRIORITY {
             return Ok(stored_name(&self.name));
@@ -1254,16 +1144,20 @@ impl PinDriver {
         if self.unannotated {
             net.push_str(&self.reference);
             net.push('-');
-            return Err(net);
+            return Err((true, net));
         }
         if !self.name.is_empty() && self.name != self.number {
-            net.push_str(&self.unit_reference);
-            net.push('-');
-            net.push_str(&stored_name(&self.name));
+            let mut pin = format!("-{}", stored_name(&self.name));
             if no_connect || has_multiple {
-                net.push_str("-Pad");
-                net.push_str(&stored_name(&self.pad));
+                pin.push_str("-Pad");
+                pin.push_str(&stored_name(&self.pad));
             }
+            let Some(unit_reference) = &self.unit_reference else {
+                net.push_str(&self.reference);
+                return Err((pin.contains("-Pad"), net));
+            };
+            net.push_str(unit_reference);
+            net.push_str(&pin);
         } else {
             net.push_str(&self.reference);
             net.push_str("-Pad");
@@ -1280,7 +1174,8 @@ impl PinDriver {
 /// `Net-(U1-VIN)`. A net reaching one such pin is KiCad's `unconnected-(…)`
 /// and is left unnamed here, so a pin with no name is a pin on no other. A net
 /// KiCad names after a pin of an unannotated symbol is left unnamed too: its
-/// name carries a hash this crate does not compute.
+/// name carries a hash this crate does not compute. So is one that a pin of a
+/// unit whose `(unit_name …)` cannot be read could name.
 ///
 /// A net whose name comes from a sheet pin is the sheet below's to name, and
 /// is left unnamed. Pins a symbol joins inside itself (jumper groups) stay on
@@ -1374,7 +1269,9 @@ impl PinNetNames {
             };
             let off_board = node.find_str("on_board") == Some("no");
             let lib_reference = lib.property_value("Reference").unwrap_or_default();
-            let unit_reference = notation.reference(lib, &instance.reference, instance.unit);
+            let unit_reference = notation
+                .reference(lib, &instance.reference, instance.unit)
+                .ok();
             let unannotated = instance.reference.is_empty() || instance.reference.ends_with('?');
             let pins: Vec<_> = pins_for_symbol(i, node, lib, instance.unit)
                 .into_iter()
@@ -1462,13 +1359,12 @@ impl PinNetNames {
                     return None;
                 }
                 let no_connect = weak_single_pin || no_connect_roots.contains(&root);
-                // A name up to its hash, which every one follows with `-Pad`,
-                // sorts as the whole name does against any name that does not
-                // begin with it, and before one that does: that net, which
-                // only a reference like `R?-1` can make, stays unnamed too.
-                let rank = |name: &Result<String, String>| match name {
+                // A name known only in part sorts as the whole name does
+                // against any name that does not begin with that part, and
+                // before one that does: that net stays unnamed too.
+                let rank = |name: &Result<String, (bool, String)>| match name {
                     Ok(name) => (name.contains("-Pad"), name.clone()),
-                    Err(head) => (true, head.clone()),
+                    Err(part) => part.clone(),
                 };
                 drivers
                     .iter()

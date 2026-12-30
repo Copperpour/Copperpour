@@ -251,6 +251,29 @@ async fn tables_are_listed_as_written_and_as_shown() {
     );
 }
 
+/// U1B's reference with each `(unit_name …)` record in its library unit. A
+/// symbol whose record cannot be read keeps its KIID.
+#[tokio::test]
+async fn a_unit_is_shown_by_its_last_display_name() {
+    for (records, shown) in [
+        ("(unit_name \"Left\") (unit_name \"Right\")", "U1Right"),
+        ("(unit_name \"\")", "U1B"),
+        ("(unit_name \"A\" \"B\")", &kiid(U1B)),
+    ] {
+        let unit = "(symbol \"LM358_2_1\"\n";
+        let source = fixture(SHEET);
+        let named = source.replacen(unit, &format!("{unit}{records}\n"), 1);
+        assert_ne!(named, source, "fixture insertion point changed");
+        let (_dir, path) = sheet_with(&named);
+        let reply = listed(&path).await;
+        assert_eq!(
+            table_of(&reply, PROBES)["display_rows"][2][1],
+            format!("${{{shown}:VALUE}}"),
+            "{records}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_table_whose_sizes_and_cells_disagree_is_refused() {
     let source = fixture(SHEET);

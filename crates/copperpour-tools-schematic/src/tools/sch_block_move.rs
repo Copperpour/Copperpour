@@ -7,8 +7,8 @@
 //! and named nets must stay unchanged.
 
 use crate::tools::sch_connectivity::{
-    COINCIDENT_TOLERANCE, NetGraph, NetRoot, PinNetNames, UnitNotation, net_graph_for,
-    saved_net_labels, snapshot_net_graph,
+    COINCIDENT_TOLERANCE, NetGraph, NetRoot, PinNetNames, net_graph_for, saved_net_labels,
+    snapshot_net_graph,
 };
 use crate::tools::sch_wiring::NoConnectCarry;
 use copperpour_schematic_editor as cse;
@@ -17,6 +17,7 @@ use copperpour_schematic_editor::types::{fmt_f64, translate_field_ats};
 use copperpour_sexp::SexpNode;
 use copperpour_sexp::geometry::points_coincident;
 use copperpour_sexp::schematic::{extract_buses, extract_wires, parse_at, pin_endpoint};
+use copperpour_sexp::text_bounds::UnitNotation;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The selection box, edges included, as `within_rectangle` reads it.

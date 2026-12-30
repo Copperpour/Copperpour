@@ -11,9 +11,10 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::sch_components::{component_not_found_error, malformed_schematic_error};
 use crate::tools::sch_connectivity::{
-    ConnectivityIndex, PinNetNames, UnitNotation, label_roots, net_graph_for, saved_net_labels,
-    schematic_mm, schematic_point, schematic_point_on_wire,
+    ConnectivityIndex, PinNetNames, label_roots, net_graph_for, saved_net_labels, schematic_mm,
+    schematic_point, schematic_point_on_wire,
 };
+use crate::tools::sch_project_text::unit_notation_or_default;
 use crate::tools::{
     PlacedPins, ToolContext, ToolDef, UNRESOLVED_PIN_GEOMETRY, get_path, invalid_arg,
     is_power_symbol_reference, opt_f64, opt_positive_f64, placed_pins_or_unresolved, require_f64,
@@ -581,7 +582,7 @@ async fn handle_get_pin_connections(
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
     let mut g = net_graph_for(&tree, &wires, &labels);
-    let pin_nets = PinNetNames::build(&tree, &mut g, UnitNotation::for_schematic(&sch_path));
+    let pin_nets = PinNetNames::build(&tree, &mut g, unit_notation_or_default(&sch_path));
     let (x, y) = g.pin_position(&pin.pin, pin.t);
     let net = pin_nets.net_of_pin(&mut g, &pin.pin, x, y);
     Ok(CallToolResult::json(
@@ -628,7 +629,7 @@ async fn handle_get_component_nets(
         }
     };
     let mut g = net_graph_for(&tree, &wires, &labels);
-    let pin_nets = PinNetNames::build(&tree, &mut g, UnitNotation::for_schematic(&sch_path));
+    let pin_nets = PinNetNames::build(&tree, &mut g, unit_notation_or_default(&sch_path));
     let pins: Vec<serde_json::Value> = placed
         .into_iter()
         .filter(|(instance, _)| instance.reference == reference)
@@ -4363,48 +4364,88 @@ mod pin_net_name_tests {
     }
 
     /// The project's unit notation, here `.` and `1`, as KiCad's Preferences
-    /// write it; no Copperpour tool sets it, so the project file is written
-    /// here.
+    /// write it, and as fractions, which KiCad 10.0.9 cuts to the same; no
+    /// Copperpour tool sets it, so the project file is written here.
     #[tokio::test]
     async fn a_unit_is_written_in_the_projects_notation() {
-        let dir = tempfile::tempdir().unwrap();
-        let sch = dir.path().join("pin_net_names_kicad10.kicad_sch");
-        std::fs::write(&sch, SCH).unwrap();
-        std::fs::write(
-            dir.path().join("pin_net_names_sub_kicad10.kicad_sch"),
-            CHILD,
-        )
-        .unwrap();
-        let project = json!({
-            "meta": { "filename": "pin_net_names_kicad10.kicad_pro", "version": 1 },
-            "schematic": { "subpart_id_separator": 46, "subpart_first_id": 49 }
-        });
-        std::fs::write(
-            dir.path().join("pin_net_names_kicad10.kicad_pro"),
-            project.to_string(),
-        )
-        .unwrap();
+        for (separator, first_id) in [(json!(46), json!(49)), (json!(46.9), json!(49.9))] {
+            let dir = tempfile::tempdir().unwrap();
+            let sch = dir.path().join("pin_net_names_kicad10.kicad_sch");
+            std::fs::write(&sch, SCH).unwrap();
+            std::fs::write(
+                dir.path().join("pin_net_names_sub_kicad10.kicad_sch"),
+                CHILD,
+            )
+            .unwrap();
+            let project = json!({
+                "meta": { "filename": "pin_net_names_kicad10.kicad_pro", "version": 1 },
+                "schematic": {
+                    "subpart_id_separator": separator, "subpart_first_id": first_id
+                }
+            });
+            std::fs::write(
+                dir.path().join("pin_net_names_kicad10.kicad_pro"),
+                project.to_string(),
+            )
+            .unwrap();
 
-        let body = call_at(
-            &sch,
-            "get_pin_net_name",
-            json!({ "reference": "R4", "pin_number": "1" }),
-        )
-        .await;
-        assert_eq!(body["net"], "Net-(U2.1-+)", "{body}");
+            let body = call_at(
+                &sch,
+                "get_pin_net_name",
+                json!({ "reference": "R4", "pin_number": "1" }),
+            )
+            .await;
+            assert_eq!(body["net"], "Net-(U2.1-+)", "{separator}: {body}");
+        }
     }
 
     /// A unit's display name, which KiCad's symbol editor writes as
-    /// `(unit_name …)` and no Copperpour tool does, so it is written here.
+    /// `(unit_name …)` and no Copperpour tool does, so it is written here. The
+    /// names are KiCad 10.0.9's. It cannot load the last record, and writes the
+    /// unquoted one before it back quoted.
     #[tokio::test]
     async fn a_unit_with_a_display_name_is_written_by_it() {
-        let named = SCH.replacen(
-            "\t\t\t(symbol \"LM358_1_1\"\n",
-            "\t\t\t(symbol \"LM358_1_1\"\n\t\t\t\t(unit_name \"OPA\")\n",
-            1,
-        );
+        for (records, expected) in [
+            (&["(unit_name \"OPA\")"][..], Some("Net-(U2OPA-+)")),
+            (&["(unit_name \"\")"], Some("Net-(U2A-+)")),
+            (
+                &["(unit_name \"First\")", "(unit_name \"Second\")"],
+                Some("Net-(U2Second-+)"),
+            ),
+            (
+                &["(unit_name \"First\")", "(unit_name \"\")"],
+                Some("Net-(U2A-+)"),
+            ),
+            // The unit's pin outranks R4's whatever its suffix is, so the net does
+            // not fall back to `Net-(R4-Pad1)`.
+            (&["(unit_name OPA)"], None),
+            (&["(unit_name \"A\" \"B\")"], None),
+        ] {
+            let unit = "\t\t\t(symbol \"LM358_1_1\"\n";
+            let named = SCH.replacen(unit, &format!("{unit}{}\n", records.join("\n")), 1);
+            assert_ne!(named, SCH, "fixture insertion point changed");
+            assert_eq!(
+                net(&named, "R4.1").await.as_deref(),
+                expected,
+                "{records:?}"
+            );
+        }
+    }
+
+    /// `Net-(R4-A)` sorts before `Net-(U2` whatever the unit's suffix is, as
+    /// KiCad 10.0.9 names the net with this `unit_name` cut to `"A"`.
+    #[tokio::test]
+    async fn an_unreadable_unit_suffix_hides_no_name_that_sorts_before_it() {
+        let unit = "\t\t\t(symbol \"LM358_1_1\"\n";
+        let named = SCH.replacen(unit, &format!("{unit}(unit_name \"A\" \"B\")\n"), 1);
         assert_ne!(named, SCH, "fixture insertion point changed");
-        assert_eq!(net(&named, "R4.1").await.as_deref(), Some("Net-(U2OPA-+)"));
+        let from = named.find("(symbol \"R_1_1\"").unwrap();
+        let (head, resistor) = named.split_at(from);
+        let named = format!(
+            "{head}{}",
+            resistor.replacen("(name \"\"", "(name \"A\"", 1)
+        );
+        assert_eq!(net(&named, "R4.1").await.as_deref(), Some("Net-(R4-A)"));
     }
 
     /// A file older than KiCad 10's format reads a pin named `~` as unnamed.

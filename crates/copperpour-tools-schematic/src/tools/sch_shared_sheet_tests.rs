@@ -554,7 +554,8 @@ async fn a_table_links_only_symbols_every_project_has() {
 
 #[test]
 fn a_unit_notation_holds_when_the_projects_agree() {
-    use crate::tools::sch_connectivity::UnitNotation;
+    use crate::tools::sch_project_text::agreed_unit_notation;
+    use copperpour_sexp::text_bounds::UnitNotation;
     let (directory, sheet) = projects();
     let set = |project: &str, separator: u32| {
         let path = directory.path().join(format!("{project}.kicad_pro"));
@@ -565,7 +566,7 @@ fn a_unit_notation_holds_when_the_projects_agree() {
     };
     set("alpha", 46);
     set("beta", 46);
-    assert!(UnitNotation::project_notation(&sheet).is_some_and(|n| n != UnitNotation::default()));
+    assert!(agreed_unit_notation(&sheet).is_some_and(|n| n != UnitNotation::default()));
     set("beta", 45);
-    assert!(UnitNotation::project_notation(&sheet).is_none());
+    assert!(agreed_unit_notation(&sheet).is_none());
 }

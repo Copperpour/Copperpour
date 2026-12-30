@@ -1,6 +1,8 @@
 //! The text settings a saved sheet takes from its owning project.
 
-use super::{SchematicOwnership, canonical_or_raw, resolve_schematic_ownership};
+use super::{
+    SchematicOwnership, canonical_or_raw, resolve_schematic_owners, resolve_schematic_ownership,
+};
 use copperpour_sexp::{
     text_bounds::{LabelRatios, UnitNotation},
     writer::read_consistent,
@@ -108,4 +110,31 @@ pub(super) fn unit_notation(project: &ProjectSettings) -> UnitNotation {
         setting("subpart_id_separator", default.separator),
         setting("subpart_first_id", default.first_id),
     )
+}
+
+/// The notation a project file's text gives, or `None` when it is not a JSON
+/// object.
+pub(super) fn unit_notation_from_source(source: &str) -> Option<UnitNotation> {
+    serde_json::from_str(source)
+        .ok()
+        .map(|project| unit_notation(&project))
+}
+
+/// The notation of one project, or `None` when its file cannot be read.
+pub(super) fn unit_notation_of_project(owner: &SchematicOwnership) -> Option<UnitNotation> {
+    unit_notation_from_source(&std::fs::read_to_string(&owner.project_file).ok()?)
+}
+
+/// The notation of the project that owns `schematic`, or the one all projects
+/// sharing it agree on.
+pub(super) fn agreed_unit_notation(schematic: &Path) -> Option<UnitNotation> {
+    let owners = resolve_schematic_owners(schematic).ok()?;
+    let mut notations = owners.iter().map(unit_notation_of_project);
+    let first = notations.next()??;
+    notations.all(|other| other == Some(first)).then_some(first)
+}
+
+/// [`agreed_unit_notation`], or KiCad's defaults.
+pub(super) fn unit_notation_or_default(schematic: &Path) -> UnitNotation {
+    agreed_unit_notation(schematic).unwrap_or_default()
 }

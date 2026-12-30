@@ -87,11 +87,21 @@ KiCad 10.0.6 differs in the two `R?` rows, its unannotated pins driving no net
 `unconnected-(R13-Pad2)`, R?.2 and TP1.1 `unconnected-(TP1-Pad1)`. KiCad
 `10.0.8~ubuntu24.04.1` writes *hash* as `dc34389b`.
 
-Two copies of the fixture, not committed, give the two unit notations no
-Copperpour tool writes. With the project file setting
-`"subpart_id_separator": 46` and `"subpart_first_id": 49`, R4.1's net is
-`Net-(U2.1-+)`. With `(unit_name "OPA")` added to the `LM358_1_1` unit, it is
-`Net-(U2OPA-+)`.
+Copies of the fixture, not committed, give the unit notations no Copperpour
+tool writes. This is KiCad 10.0.9's name for R4.1's net with each setting in the
+project file, or each record added to the `LM358_1_1` unit:
+
+| Input | Net |
+|---|---|
+| `"subpart_id_separator": 46`, `"subpart_first_id": 49` | `Net-(U2.1-+)` |
+| `"subpart_id_separator": 46.9`, `"subpart_first_id": 49.9` | `Net-(U2.1-+)` |
+| `(unit_name "OPA")` | `Net-(U2OPA-+)` |
+| `(unit_name "")` | `Net-(U2A-+)` |
+| `(unit_name "First")`, then `(unit_name "Second")` | `Net-(U2Second-+)` |
+| `(unit_name "First")`, then `(unit_name "")` | `Net-(U2A-+)` |
+| `(unit_name "A")`, and pin 1 of `Device:R` named `A` | `Net-(R4-A)` |
+| `(unit_name OPA)`, unquoted | `Net-(U2OPA-+)`; the tools answer `null` |
+| `(unit_name "A" "B")` | KiCad fails to load the schematic |
 
 ## ERC
 

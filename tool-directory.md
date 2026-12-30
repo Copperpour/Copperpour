@@ -794,6 +794,7 @@ If every pair fails, the call is refused as `plan_blocked` with one reason per p
 #### `add_schematic_table`
 Add a table as KiCad's Place > Add Table draws one: `x`, `y`, `column_widths`, `rows` of cell texts and an optional `row_height`, with the border, header line and row and column separators on unless turned off.
 A cross-reference such as `${TP4:VALUE}` to a symbol of the design is stored in KiCad's KIID form.
+One to a unit whose `(unit_name ...)` cannot be read stays as typed.
 On a sheet several projects in one folder share, that needs every project to resolve it to the same symbol; otherwise it stays as typed.
 Refused on a stale `revision`, if given, or while KiCad holds the sheet or an owning project's root open; reports the table read back.
 
