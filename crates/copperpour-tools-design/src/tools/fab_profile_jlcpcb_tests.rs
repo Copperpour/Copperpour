@@ -910,8 +910,9 @@ fn zero_margins_are_read_as_kicad_resaves_them() {
 
 #[test]
 fn custom_rules_that_set_the_expansion_are_not_passed_over() {
+    let board = dru_rules::RulesBoard::of(&parse_sexp(BOARD).unwrap());
     let counts = |rules: &str| -> usize {
-        let read = mask_rules_not_measured(Some(Ok(rules.to_string())));
+        let read = mask_rules_not_measured(Some(Ok(rules.to_string())), &board);
         read.0.values().map(|(count, _)| count).sum()
     };
     let rule = "(version 1)\n(rule open (constraint solder_mask_expansion (opt 0.06mm)))\n";
@@ -925,9 +926,26 @@ fn custom_rules_that_set_the_expansion_are_not_passed_over() {
         counts("(version 1)\n(rule c (constraint clearance (min 0.2mm)))\n"),
         0
     );
+    // A layer clause may use the board's own name for the layer.
+    let named = "(version 1)\n(rule c (layer \"Mask side\") (constraint clearance (min 0.2mm)))\n";
+    assert_eq!(counts(named), 1);
+    let renamed = BOARD.replacen(
+        "(0 \"F.Cu\" signal)",
+        "(0 \"F.Cu\" signal \"Mask side\")",
+        1,
+    );
+    assert_ne!(renamed, BOARD);
+    let renamed = dru_rules::RulesBoard::of(&parse_sexp(&renamed).unwrap());
+    let read = mask_rules_not_measured(Some(Ok(named.to_string())), &renamed);
+    assert!(read.0.is_empty());
+    // KiCad 10 drops a file with a net chain constraint, and may open this board.
+    assert_eq!(
+        counts("(version 1)\n(rule c (constraint net_chain_length (max 50mm)))\n"),
+        1
+    );
     assert_eq!(counts("(version 1)\n# solder_mask_expansion\n"), 0);
-    assert!(mask_rules_not_measured(None).0.is_empty());
-    let unread = mask_rules_not_measured(Some(Err("denied".to_string())));
+    assert!(mask_rules_not_measured(None, &board).0.is_empty());
+    let unread = mask_rules_not_measured(Some(Err("denied".to_string())), &board);
     assert_eq!(unread.0.len(), 1);
 }
 
@@ -945,7 +963,7 @@ async fn a_board_whose_rules_set_the_expansion_is_served_as_incomplete() {
         "(version 1)\n(rule open (constraint solder_mask_expansion (opt 0.06mm)))\n",
     )
     .unwrap();
-    let (error, ruled) = audit(arguments).await;
+    let (error, ruled) = audit(arguments.clone()).await;
     assert!(!error, "{ruled}");
     assert_eq!(ruled["profile"]["complete"], false);
     assert_eq!(ruled["sources"]["custom_rules"], "custom_rules_file");
@@ -953,6 +971,23 @@ async fn a_board_whose_rules_set_the_expansion_is_served_as_incomplete() {
     let mask = summary(&ruled["profile"], "solder_mask_bridge");
     assert_eq!(mask["status"], "partial");
     assert_eq!(mask["not_measured"][0]["examples"][0], "open");
+
+    // KiCad 10, which may open this board, drops a file with a net chain rule.
+    std::fs::write(
+        board.with_extension("kicad_dru"),
+        "(version 1)\n(rule chain (constraint stub_length (max 1mm)))\n",
+    )
+    .unwrap();
+    let (error, dropped) = audit(arguments).await;
+    assert!(!error, "{dropped}");
+    let mask = summary(&dropped["profile"], "solder_mask_bridge");
+    assert!(
+        mask["not_measured"][0]["examples"][0]
+            .as_str()
+            .unwrap()
+            .contains("'stub_length' is a KiCad 11 constraint"),
+        "{mask}"
+    );
 }
 
 #[tokio::test]

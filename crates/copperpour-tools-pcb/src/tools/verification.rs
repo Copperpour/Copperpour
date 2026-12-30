@@ -334,7 +334,8 @@ pub(super) fn design_rule_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef
              rule check reports any fault in the resulting file (plan_blocked; kicad-cli is not \
              run, so text variables are refused and runtime property names are not checked), or if \
              an existing .kicad_pcb cannot be read or parsed for layer names. A line_width \
-             constraint, which KiCad 11 reads and KiCad 10 does not, is no fault.",
+             constraint, which KiCad 11 reads and KiCad 10 does not, is no fault; a net chain \
+             constraint is one if the board exists and KiCad 11 did not save it.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2251,11 +2252,11 @@ async fn handle_set_layer_constraints(
     }
 
     if !changed.is_empty() {
-        let user_layers = match crate::tools::board_user_layers(&board)? {
-            Ok(layers) => layers,
+        let rules_board = match crate::tools::rules_board(&board)? {
+            Ok(rules_board) => rules_board,
             Err(refusal) => return Ok(refusal),
         };
-        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&content, &user_layers);
+        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&content, &rules_board);
         if let Some(refusal) = super::custom_rules::rules_fault_refusal(
             "set_layer_constraints",
             &rules_path,
@@ -3032,7 +3033,10 @@ mod tests {
         assert!(!result.is_error, "{}", text_of(&result));
 
         let after_clearance = tokio::fs::read_to_string(&rules_path).await.unwrap();
-        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&after_clearance, &[]);
+        let checked = copperpour_tool_api::tools::dru_rules::check_rules(
+            &after_clearance,
+            &Default::default(),
+        );
         assert!(checked.faults.is_empty(), "{:?}", checked.faults);
         let names: Vec<&str> = checked.rules.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
@@ -3060,7 +3064,8 @@ mod tests {
         assert!(!result.is_error, "{}", text_of(&result));
 
         let after_width = tokio::fs::read_to_string(&rules_path).await.unwrap();
-        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&after_width, &[]);
+        let checked =
+            copperpour_tool_api::tools::dru_rules::check_rules(&after_width, &Default::default());
         assert!(checked.faults.is_empty(), "{:?}", checked.faults);
         let names: Vec<&str> = checked.rules.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
@@ -3092,7 +3097,8 @@ mod tests {
         assert!(!result.is_error, "{}", text_of(&result));
 
         let after_both = tokio::fs::read_to_string(&rules_path).await.unwrap();
-        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&after_both, &[]);
+        let checked =
+            copperpour_tool_api::tools::dru_rules::check_rules(&after_both, &Default::default());
         assert!(checked.faults.is_empty(), "{:?}", checked.faults);
         let names: Vec<&str> = checked.rules.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
@@ -3156,7 +3162,8 @@ mod tests {
         assert!(!result.is_error, "{}", text_of(&result));
 
         let updated = tokio::fs::read_to_string(&rules_path).await.unwrap();
-        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&updated, &[]);
+        let checked =
+            copperpour_tool_api::tools::dru_rules::check_rules(&updated, &Default::default());
         assert!(checked.faults.is_empty(), "{:?}", checked.faults);
         let names: Vec<&str> = checked.rules.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
@@ -3229,7 +3236,8 @@ mod tests {
         assert!(!result.is_error, "{}", text_of(&result));
 
         let updated = tokio::fs::read_to_string(&rules_path).await.unwrap();
-        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&updated, &[]);
+        let checked =
+            copperpour_tool_api::tools::dru_rules::check_rules(&updated, &Default::default());
         assert!(checked.faults.is_empty(), "{:?}\n{updated}", checked.faults);
         let names: Vec<&str> = checked.rules.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
@@ -3381,7 +3389,8 @@ mod tests {
                     .count();
                 assert_eq!(bare_lf, 0, "{label}: {written:?}");
             }
-            let checked = copperpour_tool_api::tools::dru_rules::check_rules(&written, &[]);
+            let checked =
+                copperpour_tool_api::tools::dru_rules::check_rules(&written, &Default::default());
             assert!(
                 checked.faults.is_empty(),
                 "{label}: {:?}\n{written}",
@@ -3460,6 +3469,45 @@ mod tests {
                 initial.as_bytes(),
                 "{label}: rules file changed"
             );
+        }
+    }
+
+    /// A net chain rule already in the file holds up the write beside a KiCad
+    /// 10 board, whose rules file it disables, and not beside a KiCad 11 one.
+    #[tokio::test]
+    async fn set_layer_constraints_reads_net_chain_rules_by_the_board_format() {
+        let rules = "(version 1)\n\n(rule \"chain\"\n  (constraint stub_length (max 1mm)))\n";
+        for (fixture, refused) in [
+            (Some("specctra_two_resistors.kicad_pcb"), true),
+            (Some("net_chains_kicad11.kicad_pcb"), false),
+            (None, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = dir.path().join("board.kicad_pcb");
+            if let Some(fixture) = fixture {
+                std::fs::copy(
+                    copperpour_tool_api::test_support::core_fixture(fixture),
+                    &board,
+                )
+                .unwrap();
+            }
+            let rules_path = dir.path().join("board.kicad_dru");
+            std::fs::write(&rules_path, rules).unwrap();
+            let result = handle_set_layer_constraints(
+                &json!({ "board": board, "layer": "F.Cu", "min_clearance": 0.4 }),
+                &test_ctx(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                result.is_error,
+                refused,
+                "{fixture:?}: {}",
+                text_of(&result)
+            );
+            let after = std::fs::read_to_string(&rules_path).unwrap();
+            assert_eq!(after == rules, refused, "{fixture:?}: {after}");
+            assert!(after.starts_with(rules.trim_end()), "{fixture:?}: {after}");
         }
     }
 

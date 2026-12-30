@@ -894,7 +894,10 @@ async fn handle_audit_manufacturing(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => Some(Err(error.to_string())),
         };
-        let mask_rules = super::fab_profile_jlcpcb::mask_rules_not_measured(rules);
+        let mask_rules = super::fab_profile_jlcpcb::mask_rules_not_measured(
+            rules,
+            &super::dru_rules::RulesBoard::of(&tree),
+        );
         match super::fab_profile_jlcpcb::run(&tree, mask_color, mask_rules) {
             Ok(mut result) => {
                 if let Some(Value::Array(found)) = result.get_mut("findings").map(Value::take) {

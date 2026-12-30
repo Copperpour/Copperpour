@@ -2252,11 +2252,12 @@ pub fn read_optional_file_or_refusal(
     )
 }
 
-/// The names `board` gives its layers besides the canonical ones, which a
-/// custom rule's layer clause may name too; none when the board is absent.
-pub fn board_user_layers(
+/// What the check of a custom rules file needs from `board`: the names it
+/// gives its layers, which a layer clause may use, and its format. The default,
+/// which knows neither, when the board is absent.
+pub fn rules_board(
     board: &std::path::Path,
-) -> anyhow::Result<Result<Vec<String>, CallToolResult>> {
+) -> anyhow::Result<Result<dru_rules::RulesBoard, CallToolResult>> {
     if board.is_dir() {
         return Ok(Err(invalid_arg(
             "board",
@@ -2268,7 +2269,7 @@ pub fn board_user_layers(
     }
     let text = match read_optional_file_or_refusal(board, "Cannot read board file")? {
         Ok(Some(text)) => text,
-        Ok(None) => return Ok(Ok(Vec::new())),
+        Ok(None) => return Ok(Ok(dru_rules::RulesBoard::default())),
         Err(refusal) => return Ok(Err(refusal)),
     };
     let tree = match copperpour_sexp::parse_sexp(&text) {
@@ -2281,10 +2282,7 @@ pub fn board_user_layers(
             )));
         }
     };
-    Ok(Ok(copperpour_sexp::layers::layers(&tree)
-        .into_iter()
-        .filter_map(|layer| layer.user_name)
-        .collect()))
+    Ok(Ok(dru_rules::RulesBoard::of(&tree)))
 }
 
 pub fn classify_staged_optional_file_read(

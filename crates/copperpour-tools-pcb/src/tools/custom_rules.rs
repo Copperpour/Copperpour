@@ -28,6 +28,7 @@ use crate::tools::{
     mutation_outcome_uncertain, opt_str, require_str, write_if_unchanged,
 };
 use anyhow::Context;
+use copperpour_sexp::layers::{self, Layer};
 #[cfg(test)]
 use copperpour_sexp::parser::MAX_NESTING_DEPTH;
 use copperpour_sexp::writer::{read_consistent, with_line_ending};
@@ -36,8 +37,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The constraint types a caller may write: those whose values are min, opt
-/// and max, the two that take none (`VALUELESS_TYPES`), and `disallow`, which
-/// takes item types (`DISALLOW_ITEMS`). Lengths are written in mm;
+/// and max, the two that take none (`VALUELESS_TYPES`), `disallow`, which
+/// takes item types (`DISALLOW_ITEMS`), and `return_path`, which takes a
+/// reference layer and net. Lengths are written in mm;
 /// `track_angle` and `via_count` are among KiCad's unitless types.
 const CALLER_TYPES: &[&str] = &[
     "annular_width",
@@ -55,13 +57,16 @@ const CALLER_TYPES: &[&str] = &[
     "hole_to_hole",
     "length",
     "line_width",
+    "net_chain_length",
     "physical_clearance",
     "physical_hole_clearance",
+    "return_path",
     "silk_clearance",
     "skew",
     "solder_mask_expansion",
     "solder_mask_sliver",
     "solder_paste_abs_margin",
+    "stub_length",
     "text_height",
     "text_thickness",
     "thermal_relief_gap",
@@ -78,6 +83,11 @@ const CALLER_TYPES: &[&str] = &[
 /// rule's severity (`pcbnew/drc/drc_test_provider_solder_mask.cpp`,
 /// `pcbnew/drc/drc_test_provider_connectivity.cpp`).
 const VALUELESS_TYPES: &[&str] = &["bridged_mask", "via_dangling"];
+
+/// The net chain types that take lengths. KiCad's DRC skips one with neither
+/// min nor max without a word
+/// (`pcbnew/drc/drc_test_provider_matched_length.cpp`).
+const NET_CHAIN_LENGTHS: &[&str] = &["net_chain_length", "stub_length"];
 
 use copperpour_tool_api::tools::dru_rules::{DISALLOW_ITEMS, SEVERITIES, UNITLESS_TYPES};
 
@@ -116,7 +126,7 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "set_custom_rule",
         "Add or replace one named rule in the board's sibling .kicad_dru custom rules file: \
-         its constraints and their min, opt and max values, and an optional condition, layer and \
+         its constraints and their values, and an optional condition, layer and \
          severity. A rule of the same name is replaced where it stands; a new one goes last, \
          where KiCad gives it precedence over every earlier rule that matches the same items. \
          The rest of the file is left as written. kicad-cli drops a rules file it cannot \
@@ -124,7 +134,8 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          kicad-cli on a copy of the board; a fault, or kicad-cli not loading it, refuses the \
          write. A line_width constraint, which KiCad 11 reads and KiCad 10 does not, is no \
          fault in that first check, though KiCad 10's kicad-cli still refuses it on a board \
-         with items. On a board with no item yet kicad-cli has nothing to test, so the first \
+         with items. A net chain constraint, KiCad 11's too, is a fault unless KiCad 11 saved \
+         the board. On a board with no item yet kicad-cli has nothing to test, so the first \
          check alone decides, and the reply names the property names it left unchecked.",
         json!({
             "type": "object",
@@ -134,7 +145,7 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 "constraints": {
                     "type": "array",
                     "minItems": 1,
-                    "description": "The rule's constraints. Values are in mm, except track_angle in degrees and via_count as a count. bridged_mask and via_dangling take no value, and one given a value is refused: KiCad's DRC reads only the rule's severity. disallow takes no value but items, the item types it disallows; items on any other type is refused. line_width is KiCad 11's name for text_thickness, which on KiCad 11 also checks graphics; the rule is written as text_thickness, which KiCad 10 and 11 both read. zone_connection, min_resolved_spokes and assertion take other arguments, and solder_paste_rel_margin is not a length, so this tool does not write them",
+                    "description": "The rule's constraints. Values are in mm, except track_angle in degrees and via_count as a count. bridged_mask and via_dangling take no value, and one given a value is refused: KiCad's DRC reads only the rule's severity. disallow takes no value but items, the item types it disallows; items on any other type is refused. net_chain_length, stub_length and return_path check KiCad 11 net chains, and are refused while the board is saved in a format older than net chains, because KiCad 10 drops a rules file that has one: net_chain_length limits the length of a whole chain, stub_length that of its branches, and each needs min or max; return_path, which takes no value but reference_layer and an optional reference_net, wants zones on that layer along the chain. line_width is KiCad 11's name for text_thickness, which on KiCad 11 also checks graphics; the rule is written as text_thickness, which KiCad 10 and 11 both read. zone_connection, min_resolved_spokes and assertion take other arguments, and solder_paste_rel_margin is not a length, so this tool does not write them",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -146,7 +157,9 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                                 "type": "array",
                                 "minItems": 1,
                                 "items": { "type": "string", "enum": DISALLOW_ITEMS }
-                            }
+                            },
+                            "reference_layer": { "type": "string", "description": "return_path only, and required there: the copper layer, as the board names it, whose zones must cover the chain's tracks" },
+                            "reference_net": { "type": "string", "minLength": 1, "description": "return_path only: count only zones of this net. KiCad matches * and ? as wildcards. Without it any zone on the layer counts" }
                         },
                         "required": ["type"],
                         "additionalProperties": false
@@ -173,8 +186,9 @@ pub(super) fn delete_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          checked as KiCad 10 reads it, then loaded by kicad-cli on a copy of the board; a \
          fault, or kicad-cli not loading it, refuses the delete. A line_width constraint, \
          which KiCad 11 reads and KiCad 10 does not, is no fault in that first check, though \
-         KiCad 10's kicad-cli still refuses it on a board with items. On a board with no item \
-         yet the first check alone decides. A name no rule has, or one two rules have, is \
+         KiCad 10's kicad-cli still refuses it on a board with items. A net chain constraint is \
+         a fault unless KiCad 11 saved the board. On a board with no item yet the first check \
+         alone decides. A name no rule has, or one two rules have, is \
          refused.",
         json!({
             "type": "object",
@@ -198,7 +212,8 @@ pub(super) fn list_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          of the file finds. A fault the check cannot read past, such as a rule never closed, \
          hides the rules after it; a string left open, or a text variable, which KiCad expands \
          from the board and the check does not, hides them all. A line_width \
-         constraint, which KiCad 11 reads and KiCad 10 does not, is no fault. A rule with no \
+         constraint, which KiCad 11 reads and KiCad 10 does not, is no fault; a net chain \
+         constraint is one unless KiCad 11 saved the board. A rule with no \
          name is not listed. kicad-cli is not run, so property names come back unchecked. A board with no \
          rules file has none. Reads the saved .kicad_pcb and sibling .kicad_dru files on disk \
          (unsaved editor changes are excluded) and reports provenance.",
@@ -220,6 +235,13 @@ struct Constraint {
     kind: String,
     values: Vec<(&'static str, f64)>,
     items: Vec<String>,
+    reference: Option<Reference>,
+}
+
+/// What a `return_path` constraint wants copper on.
+struct Reference {
+    layer: String,
+    net: Option<String>,
 }
 
 /// The rule a call asks for.
@@ -254,16 +276,29 @@ impl Request {
                 .into_iter()
                 .filter_map(|key| item[key].as_f64().map(|value| (key, value)))
                 .collect();
-            if VALUELESS_TYPES.contains(&kind)
-                && let Some((key, _)) = values.first()
-            {
+            let instead = match kind {
+                "disallow" => Some("it takes the item types it disallows in items"),
+                "return_path" => Some("it takes reference_layer and reference_net"),
+                kind if VALUELESS_TYPES.contains(&kind) => {
+                    Some("KiCad reads only the rule's severity")
+                }
+                _ => None,
+            };
+            if let (Some(instead), Some((key, _))) = (instead, values.first()) {
                 return Err(invalid_arg(
                     &format!("constraints[{index}].{key}"),
-                    format!(
-                        "{kind} takes no min, opt or max; KiCad reads only the rule's severity"
-                    ),
+                    format!("{kind} takes no min, opt or max; {instead}"),
                 ));
             }
+            if NET_CHAIN_LENGTHS.contains(&kind)
+                && !values.iter().any(|(key, _)| ["min", "max"].contains(key))
+            {
+                return Err(invalid_arg(
+                    &format!("constraints[{index}]"),
+                    format!("{kind} needs min or max; KiCad checks nothing against opt alone"),
+                ));
+            }
+            let reference = Self::reference(kind, item, index)?;
             let items: Option<Vec<String>> = item["items"].as_array().map(|items| {
                 items
                     .iter()
@@ -271,13 +306,6 @@ impl Request {
                     .collect()
             });
             if kind == "disallow" {
-                if let Some((key, _)) = values.first() {
-                    return Err(invalid_arg(
-                        &format!("constraints[{index}].{key}"),
-                        "disallow takes no min, opt or max; it takes the item types it \
-                         disallows in items",
-                    ));
-                }
                 if items.is_none() {
                     return Err(invalid_arg(
                         &format!("constraints[{index}].items"),
@@ -297,6 +325,7 @@ impl Request {
                 kind: kind.to_string(),
                 values,
                 items: items.unwrap_or_default(),
+                reference,
             });
         }
         Ok(Self {
@@ -306,6 +335,66 @@ impl Request {
             layer: opt_str(args, "layer").map(str::to_string),
             severity: opt_str(args, "severity").map(str::to_string),
         })
+    }
+
+    /// A `return_path` constraint's reference, or the refusal for one that is
+    /// missing or on another type. KiCad's DRC skips a return_path with no
+    /// layer without a word.
+    fn reference(
+        kind: &str,
+        item: &serde_json::Value,
+        index: usize,
+    ) -> Result<Option<Reference>, CallToolResult> {
+        let argument = |key: &str| format!("constraints[{index}].{key}");
+        if kind != "return_path" {
+            return match ["reference_layer", "reference_net"]
+                .into_iter()
+                .find(|key| item.get(key).is_some())
+            {
+                Some(key) => Err(invalid_arg(
+                    &argument(key),
+                    format!("{kind} takes no {key}; only return_path does"),
+                )),
+                None => Ok(None),
+            };
+        }
+        match opt_str(item, "reference_layer") {
+            Some(layer) => Ok(Some(Reference {
+                layer: layer.to_string(),
+                net: opt_str(item, "reference_net").map(str::to_string),
+            })),
+            None => Err(invalid_arg(
+                &argument("reference_layer"),
+                "return_path needs reference_layer; KiCad skips the check without one",
+            )),
+        }
+    }
+
+    /// The refusal for a reference layer that is not a copper layer of the
+    /// board. KiCad's DRC skips a return_path on a layer it does not know
+    /// without a word, and no zone can be on one the board does not have.
+    fn unknown_reference_layer(&self, layers: &[Layer]) -> Option<CallToolResult> {
+        let copper = layers::copper(layers);
+        self.constraints
+            .iter()
+            .enumerate()
+            .find_map(|(index, constraint)| {
+                let name = constraint.reference.as_ref()?.layer.as_str();
+                let known = copper
+                    .iter()
+                    .any(|layer| layer.name == name || layer.user_name.as_deref() == Some(name));
+                (!known).then(|| {
+                    let names: Vec<&str> = copper.iter().map(|layer| layer.name.as_str()).collect();
+                    invalid_arg(
+                        &format!("constraints[{index}].reference_layer"),
+                        format!(
+                            "'{name}' is not a copper layer of the board, whose copper layers \
+                             are {}",
+                            names.join(", ")
+                        ),
+                    )
+                })
+            })
     }
 
     /// The rule as written to the file, in `set_layer_constraints`' layout.
@@ -328,6 +417,12 @@ impl Request {
             text += &format!("\n  (constraint {}", constraint.kind);
             for item in &constraint.items {
                 text += &format!(" {item}");
+            }
+            if let Some(Reference { layer, net }) = &constraint.reference {
+                text += &format!(" (layer \"{}\")", escape_sexp_string(layer));
+                if let Some(net) = net {
+                    text += &format!(" (net \"{}\")", escape_sexp_string(net));
+                }
             }
             for (key, value) in &constraint.values {
                 text += &format!(" ({key} {value}{unit})");
@@ -353,9 +448,12 @@ async fn handle_set_custom_rule(
         Err(refusal) => return Ok(refusal),
     };
     let BoardFacts {
-        user_layers,
+        rules_board,
         has_items,
     } = read_board(&board)?;
+    if let Some(refusal) = request.unknown_reference_layer(&rules_board.layers) {
+        return Ok(refusal);
+    }
     let rules_path = sibling_custom_rules_path(&board);
     let read =
         match super::read_optional_file_or_refusal(&rules_path, "Cannot read custom rules file")? {
@@ -364,7 +462,7 @@ async fn handle_set_custom_rule(
         };
     let base = rules_base(read.as_deref());
 
-    let named: Vec<RuleSpan> = check_rules(&base, &user_layers)
+    let named: Vec<RuleSpan> = check_rules(&base, &rules_board)
         .rules
         .into_iter()
         .filter(|rule| rule.name == request.name)
@@ -392,7 +490,7 @@ async fn handle_set_custom_rule(
         }
     };
 
-    let checked = check_rules(&next, &user_layers);
+    let checked = check_rules(&next, &rules_board);
     if let Some(refusal) = refusal_to_write(
         ctx,
         OPERATION,
@@ -430,7 +528,7 @@ async fn handle_set_custom_rule(
             ));
         }
     };
-    let current = check_rules(&written, &user_layers)
+    let current = check_rules(&written, &rules_board)
         .rules
         .into_iter()
         .find(|span| span.name == request.name)
@@ -467,7 +565,7 @@ async fn handle_delete_custom_rule(
         Err(refusal) => return Ok(refusal),
     };
     let BoardFacts {
-        user_layers,
+        rules_board,
         has_items,
     } = read_board(&board)?;
     let rules_path = sibling_custom_rules_path(&board);
@@ -486,7 +584,7 @@ async fn handle_delete_custom_rule(
             Err(refusal) => return Ok(refusal),
         };
 
-    let found = check_rules(&read, &user_layers);
+    let found = check_rules(&read, &rules_board);
     let named: Vec<RuleSpan> = found
         .rules
         .iter()
@@ -540,7 +638,7 @@ async fn handle_delete_custom_rule(
         ));
     }
 
-    let checked = check_rules(&next, &user_layers);
+    let checked = check_rules(&next, &rules_board);
     if let Some(refusal) = refusal_to_write(
         ctx,
         OPERATION,
@@ -579,7 +677,7 @@ async fn handle_list_custom_rules(
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
-    let BoardFacts { user_layers, .. } = read_board(&board)?;
+    let BoardFacts { rules_board, .. } = read_board(&board)?;
     let rules_path = sibling_custom_rules_path(&board);
     let evidence = super::board_source::saved_snapshot_evidence(ctx, &board);
     let text =
@@ -606,7 +704,7 @@ async fn handle_list_custom_rules(
             }
             Err(refusal) => return Ok(refusal),
         };
-    let checked = check_rules(&text, &user_layers);
+    let checked = check_rules(&text, &rules_board);
     let rules: Vec<serde_json::Value> = checked
         .rules
         .iter()
@@ -785,9 +883,7 @@ async fn refusal_to_write(
 
 /// What the check and the probe need from the board.
 struct BoardFacts {
-    /// The names the board gives its layers, besides the canonical ones;
-    /// KiCad matches a rule's layer against both.
-    user_layers: Vec<String>,
+    rules_board: RulesBoard,
     /// Whether the board holds an item KiCad's DRC tests rules against.
     has_items: bool,
 }
@@ -803,10 +899,7 @@ fn read_board(board: &Path) -> anyhow::Result<BoardFacts> {
         .filter_map(|node| node.children().and(node.head()))
         .any(|head| DRC_ITEMS.contains(&head));
     Ok(BoardFacts {
-        user_layers: copperpour_sexp::layers::layers(&tree)
-            .into_iter()
-            .filter_map(|layer| layer.user_name)
-            .collect(),
+        rules_board: RulesBoard::of(&tree),
         has_items,
     })
 }
@@ -865,7 +958,7 @@ async fn kicad_verdict(
 
 pub(crate) use copperpour_tool_api::tools::dru_rules::router_invariant_rules;
 use copperpour_tool_api::tools::dru_rules::{
-    Checked, RuleSpan, check_rules, is_space, lex, line_of,
+    Checked, RuleSpan, RulesBoard, check_rules, is_space, lex, line_of,
 };
 #[cfg(test)]
 use copperpour_tool_api::tools::dru_rules::{
@@ -1080,7 +1173,7 @@ mod tests {
     #[test]
     fn every_form_kicad_reads_here_passes() {
         let (_dir, board) = board_with(None);
-        let checked = check_rules(RULES, &read_board(&board).unwrap().user_layers);
+        let checked = check_rules(RULES, &read_board(&board).unwrap().rules_board);
         assert_eq!(checked.faults, Vec::<String>::new());
         assert_eq!(
             checked
@@ -1178,6 +1271,340 @@ mod tests {
             (&body["count"], &body["faults"]),
             (&json!(1), &json!([])),
             "{body}"
+        );
+    }
+
+    /// A board KiCad 11 saved, with two net chains and no rules file; see
+    /// `net_chains_kicad11.README.md` for what KiCad reports on it.
+    fn chain_board(rules: Option<&str>) -> (tempfile::TempDir, std::path::PathBuf) {
+        let (dir, board) = board_with(rules);
+        std::fs::write(&board, CHAIN_BOARD).unwrap();
+        (dir, board)
+    }
+
+    const CHAIN_BOARD: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/net_chains_kicad11.kicad_pcb");
+
+    /// The three net chain constraints, as a call names them.
+    fn chain_constraints() -> serde_json::Value {
+        json!([
+            {"type": "net_chain_length", "min": 1, "max": 10},
+            {"type": "stub_length", "max": 0.5},
+            {"type": "return_path", "reference_layer": "B.Cu", "reference_net": "GND*"}
+        ])
+    }
+
+    const CHAIN_RULE: &str = "(rule \"chain\"\n  \
+                              (constraint net_chain_length (min 1mm) (max 10mm))\n  \
+                              (constraint stub_length (max 0.5mm))\n  \
+                              (constraint return_path (layer \"B.Cu\") (net \"GND*\")))";
+
+    #[tokio::test]
+    async fn net_chain_constraints_are_written_beside_a_kicad_11_board() {
+        let (_dir, board) = chain_board(None);
+        let body = call(json!({
+            "board": board, "name": "chain", "constraints": chain_constraints()
+        }))
+        .await;
+        assert_ne!(body["is_error"], true, "{body}");
+        assert_eq!(body["current"], CHAIN_RULE);
+        assert_eq!(
+            rules_of(&board).unwrap(),
+            format!("(version 1)\n\n{CHAIN_RULE}\n")
+        );
+        let body = list(&board).await;
+        assert_eq!(
+            (&body["count"], &body["faults"]),
+            (&json!(1), &json!([])),
+            "{body}"
+        );
+    }
+
+    /// KiCad 10 drops a rules file with any of the three, so none is written
+    /// beside a board it can open.
+    #[tokio::test]
+    async fn a_net_chain_constraint_is_refused_beside_a_kicad_10_board() {
+        for constraint in chain_constraints().as_array().unwrap() {
+            let kind = constraint["type"].as_str().unwrap();
+            let (_dir, board) = board_with(Some(RULES));
+            let body = call(json!({
+                "board": board, "name": "chain", "constraints": [constraint]
+            }))
+            .await;
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{kind}: {body}");
+            let reasons = body["error"]["reasons"].to_string();
+            assert!(
+                reasons.contains(&format!("'{kind}' is a KiCad 11 constraint"))
+                    && reasons.contains("Save the board in KiCad 11 first"),
+                "{body}"
+            );
+            assert_eq!(rules_of(&board).unwrap(), RULES, "{kind}");
+        }
+    }
+
+    /// One already beside such a board is listed as a fault, holds up a write
+    /// of another rule, and can be deleted.
+    #[tokio::test]
+    async fn a_net_chain_rule_beside_a_kicad_10_board_is_a_fault_until_deleted() {
+        let before = format!("{RULES}\n{CHAIN_RULE}\n");
+        let (_dir, board) = board_with(Some(&before));
+        let faults = list(&board).await["faults"].clone();
+        assert_eq!(faults.as_array().unwrap().len(), 1, "{faults}");
+        assert!(
+            faults[0]
+                .as_str()
+                .unwrap()
+                .starts_with("rule 'chain', line 25: 'net_chain_length'"),
+            "{faults}"
+        );
+        let body = call(dp_pairs(&board)).await;
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(rules_of(&board).unwrap(), before);
+
+        let body = delete(json!({ "board": board, "name": "chain" })).await;
+        assert_ne!(body["is_error"], true, "{body}");
+        assert_eq!(rules_of(&board).unwrap(), RULES);
+    }
+
+    /// KiCad's DRC skips a return_path whose layer is missing or unknown
+    /// without a word, so the call is refused instead.
+    #[tokio::test]
+    async fn a_return_path_needs_a_copper_layer_of_the_board() {
+        for (constraint, field, says) in [
+            (json!({"type": "return_path"}), "reference_layer", "needs"),
+            (
+                json!({"type": "return_path", "reference_net": "GND"}),
+                "reference_layer",
+                "needs",
+            ),
+            (
+                json!({"type": "return_path", "reference_layer": "In1.Cu"}),
+                "reference_layer",
+                "whose copper layers are F.Cu, B.Cu",
+            ),
+            (
+                json!({"type": "return_path", "reference_layer": "F.SilkS"}),
+                "reference_layer",
+                "not a copper layer",
+            ),
+            (
+                json!({"type": "return_path", "reference_layer": "B.Cu", "max": 1}),
+                "max",
+                "takes no min, opt or max",
+            ),
+            (
+                json!({"type": "return_path", "reference_layer": "B.Cu", "items": ["via"]}),
+                "items",
+                "takes no items",
+            ),
+            (
+                json!({"type": "clearance", "min": 1, "reference_layer": "B.Cu"}),
+                "reference_layer",
+                "only return_path does",
+            ),
+            (
+                json!({"type": "stub_length", "max": 1, "reference_net": "GND"}),
+                "reference_net",
+                "only return_path does",
+            ),
+        ] {
+            let (_dir, board) = chain_board(None);
+            let body = call(json!({
+                "board": board, "name": "chain",
+                "constraints": [{"type": "track_width", "min": 0.1}, constraint]
+            }))
+            .await;
+            assert_eq!(
+                (&body["error"]["kind"], &body["error"]["field"]),
+                (
+                    &json!("invalid_argument"),
+                    &json!(format!("constraints[1].{field}"))
+                ),
+                "{constraint}: {body}"
+            );
+            assert!(body.to_string().contains(says), "{constraint}: {body}");
+            assert_eq!(rules_of(&board), None);
+        }
+    }
+
+    /// KiCad's DRC checks nothing against an opt, or no value at all.
+    #[tokio::test]
+    async fn a_net_chain_length_needs_min_or_max() {
+        for kind in ["net_chain_length", "stub_length"] {
+            for constraint in [json!({"type": kind}), json!({"type": kind, "opt": 1})] {
+                let (_dir, board) = chain_board(None);
+                let body = call(json!({
+                    "board": board, "name": "chain", "constraints": [constraint]
+                }))
+                .await;
+                assert_eq!(
+                    (&body["error"]["kind"], &body["error"]["field"]),
+                    (&json!("invalid_argument"), &json!("constraints[0]")),
+                    "{body}"
+                );
+                assert_eq!(rules_of(&board), None);
+            }
+        }
+    }
+
+    /// Net chains came with board format 20260512; a board that states no
+    /// format is older than any of KiCad 11's.
+    #[tokio::test]
+    async fn the_board_format_decides_whether_a_net_chain_rule_is_a_fault() {
+        let rules = format!("(version 1)\n{CHAIN_RULE}\n");
+        for (version, faults) in [
+            ("(version 20260511)", 1),
+            ("(version 20260512)", 0),
+            ("", 1),
+        ] {
+            let (_dir, board) = chain_board(Some(&rules));
+            let text = CHAIN_BOARD.replacen("(version 20261031)", version, 1);
+            assert_ne!(text, CHAIN_BOARD);
+            std::fs::write(&board, text).unwrap();
+            let body = list(&board).await;
+            assert_eq!(
+                body["faults"].as_array().unwrap().len(),
+                faults,
+                "{version}: {body}"
+            );
+        }
+    }
+
+    /// KiCad looks a reference layer up by either name.
+    #[tokio::test]
+    async fn a_reference_layer_may_be_the_boards_own_name_for_it() {
+        let (_dir, board) = chain_board(None);
+        let renamed = CHAIN_BOARD.replace(
+            "(2 \"B.Cu\" signal)",
+            "(2 \"B.Cu\" signal \"Ground plane\")",
+        );
+        assert_ne!(renamed, CHAIN_BOARD);
+        std::fs::write(&board, renamed).unwrap();
+        for layer in ["Ground plane", "B.Cu"] {
+            let body = call(json!({
+                "board": board, "name": "chain",
+                "constraints": [{"type": "return_path", "reference_layer": layer}]
+            }))
+            .await;
+            assert_ne!(body["is_error"], true, "{body}");
+            assert_eq!(
+                body["current"],
+                format!("(rule \"chain\"\n  (constraint return_path (layer \"{layer}\")))")
+            );
+        }
+    }
+
+    /// What KiCad 11.0.0-rc1 loaded, by its probe rule, and what its parser
+    /// (`pcbnew/drc/drc_rule_parser.cpp`) faults.
+    #[test]
+    fn net_chain_constraints_are_checked_as_kicad_11_reads_them() {
+        let fault = |constraint: &str| {
+            check_rules(
+                &format!("(version 1)\n(rule \"r\" (constraint {constraint}))\n"),
+                &RulesBoard::default(),
+            )
+            .faults
+            .first()
+            .cloned()
+        };
+        for loaded in [
+            "return_path",
+            "return_path (layer \"B.Cu\")",
+            "return_path (layer \"B.Cu\") (net \"GND\")",
+            "return_path (layer \"F.Cu\") (layer \"B.Cu\")",
+            "return_path (foo \"No.Cu\")",
+            "return_path (layer \"B.Cu\") (foo (bar) baz)",
+            "net_chain_length (max 1ps)",
+            "stub_length (max 1ps)",
+        ] {
+            assert_eq!(fault(loaded), None, "{loaded}");
+        }
+        for (faulty, says) in [
+            ("return_path (layer)", "return_path's layer has no name"),
+            ("return_path (net \"A\" \"B\")", "missing its ')'"),
+            ("return_path \"B.Cu\"", "the file ends inside the rule"),
+            ("return_path (foo (bar))", "its last ')'"),
+            ("net_chain_length (max 1)", "needs units"),
+            ("clearance (min 1ps)", "is a time"),
+        ] {
+            let fault = fault(faulty).unwrap_or_default();
+            assert!(fault.contains(says), "{faulty}: {fault}");
+        }
+    }
+
+    /// Renaming a net would leave a return_path naming the old one.
+    #[test]
+    fn a_return_path_net_ties_the_rules_to_net_names() {
+        let check = |constraint: &str, dependency| {
+            check_rule_independence(
+                &format!("(version 1)\n(rule \"r\" (constraint {constraint}))\n"),
+                dependency,
+            )
+        };
+        let sheets = RuleDependency::FootprintSheets {
+            dynamic_component_classes: false,
+        };
+        let named = "return_path (layer \"B.Cu\") (net \"GND\")";
+        assert_eq!(
+            check(named, RuleDependency::NetNames),
+            Err("a return_path constraint names its reference net".to_string())
+        );
+        assert_eq!(check(named, sheets), Ok(()));
+        assert_eq!(
+            check("return_path (layer \"net\")", RuleDependency::NetNames),
+            Ok(())
+        );
+    }
+
+    /// Live, against KiCad 11's kicad-cli: it loads the three constraints as
+    /// written, and its DRC reports what the fixture's README records.
+    ///
+    ///     KICAD_CLI=<KiCad 11 kicad-cli> \
+    ///     cargo test -p copperpour-tools-pcb --lib custom_rules::tests::kicad_11 -- --ignored
+    #[tokio::test]
+    #[ignore = "needs a real KiCad 11 kicad-cli"]
+    async fn kicad_11_checks_the_net_chain_constraints() {
+        let cli = std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".to_string());
+        let (dir, board) = chain_board(None);
+        // With empty settings of its own, never the account's.
+        let settings = dir.path().join("settings").display().to_string();
+        let cli = crate::tools::cli::test_support::write_script(
+            dir.path(),
+            "isolated-kicad-cli",
+            &format!("#!/bin/sh\nexport KICAD_CONFIG_HOME='{settings}'\nexec '{cli}' \"$@\"\n"),
+            &format!("@set \"KICAD_CONFIG_HOME={settings}\"\r\n@\"{cli}\" %*\r\n"),
+        );
+        let cli = cli.to_str().unwrap();
+        let body = call_with(
+            cli,
+            json!({
+                "board": board, "name": "chain", "constraints": [
+                    {"type": "net_chain_length", "max": 1},
+                    {"type": "stub_length", "max": 0.1},
+                    {"type": "return_path", "reference_layer": "B.Cu", "reference_net": "GND"}
+                ]
+            }),
+        )
+        .await;
+        assert_ne!(body["is_error"], true, "{body}");
+        assert_eq!(body["kicad_checked"], true, "{body}");
+        let report = crate::tools::cli::run_drc(cli, &board, false)
+            .await
+            .unwrap();
+        let count = |rule: &str| {
+            report
+                .violations
+                .iter()
+                .filter(|violation| violation.rule == rule)
+                .count()
+        };
+        assert_eq!(
+            [
+                count("length_out_of_range"),
+                count("net_chain_stub_length"),
+                count("net_chain_return_path")
+            ],
+            [2, 6, 6]
         );
     }
 
@@ -1693,7 +2120,7 @@ mod tests {
                 format!("(version 1)\n# two rules\n{b}\n"),
             ),
         ] {
-            let span = check_rules(&text, &[])
+            let span = check_rules(&text, &RulesBoard::default())
                 .rules
                 .into_iter()
                 .find(|span| span.name == "a")
