@@ -1258,6 +1258,9 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 refuse_plan(&mut plan, out_of_range);
                 return default_capture(respond(&plan, "conflict"));
             }
+            // Here too, since the apply sends the footprints before the copper.
+            let copper = copper_net_updates(&plan, &snapshot)?;
+            client.check_via_teardrops_in(&snapshot.document, &copper)?;
             refresh_revision_with_staging(&mut plan);
             let before_omissions = plan.diagnostics.len();
             plan.diagnostics

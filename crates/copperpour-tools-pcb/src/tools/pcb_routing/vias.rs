@@ -9,6 +9,7 @@ use crate::tools::{
     BoardBinding, ToolContext, get_path, invalid_arg, require_f64, require_str,
     with_bound_board_ipc_classified,
 };
+use copperpour_ipc::PreflightRefusal;
 use serde_json::json;
 
 pub(super) async fn handle_add_via(
@@ -232,9 +233,10 @@ pub(super) async fn handle_move_via(
             // Readback after an acknowledged update names the short command.
             // Transport errors name the full protobuf command instead.
             Err(error)
-                if error
-                    .downcast_ref::<copperpour_ipc::client::IpcOutcomeUnknown>()
-                    .is_some_and(|unknown| unknown.command == "UpdateItems") =>
+                if PreflightRefusal::from_error(&error).is_some()
+                    || error
+                        .downcast_ref::<copperpour_ipc::client::IpcOutcomeUnknown>()
+                        .is_some_and(|unknown| unknown.command == "UpdateItems") =>
             {
                 Ok(Err(error))
             }
@@ -244,10 +246,15 @@ pub(super) async fn handle_move_via(
     let outcome = match outcome {
         Ok(outcome) => outcome,
         Err(error) => {
-            ToolFailureCapture::ReportUncertain.apply_to_current_call();
-            return Ok(crate::tools::ipc_failure_result(
-                copperpour_ipc::IpcFailure::from_error(error),
-            ));
+            return Ok(match copperpour_ipc::IpcFailure::from_error(error) {
+                copperpour_ipc::IpcFailure::Preflight(refusal) => {
+                    super::super::pcb_via_positions::blocked("move_via", vec![refusal.reason])
+                }
+                failure => {
+                    ToolFailureCapture::ReportUncertain.apply_to_current_call();
+                    crate::tools::ipc_failure_result(failure)
+                }
+            });
         }
     };
     match outcome {

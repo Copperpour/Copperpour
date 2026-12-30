@@ -41,6 +41,7 @@ fn kicad(
     use copperpour_ipc::builders::pack_any;
     let reads = Mutex::new(0);
     let counted = updates.clone();
+    let contents = std::fs::read_to_string(board).unwrap();
     spawn_kicad_holding_board_with_reply_override(
         board,
         Vec::new(),
@@ -85,6 +86,17 @@ fn kicad(
                             .collect(),
                     },
                     "kiapi.common.commands.UpdateItemsResponse",
+                ))
+            } else if command.type_url.ends_with("SaveDocumentToString") {
+                let request =
+                    kiapi::common::commands::SaveDocumentToString::decode(command.value.as_slice())
+                        .unwrap();
+                Some(pack_any(
+                    &kiapi::common::commands::SavedDocumentResponse {
+                        document: request.document,
+                        contents: contents.clone(),
+                    },
+                    "kiapi.common.commands.SavedDocumentResponse",
                 ))
             } else {
                 None
@@ -216,6 +228,31 @@ async fn a_busy_kicad_blocks_via_writes_before_any_change_and_is_reported_after(
             }
         }
     }
+}
+
+/// KiCad before 10.0.7 sends no teardrop settings, so the move would erase
+/// those its board text shows (#2111). An expected refusal, not reported.
+#[tokio::test]
+async fn move_via_refuses_to_erase_teardrop_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::write(
+        &board,
+        format!("(kicad_pcb (via (teardrops (enabled yes)) (uuid \"{VIA}\")))\n"),
+    )
+    .unwrap();
+    let updates = Arc::new(Mutex::new(0));
+    let server = kicad(&board, 0, ApiStatusCode::AsOk, updates.clone());
+    let arguments = json!({"uuid": VIA, "x": 5, "y": 5});
+    let (body, reports) = served(server.address(), &board, "move_via", arguments).await;
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    let reason = body["error"]["reasons"][0].as_str().unwrap();
+    assert!(
+        reason.contains("teardrop settings") && reason.contains(VIA),
+        "{body}"
+    );
+    assert_eq!(*updates.lock().unwrap(), 0);
+    assert_eq!(reports, 0);
 }
 
 /// R1 at (100, 100) mm, as KiCad lists it.

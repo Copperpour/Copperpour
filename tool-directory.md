@@ -885,6 +885,7 @@ If KiCad refuses a command as busy or not ready and confirms the commit was drop
 Added footprints are staged in bounded columns beside the board; a plan that would stage one past KiCad's coordinate limit is refused as `plan_blocked` with a `staging_out_of_range` diagnostic, and no PCB change is sent.
 An unresolved commit can block apply with `ipc_outcome_unknown`, including a plan that looks complete only because of staged changes.
 Added footprints keep the solder mask of copper whose mask is open; KiCad before 10.0.7 adds that copper without it and lists that in `not_carried` (a later sync does not restore it; Update Footprints from Library on 10.0.7+ does), and skips a replacement with such copper as `unsupported_library_footprint`.
+Before KiCad 10.0.7, a planned via net change on a via whose teardrop settings differ from KiCad's defaults refuses the plan with `plan_blocked`, since KiCad's API would reset them.
 
 ### `sch_hierarchy` · 20 tools
 **Purpose:** Sheet files and hierarchical sheets: create a schematic file and set its page
@@ -1433,6 +1434,7 @@ Move one via by UUID via KiCad IPC, keeping its net, drill, size and layers.
 Busy or not ready before the move gives `plan_blocked`.
 If readback cannot verify an acknowledged move, `ipc_outcome_unknown` names the via and is captured when issue reporting is enabled.
 A via KiCad put on another net at the new position is moved back and refused with `plan_blocked`.
+Before KiCad 10.0.7, a via whose teardrop settings differ from KiCad's defaults refuses the call with `plan_blocked`, since KiCad's API would reset them.
 An unresolved commit can block the move before transmission (`ipc_outcome_unknown`, no new report).
 
 #### `set_pad_net`
@@ -1451,6 +1453,7 @@ Return all nets defined on the PCB via KiCAD IPC.
 Change a trace segment in place, keeping its UUID, in one KiCad undo step.
 Refuses, leaving the board unchanged, when the UUID is not a trace segment or the board has no such net or copper layer.
 When KiCad stores the segment, or any track, arc or via, on another net (it gives connected copper the net of the pads it reaches), all of it is put back in a second commit and the call fails with `plan_blocked` naming each; copper that changed again before the put-back, or a put-back it cannot confirm, gives `ipc_outcome_unknown`.
+Before KiCad 10.0.7, a confirmed undo of a net change names the vias whose teardrop settings it reset.
 Reports `zone_refill` guidance after success.
 Returns `editor_unavailable` when no PCB editor answers at the IPC endpoint (`AS_UNHANDLED` or `AS_UNIMPLEMENTED`).
 With no pending commit, a busy or not-ready editor gives `plan_blocked` before the write.
@@ -1475,6 +1478,7 @@ Copies keep every attribute and get fresh UUIDs.
 Move existing vias by `placements: [{uuid, x, y}]` or `uuids` plus `offset: {x, y}` (mm).
 Live only, dry run by default; apply requires `expected_plan_revision`.
 Refuses locked, missing, duplicate and non-via targets.
+Before KiCad 10.0.7, a via whose teardrop settings differ from KiCad's defaults refuses the call with `plan_blocked`, since KiCad's API would reset them.
 One commit plus full via readback, preserving identity and native properties; a net-only mismatch restores the whole batch in a second verified commit.
 Unconfirmed outcomes name UUIDs to inspect.
 No save, refill or DRC; connected tracks stay put.
@@ -1487,6 +1491,7 @@ Items already in the requested state are counted, not sent; requested nets with 
 `changed_uuids` lists up to `limit` changed items (default 50), with `changed_count` and `changed_shown`/`changed_truncated`.
 UUIDs match in either case.
 Refuses UUIDs that are not routing of the requested kinds.
+Before KiCad 10.0.7, a via whose teardrop settings differ from KiCad's defaults refuses the call with `plan_blocked`, since KiCad's API would reset them.
 One commit plus readback of every changed item; a refused commit is `plan_blocked` once the originals read back, an unconfirmed one `mutation_outcome_uncertain` naming the UUIDs.
 No save.
 `export_specctra_dsn` keeps locked straight tracks and through vias as fixed routing and refuses unlocked ones; it refuses routed arcs and blind, buried or micro vias whether locked or not.
@@ -1509,6 +1514,7 @@ Live only, dry run by default; apply requires `expected_plan_revision`.
 Unknown target nets refuse with `invalid_argument`.
 Items already on `net` are counted in `already_on_net_count` and not sent; requested nets with no routing of any kind are named in `nets_without_routing`.
 Locked items whose net would change need `include_locked: true`; UUIDs match in either case and non-routing or wrong-type UUIDs refuse with `plan_blocked`.
+Before KiCad 10.0.7, a via whose teardrop settings differ from KiCad's defaults refuses the call with `plan_blocked`, since KiCad's API would reset them.
 Reports `previous_nets`, `locked_changed_count`, `changed` counts by kind and `changed_uuids`, up to `limit` changed items (default 50), with `changed_count` and `changed_shown`/`changed_truncated`.
 One commit plus readback of every selected item; a KiCad net-only override restores the batch in a second verified commit and returns `plan_blocked` naming each overridden item, while non-net mismatches, unchanged-item changes or unconfirmed commit or restoration outcomes return `mutation_outcome_uncertain` naming the UUIDs.
 No save or refill; reports `refill_required_before_drc: true` when copper changes.
@@ -1522,8 +1528,10 @@ Text boxes and rounded rectangles turn by multiples of 90° only.
 Nothing is rerouted: `boundary_connections` lists copper left behind, and `copper_check` refuses a pad on another net's copper.
 A missing or unreadable inventory or an outline missing a centred pad blocks even a preview; the outline test cannot detect stale outlines for off-centre pads.
 Refuses other types, a group moved in part, teardrops, tuning patterns, hatches KiCad's API would drop, a graphic Copperpour cannot read (a KiCad 11 ellipse), and locked, missing or duplicate targets.
+Before KiCad 10.0.7, a via whose teardrop settings differ from KiCad's defaults refuses the call with `plan_blocked`, since KiCad's API would reset them.
 Dry run by default; apply needs `expected_plan_revision`.
 Read back, board text compared (but for the copper zone settings a rule area does not use, which KiCad resets), a net change undone; else `mutation_outcome_uncertain`, as is a dropped commit that sent a group, since KiCad's rollback can leave group members outside their groups.
+Before KiCad 10.0.7, a confirmed undo of a net change names the vias whose teardrop settings it reset.
 No save or refill; fills stay stale.
 A transform prepared from staged items can return `ipc_outcome_unknown` before any update.
 

@@ -823,7 +823,11 @@ pub enum IpcTraceModify {
     /// KiCad gives the net of the pads they reach. The segment and each listed
     /// item were put back as they were in a second commit; a put-back that
     /// cannot be confirmed is an [`crate::client::IpcOutcomeUnknown`] error.
-    NetChanged { changes: Vec<IpcNetChange> },
+    NetChanged {
+        changes: Vec<IpcNetChange>,
+        /// The vias put back without their teardrop settings (#2111).
+        lost_teardrops: Vec<String>,
+    },
 }
 
 /// An item KiCad stored on another net when it committed a trace edit.

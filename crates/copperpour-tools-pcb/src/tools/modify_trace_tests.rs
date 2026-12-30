@@ -216,6 +216,9 @@ impl Scene {
     }
 }
 
+/// A via the double's board text gives teardrop settings.
+const TEARDROP_VIA: &str = "00000000-0000-0000-0000-000000002111";
+
 /// The commands `spawn_kicad_holding_items` does not answer as KiCad 10.0.6
 /// does, or at all; `None` leaves a command to the store.
 fn answer_what_the_store_does_not(
@@ -263,6 +266,15 @@ fn answer_what_the_store_does_not(
                     "kiapi.common.commands.GetItemsResponse",
                 ))
             }
+            "SaveDocumentToString" => Some(pack_any(
+                &cmd::SavedDocumentResponse {
+                    document: cmd::SaveDocumentToString::decode(bytes).unwrap().document,
+                    contents: format!(
+                        "(kicad_pcb (via (teardrops (enabled yes)) (uuid \"{TEARDROP_VIA}\")))"
+                    ),
+                },
+                "kiapi.common.commands.SavedDocumentResponse",
+            )),
             "GetBoardEnabledLayers" => Some(pack_any(
                 &kiapi::board::commands::BoardEnabledLayersResponse {
                     copper_layer_count: 6,
@@ -555,7 +567,7 @@ fn run_onto_vcc(store: &mut ItemStore) {
 /// (0, 1): the via the track reaches takes GND.
 fn via_onto_gnd(store: &mut ItemStore) {
     if reaches_the_west(store) {
-        renet(store, &[VIA], "GND", 1);
+        renet(store, &[VIA, TEARDROP_VIA], "GND", 1);
     }
 }
 
@@ -687,6 +699,32 @@ async fn other_copper_kicad_moved_to_the_segments_net_is_put_back_and_refused() 
     assert_eq!(segment, as_read(original_track()), "the segment is back");
     let via = kiapi::board::types::Via::decode(scene.item(VIA).value.as_slice()).unwrap();
     assert_eq!(via, vcc_via(), "the via is back on VCC");
+}
+
+/// KiCad before 10.0.7 cannot take a via back with its teardrop settings. It
+/// still goes back on its net, and the answer says what it lost (#2111).
+#[tokio::test]
+async fn a_via_put_back_without_its_teardrop_settings_is_named() {
+    let mut via = vcc_via();
+    via.id.as_mut().unwrap().value = TEARDROP_VIA.to_string();
+    let scene = Scene::holding(
+        Update::Apply,
+        vec![pack_any(&via, "kiapi.board.types.Via")],
+        via_onto_gnd,
+    )
+    .await;
+
+    let result = scene.call(to_the_west()).await;
+
+    let answer = body(&result);
+    assert_eq!(answer["error"]["kind"], "plan_blocked", "{answer}");
+    let lost = answer["error"]["reasons"][1].as_str().unwrap();
+    assert!(lost.contains("teardrop settings"), "{answer}");
+    assert!(lost.contains(TEARDROP_VIA), "{answer}");
+    assert!(answer["message"].as_str().unwrap().contains(lost));
+    let held = scene.item(TEARDROP_VIA);
+    let held = kiapi::board::types::Via::decode(held.value.as_slice()).unwrap();
+    assert_eq!(held, via, "the via is back on VCC");
 }
 
 /// Asked for no net, the segment stays joined to a run that reaches a GND

@@ -13,7 +13,9 @@ use crate::tools::{
 };
 use copperpour_ipc::IpcNet;
 use copperpour_ipc::builders;
-use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
+use copperpour_ipc::client::{
+    IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient, refuse_lost_via_teardrops,
+};
 use copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -252,6 +254,10 @@ fn apply(
         .iter()
         .map(|(id, item)| (id.clone(), item.with_net(Some(target_proto.clone()))))
         .collect();
+    let updates: Vec<_> = after.values().map(Item::pack).collect();
+    if let Err(error) = refuse_lost_via_teardrops(&contents, &updates) {
+        return Ok(blocked(OPERATION, vec![format!("{error:#}")]));
+    }
     let prev_nets = previous_nets(&before);
 
     let build_summary = |dry_run: bool, source: &str, reported: &BTreeMap<String, Item>| {
@@ -320,7 +326,7 @@ fn apply(
                 anyhow::bail!("live board changed before the batch update");
             }
             update_attempted = true;
-            scoped.update_items_in(document.clone(), after.values().map(Item::pack).collect())
+            scoped.update_items_in(document.clone(), updates)
         });
 
     let inspect_these = |uuids: &[String], reason: String| {
@@ -449,7 +455,9 @@ fn apply(
                 ),
                 "routing items changed before restoration"
             );
-            scoped.update_items_in(document.clone(), before.values().map(Item::pack).collect())
+            scoped
+                .put_back_items_in(document.clone(), before.values().map(Item::pack).collect())
+                .map(drop)
         },
     );
     match restoration {

@@ -6,6 +6,7 @@ use crate::tools::{
     BoardBinding, ToolContext, get_path, invalid_arg, require_f64, require_str,
     with_bound_board_ipc_classified,
 };
+use copperpour_ipc::client::lost_via_teardrops_note;
 use copperpour_ipc::types::{IpcNetChange, IpcTraceModify};
 use serde_json::json;
 
@@ -592,7 +593,10 @@ pub(super) async fn handle_modify_trace(
         IpcTraceModify::Unproven(reason) => crate::tools::ipc_uncertain_result(&format!(
             "KiCad committed the modify_trace update, but {reason}"
         )),
-        IpcTraceModify::NetChanged { changes } => trace_net_change_result(&uuid, &changes),
+        IpcTraceModify::NetChanged {
+            changes,
+            lost_teardrops,
+        } => trace_net_change_result(&uuid, &changes, &lost_teardrops),
     })
 }
 
@@ -603,9 +607,13 @@ pub(super) async fn handle_modify_trace(
 /// or was asked for a net its run's pads do not have. The segment and every
 /// changed item were put back before this is reported, which is what makes
 /// `plan_blocked` (nothing applied) the honest kind.
-fn trace_net_change_result(uuid: &str, changes: &[IpcNetChange]) -> CallToolResult {
-    let reasons: Vec<String> = changes.iter().map(|change| change.describe(uuid)).collect();
-    let message = format!(
+fn trace_net_change_result(
+    uuid: &str,
+    changes: &[IpcNetChange],
+    lost_teardrops: &[String],
+) -> CallToolResult {
+    let mut reasons: Vec<String> = changes.iter().map(|change| change.describe(uuid)).collect();
+    let mut message = format!(
         "modify_trace refused: KiCad stored {} item(s) on another net ({}). On commit KiCad \
          gives connected copper the net of the pads it reaches. The segment and each item \
          were put back as they were in a second commit (KiCad's undo history holds both). \
@@ -614,6 +622,11 @@ fn trace_net_change_result(uuid: &str, changes: &[IpcNetChange]) -> CallToolResu
         changes.len(),
         reasons.join("; ")
     );
+    if !lost_teardrops.is_empty() {
+        let note = lost_via_teardrops_note(lost_teardrops);
+        message = format!("{message} Not as it was: {note}.");
+        reasons.push(note);
+    }
     CallToolResult::error_kind(
         ToolErrorKind::PlanBlocked {
             operation: "modify_trace".to_string(),
