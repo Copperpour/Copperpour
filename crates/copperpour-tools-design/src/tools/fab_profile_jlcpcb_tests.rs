@@ -943,6 +943,20 @@ fn custom_rules_that_set_the_expansion_are_not_passed_over() {
         counts("(version 1)\n(rule c (constraint net_chain_length (max 50mm)))\n"),
         1
     );
+    // KiCad 10 also drops files with hole_aspect_ratio or microvia_stack_depth;
+    // a KiCad 11 board accepts both.
+    let kicad_11 = dru_rules::RulesBoard::of(
+        &parse_sexp(include_str!(
+            "../../../copperpour-core/tests/fixtures/via_stacks_kicad11.kicad_pcb"
+        ))
+        .unwrap(),
+    );
+    for kind in ["hole_aspect_ratio", "microvia_stack_depth"] {
+        let dru = format!("(version 1)\n(rule c (constraint {kind} (max 2)))\n");
+        assert_eq!(counts(&dru), 1, "{kind} on KiCad 10");
+        let read = mask_rules_not_measured(Some(Ok(dru)), &kicad_11);
+        assert!(read.0.is_empty(), "{kind} on KiCad 11: {:?}", read.0);
+    }
     assert_eq!(counts("(version 1)\n# solder_mask_expansion\n"), 0);
     assert!(mask_rules_not_measured(None, &board).0.is_empty());
     let unread = mask_rules_not_measured(Some(Err("denied".to_string())), &board);

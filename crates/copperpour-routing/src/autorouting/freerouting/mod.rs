@@ -2998,6 +2998,41 @@ mod freerouting_tests {
             found.breakable.as_deref(),
             Some("rule 'chain' has a 'net_chain_length' constraint, which a route can break")
         );
+        // KiCad 11's hole_aspect_ratio and microvia_stack_depth parse beside a
+        // KiCad 11 board (or with no board) and are refused beside a KiCad 10 one.
+        for kind in ["hole_aspect_ratio", "microvia_stack_depth"] {
+            std::fs::write(
+                &rules,
+                format!("(version 1)\n(rule \"vias\" (constraint {kind} (max 2)))\n"),
+            )
+            .unwrap();
+            std::fs::write(
+                &board,
+                include_str!(
+                    "../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+                ),
+            )
+            .unwrap();
+            let error = response_json(&read().expect_err("a KiCad 10 board"))["error"].clone();
+            assert_eq!(error["kind"], "plan_blocked", "{kind}: {error}");
+            std::fs::remove_file(&board).unwrap();
+            assert!(read().unwrap().is_some(), "{kind}: no board");
+            std::fs::write(
+                &board,
+                include_str!(
+                    "../../../../copperpour-core/tests/fixtures/via_stacks_kicad11.kicad_pcb"
+                ),
+            )
+            .unwrap();
+            let found = read().unwrap().expect("the rules file is read");
+            assert_eq!(
+                found.breakable.as_deref(),
+                Some(
+                    format!("rule 'vias' has a '{kind}' constraint, which a route can break")
+                        .as_str()
+                )
+            );
+        }
         std::fs::write(&board, "(kicad_pcb").unwrap();
         let error = response_json(&read().expect_err("refused"))["error"].clone();
         assert_eq!(error["kind"], "malformed_file", "{error}");

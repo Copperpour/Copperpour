@@ -38,7 +38,7 @@ const LISTED: usize = 50;
 /// `unconnected_items` is read apart from these. Checks KiCad ignores in a new
 /// project are left out, or no import could be proven, and so are those of how
 /// zone fill looks.
-const COPPER_CHECKS: [&str; 25] = [
+const COPPER_CHECKS: [&str; 27] = [
     "annular_width",
     "assertion_failure",
     "clearance",
@@ -48,12 +48,14 @@ const COPPER_CHECKS: [&str; 25] = [
     "diff_pair_gap_out_of_range",
     "diff_pair_uncoupled_length_too_long",
     "drill_out_of_range",
+    "hole_aspect_ratio",
     "hole_clearance",
     "hole_to_hole",
     "holes_co_located",
     "items_not_allowed",
     "length_out_of_range",
     "microvia_drill_out_of_range",
+    "microvia_stack_depth",
     "shorting_items",
     "skew_out_of_range",
     "solder_mask_bridge",
@@ -1115,6 +1117,117 @@ mod tests {
             "{fault}"
         );
         assert_eq!(rules_fault(&board, kicad_11), None);
+    }
+
+    /// KiCad 11's `hole_aspect_ratio` and `microvia_stack_depth` are faults
+    /// beside a KiCad 10 board only.
+    #[test]
+    fn hole_and_stack_rules_are_faults_beside_a_kicad_10_board_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        let kicad_10 = include_str!(
+            "../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+        );
+        let kicad_11 =
+            include_str!("../../../../copperpour-core/tests/fixtures/via_stacks_kicad11.kicad_pcb");
+        for kind in ["hole_aspect_ratio", "microvia_stack_depth"] {
+            std::fs::write(
+                board.with_extension("kicad_dru"),
+                format!("(version 1)\n(rule \"vias\" (constraint {kind} (max 2)))\n"),
+            )
+            .unwrap();
+            let fault = rules_fault(&board, kicad_10).unwrap();
+            assert!(
+                fault.contains(&format!("'{kind}' is a KiCad 11 constraint")),
+                "{kind}: {fault}"
+            );
+            assert_eq!(rules_fault(&board, kicad_11), None, "{kind}");
+        }
+    }
+
+    /// A warning or ignored check on either new KiCad 11 constraint leaves
+    /// `plan_routed_board_import` unproven instead of claiming `success: true`.
+    #[test]
+    fn hole_and_stack_warnings_mark_the_import_unproven() {
+        for kind in ["hole_aspect_ratio", "microvia_stack_depth"] {
+            let import = Import {
+                comparison: Comparison {
+                    tracks: vec![],
+                    vias: vec![],
+                    unchanged: 0,
+                    differences: vec![],
+                    not_carried: vec![],
+                    zone_nets: BTreeSet::new(),
+                    has_pours: false,
+                },
+                request: Request {
+                    tracks: vec![],
+                    arcs: vec![],
+                    vias: vec![],
+                    remove: vec![],
+                },
+                plan: Plan {
+                    tracks: vec![],
+                    arcs: vec![],
+                    vias: vec![],
+                    removed: vec![],
+                },
+                revision: String::new(),
+                on: GradedOn {
+                    board_text: String::new(),
+                    rules: String::new(),
+                    classes: BTreeMap::new(),
+                },
+                copper_check: json!({}),
+                warnings: vec![],
+                rules_fault: None,
+            };
+            let before = cli::DrcReport {
+                violations: vec![],
+                unconnected_items: Some(vec![]),
+                schematic_parity: None,
+                ownership_diagnostic: None,
+                schematic_parity_diagnostic: None,
+                creepage_skipped: false,
+                ignored_checks: Some(vec![]),
+                ignored_checks_diagnostic: None,
+            };
+            let mut warned = before.clone();
+            warned.violations.push(cli::DrcViolation {
+                rule: kind.to_string(),
+                severity: "warning".to_string(),
+                description: format!("mock {kind}"),
+                pos: None,
+                items: vec![],
+                exclusion_comment: None,
+            });
+            let grade = Grade::new(&import, &before, &warned, &HashMap::new(), "(kicad_pcb)");
+            assert!(!grade.success, "{kind} warning");
+            assert!(
+                grade
+                    .unproven
+                    .iter()
+                    .any(|reason| reason.contains(&format!("of {kind},"))),
+                "{kind} warning: {:?}",
+                grade.unproven
+            );
+
+            let mut ignored = before.clone();
+            ignored.ignored_checks = Some(vec![cli::IgnoredCheck {
+                key: kind.to_string(),
+                description: format!("mock {kind}"),
+            }]);
+            let grade = Grade::new(&import, &before, &ignored, &HashMap::new(), "(kicad_pcb)");
+            assert!(!grade.success, "{kind} ignored");
+            assert!(
+                grade
+                    .unproven
+                    .iter()
+                    .any(|reason| reason.contains(&format!("ignores the DRC check {kind}"))),
+                "{kind} ignored: {:?}",
+                grade.unproven
+            );
+        }
     }
 
     fn distance(mm: f64) -> Option<Distance> {

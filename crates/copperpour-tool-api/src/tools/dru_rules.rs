@@ -6,7 +6,8 @@ use copperpour_sexp::layers::{Layer, layers};
 use copperpour_sexp::parser::MAX_NESTING_DEPTH;
 use std::collections::BTreeSet;
 
-/// Every constraint type KiCad 10's rule parser reads, and `NET_CHAIN_TYPES`.
+/// Every constraint type KiCad 10's rule parser reads, plus KiCad 11's
+/// `NET_CHAIN_TYPES` and `HOLE_STACK_TYPES`.
 pub const FILE_TYPES: &[&str] = &[
     "annular_width",
     "assertion",
@@ -19,10 +20,12 @@ pub const FILE_TYPES: &[&str] = &[
     "diff_pair_uncoupled",
     "disallow",
     "edge_clearance",
+    "hole_aspect_ratio",
     "hole_clearance",
     "hole_size",
     "hole_to_hole",
     "length",
+    "microvia_stack_depth",
     "min_resolved_spokes",
     "net_chain_length",
     "physical_clearance",
@@ -52,10 +55,18 @@ pub const FILE_TYPES: &[&str] = &[
 /// through its series parts. KiCad 10 drops a rules file that has one.
 const NET_CHAIN_TYPES: &[&str] = &["net_chain_length", "return_path", "stub_length"];
 
+/// The constraint types KiCad 11 added for microvia stacks and plated-hole
+/// aspect ratios. KiCad 10 drops a rules file that has one.
+const HOLE_STACK_TYPES: &[&str] = &["hole_aspect_ratio", "microvia_stack_depth"];
+
 /// The first board format that stores net chains
 /// (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h`). KiCad 10 opens no board
 /// this new, so it never reads the rules beside one.
 const NET_CHAIN_FORMAT: u64 = 20260512;
+
+/// KiCad 10's last board format (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h`).
+/// KiCad 10 opens no newer board, so it never reads the rules beside one.
+const KICAD_10_FORMAT: u64 = 20260206;
 
 /// Old names the parser still reads as their replacements, and KiCad 11's
 /// name for `text_thickness`, which only KiCad 11 reads.
@@ -70,6 +81,8 @@ pub const RENAMED_TYPES: &[(&str, &str)] = &[
 pub const UNITLESS_TYPES: &[&str] = &[
     "via_count",
     "min_resolved_spokes",
+    "microvia_stack_depth",
+    "hole_aspect_ratio",
     "track_angle",
     "via_dangling",
     "bridged_mask",
@@ -452,19 +465,27 @@ impl RulesBoard {
         }
     }
 
-    /// The fault in a rule with a net chain constraint, when KiCad 10 may open
+    /// The fault in a rule with a KiCad 11 constraint, when KiCad 10 may open
     /// the board: it then drops the whole file.
-    fn net_chain_fault(&self, body: &RuleBody) -> Option<String> {
-        let format = self.format.filter(|format| *format < NET_CHAIN_FORMAT)?;
-        let kind = body
-            .constraint_types
-            .iter()
-            .find(|kind| NET_CHAIN_TYPES.contains(&kind.as_str()))?;
-        Some(format!(
-            "'{kind}' is a KiCad 11 constraint, and the board is saved in an older format \
-             ({format}), which has no net chains; KiCad 10 drops a rules file with it. Save \
-             the board in KiCad 11 first"
-        ))
+    fn kicad_11_fault(&self, body: &RuleBody) -> Option<String> {
+        let format = self.format?;
+        body.constraint_types.iter().find_map(|kind| {
+            if NET_CHAIN_TYPES.contains(&kind.as_str()) && format < NET_CHAIN_FORMAT {
+                Some(format!(
+                    "'{kind}' is a KiCad 11 constraint, and the board is saved in an older format \
+                     ({format}), which has no net chains; KiCad 10 drops a rules file with it. Save \
+                     the board in KiCad 11 first"
+                ))
+            } else if HOLE_STACK_TYPES.contains(&kind.as_str()) && format <= KICAD_10_FORMAT {
+                Some(format!(
+                    "'{kind}' is a KiCad 11 constraint, and the board is saved in an older format \
+                     ({format}); KiCad 10 drops a rules file with it. Save the board in KiCad 11 \
+                     first"
+                ))
+            } else {
+                None
+            }
+        })
     }
 }
 
@@ -481,7 +502,7 @@ pub struct Checked {
 }
 
 /// Check `text` as KiCad's rule parser reads it, against `board`'s layer names
-/// and format; the default board knows neither, and faults no net chain
+/// and format; the default board knows neither, and faults no KiCad 11
 /// constraint. KiCad stops at the first error; the check
 /// carries on to the next rule, so every faulty rule is named.
 pub fn check_rules(text: &str, board: &RulesBoard) -> Checked {
@@ -552,7 +573,7 @@ pub fn check_rules(text: &str, board: &RulesBoard) -> Checked {
         match parser.rule() {
             Ok((name, body)) => {
                 let fault = if parser.at == close + 1 {
-                    board.net_chain_fault(&body)
+                    board.kicad_11_fault(&body)
                 } else {
                     Some("KiCad reads its last ')' as closing something else".to_string())
                 };
