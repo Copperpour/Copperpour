@@ -182,7 +182,11 @@ The `PR shape` CI job checks the items marked **(CI)**.
    for new or changed failure paths, as [Tests and fixtures](#tests-and-fixtures) scopes it.
 6. **Writes.** File and IPC writes follow the [reliability contract](docs/RELIABILITY_CONTRACT.md):
    revision-checked writes, the requested board only, and a readback of what
-   was written.
+   was written. A PR has to close a gap between two steps of one call only if
+   it adds the gap, a change in between could lose data, save wrong data,
+   delete the wrong item or give a wrong answer without an error, and a fix
+   can stop that change. A fix that stops a second Copperpour call counts even
+   if an edit in KiCad could still land in the gap.
 7. **Tests.** As in [Tests and fixtures](#tests-and-fixtures), with coverage
    by area in [Testing and Release](docs/TESTING_AND_RELEASE.md).
 8. **Docs.** For a tool change, follow [Developing Tools](docs/DEVELOPING_TOOLS.md).
@@ -190,7 +194,8 @@ The `PR shape` CI job checks the items marked **(CI)**.
    it now does. A cross-cutting shared-reader or shared-contract change may be
    documented once in the top-of-file note of `tool-directory.md` plus any
    entry whose existing wording contradicted it. Leave the tool counts alone;
-   `cargo xtask fix-doc-counts` updates them at release.
+   `cargo xtask fix-doc-counts` updates them at release. A PR that adds or
+   removes a toolset does update the toolset count, which a test checks.
 9. **Body.** The [PR template](.github/pull_request_template.md), with the
    changed-tool-behavior table for any change a caller can see, the exact
    validation commands and their results, and what was not run.

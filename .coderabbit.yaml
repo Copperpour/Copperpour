@@ -54,15 +54,32 @@ reviews:
           refusal or error classification without making it worse, or an issue
           already tracked separately). Every open comment blocks approval;
           report such an item once in the review summary under "Outside this
-          PR".
+          PR". Before posting, read the same path on the base branch: if the
+          same input gives the same wrong result there, or the defect is in a
+          gap or helper this PR leaves unchanged, it is not this PR's. That
+          stays true when the PR adds one more file, caller or test to that
+          path. An input the base handles correctly and this PR breaks is a
+          regression: report it.
+        - Races: a file, board or database that changes between two steps of
+          one call is a finding only if this PR adds the gap, the result is
+          lost, overwritten or wrong saved data, a wrong item deleted, or a
+          wrong answer without an error, and the fix you name stops the change
+          that causes it. Name that change and that result. A fix that stops
+          a second Copperpour call (for example a recheck inside the commit,
+          or an endpoint gate) counts even if an edit in KiCad could still
+          land in the gap. Post nothing when the worst case is a refusal, a
+          failed call, a missing notice, or stale state the next call
+          corrects, or when your fix does not stop the change you name.
         - Out-of-scope edge cases: do not request new guards or block inline
           for (a) hand-damaged KiCad files KiCad never writes (unless this PR's
           stated purpose is classifying malformed snapshots or rejecting
           corrupt inputs), (b) conservative fail-closed behavior that writes
           nothing and loses no data, (c) rounding below KiCad's 1 nm or DSN's
-          1 µm precision that produces no clearance or real-board defect, or
+          1 µm precision that produces no clearance or real-board defect,
           (d) contrived asymptotic or memory inputs beyond realistic boards
-          when the server already enforces item or length bounds.
+          when the server already enforces item or length bounds, or (e) a
+          value no real project or configuration holds, when its only effect
+          is a missing notice, a less specific error or an ignored setting.
         - Keep inline and blocking: concrete inputs that cause wrong output,
           silent data loss, panic or overflow (e.g. `(a + b) / 2.0`,
           `mm_to_nm(NaN)` or out-of-range saturation), false `exact: true` or
@@ -97,7 +114,8 @@ reviews:
       instructions: |
         Check only that commands, paths, tool names, arguments, and documented
         behavior or migration-note claims match the code in this PR. Never flag
-        the documented tool counts: they move at release.
+        the documented tool counts: they move at release. The toolset count is
+        different: a test requires it to match the registry in every PR.
   pre_merge_checks:
     docstrings:
       mode: "off"
@@ -115,14 +133,17 @@ reviews:
       - name: Changed tool behavior table
         mode: error
         instructions: >-
-          When the diff changes something a tool's caller can observe (an
-          argument, a response field, a refusal, a file it writes, timing or
-          partial effects) in crates/*/src, the PR body must contain the
+          Judge only this PR's changes against its merge base, never changes
+          that came in by merging main. When they change something an MCP
+          tool's caller can observe (an argument, a response field, a refusal,
+          a file it writes, timing or partial effects) in crates/*/src, the PR
+          body must contain the
           `### Changed tool behavior` table from .github/pull_request_template.md
           with all six rows filled from docs/RELIABILITY_CONTRACT.md; a row may
           say N/A only with a reason. Pass when the table is complete, or when
           the change is documentation, tests, CI or refactoring with no
-          caller-visible effect.
+          caller-visible effect, or changes only the Settings page, the CLI or
+          the installer and no MCP tool.
       - name: Tool directory entry
         mode: error
         instructions: >-
@@ -131,9 +152,12 @@ reviews:
           entry in the same PR. Pass when a cross-cutting shared-reader or
           shared-contract change is documented once in the top-of-file note of
           tool-directory.md plus any entry whose existing wording contradicted
-          it, or when the PR changes no claim in any tool's entry. Fail if the PR
-          edits the documented tool counts (they move at release). Pass
-          otherwise.
+          it, or when the PR changes no claim in any tool's entry. A fix that
+          makes an entry's wording true, and a new refusal that no entry
+          contradicts, change no claim; the migration note covers them. Fail
+          if the PR edits the documented tool counts (they move at release). A
+          PR that adds or removes a toolset must update the documented toolset
+          count, so never fail it for that. Pass otherwise.
       - name: Validation results
         mode: "off"
         instructions: >-
@@ -150,8 +174,11 @@ reviews:
           JSON key or the KiCad plugin in a way a user can observe, it must add
           a file under docs/api-migrations/, or update the pending note there
           of a tool that is not yet released (see that directory's README).
-          Never accept an edit to docs/API_MIGRATIONS.md itself. Pass when no
-          such change is made.
+          Never accept an edit to docs/API_MIGRATIONS.md itself, except in a
+          release PR or its merge back to main, which collects the notes there
+          and needs no new one. Pass when no such change is made, or when it
+          affects only building or testing from a source checkout (for example
+          .cargo/config.toml).
       - name: Tests for new refusals
         mode: warning
         instructions: >-
