@@ -1,7 +1,8 @@
 //! Typed refusals for the expected failures of a `kicad-cli` run: an input
 //! file that cannot be opened or loaded, an output path that cannot be
-//! written, and a missing `kicad-cli`. Every function returns `None` for a
-//! failure it does not explain, so that one stays reportable.
+//! written, a missing `kicad-cli`, and a `kicad-cli` that exited 0 without
+//! creating the requested temporary report. Every function returns `None` for
+//! a failure it does not explain, so that one stays reportable.
 
 use super::{cli, invalid_arg};
 use crate::mcp::error::ToolErrorKind;
@@ -70,9 +71,10 @@ impl CliInput<'_> {
         }
     }
 
-    /// The refusal for a `kicad-cli` that is missing or could not load the
-    /// file. Matches only the top-level failure: a caller can wrap it in an
-    /// error that has to stay reportable.
+    /// The refusal for a `kicad-cli` that is missing, exited 0 without creating
+    /// its temporary report, or could not load the file. Matches only the
+    /// top-level failure: a caller can wrap it in an error that has to stay
+    /// reportable.
     pub fn cli_refusal(
         &self,
         error: &(dyn std::error::Error + 'static),
@@ -85,6 +87,21 @@ impl CliInput<'_> {
                 "kicad-cli was not found (configured as '{kicad_cli}'). No output was written. \
                  Install KiCad 10, or set kicad_cli in the Copperpour configuration to the \
                  full path of kicad-cli, then retry."
+            )));
+        }
+        if let Some(missing) = error.downcast_ref::<cli::CliReportMissingError>() {
+            let temp_env = if cfg!(windows) { "TMP/TEMP" } else { "TMPDIR" };
+            return Some(self.plan_blocked(format!(
+                "kicad-cli (configured as '{kicad_cli}') exited 0 without creating the temporary \
+                 {} report at {} ({}). No output was written. KiCad 10's JSON report writer can \
+                 exit 0 silently when it cannot write to the temporary directory (for example \
+                 when kicad-cli runs in a sandbox with a private temp directory such as Flatpak, \
+                 Snap or a container). Point {temp_env} at a directory shared with and writable \
+                 by kicad-cli, or configure kicad_cli to a non-sandboxed KiCad 10 installation, \
+                 then retry.",
+                missing.check,
+                missing.path.display(),
+                missing.diagnostics
             )));
         }
         let exit_error = error.downcast_ref::<cli::CliExitError>()?;
@@ -135,6 +152,7 @@ fn is_path_fault(error: &std::io::Error) -> bool {
         error.kind(),
         ErrorKind::PermissionDenied
             | ErrorKind::NotADirectory
+            | ErrorKind::IsADirectory
             | ErrorKind::AlreadyExists
             | ErrorKind::ReadOnlyFilesystem
             | ErrorKind::NotFound
@@ -153,6 +171,8 @@ pub fn output_io_reason(output: &Path, error: &std::io::Error) -> Option<String>
         "Close any program that has the file open, or choose an output path in a writable directory."
     } else if error.kind() == ErrorKind::InvalidFilename {
         "Choose a shorter, valid filename and retry."
+    } else if error.kind() == ErrorKind::IsADirectory {
+        "Choose a file path, not a directory."
     } else if is_path_fault(error) {
         WRITABLE
     } else {
@@ -206,5 +226,64 @@ mod tests {
         // `open_lock_file` rewords its error like this.
         let lock_file = Error::new(ErrorKind::PermissionDenied, "cannot open a lock file");
         assert!(output_io_reason(output, &lock_file).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn is_a_directory_raw_os_error_blames_the_output() {
+        let output = Path::new("report.json");
+        // EISDIR on Linux/macOS/BSD is 21.
+        let is_dir = Error::from_raw_os_error(21);
+        assert_eq!(is_dir.kind(), ErrorKind::IsADirectory);
+        let reason = output_io_reason(output, &is_dir).expect("EISDIR must blame output");
+        assert!(reason.contains("cannot write 'report.json'"), "{reason}");
+        assert!(
+            reason.contains("Choose a file path, not a directory."),
+            "{reason}"
+        );
+
+        let synthetic = Error::new(ErrorKind::IsADirectory, "synthetic");
+        assert!(output_io_reason(output, &synthetic).is_none());
+    }
+
+    #[test]
+    fn missing_report_maps_only_at_the_top_level() {
+        let input = CliInput {
+            path: Path::new("sheet.kicad_sch"),
+            field: "schematic",
+            operation: "run_erc",
+        };
+        let error: anyhow::Error = cli::CliReportMissingError {
+            check: "ERC",
+            path: std::path::PathBuf::from("/tmp/erc-report.json"),
+            diagnostics: "stdout:\nFound 0 violations".into(),
+        }
+        .into();
+
+        let refusal = input
+            .cli_refusal(error.as_ref(), "/usr/bin/kicad-cli")
+            .expect("top-level CliReportMissingError must be refused");
+        let body = crate::test_support::result_json(&refusal);
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(body["error"]["operation"], "run_erc", "{body}");
+        let message = body["message"].as_str().unwrap();
+        for expected in [
+            "/usr/bin/kicad-cli",
+            "ERC",
+            "/tmp/erc-report.json",
+            "Found 0 violations",
+            "No output was written.",
+            if cfg!(windows) { "TMP/TEMP" } else { "TMPDIR" },
+        ] {
+            assert!(message.contains(expected), "{message}");
+        }
+
+        let wrapped = error.context("also failed to clean up the temporary ERC report");
+        assert!(
+            input
+                .cli_refusal(wrapped.as_ref(), "/usr/bin/kicad-cli")
+                .is_none(),
+            "wrapped CliReportMissingError must stay reportable"
+        );
     }
 }

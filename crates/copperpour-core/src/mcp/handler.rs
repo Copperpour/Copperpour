@@ -3902,6 +3902,148 @@ mod erc_report_shape_dispatch_tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
     }
 
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn run_erc_refuses_missing_temporary_report_and_reports_unreadable_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let schematic = erc_schematic(dir.path());
+        let output = dir.path().join("erc.json");
+        std::fs::write(&output, "previous").unwrap();
+        let args = json!({"schematic": schematic, "output": output});
+
+        let missing_cli = crate::tools::cli::test_support::write_script(
+            dir.path(),
+            "fake-cli-no-report",
+            "#!/bin/sh\nprintf 'Found 0 violations\\nSaved ERC Report to %s\\n' \"$4\"\nexit 0\n",
+            "@echo off\r\necho Found 0 violations\r\necho Saved ERC Report to %~4\r\nexit /b 0\r\n",
+        );
+        let body = assert_erc_failure(
+            &missing_cli,
+            args.clone(),
+            "plan_blocked",
+            "without creating the temporary ERC report",
+        )
+        .await;
+        assert_eq!(body["error"]["operation"], "run_erc", "{body}");
+        let message = body["message"].as_str().unwrap();
+        for expected in [
+            missing_cli.to_str().unwrap(),
+            "Found 0 violations",
+            if cfg!(windows) { "TMP/TEMP" } else { "TMPDIR" },
+        ] {
+            assert!(message.contains(expected), "{message}");
+        }
+
+        #[cfg(unix)]
+        {
+            let non_utf8_cli = crate::tools::cli::test_support::write_script(
+                dir.path(),
+                "fake-cli-bad-utf8",
+                "#!/bin/sh\nprintf '\\377' > \"$4\"\nexit 0\n",
+                "",
+            );
+            let body = assert_erc_failure(
+                &non_utf8_cli,
+                args,
+                "handler_error",
+                "failed to read temporary ERC report",
+            )
+            .await;
+            assert!(
+                !body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("ERC output file not found"),
+                "{body}"
+            );
+        }
+
+        assert_eq!(std::fs::read_to_string(output).unwrap(), "previous");
+        assert_eq!(
+            std::fs::read_to_string(schematic).unwrap(),
+            KICAD_AUTHORED_SCHEMATIC
+        );
+    }
+
+    #[cfg(all(unix, feature = "issue-reporting"))]
+    #[tokio::test]
+    async fn run_erc_refuses_unwritable_output_report_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let schematic = erc_schematic(dir.path());
+        let cli = erc_cli_writing(
+            dir.path(),
+            "fake-cli-ok",
+            r#"{"sheets":[{"path":"/","violations":[]}]}"#,
+        );
+
+        let ro_dir = dir.path().join("readonly-dir");
+        std::fs::create_dir(&ro_dir).unwrap();
+        let new_output = ro_dir.join("erc.json");
+        let ro_dir_orig = std::fs::metadata(&ro_dir).unwrap().permissions();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::write(&new_output, "probe").is_err() {
+            let body = assert_erc_failure(
+                &cli,
+                json!({"schematic": schematic, "output": new_output}),
+                "invalid_argument",
+                "cannot write",
+            )
+            .await;
+            assert_eq!(body["error"]["field"], "output", "{body}");
+            assert!(!new_output.exists());
+        }
+        std::fs::set_permissions(&ro_dir, ro_dir_orig).unwrap();
+
+        let ro_file = dir.path().join("readonly.json");
+        std::fs::write(&ro_file, "keep").unwrap();
+        let ro_file_orig = std::fs::metadata(&ro_file).unwrap().permissions();
+        std::fs::set_permissions(&ro_file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        if std::fs::write(&ro_file, "probe").is_err() {
+            let body = assert_erc_failure(
+                &cli,
+                json!({"schematic": schematic, "output": ro_file}),
+                "invalid_argument",
+                "cannot write",
+            )
+            .await;
+            assert_eq!(body["error"]["field"], "output", "{body}");
+            assert_eq!(std::fs::read_to_string(&ro_file).unwrap(), "keep");
+        }
+        std::fs::set_permissions(&ro_file, ro_file_orig).unwrap();
+
+        #[cfg(target_os = "linux")]
+        if std::fs::read_to_string("/proc/self/mounts").is_ok_and(|mounts| {
+            mounts.lines().any(|line| {
+                let mut fields = line.split_whitespace().skip(1);
+                fields.next() == Some("/sys")
+                    && fields.next() == Some("sysfs")
+                    && fields
+                        .next()
+                        .is_some_and(|opts| opts.split(',').any(|o| o == "ro"))
+            })
+        }) {
+            let sys_out = std::path::PathBuf::from("/sys")
+                .join(format!("copperpour-{}.json", uuid::Uuid::new_v4()));
+            if std::fs::write(&sys_out, "probe").is_err() {
+                let body = assert_erc_failure(
+                    &cli,
+                    json!({"schematic": schematic, "output": sys_out}),
+                    "invalid_argument",
+                    "cannot write",
+                )
+                .await;
+                assert_eq!(body["error"]["field"], "output", "{body}");
+            }
+        }
+
+        assert_eq!(
+            std::fs::read_to_string(schematic).unwrap(),
+            KICAD_AUTHORED_SCHEMATIC
+        );
+    }
+
     /// #581 through the served boundary: a kicad-cli that exits 0 and writes
     /// something that is not an ERC report must not come back as a clean ERC.
     #[tokio::test]

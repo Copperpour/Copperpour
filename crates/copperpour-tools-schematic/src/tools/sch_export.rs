@@ -7,7 +7,7 @@
 use crate::hex::sha256_hex;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
-use crate::tools::cli_refusal::{CliInput, output_name_refusal, output_refusal};
+use crate::tools::cli_refusal::{CliInput, output_io_reason, output_name_refusal, output_refusal};
 use crate::tools::subsheet::{RootPlot, SubsheetError, subsheet_refusal};
 use crate::tools::{
     ToolContext, ToolDef, get_path, invalid_arg, placed_pins, placed_pins_by_reference,
@@ -1043,10 +1043,20 @@ async fn handle_run_erc(
     // another tool or another person, and a coordinate must not travel
     // without the `coordinates` block saying what it is worth.
     if let Some(out_path) = output {
-        std::fs::write(out_path, serde_json::to_string_pretty(&response)?)?;
+        let payload = serde_json::to_string_pretty(&response)?;
+        if let Err(error) = std::fs::write(out_path, payload) {
+            return erc_write_refusal(out_path, error);
+        }
     }
 
     Ok(CallToolResult::json(&response))
+}
+
+fn erc_write_refusal(output: &Path, error: std::io::Error) -> anyhow::Result<CallToolResult> {
+    match output_io_reason(output, &error) {
+        Some(reason) => Ok(invalid_arg("output", reason)),
+        None => Err(error.into()),
+    }
 }
 
 fn erc_filename_error(error: std::io::Error) -> std::io::Result<Option<CallToolResult>> {
@@ -1114,6 +1124,13 @@ fn erc_output_refusal(output: &Path) -> std::io::Result<Option<CallToolResult>> 
             "output",
             format!(
                 "'{}' is not a directory: {error}. Choose an existing directory.",
+                parent.display()
+            ),
+        ))),
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => Ok(Some(invalid_arg(
+            "output",
+            format!(
+                "cannot access '{}': {error}. Choose a writable directory.",
                 parent.display()
             ),
         ))),

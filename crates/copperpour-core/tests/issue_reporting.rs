@@ -2471,12 +2471,20 @@ async fn net_lengths_types_a_missing_cli_and_an_unloadable_board_and_reports_the
             &format!("@echo off\r\necho Some reason 1>&2\r\nexit /b {code}\r\n"),
         )
     };
+    let silent_missing = copperpour_tool_api::tools::cli::test_support::write_script(
+        dir.path(),
+        "kicad-cli-no-report",
+        "#!/bin/sh\nprintf 'Found 0 violations\\n'\nexit 0\n",
+        "@echo off\r\necho Found 0 violations\r\nexit /b 0\r\n",
+    );
+    let temp_env = if cfg!(windows) { "TMP/TEMP" } else { "TMPDIR" };
     for (kicad_cli, kind, part) in [
         (
             dir.path().join("no-such-kicad-cli"),
             "plan_blocked",
             "Install KiCad 10",
         ),
+        (silent_missing, "plan_blocked", temp_env),
         (failing(3), "malformed_file", "Some reason"),
         (failing(1), "handler_error", "Some reason"),
         (failing(4), "handler_error", "Some reason"),
@@ -2503,6 +2511,9 @@ async fn net_lengths_types_a_missing_cli_and_an_unloadable_board_and_reports_the
         assert_eq!(body["error"]["kind"], kind, "{body}");
         let message = body["message"].as_str().unwrap();
         assert!(message.contains(part), "{body}");
+        if kind == "plan_blocked" {
+            assert_eq!(body["error"]["operation"], "list_net_lengths", "{body}");
+        }
         if kind == "malformed_file" {
             assert_eq!(
                 body["error"]["path"],
