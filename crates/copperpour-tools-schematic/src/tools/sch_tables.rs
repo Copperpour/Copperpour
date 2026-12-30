@@ -306,7 +306,7 @@ impl SavedTable {
         self.cells.chunks(self.column_widths.len())
     }
 
-    fn json(&self, references: &[(String, String)]) -> Value {
+    fn json(&self, references: &References) -> Value {
         let texts = |shown: &dyn Fn(&str) -> String| -> Vec<Vec<String>> {
             self.rows()
                 .map(|row| row.iter().map(|cell| shown(&cell.text)).collect())
@@ -400,25 +400,44 @@ fn stale(operation: &str, target: &str, reason: &str, again: &str) -> CallToolRe
     )
 }
 
+/// For each project that places a sheet, its symbols' KIID paths and references
+/// ([`symbol_references`]).
+type References = Vec<Vec<(String, String)>>;
+
 /// Every placed symbol of the design `schematic` belongs to, as its KIID path
 /// (`/<sheet path>/<symbol uuid>`) and the reference eeschema shows for it at
 /// that path, with the unit of a symbol of several units in the project's
 /// notation (`SCH_SYMBOL::GetRef(sheet, true)`), top-level sheet by top-level
-/// sheet in hierarchy order.
-fn symbol_references(schematic: &Path) -> Result<Vec<(String, String)>, CallToolResult> {
-    let ownership = crate::tools::resolve_schematic_ownership(schematic)
+/// sheet in hierarchy order. One list for each project placing the sheet.
+fn symbol_references(schematic: &Path) -> Result<References, CallToolResult> {
+    let owners = crate::tools::resolve_schematic_owners(schematic)
         .map_err(|error| error.into_tool_result())?;
-    // A project's paths start at the uuid it gives each top-level sheet, which
-    // the sheet's own `(uuid …)` need not be.
-    let tops = match ownership {
-        Some(owner) => owner
-            .top_level_sheets
-            .into_iter()
-            .map(|top| (top.schematic, Some(top.uuid)))
-            .collect(),
-        None => vec![(schematic.to_path_buf(), None)],
-    };
-    let notation = UnitNotation::for_schematic(schematic);
+    if owners.is_empty() {
+        let tops = vec![(schematic.to_path_buf(), None)];
+        return Ok(vec![design_references(tops, UnitNotation::default())?]);
+    }
+    owners
+        .into_iter()
+        .map(|owner| {
+            let notation = UnitNotation::of_project(&owner).unwrap_or_default();
+            // A project's paths start at the uuid it gives each top-level
+            // sheet, which the sheet's own `(uuid …)` need not be.
+            let tops = owner
+                .top_level_sheets
+                .into_iter()
+                .map(|top| (top.schematic, Some(top.uuid)))
+                .collect();
+            design_references(tops, notation)
+        })
+        .collect()
+}
+
+/// [`symbol_references`] of one design, from its top-level sheets and the
+/// uuids their paths start at.
+fn design_references(
+    tops: Vec<(std::path::PathBuf, Option<String>)>,
+    notation: UnitNotation,
+) -> Result<Vec<(String, String)>, CallToolResult> {
     let mut references = Vec::new();
     for (top, uuid) in tops {
         let hierarchy = load_saved_hierarchy(&top).map_err(|error| match error {
@@ -512,31 +531,39 @@ fn swap_cross_references<'r>(text: &str, swap: impl Fn(&str) -> Option<&'r str>)
 
 /// `text` as stored: each cross-reference to a reference of the design in
 /// KIID form (`SCHEMATIC::ConvertRefsToKIIDs`), the first symbol in hierarchy
-/// order that shows it.
-fn as_kiids(text: &str, references: &[(String, String)]) -> String {
+/// order that shows it. On a sheet several projects share, only when it is the
+/// same symbol in each: a KIID of a symbol one of them lacks resolves to
+/// nothing there, while a reference left as typed is resolved by each project.
+fn as_kiids(text: &str, references: &References) -> String {
     swap_cross_references(text, |part| {
-        references
-            .iter()
-            .find(|(_, reference)| reference == part)
-            .map(|(path, _)| path.as_str())
+        let mut found = references.iter().map(|project| {
+            project
+                .iter()
+                .find(|(_, reference)| reference == part)
+                .map(|(path, _)| path.as_str())
+        });
+        let first = found.next()??;
+        found
+            .all(|other| other.is_some_and(|other| last_uuid(other) == last_uuid(first)))
+            .then_some(first)
     })
+}
+
+/// The symbol a KIID path ends at, all of it in KiCad 8's `${<uuid>:FIELD}`.
+fn last_uuid(path: &str) -> Option<&str> {
+    path.rsplit('/').next()
 }
 
 /// `text` as shown: each KIID cross-reference to a symbol of the design as
 /// its reference (`SCHEMATIC::ConvertKIIDsToRefs`). KiCad finds the symbol by
-/// the path's last uuid, all of it in KiCad 8's `${<uuid>:FIELD}`, and takes
-/// the sheet instance the path names, or the first.
-fn as_references(text: &str, references: &[(String, String)]) -> String {
-    let symbol = |path: &str| path.rsplit('/').next().map(str::to_owned);
+/// the path's last uuid, and takes the sheet instance the path names, or the
+/// first.
+fn as_references(text: &str, references: &References) -> String {
+    let symbols = || references.iter().flatten();
     swap_cross_references(text, |part| {
-        references
-            .iter()
+        symbols()
             .find(|(path, _)| path == part)
-            .or_else(|| {
-                references
-                    .iter()
-                    .find(|(path, _)| symbol(path) == symbol(part))
-            })
+            .or_else(|| symbols().find(|(path, _)| last_uuid(path) == last_uuid(part)))
             .map(|(_, reference)| reference.as_str())
     })
 }
@@ -640,7 +667,7 @@ fn commit_table(
     command: SchematicCommand,
     uuid: &str,
     block: &str,
-    references: &[(String, String)],
+    references: &References,
 ) -> anyhow::Result<CallToolResult> {
     let after = match commit_checked(
         schematic,
@@ -724,7 +751,7 @@ impl NewTable {
         &self,
         uuid: &str,
         cell_uuids: impl Iterator<Item = String>,
-        references: &[(String, String)],
+        references: &References,
     ) -> String {
         let template = SavedCell::read(NEW_CELL).expect("the new cell is a cell");
         let cells: Vec<_> = self

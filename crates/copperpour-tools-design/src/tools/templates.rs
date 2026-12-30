@@ -550,7 +550,7 @@ async fn handle_apply_template(
     let components = tmpl["components"].as_array().cloned().unwrap_or_default();
     let mut in_use = crate::tools::sch_annotate::DesignatorsInUse::new(
         &sch_path,
-        &context.project_name,
+        &context,
         "apply_template",
         "ref_start",
     );
@@ -580,8 +580,7 @@ async fn handle_apply_template(
 
             let placement = match crate::tools::sch_components::place_one_component(
                 &mut sch,
-                &context.instance_paths,
-                &context.project_name,
+                &context,
                 lib_id,
                 base_x,
                 base_y,
@@ -3618,6 +3617,49 @@ mod tests {
                 .symbols
                 .by_reference("R99")
                 .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_template_records_a_part_for_every_project_sharing_the_sheet() {
+        if !in_isolated_home(
+            "tools::templates::tests::apply_template_records_a_part_for_every_project_sharing_the_sheet",
+        ) {
+            return;
+        }
+        let (dir, _) = template_fixture();
+        let schematic = copperpour_tool_api::test_support::shared_sheet_project(
+            &dir.path().join("two_projects"),
+        );
+        // The fixture folder's own project would be a third candidate.
+        std::fs::remove_file(dir.path().join("derived_lib_name.kicad_pro")).unwrap();
+        let applied = call_registered(
+            tools(),
+            "apply_template",
+            json!({
+                "schematic": schematic.display().to_string(),
+                "template_id": "test_one_resistor",
+                "position_x": 180.0,
+                "position_y": 100.0
+            }),
+            test_ctx(),
+        )
+        .await;
+        assert!(!applied.is_error, "{applied:?}");
+        let saved = copperpour_schematic_editor::Schematic::load(&schematic).unwrap();
+        let placed = saved
+            .symbols
+            .by_reference("R3")
+            .expect("template-created symbol");
+        let mut projects: Vec<_> = placed
+            .instances()
+            .into_iter()
+            .map(|instance| (instance.project.unwrap(), instance.reference.unwrap()))
+            .collect();
+        projects.sort();
+        assert_eq!(
+            projects,
+            [("alpha".into(), "R3".into()), ("beta".into(), "R3".into())]
         );
     }
 

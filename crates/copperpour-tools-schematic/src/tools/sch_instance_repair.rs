@@ -8,11 +8,12 @@
 //! `add_hierarchical_sheet` relinks by. Under another name, it is a record of a
 //! project no candidate `.kicad_pro` defines: the candidates are the project
 //! files in the sheet's directory and those above it, among which
-//! `resolve_schematic_ownership` finds the owner. A record of a project a
-//! candidate defines may be that project's, sharing the sheet: it is kept and
-//! named, and the repair is refused. A project in another directory that places
-//! the sheet through `../` is not a candidate, and its records are dropped;
-//! KiCad supports sharing a sheet file between projects but its Schematic
+//! `resolve_schematic_owners` finds the owners. When several projects of one
+//! folder place the sheet, each one's records are repaired. A record of a
+//! project a candidate defines, but which is no owner, may still be that
+//! project's: it is kept and named, and the repair is refused. A project in
+//! another directory that places the sheet through `../` is not a candidate,
+//! and its records are dropped; KiCad supports sharing a sheet file between projects but its Schematic
 //! Editor manual does not recommend it (Adding hierarchical subsheets to a
 //! design). The owning project's missing paths are added, each with the
 //! reference and unit of a dropped record at that path, as a renamed project's
@@ -23,7 +24,9 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::sch_hierarchy::commit_sheets;
-use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, opt_str};
+use crate::tools::{
+    ProjectInstances, SchematicOwnership, ToolContext, ToolDef, get_path, invalid_arg, opt_str,
+};
 use copperpour_schematic_editor::Schematic;
 use copperpour_sexp::writer::{apply_edits, find_direct_child_blocks};
 use copperpour_sexp::{
@@ -43,7 +46,8 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "Repair the symbol instance records that make writes to a sheet fail as \
          stale_target: drop the owning project's paths its sheet tree no longer gives the \
          file and records of projects no candidate project file defines, and add the owning \
-         project's missing paths. A record of another candidate project is kept and named, \
+         project's missing paths. Projects in one folder that share the sheet are repaired \
+         together. A record of another candidate project is kept and named, \
          and the repair refused. Defaults to a dry run; apply requires its plan_revision \
          and is refused while KiCad holds the sheet or its project's root schematic open.",
         json!({
@@ -69,39 +73,43 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 /// The project a sheet's records are judged against.
 struct Owner {
-    project: String,
-    /// The paths the project's sheet tree gives the file, sorted.
-    paths: Vec<String>,
+    /// Its name, and the paths its sheet tree gives the file, sorted.
+    instances: ProjectInstances,
     /// The project's root schematic, or the sheet itself when no project
     /// owns it; the transaction is journaled beside it.
     root: PathBuf,
 }
 
 impl Owner {
-    fn of(path: &Path, own_uuid: &str) -> Result<Self, CallToolResult> {
-        match crate::tools::resolve_schematic_ownership(path) {
-            Err(error) => Err(error.into_tool_result()),
-            Ok(None) => Ok(Self {
-                project: crate::tools::project_name_for(path),
-                paths: vec![format!("/{own_uuid}")],
+    /// Every project that owns the sheet at `path`, or the sheet itself.
+    fn all_of(path: &Path, own_uuid: &str) -> Result<Vec<Self>, CallToolResult> {
+        let owners = crate::tools::resolve_schematic_owners(path)
+            .map_err(|error| error.into_tool_result())?;
+        if owners.is_empty() {
+            return Ok(vec![Self {
+                instances: ProjectInstances {
+                    project_name: crate::tools::project_name_for(path),
+                    instance_paths: vec![format!("/{own_uuid}")],
+                },
                 root: path.to_path_buf(),
-            }),
-            Ok(Some(owner)) => {
-                // Eeschema keys a second top-level sheet's files by paths
-                // this project's walk does not give.
-                crate::tools::sch_annotate::sole_top_level_sheet(
-                    &owner.project_file,
-                    &owner.root_schematic,
-                    &owner.root_uuid,
-                )
-                .map_err(|reason| invalid_arg("schematic", &reason))?;
-                Ok(Self {
-                    project: crate::tools::project_name_for(&owner.project_file),
-                    paths: owner.instance_paths,
-                    root: owner.root_schematic,
-                })
-            }
+            }]);
         }
+        owners.into_iter().map(Self::of).collect()
+    }
+
+    fn of(owner: SchematicOwnership) -> Result<Self, CallToolResult> {
+        // Eeschema keys a second top-level sheet's files by paths
+        // this project's walk does not give.
+        crate::tools::sch_annotate::sole_top_level_sheet(
+            &owner.project_file,
+            &owner.root_schematic,
+            &owner.root_uuid,
+        )
+        .map_err(|reason| invalid_arg("schematic", &reason))?;
+        Ok(Self {
+            instances: owner.instances(),
+            root: owner.root_schematic,
+        })
     }
 }
 
@@ -191,7 +199,10 @@ fn whole_lines(content: &str, start: usize, end: usize) -> (usize, usize) {
 
 /// What the repair would do to the sheet as read.
 struct Plan {
-    owner: Owner,
+    /// At least one, the first being the reply's `project`.
+    projects: Vec<ProjectInstances>,
+    /// The first project's [`Owner::root`].
+    root: PathBuf,
     drop: Entries,
     add: Entries,
     keep: Entries,
@@ -204,10 +215,8 @@ struct Plan {
 
 impl Plan {
     fn json(&self, status: &str, applied: bool) -> Value {
-        json!({
+        let mut reply = json!({
             "status": status,
-            "project": self.owner.project,
-            "instance_paths": self.owner.paths,
             "plan_revision": self.revision,
             "drop": listed(&self.drop, true),
             "add": listed(&self.add, false),
@@ -215,7 +224,9 @@ impl Plan {
             "stale_after": self.stale_after,
             "applied": applied,
             "source": "file"
-        })
+        });
+        ProjectInstances::report(&self.projects, &mut reply);
+        reply
     }
 }
 
@@ -238,10 +249,12 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
             ),
         )));
     };
-    let owner = match Owner::of(path, &own_uuid) {
-        Ok(owner) => owner,
+    let owners = match Owner::all_of(path, &own_uuid) {
+        Ok(owners) => owners,
         Err(refusal) => return Ok(Err(refusal)),
     };
+    let root = owners[0].root.clone();
+    let projects: Vec<_> = owners.into_iter().map(|owner| owner.instances).collect();
     let candidates = match crate::tools::candidate_project_files(path) {
         Ok(candidates) => candidates,
         Err(error) => return Ok(Err(error.into_tool_result())),
@@ -252,7 +265,7 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
             .reference()
             .filter(|reference| !reference.is_empty())
             .unwrap_or(symbol.uuid.as_str());
-        let mut recorded = Vec::new();
+        let mut recorded = BTreeSet::new();
         for instance in symbol.instances() {
             let (Some(project), Some(record)) = (&instance.project, &instance.path) else {
                 let reason = "a record with no project name or no path".to_owned();
@@ -262,19 +275,19 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
                 continue;
             };
             let (project, record) = (project.clone(), record.clone());
-            if project == owner.project {
-                if !owner.paths.contains(&record) {
+            if let Some(owner) = projects.iter().find(|owner| owner.project_name == project) {
+                if !owner.instance_paths.contains(&record) {
                     let reason = format!(
                         "not a sheet instance of this file in project '{}', which eeschema \
                          prunes on loading it",
-                        owner.project
+                        owner.project_name
                     );
                     note(&mut drop, &project, &record, reason, name);
-                } else if recorded.contains(&record) {
+                } else if recorded.contains(&(project.clone(), record.clone())) {
                     let reason = "repeats a record the symbol keeps".to_owned();
                     note(&mut drop, &project, &record, reason, name);
                 } else {
-                    recorded.push(record);
+                    recorded.insert((project, record));
                 }
                 continue;
             }
@@ -283,12 +296,12 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
                 Err(reason) => note(&mut keep, &project, &record, reason, name),
             }
         }
-        for missing in owner
-            .paths
-            .iter()
-            .filter(|wanted| !recorded.contains(wanted))
-        {
-            note(&mut add, &owner.project, missing, String::new(), name);
+        for owner in &projects {
+            for missing in &owner.instance_paths {
+                if !recorded.contains(&(owner.project_name.clone(), missing.clone())) {
+                    note(&mut add, &owner.project_name, missing, String::new(), name);
+                }
+            }
         }
     }
 
@@ -297,46 +310,45 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
     let mut dropped: Vec<String> = drop
         .keys()
         .map(|(project, _)| project.clone())
-        .filter(|project| *project != owner.project)
+        .filter(|project| projects.iter().all(|owner| owner.project_name != *project))
         .collect();
     dropped.dedup();
-    let command = match SchematicCommand::repair_symbol_instances(
-        content,
-        &owner.project,
-        &owner.paths,
-        &dropped,
-        OPERATION,
-    ) {
-        Ok(command) => command,
-        Err(error) => {
-            return Ok(Err(invalid_arg(
-                "schematic",
-                format!("its instance records cannot be repaired: {error}"),
-            )));
-        }
-    };
+    let owners: Vec<_> = projects
+        .iter()
+        .map(|owner| (owner.project_name.as_str(), owner.instance_paths.as_slice()))
+        .collect();
+    let command =
+        match SchematicCommand::repair_symbol_instances(content, &owners, &dropped, OPERATION) {
+            Ok(command) => command,
+            Err(error) => {
+                return Ok(Err(invalid_arg(
+                    "schematic",
+                    format!("its instance records cannot be repaired: {error}"),
+                )));
+            }
+        };
     let prepared = match command {
+        None => None,
         Some(command) => {
-            let prepared = prepare_command(path, content, &command)?.0;
+            let (repaired, _) = prepare_command(path, content, &command)?;
             #[cfg(test)]
-            let prepared = fault::prospective(prepared);
-            if outside_instances(&prepared) != outside_instances(content) {
+            let repaired = fault::prospective(repaired);
+            if outside_instances(&repaired) != outside_instances(content) {
                 return Ok(Err(CallToolResult::error_kind(
                     ToolErrorKind::StaleTarget {
                         target: path.display().to_string(),
                         reason: "the repair would change the sheet beyond its symbols' \
-                                 instance records"
+                             instance records"
                             .to_owned(),
                     },
                     format!(
                         "{OPERATION} checked the sheet it would write and nothing was written: \
-                         it would change more than the symbols' instance records"
+                     it would change more than the symbols' instance records"
                     ),
                 )));
             }
-            Some(prepared)
+            Some(repaired)
         }
-        None => None,
     };
     // Judged as every write judges the sheet, against the repaired text.
     let mut after = match Schematic::from_source(path, prepared.as_deref().unwrap_or(content)) {
@@ -374,7 +386,8 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
         digest.update([0]);
     }
     Ok(Ok(Plan {
-        owner,
+        projects,
+        root,
         drop,
         add,
         keep,
@@ -466,8 +479,7 @@ async fn handle_repair_instance_metadata(
     let transition = FileTransition::replace(&schematic, content.clone(), prepared.clone());
     #[cfg(test)]
     crate::tools::write_hook::run(&schematic);
-    if let Err(refusal) = commit_sheets(&plan.owner.root, &[schematic.as_path()], vec![transition])?
-    {
+    if let Err(refusal) = commit_sheets(&plan.root, &[&schematic], vec![transition])? {
         return Ok(refusal);
     }
     #[cfg(test)]
@@ -978,10 +990,9 @@ mod tests {
     }
 
     /// A project file named after the leaf beside it makes the leaf a root of
-    /// its own as well as `owner`'s sheet: two owners, refused by the
-    /// resolver.
+    /// its own as well as `owner`'s sheet, so its `leaf` record is live too.
     #[tokio::test]
-    async fn a_sheet_two_projects_own_is_a_conflict() {
+    async fn a_sheet_that_also_roots_a_project_keeps_that_projects_record() {
         let (dir, leaf) = case("dead");
         let before = read(&leaf);
         std::fs::write(
@@ -989,7 +1000,13 @@ mod tests {
             fixture("dead", "owner.kicad_pro"),
         )
         .unwrap();
-        refused(&repair(&leaf, json!({})).await, "conflict");
+        let plan = dry_run(&leaf).await;
+        assert_eq!(plan["status"], "noop", "{plan}");
+        assert_eq!(plan["project"], "leaf");
+        assert_eq!(
+            plan["shared_with"],
+            json!([{ "project": "owner", "instance_paths": [OWNER_B, OWNER_A] }])
+        );
         assert_eq!(read(&leaf), before);
     }
 

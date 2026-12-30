@@ -47,6 +47,14 @@ into lines with braces. Malformed ones stay `unsupported_stacked_pin_number`. Pa
 thickness; the other four assume that thickness for all pin text, whatever the project
 sets ([migration note](docs/API_MIGRATIONS.md#schematic-page-fit-and-overlap-tools-measure-stacked-pin-numbers-minor-release)).
 
+Several projects in one folder can place the same child sheet. Schematic tools that edit
+within that sheet apply to every project the saved files prove places it. A new symbol
+gets a record for each, a reference another part holds in any of them is refused, and the
+write is refused while KiCad has any of their root schematics open.
+`add_hierarchical_sheet`, `rename_schematic_net_label` and other tools that work on one
+project's hierarchy return `conflict`. Sharing between projects in different folders is
+still refused ([migration note](docs/api-migrations/shared-sheet-writes.md)).
+
 ## Overview
 
 - **33 toolsets** organized into 10 categories
@@ -234,6 +242,7 @@ An unanswered probe stops delaying launch when a fresh NNG connection confirms t
 #### `add_schematic_component`
 Add a symbol from a KiCAD library to the schematic.
 Snaps to the 1.27mm grid, accepts only exact multiples of 90° for `rotation`, copies the library Value and Footprint unless explicitly overridden, preserves every saved hierarchy instance, and reports committed-file readback.
+On a sheet several projects in one folder share, records the symbol for each and lists the others in `shared_with`.
 Reports `joined_pins`, each pin that landed on a wire, label, sheet pin or another symbol's pin with the net it joined, and `merged_nets` when the placed symbol joins differently named nets.
 Set `autoplace_fields` to try clearer positions for the new Reference and Value.
 Refuses stale instance metadata or an already held numbered reference before writing.
@@ -305,7 +314,7 @@ A missing schematic returns `file_not_found`, a directory `invalid_argument`, an
 Number `?` designators the way eeschema's Tools → Annotate does (first free number in the project, ascending X per sheet instance, numbers reserved across every instance in the file, both places written).
 The units of one multi-unit part share one designator.
 Separate parts sharing a designator are reported as `unresolved` with a `partial` outcome, or renumbered with `resolve_duplicates`; a shared designator that could be a package is never renumbered.
-Annotates one project's instance records (`project`, default the schematic's owner).
+Annotates one project's instance records (`project`, default the schematic's owner; required on a sheet several projects share).
 With `schematic_scope: "hierarchy"` on the project's root it annotates every sheet instance at once, in eeschema's page order, finding duplicates across sheets, in one transaction.
 Copperpour's own implementation; kicad-cli has no annotate command.
 
@@ -413,7 +422,7 @@ An explicit `rotation` must be an exact multiple of 90° and wins over automatic
 Obstacles or unresolved pins on the sheet block new stubs with `plan_blocked` and no write; the message points to `x` + `y` at a free point on the net's existing wire.
 Both forms report the overlaps the symbol adds in `text_overlaps`, and unmeasured drawing bounds in `bounds_unresolved`.
 Reports `merged_nets` when the placed symbol joins differently named nets.
-Allocates `#PWR` or `#FLG` across the saved hierarchy, refuses stale sheet instance metadata, and lists unreadable peer sheets in `other_sheets_unreadable`.
+Allocates `#PWR` or `#FLG` across the saved hierarchy of each project that places the sheet, refuses stale sheet instance metadata, and lists unreadable peer sheets in `other_sheets_unreadable`.
 Returns `plan_blocked` if the power symbol cannot be resolved or prepared.
 A missing schematic returns `file_not_found`, a directory `invalid_argument`, and a non-UTF-8, unparseable or non-`kicad_sch` sheet `malformed_file`, before writing.
 
@@ -682,7 +691,7 @@ A per-pin `rotation` used for unjoined placement must be an exact multiple of 90
 Stale or ambiguous selectors refuse the call.
 Obstacles and unresolved pin geometry are reported per pin in `errors`, with a `message` that points to `add_power_symbol` at a free point on the net's existing wire.
 If all stubs are blocked, nothing is written.
-Allocates `#PWR` or `#FLG` across the saved hierarchy, reports `other_sheets_unreadable`, and verifies one file write by readback.
+Allocates `#PWR` or `#FLG` across the saved hierarchy of each project that places the sheet, reports `other_sheets_unreadable`, and verifies one file write by readback.
 Returns `plan_blocked` if the power symbol cannot be resolved or prepared.
 A missing schematic returns `file_not_found`, a directory `invalid_argument`, and a non-UTF-8, unparseable or non-`kicad_sch` sheet `malformed_file`, before writing.
 
@@ -733,15 +742,15 @@ List a sheet's free text items, as `add_schematic_text` writes them: uuid, text,
 
 #### `edit_schematic_text`
 Change one free text item's text, position or font size by uuid and revision; only those tokens change.
-Refused on a stale revision, or while KiCad holds the sheet or its project's root open.
+Refused on a stale revision, or while KiCad holds the sheet or an owning project's root open.
 
 #### `delete_schematic_text`
 Delete one free text item by uuid and revision.
-Refused on a stale revision, for a member of a group, or while KiCad holds the sheet or its project's root open.
+Refused on a stale revision, for a member of a group, or while KiCad holds the sheet or an owning project's root open.
 
 #### `add_schematic_shapes`
 Add graphic lines, polylines, rectangles and circles in one write, with `set_footprint_graphics`'s shape types and geometry keys, plus stroke style, colour and a sheet's fills.
-One bad shape writes none; refused on a stale `revision`, if given, or while KiCad holds the sheet or its project's root open.
+One bad shape writes none; refused on a stale `revision`, if given, or while KiCad holds the sheet or an owning project's root open.
 
 #### `list_schematic_shapes`
 List a sheet's graphic lines, polylines, rectangles, circles, arcs and Bezier curves with uuid, geometry, stroke and fill, and the sheet's revision.
@@ -783,7 +792,8 @@ If every pair fails, the call is refused as `plan_blocked` with one reason per p
 #### `add_schematic_table`
 Add a table as KiCad's Place > Add Table draws one: `x`, `y`, `column_widths`, `rows` of cell texts and an optional `row_height`, with the border, header line and row and column separators on unless turned off.
 A cross-reference such as `${TP4:VALUE}` to a symbol of the design is stored in KiCad's KIID form.
-Refused on a stale `revision`, if given, or while KiCad holds the sheet or its project's root open; reports the table read back.
+On a sheet several projects in one folder share, that needs every project to resolve it to the same symbol; otherwise it stays as typed.
+Refused on a stale `revision`, if given, or while KiCad holds the sheet or an owning project's root open; reports the table read back.
 
 #### `list_schematic_tables`
 List a sheet's tables with uuid, position, size, column widths, row heights and cell texts, as written (`rows`) and with KIID cross-references shown as references (`display_rows`), and the sheet's revision.
@@ -791,7 +801,7 @@ List a sheet's tables with uuid, position, size, column widths, row heights and 
 #### `edit_schematic_table`
 Replace a table's rows by uuid and revision.
 The table keeps its uuid, position, column widths and lines; a kept row keeps its height and cells, and a new row takes the last row's.
-Refused for merged or rotated cells, on a stale revision, or while KiCad holds the sheet or its project's root open.
+Refused for merged or rotated cells, on a stale revision, or while KiCad holds the sheet or an owning project's root open.
 
 ### `sch_export` · 11 tools
 **Purpose:** Export schematic to SVG/PDF/PNG/netlist, run ERC and set its checks' severities, and synchronize a live PCB.
@@ -897,7 +907,7 @@ Returns the size in mm — content outside the frame still exports and still net
 Set any of a sheet's title-block fields (`title`, `date`, `revision`, `company`, `comment_1`..`comment_9`), which that sheet's `${REVISION}`, `${COMMENT1}` and the like resolve from.
 `scope: "hierarchy"` also sets every sheet file below it, each shared file once, in one journaled transaction.
 An omitted field is kept and an empty string clears it.
-Refused while KiCad holds a target or the project's root schematic.
+Refused while KiCad holds a target or an owning project's root schematic.
 Returns each sheet's block read back and `changed`.
 
 #### `add_hierarchical_sheet`
@@ -932,6 +942,7 @@ Walk the whole sheet tree and reassign sequential page numbers in depth-first or
 
 #### `repair_instance_metadata`
 Repair the placed-symbol instance records that refuse a sheet's writes as `stale_target`: drop the owning project's paths its sheet tree no longer gives the file and the records of projects no candidate `.kicad_pro` defines, and add the owning project's missing paths.
+Projects in one folder that share the sheet are repaired together, with the others listed in `shared_with`.
 A record of another candidate project is kept and named, and the repair refused.
 A dry run by default; apply takes its `plan_revision`.
 

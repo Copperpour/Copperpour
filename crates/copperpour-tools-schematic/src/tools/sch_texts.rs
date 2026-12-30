@@ -16,7 +16,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::library::skip_sexp_token;
 use crate::tools::sch_batch::escaped_text;
-use crate::tools::sch_hierarchy::commit_sheets;
+use crate::tools::sch_hierarchy::commit_sheet_edit;
 use crate::tools::sch_shapes::{millimetres, num};
 use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, require_str};
 use copperpour_sexp::schematic::parse_at;
@@ -439,18 +439,10 @@ pub(super) fn commit_checked<T>(
             )));
         }
     };
-    let root = match crate::tools::resolve_schematic_ownership(schematic) {
-        Ok(ownership) => ownership.map(|ownership| ownership.editor_schematic()),
-        Err(error) => return Ok(Err(error.into_tool_result())),
-    };
     let transition = FileTransition::replace(schematic, before.to_owned(), prepared.clone());
     #[cfg(test)]
     crate::tools::write_hook::run(schematic);
-    if let Err(refusal) = commit_sheets(
-        root.as_deref().unwrap_or(schematic),
-        &[schematic],
-        vec![transition],
-    )? {
+    if let Err(refusal) = commit_sheet_edit(schematic, &[schematic], vec![transition])? {
         return Ok(Err(refusal));
     }
     #[cfg(test)]

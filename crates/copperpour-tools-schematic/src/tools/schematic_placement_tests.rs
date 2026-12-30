@@ -1073,8 +1073,10 @@ async fn native_placement_keeps_distinct_stale_diagnoses() {
     assert_eq!(repeated, reason);
 }
 
+/// A project copied beside the first places the sheet too, but the sheet has no
+/// record of it.
 #[tokio::test]
-async fn native_placement_refuses_ambiguous_ownership_without_writing() {
+async fn native_placement_refuses_a_sheet_unrecorded_by_a_second_owner() {
     for name in PLACERS {
         let (directory, root, child) = fixture(true);
         let competing = directory.path().join("competing.kicad_sch");
@@ -1088,7 +1090,7 @@ async fn native_placement_refuses_ambiguous_ownership_without_writing() {
         let root_before = std::fs::read(&root).unwrap();
         let result = place(name, &child).await;
         assert!(result.is_error, "{name}: {result:?}");
-        assert_eq!(body(&result)["error"]["kind"], "conflict");
+        assert_eq!(body(&result)["error"]["kind"], "stale_target");
         assert_eq!(std::fs::read(&child).unwrap(), before);
         assert_eq!(std::fs::read(&root).unwrap(), root_before);
         assert_eq!(std::fs::read(&competing).unwrap(), root_before);

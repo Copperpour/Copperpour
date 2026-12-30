@@ -811,7 +811,7 @@ pub(crate) mod schematic_target_tests {
             matches!(
                 error,
                 SchematicTargetError::ProjectConflict {
-                    reason: ProjectConflictReason::IncompleteHierarchy,
+                    reason: ProjectConflictReason::IncompleteHierarchy { .. },
                     ..
                 }
             ),

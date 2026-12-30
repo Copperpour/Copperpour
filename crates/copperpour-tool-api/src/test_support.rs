@@ -21,6 +21,19 @@ pub fn test_ctx_arc() -> Arc<ToolContext> {
     Arc::new(test_ctx())
 }
 
+/// Points `KICAD_CONFIG_HOME` at a directory that does not exist, so that
+/// no test of this binary reads the user's KiCad profile after this call.
+pub fn without_kicad_profile() {
+    use crate::tools::KICAD_ENV_LOCK;
+    static NO_PROFILE: std::sync::Once = std::sync::Once::new();
+    NO_PROFILE.call_once(|| {
+        let _env = KICAD_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nowhere = tempfile::tempdir().unwrap().path().join("kicad");
+        // SAFETY: serialized by `KICAD_ENV_LOCK`.
+        unsafe { std::env::set_var("KICAD_CONFIG_HOME", nowhere) };
+    });
+}
+
 /// An empty address selects the offline path.
 pub fn ctx_talking_to(address: impl Into<String>) -> ToolContext {
     ToolContext::new(
@@ -159,6 +172,23 @@ pub fn native_project(directory: &Path) -> (PathBuf, PathBuf) {
         directory.join("complex_hierarchy.kicad_sch"),
         directory.join("ampli_ht.kicad_sch"),
     )
+}
+
+/// Copy the `shared_sheet_kicad10` projects `alpha` and `beta` into
+/// `directory`, returning the sheet both place.
+pub fn shared_sheet_project(directory: &Path) -> PathBuf {
+    std::fs::create_dir_all(directory).unwrap();
+    for name in [
+        "alpha.kicad_pro",
+        "alpha.kicad_sch",
+        "beta.kicad_pro",
+        "beta.kicad_sch",
+        "shared.kicad_sch",
+    ] {
+        let source = read_fixture(Path::new("shared_sheet_kicad10").join(name));
+        std::fs::write(directory.join(name), source).unwrap();
+    }
+    directory.join("shared.kicad_sch")
 }
 
 /// Copy [`native_project`] and move its child sheet into `sheets/deep/`,

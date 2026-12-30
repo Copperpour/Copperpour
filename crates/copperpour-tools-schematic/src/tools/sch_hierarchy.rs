@@ -36,9 +36,9 @@ pub(crate) use copperpour_tool_api::tools::saved_hierarchy::{
 };
 pub(crate) use create::{handle_create_schematic, paper_dimensions};
 pub use hierarchy_query::build_hierarchy_node;
-pub(super) use page::commit_sheets;
 #[cfg(test)]
 pub(super) use page::stale_sheet_refusal;
+pub(super) use page::{commit_sheet_edit, commit_sheets};
 pub(crate) use sheet_files::MAX_HIERARCHY_DEPTH;
 pub(crate) use sheet_pins::ALLOWED_PIN_TYPES;
 pub(super) use sheet_pins::checked_pin_rotation;

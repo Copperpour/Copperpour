@@ -188,6 +188,21 @@ pub(crate) fn commit_sheets(
     Ok(Ok(()))
 }
 
+/// [`commit_sheets`] for an edit of `sheets` that holds in every project
+/// placing `schematic`, journaled beside the first one's root. The writer
+/// refuses it while KiCad holds any of their roots open.
+pub(crate) fn commit_sheet_edit(
+    schematic: &Path,
+    sheets: &[&Path],
+    transitions: Vec<FileTransition>,
+) -> anyhow::Result<Result<(), CallToolResult>> {
+    let root = match crate::tools::resolve_schematic_owners(schematic) {
+        Ok(owners) => owners.first().map(|owner| owner.editor_schematic()),
+        Err(error) => return Ok(Err(error.into_tool_result())),
+    };
+    commit_sheets(root.as_deref().unwrap_or(schematic), sheets, transitions)
+}
+
 /// A commit refused because a sheet changed after it was read. That check
 /// runs before the journal is written, so a before-image conflict changed
 /// nothing. Any other failure (a stuck older journal, or a write that did not
@@ -236,10 +251,6 @@ pub(super) async fn handle_set_schematic_title_block(
         ));
     }
 
-    let root = match crate::tools::resolve_schematic_ownership(&schematic) {
-        Ok(ownership) => ownership.map(|ownership| ownership.editor_schematic()),
-        Err(error) => return Ok(error.into_tool_result()),
-    };
     let targets = match title_block_targets(&schematic, scope == "hierarchy")? {
         Ok(targets) => targets,
         Err(refusal) => return Ok(refusal),
@@ -261,8 +272,7 @@ pub(super) async fn handle_set_schematic_title_block(
         sheets.push((path, block, intended, changed));
     }
     let paths: Vec<&Path> = sheets.iter().map(|(path, ..)| path.as_path()).collect();
-    if let Err(refusal) = commit_sheets(root.as_deref().unwrap_or(&schematic), &paths, transitions)?
-    {
+    if let Err(refusal) = commit_sheet_edit(&schematic, &paths, transitions)? {
         return Ok(refusal);
     }
 

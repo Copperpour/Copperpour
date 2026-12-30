@@ -92,15 +92,14 @@ pub async fn handle_add_schematic_component<F: crate::tools::ContextFlavor>(
     };
     let mut in_use = crate::tools::sch_annotate::DesignatorsInUse::new(
         &sch_path,
-        &context.project_name,
+        &context,
         "add_schematic_component",
         "reference",
     );
 
     let placed = match place_one_component(
         &mut sch,
-        &context.instance_paths,
-        &context.project_name,
+        &context,
         &lib_id,
         x,
         y,
@@ -386,8 +385,7 @@ pub struct ComponentPlacementExtras<'a> {
 #[allow(clippy::too_many_arguments)]
 pub fn place_one_component(
     sch: &mut cse::Schematic,
-    instance_paths: &[String],
-    project_name: &str,
+    context: &crate::tools::SheetInstanceContext,
     lib_id: &str,
     x: f64,
     y: f64,
@@ -678,8 +676,9 @@ pub fn place_one_component(
 
     // Instance entry, keyed to the root sheet UUID like eeschema writes it:
     // (instances (project "<name>" (path "/<root-uuid>" (reference ...) (unit 1))))
-    for instance_path in instance_paths {
-        sym.set_instance_path(project_name, instance_path, &reference, unit);
+    // for each project that places the sheet.
+    for (project_name, instance_path) in context.instances() {
+        sym.set_instance_path(&project_name, &instance_path, &reference, unit);
     }
 
     let uuid = sym.uuid.clone();

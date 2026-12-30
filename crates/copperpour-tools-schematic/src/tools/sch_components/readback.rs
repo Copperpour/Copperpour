@@ -60,12 +60,7 @@ impl ComponentTargetUnit {
         fields: &PlacementFields,
         unit: u32,
     ) -> Self {
-        let mut instances = context
-            .instance_paths
-            .iter()
-            .map(|path| (context.project_name.clone(), path.clone()))
-            .collect::<Vec<_>>();
-        instances.sort();
+        let instances = context.instances();
         let (rotation, mirror) = cse::kicad_orientation(rotation, mirror);
         Self {
             uuid: uuid.to_owned(),
@@ -109,8 +104,9 @@ impl ComponentTargetUnit {
     }
 }
 
-/// Inspect every record before sorting: duplicate identities and conflicting
-/// project/unit records must not be collapsed into a plausible first answer.
+/// Inspect every record before sorting: duplicate identities, conflicting
+/// units and records of a project that is no owner must not be collapsed into
+/// a plausible first answer.
 pub(super) fn checked_instance_paths(
     path: &std::path::Path,
     symbol: &cse::Symbol,
@@ -152,19 +148,35 @@ pub(super) fn checked_instance_paths(
             ));
         }
         projects.insert(project.clone());
-        if unit != symbol.unit || !identities.insert((project, instance_path)) || projects.len() > 1
-        {
-            return Err(ComponentDeleteTargetError::Ambiguous {
-                target: format!("component UUID {} instance records", symbol.uuid),
-                candidates: symbol
-                    .instances()
-                    .iter()
-                    .map(|entry| format!("{entry:?}"))
-                    .collect(),
-            });
+        if unit != symbol.unit || !identities.insert((project, instance_path)) {
+            return Err(ambiguous_records(symbol));
         }
     }
+    if projects.len() > 1 && !all_own(path, &projects) {
+        return Err(ambiguous_records(symbol));
+    }
     Ok(identities.into_iter().collect())
+}
+
+fn ambiguous_records(symbol: &cse::Symbol) -> ComponentDeleteTargetError {
+    ComponentDeleteTargetError::Ambiguous {
+        target: format!("component UUID {} instance records", symbol.uuid),
+        candidates: symbol
+            .instances()
+            .iter()
+            .map(|entry| format!("{entry:?}"))
+            .collect(),
+    }
+}
+
+/// Whether each of `projects` provably places the sheet at `path`, so records
+/// of several are one per owner and an edit of the symbol holds in all (#2021).
+fn all_own(path: &std::path::Path, projects: &BTreeSet<String>) -> bool {
+    crate::tools::resolve_schematic_owners(path).is_ok_and(|owners| {
+        projects
+            .iter()
+            .all(|project| owners.iter().any(|owner| owner.project_name() == *project))
+    })
 }
 
 fn verify_component_expectations(
@@ -1068,6 +1080,7 @@ pub(crate) fn compact_placement(full: &serde_json::Value) -> serde_json::Value {
         "y",
         "rotation",
         "unit",
+        "shared_with",
     ] {
         if let Some(value) = full.get(key) {
             entry.insert(key.to_string(), value.clone());
@@ -1119,25 +1132,9 @@ pub(crate) fn placed_component_readback(
         .iter()
         .find(|symbol| symbol.uuid == *uuid)
         .expect("shared readback proved this UUID");
-    let mut observed_instances = symbol.instance_paths();
-    observed_instances.sort();
-    let Some((project, _)) = observed_instances.first() else {
-        return Err(ComponentDeleteTargetError::stale(
-            committed.filepath(),
-            format!("placed symbol UUID '{uuid}' has no project in post-write readback"),
-        )
-        .into_result());
-    };
-    let project = project.clone();
-    let mut instance_paths = observed_instances
-        .into_iter()
-        .map(|(_, path)| path)
-        .collect::<Vec<_>>();
-    instance_paths.sort();
-
     result["added"] = result["lib_id"].clone();
     result["unit"] = json!(symbol.unit);
-    result["project"] = json!(project);
-    result["instance_paths"] = json!(instance_paths);
+    // The checks above proved the symbol records exactly these.
+    crate::tools::ProjectInstances::report(&context.projects(), &mut result);
     Ok(result)
 }
