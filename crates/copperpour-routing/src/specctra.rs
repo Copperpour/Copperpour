@@ -61,8 +61,8 @@ use board::{
     top_level_net_table,
 };
 use outline::{board_boundary, project_arc_error_um};
-pub(crate) use writer::kicad_text;
 use writer::{build_manifest, build_pcb, component_side, serialize_and_validate};
+pub(crate) use writer::{kicad_text, point_text};
 
 use crate::hex::sha256_hex;
 use anyhow::{Context, Result, bail};

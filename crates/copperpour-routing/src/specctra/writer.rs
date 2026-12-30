@@ -374,7 +374,7 @@ pub(crate) fn kicad_text(value: f64) -> f64 {
 }
 
 /// A point in nanometres as KiCad's Specctra writer prints it, in micrometres.
-pub(super) fn point_text((x_nm, y_nm): (i64, i64)) -> (f64, f64) {
+pub(crate) fn point_text((x_nm, y_nm): (i64, i64)) -> (f64, f64) {
     (
         kicad_text(x_nm as f64 / NM_PER_UM),
         kicad_text(y_nm as f64 / NM_PER_UM),

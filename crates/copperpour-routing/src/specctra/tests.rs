@@ -4134,6 +4134,53 @@ fn freerouting_session_preserves_locked_routing_outside_the_import_plan() {
     assert!(!plan.tracks.is_empty() || !plan.vias.is_empty());
 }
 
+/// Freerouting 2.6.0's session for `specctra_pad_offsets` has two segments whose ends the
+/// DSN writes as one point, and in each a separate wire ends on the far end. The import
+/// leaves both out, and the board with the rest locked exports again, those wires still
+/// meeting (#2115).
+#[test]
+fn a_real_session_with_tiny_segments_exports_again_once_locked() {
+    let ses = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_pad_offsets.native-kicad-10.freerouting-2.6.0.ses"
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("specctra_pad_offsets.kicad_pcb");
+    std::fs::write(&board, PAD_OFFSETS).unwrap();
+    let adopted = prepare_export(&board, PAD_OFFSETS, &native_fixture_rules())
+        .and_then(|snapshot| snapshot.adopt_native(PAD_OFFSETS_NATIVE.to_string()))
+        .unwrap();
+    let plan = crate::specctra_ses::parse_import_plan(&board, PAD_OFFSETS, &adopted.manifest, ses)
+        .unwrap();
+    // The session's 40 segments.
+    assert_eq!(plan.tracks.len(), 38);
+    let dropped = plan
+        .dropped_tracks
+        .iter()
+        .map(|t| format!("{} {:.4} {:.4}", t.layer, t.x1_mm, t.y1_mm))
+        .collect::<Vec<_>>();
+    assert_eq!(dropped, ["B.Cu 118.0909 41.0387", "B.Cu 120.9397 39.0917"]);
+
+    let segments = plan
+        .tracks
+        .iter()
+        .map(|t| {
+            format!(
+                "\t(segment (start {:.6} {:.6}) (end {:.6} {:.6}) (width {}) (locked yes) (layer \"{}\") (net \"{}\"))\n",
+                t.x1_mm, t.y1_mm, t.x2_mm, t.y2_mm, t.width_mm, t.layer, t.net_name
+            )
+        })
+        .collect::<String>();
+    let locked = PAD_OFFSETS.replacen("\t(embedded_fonts no)\n)", &format!("{segments})"), 1);
+    let dsn = export_dsn(&board, &locked, &native_fixture_rules())
+        .unwrap()
+        .dsn;
+    assert_eq!(dsn.matches("(type fix)").count(), 38);
+    // At each dropped segment, the ends of the two wires it joined.
+    for (point, ends) in [("118091 -41038.7", 2), ("120940 -39091.7", 2)] {
+        assert_eq!(dsn.matches(point).count(), ends, "{point}: {dsn}");
+    }
+}
+
 #[test]
 fn locked_arcs_are_refused_instead_of_approximated() {
     let source = include_str!(
