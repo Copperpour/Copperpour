@@ -39,8 +39,9 @@ use std::path::Path;
 /// The constraint types a caller may write: those whose values are min, opt
 /// and max, the two that take none (`VALUELESS_TYPES`), `disallow`, which
 /// takes item types (`DISALLOW_ITEMS`), and `return_path`, which takes a
-/// reference layer and net. Lengths are written in mm;
-/// `track_angle` and `via_count` are among KiCad's unitless types.
+/// reference layer and net. Lengths are written in mm; `track_angle`,
+/// `via_count`, `microvia_stack_depth` and `hole_aspect_ratio` are among
+/// KiCad's unitless types.
 const CALLER_TYPES: &[&str] = &[
     "annular_width",
     "bridged_mask",
@@ -52,11 +53,13 @@ const CALLER_TYPES: &[&str] = &[
     "diff_pair_uncoupled",
     "disallow",
     "edge_clearance",
+    "hole_aspect_ratio",
     "hole_clearance",
     "hole_size",
     "hole_to_hole",
     "length",
     "line_width",
+    "microvia_stack_depth",
     "net_chain_length",
     "physical_clearance",
     "physical_hole_clearance",
@@ -88,6 +91,11 @@ const VALUELESS_TYPES: &[&str] = &["bridged_mask", "via_dangling"];
 /// min nor max without a word
 /// (`pcbnew/drc/drc_test_provider_matched_length.cpp`).
 const NET_CHAIN_LENGTHS: &[&str] = &["net_chain_length", "stub_length"];
+
+/// The KiCad 11 types whose DRC checks inspect only `max`, silently ignoring
+/// `min`, `opt` or a missing `max`
+/// (`pcbnew/drc/drc_test_provider_via_stack.cpp`).
+const MAX_ONLY_TYPES: &[&str] = &["hole_aspect_ratio", "microvia_stack_depth"];
 
 use copperpour_tool_api::tools::dru_rules::{DISALLOW_ITEMS, SEVERITIES, UNITLESS_TYPES};
 
@@ -134,9 +142,10 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          kicad-cli on a copy of the board; a fault, or kicad-cli not loading it, refuses the \
          write. A line_width constraint, which KiCad 11 reads and KiCad 10 does not, is no \
          fault in that first check, though KiCad 10's kicad-cli still refuses it on a board \
-         with items. A net chain constraint, KiCad 11's too, is a fault unless KiCad 11 saved \
-         the board. On a board with no item yet kicad-cli has nothing to test, so the first \
-         check alone decides, and the reply names the property names it left unchecked.",
+         with items. Net chain constraints, microvia_stack_depth and hole_aspect_ratio, \
+         KiCad 11's too, are faults unless KiCad 11 saved the board. On a board with no item \
+         yet kicad-cli has nothing to test, so the first check alone decides, and the reply \
+         names the property names it left unchecked.",
         json!({
             "type": "object",
             "properties": {
@@ -145,7 +154,7 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 "constraints": {
                     "type": "array",
                     "minItems": 1,
-                    "description": "The rule's constraints. Values are in mm, except track_angle in degrees and via_count as a count. bridged_mask and via_dangling take no value, and one given a value is refused: KiCad's DRC reads only the rule's severity. disallow takes no value but items, the item types it disallows; items on any other type is refused. net_chain_length, stub_length and return_path check KiCad 11 net chains, and are refused while the board is saved in a format older than net chains, because KiCad 10 drops a rules file that has one: net_chain_length limits the length of a whole chain, stub_length that of its branches, and each needs min or max; return_path, which takes no value but reference_layer and an optional reference_net, wants zones on that layer along the chain. line_width is KiCad 11's name for text_thickness, which on KiCad 11 also checks graphics; the rule is written as text_thickness, which KiCad 10 and 11 both read. zone_connection, min_resolved_spokes and assertion take other arguments, and solder_paste_rel_margin is not a length, so this tool does not write them",
+                    "description": "The rule's constraints. Values are in mm, except track_angle in degrees, and via_count, microvia_stack_depth and hole_aspect_ratio without units. bridged_mask and via_dangling take no value, and one given a value is refused: KiCad's DRC reads only the rule's severity. disallow takes no value but items, the item types it disallows; items on any other type is refused. net_chain_length, stub_length and return_path check KiCad 11 net chains, and are refused while the board is saved in a format older than net chains, because KiCad 10 drops a rules file that has one: net_chain_length limits the length of a whole chain, stub_length that of its branches, and each needs min or max; return_path, which takes no value but reference_layer and an optional reference_net, wants zones on that layer along the chain. microvia_stack_depth and hole_aspect_ratio are KiCad 11 constraints too, and are refused while the board is saved in a KiCad 10 or older format: both take only max (KiCad ignores min and opt); microvia_stack_depth takes a whole number of 0 or more hops, and hole_aspect_ratio takes a positive ratio that rounds to at least 0.001 at three decimals (KiCad keeps three decimals and skips zero or negative limits). line_width is KiCad 11's name for text_thickness, which on KiCad 11 also checks graphics; the rule is written as text_thickness, which KiCad 10 and 11 both read. zone_connection, min_resolved_spokes and assertion take other arguments, and solder_paste_rel_margin is not a length, so this tool does not write them",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -186,10 +195,10 @@ pub(super) fn delete_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          checked as KiCad 10 reads it, then loaded by kicad-cli on a copy of the board; a \
          fault, or kicad-cli not loading it, refuses the delete. A line_width constraint, \
          which KiCad 11 reads and KiCad 10 does not, is no fault in that first check, though \
-         KiCad 10's kicad-cli still refuses it on a board with items. A net chain constraint is \
-         a fault unless KiCad 11 saved the board. On a board with no item yet the first check \
-         alone decides. A name no rule has, or one two rules have, is \
-         refused.",
+         KiCad 10's kicad-cli still refuses it on a board with items. Net chain constraints, \
+         microvia_stack_depth and hole_aspect_ratio are faults unless KiCad 11 saved the \
+         board. On a board with no item yet the first check alone decides. A name no rule \
+         has, or one two rules have, is refused.",
         json!({
             "type": "object",
             "properties": {
@@ -212,11 +221,12 @@ pub(super) fn list_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          of the file finds. A fault the check cannot read past, such as a rule never closed, \
          hides the rules after it; a string left open, or a text variable, which KiCad expands \
          from the board and the check does not, hides them all. A line_width \
-         constraint, which KiCad 11 reads and KiCad 10 does not, is no fault; a net chain \
-         constraint is one unless KiCad 11 saved the board. A rule with no \
-         name is not listed. kicad-cli is not run, so property names come back unchecked. A board with no \
-         rules file has none. Reads the saved .kicad_pcb and sibling .kicad_dru files on disk \
-         (unsaved editor changes are excluded) and reports provenance.",
+         constraint, which KiCad 11 reads and KiCad 10 does not, is no fault; net chain \
+         constraints, microvia_stack_depth and hole_aspect_ratio are faults unless KiCad 11 \
+         saved the board. A rule with no name is not listed. kicad-cli is not run, so \
+         property names come back unchecked. A board with no rules file has none. Reads the \
+         saved .kicad_pcb and sibling .kicad_dru files on disk (unsaved editor changes are \
+         excluded) and reports provenance.",
         json!({
             "type": "object",
             "properties": {
@@ -274,7 +284,11 @@ impl Request {
             };
             let values: Vec<_> = ["min", "opt", "max"]
                 .into_iter()
-                .filter_map(|key| item[key].as_f64().map(|value| (key, value)))
+                .filter_map(|key| {
+                    item[key]
+                        .as_f64()
+                        .map(|value| (key, if value == 0.0 { 0.0 } else { value }))
+                })
                 .collect();
             let instead = match kind {
                 "disallow" => Some("it takes the item types it disallows in items"),
@@ -297,6 +311,33 @@ impl Request {
                     &format!("constraints[{index}]"),
                     format!("{kind} needs min or max; KiCad checks nothing against opt alone"),
                 ));
+            }
+            if MAX_ONLY_TYPES.contains(&kind) {
+                if let Some((key, _)) = values.iter().find(|(key, _)| *key != "max") {
+                    return Err(invalid_arg(
+                        &format!("constraints[{index}].{key}"),
+                        format!("{kind} takes only max; KiCad ignores min and opt"),
+                    ));
+                }
+                let Some((_, max)) = values.iter().find(|(key, _)| *key == "max") else {
+                    return Err(invalid_arg(
+                        &format!("constraints[{index}].max"),
+                        format!("{kind} needs max; KiCad checks nothing without it"),
+                    ));
+                };
+                if kind == "hole_aspect_ratio" && (*max * 1000.0).round() < 1.0 {
+                    return Err(invalid_arg(
+                        &format!("constraints[{index}].max"),
+                        "hole_aspect_ratio's max must round to at least 0.001 at three decimals; \
+                         KiCad keeps three decimals and skips zero or negative limits",
+                    ));
+                }
+                if kind == "microvia_stack_depth" && (*max < 0.0 || max.fract() != 0.0) {
+                    return Err(invalid_arg(
+                        &format!("constraints[{index}].max"),
+                        "microvia_stack_depth's max must be a whole number of 0 or more",
+                    ));
+                }
             }
             let reference = Self::reference(kind, item, index)?;
             let items: Option<Vec<String>> = item["items"].as_array().map(|items| {
@@ -1606,6 +1647,441 @@ mod tests {
             ],
             [2, 6, 6]
         );
+    }
+
+    /// A board KiCad 11 saved, with microvia stacks and plated holes; see
+    /// `via_stacks_kicad11.README.md` for what KiCad reports on it.
+    fn via_stack_board(rules: Option<&str>) -> (tempfile::TempDir, std::path::PathBuf) {
+        let (dir, board) = board_with(rules);
+        std::fs::write(&board, VIA_STACK_BOARD).unwrap();
+        (dir, board)
+    }
+
+    const VIA_STACK_BOARD: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/via_stacks_kicad11.kicad_pcb");
+
+    fn hole_stack_constraints() -> serde_json::Value {
+        json!([
+            {"type": "hole_aspect_ratio", "max": 8},
+            {"type": "microvia_stack_depth", "max": 2}
+        ])
+    }
+
+    const HOLE_STACK_RULE: &str = "(rule \"vias\"\n  \
+                                   (constraint hole_aspect_ratio (max 8))\n  \
+                                   (constraint microvia_stack_depth (max 2)))";
+
+    #[tokio::test]
+    async fn hole_and_stack_constraints_are_written_beside_a_kicad_11_board() {
+        let (_dir, board) = via_stack_board(None);
+        let body = call(json!({
+            "board": board, "name": "vias", "constraints": hole_stack_constraints()
+        }))
+        .await;
+        assert_ne!(body["is_error"], true, "{body}");
+        assert_eq!(body["current"], HOLE_STACK_RULE);
+        assert_eq!(
+            rules_of(&board).unwrap(),
+            format!("(version 1)\n\n{HOLE_STACK_RULE}\n")
+        );
+        let body = list(&board).await;
+        assert_eq!(
+            (&body["count"], &body["faults"]),
+            (&json!(1), &json!([])),
+            "{body}"
+        );
+        // Fractional hole_aspect_ratio and zero microvia_stack_depth are unitless.
+        let body = call(json!({
+            "board": board, "name": "vias",
+            "constraints": [
+                {"type": "hole_aspect_ratio", "max": 0.75},
+                {"type": "microvia_stack_depth", "max": 0}
+            ]
+        }))
+        .await;
+        assert_ne!(body["is_error"], true, "{body}");
+        assert_eq!(
+            body["current"],
+            "(rule \"vias\"\n  (constraint hole_aspect_ratio (max 0.75))\n  (constraint microvia_stack_depth (max 0)))"
+        );
+    }
+
+    #[tokio::test]
+    async fn hole_and_stack_rules_beside_a_kicad_11_board_list_with_no_fault() {
+        let rules = format!("(version 1)\n{HOLE_STACK_RULE}\n");
+        let (_dir, board) = via_stack_board(Some(&rules));
+        let body = list(&board).await;
+        assert_eq!(
+            (&body["count"], &body["faults"]),
+            (&json!(1), &json!([])),
+            "{body}"
+        );
+    }
+
+    /// KiCad 10 drops a rules file with either constraint, so neither is
+    /// written beside a board it can open.
+    #[tokio::test]
+    async fn hole_and_stack_constraints_are_refused_beside_a_kicad_10_board() {
+        for constraint in hole_stack_constraints().as_array().unwrap() {
+            let kind = constraint["type"].as_str().unwrap();
+            let (_dir, board) = board_with(Some(RULES));
+            let body = call(json!({
+                "board": board, "name": "vias", "constraints": [constraint]
+            }))
+            .await;
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{kind}: {body}");
+            let reasons = body["error"]["reasons"].to_string();
+            assert!(
+                reasons.contains(&format!("'{kind}' is a KiCad 11 constraint"))
+                    && reasons.contains("Save the board in KiCad 11 first"),
+                "{body}"
+            );
+            assert_eq!(rules_of(&board).unwrap(), RULES, "{kind}");
+        }
+    }
+
+    /// Either rule already beside a KiCad 10 board is listed as a fault, holds
+    /// up a write of another rule, and can be deleted.
+    #[tokio::test]
+    async fn hole_and_stack_rules_beside_a_kicad_10_board_are_faults_until_deleted() {
+        for (kind, constraint) in [
+            (
+                "hole_aspect_ratio",
+                "(constraint hole_aspect_ratio (max 8))",
+            ),
+            (
+                "microvia_stack_depth",
+                "(constraint microvia_stack_depth (max 2))",
+            ),
+        ] {
+            let rule = format!("(rule \"vias\" {constraint})");
+            let before = format!("{RULES}\n{rule}\n");
+            let (_dir, board) = board_with(Some(&before));
+            let faults = list(&board).await["faults"].clone();
+            assert_eq!(faults.as_array().unwrap().len(), 1, "{kind}: {faults}");
+            assert!(
+                faults[0]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("rule 'vias', line 25: '{kind}'")),
+                "{kind}: {faults}"
+            );
+            let body = call(dp_pairs(&board)).await;
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{kind}: {body}");
+            assert_eq!(rules_of(&board).unwrap(), before, "{kind}");
+
+            let body = delete(json!({ "board": board, "name": "vias" })).await;
+            assert_ne!(body["is_error"], true, "{kind}: {body}");
+            assert_eq!(rules_of(&board).unwrap(), RULES, "{kind}");
+        }
+    }
+
+    /// KiCad 10's last board format is 20260206; a board that states no format
+    /// is older than any of KiCad 11's.
+    #[tokio::test]
+    async fn the_board_format_decides_whether_hole_and_stack_rules_are_faults() {
+        for constraint in [
+            "(constraint hole_aspect_ratio (max 8))",
+            "(constraint clearance (min 0.2mm)) (constraint microvia_stack_depth (max 2))",
+        ] {
+            let rules = format!("(version 1)\n(rule \"vias\" {constraint})\n");
+            for (version, faults) in [
+                ("(version 20260206)", 1),
+                ("(version 20260207)", 0),
+                ("(version 20260511)", 0),
+                ("", 1),
+            ] {
+                let (_dir, board) = via_stack_board(Some(&rules));
+                let text = VIA_STACK_BOARD.replacen("(version 20261031)", version, 1);
+                assert_ne!(text, VIA_STACK_BOARD);
+                std::fs::write(&board, text).unwrap();
+                let body = list(&board).await;
+                assert_eq!(
+                    body["faults"].as_array().unwrap().len(),
+                    faults,
+                    "{constraint} @ {version}: {body}"
+                );
+            }
+        }
+        // A permitted hole/stack constraint on 20260207..=20260511 must not
+        // mask a net chain constraint in the same rule.
+        let mixed = "(version 1)\n(rule \"mixed\" \
+                     (constraint hole_aspect_ratio (max 8)) \
+                     (constraint net_chain_length (max 10mm)))\n";
+        let (_dir, board) = via_stack_board(Some(mixed));
+        let text = VIA_STACK_BOARD.replacen("(version 20261031)", "(version 20260511)", 1);
+        std::fs::write(&board, text).unwrap();
+        let faults = list(&board).await["faults"].clone();
+        assert_eq!(faults.as_array().unwrap().len(), 1, "{faults}");
+        assert!(
+            faults[0]
+                .as_str()
+                .unwrap()
+                .contains("'net_chain_length' is a KiCad 11 constraint"),
+            "{faults}"
+        );
+    }
+
+    /// Both DRC checks inspect only `max`; `hole_aspect_ratio` skips zero or
+    /// negative limits after three-decimal rounding, and `microvia_stack_depth`
+    /// is a non-negative whole number.
+    #[tokio::test]
+    async fn hole_and_stack_constraints_take_only_valid_max() {
+        for (constraint, field, says) in [
+            (
+                json!({"type": "hole_aspect_ratio"}),
+                "constraints[1].max",
+                "needs max",
+            ),
+            (
+                json!({"type": "microvia_stack_depth"}),
+                "constraints[1].max",
+                "needs max",
+            ),
+            (
+                json!({"type": "hole_aspect_ratio", "min": 1}),
+                "constraints[1].min",
+                "takes only max",
+            ),
+            (
+                json!({"type": "hole_aspect_ratio", "opt": 1}),
+                "constraints[1].opt",
+                "takes only max",
+            ),
+            (
+                json!({"type": "hole_aspect_ratio", "max": 8, "min": 1}),
+                "constraints[1].min",
+                "takes only max",
+            ),
+            (
+                json!({"type": "hole_aspect_ratio", "max": 8, "opt": 2}),
+                "constraints[1].opt",
+                "takes only max",
+            ),
+            (
+                json!({"type": "microvia_stack_depth", "min": 1}),
+                "constraints[1].min",
+                "takes only max",
+            ),
+            (
+                json!({"type": "microvia_stack_depth", "opt": 1}),
+                "constraints[1].opt",
+                "takes only max",
+            ),
+            (
+                json!({"type": "microvia_stack_depth", "max": 2, "min": 1}),
+                "constraints[1].min",
+                "takes only max",
+            ),
+            (
+                json!({"type": "microvia_stack_depth", "max": 2, "opt": 1}),
+                "constraints[1].opt",
+                "takes only max",
+            ),
+            (
+                json!({"type": "hole_aspect_ratio", "max": 0}),
+                "constraints[1].max",
+                "at least 0.001",
+            ),
+            (
+                json!({"type": "hole_aspect_ratio", "max": -0.0}),
+                "constraints[1].max",
+                "at least 0.001",
+            ),
+            (
+                json!({"type": "hole_aspect_ratio", "max": -1}),
+                "constraints[1].max",
+                "at least 0.001",
+            ),
+            (
+                json!({"type": "hole_aspect_ratio", "max": 0.0004}),
+                "constraints[1].max",
+                "at least 0.001",
+            ),
+            (
+                json!({"type": "microvia_stack_depth", "max": -1}),
+                "constraints[1].max",
+                "whole number of 0 or more",
+            ),
+            (
+                json!({"type": "microvia_stack_depth", "max": 1.5}),
+                "constraints[1].max",
+                "whole number of 0 or more",
+            ),
+            (
+                json!({"type": "hole_aspect_ratio", "max": 8, "items": ["via"]}),
+                "constraints[1].items",
+                "takes no items",
+            ),
+            (
+                json!({"type": "microvia_stack_depth", "max": 2, "items": ["via"]}),
+                "constraints[1].items",
+                "takes no items",
+            ),
+            (
+                json!({"type": "hole_aspect_ratio", "max": 8, "reference_layer": "B.Cu"}),
+                "constraints[1].reference_layer",
+                "only return_path does",
+            ),
+            (
+                json!({"type": "microvia_stack_depth", "max": 2, "reference_net": "GND"}),
+                "constraints[1].reference_net",
+                "only return_path does",
+            ),
+        ] {
+            let (_dir, board) = via_stack_board(None);
+            let body = call(json!({
+                "board": board, "name": "vias",
+                "constraints": [{"type": "track_width", "min": 0.1}, constraint]
+            }))
+            .await;
+            assert_eq!(
+                (&body["error"]["kind"], &body["error"]["field"]),
+                (&json!("invalid_argument"), &json!(field)),
+                "{constraint}: {body}"
+            );
+            assert!(body.to_string().contains(says), "{constraint}: {body}");
+            assert_eq!(rules_of(&board), None, "{constraint}");
+        }
+        // Boundary valid values: 0.0005 rounds to 0.001 at three decimals,
+        // and -0.0 stack depth is normalized to 0.
+        let (_dir, board) = via_stack_board(None);
+        let body = call(json!({
+            "board": board, "name": "vias",
+            "constraints": [
+                {"type": "hole_aspect_ratio", "max": 0.0005},
+                {"type": "microvia_stack_depth", "max": -0.0}
+            ]
+        }))
+        .await;
+        assert_ne!(body["is_error"], true, "{body}");
+        assert_eq!(
+            body["current"],
+            "(rule \"vias\"\n  (constraint hole_aspect_ratio (max 0.0005))\n  (constraint microvia_stack_depth (max 0)))"
+        );
+    }
+
+    /// What KiCad 11.0.0-rc1 loaded, by its probe rule, and what its parser
+    /// (`pcbnew/drc/drc_rule_parser.cpp`) faults.
+    #[test]
+    fn hole_and_stack_constraints_are_checked_as_kicad_11_reads_them() {
+        let fault = |constraint: &str| {
+            check_rules(
+                &format!("(version 1)\n(rule \"r\" (constraint {constraint}))\n"),
+                &RulesBoard::default(),
+            )
+            .faults
+            .first()
+            .cloned()
+        };
+        for loaded in [
+            "microvia_stack_depth (max 2)",
+            "microvia_stack_depth (min 1)",
+            "microvia_stack_depth (opt 1)",
+            "microvia_stack_depth",
+            "hole_aspect_ratio (max 8)",
+            "hole_aspect_ratio (max 1.35)",
+            "hole_aspect_ratio (min 0.5)",
+            "hole_aspect_ratio (opt 0.5)",
+            "hole_aspect_ratio",
+        ] {
+            assert_eq!(fault(loaded), None, "{loaded}");
+        }
+        for (faulty, says) in [
+            ("hole_aspect_ratio (max 8mm)", "syntax error"),
+            ("microvia_stack_depth (max 2mm)", "syntax error"),
+            ("hole_aspect_ratio (max 8ps)", "syntax error"),
+        ] {
+            let fault = fault(faulty).unwrap_or_default();
+            assert!(fault.contains(says), "{faulty}: {fault}");
+        }
+        for kind in ["hole_aspect_ratio", "microvia_stack_depth"] {
+            let dup = format!(
+                "(version 1)\n(rule \"r\" (constraint {kind} (max 2)) (constraint {kind} (max 3)))\n"
+            );
+            let faults = check_rules(&dup, &RulesBoard::default()).faults;
+            assert!(
+                faults
+                    .iter()
+                    .any(|f| f.contains(&format!("second '{kind}' constraint"))),
+                "{kind}: {faults:?}"
+            );
+            // A route adds vias and microvias, so neither is router-invariant.
+            let pad_only = format!(
+                "(version 1)\n(rule \"r\" (condition \"A.Type == 'Pad'\") (constraint {kind} (max 2)))\n"
+            );
+            assert!(
+                router_invariant_rules(&pad_only)
+                    .unwrap_err()
+                    .contains(&format!("rule 'r' has a '{kind}' constraint"))
+            );
+            // Neither depends on net names or footprint sheets.
+            for dependency in [
+                RuleDependency::NetNames,
+                RuleDependency::FootprintSheets {
+                    dynamic_component_classes: false,
+                },
+            ] {
+                assert_eq!(
+                    check_rule_independence(
+                        &format!("(version 1)\n(rule \"r\" (constraint {kind} (max 2)))\n"),
+                        dependency,
+                    ),
+                    Ok(())
+                );
+            }
+        }
+    }
+
+    /// Live, against KiCad 11's kicad-cli: it loads both constraints as
+    /// written, and its DRC reports what `via_stacks_kicad11.README.md` records.
+    ///
+    ///     KICAD_CLI=<KiCad 11 kicad-cli> \
+    ///     cargo test -p copperpour-tools-pcb --lib custom_rules::tests::kicad_11_checks_hole_and_stack_constraints -- --ignored
+    #[tokio::test]
+    #[ignore = "needs a real KiCad 11 kicad-cli"]
+    async fn kicad_11_checks_hole_and_stack_constraints() {
+        let cli = std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".to_string());
+        let (dir, board) = via_stack_board(None);
+        // With empty settings of its own, never the account's.
+        let settings = dir.path().join("settings").display().to_string();
+        let cli = crate::tools::cli::test_support::write_script(
+            dir.path(),
+            "isolated-kicad-cli",
+            &format!("#!/bin/sh\nexport KICAD_CONFIG_HOME='{settings}'\nexec '{cli}' \"$@\"\n"),
+            &format!("@set \"KICAD_CONFIG_HOME={settings}\"\r\n@\"{cli}\" %*\r\n"),
+        );
+        let cli = cli.to_str().unwrap();
+        let run = |stack_max: u64, ratio_max: f64| {
+            let board = board.clone();
+            async move {
+                let body = call_with(
+                    cli,
+                    json!({
+                        "board": board, "name": "vias", "constraints": [
+                            {"type": "microvia_stack_depth", "max": stack_max},
+                            {"type": "hole_aspect_ratio", "max": ratio_max}
+                        ]
+                    }),
+                )
+                .await;
+                assert_ne!(body["is_error"], true, "{body}");
+                assert_eq!(body["kicad_checked"], true, "{body}");
+                let report = crate::tools::cli::run_drc(cli, &board, false)
+                    .await
+                    .unwrap();
+                let count = |rule: &str| {
+                    report
+                        .violations
+                        .iter()
+                        .filter(|violation| violation.rule == rule)
+                        .count()
+                };
+                [count("microvia_stack_depth"), count("hole_aspect_ratio")]
+            }
+        };
+        assert_eq!(run(1, 1.349).await, [1, 4]);
+        assert_eq!(run(2, 1.35).await, [0, 2]);
     }
 
     #[tokio::test]

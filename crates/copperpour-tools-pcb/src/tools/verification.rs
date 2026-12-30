@@ -335,8 +335,9 @@ pub(super) fn design_rule_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef
              rule check reports any fault in the resulting file (plan_blocked; kicad-cli is not \
              run, so text variables are refused and runtime property names are not checked), or if \
              an existing .kicad_pcb cannot be read or parsed for layer names. A line_width \
-             constraint, which KiCad 11 reads and KiCad 10 does not, is no fault; a net chain \
-             constraint is one if the board exists and KiCad 11 did not save it.",
+             constraint, which KiCad 11 reads and KiCad 10 does not, is no fault; net chain \
+             constraints, microvia_stack_depth and hole_aspect_ratio are faults if the board \
+             exists and KiCad 11 did not save it.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3509,6 +3510,57 @@ mod tests {
             let after = std::fs::read_to_string(&rules_path).unwrap();
             assert_eq!(after == rules, refused, "{fixture:?}: {after}");
             assert!(after.starts_with(rules.trim_end()), "{fixture:?}: {after}");
+        }
+    }
+
+    /// KiCad 11's `hole_aspect_ratio` and `microvia_stack_depth` hold up the
+    /// write beside a KiCad 10 board, and not beside a KiCad 11 one or no board.
+    #[tokio::test]
+    async fn set_layer_constraints_reads_hole_and_stack_rules_by_the_board_format() {
+        for constraint in [
+            "(constraint hole_aspect_ratio (max 8))",
+            "(constraint microvia_stack_depth (max 2))",
+        ] {
+            let rules = format!("(version 1)\n\n(rule \"vias\"\n  {constraint})\n");
+            for (fixture, refused) in [
+                (Some("specctra_two_resistors.kicad_pcb"), true),
+                (Some("via_stacks_kicad11.kicad_pcb"), false),
+                (None, false),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let board = dir.path().join("board.kicad_pcb");
+                if let Some(fixture) = fixture {
+                    std::fs::copy(
+                        copperpour_tool_api::test_support::core_fixture(fixture),
+                        &board,
+                    )
+                    .unwrap();
+                }
+                let rules_path = dir.path().join("board.kicad_dru");
+                std::fs::write(&rules_path, &rules).unwrap();
+                let result = handle_set_layer_constraints(
+                    &json!({ "board": board, "layer": "F.Cu", "min_clearance": 0.4 }),
+                    &test_ctx(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    result.is_error,
+                    refused,
+                    "{constraint} @ {fixture:?}: {}",
+                    text_of(&result)
+                );
+                let after = std::fs::read_to_string(&rules_path).unwrap();
+                assert_eq!(
+                    after == rules,
+                    refused,
+                    "{constraint} @ {fixture:?}: {after}"
+                );
+                assert!(
+                    after.starts_with(rules.trim_end()),
+                    "{constraint} @ {fixture:?}: {after}"
+                );
+            }
         }
     }
 

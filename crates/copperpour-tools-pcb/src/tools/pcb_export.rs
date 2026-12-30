@@ -2129,6 +2129,43 @@ mod new_export_format_tests {
         }
     }
 
+    /// KiCad 11's `hole_aspect_ratio` and `microvia_stack_depth` parse beside a
+    /// KiCad 11 board alone; beside a KiCad 10 one the export is refused.
+    #[tokio::test]
+    async fn export_specctra_dsn_reads_hole_and_stack_rules_by_the_board_format() {
+        for kind in ["hole_aspect_ratio", "microvia_stack_depth"] {
+            for (fixture, faulted) in [
+                ("specctra_two_resistors.kicad_pcb", true),
+                ("via_stacks_kicad11.kicad_pcb", false),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let board = dir.path().join("board.kicad_pcb");
+                std::fs::copy(
+                    copperpour_tool_api::test_support::core_fixture(fixture),
+                    &board,
+                )
+                .unwrap();
+                std::fs::write(
+                    dir.path().join("board.kicad_dru"),
+                    format!("(version 1)\n(rule \"vias\" (constraint {kind} (max 2)))\n"),
+                )
+                .unwrap();
+                let output = dir.path().join("board.dsn");
+                let outcome = handle_export_specctra_dsn(
+                    &json!({ "board": board, "output": output }),
+                    &test_ctx(),
+                )
+                .await;
+                let text = format!("{outcome:?}");
+                assert_eq!(
+                    text.contains("the rules file does not parse"),
+                    faulted,
+                    "{kind} @ {fixture}: {text}"
+                );
+            }
+        }
+    }
+
     const DXF_BOARD: &str =
         "(kicad_pcb (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user)))";
 
