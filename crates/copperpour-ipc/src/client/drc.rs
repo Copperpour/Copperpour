@@ -1,5 +1,6 @@
-//! DRC and its exclusions over KiCad 11's API, on a board that a headless
-//! `kicad-cli api-server` holds (#33).
+//! DRC, its settings and its exclusions over KiCad 11's API: on the board open
+//! in the PCB Editor (#1896), or on one that a headless `kicad-cli api-server`
+//! holds (#33).
 
 use super::*;
 use kiapi::common::tasks::TaskState;
@@ -15,6 +16,13 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub struct DrcTaskEnded {
     pub state: TaskState,
     pub message: String,
+}
+
+/// KiCad accepted a DRC and had not finished it within the limit.
+#[derive(Debug, thiserror::Error)]
+#[error("KiCad's DRC had not finished after {limit:?}")]
+pub struct DrcUnfinished {
+    pub limit: Duration,
 }
 
 impl KiCadIpcClient {
@@ -109,10 +117,9 @@ impl KiCadIpcClient {
             // NNG counts whole milliseconds, so a look that runs into the
             // limit can fail just before it.
             let expired = Instant::now() + POLL_INTERVAL >= deadline;
-            anyhow::ensure!(
-                look.is_ok() || !expired,
-                "KiCad's DRC had not finished after {timeout:?}"
-            );
+            if look.is_err() && expired {
+                return Err(DrcUnfinished { limit: timeout }.into());
+            }
             let status: TaskStatusResponse = unpack_required(look?, "GetTaskStatus")?;
             match status.state() {
                 TaskState::TsCompleted => break,
@@ -133,6 +140,22 @@ impl KiCadIpcClient {
             "kiapi.board.tasks.GetDrcTaskResult",
         )?;
         unpack_required(response, "GetDrcTaskResult")
+    }
+
+    /// The design rules of the board KiCad holds, unsaved changes included.
+    pub fn get_board_design_rules_in(
+        &self,
+        board: DocumentSpecifier,
+    ) -> Result<kiapi::board::BoardDesignRules> {
+        let response = self.send_command(
+            &kiapi::board::commands::GetBoardDesignRules { board: Some(board) },
+            "kiapi.board.commands.GetBoardDesignRules",
+        )?;
+        let response: kiapi::board::commands::BoardDesignRulesResponse =
+            unpack_required(response, "GetBoardDesignRules")?;
+        response
+            .rules
+            .context("KiCad's GetBoardDesignRules reply holds no rules")
     }
 
     /// Make `exclusions` the only DRC exclusions of the board KiCad holds.

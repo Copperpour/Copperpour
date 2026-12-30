@@ -1,7 +1,7 @@
 //! One ordering and source-evidence contract for both CLI DRC surfaces.
 
 use super::{
-    BoardBinding, BoundedList, ToolContext, board_source, cli, get_path, invalid_arg,
+    BoardBinding, BoundedList, ToolContext, board_source, cli, drc_live, get_path, invalid_arg,
     ipc_target_error_result, response_limit, with_bound_board_ipc_classified,
 };
 use crate::hex::sha256_hex;
@@ -308,6 +308,32 @@ impl DrcSourceEvidence {
     }
 }
 
+/// The evidence of a `live_board` check, which saves and refills nothing.
+const LIVE_EVIDENCE: DrcSourceEvidence = DrcSourceEvidence {
+    source: board_source::FROM_IPC,
+    live_board_synced: false,
+    zones_refilled: false,
+    zone_refill_source: None,
+};
+
+/// Where the answer of a `live_board` check comes from. KiCad reads the custom
+/// rules from their file for each DRC (11.0.0-rc1, `DRC_TASK::Run`).
+fn live_provenance(body: &mut Value, board: &Path) {
+    let mut sources = json!({
+        "board": board_source::FROM_IPC,
+        "drc": board_source::FROM_IPC,
+    });
+    if super::verification::sibling_custom_rules_path(board).is_file() {
+        sources["custom_rules"] = json!(board_source::FROM_CUSTOM_RULES_FILE);
+    }
+    let mut evidence = board_source::live_evidence();
+    evidence["board"] = json!(board);
+    for field in ["source", "live_board_synced", "zones_refilled"] {
+        evidence[field] = body[field].clone();
+    }
+    board_source::provenance(body, sources, evidence);
+}
+
 pub(crate) fn drc_finding_json(v: &cli::DrcViolation) -> Value {
     json!({
         "severity": v.severity,
@@ -386,7 +412,7 @@ fn failed_drc(result: CallToolResult, board: &Path, requested: usize) -> CallToo
     )
 }
 
-fn handler_error(error: &anyhow::Error) -> CallToolResult {
+pub(super) fn handler_error(error: &anyhow::Error) -> CallToolResult {
     // Keep the error kind that dispatch returned for these existing failures.
     let reason = format!("{error:#}");
     CallToolResult::error_kind(
@@ -427,22 +453,29 @@ fn report_write_failure(
     board: &Path,
     output: &str,
     failure: &ReportWriteFailure,
+    live: bool,
 ) -> CallToolResult {
     let error = &failure.error;
     let editor_lock = error.chain().find_map(super::kicad_editor_lock);
+    let check = if live { "Live DRC" } else { "CLI DRC" };
     let publication = if failure.replacement_possible {
         "unverified"
     } else {
         "refused"
     };
     let result = if failure.replacement_possible {
+        let recovery = if live {
+            "Inspect the output, then repeat the live check if it does not hold this report."
+        } else {
+            "Inspect the output before retrying; do not repeat live refill or save to recover the report."
+        };
         CallToolResult::error_kind(
             ToolErrorKind::MutationOutcomeUncertain {
                 operation: "publish_drc_report".into(),
                 path: output.into(),
                 reason: format!("{error:#}"),
             },
-            "CLI DRC completed, but report publication could not be verified. Inspect the output before retrying; do not repeat live refill or save to recover the report.",
+            format!("{check} completed, but report publication could not be verified. {recovery}"),
         )
     } else if let Some(lock) = editor_lock {
         crate::mcp::handler::editor_lock_result(&lock, "publish_drc_report")
@@ -464,9 +497,9 @@ fn report_write_failure(
         .and_then(|io| output_io_reason(Path::new(output), io))
     {
         let completed = if body["live_board_synced"] == true {
-            "Board synchronization and CLI DRC completed"
+            "Board synchronization and CLI DRC completed".to_owned()
         } else {
-            "CLI DRC completed"
+            format!("{check} completed")
         };
         CallToolResult::error_kind(
             ToolErrorKind::InvalidArgument {
@@ -573,7 +606,14 @@ fn classify_sync_failure(board: &Path, refill: bool, error: anyhow::Error) -> Ca
     }
 }
 
-fn target_failure(operation: &str, failure: IpcFailure) -> CallToolResult {
+/// `action` is what could not be done with the board, and `outcome` what that
+/// means for the DRC.
+pub(super) fn target_failure(
+    operation: &str,
+    action: &str,
+    outcome: &str,
+    failure: IpcFailure,
+) -> CallToolResult {
     if let Some((status, message)) = crate::tools::unready_status(&failure) {
         return crate::tools::ipc_unready_result(operation, status, message);
     }
@@ -588,9 +628,7 @@ fn target_failure(operation: &str, failure: IpcFailure) -> CallToolResult {
                     editor: "pcb".into(),
                     reason: other.to_string(),
                 },
-                format!(
-                    "Cannot synchronize the requested board: {other}. CLI DRC was not started."
-                ),
+                format!("Cannot {action} the requested board: {other}. {outcome}."),
                 recovery,
             )
         }
@@ -679,8 +717,21 @@ pub(crate) async fn serve(
     } else {
         None
     };
-    let (report, evidence, snapshot) = match run_check(ctx, &board, args, false).await {
-        Ok(Ok(check)) => check,
+    let live = match bool_option(args, "live_board") {
+        Ok(live) => live,
+        Err(error) => return Ok(failed(error)),
+    };
+    let checked = if live {
+        let checked = drc_live::check(ctx, &board, args).await;
+        checked.map(|checked| checked.map(|report| (report, LIVE_EVIDENCE, None)))
+    } else {
+        let checked = run_check(ctx, &board, args, false).await;
+        checked.map(|checked| {
+            checked.map(|(report, evidence, snapshot)| (report, evidence, Some(snapshot)))
+        })
+    };
+    let (report, evidence, saved_snapshot) = match checked {
+        Ok(Ok(checked)) => checked,
         Ok(Err(error)) => return Ok(failed(error)),
         Err(error) => return Ok(failed(handler_error(&error))),
     };
@@ -706,7 +757,10 @@ pub(crate) async fn serve(
         "ignored_checks_diagnostic": report.ignored_checks_diagnostic,
         "ignored_checks": ignored_check_keys(&report),
     });
-    evidence.provenance(&mut body, ctx, &board, &snapshot, parity_checked);
+    match &saved_snapshot {
+        Some(snapshot) => evidence.provenance(&mut body, ctx, &board, snapshot, parity_checked),
+        None => live_provenance(&mut body, &board),
+    }
     let publication_error = if let Some(destination) = destination {
         async {
             let serialization_error = |error: serde_json::Error| ReportWriteFailure {
@@ -746,8 +800,12 @@ pub(crate) async fn serve(
             json!({
                 "safe": !inspect,
                 "scope": if inspect { "inspect_target" } else { "whole_request" },
-                "instruction": if failure.replacement_possible {
+                "instruction": if failure.replacement_possible && live {
+                    "Inspect the output first; publication may have reached disk. If it does not hold this report, repeat the live check."
+                } else if failure.replacement_possible {
                     "Inspect the output first; publication may have reached disk. Use saved-file DRC for a new check against the current project files."
+                } else if live {
+                    "Correct the output destination and repeat the live check."
                 } else {
                     "Correct the output destination. Use saved-file DRC for a new check against the current project files; do not repeat live refill/save to recover a report."
                 },
@@ -755,7 +813,7 @@ pub(crate) async fn serve(
         }),
     );
     if let (Some(output), Some(error)) = (output, publication_error) {
-        return Ok(report_write_failure(&body, &board, output, &error));
+        return Ok(report_write_failure(&body, &board, output, &error, live));
     }
 
     let severity_filter = args["severity"].as_str().unwrap_or("warning");
@@ -851,31 +909,38 @@ pub(crate) async fn refill(
         Ok(BoardBinding::Unserved { absence, message }) => {
             Err(crate::tools::ipc_unserved_result(absence, &message))
         }
-        Err(error) => Err(target_failure("refill_zones", error)),
+        Err(error) => Err(target_failure(
+            "refill_zones",
+            "synchronize",
+            "CLI DRC was not started",
+            error,
+        )),
     })
 }
 
-/// `excluded_only` as in [`cli::run_drc_with`].
+pub(super) fn bool_option(args: &Value, field: &str) -> Result<bool, CallToolResult> {
+    match args.get(field) {
+        None => Ok(false),
+        Some(value) => value.as_bool().ok_or_else(|| {
+            CallToolResult::error_kind(
+                ToolErrorKind::InvalidArgument {
+                    field: field.into(),
+                    reason: "must be a boolean".into(),
+                },
+                format!("{field} must be a boolean; no work was applied."),
+            )
+        }),
+    }
+}
+
+/// The kicad-cli check. `excluded_only` as in [`cli::run_drc_with`].
 pub(crate) async fn run_check(
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
     board: &Path,
     args: &Value,
     excluded_only: bool,
 ) -> anyhow::Result<Result<(cli::DrcReport, DrcSourceEvidence, Vec<u8>), CallToolResult>> {
-    let option = |field: &str| -> Result<bool, CallToolResult> {
-        match args.get(field) {
-            None => Ok(false),
-            Some(value) => value.as_bool().ok_or_else(|| {
-                CallToolResult::error_kind(
-                    ToolErrorKind::InvalidArgument {
-                        field: field.into(),
-                        reason: "must be a boolean".into(),
-                    },
-                    format!("{field} must be a boolean; no work was applied."),
-                )
-            }),
-        }
-    };
+    let option = |field| bool_option(args, field);
     let (sync, refill, skip_creepage) = match (
         option("sync_live_board"),
         option("refill_zones"),
@@ -919,7 +984,14 @@ pub(crate) async fn run_check(
                     super::ipc_recovery::for_board_editor_absence(absence, &message),
                 )));
             }
-            Err(error) => return Ok(Err(target_failure("synchronize_drc_source", error))),
+            Err(error) => {
+                return Ok(Err(target_failure(
+                    "synchronize_drc_source",
+                    "synchronize",
+                    "CLI DRC was not started",
+                    error,
+                )));
+            }
         }
     } else {
         match read_snapshot(board).await {

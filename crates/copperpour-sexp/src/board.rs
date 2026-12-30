@@ -2183,8 +2183,39 @@ pub struct ItemIdentity {
     /// would be a guess dressed as a fact.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
+    /// A pad's number, or a footprint's own reference.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+    /// The net the item names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
     /// Board or footprint. See [`ItemOwner`].
     pub owner: ItemOwner,
+}
+
+impl ItemIdentity {
+    /// The item in words, such as `pad 1 [GND] of J1`, for a finding that
+    /// names it by UUID only.
+    pub fn describe(&self) -> String {
+        let mut text = self.item_kind.clone();
+        if let Some(number) = &self.number {
+            text += &format!(" {number}");
+        }
+        if let Some(net) = &self.net {
+            text += &format!(" [{net}]");
+        }
+        if let ItemOwner::Footprint {
+            reference: Some(reference),
+            ..
+        } = &self.owner
+        {
+            text += &format!(" of {reference}");
+        }
+        if let Some(layer) = &self.layer {
+            text += &format!(" on {layer}");
+        }
+        text
+    }
 }
 
 /// Collision-aware result of indexing a board UUID.
@@ -2226,6 +2257,17 @@ fn index_into(node: &SexpNode, owner: &ItemOwner, out: &mut HashMap<String, Uuid
         let identity = ItemIdentity {
             item_kind: head.to_string(),
             layer: node.find_str("layer").map(str::to_string),
+            number: match head {
+                "pad" => node.get(1).and_then(SexpNode::as_str),
+                // What tells one footprint from another.
+                "footprint" => footprint_reference_str(node),
+                _ => None,
+            }
+            .map(str::to_string),
+            net: node
+                .find("net")
+                .and_then(crate::net::net_name)
+                .map(str::to_string),
             owner: owner.clone(),
         };
         use std::collections::hash_map::Entry;
@@ -3421,6 +3463,8 @@ mod tests {
             Some(&UuidIndexEntry::Unique(ItemIdentity {
                 item_kind: "gr_line".to_string(),
                 layer: Some("Edge.Cuts".to_string()),
+                number: None,
+                net: None,
                 owner: ItemOwner::Board,
             }))
         );
@@ -3429,6 +3473,8 @@ mod tests {
             Some(&UuidIndexEntry::Unique(ItemIdentity {
                 item_kind: "gr_line".to_string(),
                 layer: Some("F.SilkS".to_string()),
+                number: None,
+                net: None,
                 owner: ItemOwner::Board,
             }))
         );
@@ -3451,6 +3497,8 @@ mod tests {
             Some(&UuidIndexEntry::Unique(ItemIdentity {
                 item_kind: "fp_circle".to_string(),
                 layer: Some("Edge.Cuts".to_string()),
+                number: None,
+                net: None,
                 owner: owner.clone(),
             }))
         );
@@ -3461,6 +3509,8 @@ mod tests {
             Some(&UuidIndexEntry::Unique(ItemIdentity {
                 item_kind: "pad".to_string(),
                 layer: None,
+                number: Some("1".to_string()),
+                net: None,
                 owner: owner.clone(),
             }))
         );
@@ -3471,6 +3521,8 @@ mod tests {
             Some(&UuidIndexEntry::Unique(ItemIdentity {
                 item_kind: "property".to_string(),
                 layer: None,
+                number: None,
+                net: None,
                 owner,
             }))
         );
@@ -3489,9 +3541,29 @@ mod tests {
             Some(&UuidIndexEntry::Unique(ItemIdentity {
                 item_kind: "footprint".to_string(),
                 layer: Some("F.Cu".to_string()),
+                number: Some("J1".to_string()),
+                net: None,
                 owner: ItemOwner::Board,
             }))
         );
+    }
+
+    /// The wording for a finding that names its items by UUID only.
+    #[test]
+    fn an_item_is_described_by_what_tells_it_from_its_siblings() {
+        let tree = parse_sexp(OWNERSHIP_BOARD).unwrap();
+        let index = uuid_index(&tree);
+        for (uuid, wording) in [
+            ("outline-top", "gr_line on Edge.Cuts"),
+            ("peg-hole", "fp_circle of J1 on Edge.Cuts"),
+            ("pad-1", "pad 1 of J1"),
+            ("fp-j1", "footprint J1 on F.Cu"),
+        ] {
+            let Some(UuidIndexEntry::Unique(identity)) = index.get(uuid) else {
+                panic!("{uuid} is on the board");
+            };
+            assert_eq!(identity.describe(), wording);
+        }
     }
 
     /// A UUID the board does not carry has no entry. Returning a board-owned

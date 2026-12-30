@@ -51,7 +51,7 @@ mod unread_fields;
 pub use commit::{
     CommitBlocked, CommitDropped, IpcBatchRecovered, UnconfirmedCommit, UnexpectedCommitReply,
 };
-pub use drc::DrcTaskEnded;
+pub use drc::{DrcTaskEnded, DrcUnfinished};
 pub use errors::{
     ApiStatusError, BoardTargetError, CommitGateTimeout, CreateItemRejection, DeleteItemRejection,
     FootprintTargetError, IpcDocumentObservationError, IpcEditorIdentityUnsupported, IpcFailure,

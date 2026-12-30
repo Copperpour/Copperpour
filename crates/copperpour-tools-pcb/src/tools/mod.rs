@@ -17,6 +17,9 @@ mod drc_exclusion_edit;
 #[cfg(all(test, unix))]
 mod drc_exclusion_edit_tests;
 mod drc_exclusions;
+mod drc_live;
+#[cfg(test)]
+mod drc_live_tests;
 pub mod drc_severity;
 #[cfg(test)]
 mod elliptical_outline_tests;
