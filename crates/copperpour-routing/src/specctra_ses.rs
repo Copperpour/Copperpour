@@ -5,9 +5,9 @@
 //! via geometry, and every route primitive before returning an apply plan.
 
 use crate::hex::sha256_hex;
-use crate::specctra::{UNUSED_VIA, kicad_text};
+use crate::specctra::{UNUSED_VIA, kicad_text, point_text};
 use anyhow::{Context, Result, bail};
-use copperpour_ipc::builders::nm_to_mm;
+use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
 use copperpour_sexp::geometry::point_segment_distance;
 use copperpour_sexp::{SexpNode, parse_sexp};
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,11 @@ pub struct SesImportPlan {
     /// predate the imported routing.
     pub zones: Vec<crate::specctra::ManifestZoneCount>,
     pub tracks: Vec<SesTrack>,
+    /// Segments left out of `tracks` because the DSN writes both their ends as
+    /// one point, so the export would refuse them once locked. Freerouting
+    /// 2.6.0 writes such corners. No other point moves: what met at either end
+    /// still overlaps, and meets at one point in the next DSN (#2115).
+    pub dropped_tracks: Vec<SesTrack>,
     pub arcs: Vec<SesArc>,
     pub vias: Vec<SesVia>,
 }
@@ -363,7 +368,7 @@ fn plan_session(
         route_resolution,
         &manifest,
     )?;
-    let (tracks, arcs, vias) = parse_network(
+    let (tracks, dropped_tracks, arcs, vias) = parse_network(
         one_child(routes, "network_out")?,
         route_resolution,
         &manifest,
@@ -381,6 +386,7 @@ fn plan_session(
         locked_via_count: manifest.supported_profile.locked_via_count,
         zones: manifest.zones,
         tracks,
+        dropped_tracks,
         arcs,
         vias,
     })
@@ -1113,11 +1119,10 @@ fn is_session_diameter(steps: f64, size_nm: i64, resolution: f64) -> bool {
     })
 }
 
-fn parse_network(
-    node: &SexpNode,
-    resolution: f64,
-    manifest: &Manifest,
-) -> Result<(Vec<SesTrack>, Vec<SesArc>, Vec<SesVia>)> {
+/// Tracks, dropped tracks, arcs and vias.
+type SesNetwork = (Vec<SesTrack>, Vec<SesTrack>, Vec<SesArc>, Vec<SesVia>);
+
+fn parse_network(node: &SexpNode, resolution: f64, manifest: &Manifest) -> Result<SesNetwork> {
     require_direct_shape(node, 0, &["net"])?;
     let nets = manifest
         .nets
@@ -1136,6 +1141,7 @@ fn parse_network(
         .map(|padstack| (padstack.name.as_str(), padstack))
         .collect::<BTreeMap<_, _>>();
     let mut tracks = Vec::new();
+    let mut dropped_tracks = Vec::new();
     let mut arcs = Vec::new();
     let mut vias = Vec::new();
     let mut seen_tracks = BTreeSet::new();
@@ -1200,8 +1206,18 @@ fn parse_network(
                     for pair in points.windows(2) {
                         let (x1_mm, y1_mm) = pair[0];
                         let (x2_mm, y2_mm) = pair[1];
-                        if x1_mm == x2_mm && y1_mm == y2_mm {
-                            bail!("SES path for net '{net_name}' contains a zero-length segment");
+                        let track = SesTrack {
+                            net_name: net_name.to_string(),
+                            layer: (*layer).to_string(),
+                            width_mm,
+                            x1_mm,
+                            y1_mm,
+                            x2_mm,
+                            y2_mm,
+                        };
+                        if dsn_point(x1_mm, y1_mm) == dsn_point(x2_mm, y2_mm) {
+                            dropped_tracks.push(track);
+                            continue;
                         }
                         let mut endpoints = [
                             (ordered_f64(x1_mm), ordered_f64(y1_mm)),
@@ -1217,15 +1233,7 @@ fn parse_network(
                         if !seen_tracks.insert(key) {
                             bail!("SES repeats a route segment on net '{net_name}'");
                         }
-                        tracks.push(SesTrack {
-                            net_name: net_name.to_string(),
-                            layer: (*layer).to_string(),
-                            width_mm,
-                            x1_mm,
-                            y1_mm,
-                            x2_mm,
-                            y2_mm,
-                        });
+                        tracks.push(track);
                     }
                 }
                 (None, Some(qarc)) => {
@@ -1344,7 +1352,13 @@ fn parse_network(
             });
         }
     }
-    Ok((tracks, arcs, vias))
+    Ok((tracks, dropped_tracks, arcs, vias))
+}
+
+/// The point the DSN export writes for a track end once KiCad has stored it in
+/// nanometres.
+fn dsn_point(x_mm: f64, y_mm: f64) -> (f64, f64) {
+    point_text((mm_to_nm(x_mm), mm_to_nm(y_mm)))
 }
 
 fn parse_resolution(node: &SexpNode) -> Result<f64> {
@@ -2792,6 +2806,39 @@ mod tests {
         let unmarked = parse_import_plan(&board, &source, &manifest, sample_ses()).unwrap();
         assert_eq!(marked.tracks.len(), 2);
         assert_eq!(marked, unmarked);
+    }
+
+    /// Freerouting 2.6.0 can repeat a point within a wire, and writes a trace of no length as
+    /// a path with two equal points (`SesTracePath.java` at v2.6.0). Neither is copper of
+    /// its own, so the rest imports as without it, and it is named (#2115).
+    #[test]
+    fn segments_of_no_length_are_dropped_and_the_rest_imports() {
+        let (_dir, board, source, manifest) = fixture();
+        let clean = parse_import_plan(&board, &source, &manifest, sample_ses()).unwrap();
+        assert!(clean.dropped_tracks.is_empty());
+        let wire = "(wire (path F.Cu 2500 995000 -500000 1050000 -500000 1050000 -510000))";
+        for (repeated, dropped) in [
+            (
+                "(wire (path F.Cu 2500 995000 -500000 1050000 -500000 1050000 -500000 1050000 -510000 1050000 -510000))",
+                2,
+            ),
+            (
+                &format!("{wire} (wire (path B.Cu 2500 1050000 -510000 1050000 -510000))"),
+                1,
+            ),
+            // The next point 0.02 um on: the DSN writes both as 105000.
+            (
+                "(wire (path F.Cu 2500 995000 -500000 1050000 -500000 1050000.2 -500000 1050000 -500000 1050000 -510000))",
+                2,
+            ),
+        ] {
+            let ses = sample_ses().replacen(wire, repeated, 1);
+            assert_ne!(ses, sample_ses());
+            let mut plan = parse_import_plan(&board, &source, &manifest, &ses).unwrap();
+            assert_eq!(plan.dropped_tracks.len(), dropped, "{repeated}");
+            plan.dropped_tracks.clear();
+            assert_eq!(plan, clean, "{repeated}");
+        }
     }
 
     /// Freerouting writes no type but `protect`, and leaves an item it holds

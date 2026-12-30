@@ -1811,12 +1811,14 @@ Probe the JAR with `-help` (30s timeout, matching the MCP startup budget; `java 
 Strictly validate a Freerouting SES against its revision-bound manifest and the exact live board, returning every planned route item and the preserved locked-track/via inventory without mutation.
 Returns `editor_unavailable` when no PCB editor answers at the IPC endpoint (`AS_UNHANDLED` or `AS_UNIMPLEMENTED`), and `plan_blocked` when a busy or not-ready live read blocks planning.
 A manifest or session it cannot use returns `malformed_file` on that file, and a manifest the live board or its project no longer matches `stale_target`.
+Leaves out any segment whose ends a DSN writes as the same point (six significant figures in micrometres), keeps every other point, track and via in place, and reports them in `dropped_tracks` and `dropped_track_count` instead of `tracks` and `track_count`.
 
 #### `apply_specctra_ses`
 Preserve the manifest-bound locked straight tracks and through vias, apply a validated SES through KiCad IPC as one undo transaction, verify post-commit IPC read-back, create a separate candidate board, and report direct KiCad DRC evidence (including whether it is clean; schematic parity that did not run is `null`, with a diagnostic when known, and not clean).
 Returns `editor_unavailable` when no PCB editor answers at the IPC endpoint (`AS_UNHANDLED` or `AS_UNIMPLEMENTED`), and `plan_blocked` when a busy or not-ready reply arrives before any change stands.
 A manifest or session it cannot use returns `malformed_file` on that file, and a manifest the live board or its project no longer matches `stale_target`, before any change.
 A pending commit can block import with `ipc_outcome_unknown` before any candidate items are sent.
+Leaves out any segment whose ends a DSN writes as the same point (six significant figures in micrometres), keeps every other point, track and via in place, and counts them in `dropped_track_count` instead of `track_count`.
 
 #### `plan_routed_board_import`
 Read-only: take the tracks and vias a `.kicad_pcb` routed by a script or another router (`routed_board_path`) adds to the live board, and grade them as a plan for `apply_copper`.

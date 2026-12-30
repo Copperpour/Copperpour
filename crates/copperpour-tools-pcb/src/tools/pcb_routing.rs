@@ -336,7 +336,7 @@ pub(super) fn specctra_ses_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDe
     vec![
         tool!(
             "plan_specctra_ses_import",
-            "Validate a Freerouting Specctra SES against its revision-bound Copperpour manifest and the exact live KiCad board. Returns every track and via that would be created; never mutates or saves the board.",
+            "Validate a Freerouting Specctra SES against its revision-bound Copperpour manifest and the exact live KiCad board. Returns every track and via that would be created; never mutates or saves the board. Segments whose ends a DSN writes as the same point are left out of tracks and reported in dropped_tracks and dropped_track_count.",
             json!({
                 "type": "object",
                 "properties": {
@@ -351,7 +351,7 @@ pub(super) fn specctra_ses_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDe
         .with_board_access(crate::tools::BoardAccess::LiveOnly),
         tool!(
             "apply_specctra_ses",
-            "Apply a fully validated Freerouting SES to the exact live KiCad board as one undo transaction, without saving over the source. Creates a new candidate .kicad_pcb, proves IPC read-back counts, and runs KiCad DRC on it under the source project's netclasses and custom rules before committing. When the candidate DRC reports that schematic parity did not run, drc.schematic_parity_violations is null, drc.schematic_parity_diagnostic says why when known, and drc.clean is false. It never creates, changes, deletes or refills a copper zone: when the board has zones, zone_refill.required is true, and the DRC ran on the fills as exported; refill them afterwards (refill_zones, or run_drc with refill_zones and sync_live_board).",
+            "Apply a fully validated Freerouting SES to the exact live KiCad board as one undo transaction, without saving over the source. Creates a new candidate .kicad_pcb, proves IPC read-back counts, and runs KiCad DRC on it under the source project's netclasses and custom rules before committing. When the candidate DRC reports that schematic parity did not run, drc.schematic_parity_violations is null, drc.schematic_parity_diagnostic says why when known, and drc.clean is false. It never creates, changes, deletes or refills a copper zone: when the board has zones, zone_refill.required is true, and the DRC ran on the fills as exported; refill them afterwards (refill_zones, or run_drc with refill_zones and sync_live_board). Segments whose ends a DSN writes as the same point are left out and counted in dropped_track_count.",
             json!({
                 "type": "object",
                 "properties": {

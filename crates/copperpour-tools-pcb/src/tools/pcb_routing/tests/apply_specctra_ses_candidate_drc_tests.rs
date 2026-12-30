@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 const SAVED: &str =
     include_str!("../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
 const RULES: &str = "(version 1)\n(rule \"mains\"\n\t(constraint clearance (min 40mm)))\n";
+/// A session that repeats a point, as Freerouting 2.6.0 does (#2115).
 const SES: &str = r#"(session board
   (base_design board)
   (placement
@@ -36,7 +37,7 @@ const SES: &str = r#"(session board
     )
     (network_out
       (net GND
-        (wire (path F.Cu 2500 995000 -500000 1050000 -500000 1050000 -510000))
+        (wire (path F.Cu 2500 995000 -500000 1050000 -500000 1050000 -500000 1050000 -510000))
         (via copperpour_via_0001 1050000 -510000 (net GND) (type protect))
       )
     )
@@ -443,6 +444,38 @@ async fn serve_with_manifest_edit(
         rules: rules_seen,
         writes,
         candidate_written: candidate.exists(),
+    }
+}
+
+/// The segment of no length is not created, and both tools say so (#2115).
+#[tokio::test]
+async fn ses_plan_and_apply_report_the_segment_they_drop() {
+    for tool in ["plan_specctra_ses_import", "apply_specctra_ses"] {
+        let served = serve_with_manifest_edit(
+            tool,
+            RULES,
+            Some(RULES),
+            json!({}),
+            r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#,
+            ItemFailure::None,
+            |_| {},
+            true,
+        )
+        .await;
+        let body = &served.body;
+        assert!(!served.result.is_error, "{tool}: {body}");
+        assert_eq!(body["track_count"], 2, "{tool}: {body}");
+        assert_eq!(body["dropped_track_count"], 1, "{tool}: {body}");
+        if tool == "plan_specctra_ses_import" {
+            assert_eq!(
+                body["dropped_tracks"],
+                json!([{"net_name": "GND", "layer": "F.Cu", "width_mm": 0.25,
+                    "x1_mm": 105.0, "y1_mm": 50.0, "x2_mm": 105.0, "y2_mm": 50.0}])
+            );
+        } else {
+            // Two tracks and the via.
+            assert_eq!(body["created_count"], 3, "{body}");
+        }
     }
 }
 
