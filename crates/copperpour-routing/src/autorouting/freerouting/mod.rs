@@ -863,15 +863,15 @@ fn custom_rules_beside(
     };
     // A layer clause may name a layer by the name the board gives it.
     let board = project.with_extension("kicad_pcb");
-    let user_layers = if board.is_file() {
-        match copperpour_tool_api::tools::board_user_layers(&board)? {
-            Ok(layers) => layers,
+    let rules_board = if board.is_file() {
+        match copperpour_tool_api::tools::rules_board(&board)? {
+            Ok(rules_board) => rules_board,
             Err(refusal) => return Ok(Err(refusal)),
         }
     } else {
-        Vec::new()
+        Default::default()
     };
-    let checked = copperpour_tool_api::tools::dru_rules::check_rules(&text, &user_layers);
+    let checked = copperpour_tool_api::tools::dru_rules::check_rules(&text, &rules_board);
     if let Some(fault) = checked.faults.first() {
         let reason = format!(
             "the custom rules file {} does not parse: {fault}",
@@ -2978,6 +2978,26 @@ mod freerouting_tests {
         )
         .unwrap();
         assert!(read().unwrap().is_some());
+        // A net chain constraint parses beside a KiCad 11 board alone.
+        std::fs::write(
+            &rules,
+            "(version 1)\n(rule \"chain\" (constraint net_chain_length (max 50mm)))\n",
+        )
+        .unwrap();
+        let error = response_json(&read().expect_err("a KiCad 10 board"))["error"].clone();
+        assert_eq!(error["kind"], "plan_blocked", "{error}");
+        std::fs::remove_file(&board).unwrap();
+        assert!(read().unwrap().is_some(), "no board says it is too old");
+        std::fs::write(
+            &board,
+            include_str!("../../../../copperpour-core/tests/fixtures/net_chains_kicad11.kicad_pcb"),
+        )
+        .unwrap();
+        let found = read().unwrap().expect("the rules file is read");
+        assert_eq!(
+            found.breakable.as_deref(),
+            Some("rule 'chain' has a 'net_chain_length' constraint, which a route can break")
+        );
         std::fs::write(&board, "(kicad_pcb").unwrap();
         let error = response_json(&read().expect_err("refused"))["error"].clone();
         assert_eq!(error["kind"], "malformed_file", "{error}");

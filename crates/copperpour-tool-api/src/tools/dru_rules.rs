@@ -2,10 +2,11 @@
 //! checker shared by PCB custom-rule tools and schematic transfer preflight.
 
 use super::netclass_pattern::wildcard_matches;
+use copperpour_sexp::layers::{Layer, layers};
 use copperpour_sexp::parser::MAX_NESTING_DEPTH;
 use std::collections::BTreeSet;
 
-/// Every constraint type KiCad 10's rule parser reads.
+/// Every constraint type KiCad 10's rule parser reads, and `NET_CHAIN_TYPES`.
 pub const FILE_TYPES: &[&str] = &[
     "annular_width",
     "assertion",
@@ -23,14 +24,17 @@ pub const FILE_TYPES: &[&str] = &[
     "hole_to_hole",
     "length",
     "min_resolved_spokes",
+    "net_chain_length",
     "physical_clearance",
     "physical_hole_clearance",
+    "return_path",
     "silk_clearance",
     "skew",
     "solder_mask_expansion",
     "solder_mask_sliver",
     "solder_paste_abs_margin",
     "solder_paste_rel_margin",
+    "stub_length",
     "text_height",
     "text_thickness",
     "thermal_relief_gap",
@@ -43,6 +47,15 @@ pub const FILE_TYPES: &[&str] = &[
     "via_diameter",
     "zone_connection",
 ];
+
+/// The constraint types KiCad 11 added for net chains, the nets of one signal
+/// through its series parts. KiCad 10 drops a rules file that has one.
+const NET_CHAIN_TYPES: &[&str] = &["net_chain_length", "return_path", "stub_length"];
+
+/// The first board format that stores net chains
+/// (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h`). KiCad 10 opens no board
+/// this new, so it never reads the rules beside one.
+const NET_CHAIN_FORMAT: u64 = 20260512;
 
 /// Old names the parser still reads as their replacements, and KiCad 11's
 /// name for `text_thickness`, which only KiCad 11 reads.
@@ -61,6 +74,9 @@ pub const UNITLESS_TYPES: &[&str] = &[
     "via_dangling",
     "bridged_mask",
 ];
+
+/// Types whose values may be times, for time-domain tuning.
+const TIME_TYPES: &[&str] = &["length", "net_chain_length", "skew", "stub_length"];
 
 pub const DISALLOW_ITEMS: &[&str] = &[
     "track",
@@ -356,7 +372,7 @@ const ROUTER_INVARIANT_TYPES: &[&str] = &["annular_width", "hole_size", "silk_cl
 /// unconditional rule, a layer clause or any other constraint type
 /// disqualifies the whole file, and the error names the first such rule.
 pub fn router_invariant_rules(text: &str) -> Result<Vec<String>, String> {
-    let checked = check_rules(text, &[]);
+    let checked = check_rules(text, &RulesBoard::default());
     if let Some(fault) = checked.faults.first() {
         return Err(format!("the rules file does not parse: {fault}"));
     }
@@ -417,6 +433,41 @@ fn restricts_a_to_pads(condition: &str) -> bool {
     })
 }
 
+/// What the check of a rules file needs from the board it belongs to.
+#[derive(Debug, Default)]
+pub struct RulesBoard {
+    /// Its layer table; KiCad matches a rule's layer against the names the
+    /// board gives its layers and the canonical ones.
+    pub layers: Vec<Layer>,
+    /// The board file's format version, 0 for a board that states none; `None`
+    /// when there is no board to read it from.
+    format: Option<u64>,
+}
+
+impl RulesBoard {
+    pub fn of(board: &copperpour_sexp::SexpNode) -> Self {
+        Self {
+            layers: layers(board),
+            format: Some(board.find_f64("version").unwrap_or_default() as u64),
+        }
+    }
+
+    /// The fault in a rule with a net chain constraint, when KiCad 10 may open
+    /// the board: it then drops the whole file.
+    fn net_chain_fault(&self, body: &RuleBody) -> Option<String> {
+        let format = self.format.filter(|format| *format < NET_CHAIN_FORMAT)?;
+        let kind = body
+            .constraint_types
+            .iter()
+            .find(|kind| NET_CHAIN_TYPES.contains(&kind.as_str()))?;
+        Some(format!(
+            "'{kind}' is a KiCad 11 constraint, and the board is saved in an older format \
+             ({format}), which has no net chains; KiCad 10 drops a rules file with it. Save \
+             the board in KiCad 11 first"
+        ))
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Checked {
     pub rules: Vec<RuleSpan>,
@@ -429,10 +480,11 @@ pub struct Checked {
     pub properties: BTreeSet<String>,
 }
 
-/// Check `text` as KiCad's rule parser reads it, against the board's
-/// canonical and user layer names. KiCad stops at the first error; the check
+/// Check `text` as KiCad's rule parser reads it, against `board`'s layer names
+/// and format; the default board knows neither, and faults no net chain
+/// constraint. KiCad stops at the first error; the check
 /// carries on to the next rule, so every faulty rule is named.
-pub fn check_rules(text: &str, user_layers: &[String]) -> Checked {
+pub fn check_rules(text: &str, board: &RulesBoard) -> Checked {
     let mut checked = Checked::default();
     let tokens = match lex(text) {
         Ok(tokens) => tokens,
@@ -455,7 +507,7 @@ pub fn check_rules(text: &str, user_layers: &[String]) -> Checked {
     let mut parser = RuleParser {
         tokens: &tokens,
         at: 0,
-        user_layers,
+        layers: &board.layers,
         properties: &mut checked.properties,
     };
     let mut have_version = false;
@@ -499,6 +551,16 @@ pub fn check_rules(text: &str, user_layers: &[String]) -> Checked {
         };
         match parser.rule() {
             Ok((name, body)) => {
+                let fault = if parser.at == close + 1 {
+                    board.net_chain_fault(&body)
+                } else {
+                    Some("KiCad reads its last ')' as closing something else".to_string())
+                };
+                if let Some(fault) = fault {
+                    checked
+                        .faults
+                        .push(format!("rule '{name}', line {line}: {fault}"));
+                }
                 checked.rules.push(RuleSpan {
                     name,
                     start: tokens[open].start,
@@ -631,6 +693,14 @@ pub fn check_rule_independence(text: &str, dependency: RuleDependency) -> Result
                         return Err("invalid custom rule assertion".into());
                     }
                     check_rule_expression(tokens[clause + 3].tok.text(), dependency)?;
+                } else if kind.is_keyword("constraint")
+                    && dependency == RuleDependency::NetNames
+                    && tokens[clause + 2].tok.is_keyword("return_path")
+                    && tokens[clause + 3..close]
+                        .iter()
+                        .any(|token| token.tok.is_keyword("net"))
+                {
+                    return Err("a return_path constraint names its reference net".into());
                 } else if !["constraint", "layer", "severity"]
                     .iter()
                     .any(|name| kind.is_keyword(name))
@@ -650,7 +720,7 @@ pub fn check_rule_independence(text: &str, dependency: RuleDependency) -> Result
 struct RuleParser<'a> {
     tokens: &'a [Token],
     at: usize,
-    user_layers: &'a [String],
+    layers: &'a [Layer],
     properties: &'a mut BTreeSet<String>,
 }
 
@@ -749,7 +819,11 @@ impl RuleParser<'_> {
             Some(tok) => {
                 let pattern = tok.text();
                 let found = copperpour_sexp::layers::canonical_names()
-                    .chain(self.user_layers.iter().cloned())
+                    .chain(
+                        self.layers
+                            .iter()
+                            .filter_map(|layer| layer.user_name.clone()),
+                    )
                     .any(|name| wildcard_matches(pattern, &name));
                 if !found {
                     return Err(format!(
@@ -825,7 +899,34 @@ impl RuleParser<'_> {
                 }
                 _ => Err("the assertion needs a quoted expression".to_string()),
             },
+            "return_path" => self.return_path(),
             _ => self.values(&kind),
+        }
+    }
+
+    /// `(layer …)` and `(net …)`, up to the constraint's `)`. KiCad skips
+    /// anything else up to the first `)`, which in a nested clause is not the
+    /// clause's own; `check_rules` finds the rule closed early then.
+    fn return_path(&mut self) -> Result<(), String> {
+        loop {
+            let mut tok = self.next();
+            if tok == Some(Tok::Close) {
+                return Ok(());
+            }
+            if tok == Some(Tok::Open) {
+                tok = self.next();
+            }
+            match tok {
+                Some(tok) if tok.is_keyword("layer") || tok.is_keyword("net") => {
+                    let key = tok.text();
+                    if !matches!(self.next(), Some(Tok::Quoted(_) | Tok::Bare(_))) {
+                        return Err(format!("return_path's {key} has no name"));
+                    }
+                    self.close(&format!("return_path's {key}"))?;
+                }
+                Some(_) => while !matches!(self.next(), Some(Tok::Close) | None) {},
+                None => return Err("return_path is missing its ')'".to_string()),
+            }
         }
     }
 
@@ -860,9 +961,10 @@ impl RuleParser<'_> {
                     let mut properties = BTreeSet::new();
                     let quantity = check_expression(&value, resolver, &mut properties)
                         .map_err(|fault| format!("{kind}'s {key} '{value}': {fault}"))?;
-                    if quantity == Quantity::Time && !matches!(kind, "length" | "skew") {
+                    if quantity == Quantity::Time && !TIME_TYPES.contains(&kind) {
                         return Err(format!(
-                            "{kind}'s {key} '{value}' is a time; only length and skew take one"
+                            "{kind}'s {key} '{value}' is a time; only {} take one",
+                            TIME_TYPES.join(", ")
                         ));
                     }
                     if previous.is_some_and(|previous| previous != quantity) {

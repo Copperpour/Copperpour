@@ -459,13 +459,10 @@ fn rules_fault(project_board: &Path, board_text: &str) -> Option<String> {
     let Ok(rules) = String::from_utf8(rules) else {
         return Some("it is not UTF-8 text".to_string());
     };
-    let user_layers: Vec<String> = copperpour_sexp::parse_sexp(board_text)
-        .map(|board| copperpour_sexp::layers::layers(&board))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|layer| layer.user_name)
-        .collect();
-    let checked = crate::tools::dru_rules::check_rules(&rules, &user_layers);
+    let rules_board = copperpour_sexp::parse_sexp(board_text)
+        .map(|board| crate::tools::dru_rules::RulesBoard::of(&board))
+        .unwrap_or_default();
+    let checked = crate::tools::dru_rules::check_rules(&rules, &rules_board);
     checked.faults.into_iter().next()
 }
 
@@ -1095,6 +1092,30 @@ fn narrowed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// KiCad 10 leaves out a rules file with a net chain constraint, and only
+    /// KiCad 11 opens a board saved in its format.
+    #[test]
+    fn a_net_chain_rule_is_a_fault_beside_a_kicad_10_board_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::write(
+            board.with_extension("kicad_dru"),
+            "(version 1)\n(rule \"chain\" (constraint net_chain_length (max 50mm)))\n",
+        )
+        .unwrap();
+        let kicad_10 = include_str!(
+            "../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+        );
+        let kicad_11 =
+            include_str!("../../../../copperpour-core/tests/fixtures/net_chains_kicad11.kicad_pcb");
+        let fault = rules_fault(&board, kicad_10).unwrap();
+        assert!(
+            fault.contains("'net_chain_length' is a KiCad 11 constraint"),
+            "{fault}"
+        );
+        assert_eq!(rules_fault(&board, kicad_11), None);
+    }
 
     fn distance(mm: f64) -> Option<Distance> {
         Some(Distance {

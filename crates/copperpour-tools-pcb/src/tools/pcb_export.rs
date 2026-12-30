@@ -1527,11 +1527,11 @@ async fn handle_export_specctra_dsn(
             Ok(text) => text,
             Err(refusal) => return Ok(refusal),
         };
-        let user_layers = match crate::tools::board_user_layers(&board_path)? {
-            Ok(layers) => layers,
+        let rules_board = match crate::tools::rules_board(&board_path)? {
+            Ok(rules_board) => rules_board,
             Err(refusal) => return Ok(refusal),
         };
-        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&text, &user_layers);
+        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&text, &rules_board);
         if let Some(fault) = checked.faults.first() {
             let reason = format!(
                 "{}: {} (the rules file does not parse: {fault})",
@@ -2090,6 +2090,42 @@ mod new_export_format_tests {
         );
         assert!(text.contains("the rules file does not parse"), "{text}");
         assert!(text.contains("Fix any parse errors first"), "{text}");
+    }
+
+    /// A net chain constraint parses beside a KiCad 11 board alone; beside a
+    /// KiCad 10 one the export is refused, as for any fault.
+    #[tokio::test]
+    async fn export_specctra_dsn_reads_net_chain_rules_by_the_board_format() {
+        for (fixture, faulted) in [
+            ("specctra_two_resistors.kicad_pcb", true),
+            ("net_chains_kicad11.kicad_pcb", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = dir.path().join("board.kicad_pcb");
+            std::fs::copy(
+                copperpour_tool_api::test_support::core_fixture(fixture),
+                &board,
+            )
+            .unwrap();
+            std::fs::write(
+                dir.path().join("board.kicad_dru"),
+                "(version 1)\n(rule \"chain\" (constraint net_chain_length (max 50mm)))\n",
+            )
+            .unwrap();
+            let output = dir.path().join("board.dsn");
+            let outcome = handle_export_specctra_dsn(
+                &json!({ "board": board, "output": output }),
+                &test_ctx(),
+            )
+            .await;
+            // With no KiCad to export from, the other board fails later.
+            let text = format!("{outcome:?}");
+            assert_eq!(
+                text.contains("the rules file does not parse"),
+                faulted,
+                "{fixture}: {text}"
+            );
+        }
     }
 
     const DXF_BOARD: &str =

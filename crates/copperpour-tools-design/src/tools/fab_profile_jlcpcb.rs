@@ -1637,15 +1637,18 @@ pub(crate) fn check_silkscreen(board: &Board) -> Check {
 
 /// Why the pads' mask expansion cannot be read off the board alone: custom
 /// rules beside it that set it, or that do not read. `rules` is the text of
-/// the `.kicad_dru`, when there is one.
-pub(crate) fn mask_rules_not_measured(rules: Option<Result<String, String>>) -> NotMeasured {
+/// the `.kicad_dru`, when there is one, and `board` the board beside it.
+pub(crate) fn mask_rules_not_measured(
+    rules: Option<Result<String, String>>,
+    board: &dru_rules::RulesBoard,
+) -> NotMeasured {
     const EXPANSION: &str = "solder_mask_expansion";
     let mut out = NotMeasured::default();
     match rules {
         None => {}
         Some(Err(error)) => out.add("a custom rules file that does not read in full", error),
         Some(Ok(text)) => {
-            let checked = dru_rules::check_rules(&text, &[]);
+            let checked = dru_rules::check_rules(&text, board);
             // What does not read, or holds a text variable, may set it too.
             for fault in &checked.faults {
                 out.add("a custom rules file that does not read in full", fault);

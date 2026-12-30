@@ -5627,6 +5627,11 @@ fi
                 Some("(constraint assertion \"A.NetName == '/SIG'\")"),
                 "custom rules",
             ),
+            (
+                false,
+                Some("(constraint return_path (layer \"B.Cu\") (net \"/SIG\"))"),
+                "a return_path constraint names its reference net",
+            ),
         ] {
             if let Some(rules) = rules {
                 std::fs::write(request.schematic.with_extension("kicad_pro"), "{}").unwrap();

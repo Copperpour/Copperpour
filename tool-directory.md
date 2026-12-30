@@ -1674,22 +1674,24 @@ Return the Pre-defined Sizes list from the sibling `.kicad_pro`, including the 0
 
 #### `set_layer_constraints`
 Set per-layer design constraints (min trace width, clearance) as named rules in the sibling `.kicad_dru` custom-rules file.
-When updating constraints (`min_clearance` or `min_trace_width` provided), a missing, empty, or whitespace-only rules file starts with `(version 1)`, and the tool refuses without writing if the existing file has an unclosed string or unbalanced parentheses (`malformed_file`), if the built-in KiCad 10 rule check reports any fault in the resulting file (`plan_blocked`; `kicad-cli` is not run, so text variables are refused and runtime property names are not checked; a `line_width` constraint, which KiCad 11 reads and KiCad 10 does not, is no fault), or if an existing `.kicad_pcb` cannot be read or parsed for layer names.
+When updating constraints (`min_clearance` or `min_trace_width` provided), a missing, empty, or whitespace-only rules file starts with `(version 1)`, and the tool refuses without writing if the existing file has an unclosed string or unbalanced parentheses (`malformed_file`), if the built-in KiCad 10 rule check reports any fault in the resulting file (`plan_blocked`; `kicad-cli` is not run, so text variables are refused and runtime property names are not checked; a `line_width` constraint, which KiCad 11 reads and KiCad 10 does not, is no fault; a net chain constraint is one if the board exists and KiCad 11 did not save it), or if an existing `.kicad_pcb` cannot be read or parsed for layer names.
 
 #### `set_custom_rule`
-Add or replace one named rule in the sibling `.kicad_dru`: constraints with min/opt/max values, none for `bridged_mask` and `via_dangling`, or the item types `disallow` names, and an optional condition, layer and severity, the rest of the file left as written.
+Add or replace one named rule in the sibling `.kicad_dru`: constraints with min/opt/max values, none for `bridged_mask` and `via_dangling`, the item types `disallow` names, or the reference layer and net of `return_path`, and an optional condition, layer and severity, the rest of the file left as written.
 `line_width`, KiCad 11's name for `text_thickness`, is written as `text_thickness`, which KiCad 10 and 11 both read.
+`net_chain_length`, `stub_length` and `return_path` check KiCad 11 net chains. They are refused unless KiCad 11 saved the board, because KiCad 10 drops a rules file that has one.
+The two lengths need `min` or `max`. `return_path` needs `reference_layer`, a copper layer of the board, and takes an optional `reference_net`.
 A new rule goes last, where KiCad gives it precedence over earlier rules.
-Refuses, writing nothing, when KiCad 10's rule parser would fault any rule in the resulting file (except `line_width`, which KiCad 11 reads and KiCad 10 does not), or when `kicad-cli` does not load it on a copy of the board (so KiCad 10's `kicad-cli` still refuses `line_width` on a board with items); on a board with no item yet, the first check alone decides.
+Refuses, writing nothing, when KiCad 10's rule parser would fault any rule in the resulting file (except `line_width`, which KiCad 11 reads and KiCad 10 does not, and net chain constraints when KiCad 11 saved the board), or when `kicad-cli` does not load it on a copy of the board (so KiCad 10's `kicad-cli` still refuses `line_width` on a board with items); on a board with no item yet, the first check alone decides.
 
 #### `delete_custom_rule`
 Delete one named rule from the sibling `.kicad_dru` with the blank space before it, the rest of the file left as written.
-Refuses, writing nothing, when no rule or more than one has the name, when KiCad 10's rule parser would fault a rule left in the file (except `line_width`, which KiCad 11 reads and KiCad 10 does not), or when `kicad-cli` does not load what is left on a copy of the board (so KiCad 10's `kicad-cli` still refuses `line_width` on a board with items); on a board with no item yet, the first check alone decides.
+Refuses, writing nothing, when no rule or more than one has the name, when KiCad 10's rule parser would fault a rule left in the file (except `line_width`, which KiCad 11 reads and KiCad 10 does not, and net chain constraints when KiCad 11 saved the board), or when `kicad-cli` does not load what is left on a copy of the board (so KiCad 10's `kicad-cli` still refuses `line_width` on a board with items); on a board with no item yet, the first check alone decides.
 
 #### `list_custom_rules`
 List the rules in the sibling `.kicad_dru` in file order, each with its name, line and text as written, and `faults`, what `set_custom_rule`'s check of the file finds.
 A fault the check cannot read past hides the rules after it; a string left open, or a text variable, which KiCad expands and the check does not, hides them all.
-A `line_width` constraint, which KiCad 11 reads and KiCad 10 does not, is no fault.
+A `line_width` constraint, which KiCad 11 reads and KiCad 10 does not, is no fault; a net chain constraint is one unless KiCad 11 saved the board.
 A rule with no name is not listed.
 `kicad-cli` is not run, so property names come back in `unchecked_properties`.
 A board with no rules file gives `exists: false` and no rules.
