@@ -6,6 +6,7 @@
 
 use crate::hex::encode_hex;
 use crate::mcp::error::ToolErrorKind;
+use crate::mcp::handler::ToolFailureCapture;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::footprint_graphics::{point_schema, primitive_schema};
@@ -1352,15 +1353,31 @@ fn on_arc(circle: &ArcCircle, p: Point) -> bool {
         && circle.spans(dy.atan2(dx))
 }
 
+// An issue report keeps only a fingerprint, and the served message can hold
+// the path, counts and coordinates. A report is fingerprinted by one of these
+// fixed texts instead, so it names its cause; the test
+// `outline_reports_name_their_cause` lists the fingerprints (#2020).
+const SHAPE_COUNT_DIFFERS: &str = "Edge.Cuts shape count differs after the write";
+const SHAPE_DIFFERS: &str = "an Edge.Cuts shape differs after the write";
+const READ_FAILED: &str = "the board could not be read back after the write";
+const FILE_NOT_VERIFIED: &str = "the replaced board file could not be verified";
+
 /// Why the board read back after the write does not hold exactly the
-/// contours drawn; `None` when it does.
-fn readback_mismatch(contours: &[Vec<Primitive>], after: &EdgeCuts) -> Option<String> {
+/// contours drawn, as the text to report it by and the reason to serve;
+/// `None` when it does.
+fn readback_mismatch(
+    contours: &[Vec<Primitive>],
+    after: &EdgeCuts,
+) -> Option<(&'static str, String)> {
     let drawn: Vec<&Primitive> = contours.iter().flatten().collect();
     if after.shapes.len() != drawn.len() {
-        return Some(format!(
-            "Edge.Cuts holds {} board shapes after the write, not the {} drawn",
-            after.shapes.len(),
-            drawn.len()
+        return Some((
+            SHAPE_COUNT_DIFFERS,
+            format!(
+                "Edge.Cuts holds {} board shapes after the write, not the {} drawn",
+                after.shapes.len(),
+                drawn.len()
+            ),
         ));
     }
     let mut unread: Vec<Option<Primitive>> =
@@ -1373,8 +1390,9 @@ fn readback_mismatch(contours: &[Vec<Primitive>], after: &EdgeCuts) -> Option<St
         match found {
             Some(index) => unread[index] = None,
             None => {
-                return Some(format!(
-                    "no Edge.Cuts shape read back matches primitive {k} ({primitive:?})"
+                return Some((
+                    SHAPE_DIFFERS,
+                    format!("no Edge.Cuts shape read back matches primitive {k} ({primitive:?})"),
                 ));
             }
         }
@@ -1468,31 +1486,41 @@ async fn handle_replace_board_outline(
 
     let (live_path, live_contours, live_expected) =
         (board_path.clone(), contours.clone(), expected.clone());
+    let mut capture = ToolFailureCapture::Default;
     let attempt = attempt_ipc_write_in(
         ctx,
         &board_path,
         "board outline replacement",
         move |client, document| {
-            replace_live(
+            let result = replace_live(
                 client,
                 document,
                 &live_path,
                 &live_contours,
                 live_expected.as_deref().filter(|_| !dry_run),
-            )
+                &mut capture,
+            )?;
+            Ok((result, capture))
         },
     )
     .await?;
-    match attempt {
-        BoardWrite::Ipc(result) => Ok(result),
-        BoardWrite::Refused(result) => Ok(result),
-        BoardWrite::File(reason) => replace_in_file(
-            &board_path,
-            &contours,
-            expected.as_deref().filter(|_| !dry_run),
-            &reason,
-        ),
-    }
+    let (result, capture) = match attempt {
+        BoardWrite::Ipc(answer) => answer,
+        BoardWrite::Refused(result) => return Ok(result),
+        BoardWrite::File(reason) => {
+            let result = replace_in_file(
+                &board_path,
+                &contours,
+                expected.as_deref().filter(|_| !dry_run),
+                &reason,
+                &mut capture,
+            )?;
+            (result, capture)
+        }
+    };
+    // Applied here: the live write's blocking thread cannot reach this call.
+    capture.apply_to_current_call();
+    Ok(result)
 }
 
 /// The plan on the board KiCad holds, or, given the revision a dry run
@@ -1503,6 +1531,7 @@ fn replace_live(
     board_path: &Path,
     contours: &[Vec<Primitive>],
     expected: Option<&str>,
+    capture: &mut ToolFailureCapture,
 ) -> anyhow::Result<CallToolResult> {
     let before = client.save_document_to_string_in(document.clone())?;
     let existing = read_edge_cuts(&before);
@@ -1591,13 +1620,15 @@ fn replace_live(
     let after = match client.save_document_to_string_in(document) {
         Ok(after) => after,
         Err(error) => {
+            *capture = ToolFailureCapture::ReportAs(READ_FAILED);
             return Ok(readback_uncertain(
                 board_path,
                 format!("the board could not be read back: {error:#}"),
             ));
         }
     };
-    if let Some(reason) = readback_mismatch(contours, &read_edge_cuts(&after)) {
+    if let Some((cause, reason)) = readback_mismatch(contours, &read_edge_cuts(&after)) {
+        *capture = ToolFailureCapture::ReportAs(cause);
         return Ok(readback_uncertain(board_path, reason));
     }
     body.insert("drawn".to_string(), json!(drawn));
@@ -1611,6 +1642,7 @@ fn replace_in_file(
     contours: &[Vec<Primitive>],
     expected: Option<&str>,
     reason: &NoLiveBoard,
+    capture: &mut ToolFailureCapture,
 ) -> anyhow::Result<CallToolResult> {
     let content = read_consistent(board_path)?;
     let existing = read_edge_cuts(&content);
@@ -1646,19 +1678,22 @@ fn replace_in_file(
     let primitives = as_written_into(&format_primitives(contours), &content);
     edits.push(SexpEdit::insert(close, primitives));
     let next = apply_edits(content.clone(), edits);
-    if let Some(conflict) = crate::tools::replace_if_unchanged(
+    if let Some(failure) = crate::tools::replace_if_unchanged(
         board_path,
         "board",
         "replace_board_outline",
         &content,
         next,
     )? {
-        return Ok(conflict);
+        // Names the uncertain outcome; the refusals are not captured at all.
+        *capture = ToolFailureCapture::ReportAs(FILE_NOT_VERIFIED);
+        return Ok(failure);
     }
 
     let after = match read_consistent(board_path) {
         Ok(after) => after,
         Err(error) => {
+            *capture = ToolFailureCapture::ReportAs(READ_FAILED);
             return Ok(readback_uncertain(
                 board_path,
                 format!("the board could not be read back: {error}"),
@@ -1666,7 +1701,8 @@ fn replace_in_file(
         }
     };
     let after = read_edge_cuts(&after);
-    if let Some(mismatch) = readback_mismatch(contours, &after) {
+    if let Some((cause, mismatch)) = readback_mismatch(contours, &after) {
+        *capture = ToolFailureCapture::ReportAs(cause);
         return Ok(readback_uncertain(board_path, mismatch));
     }
     body.insert(
