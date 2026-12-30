@@ -7,8 +7,8 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    BoardAccess, BoardBinding, ToolContext, ToolDef, get_path, invalid_arg, ipc_failure_result,
-    ipc_uncertain_result, require_str, with_bound_board_ipc_classified,
+    BoardAccess, BoardBinding, ToolContext, ToolDef, get_path, invalid_arg, ipc_uncertain_result,
+    require_str, with_bound_board_ipc_classified,
 };
 use serde_json::json;
 
@@ -83,7 +83,13 @@ async fn handle_set_pad_net(
         Ok(BoardBinding::Unserved { absence, message }) => {
             return Ok(crate::tools::ipc_unserved_result(absence, &message));
         }
-        Err(failure) => return Ok(ipc_failure_result(failure)),
+        Err(failure) => {
+            return Ok(super::pcb_components::typed_failure_result(
+                "set_pad_net",
+                "reference",
+                failure,
+            ));
+        }
     };
 
     match outcome {

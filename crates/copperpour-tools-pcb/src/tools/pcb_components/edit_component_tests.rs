@@ -1393,6 +1393,60 @@ async fn find_component_refuses_a_reference_no_footprint_carries() {
     assert!(reporter.captured().is_empty());
 }
 
+/// The tools that edit a footprint's fields and pads type Copperpour's own
+/// refusals, and none is an issue to report (#2125).
+#[tokio::test]
+async fn field_and_pad_net_edits_type_copperpours_own_refusals() {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("board.kicad_pcb");
+    std::fs::write(&board, "(kicad_pcb (version 20240108))").unwrap();
+    let footprints = vec![
+        c_0603_with("fp-logo", "", false),
+        c_0603_with("", "R5", false),
+        ref_star("fp-1"),
+        ref_star("fp-2"),
+    ];
+    let (server, sent) = spawn_many(&board, footprints, Kicad::Keeps);
+    let mut config = context(server.address().to_string()).config;
+    config.eager_toolsets = true;
+    let handler = crate::test_handler(config).await.unwrap();
+    let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+    let ambiguous = "Footprint reference 'REF**' is ambiguous: KiCad returned 2 matches";
+    for (tool, mut arguments) in [
+        (
+            "set_footprint_field",
+            json!({ "name": "MPN", "value": "X" }),
+        ),
+        (
+            "set_pad_net",
+            json!({ "pad_number": "1", "net_name": "GND" }),
+        ),
+    ] {
+        arguments["board"] = json!(board);
+        for (reference, reason) in [
+            ("R99", "Footprint 'R99' not found"),
+            ("", "Footprint '' not found"),
+            ("REF**", ambiguous),
+        ] {
+            sent.lock().unwrap().commands.clear();
+            arguments["reference"] = json!(reference);
+            let result = crate::test_support::served_call(&handler, tool, arguments.clone()).await;
+            assert_edit_preflight(&result, bad_reference, reason, &sent, &EDIT_READS);
+        }
+        sent.lock().unwrap().commands.clear();
+        arguments["reference"] = json!("R5");
+        let result = crate::test_support::served_call(&handler, tool, arguments).await;
+        let body: serde_json::Value = serde_json::from_str(&text(&result)).unwrap();
+        let reason = "footprint 'R5' has no KIID";
+        assert_eq!(
+            body["error"],
+            json!({ "kind": "plan_blocked", "operation": tool, "reasons": [reason] })
+        );
+        assert_eq!(sent.lock().unwrap().commands, EDIT_READS);
+    }
+    assert!(reporter.captured().is_empty());
+}
+
 /// A KIID KiCad lists on two footprints picks neither (#2086).
 #[tokio::test]
 async fn find_component_refuses_a_kiid_two_footprints_carry() {

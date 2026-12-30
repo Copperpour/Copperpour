@@ -1178,6 +1178,8 @@ An unresolved commit can block the live write with `ipc_outcome_unknown`.
 Add or update a custom field (LCSC, MPN, …) on a placed footprint via KiCAD IPC.
 Refuses the mandatory fields; a new field is hidden by default and sits on the footprint's Fab layer.
 One undo step; the response is a fresh read-back.
+A `reference` no footprint carries, an empty `reference`, or a `reference` several footprints share returns `invalid_argument` on `reference`.
+It also returns `plan_blocked` when KiCad's list of footprints or a field of the footprint cannot be read, when the footprint owns groups, has no KIID or definition, or has two fields with the requested name, or when the edit would erase data from a newer KiCad that Copperpour cannot read.
 Busy or not ready before a live change stands gives `plan_blocked`.
 Live edits can return `ipc_outcome_unknown` if an unresolved commit could undo the requested state.
 
@@ -1437,6 +1439,8 @@ An unresolved commit can block the move before transmission (`ipc_outcome_unknow
 Assign a net to a placed footprint's pad, or clear it, via KiCAD IPC: how the netlist is edited on a schematic-less KiCad 10 board.
 KiCad creates a net it does not have.
 Every pad sharing the number is set; one undo step; the response is a fresh read-back.
+A `reference` no footprint carries, an empty `reference`, or a `reference` several footprints share returns `invalid_argument` on `reference`.
+It also returns `plan_blocked` when KiCad's list of footprints or a pad of the footprint cannot be read, when the footprint owns groups or has no KIID or definition, or when the edit would erase data from a newer KiCad that Copperpour cannot read.
 Busy or not ready before a live change stands gives `plan_blocked`.
 Live edits can return `ipc_outcome_unknown` if an unresolved commit could undo the requested state.
 
