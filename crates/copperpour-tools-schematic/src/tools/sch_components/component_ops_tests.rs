@@ -683,6 +683,95 @@ mod designator_in_use_tests {
         assert!(placed.get("other_sheets_unreadable").is_none(), "{placed}");
     }
 
+    async fn rename(path: &Path, args: serde_json::Value) -> serde_json::Value {
+        serve("edit_schematic_component", path, args).await
+    }
+
+    /// The sheets are KiCad's files under other names, whose records still
+    /// name the project KiCad saved them in.
+    #[tokio::test]
+    async fn a_rename_to_a_designator_in_use_is_refused_and_nothing_is_written() {
+        let copy = lay_out(&[("copy.kicad_sch", ECC83)]);
+        let project = nested();
+        for (path, new, holder) in [
+            (copy.path().join("copy.kicad_sch"), "R3", "copy.kicad_sch"),
+            (
+                project.path().join("nested_pages.kicad_sch"),
+                "R10",
+                "bank.kicad_sch",
+            ),
+        ] {
+            let before = std::fs::read(&path).unwrap();
+            let args = json!({"reference": "R1", "new_reference": new, "value": "22k"});
+            let reason = refused_on(&rename(&path, args).await, "new_reference");
+            assert!(
+                reason.contains(&format!("'{new}' is already placed")) && reason.contains(holder),
+                "{reason}"
+            );
+            assert!(
+                reason.contains("move one to a free designator first"),
+                "{reason}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    /// Any number of placements may wait for a number under `R?`.
+    #[tokio::test]
+    async fn a_rename_to_an_unannotated_designator_is_never_refused() {
+        let (_dir, path) = ecc83();
+        for reference in ["R1", "R2"] {
+            let args = json!({"reference": reference, "new_reference": "R?"});
+            let renamed = rename(&path, args).await;
+            assert_eq!(renamed["is_error"], json!(false), "{renamed}");
+        }
+    }
+
+    /// The check is on the state the call leaves: a unit set apart with a
+    /// value of its own joins its part when the call also gives it the part's.
+    #[tokio::test]
+    async fn a_unit_rejoins_its_part_only_with_its_value() {
+        let (_dir, path) = ecc83();
+        let apart = copperpour_tool_api::test_support::with_a_unit_apart(ECC83);
+        std::fs::write(&path, apart).unwrap();
+        let other = rename(&path, json!({"reference": "U2", "value": "12AX7"})).await;
+        assert_eq!(other["is_error"], json!(false), "{other}");
+
+        let mut args = json!({"reference": "U2", "new_reference": "U1"});
+        refused_on(&rename(&path, args.clone()).await, "new_reference");
+        args["value"] = json!("ECC83");
+        let joined = rename(&path, args).await;
+        assert_eq!(joined["is_error"], json!(false), "{joined}");
+        let sch = cse::Schematic::load(&path).unwrap();
+        let units = sch.symbols.iter().filter(|s| s.reference() == Some("U1"));
+        assert_eq!(units.count(), 3);
+    }
+
+    /// Which sheets share the designators of a sheet no project places cannot
+    /// be told, so it takes no rename, as it takes no placement. An edit that
+    /// keeps the designator needs no answer.
+    #[tokio::test]
+    async fn a_rename_on_a_sheet_no_project_places_is_a_conflict() {
+        let dir = nested();
+        let loose = dir.path().join("loose.kicad_sch");
+        std::fs::write(&loose, ECC83).unwrap();
+        let refused = rename(&loose, json!({"reference": "R1", "new_reference": "R9"})).await;
+        assert_eq!(refused["error"]["kind"], "conflict", "{refused}");
+        let message = refused["message"].as_str().unwrap();
+        assert!(
+            message.contains("Link it from the owning root schematic with add_hierarchical_sheet"),
+            "{message}"
+        );
+        assert_eq!(std::fs::read_to_string(&loose).unwrap(), ECC83);
+        for kept in [
+            json!({"reference": "R1", "value": "22k"}),
+            json!({"reference": "R1", "value": "33k", "new_reference": "R1"}),
+        ] {
+            let edited = rename(&loose, kept).await;
+            assert_eq!(edited["is_error"], json!(false), "{edited}");
+        }
+    }
+
     /// `bank.kicad_sch` is placed twice, so a placement on it carries its
     /// designator in both instance records; it holds the designator once.
     #[tokio::test]
@@ -720,6 +809,11 @@ mod designator_in_use_tests {
         assert!(
             unannotated.get("other_sheets_unreadable").is_none(),
             "{unannotated}"
+        );
+        let renamed = rename(&root, json!({"reference": "R1", "new_reference": "R40"})).await;
+        assert_eq!(
+            renamed["other_sheets_unreadable"], placed["other_sheets_unreadable"],
+            "{renamed}"
         );
     }
 

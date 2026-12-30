@@ -260,7 +260,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                 "properties": {
                     "schematic": { "type": "string" },
                     "reference": { "type": "string", "description": "Current reference designator" },
-                    "new_reference": { "type": "string", "description": "New reference designator (optional). Refused as ambiguous_target on a sheet placed more than once whose instances carry different designators; annotate_schematic sets those" },
+                    "new_reference": { "type": "string", "description": "New reference designator (optional). Refused as ambiguous_target on a sheet placed more than once whose instances carry different designators; annotate_schematic sets those. A numbered designator held by another part in an owning project is refused as invalid_argument (except another unit of that multi-unit part with its value); to swap two, move one to a free designator first. Returns conflict when the sheet's owning project cannot be determined" },
                     "value": { "type": "string", "description": "New value (optional)" },
                     "footprint": { "type": "string", "description": "New footprint (optional)" },
                     "datasheet": { "type": "string", "description": "New datasheet URL (optional)" },

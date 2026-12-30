@@ -14,8 +14,8 @@ more than one project with `ambiguous_target`. No argument is needed now:
   absent for a sheet with one owner. With `verbose: true`, `project` and `instance_paths`
   describe the first.
 - Tools that edit, move, rotate or mirror a symbol accept records of several projects
-  when each one places the sheet. A `new_reference` is not checked against the other
-  symbols of either project, as on any sheet.
+  when each one places the sheet. A numbered `new_reference` held in any owning project
+  is refused, unless the renamed symbol is another unit of the part holding it.
 - `edit_schematic_text`, `delete_schematic_text`, and the shape, table and title block
   tools apply their edit.
 - A table's cross-reference is stored in KIID form only when it names the same symbol in
