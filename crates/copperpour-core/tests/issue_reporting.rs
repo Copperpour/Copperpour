@@ -3993,3 +3993,166 @@ async fn power_symbol_lib_id_refusals_add_no_report() {
     }
     assert!(events.lock().unwrap().is_empty());
 }
+
+/// #2020: a report keeps only a fingerprint, so `replace_board_outline` gives
+/// each cause of an uncertain outcome its own, the same for every board. Look
+/// a report's fingerprint up in this table.
+#[tokio::test]
+async fn outline_reports_name_their_cause() {
+    use copperpour_ipc::builders::{any_type_name, pack_any};
+    use copperpour_ipc::proto::kiapi::common::{commands, types};
+    use copperpour_tool_api::test_support::{MockIpcServer, board_mock};
+    use prost::Message;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A contour of `sides` lines, unlike any outline in the fixtures.
+    fn polygon(sides: usize) -> Value {
+        let corner = |n: usize| {
+            let angle = std::f64::consts::TAU * (n % sides) as f64 / sides as f64;
+            json!({"x": 400.0 + 20.0 * angle.cos(), "y": 400.0 + 20.0 * angle.sin()})
+        };
+        (0..sides)
+            .map(|n| json!({"type": "line", "start": corner(n), "end": corner(n + 1)}))
+            .collect()
+    }
+
+    /// A KiCad that acknowledges the write and still holds `text`, or, with
+    /// `unreadable`, sends no board text once the commit has ended.
+    fn kicad(board: &std::path::Path, text: String, unreadable: bool) -> MockIpcServer {
+        fn reply(name: &str, message: impl Message) -> Option<prost_types::Any> {
+            Some(pack_any(
+                &message,
+                &format!("kiapi.common.commands.{name}Response"),
+            ))
+        }
+        let ended = AtomicBool::new(false);
+        let ok = types::ItemRequestStatus::IrsOk as i32;
+        let document = board_mock::board_document(&board.to_string_lossy());
+        board_mock::spawn_kicad_holding_board(board, move |command| {
+            match any_type_name(command).rsplit('.').next().unwrap() {
+                "SaveDocumentToString" if unreadable && ended.load(Ordering::SeqCst) => {
+                    reply("EndCommit", commands::EndCommitResponse {})
+                }
+                "SaveDocumentToString" => {
+                    let contents = text.clone();
+                    let saved = commands::SavedDocumentResponse {
+                        document: Some(document.clone()),
+                        contents,
+                    };
+                    reply("SavedDocument", saved)
+                }
+                "BeginCommit" => {
+                    let id = Some(types::Kiid {
+                        value: "commit".to_string(),
+                    });
+                    reply("BeginCommit", commands::BeginCommitResponse { id })
+                }
+                "DeleteItems" => {
+                    let deleted = commands::DeleteItemsResponse {
+                        status: ok,
+                        ..Default::default()
+                    };
+                    reply("DeleteItems", deleted)
+                }
+                "CreateItems" => {
+                    let asked = commands::CreateItems::decode(command.value.as_slice()).unwrap();
+                    let code = commands::ItemStatusCode::IscOk as i32;
+                    let status = Some(commands::ItemStatus {
+                        code,
+                        ..Default::default()
+                    });
+                    let created = commands::ItemCreationResult { status, item: None };
+                    let created_items = vec![created; asked.items.len()];
+                    let created = commands::CreateItemsResponse {
+                        header: None,
+                        status: ok,
+                        created_items,
+                    };
+                    reply("CreateItems", created)
+                }
+                "EndCommit" => {
+                    ended.store(true, Ordering::SeqCst);
+                    reply("EndCommit", commands::EndCommitResponse {})
+                }
+                _ => None,
+            }
+        })
+    }
+
+    // (cause, whether KiCad holds the board, reason served, fingerprint)
+    for (cause, live, reason, fingerprint) in [
+        ("shape count", true, "Edge.Cuts holds", "da2611b343c6e096"),
+        ("shape count", false, "Edge.Cuts holds", "da2611b343c6e096"),
+        (
+            "shape",
+            true,
+            "no Edge.Cuts shape read back",
+            "af0fc780e71bc290",
+        ),
+        ("read", true, "could not be read back", "a6dc24faf5cb40b0"),
+        ("file check", false, "file was replaced", "403b8782411f1ae5"),
+    ] {
+        // Two boards, and how many shapes the outline of each has.
+        for (fixture, shapes) in [
+            ("board_outline_kicad10.kicad_pcb", 8),
+            ("specctra_two_resistors.kicad_pcb", 4),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = dir.path().join(fixture);
+            let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+            let mut text = std::fs::read_to_string(fixtures.join(fixture)).unwrap();
+            if !live && cause == "shape count" {
+                // The tool draws before the last `)`, here outside the board.
+                text.push_str("(tail)\n");
+            }
+            std::fs::write(&board, &text).unwrap();
+            let kicad = live.then(|| kicad(&board, text, cause == "read"));
+            let no_kicad = format!("ipc://{}", dir.path().join("no-kicad.sock").display());
+            let server = ServerConfig {
+                ipc_address: kicad
+                    .as_ref()
+                    .map_or(no_kicad, |kicad| kicad.address().into()),
+                eager_toolsets: true,
+                ..Default::default()
+            };
+            let store = dir.path().join("reports");
+            let config = IssueReportingConfig::default();
+            let (handler, events) =
+                make_handler_with_server_config(config, store.clone(), None, server).await;
+
+            let tool = "replace_board_outline";
+            let sides = if cause == "shape" { shapes } else { shapes + 1 };
+            let mut arguments = json!({"board": board, "contours": [polygon(sides)]});
+            let (is_error, plan) = call_tool(&handler, tool, arguments.clone()).await;
+            assert!(!is_error, "{cause}: {plan}");
+            arguments["dry_run"] = json!(false);
+            arguments["expected_plan_revision"] = plan["plan_revision"].clone();
+            if cause == "file check" {
+                copperpour_sexp::writer::test_hooks::fail_directory_sync_after_replace(&board);
+            }
+            let (is_error, body) = call_tool(&handler, tool, arguments).await;
+            let kind = "mutation_outcome_uncertain";
+            assert!(is_error && body["error"]["kind"] == kind, "{cause}: {body}");
+            let message = body["message"].as_str().unwrap();
+            assert!(
+                message.contains(reason) && message.contains(fixture),
+                "{body}"
+            );
+
+            let pending = handler.issue_reporter().list_pending();
+            assert_eq!(pending.len(), 1, "{cause}: {pending:?}");
+            assert_eq!(
+                pending[0].signature,
+                format!("{kind}:{tool}:{fingerprint}"),
+                "{cause}"
+            );
+            let report = store.join(format!("{}.json", pending[0].id));
+            let report = std::fs::read_to_string(report).unwrap();
+            let served = body["error"]["reason"].as_str().unwrap();
+            for private in [served, reason, fixture, "Edge.Cuts", "400000000"] {
+                assert!(!report.contains(private), "{cause}: {private} in {report}");
+            }
+            assert!(events.lock().unwrap().is_empty());
+        }
+    }
+}
