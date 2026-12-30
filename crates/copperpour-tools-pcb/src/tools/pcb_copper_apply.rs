@@ -209,9 +209,12 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          rules_at_kicad_limit each rule KiCad stopped recording, whose findings may be \
          missing; drc.open_nets lists each net of the plan, those of the items it removes \
          included, that would still be missing connections, and is whole only when \
-         open_nets_complete is true. KiCad can move an item touching another net's copper \
-         onto that net and check it there, so that contact is copper_check's; pads keep their \
-         net, so open_nets has every gap between two pads. A DRC that cannot run fails the call. KiCad answers per item \
+         open_nets_complete is true; drc.nets_opened lists each other net that would miss more \
+         connections than the board does as it is, as when new copper cuts its pour, and is \
+         whole only when nets_opened_complete is true. KiCad can move an item touching another \
+         net's copper onto that net and check it there, so that contact is copper_check's; pads \
+         keep their net, so open_nets has every gap between two pads. A DRC that cannot run \
+         fails the call. KiCad answers per item \
          and can store an item on the net of the copper it touches, so this \
          is one commit plus a read-back, not an atomic transaction: every created item is read \
          back by UUID after the commit and the response comes from that read-back, which must \
@@ -2045,10 +2048,11 @@ enum Live {
     Drc(DrcCopy),
 }
 
-/// A dry run's answer, its plan and KiCad's text of the board.
+/// A dry run's answer, its plan, and KiCad's nets and text of the board.
 struct DrcCopy {
     answer: Value,
     plan: Plan,
+    nets: Vec<IpcNet>,
     board_text: String,
 }
 
@@ -2150,7 +2154,9 @@ async fn check_copy(
 }
 
 /// The dry run's answer with the DRC of a copy of the board with the plan
-/// carried out. A DRC that cannot run is an error, as it is to `run_drc`.
+/// carried out, beside one of the board as it is, which tells the connections the
+/// plan breaks from those missing already. A DRC that cannot run is an error, as
+/// it is to `run_drc`.
 async fn checked_on_copy(
     cli_path: &str,
     board_path: &Path,
@@ -2161,6 +2167,7 @@ async fn checked_on_copy(
     let DrcCopy {
         mut answer,
         plan,
+        nets,
         board_text,
     } = copy;
     let (text, planned) = candidate_text(&board_text, &plan).with_context(|| {
@@ -2170,11 +2177,19 @@ async fn checked_on_copy(
         )
     })?;
     let findings = cli::ExcludedFindings::Include;
-    let report = check_copy(cli_path, board_path, &text, skip_creepage, findings)
-        .await
-        .context(NOT_RUN)?;
+    let (unchanged, report) = tokio::try_join!(
+        check_copy(cli_path, board_path, &board_text, skip_creepage, findings),
+        check_copy(cli_path, board_path, &text, skip_creepage, findings),
+    )
+    .context(NOT_RUN)?;
     let mut drc = drc_json(&report, &planned);
-    let open = open_nets(&report, &plan, &text);
+    let before = missing_connections(&unchanged, &board_text);
+    let after = missing_connections(&report, &text);
+    let (opened, unknown) = nets_opened(&before, &after, &plan, &nets);
+    drc["nets_opened"] = json!(opened);
+    drc["nets_opened_complete"] = json!(unknown.is_none());
+    drc["nets_opened_diagnostic"] = json!(unknown);
+    let open = open_nets(after, &plan);
     drc["open_nets"] = open
         .counts
         .iter()
@@ -2266,8 +2281,7 @@ struct OpenNets {
 /// A pad keeps its net, so a gap between two pads is always on the right one.
 /// Where items of the plan on two nets touch, a via, track or arc with no pad
 /// can move away with its gap; an apply finds that and removes the batch.
-fn open_nets(report: &cli::DrcReport, plan: &Plan, text: &str) -> OpenNets {
-    let mut open = missing_connections(report, text);
+fn open_nets(mut open: OpenNets, plan: &Plan) -> OpenNets {
     let unclear = open.shared_of(plan);
     open.counts = plan
         .net_names()
@@ -2277,6 +2291,57 @@ fn open_nets(report: &cli::DrcReport, plan: &Plan, text: &str) -> OpenNets {
         .collect();
     open.incomplete = open.incomplete.or_else(|| shown_alike(&unclear));
     open
+}
+
+/// The nets outside the plan that miss more connections on the copy, `after`,
+/// than on the board as it is, `before`, the largest gain first, then by name,
+/// and why another one can be missing from them. A plan opens such a net
+/// where its copper cuts a zone's fill. When KiCad's list of the board as it is
+/// was cut short, a gap can be old and not in it, so no net is named.
+fn nets_opened(
+    before: &OpenNets,
+    after: &OpenNets,
+    plan: &Plan,
+    nets: &[IpcNet],
+) -> (Vec<Value>, Option<String>) {
+    if let Some(reason) = &before.incomplete {
+        return (
+            Vec::new(),
+            Some(format!("for the board as it is, {reason}")),
+        );
+    }
+    let was = |shown: &String| before.counts.get(shown).copied().unwrap_or(0);
+    let gained = after.counts.iter().filter(|(shown, is)| **is > was(shown));
+    let (unclear, gained): (Vec<_>, Vec<_>) =
+        gained.partition(|(shown, _)| after.shared.contains(*shown));
+    // The plan can close as many gaps of its own net as it opens of one shown alike.
+    let mut unclear: BTreeSet<String> = unclear
+        .into_iter()
+        .map(|(shown, _)| shown.clone())
+        .collect();
+    unclear.extend(after.shared_of(plan));
+    let planned: BTreeSet<String> = plan.net_names().into_iter().map(unescape).collect();
+    let names: HashMap<String, &str> = nets
+        .iter()
+        .map(|net| (unescape(&net.name), net.name.as_str()))
+        .collect();
+    let mut opened: Vec<_> = gained
+        .into_iter()
+        .filter(|(shown, _)| !planned.contains(*shown))
+        .map(|(shown, is)| (names.get(shown).copied().unwrap_or(shown), was(shown), *is))
+        .collect();
+    // Stable: nets that gained the same stay in name order.
+    opened.sort_by_key(|(_, was, is)| std::cmp::Reverse(is - was));
+    let rows = opened
+        .into_iter()
+        .map(|(net, was, is)| {
+            json!({ "net": net, "unconnected_count_before": was, "unconnected_count_after": is })
+        })
+        .collect();
+    (
+        rows,
+        after.incomplete.clone().or_else(|| shown_alike(&unclear)),
+    )
 }
 
 impl OpenNets {
@@ -2604,6 +2669,7 @@ fn apply_live(
             return Ok(Live::Drc(DrcCopy {
                 answer,
                 plan,
+                nets,
                 board_text,
             }));
         }
@@ -3852,7 +3918,121 @@ mod plan_tests {
         let board = include_str!("../../../copperpour-core/tests/fixtures/issue_96.kicad_pcb")
             .replace("NET_D", "/a{slash}b")
             .replace("NET_C", other);
-        open_nets(&report, &plan, &board)
+        open_nets(missing_connections(&report, &board), &plan)
+    }
+
+    /// What `nets_opened` says of a plan of one via on SIG, given two reports
+    /// of KiCad on `zone_stitching_kicad10.kicad_pcb`, whose nets are GND and SIG.
+    fn opened_between(before: &str, after: &str) -> (Vec<Value>, Option<String>) {
+        let board = include_str!(
+            "../../../copperpour-core/tests/fixtures/zone_stitching_kicad10.kicad_pcb"
+        );
+        let nets = [("GND", 1), ("SIG", 2)].map(|(name, netcode)| IpcNet {
+            name: name.to_string(),
+            netcode,
+        });
+        let request = json!({ "vias": [{
+            "position": { "x": 108, "y": 58 }, "size": 0.6, "drill": 0.3, "net": "SIG"
+        }] });
+        let plan = resolve(&parse_request(&request).unwrap(), &nets, &enabled()).unwrap();
+        // What KiCad calls a finding's `type` is read as its `rule`.
+        let missing = |report: &str| {
+            let report = report.replace("\"type\":", "\"rule\":");
+            missing_connections(&serde_json::from_str(&report).unwrap(), board)
+        };
+        nets_opened(&missing(before), &missing(after), &plan, &nets)
+    }
+
+    const POUR_WHOLE_DRC: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/zone_stitching_kicad10.drc.json");
+    const POUR_CUT_DRC: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/zone_stitching_ring_kicad10.drc.json"
+    );
+
+    /// KiCad's own reports of a board before and after a ring of SIG tracks cuts
+    /// its GND pour. SIG gains a gap too, but is the plan's own net, which
+    /// `open_nets` has.
+    #[test]
+    fn a_ring_that_cuts_a_pour_opens_the_pours_net() {
+        let cut = json!({
+            "net": "GND", "unconnected_count_before": 2, "unconnected_count_after": 3
+        });
+        assert_eq!(
+            opened_between(POUR_WHOLE_DRC, POUR_CUT_DRC),
+            (vec![cut], None)
+        );
+        assert_eq!(opened_between(POUR_CUT_DRC, POUR_WHOLE_DRC), (vec![], None));
+    }
+
+    /// KiCad stops at 499 missing connections. A gap may then be old and not
+    /// listed for the board as it is, so no net is named; where only the copy's
+    /// list stops, what it gained is certain, and another net can be missing.
+    #[test]
+    fn nets_opened_is_not_complete_when_kicad_stopped_at_its_limit() {
+        let at_limit = |report: &str| {
+            let mut report: Value = serde_json::from_str(report).unwrap();
+            let missing = report["unconnected_items"].as_array_mut().unwrap();
+            let gnd = missing
+                .iter()
+                .find(|gap| gap.to_string().contains("[GND]"))
+                .unwrap()
+                .clone();
+            missing.resize(499, gnd);
+            report.to_string()
+        };
+        let (opened, unknown) = opened_between(&at_limit(POUR_WHOLE_DRC), POUR_CUT_DRC);
+        assert!(opened.is_empty(), "{opened:?}");
+        let unknown = unknown.unwrap();
+        assert!(
+            unknown.starts_with("for the board as it is, KiCad stopped"),
+            "{unknown}"
+        );
+
+        let (opened, unknown) = opened_between(POUR_WHOLE_DRC, &at_limit(POUR_CUT_DRC));
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        assert_eq!(opened[0]["net"], "GND");
+        let unknown = unknown.unwrap();
+        assert!(unknown.starts_with("KiCad stopped"), "{unknown}");
+    }
+
+    /// A net is named as the board names it, not as KiCad shows it, the largest
+    /// gain first. One of two nets KiCad shows alike is not named, and can be
+    /// missing when the plan is on the other, though their count is as it was.
+    #[test]
+    fn an_opened_net_has_the_boards_name_for_it() {
+        let nets = ["/a{slash}b", "B", "C", "D", "/x/y", "/x{slash}y"].map(|name| IpcNet {
+            name: name.to_string(),
+            netcode: 1,
+        });
+        let open = |counts: &[(&str, usize)]| OpenNets {
+            counts: counts
+                .iter()
+                .map(|(net, n)| (net.to_string(), *n))
+                .collect(),
+            shared: BTreeSet::from(["/x/y".to_string()]),
+            incomplete: None,
+        };
+        let plan_on = |net: &str| {
+            let request = json!({ "vias": [{
+                "position": { "x": 1, "y": 1 }, "size": 0.6, "drill": 0.3, "net": net
+            }] });
+            resolve(&parse_request(&request).unwrap(), &nets, &enabled()).unwrap()
+        };
+        let (opened, unknown) = nets_opened(
+            &open(&[("D", 1)]),
+            &open(&[("/a/b", 1), ("/x/y", 1), ("B", 3), ("C", 1), ("D", 1)]),
+            &plan_on("C"),
+            &nets,
+        );
+        let named: Vec<&Value> = opened.iter().map(|row| &row["net"]).collect();
+        assert_eq!(named, ["B", "/a{slash}b"]);
+        let alike = "two nets of the board as '/x/y'";
+        assert!(unknown.unwrap().contains(alike));
+
+        let same = open(&[("/x/y", 1)]);
+        let (opened, unknown) = nets_opened(&same, &same, &plan_on("/x{slash}y"), &nets);
+        assert!(opened.is_empty(), "{opened:?}");
+        assert!(unknown.unwrap().contains(alike));
     }
 
     /// A net the plan has only a via on is found, though KiCad's report spells
@@ -6755,15 +6935,25 @@ mod served_tests {
 
     /// A kicad-cli that keeps in `seen` the arguments it was given, the board
     /// it checks and the rules beside it, and answers the recorded report.
+    /// Given the board as it is, it keeps the first two as `before-args` and
+    /// `before-rules` and answers `before.json`, which misses no connection
+    /// unless a test writes another.
     #[cfg(unix)]
     fn recording_kicad_cli(seen: &std::path::Path) -> std::path::PathBuf {
         std::fs::write(seen.join("report.json"), PLANNED_DRC).unwrap();
+        std::fs::write(seen.join("original"), BOARD_TEXT).unwrap();
+        std::fs::write(seen.join("before.json"), missing(&[])).unwrap();
         crate::tools::cli::test_support::write_script(
             seen,
             "kicad-cli",
             &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{seen}/args'\n\
+                "#!/bin/sh\n\
                  prev=\nfor a; do [ \"$prev\" = --output ] && out=\"$a\"; prev=\"$a\"; last=\"$a\"; done\n\
+                 if cmp -s \"$last\" '{seen}/original'; then\n\
+                 printf '%s\\n' \"$@\" > '{seen}/before-args'\n\
+                 cp \"${{last%.kicad_pcb}}.kicad_dru\" '{seen}/before-rules' 2>/dev/null\n\
+                 cp '{seen}/before.json' \"$out\"\nexit $?\nfi\n\
+                 printf '%s\\n' \"$@\" > '{seen}/args'\n\
                  cp \"$last\" '{seen}/board'\n\
                  cp \"${{last%.kicad_pcb}}.kicad_dru\" '{seen}/rules' 2>/dev/null\n\
                  cp '{seen}/report.json' \"$out\"\nexit 0\n",
@@ -6771,6 +6961,79 @@ mod served_tests {
             ),
             "@exit /b 1\r\n",
         )
+    }
+
+    /// A report with one missing connection for each net given.
+    #[cfg(unix)]
+    fn missing(nets: &[&str]) -> String {
+        let gaps: Vec<Value> = nets
+            .iter()
+            .map(|net| {
+                json!({
+                    "severity": "error", "type": "unconnected_items",
+                    "description": "Missing connection between items",
+                    "items": [
+                        { "description": format!("Pad 1 [{net}] of R1 on F.Cu") },
+                        { "description": format!("Via [{net}] on F.Cu - B.Cu") },
+                    ]
+                })
+            })
+            .collect();
+        json!({ "violations": [], "unconnected_items": gaps, "ignored_checks": [] }).to_string()
+    }
+
+    /// The dry run compares KiCad's DRC of the board as it is with the copy's,
+    /// under the same rules. A net of the plan is in `open_nets` alone. The first
+    /// DRC failing by itself fails the dry run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dry_run_with_drc_names_the_nets_the_plan_opens() {
+        let seen = tempfile::tempdir().unwrap();
+        let file = |name: &str| seen.path().join(name);
+        let kicad = kicad_checking_with(&recording_kicad_cli(seen.path())).await;
+        std::fs::write(
+            kicad.board_path.with_extension("kicad_dru"),
+            "(version 1)\n(rule \"mains\"\n\t(constraint clearance (min 40mm)))\n",
+        )
+        .unwrap();
+        let via = v1();
+        let v1_net = via["net"].as_str().unwrap();
+        assert_ne!(v1_net, "NET_A");
+        std::fs::write(file("before.json"), missing(&["NET_A", "NET_B"])).unwrap();
+        let after = missing(&["NET_A", "NET_A", "NET_B", v1_net]);
+        std::fs::write(file("report.json"), after).unwrap();
+        let batch = json!({ "vias": [v1()], "drc": true });
+        let (is_error, answer) = kicad.call(batch.clone()).await;
+        assert!(!is_error, "{answer}");
+        let drc = &answer["drc"];
+        assert_eq!(
+            drc["nets_opened"],
+            json!([{
+                "net": "NET_A", "unconnected_count_before": 1, "unconnected_count_after": 2
+            }]),
+            "{drc:#}"
+        );
+        assert_eq!(drc["nets_opened_complete"], true, "{drc:#}");
+        assert_eq!(drc["nets_opened_diagnostic"], Value::Null, "{drc:#}");
+        assert_eq!(
+            drc["open_nets"],
+            json!([{ "net": v1_net, "unconnected_count": 1 }]),
+            "{drc:#}"
+        );
+        let read = |name: &str| std::fs::read_to_string(file(name)).unwrap();
+        assert_eq!(read("before-rules"), read("rules"));
+        for argument in ["--refill-zones", "--severity-all"] {
+            assert!(read("before-args").lines().any(|given| given == argument));
+        }
+
+        std::fs::remove_file(file("before.json")).unwrap();
+        let (is_error, answer) = kicad.call(batch).await;
+        assert!(is_error, "{answer}");
+        let message = answer["message"].as_str().unwrap();
+        assert!(
+            message.contains("DRC of the board's copy could not run"),
+            "{message}"
+        );
     }
 
     /// Each finding a `drc` block lists: its rule, severity and the labels of

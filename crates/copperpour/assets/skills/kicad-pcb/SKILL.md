@@ -367,6 +367,9 @@ apply_copper(board, tracks?: [{start, end, width, layer, net}], arcs?: [{start, 
 - `drc.open_nets` lists the plan's nets, those of the items in `remove` included, that
   would still be missing connections. An empty list means they are finished only when
   `drc.open_nets_complete` is true
+- `drc.nets_opened` lists the other nets that would miss more connections than the board
+  does now, as when new copper cuts a pour, with both counts; it is whole only when
+  `drc.nets_opened_complete` is true
 - One undo step, and the board is not saved: `save_project` saves it
 - One commit plus a read-back, not an atomic transaction: KiCad can store an item
   on the net of the copper it touches. Such a batch is removed again, what it removed

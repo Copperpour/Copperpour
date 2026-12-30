@@ -1070,6 +1070,8 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         // `apply_copper`'s dry-run DRC answer.
         "open_nets",
         "open_nets_complete",
+        "nets_opened",
+        "nets_opened_complete",
     ];
 
     let mut phantom = Vec::new();
