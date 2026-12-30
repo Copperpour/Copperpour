@@ -428,6 +428,84 @@ async fn limit_bounds_only_the_listed_uuids() {
     assert!(scene.items().is_empty(), "{:?}", scene.items());
 }
 
+/// With `output`, the plan goes to that file before the deletion and the
+/// response names it; an apply finds its own dry run's file. Once the copper
+/// is gone the file is its only record, so a later plan does not replace it.
+#[tokio::test]
+async fn the_restore_plan_goes_to_the_output_file() {
+    let scene = Scene::new(fixture()).await;
+    let mut args = json!({"all": true, "include_locked": true});
+    let (error, inline) = scene.call(TOOL, args.clone()).await;
+    assert!(!error, "{inline}");
+
+    let output = scene.path.with_file_name("restore.json");
+    args["output"] = json!(output);
+    let (plan, error, done) = scene.plan_and_apply(TOOL, args.clone()).await;
+    assert!(!error, "{done}");
+    assert_eq!(scene.writes(), (0, 1));
+    assert_eq!(plan["plan_revision"], inline["plan_revision"]);
+    for body in [&plan, &done] {
+        assert!(body.get("restore_plan").is_none(), "{body}");
+        assert_eq!(body["restore_plan_output"], json!(output), "{body}");
+        assert_eq!(body["restore_plan_tracks"], 3, "{body}");
+        assert_eq!(body["restore_plan_arcs"], 1, "{body}");
+        assert_eq!(body["restore_plan_vias"], 1, "{body}");
+    }
+    let written = std::fs::read_to_string(&output).unwrap();
+    let held: Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(held, inline["restore_plan"]);
+
+    let (error, refused) = scene.call(TOOL, args).await;
+    assert!(error, "{refused}");
+    assert_eq!(refused["error"]["kind"], "invalid_argument", "{refused}");
+    assert_eq!(refused["error"]["field"], "output", "{refused}");
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), written);
+}
+
+/// An apply whose file is refused or cannot be written deletes nothing.
+#[tokio::test]
+async fn nothing_is_deleted_without_the_restore_plan_file() {
+    let scene = Scene::new(fixture()).await;
+    let before = scene.items();
+    let mut args = json!({"nets": ["GND"]});
+    let (error, plan) = scene.call(TOOL, args.clone()).await;
+    assert!(!error, "{plan}");
+    args["dry_run"] = json!(false);
+    args["expected_plan_revision"] = plan["plan_revision"].clone();
+    // A link to itself cannot be resolved.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("loop", scene.path.with_file_name("loop")).unwrap();
+    for (name, kind, reason) in [
+        (
+            "board.kicad_sch".to_string(),
+            "invalid_argument",
+            "destination overlaps the board",
+        ),
+        // Passes the check, but the writer's scratch name is too long.
+        #[cfg(unix)]
+        (
+            "x".repeat(250),
+            "handler_error",
+            "the restore plan was not written",
+        ),
+        #[cfg(unix)]
+        (
+            "loop/restore.json".to_string(),
+            "handler_error",
+            "could not resolve report destination",
+        ),
+    ] {
+        args["output"] = json!(scene.path.with_file_name(name));
+        let (error, body) = scene.call(TOOL, args.clone()).await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], kind, "{body}");
+        let told = body["error"]["reason"].as_str().unwrap();
+        assert!(told.contains(reason), "{body}");
+    }
+    assert_eq!(scene.writes(), (0, 0));
+    assert_eq!(scene.items(), before);
+}
+
 /// With no `limit`, 50 UUIDs are listed in each list, and the counts count
 /// every item.
 #[tokio::test]
@@ -480,16 +558,18 @@ async fn a_stale_or_missing_revision_deletes_nothing() {
     assert_eq!(body["error"]["field"], "expected_plan_revision", "{body}");
 
     let (_, plan) = scene.call(TOOL, json!({"uuids": [GND_TRACK_1]})).await;
+    let output = scene.path.with_file_name("restore.json");
     scene.state.lock().unwrap().generation += 1;
     let (error, body) = scene
         .call(
             TOOL,
             json!({"uuids": [GND_TRACK_1], "dry_run": false,
-                "expected_plan_revision": plan["plan_revision"]}),
+                "expected_plan_revision": plan["plan_revision"], "output": output}),
         )
         .await;
     assert!(error, "{body}");
     assert_eq!(body["error"]["kind"], "stale_target", "{body}");
+    assert!(!output.exists());
     assert_eq!(scene.writes(), (0, 0));
     assert_eq!(scene.items().len(), 6);
 }
