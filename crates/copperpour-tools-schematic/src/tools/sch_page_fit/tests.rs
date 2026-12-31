@@ -21,6 +21,8 @@ const U1: &str = "f4efd464-4a35-4257-8991-7a46a28929dd";
 #[path = "../sch_overlap_ratio_tests.rs"]
 mod overlap_ratios;
 
+mod annotations;
+
 struct Sheet {
     dir: tempfile::TempDir,
     path: PathBuf,

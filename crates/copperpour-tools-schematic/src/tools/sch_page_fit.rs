@@ -9,24 +9,27 @@ use crate::{mcp::protocol::CallToolResult, tool};
 use copperpour_sexp::{
     PinTransform, SexpError, SexpNode,
     bounds::Bbox,
+    command::item_uuid,
     drawing_sheet::DrawingArea,
     geometry::{point_segment_distance, round6},
     parse_sexp,
     schematic::{
         LabelKind, LibPin, SymbolBounds, SymbolInstance, find_lib_symbol, parse_lib_pin,
-        read_schematic, symbol_instance, symbol_parts_for_body_style,
+        read_schematic, rule_area_outline, symbol_instance, symbol_parts_for_body_style,
     },
     text_bounds::{
         LabelPlacement, LabelRatios, PinNameChoice, PinTextRole, TextExtent, UnitNotation,
-        check_text_extent, free_note_bounds, label_placement, library_text_bounds, pin_text_bounds,
-        saved_field_bounds, symbol_field_extent, symbol_field_extent_with_notation,
-        unwrapped_text_box_bounds,
+        check_text_extent, directive_flag, flag, free_note_bounds, label_placement,
+        library_text_bounds, pin_text_bounds, saved_field_bounds, symbol_field_extent,
+        symbol_field_extent_with_notation, unwrapped_text_box_bounds,
     },
     transform_pin,
     writer::read_consistent,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, ops::RangeInclusive, path::Path};
+
+mod image;
 
 pub(super) fn tool_def() -> ToolDef {
     tool!(
@@ -36,8 +39,9 @@ pub(super) fn tool_def() -> ToolDef {
          reference suffixes from project settings and symbol unit names, pin graphic \
          styles, visible no-connect pins, stacked pin numbers and selected pin alternates at \
          the default pin symbol size and line width, single-line quarter-turn library-symbol \
-         graphic text, and the X over a do-not-populate symbol whose visible pins are plain \
-         lines and whose body has no text. A symbol on a reused sheet is checked with its \
+         graphic text, the X over a do-not-populate symbol whose visible pins are plain \
+         lines and whose body has no text, directive labels, rule areas, and PNG images by \
+         their whole rectangle. A symbol on a reused sheet is checked with its \
          Reference and unit in every placement. \
          Reports per-item overflow and intrusion in millimetres. fits is null when there is \
          no known conflict but the drawing area or some item bounds could not be checked.",
@@ -87,7 +91,7 @@ fn handle_check_schematic_page_fit(args: &Value) -> anyhow::Result<CallToolResul
             let Some(kind) = layout_item_kind(node) else {
                 continue;
             };
-            let id = json!({ "kind": kind, "uuid": node.find_str("uuid") });
+            let id = json!({ "kind": kind, "uuid": item_uuid(node) });
             let measured = measure_layout_item(node, kind, &lib, area.frame, title, &plot);
             if let Some(reason) = measured.missing.first() {
                 let mut missed = id.clone();
@@ -157,6 +161,9 @@ fn drawing_area(
     plot: &mut PlotSettings,
 ) -> (Value, Result<DrawingArea, &'static str>) {
     let paper = paper_size(tree);
+    plot.legacy_image_size = tree
+        .find_f64("version")
+        .is_some_and(|version| version <= 20230121.0);
     let (owner, settings) = match owning_project(path) {
         Ok(Some(owned)) => owned,
         Ok(None) => {
@@ -171,8 +178,11 @@ fn drawing_area(
     };
     let project = owner.project_file;
     let source = json!({ "project": project });
-    *plot = PlotSettings::from_project(&settings);
-    plot.sheet_paths = owner.instance_paths;
+    *plot = PlotSettings {
+        legacy_image_size: plot.legacy_image_size,
+        sheet_paths: owner.instance_paths,
+        ..PlotSettings::from_project(&settings)
+    };
     let setting = match settings.get("schematic") {
         None => None,
         Some(Value::Object(schematic)) => schematic.get("page_layout_descr_file"),
@@ -242,6 +252,8 @@ struct PlotSettings {
     intersheet_refs: bool,
     overbar_ratio: f64,
     unit_notation: UnitNotation,
+    /// Whether the file is old enough for KiCad to draw images at 300 PPI.
+    legacy_image_size: bool,
     /// Every hierarchy path the sheet is placed at, or none when not known.
     sheet_paths: Vec<String>,
 }
@@ -259,6 +271,7 @@ impl Default for PlotSettings {
             intersheet_refs: false,
             overbar_ratio: 1.23,
             unit_notation: UnitNotation::default(),
+            legacy_image_size: false,
             sheet_paths: Vec::new(),
         }
     }
@@ -319,6 +332,7 @@ impl PlotSettings {
                 .unwrap_or(false),
             overbar_ratio: number("overbar_offset_ratio", 1.23),
             unit_notation: unit_notation(project),
+            legacy_image_size: false,
             sheet_paths: Vec::new(),
         }
     }
@@ -997,12 +1011,8 @@ fn measure_item(
                     }
                     continue;
                 }
-                let result = plot.default_text_pen().and_then(|()| {
-                    plot.overbar(field.get(2).and_then(SexpNode::as_str).unwrap_or_default())?;
-                    let offset = label_field_offset(label, main)?;
-                    include_optional(measured, saved_field_bounds(field, offset, false), title)
-                });
-                measured.record(result);
+                let offset = label_field_offset(label, main);
+                measure_label_field(field, offset, title, plot, measured);
             }
             if kind == "global_label" && plot.intersheet_refs {
                 measured.record(Err("unresolved_intersheet_references"));
@@ -1169,6 +1179,53 @@ fn measure_item(
             measured.include(bounds, false);
             return Ok(());
         }
+        "image" => {
+            let (x, y) = at()?;
+            let (w, h) = image::drawn_size(node, plot.legacy_image_size)?;
+            SymbolBounds::spanning((x - w / 2.0, y - h / 2.0), (x + w / 2.0, y + h / 2.0))
+        }
+        "netclass_flag" | "directive_label" => {
+            plot.default_text_pen()?;
+            let flag = directive_flag(node)?;
+            for line in flag.lines {
+                measured.include_stroked_segment(line, flag.stroke_radius, title);
+            }
+            if let Some((center, inner, outer)) = flag.head {
+                measured.include_circle(center, inner, outer, title);
+            }
+            for field in node.find_all("property") {
+                measure_label_field(field, Ok((0.0, 0.0)), title, plot, measured);
+            }
+            return Ok(());
+        }
+        "rule_area" => {
+            // SCH_RULE_AREA::Plot closes the outline before it draws it.
+            let mut points = rule_area_outline(node).ok_or(invalid)?;
+            points.push(points[0]);
+            let [outline] = node.find_all("polyline")[..] else {
+                return Err(invalid);
+            };
+            let pen = pen_radius(outline, plot)?;
+            if rule_area_fill_shows(outline) {
+                let bounds = saved_shape_bounds(outline).ok_or(invalid)?;
+                if bounds.interiors_intersect(title) {
+                    measured.record(Err("shape_title_block_intersection_not_measured"));
+                }
+                measured.include(bounds, false);
+            }
+            if pen > 0.0 {
+                for edge in points.windows(2) {
+                    let edge = (edge[0], edge[1]);
+                    if patterned_stroke(outline) {
+                        let bounds = grow(SymbolBounds::spanning(edge.0, edge.1), pen);
+                        measured.include_uncertain_outline(bounds, title);
+                    } else {
+                        measured.include_stroked_segment(edge, pen, title);
+                    }
+                }
+            }
+            return Ok(());
+        }
         "sheet" | "text_box" => {
             let bounds = if kind == "text_box" && node.find("start").is_some() {
                 SymbolBounds::spanning(
@@ -1222,15 +1279,7 @@ fn measure_item(
                     field.get(1).and_then(SexpNode::as_str),
                     Some("Sheetfile" | "Sheet file")
                 );
-                let result = plot.default_text_pen().and_then(|()| {
-                    plot.overbar(field.get(2).and_then(SexpNode::as_str).unwrap_or_default())?;
-                    include_optional(
-                        measured,
-                        saved_field_bounds(field, (0.0, 0.0), is_filename),
-                        title,
-                    )
-                });
-                measured.record(result);
+                measure_saved_field(field, Ok((0.0, 0.0)), is_filename, title, plot, measured);
             }
             for pin in node.find_all("pin") {
                 let result =
@@ -1291,6 +1340,79 @@ fn measure_label(
     let text = text.and_then(|()| measured.include_box(extent.run, title));
     measured.record(text);
     Ok(field_offset)
+}
+
+/// Whether `SCH_RULE_AREA::Plot` fills the area. It draws no hatching, and a fill
+/// without a colour of its own is transparent.
+fn rule_area_fill_shows(outline: &SexpNode) -> bool {
+    let shows = |node: Option<&SexpNode>| {
+        node.and_then(|node| node.find("color"))
+            .and_then(|color| color.get_f64(4))
+            .is_some_and(|alpha| alpha > 0.0)
+    };
+    let fill = outline.find("fill");
+    match fill.and_then(|fill| fill.find_str("type")) {
+        Some("background") => true,
+        Some("color") => shows(fill),
+        // KiCad loads this one as a fill in the outline's colour.
+        Some("outline") => shows(outline.find("stroke")),
+        _ => false,
+    }
+}
+
+/// The names KiCad 10 loads as a label's Netclass field: its own and those older versions
+/// saved, translated. One in any other script is refused as `unsupported_glyph`.
+const NETCLASS_NAMES: [&str; 13] = [
+    "Netclass",
+    "Net Class",
+    "Classe de xarxa",
+    "Netklasse",
+    "Netzklasse",
+    "Clase de red",
+    "Verkkoluokka",
+    "Classe d'Equipot",
+    "Kelas Net",
+    "Nettklasse",
+    "Klasy sieci",
+    "Classes da rede",
+    "Classe de Rede",
+];
+
+/// Measures a field of a label or directive label. KiCad draws a shown Netclass name in
+/// the language of its user interface, which the sheet doesn't record.
+fn measure_label_field(
+    field: &SexpNode,
+    offset: Result<Point, &'static str>,
+    title: SymbolBounds,
+    plot: &PlotSettings,
+    measured: &mut Measurement,
+) {
+    let name = field.get(1).and_then(SexpNode::as_str);
+    if flag(field, "show_name")
+        && name.is_some_and(|name| NETCLASS_NAMES.contains(&name))
+        && !matches!(saved_field_bounds(field, (0.0, 0.0), false), Ok(None))
+    {
+        measured.record(Err("netclass_field_name_not_measured"));
+        return;
+    }
+    measure_saved_field(field, offset, false, title, plot, measured);
+}
+
+/// Measures a field of a label, sheet or directive label at its saved position.
+fn measure_saved_field(
+    field: &SexpNode,
+    offset: Result<Point, &'static str>,
+    is_filename: bool,
+    title: SymbolBounds,
+    plot: &PlotSettings,
+    measured: &mut Measurement,
+) {
+    let result = plot.default_text_pen().and_then(|()| {
+        plot.overbar(field.get(2).and_then(SexpNode::as_str).unwrap_or_default())?;
+        let bounds = saved_field_bounds(field, offset?, is_filename);
+        include_optional(measured, bounds, title)
+    });
+    measured.record(result);
 }
 
 fn include_optional(
@@ -1443,6 +1565,29 @@ impl SheetBounds {
         let Some(kind) = layout_item_kind(node) else {
             return Ok(None);
         };
+        // Block-order previews don't keep routes clear of any other kind.
+        if !matches!(
+            kind,
+            "symbol"
+                | "sheet"
+                | "wire"
+                | "bus"
+                | "bus_entry"
+                | "junction"
+                | "no_connect"
+                | "label"
+                | "global_label"
+                | "hierarchical_label"
+                | "text"
+                | "text_box"
+                | "rectangle"
+                | "polyline"
+                | "arc"
+                | "circle"
+                | "bezier"
+        ) {
+            return Err("unsupported_item_type");
+        }
         // Measure the drawing before placement, even when it starts outside
         // the usable page. The translated rectangle is checked by `conflict`.
         let frame = (

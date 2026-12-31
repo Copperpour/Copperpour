@@ -1017,7 +1017,7 @@ fn block_id(block: &str) -> Result<Option<ItemId>, SexpError> {
 /// Most items carry `(uuid …)` as a direct child. KiCad writes a rule area
 /// with no UUID of its own: its identity is the UUID of the one
 /// `(polyline …)` that draws it, so that UUID identifies the rule area too.
-fn item_uuid(node: &SexpNode) -> Option<&str> {
+pub fn item_uuid(node: &SexpNode) -> Option<&str> {
     let direct = node
         .find("uuid")
         .and_then(|uuid| uuid.get(1))
