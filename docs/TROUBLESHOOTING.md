@@ -805,11 +805,12 @@ observed on `2025-06-18`). "Not observed" means nobody has reported it yet.
 | Reasonix | Never: Reasonix 1.19.7, Konnect v0.2.2 ([Konnect#134](https://github.com/mixelpixx/Konnect/issues/134)). | Not observed. | `eager_toolsets` (not verified). |
 | Codex CLI / app-server | With refresh off: the initial catalogue stays cached after the notification. With `mcp_tool_list_changed` enabled: new tools appear in the same thread. Verified with Codex 0.172.0 and Copperpour 0.18.0 over stdio on Linux ([#1027](https://github.com/Copperpour/Copperpour/issues/1027)). | Full catalogue in the first listing and direct DRC verified on the same setup. | [Enable tool-list refresh in Codex](#codex-keeps-the-initial-tool-list), or use `eager_toolsets`. |
 | OpenCode 2.6.1, 2.6.7 (desktop) | Same session after a `search` refresh: `load_toolset` succeeded, but Code Mode's `tools.copperpour.<name>` rejected the new tools with its own `Unknown tool ... Did you mean ...` error until a `search` query returned their names; calls then succeeded. Observed over stdio with Copperpour 0.21.1 on macOS 15.8.5, x86_64. | Not observed. | Default; after `load_toolset`, run a Code Mode `search` for a newly loaded tool before calling it through `tools.copperpour.<name>` ([details](#opencode-code-mode-rejects-a-newly-loaded-tool-as-unknown)). |
-| Gemini CLI, Cursor, Antigravity | Not observed. | Not observed. | Default; `eager_toolsets` if new tools stay unknown. |
+| Grok Build (formerly Cursor), desktop app 3.35.19 | Not observed (`load_toolset` was not tried). | Full list in the first listing over stdio on macOS, with an editing tool found there but not called ([MCP host compatibility](MCP_HOST_COMPATIBILITY.md)). | Default; `eager_toolsets` if new tools stay unknown. |
+| Gemini CLI, Antigravity | Not observed. | Not observed. | Default; `eager_toolsets` if new tools stay unknown. |
 
 Still to observe, so none of it is claimed above:
 
-- `find_tools` and successful `call_tool` dispatch in a client application.
+- Successful `call_tool` dispatch in a client application.
   [#450](https://github.com/Copperpour/Copperpour/pull/450) drove `call_tool`
   from a script over stdio.
 - Claude Code in the Code tab after `load_toolset`, and the cause of the two
@@ -818,7 +819,8 @@ Still to observe, so none of it is claimed above:
   response to it.
 - A reconnect that keeps the server process, in any client.
 - Claude Desktop's two connections on macOS and Windows with a current release.
-- Reasonix with `eager_toolsets`, Gemini CLI, Cursor and Antigravity.
+- Reasonix with `eager_toolsets`, Grok Build after `load_toolset`, Gemini CLI,
+  and Antigravity.
 
 To add a result, open an issue with the client and its version, the Copperpour
 version, the transport, and the `MCP client: …` line the server logs to stderr

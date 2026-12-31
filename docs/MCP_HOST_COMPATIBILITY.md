@@ -32,9 +32,9 @@ against the `copperpour 0.21.1` release.
   `Unknown tool ... Did you mean ...` error until a `search` query returns the
   name; see
   [OpenCode Code Mode rejects a newly loaded tool as unknown](TROUBLESHOOTING.md#opencode-code-mode-rejects-a-newly-loaded-tool-as-unknown).
-- **VS Code (Local harness, stdio)** and **Grok Build**: use `2025-06-18`. Over stdio,
-  the full listing was seen with `eager_toolsets = true` (see
-  [Configuration](CONFIGURATION.md) and
+- **VS Code (Local harness, stdio)** and **Grok Build desktop app (formerly Cursor)**:
+  use `2025-06-18`. Over stdio, the full listing was seen with `eager_toolsets = true`
+  (see [Configuration](CONFIGURATION.md) and
   [Which clients see a loaded toolset](TROUBLESHOOTING.md#which-clients-see-a-loaded-toolset));
   without it the listing is the short starter one. Over HTTP, Grok Build received a
   listing of 26 and reached `add_schematic_component` through `find_tools`.
@@ -61,8 +61,8 @@ Environment: macOS 26.7.3 (25G342), arm64, 2026-12-22. One run per case.
 | VS Code 1.151.1, Copilot harness | None | HTTP | 2026-07-28 | 336 | OK | Connected and listed; test tool not called |
 | VS Code 1.151.1, Local harness | None | stdio | 2025-06-18 | 340 (b) | OK on the second try | Both fail (c) |
 | VS Code 1.151.1, Local harness | None | HTTP | Not tested | - | - | Not tested |
-| Grok Build 3.35.19 (Cursor-based) | None | stdio | 2025-06-18 | 340 (b) | OK | Both fail |
-| Grok Build 3.35.19 (Cursor-based) | None | HTTP | 2025-06-18 | 26 | OK | One works, one fails |
+| Grok Build 3.35.19 (desktop app, formerly Cursor) | None | stdio | 2025-06-18 | 340 (b) | OK | Both fail |
+| Grok Build 3.35.19 (desktop app, formerly Cursor) | None | HTTP | 2025-06-18 | 26 | OK | One works, one fails |
 
 Notes:
 
@@ -141,7 +141,9 @@ transports. For the Vibe runs, logging proxies recorded the JSON-RPC messages.
   `2026-07-28`. The modern-only servers answered with errors `-32022` and `-32601`.
 - **VS Code**: has two MCP clients — the Copilot harness (`vscode-agent-host`) and
   the editor's own client, which the Local harness uses and which offers `2025-11-25`.
-- **Grok Build**: identifies itself as `cursor-vscode` 1.0.0 and opens with
+- **Grok Build (desktop app)**: Cursor was
+  [renamed Grok Build on 2026-11-30](https://grok.com/news/cursor-is-now-grok-build).
+  The desktop app identifies itself as `cursor-vscode` 1.0.0 and opens with
   `initialize` offering `2025-11-25`. It switched to `2026-07-28` only over HTTP,
   after error `-32022`. It did not switch after `-32020` (HTTP 400), and never on
   stdio. Our reading: this is client behaviour, not a Copperpour fault.
@@ -193,8 +195,8 @@ the list with [`startup_tools`](CONFIGURATION.md#startup-tool-list) in that case
 
 ## Not tested
 
-- **Cursor**: the Cursor app itself was not run, only Grok Build, which is
-  Cursor-based. Do not treat Grok Build's results as Cursor's.
+- **Grok Build terminal UI (`grok`)**: not run; no Cursor release from before the
+  rename was run either.
 - **VS Code (Copilot harness) modern-only calls**: the modern-only servers connected
   and listed, but their test tool was not called; the model reported the tool as
   unavailable although the servers were connected. Cause unknown; the exact model
