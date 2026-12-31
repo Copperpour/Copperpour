@@ -350,6 +350,7 @@ async fn locked_items_need_include_locked() {
         .plan_and_apply(TOOL, json!({"nets": ["ROW1"], "include_locked": true}))
         .await;
     assert_eq!(plan["locked_deleted_count"], 1);
+    assert!(plan.get("kept_locked").is_none(), "{plan}");
     assert_eq!(plan["nets"]["ROW1"]["arc_count"], 1);
     assert_eq!(plan["not_restorable"], json!([ROW1_VIA]));
     assert_eq!(plan["restore_plan"]["vias"], json!([]));
@@ -359,7 +360,152 @@ async fn locked_items_need_include_locked() {
     assert!(scene.items().values().all(|item| item.net() == "GND"));
 }
 
-/// `limit` bounds only the two UUID lists: `changed_count` and
+/// `unlocked_only` deletes the unlocked part of the selection and lists the
+/// rest, an item of unknown lock state included. The per-net figures and the
+/// restore plan hold only what is deleted: the kept via has no padstack, so it
+/// would be in `not_restorable`.
+#[tokio::test]
+async fn unlocked_only_keeps_and_lists_the_locked_items() {
+    let mut state = fixture();
+    state.set_lock(ROW1_ARC, LockedState::LsUnknown);
+    let scene = Scene::new(state).await;
+    let before = scene.items();
+    let args = json!({"all": true, "unlocked_only": true});
+    let mut bounded = args.clone();
+    bounded["limit"] = json!(1);
+    let (error, plan) = scene.call(TOOL, bounded).await;
+    assert!(!error, "{plan}");
+    assert_eq!(plan["kept_locked_count"], 2, "{plan}");
+    assert_eq!(plan["kept_locked_shown"], 1, "{plan}");
+    assert_eq!(plan["kept_locked_truncated"], true, "{plan}");
+    assert_eq!(plan["kept_locked"], json!([ROW1_ARC]), "{plan}");
+
+    let (plan, error, done) = scene.plan_and_apply(TOOL, args).await;
+    assert!(!error, "{done}");
+    for body in [&plan, &done] {
+        assert_eq!(
+            body["deleted_uuids"],
+            json!([GND_TRACK_1, GND_TRACK_2, ROW1_TRACK, GND_VIA]),
+            "{body}"
+        );
+        assert_eq!(body["kept_locked"], json!([ROW1_ARC, ROW1_VIA]), "{body}");
+        assert_eq!(body["kept_locked_truncated"], false, "{body}");
+        assert_eq!(body["locked_deleted_count"], 0, "{body}");
+        let row1 = &body["nets"]["ROW1"];
+        assert_eq!(row1["track_count"], 1, "{body}");
+        assert_eq!(row1["arc_count"], 0, "{body}");
+        assert_eq!(row1["via_count"], 0, "{body}");
+        let rows = |kind: &str| body["restore_plan"][kind].as_array().map(Vec::len);
+        assert_eq!(rows("tracks"), Some(3), "{body}");
+        assert_eq!(rows("arcs"), Some(0), "{body}");
+        assert_eq!(rows("vias"), Some(1), "{body}");
+        assert_eq!(body["not_restorable"], json!([]), "{body}");
+    }
+    assert_eq!(scene.writes(), (0, 1));
+    let mut kept = before;
+    kept.retain(|id, _| [ROW1_ARC, ROW1_VIA].contains(&id.as_str()));
+    assert_eq!(scene.items(), kept);
+}
+
+/// When everything selected is locked, the dry run names it with nothing to
+/// delete, and the apply reports `unchanged` without opening a commit.
+#[tokio::test]
+async fn unlocked_only_with_everything_locked_changes_nothing() {
+    let scene = Scene::new(fixture()).await;
+    let (plan, error, done) = scene
+        .plan_and_apply(
+            TOOL,
+            json!({"nets": ["ROW1"], "item_types": ["via"], "unlocked_only": true}),
+        )
+        .await;
+    assert_eq!(plan["changed_count"], 0, "{plan}");
+    assert_eq!(plan["kept_locked"], json!([ROW1_VIA]), "{plan}");
+    assert!(!error, "{done}");
+    assert_eq!(done["unchanged"], true, "{done}");
+    assert_eq!(done["kept_locked"], json!([ROW1_VIA]), "{done}");
+    assert_eq!(scene.state.lock().unwrap().commits, 0);
+}
+
+/// `unlocked_only` contradicts `include_locked`, and does not skip a locked
+/// item the caller named by UUID.
+#[tokio::test]
+async fn unlocked_only_refuses_include_locked_and_a_named_locked_item() {
+    let scene = Scene::new(fixture()).await;
+    let (error, body) = scene
+        .call(
+            TOOL,
+            json!({"nets": ["ROW1"], "unlocked_only": true, "include_locked": true}),
+        )
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "unlocked_only", "{body}");
+
+    let (error, body) = scene
+        .call(
+            TOOL,
+            json!({"uuids": [GND_TRACK_1, ROW1_VIA], "unlocked_only": true}),
+        )
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    let reason = body["error"]["reasons"][0].as_str().unwrap();
+    assert!(reason.contains("leave them out of uuids"), "{body}");
+    assert!(reason.ends_with(&format!(": {ROW1_VIA}")), "{body}");
+}
+
+/// The lock state that counts is the one at the deletion: an item locked after
+/// the dry run, before the apply or once its commit is open, makes the plan
+/// stale. The board text is frozen, so only the items can show the change.
+#[tokio::test]
+async fn an_item_locked_after_the_plan_is_not_deleted() {
+    for inside in [false, true] {
+        let mut state = fixture();
+        state.freeze_text = true;
+        let scene = Scene::new(state).await;
+        let mut args = json!({"nets": ["GND"], "unlocked_only": true});
+        let (error, plan) = scene.call(TOOL, args.clone()).await;
+        assert!(!error, "{plan}");
+        {
+            let mut state = scene.state.lock().unwrap();
+            if inside {
+                state.lock_on_commit = Some(GND_TRACK_1);
+            } else {
+                state.set_lock(GND_TRACK_1, LockedState::LsLocked);
+            }
+        }
+        args["dry_run"] = json!(false);
+        args["expected_plan_revision"] = plan["plan_revision"].clone();
+        let (error, body) = scene.call(TOOL, args).await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], "stale_target", "{body}");
+        assert_eq!(scene.writes(), (0, 0));
+        assert_eq!(scene.state.lock().unwrap().commits, usize::from(inside));
+    }
+}
+
+/// An apply with `include_locked` can't use the revision of an `unlocked_only`
+/// dry run, which showed the locked items as kept.
+#[tokio::test]
+async fn an_unlocked_only_plan_does_not_delete_locked_items() {
+    let scene = Scene::new(fixture()).await;
+    let (error, plan) = scene
+        .call(TOOL, json!({"nets": ["ROW1"], "unlocked_only": true}))
+        .await;
+    assert!(!error, "{plan}");
+    let (error, body) = scene
+        .call(
+            TOOL,
+            json!({"nets": ["ROW1"], "include_locked": true, "dry_run": false,
+                "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "stale_target", "{body}");
+    assert_eq!(scene.writes(), (0, 0));
+}
+
+/// `limit` bounds only the UUID lists: `changed_count` and
 /// `not_restorable_count` count every item, the restore plan stays whole,
 /// and the plan applies, every item deleted, under another limit.
 #[tokio::test]
@@ -886,7 +1032,8 @@ async fn items_still_present_after_the_commit_are_uncertain() {
 /// Run only against a running KiCad holding a disposable copy of
 /// copperpour-ipc/tests/fixtures/teardrops_kicad10.kicad_pcb, whose GND
 /// routing (two tracks and a via) is saved locked. It deletes that routing,
-/// puts it back from the restore plan and locks it again:
+/// puts it back from the restore plan and locks it again. Then it unlocks the
+/// tracks and deletes the net's unlocked items, which keeps the via:
 /// KICAD_API_SOCKET=... COPPERPOUR_LIVE_ROUTING_BOARD=... cargo test -p copperpour-tools-pcb
 /// --locked live_routing_delete_and_restore -- --ignored --nocapture
 #[tokio::test]
@@ -945,4 +1092,27 @@ async fn live_routing_delete_and_restore() {
     apply("apply_copper", plan["restore_plan"].clone()).await;
     let (relocked, _) = apply("set_routing_lock", json!({"locked": true, "nets": ["GND"]})).await;
     assert_eq!(relocked["changed_count"], 3, "{relocked}");
+
+    let tracks = |locked: bool| json!({"locked": locked, "nets": ["GND"], "item_types": ["track"]});
+    let unlocked_only = json!({"nets": ["GND"], "unlocked_only": true});
+    apply("set_routing_lock", tracks(false)).await;
+    let (error, plan) = call(TOOL, unlocked_only.clone()).await;
+    assert!(!error, "{plan}");
+    assert_eq!(plan["changed_count"], 2, "{plan}");
+    // Locked again after the plan: stale, and nothing is deleted.
+    apply("set_routing_lock", tracks(true)).await;
+    let mut late = unlocked_only.clone();
+    late["dry_run"] = json!(false);
+    late["expected_plan_revision"] = plan["plan_revision"].clone();
+    let (error, stale) = call(TOOL, late).await;
+    assert!(error, "{stale}");
+    assert_eq!(stale["error"]["kind"], "stale_target", "{stale}");
+
+    apply("set_routing_lock", tracks(false)).await;
+    let (_, deleted) = apply(TOOL, unlocked_only).await;
+    assert_eq!(deleted["nets"]["GND"]["track_count"], 2, "{deleted}");
+    assert_eq!(deleted["kept_locked_count"], 1, "{deleted}");
+    let (_, left) = call(TOOL, json!({"nets": ["GND"], "include_locked": true})).await;
+    assert_eq!(left["deleted_uuids"], deleted["kept_locked"], "{left}");
+    assert_eq!(left["locked_deleted_count"], 1, "{left}");
 }
