@@ -185,11 +185,13 @@ pub fn tools() -> Vec<ToolDef> {
              report them 100x too small, passed through, or withheld because the \
              KiCad version could not be classified. A report that is not in \
              kicad-cli's ERC shape is an error, never zero violations. If KiCad \
-             rejects the input (exit 3), `malformed_file` includes its diagnostic.",
+             rejects the input (exit 3), `malformed_file` includes its diagnostic. \
+             With live_schematic, KiCad 11 checks the schematic it has open instead.",
             json!({
                 "type": "object",
                 "properties": {
                     "schematic": { "type": "string", "description": "Path to .kicad_sch file" },
+                    "live_schematic": { "type": "boolean", "default": false, "description": "Run KiCad 11's own ERC on the schematic open in KiCad, all sheets, unsaved changes included, without saving. Replaces the editor's ERC markers with those of this run. Right after a save, a kicad-cli ERC can report a few more library mismatches (lib_symbol_mismatch) until the schematic is reopened." },
                     "output":    { "type": "string", "description": "Optional file path to write this tool's response as JSON, violations and coordinate provenance together (not KiCad's own ERC report). The parent directory must already exist." },
                     "severity":  {
                         "type": "string",
@@ -987,6 +989,11 @@ async fn handle_run_erc(
         Some(Value::String(path)) => Some(Path::new(path)),
         Some(_) => return Ok(invalid_arg("output", "expected a string")),
     };
+    let live = match args.get("live_schematic") {
+        None => false,
+        Some(Value::Bool(live)) => *live,
+        Some(_) => return Ok(invalid_arg("live_schematic", "expected a boolean")),
+    };
 
     if let Some(refusal) = schematic_source_refusal(&sch_path, "run_erc")? {
         return Ok(refusal);
@@ -1029,14 +1036,24 @@ async fn handle_run_erc(
     }
 
     let kicad_cli = &ctx.config.kicad_cli;
-    let report = match cli::run_erc(kicad_cli, &sch_path).await {
-        Ok(report) => report,
-        Err(error) => {
-            return schematic_cli_refusal(error.as_ref(), &sch_path, kicad_cli, "run_erc")
-                .ok_or(error);
+    let report = if live {
+        match super::erc_live::check(ctx, &sch_path).await? {
+            Ok(report) => report,
+            Err(refusal) => return Ok(refusal),
+        }
+    } else {
+        match cli::run_erc(kicad_cli, &sch_path).await {
+            Ok(report) => report,
+            Err(error) => {
+                return schematic_cli_refusal(error.as_ref(), &sch_path, kicad_cli, "run_erc")
+                    .ok_or(error);
+            }
         }
     };
-    let response = erc_response(&report, min_severity);
+    let mut response = erc_response(&report, min_severity);
+    if live {
+        super::erc_live::provenance(&mut response, &sch_path);
+    }
 
     // Optionally write the report to a file. The whole response goes in, not
     // the violation array alone: the file is the copy that gets handed to
@@ -2070,6 +2087,7 @@ mod tests {
             ("severity", json!(null)),
             ("output", json!(42)),
             ("output", json!(null)),
+            ("live_schematic", json!("yes")),
         ] {
             let args = json!({"schematic": schematic, (field): value});
             let result = handle_run_erc(&args, &ctx).await.unwrap();

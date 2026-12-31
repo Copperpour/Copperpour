@@ -35,3 +35,5 @@ test-support = ["copperpour-tool-api/test-support"]
 copperpour-tools-library = { workspace = true, features = ["test-support"] }
 copperpour-tool-api = { workspace = true, features = ["test-support"] }
 copperpour-sexp = { workspace = true, features = ["test-hooks"] }
+prost.workspace = true
+prost-types.workspace = true

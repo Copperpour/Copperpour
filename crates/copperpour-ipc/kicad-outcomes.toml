@@ -23,11 +23,9 @@ first two as well."""
 names = [
     "FocusOnItems",
     "GetDocumentModifiedState",
-    "GetErcTaskResult",
     "GetSchematicHierarchy",
     "GetSchematicNetlist",
     "PlaceSymbolFromLibrary",
-    "StartErcTask",
     "UpdateSchematicFromBoard",
 ]
 

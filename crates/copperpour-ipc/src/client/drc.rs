@@ -10,18 +10,20 @@ use std::time::{Duration, Instant};
 /// How long to wait before asking again after a load or a task still running.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// KiCad ended a DRC without a result, for the reason in `message`.
+/// KiCad ended a DRC or ERC without a result, for the reason in `message`.
 #[derive(Debug, thiserror::Error)]
-#[error("KiCad's DRC ended with {}: {message}", .state.as_str_name())]
-pub struct DrcTaskEnded {
+#[error("KiCad's {check} ended with {}: {message}", .state.as_str_name())]
+pub struct CheckTaskEnded {
+    pub check: &'static str,
     pub state: TaskState,
     pub message: String,
 }
 
-/// KiCad accepted a DRC and had not finished it within the limit.
+/// KiCad accepted a DRC or ERC and had not finished it within the limit.
 #[derive(Debug, thiserror::Error)]
-#[error("KiCad's DRC had not finished after {limit:?}")]
-pub struct DrcUnfinished {
+#[error("KiCad's {check} had not finished after {limit:?}")]
+pub struct CheckUnfinished {
+    pub check: &'static str,
     pub limit: Duration,
 }
 
@@ -83,19 +85,14 @@ impl KiCadIpcClient {
 
     /// Run KiCad's DRC on `board` and return its result, excluded findings
     /// included. It checks the zone fills as they are.
-    ///
-    /// A headless server runs the check on the thread that answers requests,
-    /// so the first look at the task is answered only when the check is over.
     pub fn run_drc_in(
         &self,
         board: DocumentSpecifier,
         test_schematic_parity: bool,
         timeout: Duration,
     ) -> Result<kiapi::board::tasks::DrcTaskResult> {
-        use kiapi::common::tasks::{GetTaskStatus, StartTaskResponse, TaskStatusResponse};
-
         let deadline = Instant::now() + timeout;
-        let response = self.send_command(
+        let started = self.send_command(
             &kiapi::board::tasks::StartDrcTask {
                 board: Some(board),
                 report_all_track_errors: false,
@@ -104,7 +101,28 @@ impl KiCadIpcClient {
             },
             "kiapi.board.tasks.StartDrcTask",
         )?;
-        let started: StartTaskResponse = unpack_required(response, "StartDrcTask")?;
+        let token = self.finish_check(started, "DRC", timeout, deadline)?;
+        let response = self.send_command(
+            &kiapi::board::tasks::GetDrcTaskResult { token },
+            "kiapi.board.tasks.GetDrcTaskResult",
+        )?;
+        unpack_required(response, "GetDrcTaskResult")
+    }
+
+    /// Wait for the DRC or ERC that `response` says KiCad started.
+    ///
+    /// A headless server runs the check on the thread that answers requests,
+    /// so the first look at the task is answered only when the check is over.
+    pub(super) fn finish_check(
+        &self,
+        response: Option<prost_types::Any>,
+        check: &'static str,
+        timeout: Duration,
+        deadline: Instant,
+    ) -> Result<Option<kiapi::common::tasks::TaskToken>> {
+        use kiapi::common::tasks::{GetTaskStatus, StartTaskResponse, TaskStatusResponse};
+
+        let started: StartTaskResponse = unpack_required(response, "StartTask")?;
         loop {
             let look = self.send_command_with_deadline(
                 &GetTaskStatus {
@@ -118,14 +136,19 @@ impl KiCadIpcClient {
             // limit can fail just before it.
             let expired = Instant::now() + POLL_INTERVAL >= deadline;
             if look.is_err() && expired {
-                return Err(DrcUnfinished { limit: timeout }.into());
+                return Err(CheckUnfinished {
+                    check,
+                    limit: timeout,
+                }
+                .into());
             }
             let status: TaskStatusResponse = unpack_required(look?, "GetTaskStatus")?;
             match status.state() {
-                TaskState::TsCompleted => break,
+                TaskState::TsCompleted => return Ok(started.token),
                 TaskState::TsRunning => std::thread::sleep(POLL_INTERVAL),
                 state => {
-                    return Err(DrcTaskEnded {
+                    return Err(CheckTaskEnded {
+                        check,
                         state,
                         message: status.error_message,
                     }
@@ -133,13 +156,6 @@ impl KiCadIpcClient {
                 }
             }
         }
-        let response = self.send_command(
-            &kiapi::board::tasks::GetDrcTaskResult {
-                token: started.token,
-            },
-            "kiapi.board.tasks.GetDrcTaskResult",
-        )?;
-        unpack_required(response, "GetDrcTaskResult")
     }
 
     /// The design rules of the board KiCad holds, unsaved changes included.

@@ -14,7 +14,7 @@ use super::{BoardBinding, ToolContext, cli, invalid_arg, with_bound_board_ipc_cl
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use cli::{DrcReport, DrcViolation, IgnoredCheck, ReportItem, ReportPos};
 use copperpour_ipc::builders::nm_to_mm;
-use copperpour_ipc::client::{ApiStatusError, DrcTaskEnded, DrcUnfinished, KiCadIpcClient};
+use copperpour_ipc::client::{ApiStatusError, CheckTaskEnded, CheckUnfinished, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi::{
     board::{BoardDesignRules, DrcMarker, tasks::DrcTaskResult},
     common::types::{DocumentSpecifier, RuleSeverity},
@@ -109,7 +109,7 @@ pub(super) fn refused(
     client: &KiCadIpcClient,
     error: anyhow::Error,
 ) -> anyhow::Result<Result<DrcReport, CallToolResult>> {
-    if let Some(ended) = error.downcast_ref::<DrcTaskEnded>() {
+    if let Some(ended) = error.downcast_ref::<CheckTaskEnded>() {
         let reason = format!(
             "KiCad did not finish its DRC: {}.",
             ended.message.trim_end_matches('.')
@@ -132,7 +132,7 @@ pub(super) fn refused(
              sync_live_board instead: it saves the open board and checks the saved file.",
         )));
     }
-    if error.is::<DrcUnfinished>() {
+    if error.is::<CheckUnfinished>() {
         return Ok(Err(handler_error(&error.context(
             "KiCad may still be running the DRC, which does not change the board",
         ))));

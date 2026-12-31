@@ -857,6 +857,7 @@ Run the Electrical Rules Check via kicad-cli and return violations at or above `
 `output` must name a file in an existing directory.
 A schematic load refusal (exit 3) returns `malformed_file` with the CLI diagnostic.
 A report that is not in kicad-cli's ERC shape is an error, never zero violations.
+Optional `live_schematic` runs KiCad 11's own ERC on the schematic open in the Schematic Editor, every sheet and unsaved changes included, without saving; it replaces the editor's ERC markers, words finding items from the open sheets, returns `wrong_document` if that project is not open there, and is `unsupported_capability` on KiCad 10. Right after a save in the same KiCad session, a `kicad-cli` ERC of the saved file can report more `lib_symbol_mismatch` findings than the live check until the schematic is reopened in KiCad.
 
 #### `set_erc_severity`
 Set ERC checks' severities (`error`, `warning`, `ignore`) under `erc.rule_severities` in the `.kicad_pro`, by the check keys KiCad 10.0.6 has or the file already names; only the named keys change, and the reply gives each one's previous and current severity.

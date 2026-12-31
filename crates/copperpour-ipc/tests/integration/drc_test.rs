@@ -195,7 +195,7 @@ fn a_drc_task_that_fails_gives_kicads_reason_and_no_result() {
         .run_drc_in(doc_for("test.kicad_pcb"), true, LIMIT)
         .unwrap_err();
     let ended = error
-        .downcast_ref::<copperpour_ipc::client::DrcTaskEnded>()
+        .downcast_ref::<copperpour_ipc::client::CheckTaskEnded>()
         .unwrap();
     assert_eq!(ended.message, "no schematic");
     assert_eq!(*received.lock().unwrap(), ["StartDrcTask", "GetTaskStatus"]);

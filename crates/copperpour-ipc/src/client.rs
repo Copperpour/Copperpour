@@ -37,6 +37,7 @@ pub use text_edit::TextTargetError;
 mod commit;
 mod documents;
 mod drc;
+mod erc;
 mod errors;
 mod footprint_read;
 mod footprints;
@@ -51,7 +52,7 @@ mod unread_fields;
 pub use commit::{
     CommitBlocked, CommitDropped, IpcBatchRecovered, UnconfirmedCommit, UnexpectedCommitReply,
 };
-pub use drc::{DrcTaskEnded, DrcUnfinished};
+pub use drc::{CheckTaskEnded, CheckUnfinished};
 pub use errors::{
     ApiStatusError, BoardTargetError, CommitGateTimeout, CreateItemRejection, DeleteItemRejection,
     FootprintTargetError, IpcDocumentObservationError, IpcEditorIdentityUnsupported, IpcFailure,

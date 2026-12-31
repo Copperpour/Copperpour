@@ -43,8 +43,14 @@ pub mod kiapi {
     }
 
     pub mod schematic {
+        include!(concat!(env!("OUT_DIR"), "/kiapi.schematic.rs"));
+
         pub mod types {
             include!(concat!(env!("OUT_DIR"), "/kiapi.schematic.types.rs"));
+        }
+
+        pub mod tasks {
+            include!(concat!(env!("OUT_DIR"), "/kiapi.schematic.tasks.rs"));
         }
     }
 }
