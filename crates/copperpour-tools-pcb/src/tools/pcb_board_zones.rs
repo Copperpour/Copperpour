@@ -235,7 +235,7 @@ struct ZoneInventory {
     zones: Vec<ZoneRecord>,
 }
 
-pub(crate) fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub(crate) fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "list_zones",
@@ -270,10 +270,7 @@ pub(crate) fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     ]
 }
 
-async fn handle_list_zones(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_list_zones(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let board_path = match canonical_board(args) {
         Ok(path) => path,
         Err(result) => return Ok(result),
@@ -324,10 +321,7 @@ async fn handle_list_zones(
     })))
 }
 
-async fn handle_delete_zone(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_delete_zone(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let result = delete_zone(args, ctx).await?;
     if crate::outcome::status(&result).is_some() {
         return Ok(result);
@@ -363,10 +357,7 @@ async fn handle_delete_zone(
     ))
 }
 
-async fn delete_zone(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn delete_zone(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let board_path = match canonical_board(args) {
         Ok(path) => path,
         Err(result) => return Ok(result),

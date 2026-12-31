@@ -15,9 +15,9 @@ use copperpour_schematic_editor as cse;
 use copperpour_sexp::geometry::snap_point;
 use serde_json::json;
 
-pub async fn handle_add_schematic_component<F: crate::tools::ContextFlavor>(
+pub async fn handle_add_schematic_component(
     args: &serde_json::Value,
-    ctx: &ToolContext<F>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let autoplace = match opt_bool_flag(args, "autoplace_fields") {
@@ -88,7 +88,7 @@ pub async fn handle_add_schematic_component<F: crate::tools::ContextFlavor>(
     let extras = ComponentPlacementExtras {
         lcsc_id,
         fields,
-        catalog: Some(&catalog),
+        catalog: Some(catalog.as_ref()),
     };
     let mut in_use = crate::tools::sch_annotate::DesignatorsInUse::new(
         &sch_path,

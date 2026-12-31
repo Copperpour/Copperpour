@@ -284,7 +284,7 @@ fn view(profile: &Value, settings: &Value, copper: &[String]) -> Value {
 
 pub(super) async fn handle_get_tuning_profiles(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let action = "Cannot read tuning profiles from";
@@ -332,7 +332,7 @@ fn overlaid(old: Option<&Value>, new: Value) -> Value {
 
 pub(super) async fn handle_set_tuning_profile(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     macro_rules! checked {
         ($value:expr) => {
@@ -538,7 +538,7 @@ pub(super) async fn handle_set_tuning_profile(
 
 pub(super) async fn handle_delete_tuning_profile(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let name = match require_str(args, "name") {

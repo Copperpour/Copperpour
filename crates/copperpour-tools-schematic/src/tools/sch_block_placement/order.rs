@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_NODES: usize = 12;
 
-pub(in crate::tools) fn definition<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(in crate::tools) fn definition() -> ToolDef {
     let id = symbol_id_schema();
     let uuids = json!({
         "type": "array", "uniqueItems": true, "maxItems": MAX_MOVABLE,

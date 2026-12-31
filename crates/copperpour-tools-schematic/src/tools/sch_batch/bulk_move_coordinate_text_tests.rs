@@ -14,7 +14,7 @@ async fn bulk_move_writes_kicad_coordinate_text() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("move.kicad_sch");
     std::fs::write(&path, SCH).unwrap();
-    let context = ToolContext::<crate::tools::Standalone>::new(
+    let context = ToolContext::new(
         ServerConfig::default(),
         Arc::new(crate::router::ToolRouter::empty()),
     );

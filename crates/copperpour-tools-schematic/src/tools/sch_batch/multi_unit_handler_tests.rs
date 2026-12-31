@@ -25,11 +25,11 @@ async fn call(
     mut args: serde_json::Value,
 ) -> serde_json::Value {
     args["schematic"] = json!(path.to_str().unwrap());
-    let definition = tools::<crate::tools::Standalone>()
+    let definition = tools()
         .into_iter()
         .find(|tool_def| tool_def.name == tool)
         .unwrap();
-    let context = ToolContext::<crate::tools::Standalone>::new(
+    let context = ToolContext::new(
         ServerConfig::default(),
         Arc::new(crate::router::ToolRouter::empty()),
     );

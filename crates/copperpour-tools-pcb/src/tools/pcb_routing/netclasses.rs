@@ -69,7 +69,7 @@ fn load_project_settings(
 /// KiCad holds the project, the file can be older than what KiCad holds, so
 /// even an answer that changes nothing would come from a stale copy.
 pub(super) async fn refuse_while_kicad_holds_the_project(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board_path: &std::path::Path,
     what: &str,
 ) -> anyhow::Result<Option<CallToolResult>> {
@@ -353,7 +353,7 @@ fn applied_in_kicad(
 
 pub(super) async fn handle_create_netclass(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     // Held to the schema's bound on a direct call too, before the guard as
@@ -689,7 +689,7 @@ fn saved_net_names(board_path: &std::path::Path) -> Result<Vec<String>, String> 
 
 pub(super) async fn handle_get_netclasses(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let source = match BoardSource::from_args(args) {
@@ -923,7 +923,7 @@ pub(super) async fn handle_get_netclasses(
 
 pub(super) async fn handle_assign_net_to_class(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let net_name = match require_str(args, "net_name") {
@@ -1038,7 +1038,7 @@ pub(super) async fn handle_assign_net_to_class(
 /// row does (`panel_setup_netclasses.cpp:827-834`).
 pub(super) async fn handle_delete_netclass(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let target = match (opt_str(args, "name"), opt_str(args, "pattern")) {

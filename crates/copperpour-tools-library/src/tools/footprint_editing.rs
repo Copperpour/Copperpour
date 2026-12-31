@@ -2,7 +2,7 @@
 
 use crate::tools::ToolDef;
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     let mut tools = super::library::footprint_tools();
     tools.extend([
         super::footprint_graphics::tool(),

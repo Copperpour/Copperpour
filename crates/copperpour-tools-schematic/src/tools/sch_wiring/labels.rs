@@ -22,7 +22,7 @@ use serde_json::json;
 
 pub(super) async fn handle_add_net_label(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let net = match require_str(args, "net") {
@@ -272,7 +272,7 @@ pub(super) fn added_labels(
 
 pub(crate) async fn handle_batch_add_schematic_net_label(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     const OPERATION: &str = "batch_add_schematic_net_label";
     let sch_path = get_path(args, "schematic")?;
@@ -353,7 +353,7 @@ pub(crate) async fn handle_batch_add_schematic_net_label(
 
 pub(super) async fn handle_delete_net_label(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let net = match require_str(args, "net") {
@@ -510,7 +510,7 @@ pub(crate) fn same_point(a: f64, b: f64) -> bool {
 
 pub(super) async fn handle_rotate_label(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let target = match LabelRef::parse(args, "") {
@@ -763,7 +763,7 @@ pub(super) fn turn_label(
 
 pub(crate) async fn handle_move_schematic_label(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let coordinate = |key| {
@@ -943,7 +943,7 @@ pub(super) fn label_uuid_owners(node: &SexpNode, uuid: &str, owners: &mut Vec<St
 
 pub(super) async fn handle_move_labels_by_offset(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let net = match require_str(args, "net") {
@@ -1073,7 +1073,7 @@ pub(super) fn offset_position(
 
 pub(super) async fn handle_batch_rotate_labels(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let labels = match require_array(args, "labels") {

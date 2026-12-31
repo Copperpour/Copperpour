@@ -48,11 +48,11 @@ const SHOWN_DIFFERENCES: usize = 20;
 /// KiCad's default pin name offset, 20 mils (`DEFAULT_PIN_NAME_OFFSET`).
 const DEFAULT_PIN_NAME_OFFSET: i64 = 5080;
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![tool()]
 }
 
-fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+fn tool() -> ToolDef {
     tool!(
         "upgrade_library",
         "Upgrade a symbol library (.kicad_sym) or footprint library (.pretty directory) to the \
@@ -1371,9 +1371,9 @@ impl FileReport {
     }
 }
 
-async fn handle_upgrade_library<F: crate::tools::ContextFlavor>(
+async fn handle_upgrade_library(
     args: &serde_json::Value,
-    ctx: &ToolContext<F>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = super::get_path(args, "library_path")?;
     // A bare file name has an empty parent, which no journal can go in.

@@ -9,7 +9,7 @@ use copperpour_sexp::SexpNode;
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     let dimension = json!({"type":"number","minimum":0.001,"maximum":10000});
     let coordinate = json!({"type":"number","minimum":-10000,"maximum":10000});
     let color = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1},"description":"RGB components from 0 to 1"});
@@ -39,7 +39,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     tools
 }
 
-fn get_3d_model_info_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+fn get_3d_model_info_tool() -> ToolDef {
     let vec3 = |default: f64, desc: &str| {
         json!({
             "type": "object",
@@ -341,9 +341,9 @@ fn footprint_rectangle(path: &Path) -> Result<([f64; 2], [f64; 2], Value), CallT
     ))
 }
 
-async fn handle_create_3d_model<F: crate::tools::ContextFlavor>(
+async fn handle_create_3d_model(
     args: &Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     create_with_writer(args, |path, text| {
         crate::tools::write_if_unchanged(
@@ -469,9 +469,9 @@ fn read_step_file_with_limit(
     }
 }
 
-async fn handle_get_3d_model_info<F: crate::tools::ContextFlavor>(
+async fn handle_get_3d_model_info(
     args: &Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     if let Some(obj) = args.as_object() {
         for field in obj.keys() {

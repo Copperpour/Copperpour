@@ -45,7 +45,7 @@ const UNCONNECTED: &str = "unconnected_items";
 /// `PCB_IO_KICAD_SEXPR_PARSER::parseBOARD_unchecked`).
 const KICAD_10_BOARD: u64 = 20260206;
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "list_drc_exclusions",
         "List the DRC exclusions stored in the board's project file, each with its comment, \
@@ -412,12 +412,7 @@ pub(super) struct Observed {
 }
 
 impl Observed {
-    pub(super) fn provenance(
-        &self,
-        body: &mut Value,
-        ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-        board: &Path,
-    ) {
+    pub(super) fn provenance(&self, body: &mut Value, ctx: &ToolContext, board: &Path) {
         let parity_checked = self.report.schematic_parity.is_some();
         self.evidence
             .provenance(body, ctx, board, &self.snapshot, parity_checked);
@@ -426,7 +421,7 @@ impl Observed {
 }
 
 pub(super) async fn observe(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board: &Path,
 ) -> anyhow::Result<Result<Observed, CallToolResult>> {
     let rules_path = board.with_extension("kicad_dru");
@@ -484,7 +479,7 @@ pub(super) fn excluded_finding_json(finding: &DrcViolation) -> Value {
 
 async fn handle_list_drc_exclusions(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let observed = match observe(ctx, &board).await? {

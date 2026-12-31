@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) async fn handle_delete_schematic_component(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {

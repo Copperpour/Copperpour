@@ -6,9 +6,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::cli::{self, api_server, downgrade};
 use crate::tools::cli_refusal::{CliInput, output_io_reason, output_refusal};
 use crate::tools::library::restore_downgraded_library_paths;
-use crate::tools::{
-    ContextFlavor, ToolContext, ToolDef, get_path, invalid_arg, opt_bool, opt_bool_flag,
-};
+use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, opt_bool, opt_bool_flag};
 use serde_json::json;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -18,7 +16,7 @@ const OPERATION: &str = "downgrade_design";
 /// kicad-cli's `ERR_UNKNOWN`: it could not read or convert the design.
 const EXIT_NOT_CONVERTED: i32 = 2;
 
-pub(super) fn tool<F: ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     crate::tool!(
         "downgrade_design",
         "Write a copy of a saved design or library that an older KiCad can open, with KiCad \
@@ -99,7 +97,7 @@ async fn kicad_refusal(kicad_cli: &str) -> anyhow::Result<Option<CallToolResult>
 
 async fn handle_downgrade_design(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let source = get_path(args, "source")?;
     let output = get_path(args, "output")?;

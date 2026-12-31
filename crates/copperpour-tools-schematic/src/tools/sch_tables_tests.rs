@@ -529,7 +529,7 @@ async fn the_handlers_check_their_arguments_without_the_schema() {
     let source = fixture(SHEET);
     let (_dir, path) = sheet_with(&source);
     let revision = listed(&path).await["revision"].clone();
-    let context = ToolContext::<crate::tools::Standalone>::new(
+    let context = ToolContext::new(
         ServerConfig::default(),
         Arc::new(crate::router::ToolRouter::empty()),
     );

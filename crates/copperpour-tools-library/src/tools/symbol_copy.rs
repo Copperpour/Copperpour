@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 
 const OPERATION: &str = "copy_symbol";
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "copy_symbol",
         "Copy a library symbol, drawing, units and pins included, into a .kicad_sym library \
@@ -115,10 +115,7 @@ struct Source {
     path_field: &'static str,
 }
 
-fn source_of<F: crate::tools::ContextFlavor>(
-    args: &serde_json::Value,
-    ctx: &ToolContext<F>,
-) -> Result<Source, CallToolResult> {
+fn source_of(args: &serde_json::Value, ctx: &ToolContext) -> Result<Source, CallToolResult> {
     // Checked here too, not only by the served schema: a malformed directory
     // must not fall back to the server's project, and a malformed selector
     // must not count as absent and leave the other source to be copied.
@@ -783,9 +780,9 @@ fn copy_mismatch(written: &str, planned: &str, items: &[Item]) -> Option<String>
     None
 }
 
-async fn handle_copy_symbol<F: crate::tools::ContextFlavor>(
+async fn handle_copy_symbol(
     args: &serde_json::Value,
-    ctx: &ToolContext<F>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let source_at = match source_of(args, ctx) {
         Ok(source) => source,

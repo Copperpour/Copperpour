@@ -38,9 +38,10 @@ read-only serving-build, installation, KiCad, and IPC evidence returned by
 `get_installation_info`.
 
 `crates/copperpour-tool-api/src/tools/mod.rs` owns the shared `ToolDef`,
-`ToolContext`, `ServerConfig`, and argument, path, and library helpers. Core ties
-its context and tool definitions to its concrete router, so its public fields
-and `tool!` callbacks still use the original core types. The workspace-private
+`ToolContext`, `ServerConfig`, and argument, path, and library helpers. These
+types have no type parameter, so each tool crate compiles its own handlers once.
+A host adds its database reader, parts catalog and reporting hook through
+`ToolCatalogue::services`; core does so in `router/registry.rs`. The workspace-private
 crates under `crates/` compile the handlers by area:
 
 - `copperpour-tools-library` owns symbol, footprint and 3D model tools.

@@ -120,7 +120,7 @@ fn refuse_cursor(params: Option<&Value>) -> Result<(), JsonRpcError> {
     }
 }
 
-impl<F: ContextFlavor> McpHandler<F> {
+impl McpHandler {
     pub(super) async fn handle_modern(
         &self,
         id: Value,
@@ -231,7 +231,7 @@ impl<F: ContextFlavor> McpHandler<F> {
                 .any(|tool| tool.name == name)
     }
 
-    pub(super) fn tool_access(&self) -> ToolAccess<F> {
+    pub(super) fn tool_access(&self) -> ToolAccess {
         ToolAccess {
             startup: self.startup.clone(),
             allow_writes: self.call_tool_writes_allowed(),
@@ -243,7 +243,7 @@ impl<F: ContextFlavor> McpHandler<F> {
         info!(target: LOG_TARGET, tool = %name, "refused: not in the startup tool list");
         let reason = if LEGACY_ONLY_META_TOOLS.contains(&name) {
             LEGACY_ONLY_REASON.to_string()
-        } else if self.ctx.tool_router().find_toolset_for_tool(name).is_none() {
+        } else if self.ctx.router.find_toolset_for_tool(name).is_none() {
             return invalid_params(format!(
                 "Unknown tool: {name}. Search the available tools with find_tools."
             ));

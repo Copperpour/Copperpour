@@ -606,7 +606,7 @@ async fn invalid_min_wire_mm_is_refused_without_a_write() {
 fn minimum_is_checked_independently_by_schema_and_handler() {
     let file = tempfile::NamedTempFile::with_suffix(".kicad_sch").unwrap();
     std::fs::write(file.path(), SCH).unwrap();
-    let definition = super::definition::<crate::tools::Standalone>();
+    let definition = super::definition();
     for min in [json!(-0.5), json!("2.54")] {
         let args = json!({"schematic": file.path(), "min_wire_mm": min});
         assert!(!definition.input_validator.is_valid(&args), "{args}");

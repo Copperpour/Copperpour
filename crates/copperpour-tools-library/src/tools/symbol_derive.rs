@@ -40,7 +40,7 @@ const MANDATORY: [&str; 5] = [
     "Description",
 ];
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "derive_symbol",
         "Add a symbol derived from another symbol of the same .kicad_sym library, as KiCad's \
@@ -306,9 +306,9 @@ pub(super) fn insert_in_save_order(
     }
 }
 
-async fn handle_derive_symbol<F: crate::tools::ContextFlavor>(
+async fn handle_derive_symbol(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = super::get_path(args, "library_path")?;
     let parent = match super::require_str(args, "parent") {

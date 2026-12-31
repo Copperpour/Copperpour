@@ -82,7 +82,7 @@ type Items = BTreeMap<String, Item>;
 /// Board groups by UUID, as KiCad sent them.
 type Groups = BTreeMap<String, Group>;
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "transform_pcb_items",
         "Move or turn footprints, vias, straight and arc tracks, board texts, text boxes, \
@@ -1964,10 +1964,7 @@ fn board_text_changes(
     Ok((ids, paths))
 }
 
-async fn handle_request(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_request(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "board")?;
     let request = match parse(args) {
         Ok(value) => value,
@@ -2015,7 +2012,7 @@ async fn handle_request(
 
 async fn handle_transform_pcb_items(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "board")?;
     let count = ["references", "uuids"]

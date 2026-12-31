@@ -7,9 +7,8 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source::{self, BoardSource};
 use crate::tools::{
-    BoardAccess, ContextFlavor, ToolContext, ToolDef, get_path, invalid_arg,
-    mutation_outcome_uncertain, read_file_or_refusal, replace_if_unchanged, require_str,
-    require_str_list,
+    BoardAccess, ToolContext, ToolDef, get_path, invalid_arg, mutation_outcome_uncertain,
+    read_file_or_refusal, replace_if_unchanged, require_str, require_str_list,
 };
 use anyhow::Context;
 use copperpour_ipc::builders;
@@ -156,7 +155,7 @@ fn saved_layer_list(
 
 pub(super) async fn handle_get_layer_list(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let source = match BoardSource::from_args(args) {
@@ -260,7 +259,7 @@ impl NewLayer {
 
 pub(super) async fn handle_add_layer(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let (field, names) = match requested_layer_names(args) {
@@ -877,7 +876,7 @@ fn copper_run_edit(
 
 const SET_LAYER_NAME: &str = "set_board_layer_name";
 
-pub(in crate::tools) fn set_board_layer_name_tool<F: ContextFlavor>() -> ToolDef<F> {
+pub(in crate::tools) fn set_board_layer_name_tool() -> ToolDef {
     tool!(
         "set_board_layer_name",
         "Set the user name of a layer the board has, as Board Setup > Board Editor Layers \
@@ -908,7 +907,7 @@ pub(in crate::tools) fn set_board_layer_name_tool<F: ContextFlavor>() -> ToolDef
 /// saves a copy, and the written board is read back.
 pub(super) async fn handle_set_board_layer_name(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let layer = match require_str(args, "layer") {
@@ -1117,7 +1116,7 @@ pub(super) fn layer_name_mismatch(
 
 pub(super) async fn handle_set_active_layer(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let layer = match require_str(args, "layer") {

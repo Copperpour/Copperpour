@@ -387,7 +387,7 @@ fn read_back_sheet_pin(
 }
 pub(super) async fn handle_import_sheet_pins(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let sheet_name = match require_str(args, "sheet_name") {
@@ -642,7 +642,7 @@ pub(super) async fn handle_import_sheet_pins(
 
 pub(super) async fn handle_add_sheet_pin(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let sheet_name = match require_str(args, "sheet_name") {
@@ -723,7 +723,7 @@ pub(super) async fn handle_add_sheet_pin(
 
 pub(super) async fn handle_edit_sheet_pin(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let sheet_name = match require_str(args, "sheet_name") {
@@ -852,7 +852,7 @@ pub(super) async fn handle_edit_sheet_pin(
 
 pub(super) async fn handle_delete_sheet_pin(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let sheet_name = match require_str(args, "sheet_name") {
@@ -892,7 +892,7 @@ pub(super) async fn handle_delete_sheet_pin(
 
 pub(super) async fn handle_validate_sheet_pins(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let root_path = get_path(args, "schematic")?;
 

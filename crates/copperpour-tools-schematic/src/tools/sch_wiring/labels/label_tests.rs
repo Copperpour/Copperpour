@@ -197,7 +197,7 @@ async fn add_net_label_refuses_another_shape() {
 /// refuses the others before the handler runs.
 #[test]
 fn add_net_label_advertises_its_shapes() {
-    let tool = tools::<crate::tools::Standalone>()
+    let tool = tools()
         .into_iter()
         .find(|t| t.name == "add_schematic_net_label")
         .unwrap();

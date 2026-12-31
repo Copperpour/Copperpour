@@ -3,9 +3,10 @@
 //! Each toolset module exposes a `tools()` function returning its Vec<ToolDef>.
 //! This registry wires them together by name.
 
-use super::{ToolRouter, ToolsetMeta};
+use super::ToolsetMeta;
 use crate::tools::ToolDef;
 use copperpour_tool_api::router::{ToolCatalogue, ToolsetMeta as SharedMeta};
+use copperpour_tool_api::tools::HostServices;
 use std::collections::HashMap;
 use std::sync::{LazyLock, OnceLock};
 
@@ -23,7 +24,7 @@ pub static STARTER_KIT: &[&str] = &["project", "config"];
 /// Supplies the shared router without changing the public metadata or tool types.
 pub(crate) struct CoreCatalogue;
 
-impl ToolCatalogue<ToolRouter> for CoreCatalogue {
+impl ToolCatalogue for CoreCatalogue {
     fn all_toolsets(&self) -> &[SharedMeta] {
         static METADATA: LazyLock<Vec<SharedMeta>> = LazyLock::new(|| {
             ALL_TOOLSETS
@@ -44,6 +45,22 @@ impl ToolCatalogue<ToolRouter> for CoreCatalogue {
 
     fn tools_for(&self, name: &str) -> Option<Vec<ToolDef>> {
         tools_for(name)
+    }
+
+    fn services(&self) -> HostServices {
+        HostServices {
+            #[cfg(feature = "dblib")]
+            databases: &crate::dblib::SqliteDbLibProvider,
+            #[cfg(not(feature = "dblib"))]
+            databases: &copperpour_tool_api::tools::dblib::NoopDbLibProvider,
+            placement_catalog: |args, ctx| {
+                Box::new(crate::sourcing::LcscCatalog::resolve(args, ctx))
+            },
+            #[cfg(feature = "issue-reporting")]
+            reporting_hook: Some(crate::issue_reporting::reporting_hook),
+            #[cfg(not(feature = "issue-reporting"))]
+            reporting_hook: None,
+        }
     }
 }
 

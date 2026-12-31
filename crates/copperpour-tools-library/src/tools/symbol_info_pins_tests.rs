@@ -12,10 +12,7 @@ const LIBRARY: &str =
     include_str!("../../../copperpour-core/tests/fixtures/symbol_pins_kicad10.kicad_sym");
 
 async fn info_in(library: &std::path::Path, symbol: &str) -> serde_json::Value {
-    let ctx = ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig::default(),
-        Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-    );
+    let ctx = ToolContext::new(ServerConfig::default(), Arc::new(ToolRouter::empty()));
     let result = handle_get_symbol_info(
         &json!({ "library_path": library, "symbol_name": symbol }),
         &ctx,

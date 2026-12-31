@@ -10,7 +10,7 @@ use crate::tools::saved_hierarchy::{
 use crate::tools::sch_transfer::{netlist_partitions, verify_netlist_sheet_coverage};
 use crate::tools::symbol_pins::{Stacked, stacked};
 use crate::tools::{
-    ContextFlavor, ToolContext, cli, resolve_schematic_ownership, revision_conflict_result,
+    ToolContext, cli, resolve_schematic_ownership, revision_conflict_result,
     same_schematic_document, schematic_read_error,
 };
 use anyhow::{Context, ensure};
@@ -44,7 +44,7 @@ pub(super) enum Query<'a> {
 
 pub(super) async fn query(
     args: &Value,
-    ctx: &ToolContext<impl ContextFlavor>,
+    ctx: &ToolContext,
     root: &Path,
     query: Query<'_>,
 ) -> anyhow::Result<Option<CallToolResult>> {
@@ -67,7 +67,7 @@ pub(super) async fn query(
 
 /// The saved project's nets as KiCad exports them, or the refusal to serve.
 pub(super) async fn read(
-    ctx: &ToolContext<impl ContextFlavor>,
+    ctx: &ToolContext,
     root: &Path,
 ) -> anyhow::Result<Result<ProjectNets, CallToolResult>> {
     let hierarchy = match load_saved_hierarchy_with_stage(root) {

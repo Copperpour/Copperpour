@@ -70,7 +70,7 @@ const PARITY_CHECKS: &[&str] = &[
 /// `PCB_MARKER::FromProto` reads no more items of a marker than these.
 const KICAD_KEEPS_ITEMS: usize = 4;
 
-pub(super) fn add_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn add_tool() -> ToolDef {
     tool!(
         "add_drc_exclusion",
         "Exclude one finding of the saved board's DRC, with the reason it is accepted, as \
@@ -116,7 +116,7 @@ pub(super) fn add_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly)
 }
 
-pub(super) fn remove_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn remove_tool() -> ToolDef {
     tool!(
         "remove_drc_exclusion",
         "Remove one DRC exclusion from the board's .kicad_pro, so that KiCad reports its \
@@ -335,7 +335,7 @@ fn blocked(operation: &str, reason: impl Into<String>) -> CallToolResult {
 /// The project beside `board`, when its exclusions can be edited and the edit
 /// proven.
 async fn editable_project(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board: &Path,
     operation: &str,
 ) -> anyhow::Result<Result<Project, CallToolResult>> {
@@ -592,7 +592,7 @@ fn unproven(project: &Path, operation: &str, reason: &str) -> CallToolResult {
 /// What a DRC excludes now that the project file is `edited`. Without that DRC
 /// the outcome is uncertain, since the file has changed.
 pub(super) async fn observe_edited(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board: &Path,
     edited: &Project,
     operation: &str,
@@ -614,7 +614,7 @@ pub(super) async fn observe_edited(
 
 async fn handle_add_drc_exclusion(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let finding = match Finding::read(args) {
@@ -695,7 +695,7 @@ async fn handle_add_drc_exclusion(
 
 async fn handle_remove_drc_exclusion(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let mut project = match editable_project(ctx, &board, REMOVE).await? {

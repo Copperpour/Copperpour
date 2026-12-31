@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) async fn handle_set_page(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let size = match require_str(args, "size") {
@@ -229,7 +229,7 @@ pub(crate) fn stale_sheet_refusal(error: &copperpour_sexp::SexpError) -> Option<
 
 pub(super) async fn handle_set_schematic_title_block(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     const OPERATION: &str = "set_schematic_title_block";
     let schematic = get_path(args, "schematic")?;

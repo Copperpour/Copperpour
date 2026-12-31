@@ -41,7 +41,7 @@ fn batch_net_name(args: &serde_json::Value) -> Result<String, CallToolResult> {
 
 pub async fn handle_batch_connect_to_net(
     args: &serde_json::Value,
-    _ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let net_name = match batch_net_name(args) {

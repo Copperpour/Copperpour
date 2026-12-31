@@ -269,7 +269,7 @@ async fn load_all_templates() -> Vec<serde_json::Value> {
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "search_templates",
@@ -365,7 +365,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 
 async fn handle_search_templates(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let query = match require_str(args, "query") {
         Ok(v) => v.to_lowercase(),
@@ -429,7 +429,7 @@ async fn handle_search_templates(
 
 async fn handle_get_template(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let template_id = match require_str(args, "template_id") {
         Ok(v) => v.to_string(),
@@ -463,7 +463,7 @@ fn template_not_found(template_id: &str) -> CallToolResult {
 
 async fn handle_apply_template(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let template_id = match require_str(args, "template_id") {
@@ -1113,7 +1113,7 @@ async fn place_template_power_flags(
     tmpl: &serde_json::Value,
     net_mappings: &std::collections::HashMap<String, String>,
     wiring: &TemplateWiring,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> Result<(Vec<serde_json::Value>, Vec<serde_json::Value>), CallToolResult> {
     let mut placed = Vec::new();
     let mut unresolved = Vec::new();
@@ -1374,7 +1374,7 @@ async fn place_template_no_connects(
     tmpl: &serde_json::Value,
     ref_start: usize,
     wiring: &TemplateWiring,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> Result<(Vec<String>, Vec<serde_json::Value>), CallToolResult> {
     use std::collections::{HashMap, HashSet};
 
@@ -1794,7 +1794,7 @@ async fn wire_template_connections(
     net_mappings: &std::collections::HashMap<String, String>,
     ref_start: usize,
     existing_nets: &std::collections::HashSet<String>,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<TemplateWiring> {
     use std::collections::{HashMap, HashSet};
 
@@ -2014,7 +2014,7 @@ fn verify_template_wiring(
 
 async fn handle_list_categories(
     _args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let templates = load_all_templates().await;
     let mut categories: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -3908,7 +3908,7 @@ mod tests {
             "{body}"
         );
         // The description promises what this test and the refusal test show.
-        let description = tools::<crate::tools::Standalone>()
+        let description = tools()
             .into_iter()
             .find(|tool| tool.name == "apply_template")
             .unwrap()

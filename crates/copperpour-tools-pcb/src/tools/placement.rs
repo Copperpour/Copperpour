@@ -86,7 +86,7 @@ use std::collections::{BTreeSet, HashMap};
 
 // ─── Tool definitions ────────────────────────────────────────────────────────
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "score_placement",
@@ -311,7 +311,7 @@ pub(crate) struct ObservedBoardSnapshot {
 /// post-identification refusal, session-memory staleness checks, and
 /// provenance evidence share one seam (#58, #595).
 pub(crate) async fn live_or_saved_board(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board: &std::path::Path,
     source: BoardSource,
     what: &str,
@@ -343,7 +343,7 @@ pub(crate) async fn live_or_saved_board(
 
 async fn handle_score_placement(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let source_selector = match BoardSource::from_args(args) {
@@ -942,10 +942,7 @@ async fn handle_score_placement(
 /// Score arbitrary board CONTENT by round-tripping through the scoring
 /// handler on a temp file — one scoring implementation, zero drift between
 /// "the score tool" and "the score a placer reports".
-async fn score_of_content(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-    content: &str,
-) -> anyhow::Result<serde_json::Value> {
+async fn score_of_content(ctx: &ToolContext, content: &str) -> anyhow::Result<serde_json::Value> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("plan.kicad_pcb");
     std::fs::write(&path, content)?;
@@ -1029,7 +1026,7 @@ fn apply_placements_to_content(
 
 async fn handle_place_decoupling(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let ic_reference = match crate::tools::require_str(args, "ic_reference") {
@@ -1315,7 +1312,7 @@ async fn handle_place_decoupling(
 
 async fn handle_bga_fanout(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let reference = match crate::tools::require_str(args, "reference") {
@@ -1501,7 +1498,7 @@ async fn handle_bga_fanout(
 
 async fn handle_auto_place(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let margin = args["margin_mm"].as_f64().unwrap_or(2.0);
@@ -1861,7 +1858,7 @@ fn force_directed_applicability(
 
 async fn handle_force_directed(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let iterations = args["iterations"].as_u64().unwrap_or(300).min(10_000) as usize;

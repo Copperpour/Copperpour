@@ -77,7 +77,7 @@ async fn read_specctra_inputs(
 
 pub(super) async fn handle_plan_specctra_ses_import(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     if !extension_is(&board, "kicad_pcb") {
@@ -231,7 +231,7 @@ fn created_route_item_ids(items: &[prost_types::Any]) -> anyhow::Result<Vec<Stri
 
 pub(super) async fn handle_apply_specctra_ses(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     use crate::mcp::handler::ToolFailureCapture;
     use copperpour_ipc::client::{CommitBlocked, IpcOutcomeUnknown, ItemRejection};

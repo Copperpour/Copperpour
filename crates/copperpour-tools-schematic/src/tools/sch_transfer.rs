@@ -21,7 +21,7 @@ const OPERATION: &str = "move_schematic_objects_between_sheets";
 mod split;
 pub(super) use split::split_tool;
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "move_schematic_objects_between_sheets",
         "Move existing circuit objects between explicit hierarchy instances in one saved \
@@ -221,7 +221,7 @@ fn stale_plan(operation: &str, target: &Path) -> CallToolResult {
 
 async fn handle_transfer(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     operation: &'static str,
 ) -> Result<CallToolResult> {
     use crate::outcome::{self, OutcomeStatus};
@@ -259,7 +259,7 @@ async fn handle_transfer(
 
 async fn transfer(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     operation: &'static str,
 ) -> Result<CallToolResult> {
     let request = match Request::from_args(args, operation) {
@@ -476,7 +476,7 @@ fn report_committed_transfer(
 }
 
 async fn closed_board(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board: &Path,
     operation: &str,
 ) -> Result<Option<CallToolResult>> {

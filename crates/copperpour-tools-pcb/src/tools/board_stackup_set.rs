@@ -99,7 +99,7 @@ const PROPERTY_TOLERANCE: f64 = 1e-9;
 /// overflow; a sum beyond it KiCad clamps, which the probe reports.
 const THICKNESS_LIMIT_NM: i64 = i32::MAX as i64 - 10;
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     let color = json!({
         "type": "string",
         "pattern": "^(Green|Red|Blue|Purple|Black|White|Yellow|#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?)$",
@@ -180,7 +180,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 async fn handle_set_board_stackup(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let request = match Request::read(args) {

@@ -228,7 +228,7 @@ async fn a_reachable_kicad_that_rejects_the_flip_never_touches_the_file() {
     );
     std::fs::write(&board, &before).unwrap();
     let server = spawn_rejecting_kicad();
-    let ctx = ToolContext::<crate::tools::Standalone>::new(
+    let ctx = ToolContext::new(
         crate::tools::ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),

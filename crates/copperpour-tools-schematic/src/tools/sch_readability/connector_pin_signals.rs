@@ -21,7 +21,7 @@ use copperpour_sexp::schematic::{
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "check_connector_pin_signals",
         "Report which connector pins show their signal on one saved schematic sheet. \
@@ -178,7 +178,7 @@ fn nearest_mark(
 
 async fn handle_check_connector_pin_signals(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "schematic")?;
     let references = match opt_str_list(args, "references") {

@@ -80,15 +80,12 @@ fn ctx_with_cli(cli: &Path) -> ToolContext {
     ctx
 }
 
-async fn set(args: Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> CallToolResult {
+async fn set(args: Value, ctx: &ToolContext) -> CallToolResult {
     handle_set(&args, ctx).await.unwrap()
 }
 
 /// Dry run, then apply with its revision.
-async fn apply(
-    mut args: Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> (Value, CallToolResult) {
+async fn apply(mut args: Value, ctx: &ToolContext) -> (Value, CallToolResult) {
     let plan = body(&set(args.clone(), ctx).await);
     args["dry_run"] = json!(false);
     args["expected_plan_revision"] = plan["plan_revision"].clone();
@@ -827,7 +824,7 @@ async fn a_board_held_open_in_kicad_is_refused() {
 
 #[test]
 fn a_misspelt_argument_is_refused_by_the_served_schema() {
-    let tool = set_tool::<crate::tools::Standalone>();
+    let tool = set_tool();
     assert!(
         tool.input_validator
             .is_valid(&json!({"board": "b.kicad_pcb", "expansion_mm": 0}))

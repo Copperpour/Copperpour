@@ -74,7 +74,7 @@ const FOOTPRINT_SHAPE_TAGS: [&str; 8] = [
     "fp_ellipse_arc",
 ];
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     let mut line = serde_json::Map::new();
     line.insert("start".to_string(), point_schema());
     line.insert("end".to_string(), point_schema());
@@ -1462,7 +1462,7 @@ fn format_primitives(contours: &[Vec<Primitive>]) -> String {
 
 async fn handle_replace_board_outline(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let dry_run = args["dry_run"].as_bool().unwrap_or(true);
@@ -2420,10 +2420,7 @@ mod tests {
         }
     }
 
-    async fn call(
-        args: Value,
-        ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-    ) -> CallToolResult {
+    async fn call(args: Value, ctx: &ToolContext) -> CallToolResult {
         handle_replace_board_outline(&args, ctx).await.unwrap()
     }
 

@@ -535,7 +535,7 @@ fn import_plan_blocked(reason: String) -> CallToolResult {
 /// Handler for the `import_jlcpcb_part` tool.
 pub(crate) async fn handle_import_jlcpcb_part(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     handle_import_jlcpcb_part_with_fetch(args, ctx, |uuid| async move {
         fetch_easyeda_3d_assets(&uuid).await
@@ -545,7 +545,7 @@ pub(crate) async fn handle_import_jlcpcb_part(
 
 async fn handle_import_jlcpcb_part_with_fetch<F, Fut>(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     fetch_model: F,
 ) -> anyhow::Result<CallToolResult>
 where
@@ -1684,7 +1684,7 @@ mod tests {
     /// own directory, so a catalog lookup never touches the user's default
     /// `~/.copperpour` catalog.
     pub(super) fn test_ctx() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
+        ToolContext::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),

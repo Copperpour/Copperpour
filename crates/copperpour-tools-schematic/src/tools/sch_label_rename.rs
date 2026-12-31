@@ -35,7 +35,7 @@ const OPERATION: &str = "rename_schematic_net_label";
 /// How many nets a refusal names before it counts the rest.
 const SHOWN: usize = 8;
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "rename_schematic_net_label",
         "Rename placed net labels in place: one label by uuid, or by net and position, or \
@@ -1707,7 +1707,7 @@ fn instances_of(hierarchy: &SavedHierarchy, contents: &[SheetContents]) -> Vec<I
 
 async fn handle_rename_schematic_net_label(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     rename_labels(
         args,

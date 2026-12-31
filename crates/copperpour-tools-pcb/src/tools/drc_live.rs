@@ -51,7 +51,7 @@ fn refuse_saved_file_options(args: &Value) -> Result<(), CallToolResult> {
 
 /// KiCad's DRC of `board` as it is open in the PCB Editor.
 pub(super) async fn check(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board: &Path,
     args: &Value,
 ) -> anyhow::Result<Result<DrcReport, CallToolResult>> {

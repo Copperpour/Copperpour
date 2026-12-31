@@ -23,7 +23,7 @@ fn test_ctx() -> ToolContext {
             auto_load_toolsets: false,
             eager_toolsets: false,
         },
-        Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
+        Arc::new(ToolRouter::empty()),
     )
 }
 

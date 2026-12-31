@@ -15,7 +15,7 @@ use super::{cli, pcb_export};
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     let mut tools = vec![
         tool!(
             "export_manufacturing_package",
@@ -194,7 +194,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 
 async fn handle_export_manufacturing_package(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     Ok(match build_package(args, ctx).await? {
         Ok(package) => package.into_result(),
@@ -290,7 +290,7 @@ fn missing_input(label: &str, path: &std::path::Path, remedy: &str) -> Option<Ca
 /// Writes the package `args` ask for: the body of `export_manufacturing_package`.
 pub(crate) async fn build_package(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<Result<PackageBuild, CallToolResult>> {
     let board = get_path(args, "board")?;
     let output_dir = get_path(args, "output_dir")?;
@@ -1017,7 +1017,7 @@ fn order_upload_failed(
 #[cfg(feature = "jlcpcb")]
 async fn handle_generate_jlcpcb_order_link(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     use crate::fab::jlcpcb::order;
     let board = get_path(args, "board")?;
@@ -1050,7 +1050,7 @@ async fn handle_generate_jlcpcb_order_link(
 #[cfg(feature = "jlcpcb")]
 async fn upload_order_package(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board: &std::path::Path,
     include_assembly: bool,
     skip_drc: bool,
@@ -1377,7 +1377,7 @@ fn midpoint_failure(error: copperpour_ipc::IpcFailure) -> CallToolResult {
 
 async fn handle_validate_for_manufacturing(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let fab_house = args["fab_house"].as_str().unwrap_or("jlcpcb");
@@ -1686,7 +1686,7 @@ fn bom_footprints(
 
 async fn handle_estimate_cost(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let fab_house = args["fab_house"].as_str().unwrap_or("jlcpcb");
@@ -1917,7 +1917,7 @@ mod order_link_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn ctx() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
+        ToolContext::new(
             crate::tools::ServerConfig {
                 kicad_cli: std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".into()),
                 ..Default::default()
@@ -2323,7 +2323,7 @@ mod order_link_tests {
             _staging: None,
         };
 
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             crate::tools::ServerConfig {
                 kicad_cli: fake_cli.to_string_lossy().into_owned(),
                 ..Default::default()
@@ -2780,7 +2780,7 @@ mod order_link_tests {
     #[ignore = "needs a board open in KiCad; see the comment"]
     async fn live_order_of_the_open_board() {
         let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             crate::tools::ServerConfig {
                 kicad_cli: var("KICAD_CLI"),
                 ipc_address: var("KICAD_API_SOCKET"),
@@ -2853,7 +2853,7 @@ mod package_export_option_tests {
 
     #[test]
     fn package_schema_exposes_applied_gerber_and_position_options() {
-        let package = tools::<crate::tools::Standalone>()
+        let package = tools()
             .into_iter()
             .find(|tool| tool.name == "export_manufacturing_package")
             .unwrap();
@@ -2879,7 +2879,7 @@ mod package_export_option_tests {
                     "output_dir": output,
                     "limit": limit
                 }),
-                &ToolContext::<crate::tools::Standalone>::new(
+                &ToolContext::new(
                     crate::tools::ServerConfig::default(),
                     std::sync::Arc::new(crate::router::ToolRouter::empty()),
                 ),
@@ -2936,7 +2936,7 @@ mod package_export_option_tests {
         )
         .unwrap();
         let cli = crate::tools::cli::test_support::noop_cli(dir.path());
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             crate::tools::ServerConfig {
                 kicad_cli: cli.display().to_string(),
                 kicad_binary: String::new(),
@@ -3034,7 +3034,7 @@ mod package_export_option_tests {
 
         // The verdict still comes first (#69); a served notice can re-sort
         // the keys, so read the handler's own text.
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             config,
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -3077,7 +3077,7 @@ mod package_export_option_tests {
         .unwrap();
         let output = dir.path().join("package");
         let export = async |cli: PathBuf, output: &std::path::Path, layers: &[&str]| {
-            let ctx = ToolContext::<crate::tools::Standalone>::new(
+            let ctx = ToolContext::new(
                 crate::tools::ServerConfig {
                     kicad_cli: cli.display().to_string(),
                     ..Default::default()
@@ -3180,7 +3180,7 @@ mod package_export_option_tests {
             ),
         )
         .unwrap();
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             crate::tools::ServerConfig {
                 kicad_cli: board_files_cli(dir.path(), true).display().to_string(),
                 ..Default::default()
@@ -3380,7 +3380,7 @@ mod package_export_option_tests {
         let output = dir.path().join("package");
         let policy = dir.path().join("policy.json");
         std::fs::write(&policy, "{}").unwrap();
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             crate::tools::ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -4413,7 +4413,7 @@ mod bounded_issue_tests {
         // The handler refuses a malformed limit without the schema too.
         let direct = handle_validate_for_manufacturing(
             &json!({ "board": served.board, "limit": 1.5 }),
-            &ToolContext::<crate::tools::Standalone>::new(
+            &ToolContext::new(
                 crate::tools::ServerConfig::default(),
                 std::sync::Arc::new(crate::router::ToolRouter::empty()),
             ),
@@ -4830,7 +4830,7 @@ mod estimate_cost_catalog_tests {
             "fab_house": fab_house,
             "quantity": 5
         });
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             config(db_path),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -5063,7 +5063,7 @@ mod estimate_cost_catalog_tests {
             "board": write_board(dir.path()).to_str().unwrap(),
             "quantity": u64::MAX
         });
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             config(&seed_catalog(dir.path())),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );

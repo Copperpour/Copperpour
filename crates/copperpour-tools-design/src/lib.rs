@@ -10,19 +10,7 @@ use copperpour_tools_fab::fab;
 #[path = "../../test-support/write_executable_script.rs"]
 mod write_executable_script;
 
-/// Define a tool whose handler is generic over the host's [`copperpour_tool_api::tools::ContextFlavor`].
-macro_rules! tool {
-    ($name:expr, $desc:expr, $schema:expr, $handler:expr) => {{
-        let h: copperpour_tool_api::tools::ToolHandlerFn<_> =
-            std::sync::Arc::new(move |args, ctx| {
-                let args = args.clone();
-                let ctx = ctx.clone();
-                Box::pin(async move { ($handler)(&args, &*ctx).await })
-            });
-        copperpour_tool_api::tools::ToolDef::new($name, $desc, $schema, h)
-    }};
-}
-pub(crate) use tool;
+pub(crate) use copperpour_tool_api::tool;
 
 #[cfg(test)]
 pub(crate) async fn test_handler(

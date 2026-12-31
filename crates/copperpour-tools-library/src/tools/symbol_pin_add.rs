@@ -15,7 +15,7 @@ use crate::tools::footprint_kicad10::str_num_cmp;
 use crate::tools::footprint_metadata::indent_before;
 use std::cmp::Ordering;
 
-pub fn add_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub fn add_tool() -> ToolDef {
     tool!(
         "add_symbol_pin",
         "Add one pin to an existing library symbol, with the properties create_symbol takes \
@@ -376,9 +376,9 @@ fn add_readback_mismatch(
     (!reads_as_asked).then(|| format!("the new pin reads {:?}", added.parts()))
 }
 
-async fn handle_add_symbol_pin<F: crate::tools::ContextFlavor>(
+async fn handle_add_symbol_pin(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = super::super::get_path(args, "library_path")?;
     if path.extension().and_then(|extension| extension.to_str()) != Some("kicad_sym") {

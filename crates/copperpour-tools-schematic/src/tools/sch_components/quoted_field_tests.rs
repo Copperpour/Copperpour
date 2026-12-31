@@ -6,7 +6,6 @@
 
 use super::*;
 use crate::mcp::error::extract_error_kind;
-use crate::tools::Standalone;
 use copperpour_tool_api::test_support::{result_text, temp_file, test_ctx_arc};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -96,7 +95,7 @@ impl Drop for EmptyProfile {
 async fn call(tool: &str, path: &Path, mut args: Value) -> CallToolResult {
     let _profile = EmptyProfile::new();
     args["schematic"] = json!(path);
-    let definition = tools::<Standalone>()
+    let definition = tools()
         .into_iter()
         .chain(crate::tools::sch_batch::tools())
         .find(|definition| definition.name == tool)

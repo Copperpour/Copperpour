@@ -238,7 +238,7 @@ const LIMIT: i64 = super::pcb_board_outline::COORDINATE_LIMIT_NM;
 /// Most missing members a group names.
 const MISSING_SHOWN: usize = 20;
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "query_pcb_items",
         "List the footprints, vias, tracks, arcs, zones, texts, text boxes and graphics in a \
@@ -854,10 +854,7 @@ fn parse(args: &Value) -> Refusal<Query> {
     })
 }
 
-async fn handle_query_pcb_items(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_query_pcb_items(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "board")?;
     let query = match parse(args) {
         Ok(query) => query,

@@ -39,7 +39,7 @@ const GROUP_COLORS: [&str; 6] = [
     "#d62728", "#1f77b4", "#2ca02c", "#9467bd", "#ff7f0e", "#8c564b",
 ];
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "get_placement_overview",
         "Describe a board's footprint placement as numbers: airwire (ratsnest) length \
@@ -92,7 +92,7 @@ struct Airwire<'a> {
 
 async fn handle_placement_overview(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let source_selector = match BoardSource::from_args(args) {

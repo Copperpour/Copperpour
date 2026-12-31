@@ -468,7 +468,7 @@ fn text_schema() -> Value {
     )
 }
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     let mut graphics = crate::tools::library::symbol_graphics_schema();
     graphics["description"] = json!(
         "The items to write, in create_symbol's vocabulary: line, arc, rect, circle or poly, \
@@ -642,9 +642,9 @@ fn parse_request(args: &Value) -> Result<Request<'_>, CallToolResult> {
     })
 }
 
-async fn handle_set_symbol_graphics<F: crate::tools::ContextFlavor>(
+async fn handle_set_symbol_graphics(
     args: &Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = super::get_path(args, "library_path")?;
     if path.extension().and_then(|extension| extension.to_str()) != Some("kicad_sym") {

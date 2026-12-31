@@ -80,7 +80,7 @@ pub(super) fn approval_schema() -> Value {
     })
 }
 
-pub(super) fn definition<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn definition() -> ToolDef {
     tool!(
         "autoplace_schematic_fields",
         "Preview clear horizontal Reference and Value placements on a saved sheet. No fields \
@@ -1696,7 +1696,7 @@ pub(super) fn rotation_fields(
 
 async fn handle_autoplace_schematic_fields(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "schematic")?;
     let (

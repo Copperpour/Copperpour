@@ -63,7 +63,7 @@ use wires::{
     handle_batch_delete_wire, handle_delete_wire, handle_split_wire_at_point,
 };
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "add_wire",

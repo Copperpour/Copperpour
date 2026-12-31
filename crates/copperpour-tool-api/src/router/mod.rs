@@ -4,7 +4,7 @@ pub mod startup;
 
 pub use reload::{ReloadControl, ReloadPlan};
 
-use crate::tools::{ContextFlavor, Standalone, ToolDef};
+use crate::tools::{HostServices, ToolDef};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -18,10 +18,14 @@ pub struct ToolsetMeta {
 }
 
 /// Source of toolsets and tool definitions backing a [`ToolRouter`].
-pub trait ToolCatalogue<F: ContextFlavor = Standalone>: Send + Sync {
+pub trait ToolCatalogue: Send + Sync {
     fn all_toolsets(&self) -> &[ToolsetMeta];
     fn starter_kit(&self) -> &[&'static str];
-    fn tools_for(&self, name: &str) -> Option<Vec<ToolDef<F>>>;
+    fn tools_for(&self, name: &str) -> Option<Vec<ToolDef>>;
+    /// What contexts on this catalogue get; tool crates' tests have no host.
+    fn services(&self) -> HostServices {
+        HostServices::default()
+    }
 }
 
 /// In-memory catalogue built from explicit tool definitions (used by tool
@@ -105,12 +109,12 @@ impl ToolCatalogue for DynamicCatalogue {
 }
 
 /// Tracks which toolsets are currently loaded in the session.
-pub struct ToolRouter<F: ContextFlavor = Standalone> {
-    catalogue: Arc<dyn ToolCatalogue<F>>,
+pub struct ToolRouter {
+    catalogue: Arc<dyn ToolCatalogue>,
     /// Names of currently active toolsets
     active: RwLock<HashSet<String>>,
     /// Flat map of tool_name → ToolDef for fast dispatch
-    loaded_tools: RwLock<HashMap<String, ToolDef<F>>>,
+    loaded_tools: RwLock<HashMap<String, ToolDef>>,
 }
 
 impl ToolRouter {
@@ -119,10 +123,8 @@ impl ToolRouter {
     pub fn empty() -> Self {
         Self::from_catalogue(Arc::new(DynamicCatalogue::empty()))
     }
-}
 
-impl<F: ContextFlavor> ToolRouter<F> {
-    pub fn from_catalogue(catalogue: Arc<dyn ToolCatalogue<F>>) -> Self {
+    pub fn from_catalogue(catalogue: Arc<dyn ToolCatalogue>) -> Self {
         ToolRouter {
             catalogue,
             active: RwLock::new(HashSet::new()),
@@ -130,11 +132,15 @@ impl<F: ContextFlavor> ToolRouter<F> {
         }
     }
 
+    pub(crate) fn services(&self) -> HostServices {
+        self.catalogue.services()
+    }
+
     pub fn all_toolsets(&self) -> &[ToolsetMeta] {
         self.catalogue.all_toolsets()
     }
 
-    pub async fn load(&self, name: &str) -> Option<Vec<ToolDef<F>>> {
+    pub async fn load(&self, name: &str) -> Option<Vec<ToolDef>> {
         let defs = self.catalogue.tools_for(name)?;
         let mut active = self.active.write().await;
         let mut loaded = self.loaded_tools.write().await;
@@ -190,7 +196,7 @@ impl<F: ContextFlavor> ToolRouter<F> {
 
     /// The definition of a domain tool, whether or not its toolset is loaded.
     /// `call_tool` runs tools through this without changing `tools/list`.
-    pub fn tool_definition(&self, tool_name: &str) -> Option<ToolDef<F>> {
+    pub fn tool_definition(&self, tool_name: &str) -> Option<ToolDef> {
         let toolset = self.find_toolset_for_tool(tool_name)?;
         self.catalogue
             .tools_for(toolset)?
@@ -221,12 +227,12 @@ impl<F: ContextFlavor> ToolRouter<F> {
         self.active.read().await.iter().cloned().collect()
     }
 
-    pub async fn get_tool(&self, name: &str) -> Option<ToolDef<F>> {
+    pub async fn get_tool(&self, name: &str) -> Option<ToolDef> {
         self.loaded_tools.read().await.get(name).cloned()
     }
 
     /// Return all currently active ToolDefs for use in MCP tool listings.
-    pub async fn active_tools(&self) -> Vec<ToolDef<F>> {
+    pub async fn active_tools(&self) -> Vec<ToolDef> {
         self.loaded_tools.read().await.values().cloned().collect()
     }
 }

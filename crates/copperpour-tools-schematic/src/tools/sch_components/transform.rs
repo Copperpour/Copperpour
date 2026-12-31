@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) async fn handle_move_schematic_component(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {
@@ -138,7 +138,7 @@ pub(super) async fn handle_move_schematic_component(
 
 pub(super) async fn handle_rotate_schematic_component(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let autoplace = match opt_bool_flag(args, "autoplace_fields") {
@@ -399,7 +399,7 @@ fn select_units(
 
 pub(super) async fn handle_mirror_schematic_component(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {
@@ -540,7 +540,7 @@ pub(super) async fn handle_mirror_schematic_component(
 
 pub(super) async fn handle_move_connected(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {
@@ -715,7 +715,7 @@ fn move_connected_blocked(reasons: Vec<String>) -> CallToolResult {
 
 pub(crate) async fn handle_move_region(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let x1 = match require_f64(args, "x1") {

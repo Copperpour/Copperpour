@@ -18,7 +18,7 @@ use std::path::Path;
 #[cfg(test)]
 mod tests;
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "check_design_requirements",
         "Check a saved project against a file of written requirements, such as what its \
@@ -58,7 +58,7 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 async fn handle_check_design_requirements(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let schematic = get_path(args, "schematic")?;
     let requirements_path = get_path(args, "requirements_path")?;

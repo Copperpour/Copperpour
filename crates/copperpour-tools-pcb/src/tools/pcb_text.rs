@@ -71,7 +71,7 @@ fn with_style_properties(mut schema: Value) -> Value {
     schema
 }
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "list_footprint_fields",
@@ -546,7 +546,7 @@ const COORDINATES: &str = "board-absolute millimetres; angle_degrees is the text
 /// their structured results here; `f` reports its own outcome inside `Ok`, so
 /// typed refusals survive (the transport classifier keeps only messages).
 async fn on_live_board<T, F>(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board: &Path,
     write_operation: Option<&str>,
     f: F,
@@ -960,7 +960,7 @@ fn text_variable_check(board: &Path, uuid: &str, live_text: &str) -> Result<Stri
 
 async fn handle_list_footprint_fields(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let reference = match opt_string(args, "reference") {
@@ -1016,7 +1016,7 @@ async fn handle_list_footprint_fields(
 
 async fn handle_edit_footprint_field(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let reference = match non_empty_str(args, "reference") {
@@ -1078,7 +1078,7 @@ async fn handle_edit_footprint_field(
 
 async fn handle_list_board_texts(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let layer = match opt_string(args, "layer") {
@@ -1117,10 +1117,7 @@ async fn handle_list_board_texts(
     })))
 }
 
-async fn handle_edit_board_text(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_edit_board_text(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let uuid = match non_empty_str(args, "uuid") {
         Ok(uuid) => uuid.to_string(),
@@ -1443,7 +1440,7 @@ mod tests {
 
     #[test]
     fn every_tool_is_live_only_and_requires_what_its_handler_reads() {
-        let tools = tools::<crate::tools::Standalone>();
+        let tools = tools();
         for (name, required) in [
             ("list_footprint_fields", vec!["board"]),
             ("edit_footprint_field", vec!["board", "reference"]),
@@ -1467,7 +1464,7 @@ mod tests {
 
     #[test]
     fn edit_footprint_field_describes_the_unit_mapping_risk() {
-        let tool = tools::<crate::tools::Standalone>()
+        let tool = tools()
             .into_iter()
             .find(|tool| tool.name == "edit_footprint_field")
             .unwrap();

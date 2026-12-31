@@ -10,7 +10,7 @@ use super::{
 use crate::tool;
 use serde_json::json;
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         connector_pin_signals::tool(),
         overlap_tool_def(),
@@ -28,7 +28,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     ]
 }
 
-fn overlap_tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+fn overlap_tool_def() -> ToolDef {
     tool!(
         "check_schematic_overlaps",
         "Find overlapping symbols from their transformed drawings and pins: shared body \
@@ -70,7 +70,7 @@ fn overlap_tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     )
 }
 
-pub(super) fn compare_tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn compare_tool_def() -> ToolDef {
     tool!(
         "compare_schematic_layout",
         "Score a saved schematic sheet, optionally comparing it with a saved baseline. \
@@ -178,7 +178,7 @@ mod tests {
     #[tokio::test]
     async fn overlap_recovery_names_the_new_toolset() {
         assert!(
-            crate::tools::sch_analysis::tools::<crate::tools::Standalone>()
+            crate::tools::sch_analysis::tools()
                 .iter()
                 .all(|tool| tool.name != "check_schematic_overlaps")
         );
@@ -208,7 +208,7 @@ mod tests {
     #[tokio::test]
     async fn cleanup_belongs_to_readability() {
         assert!(
-            crate::tools::sch_analysis::tools::<crate::tools::Standalone>()
+            crate::tools::sch_analysis::tools()
                 .iter()
                 .all(|tool| tool.name != "plan_schematic_cleanup")
         );
@@ -223,7 +223,7 @@ mod tests {
     #[tokio::test]
     async fn block_placement_belongs_only_to_readability() {
         assert!(
-            crate::tools::sch_analysis::tools::<crate::tools::Standalone>()
+            crate::tools::sch_analysis::tools()
                 .iter()
                 .all(|tool| tool.name != "preview_block_placement")
         );
@@ -253,7 +253,7 @@ mod tests {
     #[tokio::test]
     async fn field_placement_belongs_to_readability() {
         assert!(
-            crate::tools::sch_components::tools::<crate::tools::Standalone>()
+            crate::tools::sch_components::tools()
                 .iter()
                 .all(|tool| tool.name != "autoplace_schematic_fields")
         );

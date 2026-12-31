@@ -1274,7 +1274,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn an_unknown_include_is_an_argument_error() {
         let (_directory, path) = fixture();
-        let context = crate::tools::ToolContext::<crate::tools::Standalone>::new(
+        let context = crate::tools::ToolContext::new(
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );

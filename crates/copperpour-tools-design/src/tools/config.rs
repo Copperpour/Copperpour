@@ -417,7 +417,7 @@ fn json_type_name(value: &serde_json::Value) -> &'static str {
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "load_user_config",
@@ -588,7 +588,7 @@ fn load_user_config_at(path: &Path) -> CallToolResult {
 
 async fn handle_load_user_config(
     _args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = match user_config_path("load_user_config") {
         Ok(path) => path,
@@ -607,7 +607,7 @@ fn required_value(args: &serde_json::Value) -> Result<serde_json::Value, CallToo
 
 async fn handle_save_user_config(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let key_path = match require_str(args, "key_path") {
         Ok(v) => v.to_string(),
@@ -646,7 +646,7 @@ async fn handle_save_user_config(
 
 async fn handle_load_project_config(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let project_dir = match require_project_dir(args, ctx) {
         Ok(dir) => dir,
@@ -669,7 +669,7 @@ async fn handle_load_project_config(
 
 async fn handle_save_project_config(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let project_dir = match require_project_dir(args, ctx) {
         Ok(dir) => dir,
@@ -738,7 +738,7 @@ fn effective_config_at(user_path: &Path, project_path: Option<&Path>) -> CallToo
 
 async fn handle_get_effective_config(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let project_path = match optional_project_dir(args, ctx) {
         Ok(dir) => dir.map(|dir| project_config_path(&dir)),
@@ -753,7 +753,7 @@ async fn handle_get_effective_config(
 
 async fn handle_add_design_rule(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let rule = match require_str(args, "rule") {
         Ok(v) => v.to_string(),
@@ -814,7 +814,7 @@ fn list_design_rules_at(user_path: &Path, project_path: Option<&Path>) -> CallTo
 
 async fn handle_list_design_rules(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let project_path = match optional_project_dir(args, ctx) {
         Ok(dir) => dir.map(|dir| project_config_path(&dir)),
@@ -831,7 +831,7 @@ async fn handle_list_design_rules(
 
 fn optional_project_dir(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> Result<Option<PathBuf>, CallToolResult> {
     match args.get("project_dir") {
         None => Ok(ctx.config.project_dir.clone()),
@@ -847,7 +847,7 @@ fn optional_project_dir(
 
 fn require_project_dir(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> Result<PathBuf, CallToolResult> {
     optional_project_dir(args, ctx)?.ok_or_else(|| {
         invalid_arg(
@@ -988,7 +988,7 @@ mod config_state_tests {
         let project = project_config_path(dir.path());
         let before = r#"{"ui":{"theme":"dark"},"custom":false}"#;
         write(&project, before);
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             crate::tools::ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -1675,7 +1675,7 @@ mod config_state_tests {
         let project = project_config_path(dir.path());
         let before = r#"{"fab":{"house":"OSH Park"}}"#;
         write(&project, before);
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             crate::tools::ServerConfig {
                 project_dir: Some(dir.path().to_path_buf()),
                 ..Default::default()

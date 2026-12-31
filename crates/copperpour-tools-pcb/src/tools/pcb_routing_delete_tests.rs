@@ -69,7 +69,7 @@ async fn the_restore_plan_is_an_apply_copper_request() {
     assert!(!error, "{plan}");
     let mut restore = plan["restore_plan"].clone();
     restore["board"] = json!(scene.path);
-    let apply_copper = super::super::pcb_copper_apply::tool::<crate::tools::Standalone>();
+    let apply_copper = super::super::pcb_copper_apply::tool();
     let errors: Vec<_> = apply_copper
         .input_validator
         .iter_errors(&restore)

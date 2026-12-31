@@ -137,7 +137,7 @@ async fn resolve_export_layers(
 /// Attach provenance for a saved-board `kicad-cli` export with one output entry.
 fn attach_saved_cli_provenance(
     body: &mut serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board: &Path,
     artifact_key: &str,
 ) {
@@ -226,7 +226,7 @@ pub fn validate_position_values(
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         super::pcb_board::page_fit::tool(),
         tool!(
@@ -515,7 +515,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 }
 
 /// `export_specctra_dsn`, served in the `autorouting` toolset.
-pub(super) fn specctra_dsn_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn specctra_dsn_tool() -> ToolDef {
     tool!(
         "export_specctra_dsn",
         "Export a revision-bound Specctra DSN plus reverse manifest from the exact live \
@@ -615,7 +615,7 @@ pub(super) fn specctra_dsn_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> 
 }
 
 /// `refill_zones`, served in the `pcb_zones` toolset.
-pub(super) fn refill_zones_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn refill_zones_tool() -> ToolDef {
     tool!(
         "refill_zones",
         "Refill all copper pour zones on the board. KiCad IPC refills the complete board; per-zone selection is not available. Requires a running KiCad instance with IPC enabled.",
@@ -632,7 +632,7 @@ pub(super) fn refill_zones_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> 
 }
 
 /// `get_drc_violations`, served in the `verification` toolset.
-pub(super) fn drc_violations_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn drc_violations_tool() -> ToolDef {
     tool!(
         "get_drc_violations",
         "Run the Design Rule Check (DRC) on the PCB and return a list of violations. \
@@ -666,7 +666,7 @@ pub(super) fn drc_violations_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F
 
 async fn handle_export_gerber(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let output_dir = get_path(args, "output_dir")?;
@@ -735,7 +735,7 @@ async fn handle_export_gerber(
 
 async fn handle_export_single_page(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     plot: SinglePagePlot,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
@@ -796,7 +796,7 @@ async fn handle_export_single_page(
 
 async fn handle_export_3d(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let output = get_path(args, "output")?;
@@ -860,7 +860,7 @@ fn model_is_present(
 
 async fn handle_check_3d_models(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_str = match crate::tools::require_str(args, "board") {
         Ok(s) => s,
@@ -966,7 +966,7 @@ async fn handle_check_3d_models(
 
 async fn handle_export_bom(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let schematic = get_path(args, "schematic")?;
     let output = get_path(args, "output")?;
@@ -1003,7 +1003,7 @@ async fn handle_export_bom(
 
 async fn handle_export_netlist(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let output = get_path(args, "output")?;
@@ -1342,7 +1342,7 @@ struct NativeDsn {
 /// ActionPlugin bridge of a KiCad that has no such job. The inner `Err` is the refusal
 /// of `require`, and the reasons `prefer` reports.
 async fn native_specctra_dsn(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board_path: &Path,
     output_path: &Path,
 ) -> anyhow::Result<Result<Result<NativeDsn, (CallToolResult, Vec<String>)>, CallToolResult>> {
@@ -1441,7 +1441,7 @@ fn ipc_specctra_dsn(
 
 async fn handle_export_specctra_dsn(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let output_path = get_path(args, "output")?;
@@ -1735,7 +1735,7 @@ async fn handle_export_specctra_dsn(
 
 async fn handle_export_position_file(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let output = get_path(args, "output")?;
@@ -1765,7 +1765,7 @@ async fn handle_export_position_file(
 
 async fn handle_export_dxf(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let output_dir = get_path(args, "output_dir")?;
@@ -1814,7 +1814,7 @@ async fn handle_export_dxf(
 
 async fn handle_export_gencad(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let output = get_path(args, "output")?;
@@ -1832,7 +1832,7 @@ async fn handle_export_gencad(
 
 async fn handle_export_ipc2581(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let output = get_path(args, "output")?;
@@ -1854,7 +1854,7 @@ async fn handle_export_ipc2581(
 
 async fn handle_export_odb(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let output = get_path(args, "output")?;
@@ -1876,7 +1876,7 @@ async fn handle_export_odb(
 
 async fn handle_refill_zones(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     match super::drc::refill(ctx, &board).await? {
@@ -1896,7 +1896,7 @@ async fn handle_refill_zones(
 
 async fn handle_get_drc_violations(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     super::drc::serve(ctx, args, super::drc::DrcPresentation::ViolationList).await
 }
@@ -2384,7 +2384,7 @@ mod required_layers_tests {
     use copperpour_tool_api::test_support::test_ctx_arc as ctx;
 
     fn schema_requires(tool_name: &str, key: &str) -> bool {
-        tools::<crate::tools::Standalone>()
+        tools()
             .into_iter()
             .find(|t| t.name == tool_name)
             .unwrap_or_else(|| panic!("{tool_name} is registered"))
@@ -2468,7 +2468,7 @@ mod fabrication_option_tests {
 
     #[test]
     fn public_schemas_describe_the_options_that_reach_kicad() {
-        let gerber = tools::<crate::tools::Standalone>()
+        let gerber = tools()
             .into_iter()
             .find(|tool| tool.name == "export_gerber")
             .unwrap();
@@ -2479,7 +2479,7 @@ mod fabrication_option_tests {
                 .contains("auto-select")
         );
 
-        let position = tools::<crate::tools::Standalone>()
+        let position = tools()
             .into_iter()
             .find(|tool| tool.name == "export_position_file")
             .unwrap();
@@ -2640,7 +2640,7 @@ mod default_plot_layers_tests {
     async fn a_missing_board_is_named_when_the_default_is_read() {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("missing.kicad_pcb");
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -3417,7 +3417,7 @@ mod specctra_padstack_served_tests {
         )
         .unwrap();
         let before = std::fs::read(&board).unwrap();
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );

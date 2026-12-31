@@ -14,7 +14,7 @@ use serde_json::json;
 
 pub(super) async fn handle_add_via(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let net_name = match require_str(args, "net_name") {
         Ok(v) => v.to_string(),
@@ -131,7 +131,7 @@ fn via_net_mismatch_result(
 
 pub(super) async fn handle_query_vias(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let net = match super::optional_str_arg(args, "net_name") {
         Ok(value) => value,
@@ -174,7 +174,7 @@ pub(super) async fn handle_query_vias(
 
 pub(super) async fn handle_delete_via(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let uuid = match require_str(args, "uuid") {
@@ -211,7 +211,7 @@ pub(super) async fn handle_delete_via(
 
 pub(super) async fn handle_move_via(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let uuid = match require_str(args, "uuid") {

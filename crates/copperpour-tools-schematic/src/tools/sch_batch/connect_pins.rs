@@ -22,7 +22,7 @@ use serde_json::json;
 
 pub(super) async fn handle_batch_connect_pins(
     args: &serde_json::Value,
-    _ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let connections = match require_array(args, "connections") {
@@ -139,7 +139,7 @@ pub(super) async fn handle_batch_connect_pins(
 
 pub(super) async fn handle_connect_passthrough(
     args: &serde_json::Value,
-    _ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let net_name = match require_str(args, "net_name") {

@@ -2,7 +2,7 @@
 //! database library (`.kicad_dbl`), so the library crates stay free of
 //! `rusqlite` and the `dblib` feature.
 
-use super::{ContextFlavor, ContextInternals, ToolContext};
+use super::{ContextInternals, ToolContext};
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
@@ -56,9 +56,9 @@ pub struct Databases {
 }
 
 impl Databases {
-    pub fn of<F: ContextFlavor>(ctx: &ToolContext<F>) -> Self {
+    pub fn of(ctx: &ToolContext) -> Self {
         Self {
-            provider: F::dblib_provider(),
+            provider: ctx.router.services().databases,
             sources: ctx.get_or_init_extension(),
         }
     }

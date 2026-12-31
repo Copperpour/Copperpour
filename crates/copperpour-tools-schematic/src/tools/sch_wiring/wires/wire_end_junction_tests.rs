@@ -237,10 +237,7 @@ async fn connect_passthrough_dots_its_stub_through_the_served_dispatch() {
 /// `add_wire`, one wire per call.
 #[tokio::test]
 async fn add_wire_dots_three_exits() {
-    let ctx = ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig::default(),
-        Arc::new(ToolRouter::empty()),
-    );
+    let ctx = ToolContext::new(ServerConfig::default(), Arc::new(ToolRouter::empty()));
     for (case, wires, expected) in cases() {
         let (_dir, path) = sheet();
         for w in wires {

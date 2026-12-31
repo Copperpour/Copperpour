@@ -2196,7 +2196,7 @@ mod mirror_component_tests {
     #[test]
     fn the_tool_is_registered_in_sch_components() {
         assert!(
-            tools::<crate::tools::Standalone>()
+            tools()
                 .iter()
                 .any(|tool| tool.name == "mirror_schematic_component")
         );

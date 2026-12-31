@@ -240,7 +240,7 @@ pub(super) fn repair_plan_revision(
 
 pub(super) async fn handle_repair_corrupted_footprints(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     use copperpour_ipc::proto::kiapi;
 

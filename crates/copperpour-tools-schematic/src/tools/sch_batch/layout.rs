@@ -22,7 +22,7 @@ use std::collections::HashSet;
 
 pub(super) async fn handle_get_layout(
     args: &serde_json::Value,
-    _ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let include_wires = args["include_wires"].as_bool().unwrap_or(true);
@@ -163,7 +163,7 @@ pub(super) async fn handle_get_layout(
 
 pub(super) async fn handle_validate_wire_connections(
     args: &serde_json::Value,
-    _ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let tol = args["tolerance"].as_f64().unwrap_or(0.01);
@@ -189,7 +189,7 @@ pub(super) async fn handle_validate_wire_connections(
 
 pub(super) async fn handle_validate_component_connections(
     args: &serde_json::Value,
-    _ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let filter_refs: HashSet<String> = args["references"]

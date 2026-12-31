@@ -789,7 +789,7 @@ fn live_refusal(error: anyhow::Error) -> CallToolResult {
 
 pub(super) async fn handle_set_footprint_field_style(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let request = match parse_request(args) {

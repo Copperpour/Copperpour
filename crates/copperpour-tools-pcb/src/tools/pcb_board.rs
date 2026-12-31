@@ -64,7 +64,7 @@ use serde_json::json;
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "set_board_size",
@@ -346,7 +346,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 }
 
 /// `add_board_text`, served in the `pcb_text` toolset.
-pub(super) fn add_board_text_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn add_board_text_tool() -> ToolDef {
     tool!(
         "add_board_text",
         "Add a silkscreen or fabrication text string to the board.",
@@ -373,7 +373,7 @@ pub(super) fn add_board_text_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F
 }
 
 /// `add_zone`, served in the `pcb_zones` toolset.
-pub(super) fn add_zone_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn add_zone_tool() -> ToolDef {
     tool!(
         "add_zone",
         "Add a copper fill zone polygon on a specified layer and net. Tries KiCAD IPC \

@@ -114,7 +114,7 @@ use std::path::Path;
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     let mut tools = vec![
         tool!(
             "place_component",

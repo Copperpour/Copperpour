@@ -18,7 +18,7 @@ use std::collections::HashSet;
 
 pub(super) async fn handle_batch_delete(
     args: &serde_json::Value,
-    ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     handle_structural_batch_delete(args, ctx, true).await
 }
@@ -44,14 +44,14 @@ pub(super) fn is_deletable_schematic_tag(tag: &str) -> bool {
 
 pub(super) async fn handle_batch_delete_components(
     args: &serde_json::Value,
-    ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     handle_structural_batch_delete(args, ctx, false).await
 }
 
 pub(super) async fn handle_structural_batch_delete(
     args: &serde_json::Value,
-    _ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &crate::tools::ToolContext,
     allow_uuids: bool,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;

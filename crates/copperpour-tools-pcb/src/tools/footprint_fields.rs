@@ -12,7 +12,7 @@ use crate::tools::{
 };
 use serde_json::json;
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "set_footprint_field",
         "Add or update a custom field — LCSC, MPN, Manufacturer, anything that is not a \
@@ -40,7 +40,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 async fn handle_set_footprint_field(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let reference = match require_str(args, "reference") {

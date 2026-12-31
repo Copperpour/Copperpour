@@ -40,7 +40,7 @@ struct AlignmentPair {
     alignment: Alignment,
 }
 
-pub(super) fn definition<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn definition() -> ToolDef {
     let pin = json!({
         "type": "object",
         "properties": {

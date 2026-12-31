@@ -197,7 +197,7 @@ async fn edited_board_and_bom_flags_change_the_plan() {
         .into_iter()
         .find(|tool| tool.name == "edit_schematic_component")
         .unwrap();
-    let context = std::sync::Arc::new(crate::tools::ToolContext::<crate::tools::Standalone>::new(
+    let context = std::sync::Arc::new(crate::tools::ToolContext::new(
         crate::tools::ServerConfig::default(),
         std::sync::Arc::new(crate::router::ToolRouter::empty()),
     ));
@@ -349,7 +349,7 @@ async fn an_edited_position_file_flag_changes_the_plan() {
         .into_iter()
         .find(|tool| tool.name == "edit_schematic_component")
         .unwrap();
-    let context = std::sync::Arc::new(crate::tools::ToolContext::<crate::tools::Standalone>::new(
+    let context = std::sync::Arc::new(crate::tools::ToolContext::new(
         crate::tools::ServerConfig::default(),
         std::sync::Arc::new(crate::router::ToolRouter::empty()),
     ));

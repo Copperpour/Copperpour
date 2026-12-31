@@ -33,7 +33,7 @@ use topology::{length, mandatory_stubs};
 const MAX_MOVABLE: usize = 24;
 const MAX_TRIALS: usize = 64;
 
-pub(super) fn definition<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn definition() -> ToolDef {
     let id = symbol_id_schema();
     let uuid_list = json!({ "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } });
     tool!(
@@ -278,7 +278,7 @@ fn stale_item(uuid: &str, field: &str) -> CallToolResult {
 
 async fn handle_preview_block_placement(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "schematic")?;
     let request = match Request::parse(args) {

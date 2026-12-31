@@ -17,7 +17,7 @@ use copperpour_ipc::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "set_placed_footprint_models",
         "Inspect, append, replace, or remove one exact 3D-model entry on a placed footprint. \
@@ -86,7 +86,7 @@ enum LiveResult {
 
 async fn handle_set_placed_footprint_models(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let reference = match require_str(args, "reference") {
@@ -451,7 +451,7 @@ mod tests {
 
     #[test]
     fn rotation_degrees_schema_clarifies_opposite_dialog_sign() {
-        let def = tool::<crate::tools::Standalone>();
+        let def = tool();
         let desc = def.input_schema["properties"]["model"]["properties"]["rotation_degrees"]
             ["description"]
             .as_str()

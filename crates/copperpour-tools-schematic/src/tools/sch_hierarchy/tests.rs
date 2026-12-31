@@ -20,10 +20,7 @@ fn test_ctx() -> ToolContext {
         auto_load_toolsets: false,
         eager_toolsets: false,
     };
-    ToolContext::<crate::tools::Standalone>::new(
-        config,
-        Arc::new(crate::router::ToolRouter::empty()),
-    )
+    ToolContext::new(config, Arc::new(crate::router::ToolRouter::empty()))
 }
 
 fn blank_schematic(dir: &Path, name: &str) -> PathBuf {
@@ -190,12 +187,7 @@ fn root_records_go_into_a_crlf_root_as_crlf() {
 
 use copperpour_tool_api::test_support::result_json;
 
-async fn sheet_at(
-    tmp: &TempDir,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-    x: f64,
-    y: f64,
-) -> PathBuf {
+async fn sheet_at(tmp: &TempDir, ctx: &ToolContext, x: f64, y: f64) -> PathBuf {
     let root = blank_schematic(tmp.path(), "root.kicad_sch");
     let args = json!({
         "schematic": root.display().to_string(),
@@ -1442,10 +1434,7 @@ async fn add_sheet_pin_rejects_duplicate_name() {
 // and y = 100 (bottom).
 
 /// A sheet with the default box, plus the paths to work on it.
-async fn sheet_for_pins(
-    tmp: &TempDir,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> PathBuf {
+async fn sheet_for_pins(tmp: &TempDir, ctx: &ToolContext) -> PathBuf {
     let root = blank_schematic(tmp.path(), "root.kicad_sch");
     handle_add_hierarchical_sheet(
             &json!({ "schematic": root.display().to_string(), "sheet_file": "a.kicad_sch", "sheet_name": "A" }),

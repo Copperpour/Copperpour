@@ -23,7 +23,7 @@ use std::path::Path;
 // Advisory drawing distance only. This says nothing about PCB placement.
 const NEARBY_MM: f64 = 25.4;
 
-pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool_def() -> ToolDef {
     tool!(
         "plan_schematic_split",
         "Read-only. Measure the interface of a block of symbols on one sheet, as if it moved \

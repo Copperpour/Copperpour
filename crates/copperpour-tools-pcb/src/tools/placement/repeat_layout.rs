@@ -68,7 +68,7 @@ use std::path::Path;
 
 const OPERATION: &str = "repeat_layout";
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "repeat_layout",
         "Place the footprints of every other placement of a sheet as they are placed on one, \
@@ -1630,10 +1630,7 @@ fn apply_live(
     Ok((applied, unconfirmed))
 }
 
-async fn handle_repeat_layout(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_repeat_layout(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let anchor = match require_str(args, "anchor_reference") {
         Ok(anchor) if !anchor.trim().is_empty() => anchor.to_string(),

@@ -22,7 +22,7 @@ const SUPPORTED_ATTRIBUTES: &[&str] = &[
     "allow_soldermask_bridges",
 ];
 
-pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub fn tool() -> ToolDef {
     tool!(
         "set_footprint_metadata",
         "Atomically replace a footprint's description, tags, supported attributes, Value text, \
@@ -113,9 +113,9 @@ struct PreparedMutation {
 /// as unspecified.
 const TYPE_ATTRIBUTES: &[&str] = &["smd", "through_hole"];
 
-async fn handle_set_footprint_metadata<F: crate::tools::ContextFlavor>(
+async fn handle_set_footprint_metadata(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let Some(path) = args["footprint_path"]
         .as_str()
@@ -724,7 +724,7 @@ mod tests {
 
     #[test]
     fn schema_requires_a_path_and_exposes_all_metadata_fields() {
-        let metadata_tool = tool::<crate::tools::Standalone>();
+        let metadata_tool = tool();
         assert_eq!(metadata_tool.name, "set_footprint_metadata");
         assert_eq!(
             metadata_tool.input_schema["required"],
@@ -1385,10 +1385,7 @@ mod tests {
             let error = parse_update(&json!({ "value": value })).unwrap_err();
             assert_eq!(error.field, "value");
         }
-        assert_eq!(
-            tool::<crate::tools::Standalone>().input_schema["properties"]["value"]["type"],
-            "string"
-        );
+        assert_eq!(tool().input_schema["properties"]["value"]["type"], "string");
     }
 
     use solder_margins::without_uuids;

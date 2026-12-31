@@ -602,7 +602,7 @@ fn function_index_ignores_function_examples_in_comments_and_strings() {
     let source = r####"
         // fn comment_only() { args["ghost"] }
         const EXAMPLE: &str = r#"fn string_only() { args["ghost"] }"#;
-        fn real_handler<F: ContextFlavor>() { helper(args); }
+        fn real_handler<F: Send>() { helper(args); }
     "####;
     let sources = vec![(PathBuf::from("fixture.rs"), source.to_string())];
     let functions = all_function_bodies(&sources);

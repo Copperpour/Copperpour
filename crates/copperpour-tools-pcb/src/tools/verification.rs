@@ -29,7 +29,7 @@ use tokio::task;
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "run_drc",
@@ -112,7 +112,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 }
 
 /// The KiCad UI tools, served in the `editor_navigation` toolset.
-pub fn kicad_ui_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn kicad_ui_tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "check_kicad_ui",
@@ -192,7 +192,7 @@ pub fn kicad_ui_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 }
 
 /// `copy_routing_pattern`, served in the `pcb_routing` toolset.
-pub(super) fn copy_routing_pattern_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn copy_routing_pattern_tool() -> ToolDef {
     tool!(
         "copy_routing_pattern",
         "Copy the segments, arcs and vias inside a source region of a board KiCad is not \
@@ -224,7 +224,7 @@ pub(super) fn copy_routing_pattern_tool<F: crate::tools::ContextFlavor>() -> Too
 }
 
 /// The design rule tools, served in the `pcb_rules` toolset.
-pub(super) fn design_rule_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub(super) fn design_rule_tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "set_design_rules",
@@ -368,7 +368,7 @@ pub(super) fn design_rule_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef
 
 async fn handle_run_drc(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     super::drc::serve(ctx, args, super::drc::DrcPresentation::RuleSummary).await
 }
@@ -673,7 +673,7 @@ fn layer_rule(name: &str, constraint: &str, value: f64, layer: &str) -> String {
 
 async fn handle_set_design_rules(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let mut requested = Vec::new();
@@ -813,7 +813,7 @@ fn live_design_rules_json(
 
 async fn handle_get_design_rules(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     use super::board_source::{self, BoardRead, BoardSource};
     use copperpour_ipc::client::ApiStatusError;
@@ -1036,7 +1036,7 @@ fn current_predefined_sizes(project: &Value) -> (Value, Value) {
 
 async fn handle_set_predefined_sizes(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let tracks_arg = match args.get("track_widths") {
@@ -1127,7 +1127,7 @@ async fn handle_set_predefined_sizes(
 
 async fn handle_get_predefined_sizes(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let (project_path, _, project) = match load_sibling_project(&board)? {
@@ -1240,7 +1240,7 @@ where
 
 async fn handle_check_kicad_ui(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let timeout_seconds = match health_timeout_seconds(args) {
         Ok(timeout) => timeout,
@@ -1330,7 +1330,7 @@ fn editor_unavailable(editor: &str, message: String) -> CallToolResult {
 
 async fn handle_launch_kicad_ui(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let wait_ready = args["wait_ready"].as_bool().unwrap_or(true);
     let timeout_secs = args["timeout_seconds"].as_u64().unwrap_or(30);
@@ -1611,7 +1611,7 @@ impl<'a> Looking<'a> {
     /// Every candidate detection chooses among, or the configured endpoint
     /// alone. KiCad binds its socket in its own temporary directory, so an
     /// editor started now can serve a configured endpoint only if it is that.
-    fn for_context(ctx: &'a ToolContext<impl crate::tools::ContextFlavor>) -> Self {
+    fn for_context(ctx: &'a ToolContext) -> Self {
         if ctx.rediscovers_ipc() {
             return Looking {
                 endpoints: Box::new(|| ctx.ipc_candidates()),
@@ -1695,7 +1695,7 @@ impl OpenBoardCall<'_> {
     /// live observation and used by the calls that follow.
     fn found(
         &self,
-        ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+        ctx: &ToolContext,
         seen: &[EndpointSeen],
         launched: bool,
     ) -> Option<CallToolResult> {
@@ -1799,14 +1799,14 @@ impl OpenBoardCall<'_> {
 
 async fn handle_open_board(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     open_board(args, ctx, Looking::for_context(ctx)).await
 }
 
 async fn open_board(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     looking: Looking<'_>,
 ) -> anyhow::Result<CallToolResult> {
     let requested = match require_str(args, "board") {
@@ -1995,7 +1995,7 @@ async fn open_board(
 
 async fn handle_copy_routing_pattern(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     // All six are schema-required and each defaulted to 0.0. Omitting them all
@@ -2308,7 +2308,7 @@ pub(crate) fn commit_routing_copy(
 
 async fn handle_set_layer_constraints(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let layer = match require_str(args, "layer") {
@@ -2419,7 +2419,7 @@ async fn handle_set_layer_constraints(
 
 async fn handle_check_clearance(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let source_selector = match super::board_source::BoardSource::from_args(args) {
@@ -4045,7 +4045,7 @@ mod tests {
     /// not claim clearance again; this pins the wording, not just the code.
     #[test]
     fn check_clearance_schema_and_description_name_both_measurements() {
-        let tool = tools::<crate::tools::Standalone>()
+        let tool = tools()
             .into_iter()
             .find(|tool| tool.name == "check_clearance")
             .expect("check_clearance is registered");
@@ -4579,11 +4579,7 @@ mod open_board_tests {
                 .unwrap_or(0)
         }
 
-        async fn open(
-            &self,
-            ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-            arguments: Value,
-        ) -> (bool, String) {
+        async fn open(&self, ctx: &ToolContext, arguments: Value) -> (bool, String) {
             let mut args = json!({ "board": self.board });
             args.as_object_mut()
                 .unwrap()
@@ -4607,7 +4603,7 @@ mod open_board_tests {
 
         async fn open_with(
             &self,
-            ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+            ctx: &ToolContext,
             addresses: Vec<String>,
             arguments: Value,
         ) -> (bool, String) {
@@ -4619,7 +4615,7 @@ mod open_board_tests {
         /// `endpoints`.
         async fn open_looking(
             &self,
-            ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+            ctx: &ToolContext,
             endpoints: impl Fn() -> Vec<String> + Send + Sync + 'static,
             arguments: Value,
         ) -> (bool, String) {
@@ -5264,7 +5260,7 @@ mod open_board_tests {
             format!("ipc://{}", default.display()).replacen("/kicad/", "//kicad/", 1)
         };
         let configured = |address: &str| {
-            ToolContext::<crate::tools::Standalone>::new(
+            ToolContext::new(
                 ServerConfig {
                     ipc_address: address.to_string(),
                     ..ServerConfig::default()
@@ -5335,7 +5331,7 @@ mod open_board_tests {
         }
     }
 
-    fn selected(ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> Option<String> {
+    fn selected(ctx: &ToolContext) -> Option<String> {
         ctx.selected_ipc_endpoint.lock().unwrap().clone()
     }
 
@@ -5394,10 +5390,7 @@ mod open_board_tests {
             error: None,
         };
         let seen = [holder("ipc:///k/api.sock"), holder("ipc:///k/api-42.sock")];
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig::default(),
-            Arc::new(ToolRouter::empty()),
-        );
+        let ctx = ToolContext::new(ServerConfig::default(), Arc::new(ToolRouter::empty()));
         ctx.enable_ipc_rediscovery();
         let answer = call(board, "/boards/a.kicad_pcb")
             .found(&ctx, &seen, true)

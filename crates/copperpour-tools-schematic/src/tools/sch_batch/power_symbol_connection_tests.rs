@@ -17,7 +17,7 @@ async fn a_pin_under_a_power_symbol_is_connected() {
     f.write_all(SCH.as_bytes()).unwrap();
     f.flush().unwrap();
 
-    let ctx = ToolContext::<crate::tools::Standalone>::new(
+    let ctx = ToolContext::new(
         ServerConfig::default(),
         Arc::new(crate::router::ToolRouter::empty()),
     );

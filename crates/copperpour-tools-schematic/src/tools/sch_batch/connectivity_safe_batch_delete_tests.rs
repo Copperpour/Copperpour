@@ -234,7 +234,7 @@ async fn served_reference_only_uuids_refuse_with_the_hint() {
 
 #[test]
 fn batch_delete_description_names_both_selection_arguments() {
-    let tool = tools::<crate::tools::Standalone>()
+    let tool = tools()
         .into_iter()
         .find(|tool| tool.name == "batch_delete")
         .unwrap();

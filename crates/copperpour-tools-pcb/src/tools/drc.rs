@@ -274,7 +274,7 @@ impl DrcSourceEvidence {
     pub(crate) fn provenance(
         &self,
         body: &mut Value,
-        ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+        ctx: &ToolContext,
         board: &Path,
         snapshot: &[u8],
         parity_checked: bool,
@@ -667,7 +667,7 @@ fn drc_rules_filter(args: &Value) -> Result<Option<BTreeSet<String>>, CallToolRe
 /// Shared execution, reporting and recovery. The wrappers only select how
 /// to present findings; that choice does not affect what KiCad checks.
 pub(crate) async fn serve(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     args: &Value,
     presentation: DrcPresentation,
 ) -> anyhow::Result<CallToolResult> {
@@ -901,7 +901,7 @@ pub(crate) fn request_refill_and_wait(
 
 /// Request a live refill without saving or switching to another board.
 pub(crate) async fn refill(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board: &Path,
 ) -> anyhow::Result<Result<(), CallToolResult>> {
     let path = board.to_path_buf();
@@ -943,7 +943,7 @@ pub(super) fn bool_option(args: &Value, field: &str) -> Result<bool, CallToolRes
 
 /// The kicad-cli check. `excluded_only` as in [`cli::run_drc_with`].
 pub(crate) async fn run_check(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board: &Path,
     args: &Value,
     excluded_only: bool,

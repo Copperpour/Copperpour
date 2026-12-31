@@ -120,7 +120,7 @@ const LISTED_FAULTS: usize = 20;
 /// How far a point of a place given in `remove` may lie from the item's own.
 const PLACE_TOLERANCE_NM: i64 = 1_000;
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     let mut track = serde_json::Map::new();
     track.insert("start".to_string(), point_schema());
     track.insert("end".to_string(), point_schema());
@@ -2455,10 +2455,7 @@ fn described_net<'a>(description: &str, nets: &'a BTreeSet<String>) -> Option<&'
 
 // ─── The handler ──────────────────────────────────────────────────────────────
 
-async fn handle_apply_copper(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_apply_copper(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let dry_run = match &args["dry_run"] {
         Value::Null => true,

@@ -82,7 +82,7 @@ pub(crate) fn sends_open_polygon(item: &prost_types::Any) -> bool {
         .is_ok_and(|footprint| copperpour_ipc::builders::footprint_sends_open_polygon(&footprint))
 }
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "update_footprints_from_library",
         "Plan or atomically apply KiCad's Update Footprints from Library operation to placed \
@@ -156,7 +156,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 pub(crate) async fn handle_update_footprints_from_library(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> Result<CallToolResult> {
     let board_path = crate::tools::get_path(args, "board")?;
     let refused = |result| refused_refresh(result, &board_path, "unresolved", 1);

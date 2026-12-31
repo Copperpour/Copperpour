@@ -643,7 +643,7 @@ pub(super) fn parse_saved_sheet(path: &Path, source: &str) -> Result<SexpNode, C
 
 pub(super) async fn handle_compare_schematic_layout(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "schematic")?;
     let baseline = if args["baseline"].is_null() {

@@ -12,7 +12,7 @@ use crate::tools::{
 };
 use serde_json::json;
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "set_pad_net",
         "Assign a net to a pad of a placed footprint, or clear it with net_name \"\", via KiCAD \
@@ -39,7 +39,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 async fn handle_set_pad_net(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let reference = match require_str(args, "reference") {

@@ -1,4 +1,4 @@
-use super::{ToolRouter, registry};
+use super::registry;
 use crate::mcp::protocol::{CallToolResult, McpToolDescription};
 use crate::tools::{BoundedList, ToolContext, invalid_arg, opt_bool, require_str, response_limit};
 use copperpour_tool_api::router::startup::ToolAccess;
@@ -71,7 +71,7 @@ pub(super) async fn handle_find_tools(args: &Value, ctx: &ToolContext) -> CallTo
 
 /// `find_tools` for MCP `2026-07-28`: how the caller can reach each match,
 /// from the check that dispatch applies.
-pub(super) fn handle_modern(args: &Value, access: &ToolAccess<ToolRouter>) -> CallToolResult {
+pub(super) fn handle_modern(args: &Value, access: &ToolAccess) -> CallToolResult {
     search(args, |_, tool, include_schema| {
         let listed = access.listed(tool);
         let call_tool = access.call_tool_refusal(tool).is_none();

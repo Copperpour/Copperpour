@@ -41,7 +41,7 @@ struct Directive<'a> {
     uuid: Option<&'a str>,
 }
 
-pub(super) fn definition<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn definition() -> ToolDef {
     tool!(
         "find_pin_contacts",
         "Report coincident visible pins on distinct symbols and short, branch-free \

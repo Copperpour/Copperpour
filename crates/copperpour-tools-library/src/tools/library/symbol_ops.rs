@@ -1670,9 +1670,9 @@ impl BuiltUnit {
     }
 }
 
-pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
+pub async fn handle_create_symbol(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let lib_path = get_path(args, "library_path")?;
     // Schema-required. Defaulting them appended `(symbol "Symbol" …)` with
@@ -2127,9 +2127,9 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
     ))
 }
 
-pub async fn handle_delete_symbol<F: crate::tools::ContextFlavor>(
+pub async fn handle_delete_symbol(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let lib_path = get_path(args, "library_path")?;
     let symbol_name = match require_str(args, "symbol_name") {

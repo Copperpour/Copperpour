@@ -472,7 +472,7 @@ fn bounded_parse_error(error: &copperpour_sexp::SexpError) -> String {
 /// save (#192), and that is exactly what `add_zone` used to do unconditionally.
 pub(crate) async fn add_zone_impl(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let net_name = match require_str(args, "net_name") {
@@ -738,7 +738,7 @@ pub(crate) async fn add_zone_impl(
 
 pub(super) async fn handle_add_zone(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     add_zone_impl(args, ctx).await
 }

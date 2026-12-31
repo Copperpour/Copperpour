@@ -1019,7 +1019,7 @@ pub(super) fn power_stub_blocked(operation: &str, reasons: Vec<String>) -> CallT
 
 pub async fn handle_add_power_symbol(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let power_net = match require_str(args, "power_net") {
@@ -1625,7 +1625,7 @@ pub(super) fn power_wires_refusal(
 
 pub(crate) async fn handle_batch_add_power_symbol(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     use copperpour_sexp::geometry::{point_on_segment, points_coincident};
     let sch_path = get_path(args, "schematic")?;

@@ -197,7 +197,7 @@ fn uncertain_placement(placed: &copperpour_ipc::IpcFootprint, reason: &str) -> C
 
 pub(super) async fn handle_place_component(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let footprint = match require_str(args, "footprint") {
@@ -427,7 +427,7 @@ fn require_reference(args: &serde_json::Value) -> Result<String, CallToolResult>
 
 pub(super) async fn handle_move_component(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let reference = match require_reference(args) {
@@ -511,7 +511,7 @@ pub(super) async fn handle_move_component(
 
 pub(super) async fn handle_list_board_footprint_graphics(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let reference = match require_str(args, "reference") {
         Ok(v) => v.to_string(),
@@ -558,7 +558,7 @@ pub(super) async fn handle_list_board_footprint_graphics(
 
 pub(super) async fn handle_edit_board_footprint_graphic(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let reference = match require_str(args, "reference") {
         Ok(v) => v.to_string(),
@@ -645,7 +645,7 @@ pub(super) async fn handle_edit_board_footprint_graphic(
 
 pub(super) async fn handle_rotate_component(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let reference = match require_reference(args) {
@@ -795,7 +795,7 @@ fn parse_component_placements(
 
 pub(super) async fn handle_set_component_placements(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let placements = match parse_component_placements(args) {
@@ -880,7 +880,7 @@ pub(super) const FLIP_ITEMS_MIN_KICAD_VERSION: &str = "10.0.6";
 
 pub(super) async fn handle_flip_component(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let reference = match require_str(args, "reference") {
@@ -1099,7 +1099,7 @@ pub(super) fn flip_outcome_result(outcome: copperpour_ipc::IpcFlipOutcome) -> Ca
 
 pub(super) async fn handle_delete_component(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let reference = match require_reference(args) {
         Ok(v) => v,
@@ -1201,7 +1201,7 @@ fn delete_failure_result(reference: &str, failure: copperpour_ipc::IpcFailure) -
 
 pub(super) async fn handle_place_array(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let footprint = match require_str(args, "footprint") {
@@ -1377,7 +1377,7 @@ pub(super) async fn handle_place_array(
 
 pub(super) async fn handle_align_components(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let refs = match args["references"].as_array() {
@@ -1519,7 +1519,7 @@ pub(super) async fn handle_align_components(
 
 pub(super) async fn handle_duplicate_component(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let reference = match require_reference(args) {

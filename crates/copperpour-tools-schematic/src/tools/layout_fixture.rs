@@ -55,11 +55,7 @@ impl Sheet {
     }
 }
 
-pub async fn rpc(
-    handler: &McpHandler<impl crate::tools::ContextFlavor>,
-    name: &str,
-    arguments: Value,
-) -> (bool, Value) {
+pub async fn rpc(handler: &McpHandler, name: &str, arguments: Value) -> (bool, Value) {
     let response = handler
         .handle_message(json!({
             "jsonrpc": "2.0", "id": 775, "method": "tools/call",
@@ -77,7 +73,7 @@ pub async fn rpc(
 }
 
 pub async fn call(
-    handler: &McpHandler<impl crate::tools::ContextFlavor>,
+    handler: &McpHandler,
     sheet: &Sheet,
     name: &str,
     mut args: Value,
@@ -86,12 +82,7 @@ pub async fn call(
     rpc(handler, name, args).await
 }
 
-pub async fn ok(
-    handler: &McpHandler<impl crate::tools::ContextFlavor>,
-    sheet: &Sheet,
-    name: &str,
-    args: Value,
-) -> Value {
+pub async fn ok(handler: &McpHandler, sheet: &Sheet, name: &str, args: Value) -> Value {
     let (error, body) = call(handler, sheet, name, args).await;
     assert!(!error, "{name}: {body}");
     body
@@ -134,11 +125,7 @@ pub fn sibling(current: &Sheet, previous: &Sheet) -> PathBuf {
     backup
 }
 
-pub async fn compare_backup(
-    handler: &McpHandler<impl crate::tools::ContextFlavor>,
-    current: &Sheet,
-    backup: &Path,
-) -> Value {
+pub async fn compare_backup(handler: &McpHandler, current: &Sheet, backup: &Path) -> Value {
     let files = current.files();
     let args = json!({"baseline": backup});
     let result = ok(handler, current, TOOL, args.clone()).await;

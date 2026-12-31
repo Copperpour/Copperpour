@@ -51,7 +51,7 @@ pub(super) fn format_gr_text(
 
 pub(super) async fn handle_add_board_text(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let text = match require_str(args, "text") {

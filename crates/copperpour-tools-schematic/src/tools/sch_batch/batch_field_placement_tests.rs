@@ -297,11 +297,11 @@ async fn batch_field_placements_refuse_overlapping_assignments_without_losing_fi
 
 #[tokio::test]
 async fn batch_field_placements_and_single_tool_share_schemas_and_saved_results() {
-    let batch_definition = tools::<crate::tools::Standalone>()
+    let batch_definition = tools()
         .into_iter()
         .find(|t| t.name == "batch_edit_schematic_components")
         .unwrap();
-    let single = crate::tools::sch_components::tools::<crate::tools::Standalone>()
+    let single = crate::tools::sch_components::tools()
         .into_iter()
         .find(|t| t.name == "edit_schematic_component")
         .unwrap();
@@ -639,7 +639,7 @@ async fn batch_field_placements_malformed_source_refuses_all_planned_siblings() 
         vec![SexpEdit::replace(at, at_end, "(at bad 20 90)".to_owned())],
     );
     std::fs::write(&path, &broken).unwrap();
-    let ctx = crate::tools::ToolContext::<crate::tools::Standalone>::new(
+    let ctx = crate::tools::ToolContext::new(
         ServerConfig::default(),
         std::sync::Arc::new(crate::router::ToolRouter::empty()),
     );
@@ -696,7 +696,7 @@ async fn batch_field_placements_refuse_a_bad_prospective_write_before_any_entry_
     BATCH_PLACEMENT_PROSPECTIVE_FAULT.with(|fault| {
         *fault.borrow_mut() = Some(("(at 12.5 34.5 90)".into(), "(at 99 34.5 90)".into()))
     });
-    let ctx = crate::tools::ToolContext::<crate::tools::Standalone>::new(
+    let ctx = crate::tools::ToolContext::new(
         ServerConfig::default(),
         std::sync::Arc::new(crate::router::ToolRouter::empty()),
     );
@@ -782,7 +782,7 @@ async fn batch_field_placements_uncertain_readback_names_the_entries_already_wri
         *fault.borrow_mut() = Some(("(at 12.5 34.5 90)".into(), "(at 99 34.5 90)".into()))
     });
     // Direct call keeps the existing thread-local fault on this test's thread.
-    let ctx = crate::tools::ToolContext::<crate::tools::Standalone>::new(
+    let ctx = crate::tools::ToolContext::new(
         ServerConfig::default(),
         std::sync::Arc::new(crate::router::ToolRouter::empty()),
     );

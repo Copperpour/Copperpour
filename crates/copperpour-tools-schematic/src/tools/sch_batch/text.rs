@@ -159,7 +159,7 @@ pub(super) fn schematic_text_justify(value: &str) -> Result<String, String> {
 
 pub(super) async fn handle_add_schematic_text(
     args: &serde_json::Value,
-    _ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let text = match require_str(args, "text") {

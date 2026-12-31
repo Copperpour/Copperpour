@@ -72,7 +72,7 @@ pub const ERC_CHECKS: &[&str] = &[
 /// each pin conflict's severity (`eeschema/erc/erc_settings.cpp:277-296`).
 const SEVERITIES: &[&str] = &["error", "warning", "ignore"];
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "set_erc_severity",
         "Set the severity of ERC checks in the project file: `severities` maps a check, by \
@@ -104,7 +104,7 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 pub async fn handle_set_erc_severity(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let project = get_path(args, "project")?;
     // KiCad's project lock is found only beside a .kicad_pro, so any other

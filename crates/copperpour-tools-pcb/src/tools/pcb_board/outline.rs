@@ -258,7 +258,7 @@ fn outline_not_replaceable(kinds: &str) -> CallToolResult {
 
 pub(super) async fn handle_set_board_size(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let width = match require_f64(args, "width") {
@@ -371,7 +371,7 @@ pub(super) async fn handle_set_board_size(
 
 pub(super) async fn handle_add_board_outline(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let x1 = match require_f64(args, "x1") {

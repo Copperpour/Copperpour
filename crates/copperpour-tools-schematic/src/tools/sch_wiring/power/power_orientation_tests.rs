@@ -681,7 +681,7 @@ async fn single_stub_lengths_reject_invalid_values_without_writing() {
 
 async fn assert_power_length_refused(tool: &str, mut args: Value, reason: &str) {
     let handler = handler().await;
-    let ctx = ToolContext::<crate::tools::Standalone>::new(
+    let ctx = ToolContext::new(
         crate::tools::ServerConfig::default(),
         std::sync::Arc::new(crate::router::ToolRouter::empty()),
     );

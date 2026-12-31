@@ -17,7 +17,7 @@
 
 use crate::tools::ToolDef;
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     let mut tools = vec![
         super::pcb_copper_apply::tool(),
         super::pcb_via_positions::tool(),

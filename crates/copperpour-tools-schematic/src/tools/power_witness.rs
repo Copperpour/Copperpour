@@ -43,12 +43,7 @@ impl Witness {
         files
     }
 
-    pub async fn call(
-        &self,
-        handler: &McpHandler<impl crate::tools::ContextFlavor>,
-        tool: &str,
-        mut args: Value,
-    ) -> (bool, Value) {
+    pub async fn call(&self, handler: &McpHandler, tool: &str, mut args: Value) -> (bool, Value) {
         args["schematic"] = json!(self.path);
         let reply = handler
             .handle_message(json!({
@@ -66,12 +61,7 @@ impl Witness {
         )
     }
 
-    pub async fn ok(
-        &self,
-        handler: &McpHandler<impl crate::tools::ContextFlavor>,
-        tool: &str,
-        args: Value,
-    ) -> Value {
+    pub async fn ok(&self, handler: &McpHandler, tool: &str, args: Value) -> Value {
         let (error, body) = self.call(handler, tool, args).await;
         assert!(!error, "{tool}: {body}");
         body

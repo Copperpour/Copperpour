@@ -192,7 +192,7 @@ fn shapes_schema() -> Value {
     })
 }
 
-pub(super) fn add_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn add_tool() -> ToolDef {
     tool!(
         "add_schematic_shapes",
         "Add graphic lines, polylines, rectangles and circles to a sheet, all in one write; they \
@@ -222,7 +222,7 @@ pub(super) fn add_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     )
 }
 
-pub(super) fn list_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn list_tool() -> ToolDef {
     tool!(
         "list_schematic_shapes",
         "List a sheet's graphic shapes: lines, polylines, rectangles, circles, arcs and Bezier \
@@ -1037,7 +1037,7 @@ fn added_only(before: &Sheet, after: &Sheet, added: &[(String, String)]) -> Resu
 
 async fn handle_add_schematic_shapes(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let schematic = get_path(args, "schematic")?;
     let Some(requested) = args["shapes"].as_array() else {
@@ -1125,7 +1125,7 @@ async fn handle_add_schematic_shapes(
 
 async fn handle_list_schematic_shapes(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let schematic = get_path(args, "schematic")?;
     let sheet = match read_sheet(&schematic)? {
@@ -1720,7 +1720,7 @@ mod tests {
     async fn one_bad_shape_writes_none() {
         let (_dir, path) = sheet_with(&fixture(TEXTS));
         let good = requests()[0].1.clone();
-        let context = ToolContext::<crate::tools::Standalone>::new(
+        let context = ToolContext::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );

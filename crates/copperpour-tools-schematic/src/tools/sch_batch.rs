@@ -108,7 +108,14 @@ use text::{schematic_text_font, schematic_text_justify, text_landed};
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+/// The toolset of a host without a parts catalog.
+pub fn tools() -> Vec<ToolDef> {
+    tools_for_host(false)
+}
+
+/// The toolset, offering `lcsc_id` when the host's services read a parts catalog.
+pub fn tools_for_host(has_lcsc_catalog: bool) -> Vec<ToolDef> {
+    let placement_schema = |schema| super::placement_schema(has_lcsc_catalog, schema);
     vec![
         super::sch_cleanup::apply::definition(),
         tool!(
@@ -285,7 +292,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              repeat. An entry whose fields object holds a reserved \
              name or a non-string value is refused too; valid entries can still be placed. \
              If every entry is refused as an invalid argument, the call returns invalid_argument.",
-            super::placement_schema::<F>(json!({
+            placement_schema(json!({
                 "type": "object",
                 "properties": {
                     "verbose": { "type": "boolean", "description": "Return the full saved readback per part (fields, field placements, instance paths, units) instead of the compact entry. Default false." },
@@ -549,7 +556,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 }
 
 /// Read-only layout and connection checks, served in the `sch_analysis` toolset.
-pub(super) fn layout_check_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub(super) fn layout_check_tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "get_schematic_layout",
