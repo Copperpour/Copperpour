@@ -1844,6 +1844,8 @@ A native DSN's names for them are matched to the pads by position; two pads of o
 Route a DSN through the local Freerouting JAR selected as in `check_freerouting` or pinned by `jar_path`.
 Its native headless MCP server creates a new SES without cloud upload or replacement.
 If `overall_timeout_seconds` is reached before the job ends, the SES is the last board taken from the running job, with `success: false` and `final_state` `OVERALL_TIMEOUT`; with none taken, the call returns `plan_blocked` and no SES.
+That timeout response includes `open_nets` computed from the DSN and the SES, with the total `count` and up to `limit` names in `nets` (default 200, 0 for counts only).
+Nets the two files cannot settle, including nets joined only through copper zones because neither file holds zone fills, are reported apart in `open_nets.undecided` with a `reason`, and nets in skipped classes appear in neither list.
 The owned unauthenticated service is loopback-only, on ports that were free when picked for each launch, so another running Freerouting does not block it; its child is reaped on every exit path.
 A missing Java executable or a confirmed older release returns `plan_blocked`.
 A DSN without read permission returns `file_not_found`, and a `ses_output_path` whose folder cannot be created or written to (permission, read-only file system, or a file in its place) `invalid_argument`, both before Freerouting starts.

@@ -15,6 +15,9 @@ use specctra::structure as dsn;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufReader, Cursor};
 
+mod open_nets;
+pub use open_nets::{OpenNets, open_nets};
+
 impl RoutingSnapshot {
     pub fn adopt_native(&self, native_dsn: String) -> Result<ExportBundle> {
         let identity = self.identity()?;

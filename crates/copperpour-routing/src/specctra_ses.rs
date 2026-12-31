@@ -1361,7 +1361,7 @@ fn dsn_point(x_mm: f64, y_mm: f64) -> (f64, f64) {
     point_text((mm_to_nm(x_mm), mm_to_nm(y_mm)))
 }
 
-fn parse_resolution(node: &SexpNode) -> Result<f64> {
+pub(crate) fn parse_resolution(node: &SexpNode) -> Result<f64> {
     require_direct_shape(node, 2, &[])?;
     if atom(node, 1, "resolution unit")? != "um" {
         bail!("only SES resolution unit 'um' is supported");
@@ -1628,7 +1628,7 @@ fn polygon_edges(poly: &[(f64, f64)]) -> impl Iterator<Item = ((f64, f64), (f64,
     })
 }
 
-fn point_in_or_on_polygon(p: (f64, f64), poly: &[(f64, f64)]) -> bool {
+pub(crate) fn point_in_or_on_polygon(p: (f64, f64), poly: &[(f64, f64)]) -> bool {
     let mut inside = false;
     for (a, b) in polygon_edges(poly) {
         if point_segment_distance(p, a, b) <= 1e-9 {

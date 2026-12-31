@@ -55,6 +55,7 @@ pub use board::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use native::adopt_native_dsn;
+pub use native::{OpenNets, open_nets};
 
 use board::{
     board_zones_and_rule_areas, copper_layers, footprints, locked_routing, power_layers,
