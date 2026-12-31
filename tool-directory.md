@@ -2495,6 +2495,7 @@ The whole evidence is written beside the CPL (`placement_orientation.evidence_pa
 For a package exported from the saved board, a missing board file returns `file_not_found`; for any package, an `output_dir` that is or lies under a file, or holds a file named `gerbers`, returns `invalid_argument`, before anything is exported.
 Assembly, the default, needs `schematic`: without it the call returns `invalid_argument`, and a missing schematic or CPL correction policy file returns `file_not_found`, also before anything is exported.
 An incomplete package returns `handler_error` naming the failed steps, with the files written and the warnings to resolve.
+Files already in `output_dir` or its `gerbers` folder that the run did not write stay there, and a warning gives their number and names up to 20.
 `fab_house` matches in any case; one without a profile of its own gets the generic profile, with assembly files in KiCad's native format, and a package's `summary` says so.
 
 #### `validate_for_manufacturing`

@@ -897,12 +897,18 @@ mod tests {
 
         // The same folder exported again without a hand-fitted part loses
         // the earlier list, so nobody buys from a stale one.
+        for entry in std::fs::read_dir(path.parent().unwrap()).unwrap() {
+            let file = std::fs::File::open(entry.unwrap().path()).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH).unwrap();
+        }
         let (text, output) = served_package(dir.path(), "midpoints").await;
         let body: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(body["complete"], true, "{body:#}");
         assert!(!text.contains("bom_hand_fitted"), "{text}");
         assert!(!path.exists());
         assert!(output.join("BOM-midpoints.csv").exists());
+        // It wrote the other files again, so none is an old one (#2052).
+        assert!(!text.contains("did not write"), "{text}");
     }
 
     /// #681: a hand-fitted list that cannot be written leaves a warning and
