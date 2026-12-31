@@ -1116,3 +1116,33 @@ async fn live_routing_delete_and_restore() {
     assert_eq!(left["deleted_uuids"], deleted["kept_locked"], "{left}");
     assert_eq!(left["locked_deleted_count"], 1, "{left}");
 }
+
+#[tokio::test]
+async fn vias_a_stitching_area_generated_are_not_deleted() {
+    Scene::keeps_generated_vias(TOOL, json!({})).await;
+}
+
+/// `unlocked_only` sorts what is left once the generated vias are out: an
+/// unlocked one is not deleted, and a locked one is not listed as kept.
+#[tokio::test]
+async fn unlocked_only_leaves_generated_vias_out() {
+    for selection in [json!({"all": true}), json!({"nets": ["GND", "ROW1"]})] {
+        let mut state = fixture();
+        state.generated = vec![GND_VIA, ROW1_VIA];
+        let scene = Scene::new(state).await;
+        let mut args = selection;
+        args["unlocked_only"] = json!(true);
+        let (_, error, done) = scene.plan_and_apply(TOOL, args).await;
+        assert!(!error, "{done}");
+        assert_eq!(done["generated_vias_left_out"], 2, "{done}");
+        assert_eq!(done["kept_locked_count"], 0, "{done}");
+        assert_eq!(done["changed_count"], 4, "{done}");
+        let items = scene.items();
+        let left: Vec<_> = items.keys().map(String::as_str).collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(
+            left.contains(&GND_VIA) && left.contains(&ROW1_VIA),
+            "{left:?}"
+        );
+    }
+}

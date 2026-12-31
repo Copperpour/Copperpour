@@ -8,7 +8,7 @@
 use super::pcb_copper_apply::is_arc;
 use super::pcb_routing_items::{
     Item, Picked, Refusal, Selected, Selection, blocked, board_snapshot, parse_mode, parse_picked,
-    read_first, read_inside, revision, select, selection_properties, serve, stale,
+    read_first, read_inside, revision, select_ungenerated, selection_properties, serve, stale,
 };
 use super::pcb_via_positions::uncertain;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
@@ -48,8 +48,10 @@ pub(crate) fn tool() -> ToolDef {
          item refuses the request (plan_blocked) unless `include_locked: true` deletes it too or, \
          with `nets` or `all`, `unlocked_only: true` keeps it. A UUID that is not a track, arc or \
          via of the requested kinds refuses it as well; requested nets with no routing \
-         are named. Dry run by default; apply requires its expected_plan_revision, and a board \
-         changed since the dry run is stale_target. The response gives, per net, the deleted \
+         are named. A via a KiCad 11 stitching area generated refuses the request by UUID; by \
+         net or `all` it is left out and counted in `generated_vias_left_out`. Dry run \
+         by default; apply requires its expected_plan_revision, and a board changed since the \
+         dry run is stale_target. The response gives, per net, the deleted \
          copper (track count and length per layer, arc count, via count) and `restore_plan`, \
          the deleted tracks, arcs and vias in `apply_copper`'s argument shape, so a rejected \
          re-route can put them back (without lock state: re-lock with set_routing_lock); `output` \
@@ -398,10 +400,16 @@ fn apply(
         Ok(contents) => contents,
         Err(refusal) => return Ok(refusal),
     };
-    let Selected {
-        items,
-        nets_without_routing,
-    } = match read_first(OPERATION, select(client, document, &request.picked))? {
+    let (
+        Selected {
+            items,
+            nets_without_routing,
+        },
+        generated_vias_left_out,
+    ) = match read_first(
+        OPERATION,
+        select_ungenerated(client, document, &contents, &request.picked),
+    )? {
         Ok(Ok(selected)) => selected,
         Ok(Err(reasons)) => return Ok(blocked(OPERATION, reasons)),
         Err(refusal) => return Ok(refusal),
@@ -465,6 +473,7 @@ fn apply(
             "locked_deleted_count": deleting.values().filter(|item| !item.is_unlocked()).count(),
             "nets": per_net,
             "nets_without_routing": nets_without_routing,
+            "generated_vias_left_out": generated_vias_left_out,
             "not_restorable_count": unrestorable.count,
             "not_restorable_shown": unrestorable.shown,
             "not_restorable_truncated": unrestorable.truncated,
@@ -513,8 +522,13 @@ fn apply(
     let mut delete_attempted = false;
     let committed =
         client.run_commit_recovering_checked_in(document.clone(), "Delete routing", |scoped| {
-            let now = match read_inside(select(scoped, document, &request.picked))? {
-                Ok(selected) => selected.items,
+            let now = match read_inside(select_ungenerated(
+                scoped,
+                document,
+                &contents,
+                &request.picked,
+            ))? {
+                Ok((selected, _)) => selected.items,
                 // The request no longer resolves (a requested UUID is gone):
                 // refused as before the commit, not stale.
                 Err(reasons) => {

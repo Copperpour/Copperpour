@@ -107,25 +107,10 @@ impl OutlinePolygon {
     /// saved board holds one polygon, as KiCad writes only the first
     /// (`pcb_io_kicad_sexpr.cpp:3061-3074`).
     fn from_file(node: &SexpNode) -> Option<Vec<Self>> {
-        use copperpour_ipc::builders::mm_to_nm;
-        use copperpour_sexp::board::ZoneOutlineElement;
-        let nm = |(x, y): (f64, f64)| (mm_to_nm(x), mm_to_nm(y));
-        let mut paths = node.find_all("polygon").into_iter().map(|polygon| {
-            let elements = copperpour_sexp::board::zone_path_elements(polygon.find("pts")?)?;
-            Some(
-                elements
-                    .into_iter()
-                    .map(|element| match element {
-                        ZoneOutlineElement::Point(point) => OutlineNode::Point(nm(point)),
-                        ZoneOutlineElement::Arc { start, mid, end } => OutlineNode::Arc {
-                            start: nm(start),
-                            mid: nm(mid),
-                            end: nm(end),
-                        },
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        });
+        let mut paths = node
+            .find_all("polygon")
+            .into_iter()
+            .map(|polygon| Self::path_from_file(polygon.find("pts")?));
         let Some(outline) = paths.next() else {
             return Some(Vec::new());
         };
@@ -133,6 +118,25 @@ impl OutlinePolygon {
             outline: outline?,
             holes: paths.collect::<Option<_>>()?,
         }])
+    }
+
+    fn path_from_file(pts: &SexpNode) -> Option<Vec<OutlineNode>> {
+        use copperpour_ipc::builders::mm_to_nm;
+        use copperpour_sexp::board::ZoneOutlineElement;
+        let nm = |(x, y): (f64, f64)| (mm_to_nm(x), mm_to_nm(y));
+        Some(
+            copperpour_sexp::board::zone_path_elements(pts)?
+                .into_iter()
+                .map(|element| match element {
+                    ZoneOutlineElement::Point(point) => OutlineNode::Point(nm(point)),
+                    ZoneOutlineElement::Arc { start, mid, end } => OutlineNode::Arc {
+                        start: nm(start),
+                        mid: nm(mid),
+                        end: nm(end),
+                    },
+                })
+                .collect(),
+        )
     }
 }
 
@@ -1197,6 +1201,16 @@ fn zone_json_with_outline(zone: &ZoneRecord) -> Value {
     row
 }
 
+/// The `points` and `polygons` of [`zone_json_with_outline`] for one `(pts …)`.
+pub(super) fn outline_path_json(pts: Option<&SexpNode>) -> (Value, Value) {
+    let outline = pts.and_then(OutlinePolygon::path_from_file);
+    let polygon = outline.map(|outline| OutlinePolygon {
+        outline,
+        holes: Vec::new(),
+    });
+    outline_json(polygon.as_ref().map(std::slice::from_ref))
+}
+
 fn outline_json(outline: Option<&[OutlinePolygon]>) -> (Value, Value) {
     let mm = |(x, y): (i64, i64)| {
         json!({
@@ -1241,7 +1255,7 @@ fn outline_json(outline: Option<&[OutlinePolygon]>) -> (Value, Value) {
     }
 }
 
-fn canonical_board(args: &Value) -> Result<PathBuf, CallToolResult> {
+pub(super) fn canonical_board(args: &Value) -> Result<PathBuf, CallToolResult> {
     let path = get_path(args, "board").map_err(|error| {
         let message = error.to_string();
         CallToolResult::error_kind(

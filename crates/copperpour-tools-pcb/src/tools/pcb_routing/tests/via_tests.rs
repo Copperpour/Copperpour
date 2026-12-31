@@ -419,3 +419,49 @@ async fn move_via_moves_back_a_via_kicad_put_on_another_net() {
     assert_eq!(via.position, Some(copperpour_ipc::builders::vec2(1.0, 2.0)));
     assert_eq!(via.net.unwrap().name, "GND");
 }
+
+/// KiCad 11 lists a generated via like any other; only the board text says
+/// that a stitching area holds it (#1897).
+#[tokio::test]
+async fn a_via_a_stitching_area_generated_is_neither_moved_nor_deleted() {
+    use crate::tools::pcb_board::board_mock::kicad_version;
+    use crate::tools::pcb_routing_items::tests::{STITCHING_AREA, stitching_area};
+    let dir = tempfile::tempdir().unwrap();
+    let board = board_file(&dir);
+    let store = Arc::new(Mutex::new(ItemStore {
+        items: vec![via("v-1", "GND", 1.0, 2.0)],
+        ..Default::default()
+    }));
+    let server = spawn_kicad_holding_items(
+        &board,
+        vec![],
+        store.clone(),
+        |_| {},
+        |command, _| {
+            if command.type_url.ends_with("SaveDocumentToString") {
+                return Some(copperpour_ipc::builders::pack_any(
+                    &kiapi::common::commands::SavedDocumentResponse {
+                        document: None,
+                        contents: format!("(kicad_pcb\n{})", stitching_area(&["v-1"])),
+                    },
+                    "kiapi.common.commands.SavedDocumentResponse",
+                ));
+            }
+            kicad_version(command, 11)
+        },
+    );
+    let ctx = ctx_talking_to(server.address().to_string());
+    let args = json!({ "board": board, "uuid": "v-1", "x": 5.0, "y": 5.0 });
+    for result in [
+        handle_delete_via(&args, &ctx).await.unwrap(),
+        handle_move_via(&args, &ctx).await.unwrap(),
+    ] {
+        assert!(result.is_error);
+        let body = body(&result);
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert!(body.to_string().contains(STITCHING_AREA), "{body}");
+    }
+    let held = store.lock().unwrap();
+    assert_eq!((held.deletes, held.items.len()), (0, 1));
+    assert_eq!(via_of(&held.items[0]).position.unwrap().x_nm, 1_000_000);
+}

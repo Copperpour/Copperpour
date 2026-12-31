@@ -1250,6 +1250,20 @@ pub fn lost_via_teardrops_note(vias: &[String]) -> String {
     )
 }
 
+/// The refusal of a write because the read of `what` before it failed.
+pub(super) fn unread(what: &str, error: &anyhow::Error) -> anyhow::Error {
+    let reason = format!(
+        "cannot read {what}: {}",
+        IpcOutcomeUnknown::format_read_error(error)
+    );
+    // A malformed reply is no expected refusal: it stays reportable.
+    if error.is::<MalformedReply>() {
+        anyhow::Error::new(MalformedReply).context(reason)
+    } else {
+        PreflightRefusal::check_failed(reason).into()
+    }
+}
+
 impl KiCadIpcClient {
     /// Refuse an update with `items` that would erase the teardrop settings of
     /// a via. [`Self::update_items_in`] runs this itself; a caller that writes
@@ -1290,18 +1304,7 @@ impl KiCadIpcClient {
         }
         let text = self
             .save_document_to_string_in(document.clone())
-            .map_err(|error| {
-                let reason = format!(
-                    "cannot read whether the vias have teardrop settings to lose: {}",
-                    IpcOutcomeUnknown::format_read_error(&error)
-                );
-                // A malformed reply is no expected refusal: it stays reportable.
-                if error.is::<MalformedReply>() {
-                    anyhow::Error::new(MalformedReply).context(reason)
-                } else {
-                    PreflightRefusal::check_failed(reason).into()
-                }
-            })?;
+            .map_err(|error| unread("whether the vias have teardrop settings to lose", &error))?;
         vias_losing_teardrops(&text, items)
     }
 }

@@ -1040,3 +1040,8 @@ async fn staged_post_commit_failed_commit_and_restoration_readbacks_are_uncertai
 async fn renetting_a_via_whose_teardrop_settings_would_be_erased_is_refused() {
     Scene::refuses_to_erase_teardrops(TOOL, json!({"net": "VCC"})).await;
 }
+
+#[tokio::test]
+async fn vias_a_stitching_area_generated_are_not_renetted() {
+    Scene::keeps_generated_vias(TOOL, json!({"net": "VCC"})).await;
+}

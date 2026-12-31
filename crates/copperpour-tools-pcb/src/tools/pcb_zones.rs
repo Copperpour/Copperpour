@@ -11,5 +11,6 @@ pub fn tools() -> Vec<ToolDef> {
         super::pcb_zone_stitching::edge_stitching_tool(),
     ];
     tools.extend(super::pcb_board_zones::tools());
+    tools.push(super::pcb_via_stitching_areas::tool());
     tools
 }

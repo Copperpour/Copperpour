@@ -22,9 +22,13 @@ use tracing::{debug, warn};
 
 mod footprint_edit;
 mod footprint_pads;
+mod stitching;
 mod teardrops;
 mod text_edit;
 pub use footprint_pads::FootprintEditTargetError;
+pub use stitching::{
+    generated_vias, refuse_generated_vias, stitching_area_vias, via_stitching_areas,
+};
 pub use teardrops::{
     DIFF_NODES_LIMIT, IpcTeardropApplied, IpcTeardropApplyOutcome, IpcTeardropEdit,
     IpcTeardropRefusal, IpcTeardropSettings, IpcTeardropTarget, IpcTeardropTargetKind,
