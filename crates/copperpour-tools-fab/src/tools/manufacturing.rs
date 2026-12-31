@@ -23,7 +23,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              Gerbers, drill files, BOM (fab-house format), and pick-and-place positions. \
              Targets a specific fab house (JLCPCB, PCBWay, etc.). JLCPCB assembly requires the exact board open in KiCad with IPC enabled; native pad midpoints and board exports use one stable live snapshot, while non-JLCPCB or fabrication-only exports read the saved .kicad_pcb on disk (unsaved KiCad editor changes are excluded). Schematic BOM and sibling .kicad_pro settings always come from saved files on disk; every response reports per-domain provenance (`sources` and `source_evidence`). \
              The JLCPCB placement evidence is written whole beside the CPL, at `placement_orientation.evidence_path`; the response counts its lists and shows the first `limit` applied corrections. \
-             For JLCPCB, a part fitted by hand (footprint attribute exclude_from_pos_files, not DNP) leaves the BOM as it leaves the CPL, and is listed in BOM-hand-fitted-<board>.csv for purchase.",
+             For JLCPCB, a part fitted by hand (footprint attribute exclude_from_pos_files, not DNP) leaves the BOM as it leaves the CPL, and is listed in BOM-hand-fitted-<board>.csv for purchase. \
+             Files already in output_dir or its gerbers folder that this run did not write stay there; `warnings` counts them and names up to 20.",
             json!({
                 "type": "object",
                 "properties": {
@@ -445,6 +446,7 @@ pub(crate) async fn build_package(
     // 1. Export Gerbers
     let gerber_dir = output_dir.join("gerbers");
     tokio::fs::create_dir_all(&gerber_dir).await?;
+    let files_before = files_with_modified_time(&[&output_dir, &gerber_dir])?;
     let gerber_layer_refs = gerber_layers.iter().map(String::as_str).collect::<Vec<_>>();
     let mut board_files = Vec::new();
     match cli::export_gerber(
@@ -662,15 +664,13 @@ pub(crate) async fn build_package(
     // Derive the public file list only from artifacts the CLI boundary already
     // verified as regular and non-empty. A stale or empty directory entry can
     // no longer make an incomplete package look successful (#252).
-    let mut all_files = verified_paths
-        .iter()
-        .map(|path| {
-            path.strip_prefix(&output_dir)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .replace('\\', "/")
-        })
-        .collect::<Vec<_>>();
+    let relative = |path: &PathBuf| {
+        path.strip_prefix(&output_dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    let mut all_files = verified_paths.iter().map(relative).collect::<Vec<_>>();
     all_files.sort();
     all_files.dedup();
 
@@ -689,6 +689,24 @@ pub(crate) async fn build_package(
         .unwrap_or_default();
     let placement_warning_count = placement_warnings.len();
     warnings.extend(placement_warnings);
+
+    // A new modification time shows that this run replaced a file, also one
+    // `files` leaves out or a failed step wrote. Two quick exports can give a
+    // file the same time twice, so a file in `files` never counts (#2052).
+    let not_written = files_before
+        .iter()
+        .filter(|(path, modified)| {
+            !verified_paths.contains(path) && file_modified_time(path) == Some(*modified)
+        })
+        .map(|(path, _)| relative(path))
+        .collect::<Vec<_>>();
+    if !not_written.is_empty() {
+        warnings.push(format!(
+            "Files already in output_dir that this run did not write ({}): {}. They were left in place; do not upload them with this package.",
+            not_written.len(),
+            crate::tools::join_bounded(&not_written, MAX_LISTED_OLD_FILES, String::clone)
+        ));
+    }
 
     let mut summary = format!(
         "{} for {}. {} verified non-empty files. {}",
@@ -853,6 +871,34 @@ async fn split_hand_fitted_bom(
     cli::publish_verified_bytes(hand_bom, split.hand_fitted.as_bytes(), "hand-fitted BOM").await?;
     cli::publish_verified_bytes(bom, split.assembly.as_bytes(), "JLCPCB BOM").await?;
     Ok(Some(split.designators))
+}
+
+/// Files named in the warning about files this run did not write.
+const MAX_LISTED_OLD_FILES: usize = 20;
+
+/// The files directly in `dirs`, by path, with their modification times.
+fn files_with_modified_time(
+    dirs: &[&std::path::Path],
+) -> anyhow::Result<Vec<(PathBuf, std::time::SystemTime)>> {
+    let mut files = Vec::new();
+    for dir in dirs {
+        for entry in std::fs::read_dir(dir).with_context(|| format!("listing {}", dir.display()))? {
+            let path = entry?.path();
+            if let Some(modified) = file_modified_time(&path) {
+                files.push((path, modified));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// When the file at `path` was last modified; `None` when no file is there.
+fn file_modified_time(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    let meta = std::fs::metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)?;
+    meta.modified().ok()
 }
 
 /// The deepest existing entry at or above `dir` when it is not a directory:
@@ -3002,6 +3048,123 @@ mod package_export_option_tests {
             text.starts_with(r#"{"complete":false,"summary":"#),
             "{text}"
         );
+    }
+
+    /// #2052: files an earlier export or the user left in the folder are named
+    /// in a warning and kept; a file this run rewrote is not among them.
+    #[tokio::test]
+    async fn a_reused_output_dir_names_the_files_this_run_did_not_write() {
+        fn relative_files(root: &std::path::Path) -> std::collections::BTreeSet<String> {
+            [root.to_path_buf(), root.join("gerbers")]
+                .iter()
+                .flat_map(|dir| std::fs::read_dir(dir).unwrap())
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.is_file())
+                .map(|path| {
+                    let path = path.strip_prefix(root).unwrap();
+                    path.to_str().unwrap().replace('\\', "/")
+                })
+                .collect()
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("order.kicad_pcb");
+        std::fs::write(
+            &board,
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+            ),
+        )
+        .unwrap();
+        let output = dir.path().join("package");
+        let export = async |cli: PathBuf, output: &std::path::Path, layers: &[&str]| {
+            let ctx = ToolContext::<crate::tools::Standalone>::new(
+                crate::tools::ServerConfig {
+                    kicad_cli: cli.display().to_string(),
+                    ..Default::default()
+                },
+                std::sync::Arc::new(crate::router::ToolRouter::empty()),
+            );
+            let args = json!({ "board": board, "output_dir": output, "gerber_layers": layers,
+                               "include_assembly": false });
+            result_json(
+                &handle_export_manufacturing_package(&args, &ctx)
+                    .await
+                    .unwrap(),
+            )
+        };
+        let warning = |count: usize, names: &str| {
+            json!(format!(
+                "Files already in output_dir that this run did not write ({count}): {names}. \
+                 They were left in place; do not upload them with this package."
+            ))
+        };
+
+        let cli = |drill| board_files_cli(dir.path(), drill);
+        let fresh = export(cli(true), &output, &["F.Cu", "B.Cu"]).await;
+        assert_eq!(fresh["warnings"], json!([]), "{fresh}");
+
+        // The next revision has one Gerber layer less.
+        std::fs::write(output.join("bom.csv"), "old").unwrap();
+        std::fs::create_dir(output.join("photos")).unwrap();
+        std::fs::write(output.join("photos/top.jpg"), "photo").unwrap();
+        let before = relative_files(&output);
+        let again = export(cli(true), &output, &["F.Cu"]).await;
+        assert_eq!(again["complete"], true, "{again}");
+        let written: Vec<String> = serde_json::from_value(again["files"].clone()).unwrap();
+        assert_eq!(written.len(), 2, "one Gerber and one drill file: {again}");
+        let old: Vec<_> = before
+            .iter()
+            .filter(|file| !written.contains(file))
+            .cloned()
+            .collect();
+        assert_eq!(old.len(), 2, "bom.csv and the other Gerber: {old:?}");
+        assert_eq!(
+            again["warnings"],
+            json!([warning(2, &old.join(", "))]),
+            "{again}"
+        );
+        assert_eq!(relative_files(&output), before, "nothing was deleted");
+
+        // A failed drill export leaves the earlier drill file: an old file too.
+        for n in 10..30 {
+            std::fs::write(output.join(format!("a{n}.txt")), "note").unwrap();
+        }
+        let failed = export(cli(false), &output, &["F.Cu"]).await;
+        assert_eq!(
+            failed["error"]["reason"],
+            "the package is incomplete (failed: drill_export): resolve its warnings and export again",
+            "{failed}"
+        );
+        let names: Vec<_> = (10..30).map(|n| format!("a{n}.txt")).collect();
+        assert_eq!(
+            failed["warnings"][1],
+            warning(23, &format!("{} and 3 more", names.join(", "))),
+            "{failed}"
+        );
+
+        // Files written twice with one modification time, as two quick exports
+        // to a drive with a coarse clock do, are still this run's.
+        #[cfg(unix)]
+        {
+            let output = dir.path().join("coarse");
+            let script = format!(
+                "#!/bin/sh\n'{}' \"$@\" || exit 1\n\
+                 for out in \"$5\" \"$6\"; do\n\
+                 if [ -d \"$out\" ]; then touch -t 200001010000 \"$out\"/*; fi\ndone\n",
+                cli(true).display()
+            );
+            let coarse = crate::tools::cli::test_support::write_script(
+                dir.path(),
+                "coarse-clock-cli",
+                &script,
+                "",
+            );
+            for _ in 0..2 {
+                let body = export(coarse.clone(), &output, &["F.Cu"]).await;
+                assert_eq!(body["complete"], true, "{body}");
+                assert_eq!(body["warnings"], json!([]), "{body}");
+            }
+        }
     }
 
     /// #1370: "JLCPCB" gets JLCPCB's profile, and a fab house without a

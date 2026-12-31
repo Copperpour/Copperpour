@@ -107,7 +107,9 @@ or waived, and every check outside the handler's stated scope has named evidence
 ## 3. Export into a fresh destination
 
 Prefer a new, empty output directory for each invocation. This makes stale files
-structurally unable to impersonate output from the current invocation.
+structurally unable to impersonate output from the current invocation. In a
+reused directory, one of `export_manufacturing_package`'s `warnings` names files
+the run did not write. Leave them out of the upload.
 
 For a package attempt:
 
