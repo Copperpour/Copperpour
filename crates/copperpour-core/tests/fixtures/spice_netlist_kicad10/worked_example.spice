@@ -1,0 +1,11 @@
+.title KiCad schematic
+D1 Net-_D1-K_ /LED Yellow LED
+R4 Net-_D1-K_ GND 470
+VBT1 +3V3 Net-_BT1--_ DC 3.3 V cell 
+SW1 __SW1
+R2 /LDR GND LDR 5 mm
+R1 +3V3 /LDR 10k
+MK1 __MK1
+R3 +3V3 /MIC 5.6k
+U1 __U1
+.end

@@ -2644,6 +2644,35 @@ pub async fn export_netlist(
     Ok(())
 }
 
+/// Report the parts a SPICE netlist just written to `output` has without a
+/// model, as `unmodeled_references`. Other formats leave `response` alone.
+///
+/// KiCad writes such a part as its reference and a model name made from it,
+/// with no nets between them: `U1 __U1`.
+pub fn attach_unmodeled_references(
+    response: &mut serde_json::Value,
+    format: &str,
+    output: &Path,
+) -> Result<()> {
+    if netlist_cli_format(format) != Some("spice") {
+        return Ok(());
+    }
+    let netlist = std::fs::read(output).with_context(|| {
+        format!(
+            "kicad-cli reported success but the SPICE netlist {} cannot be read",
+            output.display()
+        )
+    })?;
+    // Lossy, so a value KiCad did not write in UTF-8 cannot fail the export.
+    response["unmodeled_references"] = String::from_utf8_lossy(&netlist)
+        .lines()
+        .filter_map(|line| line.split_once(" __"))
+        .filter(|(reference, model)| reference == model)
+        .map(|(reference, _)| reference)
+        .collect();
+    Ok(())
+}
+
 // ─── PCB Export ──────────────────────────────────────────────────────────────
 
 /// Argument vector for Gerber export. KiCad's plural `gerbers` subcommand

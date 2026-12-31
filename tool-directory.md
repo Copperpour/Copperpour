@@ -845,6 +845,8 @@ A child sheet that KiCad 11 refuses is plotted from the project root and reporte
 
 #### `generate_netlist`
 Generate a KiCAD netlist file from the schematic using kicad-cli.
+For `format: "spice"`, `unmodeled_references` lists the parts KiCad wrote without a simulation model, and is empty when every part has one.
+Copperpour exports the SPICE netlist; running a simulator is left to the caller.
 A child sheet that KiCad 11 refuses is refused naming the project root.
 
 #### `export_netlist_summary`
@@ -1969,6 +1971,7 @@ A child sheet that KiCad 11 refuses is refused naming the project root.
 
 #### `export_netlist`
 Export a netlist: `format: "ipc"` writes the board's IPC-D-356 netlist (`pcb export ipcd356`); `format: "kicad"` exports a KiCad netlist from the root schematic beside the board (reported as `source_schematic`), and is refused when that schematic does not exist.
+For `format: "spice"`, `unmodeled_references` lists the parts KiCad wrote without a simulation model, as in `generate_netlist`.
 An unknown format is refused before kicad-cli runs.
 A child sheet that KiCad 11 refuses is refused naming the project root.
 

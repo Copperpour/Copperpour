@@ -244,6 +244,59 @@ fn subtract_soldermask_clears_the_silkscreen_over_the_pads() {
     assert_eq!(openings.matches("D03*").count(), 4, "{cleared}");
 }
 
+/// KiCad's own SPICE export decides which parts have a model: `sparse`'s R1 is
+/// excluded from simulation, `flattened`'s U1 to U4 are diodes with one, and
+/// `ecc83`'s U1 is a triode of three units.
+#[test]
+#[ignore = "requires kicad-cli; run via e2e workflow"]
+fn a_spice_netlist_lists_the_parts_kicad_wrote_without_a_model() {
+    let kicad_cli = find_kicad_cli().expect("kicad-cli not found — set KICAD_CLI");
+    let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../copperpour-core/tests/fixtures");
+    let dir = tempfile::tempdir().unwrap();
+    let kicad_config = dir.path().join("kicad");
+    std::fs::create_dir(&kicad_config).unwrap();
+    let mut mcp = Mcp::spawn_with_env(
+        &kicad_cli,
+        &[("KICAD_CONFIG_HOME", kicad_config.as_os_str())],
+    );
+    mcp.load("sch_export");
+    mcp.load("pcb_export");
+    for (schematic, expected) in [
+        (
+            "worked_example_kicad10/after/worked_example",
+            vec!["MK1", "SW1", "U1"],
+        ),
+        ("layout_properties_kicad10/base-sim/sparse", vec![]),
+        (
+            "copy_symbol_flatten_kicad10.flattened",
+            vec!["U5", "U6", "U7", "U8"],
+        ),
+        ("ecc83_multiunit", vec!["P1", "P2", "P3", "P4", "U1"]),
+    ] {
+        let schematic = fixtures.join(format!("{schematic}.kicad_sch"));
+        for (tool, input) in [
+            ("generate_netlist", "schematic"),
+            ("export_netlist", "board"),
+        ] {
+            let output = dir.path().join("out.spice");
+            let reply = body(&mcp.tool(
+                tool,
+                json!({ input: schematic, "output": output, "format": "spice" }),
+            ));
+            // KiCad 10 and 11 write the parts in different orders.
+            let mut references: Vec<_> = reply["unmodeled_references"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{tool}: {reply}"))
+                .iter()
+                .map(|reference| reference.as_str().unwrap())
+                .collect();
+            references.sort_unstable();
+            assert_eq!(references, expected, "{tool}: {}", schematic.display());
+        }
+    }
+}
+
 /// Both sheets of the Eagle schematic have to be in the project: DRC compares
 /// the board with the whole schematic, and R2 is on the second sheet.
 #[test]
