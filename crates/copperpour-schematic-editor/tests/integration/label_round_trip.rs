@@ -16,11 +16,10 @@ use copperpour_schematic_editor::sexp::SexpNode;
 use copperpour_schematic_editor::sexp::parser::parse;
 use std::path::{Path, PathBuf};
 
-mod common;
-use common::round_trip;
+use crate::common::round_trip;
 
-const KICAD7: &str = include_str!("fixtures/labels_kicad7.kicad_sch");
-const KICAD9: &str = include_str!("fixtures/labels_kicad9.kicad_sch");
+const KICAD7: &str = include_str!("../fixtures/labels_kicad7.kicad_sch");
+const KICAD9: &str = include_str!("../fixtures/labels_kicad9.kicad_sch");
 
 const LABEL_KINDS: [&str; 3] = ["label", "global_label", "hierarchical_label"];
 

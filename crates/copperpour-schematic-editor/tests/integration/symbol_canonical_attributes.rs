@@ -12,8 +12,7 @@
 //! The fixture is shaped like real eeschema 10 output. Comparisons are scoped to
 //! the symbol block: root-level element ordering is a separate defect.
 
-mod common;
-use common::round_trip;
+use crate::common::round_trip;
 
 const SHEET: &str = r#"(kicad_sch
 	(version 20250114)

@@ -1,0 +1,28 @@
+[package]
+name = "copperpour-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# The exports are tested in crates/copperpour/tests/integration/plugin_ffi.rs.
+[lib]
+name = "copperpour_plugin"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+copperpour = { path = "../copperpour", default-features = false }
+
+[features]
+# Forwards copperpour's integrations; see its Cargo.toml (#210).
+default = ["jlcpcb", "freerouting", "native-bridge", "issue-reporting", "dblib", "update-check"]
+jlcpcb = ["copperpour/jlcpcb"]
+freerouting = ["copperpour/freerouting"]
+native-bridge = ["copperpour/native-bridge"]
+issue-reporting = ["copperpour/issue-reporting"]
+dblib = ["copperpour/dblib"]
+update-check = ["copperpour/update-check"]

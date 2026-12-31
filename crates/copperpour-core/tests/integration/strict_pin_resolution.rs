@@ -3,7 +3,7 @@ use copperpour_core::{mcp::handler::McpHandler, tools::ServerConfig};
 use serde_json::{Value, json};
 use std::path::Path;
 
-const SHEET: &str = include_str!("fixtures/power_on_pin_kicad10.kicad_sch");
+const SHEET: &str = include_str!("../fixtures/power_on_pin_kicad10.kicad_sch");
 
 async fn handler() -> McpHandler {
     McpHandler::new(ServerConfig {
@@ -148,7 +148,7 @@ async fn bus_and_analysis_resolve_a_sheet_local_library_name() {
     let path = dir.path().join("power_on_off_grid_pin.kicad_sch");
     std::fs::write(
         &path,
-        include_str!("fixtures/power_on_off_grid_pin.kicad_sch"),
+        include_str!("../fixtures/power_on_off_grid_pin.kicad_sch"),
     )
     .unwrap();
     // KiCad's stock hv_converter demo: D2 uses lib_name DIODE_5.

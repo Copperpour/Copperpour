@@ -1,7 +1,8 @@
-//! Copperpour — cdylib entry point for KiCAD plugin integration.
+//! The Copperpour server embedded in another process, behind a C ABI.
 //!
-//! When compiled as a cdylib, this crate exposes a C-compatible ABI that
-//! a thin Python action plugin (or KiCAD PCM package) can load.
+//! `crates/copperpour-plugin` links this library as the `copperpour_plugin`
+//! shared library, which a thin Python action plugin (or KiCad PCM package)
+//! can load.
 
 mod config;
 mod ffi;

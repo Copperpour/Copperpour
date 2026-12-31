@@ -6,14 +6,12 @@
 //! capture of `fixtures/extruded_body_kicad11.README.md` is written here and
 //! replayed in `copperpour-core`.
 
-mod mock_kicad;
-
+use crate::mock_kicad::{MockKicad, doc_for, ok_response, reply_with, spawn_mock};
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::{KiCadIpcClient, PreflightRefusal, builders};
 use kiapi::board::types as board;
 use kiapi::common::commands;
 use kiapi::common::types::KiCadObjectType;
-use mock_kicad::{MockKicad, doc_for, ok_response, reply_with, spawn_mock};
 use prost::Message;
 use std::sync::{Arc, Mutex};
 
@@ -28,7 +26,7 @@ const TYPES: [KiCadObjectType; 6] = [
 ];
 
 fn captured() -> Vec<prost_types::Any> {
-    decode_capture(include_bytes!("fixtures/kicad11_only_fields.ipc.bin"))
+    decode_capture(include_bytes!("../fixtures/kicad11_only_fields.ipc.bin"))
 }
 
 fn decode_capture(bytes: &[u8]) -> Vec<prost_types::Any> {
@@ -376,7 +374,7 @@ fn replace_filename(model: &mut board::Footprint3DModel) {
 /// is no data from a newer KiCad.
 #[test]
 fn a_model_with_a_negative_zero_offset_can_be_replaced_or_removed() {
-    let held = decode_capture(include_bytes!("fixtures/negative_zero_model.ipc.bin"));
+    let held = decode_capture(include_bytes!("../fixtures/negative_zero_model.ipc.bin"));
     let r1 = footprint(&held, "R1");
     let definition = board::FootprintInstance::decode(r1.value.as_slice())
         .unwrap()

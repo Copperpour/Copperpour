@@ -234,7 +234,7 @@ fn elliptical_outlines_measure_as_kicad_11_does() {
 /// no answer rather than a smaller one.
 #[test]
 fn an_unreadable_ellipse_leaves_no_outline() {
-    let text = include_str!("fixtures/elliptical_outline_kicad11/ellipse_arcs.kicad_pcb");
+    let text = include_str!("../fixtures/elliptical_outline_kicad11/ellipse_arcs.kicad_pcb");
     for (from, to) in [
         ("(minor_radius 20)", "(minor_radius 0)"),
         ("(major_radius 25)", ""),
@@ -280,8 +280,9 @@ fn footprint_ellipses_make_an_outline_a_cutout_and_a_courtyard() {
 /// The same board with MECH1's half ellipse, 30 x 20 mm, on F.CrtYd instead.
 #[test]
 fn an_elliptical_arc_measures_as_a_courtyard() {
-    let mut text = include_str!("fixtures/elliptical_outline_kicad11/footprint_ellipses.kicad_pcb")
-        .to_string();
+    let mut text =
+        include_str!("../fixtures/elliptical_outline_kicad11/footprint_ellipses.kicad_pcb")
+            .to_string();
     let arc = text.find("(fp_ellipse_arc").unwrap();
     let layer = arc + text[arc..].find("\"Edge.Cuts\"").unwrap();
     text.replace_range(layer..layer + "\"Edge.Cuts\"".len(), "\"F.CrtYd\"");

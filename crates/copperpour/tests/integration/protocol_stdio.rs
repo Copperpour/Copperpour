@@ -9,10 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 #[cfg(unix)]
-#[path = "../../test-support/write_executable_script.rs"]
-mod write_executable_script;
-#[cfg(unix)]
-use write_executable_script::write_executable_script;
+use crate::write_executable_script::write_executable_script;
 
 struct McpProcess {
     child: Child,
@@ -605,7 +602,7 @@ fn asking_for_kicads_version_saves_no_settings() {
     let board = tmp.path().join("board.kicad_pcb");
     std::fs::write(&board, "(kicad_pcb)\n").unwrap();
     let project =
-        include_str!("../../copperpour-core/tests/fixtures/drc_exclusions_kicad11.kicad_pro");
+        include_str!("../../../copperpour-core/tests/fixtures/drc_exclusions_kicad11.kicad_pro");
     std::fs::write(board.with_extension("kicad_pro"), project).unwrap();
     let project: Value = serde_json::from_str(project).unwrap();
     let mut server = McpProcess::spawn_with_env(
@@ -3298,7 +3295,7 @@ fn server_guidance_works_over_stdio_without_init_or_profile_skill_writes() {
     assert_eq!(resource["result"], tool);
     assert_eq!(
         tool["contents"][0]["text"],
-        include_str!("../../../docs/RELIABILITY_CONTRACT.md")
+        include_str!("../../../../docs/RELIABILITY_CONTRACT.md")
     );
     let ts_uri = "copperpour://guidance/copperpour/references/troubleshooting.md";
     let ts_resource = process.request("resources/read", json!({"uri":ts_uri}));
@@ -3309,7 +3306,7 @@ fn server_guidance_works_over_stdio_without_init_or_profile_skill_writes() {
     assert_eq!(ts_resource["result"], ts_tool);
     assert_eq!(
         ts_tool["contents"][0]["text"],
-        include_str!("../assets/skills/copperpour/references/troubleshooting.md")
+        include_str!("../../assets/skills/copperpour/references/troubleshooting.md")
     );
     assert!(!profile.path().join(".claude").exists());
     assert!(!profile.path().join(".agents").exists());

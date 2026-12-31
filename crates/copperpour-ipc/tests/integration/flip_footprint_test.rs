@@ -13,8 +13,7 @@ use copperpour_ipc::{KiCadIpcClient, builders};
 use prost::Message;
 use std::sync::{Arc, Mutex};
 
-mod mock_kicad;
-use mock_kicad::{MockKicad, doc_for, mk_field, ok_response, reply_with, spawn_mock};
+use crate::mock_kicad::{MockKicad, doc_for, mk_field, ok_response, reply_with, spawn_mock};
 
 fn error_response(code: kiapi::common::ApiStatusCode, message: &str) -> kiapi::common::ApiResponse {
     kiapi::common::ApiResponse {
@@ -768,8 +767,10 @@ const SECOND_KIID: &str = "df6ca34f-ba1b-40d0-939c-98e09a9466bc";
 /// capture's README).
 fn ref_star(kiid: &str) -> kiapi::board::types::FootprintInstance {
     let mut footprint = kiapi::board::types::FootprintInstance::decode(
-        include_bytes!("../../copperpour-core/tests/fixtures/board_only_shared_reference.ipc.bin")
-            .as_slice(),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/board_only_shared_reference.ipc.bin"
+        )
+        .as_slice(),
     )
     .expect("the checked-in KiCad IPC capture must decode");
     footprint.id = Some(kiapi::common::types::Kiid {

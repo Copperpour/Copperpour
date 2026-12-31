@@ -466,11 +466,11 @@ fn pcb_and_troubleshooting_guidance_prescribe_open_board() {
 /// (#357).
 #[test]
 fn manufacturing_guidance_is_contract_bound_and_fail_closed() {
-    let manufacture = include_str!("../assets/skills/kicad-manufacture/SKILL.md");
-    let jlcpcb = include_str!("../assets/skills/kicad-manufacture/references/jlcpcb-rules.md");
-    let pcb = include_str!("../assets/skills/kicad-pcb/SKILL.md");
-    let design_rules = include_str!("../assets/skills/kicad-pcb/references/design-rules.md");
-    let trace_width = include_str!("../assets/skills/kicad-pcb/references/trace-width-table.md");
+    let manufacture = include_str!("../../assets/skills/kicad-manufacture/SKILL.md");
+    let jlcpcb = include_str!("../../assets/skills/kicad-manufacture/references/jlcpcb-rules.md");
+    let pcb = include_str!("../../assets/skills/kicad-pcb/SKILL.md");
+    let design_rules = include_str!("../../assets/skills/kicad-pcb/references/design-rules.md");
+    let trace_width = include_str!("../../assets/skills/kicad-pcb/references/trace-width-table.md");
 
     for marker in [
         "presence of at least one `Edge.Cuts` item",
@@ -1160,9 +1160,10 @@ fn snake_words(line: &str) -> Vec<String> {
 /// footprint in a real design.
 #[test]
 fn package_sensitive_parts_require_a_physical_pin_map_and_visible_acceptance() {
-    let library_skill = include_str!("../assets/skills/kicad-library/SKILL.md");
-    let schematic_skill = include_str!("../assets/skills/kicad-schematic/SKILL.md");
-    let common_ids = include_str!("../assets/skills/kicad-schematic/references/common-lib-ids.md");
+    let library_skill = include_str!("../../assets/skills/kicad-library/SKILL.md");
+    let schematic_skill = include_str!("../../assets/skills/kicad-schematic/SKILL.md");
+    let common_ids =
+        include_str!("../../assets/skills/kicad-schematic/references/common-lib-ids.md");
 
     for marker in [
         "Physical pin-map acceptance contract",

@@ -8,7 +8,7 @@
 //! of reporting it as disabled.
 //!
 //! What KiCad does with a settings change, observed live on 10.0.7 and
-//! 10.0.8 (`tests/live_teardrop_test.rs`):
+//! 10.0.8 (`tests/integration/live_teardrop_test.rs`):
 //!
 //! - The commit itself rebuilds the teardrops of every pad of a touched
 //!   footprint and of a touched via (`BOARD_COMMIT::Push` runs

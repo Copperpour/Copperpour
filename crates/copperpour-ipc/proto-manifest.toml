@@ -4,7 +4,7 @@
 # under [newer], which hold a later tag's messages: generated Rust is built from
 # it, never from hand-written message definitions. `cargo xtask kicad-sync`
 # replaces the whole tree from a new tag and updates this file, except for
-# [supported]. The test tests/proto_manifest_test.rs checks offline that proto/
+# [supported]. The test tests/integration/proto_manifest_test.rs checks offline that proto/
 # holds exactly the files below with these SHA-256 hashes.
 #
 # Files with what a later tag has and `tag` does not stand under [newer]: the later

@@ -3,48 +3,51 @@ use std::path::{Path, PathBuf};
 use copperpour_core::{mcp::handler::McpHandler, tools::ServerConfig};
 use serde_json::{Value, json};
 
-const EXACT: &str = include_str!("fixtures/label_attachment_kicad10/exact/opamp_stage.kicad_sch");
-const OFFSET: &str = include_str!("fixtures/label_attachment_kicad10/offset/opamp_stage.kicad_sch");
+const EXACT: &str =
+    include_str!("../fixtures/label_attachment_kicad10/exact/opamp_stage.kicad_sch");
+const OFFSET: &str =
+    include_str!("../fixtures/label_attachment_kicad10/offset/opamp_stage.kicad_sch");
 const ENDPOINT_OFFSET: &str =
-    include_str!("fixtures/label_attachment_kicad10/endpoint-offset/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/endpoint-offset/opamp_stage.kicad_sch");
 const PAST_TRUNK_END: &str =
-    include_str!("fixtures/label_attachment_kicad10/past-trunk-end/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/past-trunk-end/opamp_stage.kicad_sch");
 const CROSSING: &str =
-    include_str!("fixtures/label_attachment_kicad10/crossing/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/crossing/opamp_stage.kicad_sch");
 const JUNCTION: &str =
-    include_str!("fixtures/label_attachment_kicad10/junction/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/junction/opamp_stage.kicad_sch");
 const JUNCTION_ONE_UNIT: &str =
-    include_str!("fixtures/label_attachment_kicad10/junction-1iu/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/junction-1iu/opamp_stage.kicad_sch");
 const NAME_JOIN: &str =
-    include_str!("fixtures/label_attachment_kicad10/name-join/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/name-join/opamp_stage.kicad_sch");
 const ONE_UNIT: &str =
-    include_str!("fixtures/label_attachment_kicad10/one-unit/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/one-unit/opamp_stage.kicad_sch");
 const TWO_UNITS: &str =
-    include_str!("fixtures/label_attachment_kicad10/two-units/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/two-units/opamp_stage.kicad_sch");
 const DIAGONAL_OFFSET: &str =
-    include_str!("fixtures/label_attachment_kicad10/diagonal-offset/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/diagonal-offset/opamp_stage.kicad_sch");
 const DIAGONAL_TWO: &str =
-    include_str!("fixtures/label_attachment_kicad10/diagonal-two/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/diagonal-two/opamp_stage.kicad_sch");
 const DIAGONAL_PASSING_PIN: &str =
-    include_str!("fixtures/label_attachment_kicad10/diagonal-passing-pin/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/diagonal-passing-pin/opamp_stage.kicad_sch");
 const LABEL_ON_PIN: &str = include_str!(
-    "fixtures/label_attachment_kicad10/label-on-pin-exact-passing/opamp_stage.kicad_sch"
+    "../fixtures/label_attachment_kicad10/label-on-pin-exact-passing/opamp_stage.kicad_sch"
 );
 const NO_CONNECT: &str =
-    include_str!("fixtures/label_attachment_kicad10/label-on-no-connect/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/label-on-no-connect/opamp_stage.kicad_sch");
 const MULTIPLE_WIRES: &str = include_str!(
-    "fixtures/label_attachment_kicad10/label-on-pin-multiple-wires/opamp_stage.kicad_sch"
+    "../fixtures/label_attachment_kicad10/label-on-pin-multiple-wires/opamp_stage.kicad_sch"
 );
 const PIN_ROUTE: &str =
-    include_str!("fixtures/label_attachment_kicad10/label-on-pin-route/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/label-on-pin-route/opamp_stage.kicad_sch");
 const PROJECT: &str =
-    include_str!("fixtures/block_placement_kicad10/opamp_stage/opamp_stage.kicad_pro");
+    include_str!("../fixtures/block_placement_kicad10/opamp_stage/opamp_stage.kicad_pro");
 const POWER_ROUNDED: &str =
-    include_str!("fixtures/label_attachment_kicad10/power-rounded-pin/opamp_stage.kicad_sch");
-const POWER_DETACHED: &str =
-    include_str!("fixtures/label_attachment_kicad10/power-wrong-pin-point/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/power-rounded-pin/opamp_stage.kicad_sch");
+const POWER_DETACHED: &str = include_str!(
+    "../fixtures/label_attachment_kicad10/power-wrong-pin-point/opamp_stage.kicad_sch"
+);
 const SHALLOW_WIRE: &str =
-    include_str!("fixtures/label_attachment_kicad10/shallow-wire-route/opamp_stage.kicad_sch");
+    include_str!("../fixtures/label_attachment_kicad10/shallow-wire-route/opamp_stage.kicad_sch");
 
 struct Sheet<'a> {
     _dir: tempfile::TempDir,

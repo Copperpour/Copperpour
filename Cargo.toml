@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/copperpour",
+    "crates/copperpour-plugin",
     "crates/copperpour-core",
     "crates/copperpour-tool-api",
     "crates/copperpour-tools-library",

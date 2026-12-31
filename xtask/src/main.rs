@@ -280,7 +280,36 @@ fn rewrite_section_heading(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::counts_before;
+    use super::{counts_before, repo_root};
+
+    /// A file in `tests/integration/` that its `main.rs` does not list compiles
+    /// nowhere, so its tests would never run (#2140).
+    #[test]
+    fn every_integration_test_file_is_listed_in_its_main() {
+        let mut checked = 0;
+        for krate in std::fs::read_dir(repo_root().join("crates")).unwrap() {
+            let dir = krate.unwrap().path().join("tests/integration");
+            let Ok(files) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let main = std::fs::read_to_string(dir.join("main.rs")).unwrap();
+            for file in files {
+                let path = file.unwrap().path();
+                let name = path.file_stem().unwrap().to_str().unwrap();
+                if name == "main" || path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                let declared = format!("mod {name};");
+                assert!(
+                    main.lines().any(|line| line == declared),
+                    "add `{declared}` to {}",
+                    dir.join("main.rs").display()
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no crate has a tests/integration/ file");
+    }
 
     /// The README's tagline (#388): `fix-doc-counts` left its 21 stale.
     #[test]

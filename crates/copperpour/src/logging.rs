@@ -102,7 +102,7 @@ pub fn init_stderr_tracing(config_log_level: &str) {
 
 /// Best-effort global stderr tracing initialization for the embedded plugin.
 /// Leaves any subscriber already installed by the host process intact.
-#[allow(dead_code)] // Called from `ffi.rs` in the `copperpour_plugin` lib target.
+#[allow(dead_code)] // Called from `ffi.rs` in the `copperpour_embedded` lib target.
 pub fn try_init_stderr_tracing(config_log_level: &str) {
     let (builder, rejected) = stderr_subscriber_builder(config_log_level);
     if builder.try_init().is_ok() {

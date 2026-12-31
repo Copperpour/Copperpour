@@ -150,7 +150,7 @@ point falls on D2's own wire, so both placements join it to GND.
 
 ## Strict bus and analysis resolution (#415)
 
-`tests/strict_pin_resolution.rs` exercises `connect_pins_to_bus`,
+`tests/integration/strict_pin_resolution.rs` exercises `connect_pins_to_bus`,
 `get_pin_connections` and `get_pin_net_name` through served dispatch. R4.1
 must be refused/skipped, with byte-identical files for calls with no valid
 items. Missing R99.1 and R1.99 are stale. A mixed bus call connects only its

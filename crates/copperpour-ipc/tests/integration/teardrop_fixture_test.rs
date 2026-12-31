@@ -10,14 +10,12 @@ use prost::Message;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-mod mock_kicad;
-use mock_kicad::{reply_with, spawn_mock};
+use crate::mock_kicad::{reply_with, spawn_mock};
 
-mod teardrop_common;
-use teardrop_common::{file_items, settings_in_file};
+use crate::teardrop_common::{file_items, settings_in_file};
 
-const CAPTURE: &[u8] = include_bytes!("fixtures/teardrops_kicad10.ipc.bin");
-const BOARD: &str = include_str!("fixtures/teardrops_kicad10.kicad_pcb");
+const CAPTURE: &[u8] = include_bytes!("../fixtures/teardrops_kicad10.ipc.bin");
+const BOARD: &str = include_str!("../fixtures/teardrops_kicad10.kicad_pcb");
 
 fn document() -> kiapi::common::types::DocumentSpecifier {
     kiapi::common::types::DocumentSpecifier {
@@ -136,7 +134,9 @@ fn a_zero_length_limit_in_the_capture_is_no_constraint() {
 
 /// A KiCad that answers `SaveDocumentToString` with `saved` and takes every
 /// update, and how many updates it took.
-fn kicad_saving(saved: kiapi::common::ApiResponse) -> (mock_kicad::MockKicad, Arc<Mutex<usize>>) {
+fn kicad_saving(
+    saved: kiapi::common::ApiResponse,
+) -> (crate::mock_kicad::MockKicad, Arc<Mutex<usize>>) {
     use kiapi::common::commands;
     let updates = Arc::new(Mutex::new(0));
     let count = updates.clone();

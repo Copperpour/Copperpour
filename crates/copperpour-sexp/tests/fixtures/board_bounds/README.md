@@ -2,7 +2,7 @@
 
 KiCad 10.0.5's own answers for where every item of seven checked-in boards lies:
 one row per item, as `GetBoundingBox` in `BBM_ITEM_ONLY` mode returned it over
-KiCad's IPC API, with the board open in pcbnew. `tests/board_bounds.rs` checks
+KiCad's IPC API, with the board open in pcbnew. `tests/integration/board_bounds.rs` checks
 the saved-file measurement in `src/bounds.rs` against them, item by item.
 
 | Golden | Board | Rows |

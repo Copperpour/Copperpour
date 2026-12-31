@@ -9,7 +9,8 @@ loads domain toolsets on demand, and routes each call to a file, IPC, or
 
 | Component | Source | Responsibility |
 |---|---|---|
-| Server binary | `crates/copperpour` | CLI classification, configuration, installer/status commands, MCP transports, and plugin FFI exports |
+| Server binary | `crates/copperpour` | CLI classification, configuration, installer/status commands, MCP transports, and the embedded server's C ABI |
+| Plugin library | `crates/copperpour-plugin` | Links that C ABI as the `copperpour_plugin` shared library |
 | Core tool server | `crates/copperpour-core` | Public Rust entry points, registry, meta-tools, guidance and issue reporting |
 | Shared tool API | `crates/copperpour-tool-api` | MCP dispatch, routing, observability and shared tool types |
 | Domain tools | `crates/copperpour-tools-*`, `crates/copperpour-routing` | [Handlers by area](ARCHITECTURE.md#static-boundaries) |

@@ -43,7 +43,7 @@ adding_a_via_actually_creates_it_on_the_board|-p copperpour-ipc --test live_kica
 verified_trace_delete_round_trips_through_live_kicad|-p copperpour-ipc --test live_kicad_test|live_ipc.kicad_pcb|
 adding_a_zone_creates_it_on_the_live_board|-p copperpour-ipc --test live_kicad_test|live_ipc.kicad_pcb|
 the_live_stackup_is_the_one_the_board_file_declares|-p copperpour-ipc --test live_kicad_test|four_layer_stackup_kicad10.kicad_pcb|
-native_teardrop_settings_reach_the_board_and_its_copper|-p copperpour-ipc --test live_teardrop_test|teardrops_kicad10.kicad_pcb|
+live_teardrop_test::native_teardrop_settings_reach_the_board_and_its_copper|-p copperpour-ipc --test integration|teardrops_kicad10.kicad_pcb|
 tools::pcb_teardrops::tests::live_teardrop_tools_change_settings_and_copper|-p copperpour-tools-pcb --lib|teardrops_kicad10.kicad_pcb|
 place_component_loads_real_library_geometry|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 add_mounting_hole_round_trips_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|

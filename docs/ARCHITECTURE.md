@@ -17,6 +17,10 @@ fallback for `KICAD_API_SOCKET`. The transport implementations live in
 installation is owned by `crates/copperpour/src/install.rs`; schematic transaction
 inspection and recovery commands are owned by `transaction_cli.rs`.
 
+`crates/copperpour/src/ffi.rs` is the C ABI that runs the server inside another
+process. `crates/copperpour-plugin` links it as the `copperpour_plugin` shared
+library, so building or testing the server does not link that library.
+
 ### MCP and domain logic: `crates/copperpour-tool-api` and `crates/copperpour-core`
 
 `crates/copperpour-tool-api/src/mcp/handler.rs` holds the generic MCP dispatch

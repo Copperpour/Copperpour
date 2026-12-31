@@ -485,6 +485,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "copperpour-plugin"
+version = "0.22.0"
+dependencies = [
+ "copperpour",
+]
+
+[[package]]
 name = "copperpour-render"
 version = "0.22.0"
 dependencies = [
