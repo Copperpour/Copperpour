@@ -1664,7 +1664,8 @@ Refusals are those of `plan_zone_stitching`, plus `invalid_argument` for `spacin
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_rules.rs`](crates/copperpour-tools-pcb/src/tools/pcb_rules.rs)
 
 #### `set_design_rules`
-Set board-level design rules (clearance, trace width, via size, via annular width, hole clearance, copper-to-edge clearance, silkscreen text height and thickness) in the sibling `.kicad_pro` project file.
+Set board-level design rules (clearance, trace width, minimum drill size, via size, via annular width, hole clearance, copper-to-edge clearance, silkscreen text height and thickness) in the sibling `.kicad_pro` project file.
+`min_via_drill` and `min_through_hole_diameter` (KiCad's name) both set Board Setup's "Minimum drill size" ("Minimum through hole" in KiCad 9); giving both with different values is refused with `invalid_argument`.
 `min_text_thickness` is written to `min_silk_line_width` in a project KiCad 11 saved; KiCad 11 checks silkscreen graphics against it too.
 Setting `min_text_thickness` in a section without `meta` records `meta.version` 2 (`changed` lists `meta.version = 2`) even when the value is already there.
 The board file is not modified.

@@ -228,9 +228,9 @@ pub(super) fn design_rule_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef
     vec![
         tool!(
             "set_design_rules",
-            "Set board-level design rules (clearance, trace width, via size, via annular width, \
-             hole clearance, copper-to-edge clearance, silkscreen text minima) in the sibling \
-             KiCAD project file. Setting min_text_thickness in a section without meta records \
+            "Set board-level design rules (clearance, trace width, minimum drill size, \
+             via size, via annular width, hole clearance, copper-to-edge clearance, silkscreen \
+             text minima) in the sibling KiCAD project file. Setting min_text_thickness in a section without meta records \
              meta.version 2 (reported in changed as meta.version = 2) even when the value is \
              already there, so KiCad 11 migrates it. Refuses while KiCad holds the board or \
              the project (its ~<project>.kicad_pro.lck), because pcbnew and Eeschema rewrite \
@@ -241,7 +241,8 @@ pub(super) fn design_rule_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef
                     "board": { "type": "string", "description": "Path to .kicad_pcb file" },
                     "min_clearance": { "type": "number", "minimum": 0, "maximum": 25, "description": "Minimum clearance in mm (0 to 25, the range KiCad loads)" },
                     "min_trace_width": { "type": "number", "minimum": 0, "maximum": 25, "description": "Minimum trace width in mm (0 to 25, the range KiCad loads)" },
-                    "min_via_drill": { "type": "number", "minimum": 0, "maximum": 25, "description": "Minimum via drill diameter in mm (0 to 25, the range KiCad loads)" },
+                    "min_via_drill": { "type": "number", "minimum": 0, "maximum": 25, "description": "Minimum drill diameter in mm for via and pad holes, except microvias (0 to 25, the range KiCad loads). This is Board Setup's 'Minimum drill size' ('Minimum through hole' in KiCad 9), min_through_hole_diameter in the project file; DRC reports smaller holes as drill_out_of_range." },
+                    "min_through_hole_diameter": { "type": "number", "minimum": 0, "maximum": 25, "description": "KiCad's name for min_via_drill, setting the same rule; `rules` returns it as min_via_drill. Give either one; two different values are refused." },
                     "min_via_size": { "type": "number", "minimum": 0, "maximum": 25, "description": "Minimum via pad diameter in mm (0 to 25, the range KiCad loads)" },
                     "min_hole_to_hole": { "type": "number", "minimum": 0, "maximum": 10, "description": "Minimum hole-to-hole clearance in mm (0 to 10, the range KiCad loads)" },
                     "min_via_annular_width": { "type": "number", "minimum": 0, "maximum": 25, "description": "Board-wide minimum annular ring width in mm for vias and plated through-hole pads (0 to 25, the range KiCad loads). A DRC limit only: it resizes no via or pad and does not prove a fab accepts the board." },
@@ -510,18 +511,42 @@ fn design_rules() -> &'static [DesignRule] {
     ]
 }
 
-/// The rule's value in mm, if given. A present value that is not a number,
-/// or lies outside KiCad's range, is refused rather than skipped.
+/// The rule's value in mm, if given. `min_via_drill` can also be given under
+/// KiCad's name for it, but not with two different values.
 fn design_rule_arg(args: &Value, rule: &DesignRule) -> Result<Option<f64>, CallToolResult> {
-    let value = match &args[rule.arg] {
+    let value = design_rule_value(args, rule, rule.arg)?;
+    if rule.arg != "min_via_drill" {
+        return Ok(value);
+    }
+    let kicad_name = "min_through_hole_diameter";
+    match (value, design_rule_value(args, rule, kicad_name)?) {
+        (Some(value), Some(other)) if value != other => Err(crate::tools::invalid_arg(
+            kicad_name,
+            format!(
+                "sets the same rule as min_via_drill, but the values differ ({other} and \
+                 {value} mm); give one of them"
+            ),
+        )),
+        (value, other) => Ok(value.or(other)),
+    }
+}
+
+/// The value in mm of the argument `arg`, if given. A present value that is
+/// not a number, or lies outside KiCad's range, is refused rather than skipped.
+fn design_rule_value(
+    args: &Value,
+    rule: &DesignRule,
+    arg: &str,
+) -> Result<Option<f64>, CallToolResult> {
+    let value = match &args[arg] {
         Value::Null => return Ok(None),
         value => value
             .as_f64()
-            .ok_or_else(|| crate::tools::invalid_arg(rule.arg, "must be a number in mm"))?,
+            .ok_or_else(|| crate::tools::invalid_arg(arg, "must be a number in mm"))?,
     };
     match rule.range_mm {
         Some((min, max)) if !(min..=max).contains(&value) => Err(crate::tools::invalid_arg(
-            rule.arg,
+            arg,
             format!(
                 "must be between {min} and {max} mm, got {value}; KiCad replaces a value \
                  outside that range with its default"
