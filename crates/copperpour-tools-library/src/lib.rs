@@ -36,56 +36,57 @@ pub(crate) async fn test_handler(
     config: copperpour_tool_api::tools::ServerConfig,
 ) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
     use copperpour_tool_api::router::ToolsetMeta;
-    use copperpour_tool_api::test_support::served_handler;
+    use copperpour_tool_api::test_support::{SharedCatalogue, catalogue_of, served_handler};
 
-    // With no starter kit, tests exercise explicit router loads or auto-loading.
-    served_handler(
-        config,
-        vec![
-            (
-                ToolsetMeta {
-                    name: "library",
-                    description: "library",
-                    category: "library",
-                },
-                tools::library::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "symbol_editing",
-                    description: "symbol_editing",
-                    category: "library",
-                },
-                tools::symbol_editing::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "footprint_editing",
-                    description: "footprint_editing",
-                    category: "library",
-                },
-                tools::footprint_editing::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "library_maintenance",
-                    description: "library_maintenance",
-                    category: "library",
-                },
-                library_maintenance_tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "model_3d",
-                    description: "model_3d",
-                    category: "library",
-                },
-                tools::model_3d::tools(),
-            ),
-        ],
-        Vec::new(),
-    )
-    .await
+    static CATALOGUE: SharedCatalogue = SharedCatalogue::new(|| {
+        // With no starter kit, tests exercise explicit router loads or auto-loading.
+        catalogue_of(
+            vec![
+                (
+                    ToolsetMeta {
+                        name: "library",
+                        description: "library",
+                        category: "library",
+                    },
+                    tools::library::tools(),
+                ),
+                (
+                    ToolsetMeta {
+                        name: "symbol_editing",
+                        description: "symbol_editing",
+                        category: "library",
+                    },
+                    tools::symbol_editing::tools(),
+                ),
+                (
+                    ToolsetMeta {
+                        name: "footprint_editing",
+                        description: "footprint_editing",
+                        category: "library",
+                    },
+                    tools::footprint_editing::tools(),
+                ),
+                (
+                    ToolsetMeta {
+                        name: "library_maintenance",
+                        description: "library_maintenance",
+                        category: "library",
+                    },
+                    library_maintenance_tools(),
+                ),
+                (
+                    ToolsetMeta {
+                        name: "model_3d",
+                        description: "model_3d",
+                        category: "library",
+                    },
+                    tools::model_3d::tools(),
+                ),
+            ],
+            Vec::new(),
+        )
+    });
+    served_handler(config, &CATALOGUE).await
 }
 
 #[cfg(test)]

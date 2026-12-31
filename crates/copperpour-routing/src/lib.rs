@@ -25,19 +25,20 @@ pub(crate) async fn test_handler(
     config: copperpour_tool_api::tools::ServerConfig,
 ) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
     use copperpour_tool_api::router::ToolsetMeta;
-    use copperpour_tool_api::test_support::served_handler;
+    use copperpour_tool_api::test_support::{SharedCatalogue, catalogue_of, served_handler};
 
-    served_handler(
-        config,
-        vec![(
-            ToolsetMeta {
-                name: "autorouting",
-                description: "autorouting",
-                category: "pcb",
-            },
-            autorouting::freerouting::tools(),
-        )],
-        Vec::new(),
-    )
-    .await
+    static CATALOGUE: SharedCatalogue = SharedCatalogue::new(|| {
+        catalogue_of(
+            vec![(
+                ToolsetMeta {
+                    name: "autorouting",
+                    description: "autorouting",
+                    category: "pcb",
+                },
+                autorouting::freerouting::tools(),
+            )],
+            Vec::new(),
+        )
+    });
+    served_handler(config, &CATALOGUE).await
 }

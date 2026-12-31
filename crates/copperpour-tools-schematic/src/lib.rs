@@ -25,88 +25,89 @@ pub(crate) async fn test_handler(
     config: copperpour_tool_api::tools::ServerConfig,
 ) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
     use copperpour_tool_api::router::ToolsetMeta;
-    use copperpour_tool_api::test_support::served_handler;
+    use copperpour_tool_api::test_support::{SharedCatalogue, catalogue_of, served_handler};
 
-    // With no starter kit, tests exercise explicit router loads or auto-loading.
-    served_handler(
-        config,
-        vec![
-            (
-                ToolsetMeta {
-                    name: "sch_analysis",
-                    description: "sch_analysis",
-                    category: "schematic",
-                },
-                tools::sch_analysis::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "sch_batch",
-                    description: "sch_batch",
-                    category: "schematic",
-                },
-                tools::sch_batch::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "sch_bus",
-                    description: "sch_bus",
-                    category: "schematic",
-                },
-                tools::sch_bus::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "sch_components",
-                    description: "sch_components",
-                    category: "schematic",
-                },
-                tools::sch_components::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "sch_export",
-                    description: "sch_export",
-                    category: "schematic",
-                },
-                tools::sch_export::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "sch_hierarchy",
-                    description: "sch_hierarchy",
-                    category: "schematic",
-                },
-                tools::sch_hierarchy::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "sch_readability",
-                    description: "sch_readability",
-                    category: "schematic",
-                },
-                tools::sch_readability::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "sch_tables",
-                    description: "sch_tables",
-                    category: "schematic",
-                },
-                tools::sch_tables::tools(),
-            ),
-            (
-                ToolsetMeta {
-                    name: "sch_wiring",
-                    description: "sch_wiring",
-                    category: "schematic",
-                },
-                tools::sch_wiring::tools(),
-            ),
-        ],
-        Vec::new(),
-    )
-    .await
+    static CATALOGUE: SharedCatalogue = SharedCatalogue::new(|| {
+        // With no starter kit, tests exercise explicit router loads or auto-loading.
+        catalogue_of(
+            vec![
+                (
+                    ToolsetMeta {
+                        name: "sch_analysis",
+                        description: "sch_analysis",
+                        category: "schematic",
+                    },
+                    tools::sch_analysis::tools(),
+                ),
+                (
+                    ToolsetMeta {
+                        name: "sch_batch",
+                        description: "sch_batch",
+                        category: "schematic",
+                    },
+                    tools::sch_batch::tools(),
+                ),
+                (
+                    ToolsetMeta {
+                        name: "sch_bus",
+                        description: "sch_bus",
+                        category: "schematic",
+                    },
+                    tools::sch_bus::tools(),
+                ),
+                (
+                    ToolsetMeta {
+                        name: "sch_components",
+                        description: "sch_components",
+                        category: "schematic",
+                    },
+                    tools::sch_components::tools(),
+                ),
+                (
+                    ToolsetMeta {
+                        name: "sch_export",
+                        description: "sch_export",
+                        category: "schematic",
+                    },
+                    tools::sch_export::tools(),
+                ),
+                (
+                    ToolsetMeta {
+                        name: "sch_hierarchy",
+                        description: "sch_hierarchy",
+                        category: "schematic",
+                    },
+                    tools::sch_hierarchy::tools(),
+                ),
+                (
+                    ToolsetMeta {
+                        name: "sch_readability",
+                        description: "sch_readability",
+                        category: "schematic",
+                    },
+                    tools::sch_readability::tools(),
+                ),
+                (
+                    ToolsetMeta {
+                        name: "sch_tables",
+                        description: "sch_tables",
+                        category: "schematic",
+                    },
+                    tools::sch_tables::tools(),
+                ),
+                (
+                    ToolsetMeta {
+                        name: "sch_wiring",
+                        description: "sch_wiring",
+                        category: "schematic",
+                    },
+                    tools::sch_wiring::tools(),
+                ),
+            ],
+            Vec::new(),
+        )
+    });
+    served_handler(config, &CATALOGUE).await
 }
 
 #[cfg(test)]

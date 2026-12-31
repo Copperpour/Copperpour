@@ -29,48 +29,49 @@ pub(crate) async fn test_handler(
     config: copperpour_tool_api::tools::ServerConfig,
 ) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
     use copperpour_tool_api::router::ToolsetMeta;
-    use copperpour_tool_api::test_support::served_handler;
+    use copperpour_tool_api::test_support::{SharedCatalogue, catalogue_of, served_handler};
 
-    let mut sync = copperpour_tools_schematic::tools::sch_export::tools();
-    sync.push(tools::pcb_sync::tool());
-    let areas = [
-        ("config", tools::config::tools()),
-        ("design_review", tools::design_review::tools()),
-        ("editor_navigation", tools::editor_navigation::tools()),
-        ("project", tools::project::tools()),
-        ("templates", tools::templates::tools()),
-        #[cfg(feature = "jlcpcb")]
-        ("integration", tools::integration::tools()),
-        ("sch_export", sync),
-        ("pcb_board", tools::pcb_board::tools()),
-        (
-            "sch_wiring",
-            copperpour_tools_schematic::tools::sch_wiring::tools(),
-        ),
-        ("sch_batch", tools::sch_batch::tools()),
-        ("sch_components", tools::sch_components::tools()),
-        ("sch_analysis", tools::sch_analysis::tools()),
-        (
-            "manufacturing",
-            copperpour_tools_fab::tools::manufacturing::tools(),
-        ),
-    ];
-    served_handler(
-        config,
-        areas
-            .into_iter()
-            .map(|(name, tools)| {
-                (
-                    ToolsetMeta {
-                        name,
-                        description: name,
-                        category: "design",
-                    },
-                    tools,
-                )
-            })
-            .collect(),
-        vec!["project", "config"],
-    )
-    .await
+    static CATALOGUE: SharedCatalogue = SharedCatalogue::new(|| {
+        let mut sync = copperpour_tools_schematic::tools::sch_export::tools();
+        sync.push(tools::pcb_sync::tool());
+        let areas = [
+            ("config", tools::config::tools()),
+            ("design_review", tools::design_review::tools()),
+            ("editor_navigation", tools::editor_navigation::tools()),
+            ("project", tools::project::tools()),
+            ("templates", tools::templates::tools()),
+            #[cfg(feature = "jlcpcb")]
+            ("integration", tools::integration::tools()),
+            ("sch_export", sync),
+            ("pcb_board", tools::pcb_board::tools()),
+            (
+                "sch_wiring",
+                copperpour_tools_schematic::tools::sch_wiring::tools(),
+            ),
+            ("sch_batch", tools::sch_batch::tools()),
+            ("sch_components", tools::sch_components::tools()),
+            ("sch_analysis", tools::sch_analysis::tools()),
+            (
+                "manufacturing",
+                copperpour_tools_fab::tools::manufacturing::tools(),
+            ),
+        ];
+        catalogue_of(
+            areas
+                .into_iter()
+                .map(|(name, tools)| {
+                    (
+                        ToolsetMeta {
+                            name,
+                            description: name,
+                            category: "design",
+                        },
+                        tools,
+                    )
+                })
+                .collect(),
+            vec!["project", "config"],
+        )
+    });
+    served_handler(config, &CATALOGUE).await
 }
