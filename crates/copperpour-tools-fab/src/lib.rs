@@ -30,21 +30,22 @@ pub(crate) async fn test_handler(
     config: copperpour_tool_api::tools::ServerConfig,
 ) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
     use copperpour_tool_api::router::ToolsetMeta;
-    use copperpour_tool_api::test_support::served_handler;
+    use copperpour_tool_api::test_support::{SharedCatalogue, catalogue_of, served_handler};
 
-    // Keep starter_kit empty so tests with eager_toolsets=false genuinely
-    // exercise explicit load_toolset(...) and auto_load_toolsets dispatch.
-    served_handler(
-        config,
-        vec![(
-            ToolsetMeta {
-                name: "manufacturing",
-                description: "manufacturing",
-                category: "manufacturing",
-            },
-            tools::manufacturing::tools(),
-        )],
-        Vec::new(),
-    )
-    .await
+    static CATALOGUE: SharedCatalogue = SharedCatalogue::new(|| {
+        // Keep starter_kit empty so tests with eager_toolsets=false genuinely
+        // exercise explicit load_toolset(...) and auto_load_toolsets dispatch.
+        catalogue_of(
+            vec![(
+                ToolsetMeta {
+                    name: "manufacturing",
+                    description: "manufacturing",
+                    category: "manufacturing",
+                },
+                tools::manufacturing::tools(),
+            )],
+            Vec::new(),
+        )
+    });
+    served_handler(config, &CATALOGUE).await
 }

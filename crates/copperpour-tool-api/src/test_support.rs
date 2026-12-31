@@ -11,7 +11,7 @@ use prost::Message;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 pub fn test_ctx() -> ToolContext {
     ctx_talking_to("")
@@ -42,13 +42,26 @@ pub fn ctx_talking_to(address: impl Into<String>) -> ToolContext {
     )
 }
 
-/// Build a standalone handler without changing the caller's starter kit.
-pub async fn served_handler(
-    config: ServerConfig,
+/// A tool crate's catalogue, built once per test binary. Building it compiles
+/// every tool's input schema, too slow to repeat in each test (#2143).
+pub type SharedCatalogue = LazyLock<Arc<DynamicCatalogue>>;
+
+/// Build the value of a [`SharedCatalogue`].
+pub fn catalogue_of(
     entries: Vec<(ToolsetMeta, Vec<ToolDef>)>,
     starter_kit: Vec<&'static str>,
+) -> Arc<DynamicCatalogue> {
+    let catalogue = DynamicCatalogue::from_toolsets(entries, starter_kit);
+    Arc::new(catalogue.expect("the test catalogue is valid"))
+}
+
+/// Build a standalone handler without changing the catalogue's starter kit.
+/// Each handler has its own router, so loaded toolsets are not shared.
+pub async fn served_handler(
+    config: ServerConfig,
+    catalogue: &'static SharedCatalogue,
 ) -> anyhow::Result<McpHandler> {
-    let catalogue = Arc::new(DynamicCatalogue::from_toolsets(entries, starter_kit)?);
+    let catalogue: Arc<DynamicCatalogue> = Arc::clone(catalogue);
     let router = Arc::new(ToolRouter::from_catalogue(catalogue));
     McpHandler::with_hooks(
         ToolContext::new(config, router),
@@ -1024,6 +1037,42 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn handlers_on_one_catalogue_do_not_share_loaded_toolsets() {
+        static CATALOGUE: SharedCatalogue = SharedCatalogue::new(|| {
+            let meta = ToolsetMeta {
+                name: "probe_set",
+                description: "probe_set",
+                category: "test",
+            };
+            let probe = ToolDef::new(
+                "probe",
+                "probe",
+                serde_json::json!({"type": "object", "properties": {}}),
+                Arc::new(|_, _| {
+                    Box::pin(async { Ok(crate::mcp::protocol::CallToolResult::text("ok")) })
+                }),
+            );
+            catalogue_of(vec![(meta, vec![probe])], Vec::new())
+        });
+        async fn lists_probe(handler: &McpHandler) -> bool {
+            let request = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+            let response = handler.handle_message(request).await.unwrap();
+            let response = serde_json::to_value(response).unwrap();
+            let tools = response["result"]["tools"].as_array().unwrap();
+            tools.iter().any(|tool| tool["name"] == "probe")
+        }
+
+        let config = || board_mock::mock_board_config(String::new());
+        let loaded = served_handler(config(), &CATALOGUE).await.unwrap();
+        let untouched = served_handler(config(), &CATALOGUE).await.unwrap();
+        let router = &loaded.context().router;
+        assert!(router.load("probe_set").await.is_some());
+
+        assert!(lists_probe(&loaded).await);
+        assert!(!lists_probe(&untouched).await);
+    }
 
     /// How long closing the socket and joining the worker may take.
     const PROMPT_RELEASE: Duration = Duration::from_secs(1);
