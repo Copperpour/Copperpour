@@ -5417,7 +5417,14 @@ pub fn resolve_schematic_ownership_with(
     load: LoadHierarchySheet<'_>,
     preserve_placements: bool,
 ) -> Result<Option<SchematicOwnership>, SchematicTargetError> {
-    Ok(proven_owners(target, current_dir, load, preserve_placements, true)?.pop())
+    Ok(proven_owners(
+        target,
+        current_dir,
+        load,
+        preserve_placements,
+        OwnersIn::One,
+    )?
+    .pop())
 }
 
 /// Every project that owns `target`, ordered by root schematic: none for a
@@ -5439,17 +5446,38 @@ pub fn resolve_schematic_owners_from(
     current_dir: impl FnOnce() -> std::io::Result<std::path::PathBuf>,
 ) -> Result<Vec<SchematicOwnership>, SchematicTargetError> {
     let load = |path: &std::path::Path| copperpour_schematic_editor::Schematic::load(path).ok();
-    proven_owners(target, current_dir, &load, false, false)
+    proven_owners(target, current_dir, &load, false, OwnersIn::OneFolder)
 }
 
-/// The proven owners of `target`: at most one with `single_owner`, otherwise
-/// several only within one folder.
+/// [`resolve_schematic_owners`], with owners in different folders too. For a
+/// check that reads each project's hierarchy and nothing else of it.
+pub fn resolve_schematic_owners_in_any_folder(
+    target: &std::path::Path,
+) -> Result<Vec<SchematicOwnership>, SchematicTargetError> {
+    let load = |path: &std::path::Path| copperpour_schematic_editor::Schematic::load(path).ok();
+    proven_owners(
+        target,
+        std::env::current_dir,
+        &load,
+        false,
+        OwnersIn::AnyFolder,
+    )
+}
+
+/// How many owners [`proven_owners`] accepts.
+enum OwnersIn {
+    One,
+    OneFolder,
+    AnyFolder,
+}
+
+/// The proven owners of `target`, refused when there are more than `accepted`.
 fn proven_owners(
     target: &std::path::Path,
     current_dir: impl FnOnce() -> std::io::Result<std::path::PathBuf>,
     load: LoadHierarchySheet<'_>,
     preserve_placements: bool,
-    single_owner: bool,
+    accepted: OwnersIn,
 ) -> Result<Vec<SchematicOwnership>, SchematicTargetError> {
     let project_files = candidate_project_files_from(target, current_dir)?;
 
@@ -5499,7 +5527,11 @@ fn proven_owners(
     let one_folder = owners
         .windows(2)
         .all(|pair| pair[0].project_file.parent() == pair[1].project_file.parent());
-    let too_many = owners.len() > 1 && (single_owner || !one_folder);
+    let too_many = match accepted {
+        OwnersIn::One => owners.len() > 1,
+        OwnersIn::OneFolder => !one_folder,
+        OwnersIn::AnyFolder => false,
+    };
     if !roots.is_empty() && (owners.is_empty() || too_many || !unread.is_empty()) {
         let reason = if too_many {
             ProjectConflictReason::MultipleOwners

@@ -16,7 +16,8 @@ use crate::tools::sch_connectivity::{
 use crate::tools::sch_hierarchy::{SavedHierarchy, commit_sheets, load_saved_hierarchy};
 use crate::tools::sch_wiring::{LABEL_TAGS, same_point, stale_item};
 use crate::tools::{
-    ToolContext, ToolDef, get_path, invalid_arg, opt_str, require_f64, require_str,
+    ProjectConflictReason, SchematicOwnership, SchematicTargetError, ToolContext, ToolDef,
+    get_path, invalid_arg, opt_str, require_f64, require_str, same_schematic_document,
 };
 use copperpour_sexp::schematic::{
     Label, LabelKind, extract_lib_pins_for_unit_and_body_style, extract_symbol_instances,
@@ -42,8 +43,9 @@ pub(super) fn tool() -> ToolDef {
          every label of a net with scope. Only the name changes; each label keeps its uuid, \
          position, rotation, effects and fields. Refuses a rename that would join two nets \
          unless allow_merge, or break a connection unless allow_split, reading the whole \
-         hierarchy by the net rules of the KiCad this server runs. Edits the saved files: \
-         refused while KiCad holds a target or the project's root schematic open. Reports the \
+         hierarchy by the net rules of the KiCad this server runs, for every project in a \
+         renamed sheet's folder or above it that places it. Edits the saved files: refused \
+         while KiCad holds a target or an owning project's root schematic open. Reports the \
          labels renamed, read back from the file.",
         json!({
             "type": "object",
@@ -1174,6 +1176,14 @@ struct Written {
     sheet_pins: Vec<Value>,
 }
 
+/// The labels to rename, as (file, label index), and the sheet pins, as (file,
+/// sheet, pin index), of one [`Design`].
+#[derive(Default)]
+struct Renamed {
+    labels: HashSet<(usize, usize)>,
+    pins: HashSet<(usize, usize, usize)>,
+}
+
 /// The hierarchy a call reads: each file, what it holds, and each instance.
 struct Design {
     root: PathBuf,
@@ -1186,12 +1196,13 @@ struct Design {
 }
 
 impl Design {
-    /// The hierarchy that owns `schematic`, read from its root, and the index
-    /// of `schematic` among its files.
-    fn load(schematic: &Path) -> Result<(Design, usize), CallToolResult> {
-        let ownership = crate::tools::resolve_schematic_ownership(schematic)
-            .map_err(|error| error.into_tool_result())?;
-        let (root, project, editor) = match ownership {
+    /// The hierarchy of `owner`, or of a loose `schematic`, read from its root,
+    /// and the index of `schematic` among its files.
+    fn load(
+        schematic: &Path,
+        owner: Option<SchematicOwnership>,
+    ) -> Result<(Design, usize), CallToolResult> {
+        let (root, project, editor) = match owner {
             Some(o) => {
                 o.single_top_level_sheet().map_err(|reason| {
                     CallToolResult::error_kind(
@@ -1219,7 +1230,7 @@ impl Design {
             .iter()
             .position(|f| f.canonical == canonical)
             .ok_or_else(|| {
-                // As `resolve_schematic_ownership` refuses an unlinked sheet.
+                // As `resolve_schematic_owners` refuses an unlinked sheet.
                 CallToolResult::error_kind(
                     ToolErrorKind::Conflict {
                         paths: vec![schematic.display().to_string(), root.display().to_string()],
@@ -1251,6 +1262,80 @@ impl Design {
             },
             given,
         ))
+    }
+
+    /// The hierarchies of the other projects that place a file `renamed`
+    /// edits, each with the same labels and sheet pins as its own files index
+    /// them. KiCad reads the edit in each, so each has a say in it (#2087).
+    fn others(&self, renamed: &Renamed) -> Result<Vec<(Design, Renamed)>, CallToolResult> {
+        let mut others: Vec<(Design, Renamed)> = Vec::new();
+        for file in renamed.files() {
+            // A sheet placed through `../` would name its own project twice.
+            let path = &self.hierarchy.files[file].canonical;
+            let owners = match crate::tools::resolve_schematic_owners_in_any_folder(path) {
+                Ok(owners) => owners,
+                // Every project near the sheet was read and none places it, as
+                // below a root without a project file.
+                Err(SchematicTargetError::ProjectConflict {
+                    reason: ProjectConflictReason::Unlinked,
+                    ..
+                }) => continue,
+                Err(error) => return Err(error.into_tool_result()),
+            };
+            for owner in owners {
+                let known = |design: &Design| {
+                    let project = design.project.as_deref();
+                    project.is_some_and(|p| same_schematic_document(p, &owner.project_file))
+                };
+                if !known(self) && !others.iter().any(|(design, _)| known(design)) {
+                    others.push((Design::load(path, Some(owner))?.0, Renamed::default()));
+                }
+            }
+        }
+        for (design, theirs) in &mut others {
+            let mut at = BTreeMap::new();
+            for file in renamed.files() {
+                let ours = &self.hierarchy.files[file];
+                let files = &design.hierarchy.files;
+                let Some(index) = files.iter().position(|f| f.canonical == ours.canonical) else {
+                    continue;
+                };
+                // The labels are counted in the text read first.
+                if files[index].content != ours.content {
+                    return Err(changed_after_read(&ours.path));
+                }
+                at.insert(file, index);
+            }
+            let labels = renamed.labels.iter();
+            theirs.labels = labels
+                .filter_map(|&(f, k)| Some((*at.get(&f)?, k)))
+                .collect();
+            let pins = renamed.pins.iter();
+            theirs.pins = pins
+                .filter_map(|&(f, s, k)| Some((*at.get(&f)?, s, k)))
+                .collect();
+        }
+        Ok(others)
+    }
+
+    /// Refused when a sheet other than those of `edited` no longer holds what
+    /// was read. The check read every sheet, and the transaction guards only
+    /// those it writes.
+    fn unedited_sheets_unchanged(
+        &self,
+        edited: &BTreeSet<usize>,
+    ) -> anyhow::Result<Result<(), CallToolResult>> {
+        for (file, saved) in self.hierarchy.files.iter().enumerate() {
+            if edited.contains(&file) {
+                continue;
+            }
+            #[cfg(test)]
+            crate::tools::write_hook::run(&saved.path);
+            if read_consistent(&saved.path)? != saved.content {
+                return Ok(Err(changed_after_read(&saved.path)));
+            }
+        }
+        Ok(Ok(()))
     }
 
     fn path(&self, file: usize) -> String {
@@ -1453,10 +1538,13 @@ impl Design {
     /// reply.
     fn write(
         &self,
-        renamed: &HashSet<(usize, usize)>,
-        pins: &HashSet<(usize, usize, usize)>,
+        all: &Renamed,
         new_name: &str,
     ) -> anyhow::Result<Result<Written, CallToolResult>> {
+        let Renamed {
+            labels: renamed,
+            pins,
+        } = all;
         let quoted = quote_string(new_name);
         let mut edits: BTreeMap<usize, Vec<SexpEdit>> = BTreeMap::new();
         let spans = renamed
@@ -1484,27 +1572,8 @@ impl Design {
             ));
             written.push((&saved.path, replacement));
         }
-
-        // The check read every sheet, and the transaction guards only those it
-        // writes: the others must still hold what was read.
-        for (file, saved) in self.hierarchy.files.iter().enumerate() {
-            if edits.contains_key(&file) {
-                continue;
-            }
-            #[cfg(test)]
-            crate::tools::write_hook::run(&saved.path);
-            if read_consistent(&saved.path)? != saved.content {
-                return Ok(Err(CallToolResult::error_kind(
-                    ToolErrorKind::Conflict {
-                        paths: vec![saved.path.display().to_string()],
-                    },
-                    format!(
-                        "'{}' changed after it was read, so no sheet was modified. Reload and \
-                         retry.",
-                        saved.path.display()
-                    ),
-                )));
-            }
+        if let Err(refusal) = self.unedited_sheets_unchanged(&all.files())? {
+            return Ok(Err(refusal));
         }
         let paths: Vec<&Path> = written.iter().map(|(path, _)| *path).collect();
         if let Err(refusal) = commit_sheets(&self.editor, &paths, transitions)? {
@@ -1667,6 +1736,33 @@ impl Design {
     }
 }
 
+impl Renamed {
+    fn files(&self) -> BTreeSet<usize> {
+        let pins = self.pins.iter().map(|&(file, ..)| file);
+        self.labels
+            .iter()
+            .map(|&(file, _)| file)
+            .chain(pins)
+            .collect()
+    }
+}
+
+fn changed_after_read(sheet: &Path) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::Conflict {
+            paths: vec![sheet.display().to_string()],
+        },
+        format!(
+            "'{}' changed after it was read, so no sheet was modified. Reload and retry.",
+            sheet.display()
+        ),
+    )
+}
+
+fn owners_of(schematic: &Path) -> Result<Vec<SchematicOwnership>, CallToolResult> {
+    crate::tools::resolve_schematic_owners(schematic).map_err(|error| error.into_tool_result())
+}
+
 /// Each saved instance with its parent's sheet block and its sheet path.
 fn instances_of(hierarchy: &SavedHierarchy, contents: &[SheetContents]) -> Vec<Instance> {
     let saved = &hierarchy.instances;
@@ -1731,7 +1827,11 @@ fn rename_labels(args: &Value, rules: JoinRules) -> anyhow::Result<CallToolResul
             (Ok(merge), Ok(split)) => (merge, split),
             (Err(refusal), _) | (_, Err(refusal)) => return Ok(refusal),
         };
-    let (design, given) = match Design::load(&schematic) {
+    let owner = match owners_of(&schematic) {
+        Ok(owners) => owners.into_iter().next(),
+        Err(refusal) => return Ok(refusal),
+    };
+    let (design, given) = match Design::load(&schematic, owner) {
         Ok(loaded) => loaded,
         Err(refusal) => return Ok(refusal),
     };
@@ -1743,7 +1843,7 @@ fn rename_labels(args: &Value, rules: JoinRules) -> anyhow::Result<CallToolResul
         }
     );
     let reached = design.reached(given, hierarchy_scope);
-    let (old_name, renamed) = match design.select(&selection, given, &reached) {
+    let (old_name, labels) = match design.select(&selection, given, &reached) {
         Ok(chosen) => chosen,
         Err(refusal) => return Ok(refusal),
     };
@@ -1754,33 +1854,60 @@ fn rename_labels(args: &Value, rules: JoinRules) -> anyhow::Result<CallToolResul
         ));
     }
     // Under 'hierarchy' the sheet pins of the name go with their labels.
-    let renamed_pins = if hierarchy_scope {
+    let pins = if hierarchy_scope {
         design.pins_named(&reached, &old_name)
     } else {
         HashSet::new()
     };
-
-    let reasons = match design.bus_refusals(&renamed, [&old_name, &new_name]) {
-        Ok(reasons) => reasons,
+    let renamed = Renamed { labels, pins };
+    let mut designs = match design.others(&renamed) {
+        Ok(others) => others,
         Err(refusal) => return Ok(refusal),
     };
+    designs.insert(0, (design, renamed));
+
+    // One project's answer is often another's too: each is told once.
+    fn add_new<T: PartialEq>(all: &mut Vec<T>, more: Vec<T>) {
+        for one in more {
+            if !all.contains(&one) {
+                all.push(one);
+            }
+        }
+    }
+    let mut reasons = Vec::new();
+    for (design, renamed) in &designs {
+        match design.bus_refusals(&renamed.labels, [&old_name, &new_name]) {
+            Ok(more) => add_new(&mut reasons, more),
+            Err(refusal) => return Ok(refusal),
+        }
+    }
     if !reasons.is_empty() {
         return Ok(blocked(reasons));
     }
-    let before = Naming {
-        contents: &design.contents,
-        labels: &renamed,
-        pins: &renamed_pins,
-        new_name: &new_name,
-        after: false,
-    };
-    let after = Naming {
-        after: true,
-        ..before
-    };
-    let (merges, splits) =
-        joins_and_splits(&design.contents, &design.instances, &before, &after, rules);
-    let mut reasons = Vec::new();
+    let (mut merges, mut splits) = (Vec::new(), Vec::new());
+    let (mut two_names, mut pins_left) = (Vec::new(), Vec::new());
+    for (design, renamed) in &designs {
+        let before = Naming {
+            contents: &design.contents,
+            labels: &renamed.labels,
+            pins: &renamed.pins,
+            new_name: &new_name,
+            after: false,
+        };
+        let after = Naming {
+            after: true,
+            ..before
+        };
+        let (joined, broken) =
+            joins_and_splits(&design.contents, &design.instances, &before, &after, rules);
+        add_new(&mut merges, joined);
+        add_new(&mut splits, broken);
+        add_new(&mut two_names, design.two_names(&renamed.labels, &after));
+        add_new(
+            &mut pins_left,
+            design.pins_left(&renamed.labels, &after, &old_name),
+        );
+    }
     if !allow_merge {
         reasons.extend(merges.iter().map(|nets| {
             format!(
@@ -1801,12 +1928,18 @@ fn rename_labels(args: &Value, rules: JoinRules) -> anyhow::Result<CallToolResul
         return Ok(blocked(reasons));
     }
 
-    let Written { labels, sheet_pins } = match design.write(&renamed, &renamed_pins, &new_name)? {
+    let (design, renamed) = &designs[0];
+    for (other, theirs) in &designs[1..] {
+        if let Err(refusal) = other.unedited_sheets_unchanged(&theirs.files())? {
+            return Ok(refusal);
+        }
+    }
+    let Written { labels, sheet_pins } = match design.write(renamed, &new_name)? {
         Ok(written) => written,
         Err(refusal) => return Ok(refusal),
     };
 
-    Ok(CallToolResult::json(&json!({
+    let mut answer = json!({
         "old_name": old_name,
         "new_name": new_name,
         "count": labels.len(),
@@ -1814,11 +1947,18 @@ fn rename_labels(args: &Value, rules: JoinRules) -> anyhow::Result<CallToolResul
         "sheet_pins": sheet_pins,
         "merged": merges,
         "split": splits,
-        "two_names": design.two_names(&renamed, &after),
-        "sheet_pins_left": design.pins_left(&renamed, &after, &old_name),
+        "two_names": two_names,
+        "sheet_pins_left": pins_left,
         "hierarchy_root": design.root.display().to_string(),
         "source": "file"
-    })))
+    });
+    if designs.len() > 1 {
+        let others = designs[1..].iter();
+        answer["shared_with"] = others
+            .map(|(other, _)| json!({ "hierarchy_root": other.root.display().to_string() }))
+            .collect();
+    }
+    Ok(CallToolResult::json(&answer))
 }
 
 fn blocked(reasons: Vec<String>) -> CallToolResult {
@@ -2078,6 +2218,40 @@ mod tests {
         refused(&result, "conflict");
         assert_eq!(read(&dir, ROOT), fixture(ROOT));
         assert_eq!(read(&dir, CHILD), saved);
+    }
+
+    /// The labels to rename are counted in the first project's reading, which
+    /// must hold in the others' (#2087).
+    #[test]
+    fn a_shared_sheet_changed_between_two_projects_readings_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let sheet = copperpour_tool_api::test_support::shared_sheet_project(dir.path());
+        let owner = owners_of(&sheet).unwrap().into_iter().next();
+        let (design, file) = Design::load(&sheet, owner).unwrap();
+        let renamed = Renamed {
+            labels: HashSet::from([(file, 0)]),
+            ..Default::default()
+        };
+        let others = design.others(&renamed).unwrap();
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0].1.labels.len(), 1);
+        std::fs::write(&sheet, std::fs::read_to_string(&sheet).unwrap() + "\n").unwrap();
+        refused(&design.others(&renamed).err().unwrap(), "conflict");
+    }
+
+    #[tokio::test]
+    async fn a_sheet_placed_through_a_parent_folder_has_one_project() {
+        let dir = single_pin_nets();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let root = dir.path().join(ROOT);
+        let through = fixture(ROOT).replace(CHILD, &format!("sub/../{CHILD}"));
+        assert_ne!(through, fixture(ROOT));
+        std::fs::write(&root, through).unwrap();
+        let args = json!({ "net": "CHILD_LOCAL", "scope": "hierarchy", "new_name": "RENAMED" });
+        let result = rename(&root, args).await;
+        let reply = copperpour_tool_api::test_support::ok_json(&result);
+        assert_eq!(reply["count"], 1, "{reply}");
+        assert!(reply.get("shared_with").is_none(), "{reply}");
     }
 
     #[tokio::test]
