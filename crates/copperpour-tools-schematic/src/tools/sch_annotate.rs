@@ -79,11 +79,30 @@ pub(crate) struct PlacedSymbol {
     /// `None` when the definition is missing from `lib_symbols`, in which case
     /// package identity cannot be proven.
     pub unit_count: Option<u32>,
+    /// The Reference of that definition, such as `R`.
+    pub lib_reference: String,
     pub value: String,
     pub x: f64,
     pub y: f64,
     pub property_reference: String,
     pub paths: Vec<PathReference>,
+}
+
+impl PlacedSymbol {
+    /// The prefix to number the record `path` with: its own, or where it has
+    /// none, the one eeschema shows for an empty record
+    /// (`SCH_SYMBOL::GetRef`): the Reference property's, which takes the
+    /// designator of the symbol's other records, then the library's. Empty
+    /// when none of them has one.
+    fn prefix_on(&self, path: usize) -> String {
+        [&self.paths[path].reference, &self.property_reference]
+            .into_iter()
+            .chain(self.paths.iter().map(|entry| &entry.reference))
+            .chain([&self.lib_reference])
+            .map(|reference| parse_designator(reference).prefix)
+            .find(|prefix| !prefix.is_empty())
+            .unwrap_or_default()
+    }
 }
 
 /// Every placed symbol of a schematic, in file order.
@@ -139,6 +158,17 @@ fn lib_symbol_units(tree: &SexpNode) -> BTreeMap<String, u32> {
 
 pub(crate) fn placed_symbols(tree: &SexpNode) -> Result<Vec<PlacedSymbol>, String> {
     let lib_units = lib_symbol_units(tree);
+    let lib_references: BTreeMap<&str, &str> = tree
+        .find("lib_symbols")
+        .into_iter()
+        .flat_map(|lib| lib.find_all("symbol"))
+        .filter_map(|definition| {
+            Some((
+                definition.get(1)?.as_str()?,
+                definition.property_value("Reference")?,
+            ))
+        })
+        .collect();
     let mut out = Vec::new();
     for node in tree.find_all("symbol") {
         let Some(lib_id) = node.find_str("lib_id") else {
@@ -194,6 +224,11 @@ pub(crate) fn placed_symbols(tree: &SexpNode) -> Result<Vec<PlacedSymbol>, Strin
         out.push(PlacedSymbol {
             uuid,
             unit_count: lib_units.get(&lib_symbol).copied(),
+            lib_reference: lib_references
+                .get(lib_symbol.as_str())
+                .copied()
+                .unwrap_or_default()
+                .to_string(),
             lib_symbol,
             lib_item,
             unit,
@@ -326,6 +361,8 @@ const REASON_UNPROVEN_NEW_PACKAGE: &str = "unannotated units of one multi-unit p
      which units belong together is not proven, so they stay unannotated";
 const REASON_NO_DEFINITION: &str = "the library definition is missing from lib_symbols, so the unit count and package \
      identity cannot be proven; nothing is renumbered";
+const REASON_NO_PREFIX: &str = "no designator of this symbol and no Reference of its library definition has a letter, \
+     so it is not numbered; give it a designator such as R? in KiCad and call again";
 const REASON_NO_INSTANCE: &str = "no (instances …) entry ties this symbol to a sheet instance, so it \
                                   is left alone";
 const REASON_SPLIT_PACKAGE: &str = "unannotated units of one multi-unit part sit on different sheet instances, and an \
@@ -639,7 +676,7 @@ fn plan_annotation_in(
         let symbol = &symbols[si];
         let key = (
             symbol.paths[pi].path.clone(),
-            parse_designator(&symbol.paths[pi].reference).prefix,
+            symbol.prefix_on(pi),
             symbol.lib_item.clone(),
             symbol.value.clone(),
         );
@@ -755,7 +792,22 @@ fn plan_annotation_in(
 
     allocations.sort_by(|a, b| order_at((&a.0, a.1), (&b.0, b.1)));
     for (path, _, group) in allocations {
-        let prefix = parse_designator(&symbols[group[0].0].paths[group[0].1].reference).prefix;
+        let (si, pi) = group[0];
+        let prefix = symbols[si].prefix_on(pi);
+        if prefix.is_empty() {
+            plan.unresolved.push(Unresolved {
+                reference: symbols[si].paths[pi].reference.clone(),
+                project: project.to_string(),
+                paths: vec![path],
+                uuids: group
+                    .iter()
+                    .map(|&(si, _)| symbols[si].uuid.clone())
+                    .collect(),
+                reason: REASON_NO_PREFIX.to_string(),
+                members: members(&group),
+            });
+            continue;
+        }
         let taken = used.entry(prefix.clone()).or_default();
         let number = (1u32..).find(|n| !taken.contains(n)).unwrap_or(1);
         taken.insert(number);
@@ -808,6 +860,9 @@ pub(crate) fn symbol_block(content: &str, uuid: &str) -> Result<(usize, usize), 
 /// property from the file's first sheet instance in its hierarchy order
 /// (`ordinal`), so an assigned symbol's property takes that record's
 /// designator.
+///
+/// An empty record shows the property itself, so a property that no other
+/// record shows follows the empty one.
 fn property_after(
     symbol: &PlacedSymbol,
     assignments: &[&Assignment],
@@ -827,9 +882,13 @@ fn property_after(
             })
             .unwrap_or_else(|| symbol.property_reference.clone());
     }
+    let recorded = symbol
+        .paths
+        .iter()
+        .any(|entry| entry.reference == symbol.property_reference);
     assignments
         .iter()
-        .find(|a| a.from == symbol.property_reference)
+        .find(|a| a.from == symbol.property_reference || (!recorded && a.from.is_empty()))
         .map(|a| a.to.clone())
         .unwrap_or_else(|| symbol.property_reference.clone())
 }
@@ -1321,6 +1380,7 @@ impl DesignatorsInUse {
                 .to_string(),
             unit,
             unit_count: lib_symbol_units(&tree).get(lib_id).copied(),
+            lib_reference: String::new(),
             value: value.to_string(),
             x: 0.0,
             y: 0.0,
@@ -3056,6 +3116,114 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_record_is_numbered_with_the_symbols_own_prefix() {
+        // R7's record on CH2 emptied. The sheet is read without its root, so R1
+        // is the first free number.
+        let symbols = symbols_of(REUSED_SHEET);
+        let r7 = symbols
+            .iter()
+            .find(|s| s.property_reference == "R7")
+            .unwrap();
+        let ch2 = &r7.paths.iter().find(|p| p.reference == "R18").unwrap().path;
+        let (_dir, path) = write_fixture(&set_record(REUSED_SHEET, &r7.uuid, ch2, ""));
+        let body = response_json(&annotate_file(&path, AnnotateOptions::default()));
+        assert_eq!(body["outcome"]["status"], "complete", "{body}");
+        assert_eq!(
+            designators(&std::fs::read_to_string(&path).unwrap()),
+            designators(&set_record(REUSED_SHEET, &r7.uuid, ch2, "R1"))
+        );
+
+        // The property's prefix comes first, then the other records', then the
+        // library symbol's.
+        for (property, others, expected) in
+            [("RA7", "RB?", "RA1"), ("", "RB?", "RB1"), ("", "", "R1")]
+        {
+            let derived = set_every_reference(REUSED_SHEET, &r7.uuid, others);
+            let derived = set_record(&derived, &r7.uuid, ch2, "");
+            let block = symbol_block(&derived, &r7.uuid).unwrap();
+            let needle = "(property \"Reference\" \"";
+            let edit = replace_quoted_after(&derived, block, needle, property, "test").unwrap();
+            let symbols = symbols_of(&apply_edits(derived, vec![edit]));
+            let plan = plan_annotation(&symbols, &sole_project(&symbols), false);
+            let ch2 = plan.assignments.iter().find(|a| &a.path == ch2).unwrap();
+            assert_eq!(ch2.to, expected, "{plan:?}");
+        }
+    }
+
+    #[test]
+    fn a_property_no_record_shows_follows_the_empty_record() {
+        let path_100n = &symbols_of(BEFORE)
+            .into_iter()
+            .find(|s| s.uuid == UUID_100N)
+            .unwrap()
+            .paths[0]
+            .path;
+        let (_dir, path) = write_fixture(&set_record(BEFORE, UUID_100N, path_100n, ""));
+        annotate_file(&path, AnnotateOptions::default());
+        assert_eq!(
+            designators(&std::fs::read_to_string(&path).unwrap()),
+            designators(KICAD_KEEP)
+        );
+
+        // A record that holds `C?` itself leaves such a property alone.
+        let mut symbols = symbols_of(BEFORE);
+        let at = symbols.iter().position(|s| s.uuid == UUID_100N).unwrap();
+        symbols[at].property_reference = "C7".to_string();
+        let plan = plan_annotation(&symbols, &sole_project(&symbols), false);
+        let numbered = plan.assignments.iter().find(|a| a.uuid == UUID_100N);
+        let after = property_after(&symbols[at], &[numbered.unwrap()], None);
+        assert_eq!(after, "C7", "{plan:?}");
+    }
+
+    #[test]
+    fn a_renumbered_duplicate_without_a_letter_takes_one() {
+        let mut derived = BEFORE.to_string();
+        for uuid in [UUID_1K, UUID_2K] {
+            derived = set_every_reference(&derived, uuid, "1");
+        }
+        let symbols = symbols_of(&derived);
+        let plan = plan_annotation(&symbols, &sole_project(&symbols), true);
+        let renumbered = plan.assignments.iter().find(|a| a.uuid == UUID_1K).unwrap();
+        assert_eq!(renumbered.to, "R2", "3k holds R1: {plan:?}");
+    }
+
+    #[test]
+    fn units_with_empty_references_share_one_or_stay_unresolved() {
+        let mut units = symbols_of(MULTI_UNIT);
+        units.retain(|s| s.property_reference == "U1");
+        let mut derived = String::new();
+        // One empty unit beside two that hold `U?`, then all three empty.
+        for others in ["U?", ""] {
+            derived = set_every_reference(MULTI_UNIT, &units[0].uuid, "");
+            for unit in &units[1..] {
+                derived = set_every_reference(&derived, &unit.uuid, others);
+            }
+            let (_dir, path) = write_fixture(&derived);
+            let body = response_json(&annotate_file(&path, AnnotateOptions::default()));
+            assert_eq!(body["outcome"]["status"], "complete", "{body}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), MULTI_UNIT);
+        }
+
+        // With no letter in the library symbol either, nothing is numbered.
+        let definition = derived.find("(symbol \"ecc83-pp:ECC83\"").unwrap();
+        let (before, rest) = derived.split_at(definition);
+        let no_letter = rest.replacen(
+            "(property \"Reference\" \"U\"",
+            "(property \"Reference\" \"\"",
+            1,
+        );
+        assert_ne!(no_letter, rest);
+        let content = format!("{before}{no_letter}");
+        let (_dir, path) = write_fixture(&content);
+        let body = response_json(&annotate_file(&path, AnnotateOptions::default()));
+        assert_eq!(body["outcome"]["status"], "partial", "{body}");
+        assert_eq!(body["assigned"], json!([]), "{body}");
+        assert_eq!(body["unresolved"][0]["reason"], REASON_NO_PREFIX, "{body}");
+        assert_eq!(body["unresolved"][0]["uuids"].as_array().unwrap().len(), 3);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+    }
+
+    #[test]
     fn unannotated_units_forming_two_packages_are_not_guessed() {
         let symbols = symbols_of(MULTI_UNIT);
         let units: Vec<String> = symbols
@@ -3781,6 +3949,20 @@ mod tests {
         let after = saved(dir.path(), &nested_names());
         assert_eq!(after[..2], before[..2], "root and bank are not written");
         assert_eq!(hierarchy_designators(&after), nested_expected());
+    }
+
+    #[test]
+    fn a_root_call_numbers_an_empty_record_with_the_symbols_prefix() {
+        let (dir, root) = nested_project(|name, content| {
+            unannotated_crystal(name, content).replace("(reference \"Y?\")", "(reference \"\")")
+        });
+        let body = response_json(&annotate_hierarchy(&root, AnnotateOptions::default()));
+        assert_eq!(body["outcome"]["status"], "complete", "{body}");
+        assert_eq!(body["assigned"][0]["from"], "", "{body}");
+        assert_eq!(
+            hierarchy_designators(&saved(dir.path(), &nested_names())),
+            nested_expected()
+        );
     }
 
     #[test]
