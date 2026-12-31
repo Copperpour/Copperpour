@@ -41,7 +41,7 @@ pub async fn run_stdio(handler: McpHandler) -> Result<StdioExit> {
     // queued before the call ends goes out before the response.
     //
     // Not covered end to end: no tool reports progress without a Freerouting
-    // JAR, so tests/protocol_stdio.rs cannot drive one. The handler's delivery
+    // JAR, so tests/integration/protocol_stdio.rs cannot drive one. The handler's delivery
     // to this sink and the ordering below have their own tests.
     let (immediate_tx, mut immediate_rx) = mpsc::channel::<String>(64);
     handler.register_immediate_sink(immediate_tx);

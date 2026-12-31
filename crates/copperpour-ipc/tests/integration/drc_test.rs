@@ -7,8 +7,7 @@ use prost::Message;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-mod mock_kicad;
-use mock_kicad::{MockKicad, doc_for, ok_response, reply_with, spawn_mock};
+use crate::mock_kicad::{MockKicad, doc_for, ok_response, reply_with, spawn_mock};
 
 const LIMIT: Duration = Duration::from_secs(20);
 

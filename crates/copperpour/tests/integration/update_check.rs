@@ -7,9 +7,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-#[path = "../../test-support/refusing_proxy.rs"]
-mod refusing_proxy;
-use refusing_proxy::RefusingProxy;
+use crate::refusing_proxy::RefusingProxy;
 
 fn copperpour(home: &Path, proxy: &RefusingProxy) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_copperpour"));

@@ -10,7 +10,7 @@
 //! # open /tmp/live/teardrops_kicad10.kicad_pcb in pcbnew, then:
 //! KICAD_API_SOCKET=<the editor's socket> \
 //! COPPERPOUR_LIVE_KICAD_BOARD=/tmp/live/teardrops_kicad10.kicad_pcb \
-//! cargo test -p copperpour-ipc --test live_teardrop_test -- --ignored --nocapture
+//! cargo test -p copperpour-ipc --test integration live_teardrop_test:: -- --ignored --nocapture
 //! ```
 //!
 //! On a KiCad older than 10.0.7 the test instead proves why the tool layer
@@ -30,12 +30,8 @@ use serde_json::json;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-#[path = "../../test-support/live_kicad_socket.rs"]
-mod live_kicad_socket;
-mod teardrop_common;
-
-use live_kicad_socket::live_kicad_socket;
-use teardrop_common::{file_items, file_settings};
+use crate::live_kicad_socket::live_kicad_socket;
+use crate::teardrop_common::{file_items, file_settings};
 
 const CAPTURED_BOARD: &str = "teardrops_kicad10.kicad_pcb";
 

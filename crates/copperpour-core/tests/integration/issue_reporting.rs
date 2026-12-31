@@ -158,7 +158,7 @@ async fn placed_footprint_model_refusals_do_not_change_the_report_store() {
             (any_type_name(command) == "kiapi.common.commands.GetItems").then(|| {
                 pack_any(
                     &GetItemsResponse::decode(
-                        include_bytes!("fixtures/issue_96_footprints.ipc.bin").as_slice(),
+                        include_bytes!("../fixtures/issue_96_footprints.ipc.bin").as_slice(),
                     )
                     .unwrap(),
                     "kiapi.common.commands.GetItemsResponse",
@@ -606,7 +606,7 @@ async fn style_from_refusals_neither_write_nor_capture_a_report() {
     let bank = dir.path().join("bank.kicad_sch");
     // Inject an instance-only collision and corrupt original placements.
     // The editor would otherwise turn a bad stored angle into zero on move.
-    let demo = include_str!("fixtures/ecc83_multiunit.kicad_sch");
+    let demo = include_str!("../fixtures/ecc83_multiunit.kicad_sch");
     let (_alias_dir, alias) = copperpour_tool_api::test_support::temp_file(
         "alias.kicad_sch",
         demo.replacen("(reference \"R3\")", "(reference \"R1\")", 1),
@@ -1028,7 +1028,7 @@ async fn schematic_analysis_directory_is_invalid_without_a_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
-const PLACEMENT_SHEET: &str = include_str!("fixtures/pin_contact_kicad10/pin_contact.kicad_sch");
+const PLACEMENT_SHEET: &str = include_str!("../fixtures/pin_contact_kicad10/pin_contact.kicad_sch");
 
 fn placement_with_fields(reference: &str, fields: Value) -> Value {
     json!({
@@ -1252,7 +1252,7 @@ async fn placement_fields_batch_refuses_bad_items_and_saves_valid_sibling() {
 #[tokio::test]
 async fn place_component_malformed_footprint_zone_connect_is_refused_without_a_report() {
     let dir = tempfile::tempdir().unwrap();
-    let jumper = include_str!("fixtures/solder_jumper_open_kicad10.kicad_mod");
+    let jumper = include_str!("../fixtures/solder_jumper_open_kicad10.kicad_mod");
     assert_eq!(jumper.matches("\t(zone_connect 1)").count(), 1);
     let pretty = dir.path().join("Jumper.pretty");
     std::fs::create_dir(&pretty).unwrap();
@@ -1374,7 +1374,7 @@ async fn footprint_graphics_access_refusals_leave_the_file_and_add_no_report() {
     let library = dir.path().join("Parts.pretty");
     fs::create_dir(&library).unwrap();
     let path = library.join("Part.kicad_mod");
-    let source = include_bytes!("fixtures/easyeda_mapped_graphics_kicad10.kicad_mod");
+    let source = include_bytes!("../fixtures/easyeda_mapped_graphics_kicad10.kicad_mod");
     fs::write(&path, source).unwrap();
     let (handler, events) = make_handler(
         IssueReportingConfig::default(),
@@ -1458,7 +1458,7 @@ async fn footprint_graphics_held_file_refuses_replacement_on_windows_without_a_r
     let library = dir.path().join("Parts.pretty");
     fs::create_dir(&library).unwrap();
     let path = library.join("Part.kicad_mod");
-    let source = include_bytes!("fixtures/easyeda_mapped_graphics_kicad10.kicad_mod");
+    let source = include_bytes!("../fixtures/easyeda_mapped_graphics_kicad10.kicad_mod");
     fs::write(&path, source).unwrap();
     let (handler, events) = make_handler(
         IssueReportingConfig::default(),
@@ -1511,7 +1511,7 @@ async fn footprint_graphics_held_file_refuses_replacement_on_windows_without_a_r
 async fn set_footprint_metadata_net_tie_missing_pad_is_refused_without_a_report() {
     let dir = tempfile::tempdir().unwrap();
     let footprint = dir.path().join("NetTie.kicad_mod");
-    let source = include_str!("fixtures/net_tie_2_smd_pad0.5mm_kicad10.kicad_mod");
+    let source = include_str!("../fixtures/net_tie_2_smd_pad0.5mm_kicad10.kicad_mod");
     std::fs::write(&footprint, source).unwrap();
     let (handler, events) = make_handler(
         IssueReportingConfig::default(),
@@ -1577,7 +1577,7 @@ async fn set_footprint_metadata_net_tie_missing_pad_is_refused_without_a_report(
 async fn footprint_chamfer_refusals_do_not_change_the_report_store() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ST_CCLGA.kicad_mod");
-    let before = include_str!("fixtures/issue_85_pad_chamfer.kicad_mod");
+    let before = include_str!("../fixtures/issue_85_pad_chamfer.kicad_mod");
     std::fs::write(&path, before).unwrap();
     let (handler, events) = make_handler(
         IssueReportingConfig::default(),
@@ -1877,7 +1877,7 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
             tokio::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "schematic_analysis_permission_denied_distinguishes_document_and_lock",
+                    "issue_reporting::schematic_analysis_permission_denied_distinguishes_document_and_lock",
                     "--nocapture",
                 ])
                 .env(CHILD_FIXTURE, fixture.path())
@@ -1917,7 +1917,11 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
 
     let fixture = PathBuf::from(fixture);
     let file = fixture.join("file.kicad_sch");
-    fs::write(&file, include_bytes!("fixtures/ecc83_multiunit.kicad_sch")).unwrap();
+    fs::write(
+        &file,
+        include_bytes!("../fixtures/ecc83_multiunit.kicad_sch"),
+    )
+    .unwrap();
     fs::set_permissions(&file, Permissions::from_mode(0o000)).unwrap();
     match File::open(&file) {
         Ok(_) => {
@@ -2008,7 +2012,7 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
     assert!(handler.issue_reporter().list_pending().is_empty());
 
     let board = fixture.join("board.kicad_pcb");
-    let original = include_bytes!("fixtures/specctra_two_resistors.kicad_pcb");
+    let original = include_bytes!("../fixtures/specctra_two_resistors.kicad_pcb");
     fs::write(&board, original).unwrap();
     fs::set_permissions(&board, Permissions::from_mode(0o000)).unwrap();
     for toolset in ["pcb_components", "pcb_board"] {
@@ -3616,7 +3620,7 @@ fn capture(reporter: &IssueReporter) {
 
 #[test]
 fn pending_store_counts_every_capture_from_two_processes() {
-    const TEST: &str = "pending_store_counts_every_capture_from_two_processes";
+    const TEST: &str = "issue_reporting::pending_store_counts_every_capture_from_two_processes";
     let is_writer = as_store_writer(|_, dir| {
         let reporter = store_reporter(dir);
         for _ in 0..CAPTURES {
@@ -3643,7 +3647,7 @@ fn pending_store_counts_every_capture_from_two_processes() {
 
 #[test]
 fn a_discarded_pending_report_stays_discarded_while_another_process_captures() {
-    const TEST: &str = "a_discarded_pending_report_stays_discarded_while_another_process_captures";
+    const TEST: &str = "issue_reporting::a_discarded_pending_report_stays_discarded_while_another_process_captures";
     // Not a report: the store reads only `.json` files.
     const DISCARDS_DONE: &str = "discards-done";
     let is_writer = as_store_writer(|role, dir| {
@@ -3855,7 +3859,7 @@ async fn apply_template_page_fit_refusal_adds_no_report() {
 async fn two_pin_power_symbol_refusal_names_explicit_lib_id() {
     let dir = tempfile::tempdir().unwrap();
     let sheet = dir.path().join("schematic_wire_runs_mixed-power.kicad_sch");
-    let before = include_str!("fixtures/schematic_wire_runs_mixed-power.kicad_sch");
+    let before = include_str!("../fixtures/schematic_wire_runs_mixed-power.kicad_sch");
     std::fs::write(&sheet, before).unwrap();
     let (handler, events) = make_handler(
         IssueReportingConfig::default(),
@@ -3905,23 +3909,27 @@ async fn power_symbol_lib_id_refusals_add_no_report() {
     // Apart from the nested project, which would otherwise claim it.
     let ecc83_dir = tempfile::tempdir().unwrap();
     let ecc83 = ecc83_dir.path().join("ecc83-pp.kicad_sch");
-    std::fs::write(&ecc83, include_str!("fixtures/ecc83_multiunit.kicad_sch")).unwrap();
+    std::fs::write(
+        &ecc83,
+        include_str!("../fixtures/ecc83_multiunit.kicad_sch"),
+    )
+    .unwrap();
     for (name, content) in [
         (
             "nested_pages.kicad_pro",
-            include_str!("fixtures/annotate_nested_hierarchy/nested_pages.kicad_pro"),
+            include_str!("../fixtures/annotate_nested_hierarchy/nested_pages.kicad_pro"),
         ),
         (
             "nested_pages.kicad_sch",
-            include_str!("fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch"),
+            include_str!("../fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch"),
         ),
         (
             "bank.kicad_sch",
-            include_str!("fixtures/annotate_nested_hierarchy/bank.kicad_sch"),
+            include_str!("../fixtures/annotate_nested_hierarchy/bank.kicad_sch"),
         ),
         (
             "cell.kicad_sch",
-            include_str!("fixtures/annotate_nested_hierarchy/cell.kicad_sch"),
+            include_str!("../fixtures/annotate_nested_hierarchy/cell.kicad_sch"),
         ),
     ] {
         std::fs::write(dir.path().join(name), content).unwrap();

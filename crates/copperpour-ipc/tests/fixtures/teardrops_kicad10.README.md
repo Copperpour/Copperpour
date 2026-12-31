@@ -79,7 +79,7 @@ cp crates/copperpour-core/tests/fixtures/specctra_zones.kicad_pcb /tmp/live/tear
 KICAD_API_SOCKET=<the editor's socket> \
 COPPERPOUR_LIVE_KICAD_BOARD=/tmp/live/teardrops_kicad10.kicad_pcb \
 COPPERPOUR_CAPTURE_IPC_FIXTURE=1 \
-cargo test -p copperpour-ipc --test live_teardrop_test -- --ignored --nocapture
+cargo test -p copperpour-ipc --test integration live_teardrop_test:: -- --ignored --nocapture
 cp /tmp/live/teardrops_kicad10.kicad_pcb crates/copperpour-ipc/tests/fixtures/
 ```
 

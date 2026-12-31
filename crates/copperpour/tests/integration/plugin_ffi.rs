@@ -1,6 +1,6 @@
 //! Regression tests for the embedded plugin FFI entry point (`kicad_plugin_init`).
 //!
-//! Each test runs `copperpour_plugin::kicad_plugin_init` inside an isolated
+//! Each test runs `copperpour_embedded::kicad_plugin_init` inside an isolated
 //! child process (re-invoking this test binary on `plugin_ffi_child_driver`) so
 //! process-global `RUNTIME`, `HOME`, `XDG_CONFIG_HOME`, working directory, and
 //! stdio pipes never leak across cases.
@@ -31,26 +31,30 @@ fn spawn_child(
 
     let exe = std::env::current_exe().expect("test binary path");
     let mut cmd = Command::new(exe);
-    cmd.args(["--exact", "plugin_ffi_child_driver", "--nocapture"])
-        .current_dir(cwd)
-        .env("HOME", home)
-        .env("COPPERPOUR_HOME", home)
-        .env("USERPROFILE", home)
-        .env("APPDATA", home)
-        .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("COPPERPOUR_ISSUE_REPORTING", "0")
-        // Keep the embedded server's calls.jsonl out of the temp HOME: the
-        // state dir points at `cwd`, itself a per-case tempdir.
-        .env("COPPERPOUR_STATE_DIR", cwd)
-        .env_remove("KICAD_API_SOCKET")
-        .env_remove("RUST_LOG")
-        .env(CHILD_ENV, "1")
-        .env(RESULT_FILE_ENV, &result_file)
-        .env(STOP_FILE_ENV, &stop_file)
-        .env(PATH_MODE_ENV, path_mode)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args([
+        "--exact",
+        "plugin_ffi::plugin_ffi_child_driver",
+        "--nocapture",
+    ])
+    .current_dir(cwd)
+    .env("HOME", home)
+    .env("COPPERPOUR_HOME", home)
+    .env("USERPROFILE", home)
+    .env("APPDATA", home)
+    .env("XDG_CONFIG_HOME", home.join(".config"))
+    .env("COPPERPOUR_ISSUE_REPORTING", "0")
+    // Keep the embedded server's calls.jsonl out of the temp HOME: the
+    // state dir points at `cwd`, itself a per-case tempdir.
+    .env("COPPERPOUR_STATE_DIR", cwd)
+    .env_remove("KICAD_API_SOCKET")
+    .env_remove("RUST_LOG")
+    .env(CHILD_ENV, "1")
+    .env(RESULT_FILE_ENV, &result_file)
+    .env(STOP_FILE_ENV, &stop_file)
+    .env(PATH_MODE_ENV, path_mode)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     if let Some(value) = path_value {
         cmd.env(PATH_VALUE_ENV, value);
     } else {
@@ -176,45 +180,45 @@ fn plugin_ffi_child_driver() {
     let path_mode = std::env::var(PATH_MODE_ENV).expect("path mode env");
 
     let rc = match path_mode.as_str() {
-        "null" => unsafe { copperpour_plugin::kicad_plugin_init(std::ptr::null()) },
+        "null" => unsafe { copperpour_embedded::kicad_plugin_init(std::ptr::null()) },
         "path" => {
             let value = std::env::var(PATH_VALUE_ENV).expect("path value env");
             let cstr = CString::new(value).expect("valid CString");
-            unsafe { copperpour_plugin::kicad_plugin_init(cstr.as_ptr()) }
+            unsafe { copperpour_embedded::kicad_plugin_init(cstr.as_ptr()) }
         }
         "invalid_utf8" => {
             let bytes: [u8; 3] = [0xff, 0xfe, 0x00];
-            unsafe { copperpour_plugin::kicad_plugin_init(bytes.as_ptr().cast()) }
+            unsafe { copperpour_embedded::kicad_plugin_init(bytes.as_ptr().cast()) }
         }
         other => panic!("unknown path mode: {other}"),
     };
 
     if let Ok(second) = std::env::var(SECOND_PATH_ENV) {
-        let first_refusal = copperpour_plugin::last_startup_refusal();
+        let first_refusal = copperpour_embedded::last_startup_refusal();
         assert!(
             first_refusal.is_some(),
             "refused init must populate last_startup_refusal()"
         );
         let cstr = CString::new(second).expect("valid second CString");
-        let second_rc = unsafe { copperpour_plugin::kicad_plugin_init(cstr.as_ptr()) };
+        let second_rc = unsafe { copperpour_embedded::kicad_plugin_init(cstr.as_ptr()) };
         if second_rc == 1 {
             assert!(
-                copperpour_plugin::last_startup_refusal().is_none(),
+                copperpour_embedded::last_startup_refusal().is_none(),
                 "successful init must clear last_startup_refusal()"
             );
         }
-        let third_rc = unsafe { copperpour_plugin::kicad_plugin_init(cstr.as_ptr()) };
+        let third_rc = unsafe { copperpour_embedded::kicad_plugin_init(cstr.as_ptr()) };
         std::fs::write(&result_file, format!("{rc},{second_rc},{third_rc}"))
             .expect("write result codes");
         if second_rc == 1 {
             wait_for_stop(&stop_file);
         }
-        copperpour_plugin::kicad_plugin_shutdown();
+        copperpour_embedded::kicad_plugin_shutdown();
         return;
     }
 
     if rc == -1 {
-        let refusal = copperpour_plugin::last_startup_refusal()
+        let refusal = copperpour_embedded::last_startup_refusal()
             .expect("refused init must record last_startup_refusal()");
         assert_eq!(refusal.outcome, "failed");
         assert!(!refusal.started);
@@ -232,7 +236,7 @@ fn plugin_ffi_child_driver() {
         std::thread::sleep(Duration::from_millis(150));
     }
 
-    copperpour_plugin::kicad_plugin_shutdown();
+    copperpour_embedded::kicad_plugin_shutdown();
 }
 
 fn wait_for_stop(stop_file: &Path) {
@@ -663,7 +667,11 @@ fn plugin_init_survives_broken_stderr_pipe() {
 
     let exe = std::env::current_exe().expect("test binary path");
     let mut child = Command::new(exe)
-        .args(["--exact", "plugin_ffi_child_driver", "--nocapture"])
+        .args([
+            "--exact",
+            "plugin_ffi::plugin_ffi_child_driver",
+            "--nocapture",
+        ])
         .current_dir(tmp.path())
         .env("HOME", &home)
         .env("COPPERPOUR_HOME", &home)

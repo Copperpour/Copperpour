@@ -32,7 +32,7 @@ as KiCad sent them and no header. To write it again, with the copy open:
 
 ```sh
 KICAD_API_SOCKET=<socket> COPPERPOUR_CAPTURE_IPC_FIXTURE=1 \
-cargo test -p copperpour-ipc --test unread_fields_test -- --ignored kicad_11_keeps
+cargo test -p copperpour-ipc --test integration -- --ignored kicad_11_keeps
 ```
 
 The test edits the open copy but does not save it.

@@ -7,14 +7,13 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
-# Compile as both a binary (standalone MCP server) and a cdylib (KiCAD plugin)
 [[bin]]
 name = "copperpour"
 path = "src/main.rs"
 
+# The embedded server. `crates/copperpour-plugin` links it as the shared library.
 [lib]
-name = "copperpour_plugin"
-crate-type = ["cdylib", "rlib"]
+name = "copperpour_embedded"
 path = "src/lib.rs"
 
 [dependencies]

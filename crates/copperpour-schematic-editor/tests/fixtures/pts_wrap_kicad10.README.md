@@ -41,5 +41,5 @@ three.
 | polyline from (1.27, 2.54) | 9 | 6 + 3 | the line is 99 characters after the sixth point, so the seventh opens a new line |
 | polyline from (1.27, 1.27) | 20 | 7 + 7 + 6 | a run over three lines |
 
-`tests/pts_round_trip.rs` loads and saves the file and gets it back byte for
+`tests/integration/pts_round_trip.rs` loads and saves the file and gets it back byte for
 byte, and adds one wire and gets back the file plus that wire's lines.

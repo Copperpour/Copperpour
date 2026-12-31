@@ -27,6 +27,16 @@ embedded frontend assets along with the engine/service, but do not execute their
 JavaScript. Browser visual/CSP execution checks and native KiCad-renderer
 smoke tests are separate evidence; HTTP header tests do not substitute for them.
 
+## Integration Test Targets
+
+Each file directly under a crate's `tests/` is a separate binary that links the whole
+crate. Add a new test file to `tests/integration/` and list it in its `main.rs`, so it
+shares one binary. Run one file's tests with, for example,
+`cargo test -p copperpour --test integration protocol_stdio::`.
+
+Give a file its own target only when a workflow or script runs it by name, or when it
+changes its process's environment or working directory.
+
 ## Evidence-Focused Regression Tests
 
 When a tool returns a count, success state, or verdict, test the evidence behind
@@ -293,7 +303,7 @@ Check browser launch and interaction on the affected desktop platforms.
 
 Run `cargo test -p copperpour-core --locked guidance` for served resource/tool
 success and refusal cases, embedded asset inventory, and instructions with/without
-a drift probe. `cargo test -p copperpour --locked --test protocol_stdio guidance`
+a drift probe. `cargo test -p copperpour --locked --test integration guidance`
 checks the real binary: guidance works without `init`, no native skill files are
 installed, and the one-time drift notice does not suppress rules on later starts.
 Resource-not-found and malformed-parameter errors remain JSON-RPC errors; bad

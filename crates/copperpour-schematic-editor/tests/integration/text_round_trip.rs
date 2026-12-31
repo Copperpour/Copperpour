@@ -9,8 +9,7 @@
 //! attribute ahead of `at`, closing parens on their own line. It contains only
 //! text elements so that this test is about text fidelity alone.
 
-mod common;
-use common::round_trip;
+use crate::common::round_trip;
 
 const SHEET: &str = r#"(kicad_sch
 	(version 20250114)

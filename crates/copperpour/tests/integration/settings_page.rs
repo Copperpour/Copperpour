@@ -8,9 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "../../test-support/refusing_proxy.rs"]
-mod refusing_proxy;
-
 struct Page {
     child: Child,
     endpoint: SocketAddr,
@@ -487,7 +484,7 @@ fn settings_page_preserves_legacy_and_unedited_values() {
     );
     assert_eq!(
         icon_bytes,
-        include_bytes!("../../../packaging/resources/icon.png")
+        include_bytes!("../../../../packaging/resources/icon.png")
     );
     let state = page.load();
     assert_eq!(state["fields"]["ipc_address"], "legacy socket");
@@ -800,7 +797,7 @@ fn settings_page_shows_whether_the_parts_catalog_is_downloaded() {
 #[test]
 fn settings_page_checks_for_updates_only_when_asked() {
     let temp = tempfile::tempdir().unwrap();
-    let proxy = refusing_proxy::RefusingProxy::start();
+    let proxy = crate::refusing_proxy::RefusingProxy::start();
     let env = proxy.env();
     let mut env: Vec<_> = env
         .iter()
@@ -957,7 +954,7 @@ fn settings_page_downloads_and_removes_the_catalog_only_when_asked() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     let path = home.join("settings.json");
-    let proxy = refusing_proxy::RefusingProxy::start();
+    let proxy = crate::refusing_proxy::RefusingProxy::start();
     let env = proxy.env();
     let mut env: Vec<_> = env
         .iter()

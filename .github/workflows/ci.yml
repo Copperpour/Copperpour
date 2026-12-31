@@ -145,9 +145,9 @@ jobs:
           # PR caches push main's out of GitHub's 10 GB limit (#1887).
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
-        run: cargo build -p copperpour --locked --no-default-features
+        run: cargo build -p copperpour -p copperpour-plugin --locked --no-default-features
       - name: Clippy
-        run: cargo clippy -p copperpour-tool-api -p copperpour-tools-library -p copperpour-routing -p copperpour-tools-schematic -p copperpour-tools-pcb -p copperpour-tools-fab -p copperpour-tools-design -p copperpour-core -p copperpour --locked --no-default-features --all-targets -- -D warnings
+        run: cargo clippy -p copperpour-tool-api -p copperpour-tools-library -p copperpour-routing -p copperpour-tools-schematic -p copperpour-tools-pcb -p copperpour-tools-fab -p copperpour-tools-design -p copperpour-core -p copperpour -p copperpour-plugin --locked --no-default-features --all-targets -- -D warnings
       - name: Test (unit + integration)
         run: cargo test -p copperpour-tool-api -p copperpour-tools-library -p copperpour-routing -p copperpour-tools-schematic -p copperpour-tools-pcb -p copperpour-tools-fab -p copperpour-tools-design -p copperpour-core -p copperpour --locked --no-default-features --lib --tests
       # hyper stays: axum serves the HTTP transport with it, inbound only.
@@ -161,6 +161,13 @@ jobs:
           found=$(grep -a -o -i -h -E '[a-z0-9.-]*(lcsc|jlcpcb|easyeda|lceda)\.(com|cn)|[a-z0-9.-]*sentry\.io|api\.github\.com' \
             target/debug/copperpour target/debug/libcopperpour_plugin.so | sort -u || true)
           if [ -n "$found" ]; then echo "$found"; exit 1; fi
+      # No other job links the library: test builds leave it out (#2140).
+      - name: The plugin library exports its C ABI
+        run: |
+          exports=$(nm -D --defined-only target/debug/libcopperpour_plugin.so)
+          for symbol in kicad_plugin_init kicad_plugin_version kicad_plugin_shutdown; do
+            grep -q " T $symbol\$" <<< "$exports" || { echo "missing $symbol"; exit 1; }
+          done
       - name: Each integration builds on its own
         run: |
           for feature in jlcpcb freerouting native-bridge issue-reporting dblib update-check; do

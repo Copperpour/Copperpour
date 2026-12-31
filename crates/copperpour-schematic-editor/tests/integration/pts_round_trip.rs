@@ -11,10 +11,9 @@
 
 use copperpour_schematic_editor::Schematic;
 
-mod common;
-use common::round_trip;
+use crate::common::round_trip;
 
-const SHEET: &str = include_str!("fixtures/pts_wrap_kicad10.kicad_sch");
+const SHEET: &str = include_str!("../fixtures/pts_wrap_kicad10.kicad_sch");
 
 #[test]
 fn a_sheet_eeschema_wrote_round_trips_byte_for_byte() {

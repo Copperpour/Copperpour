@@ -35,7 +35,7 @@ footprint as KiCad sent it and no header. To write it again, with the copy open:
 
 ```sh
 KICAD_API_SOCKET=<socket> COPPERPOUR_CAPTURE_IPC_FIXTURE=1 \
-cargo test -p copperpour-ipc --test unread_fields_test -- --ignored kicad_11_edits
+cargo test -p copperpour-ipc --test integration -- --ignored kicad_11_edits
 ```
 
 The test replaces and then removes the model of the open copy but does not save it.

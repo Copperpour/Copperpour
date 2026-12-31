@@ -2,10 +2,10 @@ use copperpour_core::{mcp::handler::McpHandler, tools::ServerConfig};
 use serde_json::{Value, json};
 
 const TOOL: &str = "check_connector_pin_signals";
-const CONNECTORS: &str = include_str!("fixtures/connector_pin_signals_kicad10.kicad_sch");
-const HIDDEN_POWER: &str = include_str!("fixtures/connector_hidden_power_kicad10.kicad_sch");
-const SHEET_PINS: &str = include_str!("fixtures/pin_net_names_kicad10.kicad_sch");
-const WIRE_STUB: &str = include_str!("fixtures/rigid_block_move_kicad10.kicad_sch");
+const CONNECTORS: &str = include_str!("../fixtures/connector_pin_signals_kicad10.kicad_sch");
+const HIDDEN_POWER: &str = include_str!("../fixtures/connector_hidden_power_kicad10.kicad_sch");
+const SHEET_PINS: &str = include_str!("../fixtures/pin_net_names_kicad10.kicad_sch");
+const WIRE_STUB: &str = include_str!("../fixtures/rigid_block_move_kicad10.kicad_sch");
 
 async fn call_tool(tool: &str, sheet: &str, mut args: Value, is_error: bool) -> String {
     let dir = tempfile::tempdir().unwrap();

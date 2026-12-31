@@ -30,7 +30,7 @@ footprints as KiCad sent them and no header. To write it again, with the copy op
 
 ```sh
 KICAD_API_SOCKET=<socket> COPPERPOUR_CAPTURE_IPC_FIXTURE=1 \
-cargo test -p copperpour-ipc --test unread_fields_test -- --ignored kicad_11_keeps_an_extruded
+cargo test -p copperpour-ipc --test integration -- --ignored kicad_11_keeps_an_extruded
 ```
 
 The test moves and turns both footprints in the open copy, and KiCad's board text then has

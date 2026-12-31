@@ -1,10 +1,8 @@
 //! The shared KiCad double in `mock_kicad` checks itself here, once, rather
 //! than in every test binary that includes it.
 
-mod mock_kicad;
-
+use crate::mock_kicad::spawn_mock;
 use copperpour_ipc::proto::kiapi;
-use mock_kicad::spawn_mock;
 use nng::options::Options;
 use prost::Message;
 use std::time::Duration;

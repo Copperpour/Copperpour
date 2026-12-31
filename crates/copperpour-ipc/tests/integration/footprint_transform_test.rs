@@ -16,8 +16,7 @@ use copperpour_ipc::types::{
 use prost::Message;
 use std::sync::{Arc, Mutex};
 
-mod mock_kicad;
-use mock_kicad::{
+use crate::mock_kicad::{
     MockKicad, doc_for, mk_field, mock_project_dir, ok_response, reply_with, spawn_mock,
 };
 
@@ -378,7 +377,7 @@ fn a_move_sends_a_repeated_closing_point_open_and_keeps_it() {
 /// (150, 100) mm on the back.
 fn captured_polygon_closing_footprints() -> Vec<kiapi::board::types::FootprintInstance> {
     let bytes = include_bytes!(
-        "../../copperpour-core/tests/fixtures/polygon_closing_kicad10/footprints.ipc.bin"
+        "../../../copperpour-core/tests/fixtures/polygon_closing_kicad10/footprints.ipc.bin"
     );
     kiapi::common::commands::GetItemsResponse::decode(bytes.as_slice())
         .unwrap()

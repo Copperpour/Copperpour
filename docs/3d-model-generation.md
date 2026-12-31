@@ -100,7 +100,7 @@ an independent OpenCASCADE reader:
 python3 -m venv /tmp/step-oracle
 /tmp/step-oracle/bin/pip install -r scripts/requirements-step-oracle.txt
 PATH="/tmp/step-oracle/bin:$PATH" cargo test -p copperpour-core --locked \
-  --test model_3d_contract step_model_kicad_assembly_and_independent_occt_oracle \
+  --test integration step_model_kicad_assembly_and_independent_occt_oracle \
   -- --ignored --nocapture
 ```
 

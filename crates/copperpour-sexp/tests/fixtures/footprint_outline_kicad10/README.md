@@ -135,7 +135,7 @@ d889c7b7b493b4f4a78127e95295151a9251e984fcf3db19bbf60bf3340255db  rounded_rect.k
 
 ## Tests using these boards
 
-`crates/copperpour-sexp/tests/board_fixtures.rs`: `footprint_outline` on each
+`crates/copperpour-sexp/tests/integration/board_fixtures.rs`: `footprint_outline` on each
 board against the tables above.
 
 `crates/copperpour-tools-pcb/src/tools/pcb_board_outline.rs`: `replace_board_outline`

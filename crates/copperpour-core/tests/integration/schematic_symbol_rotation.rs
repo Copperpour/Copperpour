@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SHEET: &str = include_str!("fixtures/pin_contact_kicad10/pin_contact.kicad_sch");
-const POWER_ROWS: &str = include_str!("fixtures/power_rows_kicad10.kicad_sch");
+const SHEET: &str = include_str!("../fixtures/pin_contact_kicad10/pin_contact.kicad_sch");
+const POWER_ROWS: &str = include_str!("../fixtures/power_rows_kicad10.kicad_sch");
 const QUARTER_TURN_REASON: &str = "must be a multiple of 90 degrees";
 
 async fn handler() -> McpHandler {
