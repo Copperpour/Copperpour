@@ -43,9 +43,10 @@ use crate::tools::pcb_components::{
     place_closed_board_footprints, read_closed_board,
 };
 use crate::tools::pcb_copper_check::{
-    self, ARC_CHORD_ERROR_NM, CheckOptions, Checked, Point, PoseRequest, flatten_arc,
-    segment_distance, via_diameter_nm,
+    self, ARC_CHORD_ERROR_NM, CheckOptions, Checked, PlannedCheck, PlannedCopper, Point,
+    PoseRequest, flatten_arc, segment_distance, via_diameter_nm,
 };
+use crate::tools::pcb_routing::{conflicts_result, listed_reasons};
 use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, require_str};
 use anyhow::Context;
 use copperpour_ipc::PreflightCause;
@@ -83,7 +84,9 @@ pub(super) fn tool() -> ToolDef {
          copy_routing is false, the reference's tracks, arcs and vias inside the area KiCad's \
          Generate Placement Rule Areas would draw around it are copied the same way onto each \
          target, on the nets the matched pads give them there, replacing the routing inside the \
-         target's area. Uses one live \
+         target's area; on a live board a copy that would touch copper of another net that stays \
+         is refused unless allow_copper_conflicts, listed in the refusal's top-level copper_check \
+         or, in any other live reply, in routing.copper_check. Uses one live \
          KiCad update and one undo step after set_component_placements' copper check when \
          reachable; otherwise edits a closed board file once with revision checks. The \
          closed-file path cannot run the check and reports copper_check.status not_run. Zones \
@@ -1547,6 +1550,8 @@ enum Live {
     Planned(
         Checked<(Vec<IpcFootprintPlacement>, Vec<Value>)>,
         Box<Layout>,
+        /// What the copies touch of the copper that stays; `None` without any.
+        Option<Box<PlannedCheck>>,
     ),
     Refused(CallToolResult),
 }
@@ -1559,6 +1564,31 @@ fn routing_report(routing: &[TargetRouting]) -> Value {
         "removed_count": routing.iter().map(|target| target.removed.len()).sum::<usize>(),
         "targets": routing.iter().map(TargetRouting::report).collect::<Vec<_>>(),
     })
+}
+
+/// Test `copies` against the copper of other nets that stays: not the routing
+/// in `removed`, nor the pads of the footprints that move with the copies. On
+/// commit KiCad gives connected copper one net, so a copy that touches a
+/// track, arc or via of another net can move it onto its own (#2154).
+fn check_copies(
+    client: &KiCadIpcClient,
+    document: &kiapi::common::types::DocumentSpecifier,
+    footprints: &[Footprint],
+    layout: &Layout,
+    removed: &HashSet<String>,
+    copies: &[(prost_types::Any, String)],
+) -> anyhow::Result<PlannedCheck> {
+    let mut planned = Vec::new();
+    for (index, (copy, _)) in copies.iter().enumerate() {
+        planned.extend(PlannedCopper::from_message(format!("copy {index}"), copy)?);
+    }
+    let moved = footprints
+        .iter()
+        .filter(|footprint| layout.matches.contains_key(&footprint.reference))
+        .map(|footprint| footprint.id.clone());
+    let ignored = removed.iter().cloned().chain(moved).collect();
+    pcb_copper_check::check_planned(client, document.clone(), &planned, &ignored)
+        .map(PlannedCheck::between_nets)
 }
 
 /// Delete the routing the copies replace and create the copies, inside the
@@ -1722,6 +1752,33 @@ async fn handle_repeat_layout(args: &Value, ctx: &ToolContext) -> anyhow::Result
                 })
                 .collect();
             let ignored = removed.iter().cloned().collect();
+            let contacts = match copies.is_empty() {
+                true => None,
+                false => Some(Box::new(check_copies(
+                    client,
+                    &document,
+                    &footprints,
+                    &layout,
+                    &ignored,
+                    &copies,
+                )?)),
+            };
+            if let Some(contacts) = contacts.as_ref().filter(|check| check.has_conflicts())
+                && !options.dry_run
+                && !options.allow_copper_conflicts
+            {
+                let message = format!(
+                    "{OPERATION} refused: {}. Nothing was moved. A copy that touches copper of \
+                     another net shorts it, and KiCad can hide that by moving one of them to the \
+                     other's net. Remove or reroute that copper first, pass copy_routing: false, \
+                     or pass allow_copper_conflicts: true to apply anyway and fix that copper \
+                     next.",
+                    listed_reasons(&contacts.conflict_reasons())
+                );
+                return Ok(Live::Refused(conflicts_result(
+                    OPERATION, message, contacts,
+                )));
+            }
             let requests: Vec<_> = layout
                 .placements
                 .iter()
@@ -1740,7 +1797,7 @@ async fn handle_repeat_layout(args: &Value, ctx: &ToolContext) -> anyhow::Result
             .or_else(|error| {
                 refused_commit_result(OPERATION, "repeat layout", error).map(Checked::Refused)
             })
-            .map(|checked| Live::Planned(checked, Box::new(layout)))
+            .map(|checked| Live::Planned(checked, Box::new(layout), contacts))
         },
     )
     .await?
@@ -1752,6 +1809,7 @@ async fn handle_repeat_layout(args: &Value, ctx: &ToolContext) -> anyhow::Result
                 check,
             },
             layout,
+            contacts,
         )) => {
             let mut body = json!({
                 "count": applied.len(),
@@ -1760,8 +1818,20 @@ async fn handle_repeat_layout(args: &Value, ctx: &ToolContext) -> anyhow::Result
                 "undo": "One KiCad undo step reverses the whole layout."
             });
             layout.report_in(&mut body);
+            let mut warnings = Vec::new();
+            if let Some(contacts) = &contacts {
+                body["routing"]["copper_check"] = contacts.report();
+            }
+            if let Some(contacts) = contacts.filter(|check| check.has_conflicts()) {
+                warnings.push(format!(
+                    "The copies touch copper of another net, listed in routing.copper_check, and \
+                     KiCad can have moved that copper to the copy's net: {}. Remove or reroute it \
+                     next, and check its net.",
+                    listed_reasons(&contacts.conflict_reasons())
+                ));
+            }
             if !unconfirmed.is_empty() {
-                body["warning"] = json!(format!(
+                warnings.push(format!(
                     "{} of the copied tracks, arcs and vias are not confirmed on their planned \
                      nets, listed in routing.unconfirmed: KiCad puts an item on the net of a pad \
                      it touches, and held_net is null where it gave no copy back to read. Check \
@@ -1770,15 +1840,21 @@ async fn handle_repeat_layout(args: &Value, ctx: &ToolContext) -> anyhow::Result
                 ));
                 body["routing"]["unconfirmed"] = json!(unconfirmed);
             }
+            if !warnings.is_empty() {
+                body["warning"] = json!(warnings.join(" "));
+            }
             Ok(check.applied_result(body))
         }
-        BoardWrite::Ipc(Live::Planned(Checked::Blocked(check), _)) => {
+        BoardWrite::Ipc(Live::Planned(Checked::Blocked(check), ..)) => {
             Ok(check.blocked_result(OPERATION))
         }
-        BoardWrite::Ipc(Live::Planned(Checked::Refused(refused), _)) => Ok(refused),
-        BoardWrite::Ipc(Live::Planned(Checked::DryRun(check), layout)) => {
+        BoardWrite::Ipc(Live::Planned(Checked::Refused(refused), ..)) => Ok(refused),
+        BoardWrite::Ipc(Live::Planned(Checked::DryRun(check), layout, contacts)) => {
             let mut body = check.dry_run_body();
             layout.report_in(&mut body);
+            if let Some(contacts) = contacts {
+                body["routing"]["copper_check"] = contacts.report();
+            }
             Ok(CallToolResult::json(&body))
         }
         BoardWrite::Refused(result) => Ok(result),

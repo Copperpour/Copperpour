@@ -53,6 +53,7 @@ mod tuning_profiles;
 mod vias;
 
 pub(crate) use netclasses::wildcard_matches;
+pub(crate) use traces::{NEW_COPPER_UNDONE, conflicts_result, listed_reasons, written};
 
 use netclasses::{
     handle_assign_net_to_class, handle_create_netclass, handle_delete_netclass,
@@ -72,6 +73,10 @@ use vias::{handle_add_via, handle_delete_via, handle_move_via, handle_query_vias
 #[cfg(test)]
 #[path = "pcb_routing/tests/routing_preflight_tests.rs"]
 mod routing_preflight_tests;
+
+#[cfg(test)]
+#[path = "pcb_routing/tests/net_change_tests.rs"]
+mod net_change_tests;
 
 #[cfg(test)]
 #[path = "pcb_routing/tests/zone_net_format_tests.rs"]
@@ -104,7 +109,12 @@ pub fn tools() -> Vec<ToolDef> {
         tool!(
             "route_trace",
             zone_refill_remedy!(routing
-                "Route a trace segment between two points on a copper layer via KiCad IPC."
+                "Route a trace segment between two points on a copper layer via KiCad IPC. A track \
+                 that would touch a pad, via, track or arc of another net is refused as plan_blocked \
+                 before writing; copper with no net is not refused. If KiCad still stores it, or \
+                 other copper, on another net, all of it is undone in a second commit and the call \
+                 fails with plan_blocked naming each, or ipc_outcome_unknown when that is not \
+                 confirmed."
             ),
             json!({
                 "type": "object",
@@ -155,10 +165,10 @@ pub fn tools() -> Vec<ToolDef> {
             "add_via",
             zone_refill_remedy!(routing
                 "Add a through-hole via at a given position and assign it to a net via KiCad IPC. \
-                 The via is read back and the response reports the net KiCad actually stored. A via \
-                 that lands on copper of another net can be stored on that net instead; when that \
-                 happens the via is removed again and the call fails with plan_blocked naming the \
-                 net KiCad chose, rather than leaving an unrequested short on the board."
+                 The via is read back and the response reports the net KiCad actually stored. KiCad \
+                 gives connected copper one net: if it stores the via, or any track, arc or via it \
+                 joins, on another net, the via is removed, the rest is put back and the call fails \
+                 with plan_blocked naming each, or ipc_outcome_unknown when that is not confirmed."
             ),
             json!({
                 "type": "object",
@@ -247,9 +257,10 @@ pub fn tools() -> Vec<ToolDef> {
         tool!(
             "move_via",
             "Move one via, identified by its UUID, to a new position via KiCAD IPC, keeping its \
-             net, drill, size and layers. The result is read back. A via moved onto copper of \
-             another net can be stored on that net; when that happens it is moved back and the \
-             call fails with plan_blocked naming the net KiCad chose.",
+             net, drill, size and layers. The result is read back. KiCad gives connected \
+             copper one net: if it stores the via, or any track, arc or via it joins, on another \
+             net, all of it is put back and the call fails with plan_blocked naming each, or \
+             ipc_outcome_unknown when that is not confirmed.",
             json!({
                 "type": "object",
                 "properties": {
@@ -307,7 +318,9 @@ pub fn tools() -> Vec<ToolDef> {
         tool!(
             "route_differential_pair",
             zone_refill_remedy!(routing
-                "Route a differential pair (two parallel traces with a specified gap)."
+                "Route a differential pair (two parallel traces with a specified gap). Contact with \
+                 copper of another net is refused, and a net change by KiCad undone, as route_trace \
+                 does."
             ),
             json!({
                 "type": "object",

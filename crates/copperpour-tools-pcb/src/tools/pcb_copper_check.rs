@@ -1001,6 +1001,47 @@ impl PlannedCopper {
         }
     }
 
+    /// A track, arc or via in KiCad's own message. A via is one item for each
+    /// run of layers its copper has the same size on.
+    pub(crate) fn from_message(
+        item: String,
+        message: &prost_types::Any,
+    ) -> anyhow::Result<Vec<Self>> {
+        use kiapi::board::types::{Arc, Track, Via};
+        let bytes = message.value.as_slice();
+        let layer = |layer: i32| {
+            BoardLayer::try_from(layer).with_context(|| format!("{item} is on no known layer"))
+        };
+        let on_layers = if any_is(message, "kiapi.board.types.Track") {
+            let track = Track::decode(bytes)?;
+            vec![(layer(track.layer)?, track_obstacle(&track)?)]
+        } else if any_is(message, "kiapi.board.types.Arc") {
+            let arc = Arc::decode(bytes)?;
+            vec![(layer(arc.layer)?, arc_obstacle(&arc)?)]
+        } else {
+            let via = Via::decode(bytes)?;
+            let drill = via
+                .pad_stack
+                .as_ref()
+                .and_then(|stack| stack.drill.as_ref());
+            let drill = drill.with_context(|| format!("{item} has no drill"))?;
+            (drill.start_layer..=drill.end_layer)
+                .map(|on| layer(on).and_then(|on| Ok((on, via_obstacle(&via, on)?))))
+                .collect::<anyhow::Result<_>>()?
+        };
+        let radius = |copper: &Obstacle| copper.capsules[0].radius_nm;
+        Ok(on_layers
+            .chunk_by(|(_, one), (_, next)| radius(one) == radius(next))
+            .map(|run| Self {
+                item: item.clone(),
+                kind: run[0].1.kind,
+                net: run[0].1.net.clone(),
+                span: (run[0].0, run[run.len() - 1].0),
+                capsules: run[0].1.capsules.clone(),
+            })
+            .collect())
+    }
+
     fn on(&self, layer: BoardLayer) -> bool {
         (self.span.0 as i32..=self.span.1 as i32).contains(&(layer as i32))
     }
@@ -1099,6 +1140,13 @@ impl PlannedCheck {
         })
     }
 
+    /// The check without its contacts with copper that has no net.
+    pub(crate) fn between_nets(mut self) -> Self {
+        self.conflicts
+            .retain(|conflict| !conflict.item_net.is_empty());
+        self
+    }
+
     /// The conflicts of the planned items whose names `keep` accepts, with the
     /// same coverage: what one of several candidates tested in one check found.
     pub(crate) fn of_items(&self, keep: impl Fn(&str) -> bool) -> PlannedCheck {
@@ -1156,7 +1204,8 @@ pub(crate) fn planned_contacts(planned: &[PlannedCopper]) -> Vec<String> {
 
 /// Test `planned` against the board KiCad holds: each item against the pads
 /// of other nets on its layers, with KiCad's own outlines, and against the
-/// vias, tracks and arcs of other nets, less those in `ignored`. Reads only. A
+/// vias, tracks and arcs of other nets, less those in `ignored`, which can name
+/// a footprint too, for its pads. Reads only. A
 /// check that cannot complete is Copperpour's `check_incomplete` refusal, but
 /// KiCad turning a read away as busy keeps its retry guidance.
 pub(crate) fn check_planned(
@@ -1182,13 +1231,14 @@ fn test_planned(
     ignored: &HashSet<String>,
 ) -> anyhow::Result<PlannedCheck> {
     let copper = enabled_copper(client, &document)?;
-    let footprints = inventory::<kiapi::board::types::FootprintInstance>(
+    let mut footprints = inventory::<kiapi::board::types::FootprintInstance>(
         client,
         &document,
         Kot::KotPcbFootprint,
         "kiapi.board.types.FootprintInstance",
         |footprint| footprint.id.as_ref(),
     )?;
+    footprints.retain(|footprint| !ignored.contains(&kiid(&footprint.id)));
     let mut vias = inventory::<kiapi::board::types::Via>(
         client,
         &document,
@@ -2122,6 +2172,34 @@ mod geometry_tests {
         for layer in [BoardLayer::BlIn3Cu, BoardLayer::BlBCu] {
             assert!(!blind.on(layer), "{layer:?}");
         }
+    }
+
+    /// A via with a larger pad on the back is tested there at that size (#2154).
+    #[test]
+    fn a_planned_via_has_each_layers_own_size() {
+        let sizes = |via: &kiapi::board::types::Via| {
+            let message = copperpour_ipc::builders::pack_any(via, "kiapi.board.types.Via");
+            PlannedCopper::from_message("copy 0".to_string(), &message)
+                .unwrap()
+                .iter()
+                .map(|item| (item.span, item.capsules[0].radius_nm))
+                .collect::<Vec<_>>()
+        };
+        let mut via = copperpour_ipc::builders::build_via("NET_A", 1, 0.0, 0.0, 0.3, 0.5);
+        let through = (BoardLayer::BlFCu, BoardLayer::BlBCu);
+        assert_eq!(sizes(&via), [(through, 250_000.0)]);
+
+        let stack = via.pad_stack.as_mut().unwrap();
+        stack.r#type = kiapi::board::types::PadStackType::PstFrontInnerBack as i32;
+        for (layer, size) in [(BoardLayer::BlIn1Cu, 0.5), (BoardLayer::BlBCu, 1.0)] {
+            let mut entry = stack.copper_layers[0].clone();
+            entry.layer = layer as i32;
+            entry.size = Some(copperpour_ipc::builders::vec2(size, size));
+            stack.copper_layers.push(entry);
+        }
+        let front = (BoardLayer::BlFCu, BoardLayer::BlIn30Cu);
+        let back = (BoardLayer::BlBCu, BoardLayer::BlBCu);
+        assert_eq!(sizes(&via), [(front, 250_000.0), (back, 500_000.0)]);
     }
 
     #[test]

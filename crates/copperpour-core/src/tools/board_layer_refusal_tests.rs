@@ -14,7 +14,7 @@ use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::CallToolResult;
 use crate::test_support::MockIpcServer;
 use crate::tools::ServerConfig;
-use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
+use crate::tools::pcb_board::board_mock::{ItemStore, spawn_kicad_holding_items};
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
 use prost::Message;
@@ -127,81 +127,47 @@ impl Scene {
     }
 }
 
-/// A KiCad holding `board` that records what it is asked, creates whatever
+/// A KiCad holding `board` that records what it is asked, keeps whatever
 /// `CreateItems` names, accepts commits, and knows two nets, `GND` and `VCC`.
 fn kicad_recording(board: &Path, received: Received) -> MockIpcServer {
-    spawn_kicad_holding_board(board, move |command| {
+    let record = move |command: &prost_types::Any, _: &mut ItemStore| {
         let name = command.type_url.rsplit('.').next().unwrap().to_string();
-        if name != "CreateItems" {
-            received.lock().unwrap().push((name.clone(), Vec::new()));
-            return match name.as_str() {
-                // KiCad's six-layer fixture, now queried by routing preflight (#421).
-                "GetBoardEnabledLayers" => Some(copperpour_ipc::builders::pack_any(
-                    &kiapi::board::commands::BoardEnabledLayersResponse {
-                        copper_layer_count: 6,
-                        layers: [
-                            BoardLayer::BlFCu,
-                            BoardLayer::BlIn1Cu,
-                            BoardLayer::BlIn2Cu,
-                            BoardLayer::BlIn3Cu,
-                            BoardLayer::BlIn4Cu,
-                            BoardLayer::BlBCu,
-                            BoardLayer::BlEdgeCuts,
-                        ]
-                        .iter()
-                        .map(|layer| *layer as i32)
-                        .collect(),
-                    },
-                    "kiapi.board.commands.BoardEnabledLayersResponse",
-                )),
-                "GetNets" => Some(copperpour_ipc::builders::pack_any(
-                    &kiapi::board::commands::NetsResponse {
-                        nets: vec![
-                            copperpour_ipc::builders::net("GND", 1),
-                            copperpour_ipc::builders::net("VCC", 2),
-                        ],
-                    },
-                    "kiapi.board.commands.NetsResponse",
-                )),
-                // `route_differential_pair` creates its pair in one commit (#367).
-                "BeginCommit" => Some(copperpour_ipc::builders::pack_any(
-                    &kiapi::common::commands::BeginCommitResponse {
-                        id: Some(kiapi::common::types::Kiid {
-                            value: "layer-commit".to_string(),
-                        }),
-                    },
-                    "kiapi.common.commands.BeginCommitResponse",
-                )),
-                "EndCommit" => Some(copperpour_ipc::builders::pack_any(
-                    &kiapi::common::commands::EndCommitResponse {},
-                    "kiapi.common.commands.EndCommitResponse",
-                )),
-                _ => None,
-            };
-        }
-        let request =
-            kiapi::common::commands::CreateItems::decode(command.value.as_slice()).unwrap();
-        let layers = request.items.iter().flat_map(item_layers).collect();
-        received.lock().unwrap().push((name, layers));
-        Some(copperpour_ipc::builders::pack_any(
-            &kiapi::common::commands::CreateItemsResponse {
-                header: None,
-                status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
-                created_items: request
-                    .items
-                    .into_iter()
-                    .map(|item| kiapi::common::commands::ItemCreationResult {
-                        status: Some(kiapi::common::commands::ItemStatus {
-                            code: kiapi::common::commands::ItemStatusCode::IscOk as i32,
-                            error_message: String::new(),
-                        }),
-                        item: Some(item),
-                    })
+        let layers = if name == "CreateItems" {
+            let request = kiapi::common::commands::CreateItems::decode(command.value.as_slice());
+            request
+                .unwrap()
+                .items
+                .iter()
+                .flat_map(item_layers)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        received.lock().unwrap().push((name.clone(), layers));
+        // KiCad's six-layer fixture, now queried by routing preflight (#421).
+        (name == "GetBoardEnabledLayers").then(|| {
+            copperpour_ipc::builders::pack_any(
+                &kiapi::board::commands::BoardEnabledLayersResponse {
+                    copper_layer_count: 6,
+                    layers: [
+                        BoardLayer::BlFCu,
+                        BoardLayer::BlIn1Cu,
+                        BoardLayer::BlIn2Cu,
+                        BoardLayer::BlIn3Cu,
+                        BoardLayer::BlIn4Cu,
+                        BoardLayer::BlBCu,
+                        BoardLayer::BlEdgeCuts,
+                    ]
+                    .iter()
+                    .map(|layer| *layer as i32)
                     .collect(),
-            },
-            "kiapi.common.commands.CreateItemsResponse",
-        ))
-    })
+                },
+                "kiapi.board.commands.BoardEnabledLayersResponse",
+            )
+        })
+    };
+    let nets = vec!["", "GND", "VCC"];
+    spawn_kicad_holding_items(board, nets, Default::default(), |_| {}, record)
 }
 
 fn item_layers(item: &prost_types::Any) -> Vec<i32> {
@@ -332,8 +298,8 @@ async fn a_copper_layer_still_reaches_kicad_on_every_track() {
         ("route_differential_pair", None, BoardLayer::BlFCu),
         ("route_differential_pair", Some("B.Cu"), BoardLayer::BlBCu),
     ];
-    let scene = Scene::new(true).await;
     for (tool, layer, expected) in cases {
+        let scene = Scene::new(true).await;
         let result = scene.call(tool, layer).await;
         let tracks = if tool == "route_differential_pair" {
             2

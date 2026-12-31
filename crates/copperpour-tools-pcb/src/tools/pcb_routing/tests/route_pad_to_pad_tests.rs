@@ -3,7 +3,7 @@
 //! the mock KiCad holds the same board with R1 moved 10 mm and not saved.
 use super::*;
 use crate::tools::pcb_board::board_mock::{
-    board_document, ctx_talking_to, spawn_kicad_holding_board,
+    ItemStore, board_document, ctx_talking_to, spawn_kicad_holding_items,
 };
 use copperpour_ipc::proto::kiapi;
 use kiapi::common::types::DocumentSpecifier;
@@ -208,33 +208,21 @@ fn spawn_live_board(
     named: Named,
     tracks: Tracks,
 ) -> crate::test_support::MockIpcServer {
-    spawn_kicad_holding_board(board_path, move |command| {
+    let store = ItemStore {
+        items: footprints,
+        ..Default::default()
+    };
+    let record = move |command: &prost_types::Any, store: &mut ItemStore| {
         let bytes = command.value.as_slice();
-        if let Some(answer) = hand_built_copper_reads(command, &footprints) {
+        if let Some(answer) = hand_built_copper_reads(command, &store.items) {
             return Some(answer);
         }
         if command.type_url.ends_with("GetItems") {
             let request = kiapi::common::commands::GetItems::decode(bytes).unwrap();
-            let wants_footprints = request
-                .types
-                .contains(&(kiapi::common::types::KiCadObjectType::KotPcbFootprint as i32));
             named
                 .lock()
                 .unwrap()
                 .push(("GetItems", request.header.and_then(|h| h.document)));
-            // No tracks, arcs or vias: the copper check reads only pads here.
-            return Some(copperpour_ipc::builders::pack_any(
-                &kiapi::common::commands::GetItemsResponse {
-                    header: None,
-                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
-                    items: if wants_footprints {
-                        footprints.clone()
-                    } else {
-                        Vec::new()
-                    },
-                },
-                "kiapi.common.commands.GetItemsResponse",
-            ));
         }
         if command.type_url.ends_with("GetBoardEnabledLayers") {
             let request = kiapi::board::commands::GetBoardEnabledLayers::decode(bytes).unwrap();
@@ -256,12 +244,6 @@ fn spawn_live_board(
         if command.type_url.ends_with("GetNets") {
             let request = kiapi::board::commands::GetNets::decode(bytes).unwrap();
             named.lock().unwrap().push(("GetNets", request.board));
-            return Some(copperpour_ipc::builders::pack_any(
-                &kiapi::board::commands::NetsResponse {
-                    nets: vec![copperpour_ipc::builders::net("VCC", 1)],
-                },
-                "kiapi.board.commands.NetsResponse",
-            ));
         }
         if command.type_url.ends_with("CreateItems") {
             let request = kiapi::common::commands::CreateItems::decode(bytes).unwrap();
@@ -276,27 +258,11 @@ fn spawn_live_board(
                     point_mm(track.end.as_ref().unwrap()),
                 ));
             }
-            return Some(copperpour_ipc::builders::pack_any(
-                &kiapi::common::commands::CreateItemsResponse {
-                    header: None,
-                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
-                    created_items: request
-                        .items
-                        .into_iter()
-                        .map(|item| kiapi::common::commands::ItemCreationResult {
-                            status: Some(kiapi::common::commands::ItemStatus {
-                                code: kiapi::common::commands::ItemStatusCode::IscOk as i32,
-                                error_message: String::new(),
-                            }),
-                            item: Some(item),
-                        })
-                        .collect(),
-                },
-                "kiapi.common.commands.CreateItemsResponse",
-            ));
         }
         None
-    })
+    };
+    let store = Arc::new(Mutex::new(store));
+    spawn_kicad_holding_items(board_path, vec!["", "VCC"], store, |_| {}, record)
 }
 
 /// R1 at (100, 60) live, R2 where the file has it. Pad positions are the
@@ -374,7 +340,10 @@ async fn routes_between_the_live_pads_not_the_saved_ones() {
             ("GetItems", resolved.clone()),
             ("GetItems", resolved.clone()),
             ("GetNets", resolved.clone()),
-            ("CreateItems", resolved),
+            // The nets of the board's copper, before and after (#2154).
+            ("GetItems", resolved.clone()),
+            ("CreateItems", resolved.clone()),
+            ("GetItems", resolved),
         ]
     );
     assert_eq!(std::fs::read_to_string(&board_path).unwrap(), SAVED);
