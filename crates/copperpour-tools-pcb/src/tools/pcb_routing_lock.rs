@@ -147,6 +147,7 @@ fn apply(
         })
     };
     if request.dry {
+        client.note_settings_reset_in(document, &updates);
         return Ok(CallToolResult::json(&summary(true, "ipc_plan")));
     }
     if request.expected.as_deref() != Some(rev.as_str()) {

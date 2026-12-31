@@ -887,3 +887,8 @@ async fn concurrent_served_apply_calls_serialize_without_mixing_commits() {
 async fn locking_a_via_whose_teardrop_settings_would_be_erased_is_refused() {
     Scene::refuses_to_erase_teardrops(TOOL, json!({"locked": true})).await;
 }
+
+#[tokio::test]
+async fn a_free_via_this_kicad_resets_is_named() {
+    Scene::names_the_free_via_it_resets(TOOL, json!({"locked": true})).await;
+}

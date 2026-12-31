@@ -120,6 +120,8 @@ pub struct KiCadIpcClient {
     /// Every item read so far, to compare an update with. A recovering
     /// commit's scoped client shares it.
     pub(super) read_items: std::sync::Arc<std::sync::Mutex<unread_fields::ReadItems>>,
+    /// What the updates reset. A recovering commit's scoped client shares it.
+    pub(super) settings_reset: std::sync::Arc<std::sync::Mutex<reset_settings::ResetSettings>>,
     #[cfg(test)]
     pub(super) test_timeouts: Option<TestTimeouts>,
 }
@@ -196,6 +198,7 @@ impl KiCadIpcClient {
             commit_open: std::sync::atomic::AtomicBool::new(false),
             staged_read: Default::default(),
             read_items: Default::default(),
+            settings_reset: Default::default(),
             #[cfg(test)]
             test_timeouts: None,
         }

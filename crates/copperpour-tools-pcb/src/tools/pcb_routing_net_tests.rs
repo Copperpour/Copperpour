@@ -1045,3 +1045,8 @@ async fn renetting_a_via_whose_teardrop_settings_would_be_erased_is_refused() {
 async fn vias_a_stitching_area_generated_are_not_renetted() {
     Scene::keeps_generated_vias(TOOL, json!({"net": "VCC"})).await;
 }
+
+#[tokio::test]
+async fn a_free_via_this_kicad_resets_is_named() {
+    Scene::names_the_free_via_it_resets(TOOL, json!({"net": "VCC"})).await;
+}

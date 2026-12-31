@@ -728,7 +728,12 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     "applied": false
                 })));
             }
+            let repaired_items = repairs
+                .iter()
+                .map(|repair| repair.repaired_item.clone())
+                .collect::<Vec<_>>();
             if dry_run {
+                client.note_settings_reset_in(&document, &repaired_items);
                 let mut response = json!({
                     "status": "ready",
                     "plan_revision": plan_revision,
@@ -768,10 +773,6 @@ pub(super) async fn handle_repair_corrupted_footprints(
                     note["kiid"] = json!(repair.kiid);
                     note
                 })
-                .collect::<Vec<_>>();
-            let repaired_items = repairs
-                .iter()
-                .map(|repair| repair.repaired_item.clone())
                 .collect::<Vec<_>>();
             client.run_commit_checked("Repair legacy-corrupted footprint graphics", |client| {
                 client.update_items_in(document.clone(), repaired_items)

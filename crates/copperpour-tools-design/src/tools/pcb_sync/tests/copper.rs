@@ -1968,6 +1968,40 @@ async fn a_plan_that_would_erase_a_vias_teardrop_settings_is_refused() {
     assert_eq!(served.sent("BeginCommit"), 0);
 }
 
+/// Its free flag KiCad before 10.0.7 resets as well; the plan goes through and
+/// names the via, dry run and apply (#2149).
+#[tokio::test]
+async fn a_free_via_this_kicad_resets_is_named() {
+    let served = served_with_gnd_copper().await;
+    let text = served.board_text.lock().unwrap().clone();
+    served.hold_board_text(&format!(
+        "{}(via (free yes) (uuid \"via-gnd\")))",
+        text.trim_end().strip_suffix(')').unwrap()
+    ));
+    for item in served.vias.lock().unwrap().iter_mut() {
+        let mut via =
+            copperpour_ipc::proto::kiapi::board::types::Via::decode(&*item.value).unwrap();
+        via.teardrop = None;
+        item.value = via.encode_to_vec();
+    }
+    let netlist = netlist_moving_off("GND");
+    let (plan, acknowledged) = acknowledged_dry_run(&served, &netlist).await;
+    let mut stale = plan.clone();
+    stale["plan_revision"] = serde_json::json!("stale");
+    let (_, stale) = apply_acknowledged(&served, &netlist, &stale, &acknowledged).await;
+    assert_eq!(stale["status"], "conflict", "{stale:#}");
+    assert!(stale.get("not_carried").is_none(), "{stale:#}");
+    let (is_error, applied) = apply_acknowledged(&served, &netlist, &plan, &acknowledged).await;
+    assert!(!is_error, "{applied:#}");
+    for body in [plan, applied] {
+        let named = body["not_carried"].to_string();
+        assert!(
+            named.contains("free setting of via(s) via-gnd:"),
+            "{body:#}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn sync_needs_the_planned_and_observed_copper_inventories() {
     let netlist = netlist_moving_off("GND");

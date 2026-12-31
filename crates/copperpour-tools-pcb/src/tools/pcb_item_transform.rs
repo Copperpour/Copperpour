@@ -14,7 +14,8 @@ use crate::tools::{
 use copperpour_ipc::builders::{any_is, any_type_name, nm_to_mm, pack_any};
 use copperpour_ipc::client::{
     DIFF_NODES_LIMIT, IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient, diff_nodes,
-    lost_via_teardrops_note, refuse_lost_via_teardrops, without_unused_rule_area_settings,
+    lost_via_teardrops_note, refuse_lost_via_teardrops, update_resets_settings,
+    without_unused_rule_area_settings,
 };
 use copperpour_ipc::proto::kiapi::{
     board::types::{
@@ -1811,6 +1812,10 @@ const GEOMETRY: [&str; 12] = [
     "justify",
 ];
 
+/// A via's free flag and a pad's teardrop settings, which KiCad before 10.0.7
+/// resets and the served reply names in `not_carried`.
+const RESET_AND_NAMED: [&str; 2] = ["free", "teardrops"];
+
 /// `node` without the nodes whose heads `drop` names, at any depth.
 fn stripped(node: &SexpNode, drop: &[&str]) -> SexpNode {
     let SexpNode::List(children) = node else {
@@ -1893,11 +1898,13 @@ fn shape_heads_as(was: &SexpNode, now: &SexpNode) -> SexpNode {
 /// without one: KiCad's generated teardrops, written with no `uuid`, which
 /// it rebuilds when their pad or via moves. KiCad's API does not carry every
 /// property, and an update resets what it does not carry; the item read-back
-/// cannot see that, the board text does.
+/// cannot see that, the board text does. `reset` leaves out of a moved item
+/// the settings the reply names as reset ([`RESET_AND_NAMED`]).
 fn board_text_changes(
     before: &str,
     after: &str,
     moved: &BTreeSet<String>,
+    reset: bool,
 ) -> anyhow::Result<(Vec<String>, Vec<String>)> {
     let split = |text: &str| -> anyhow::Result<(BTreeMap<String, SexpNode>, Vec<SexpNode>)> {
         let tree = copperpour_sexp::parse_sexp(text)?;
@@ -1919,7 +1926,10 @@ fn board_text_changes(
     for id in ids_seen {
         let (was, now) = match (blocks.get(id), blocks_after.get(id)) {
             (Some(was), Some(now)) if moved.contains(id) => {
-                let kept = |block| without_unused_rule_area_settings(&stripped(block, &GEOMETRY));
+                let named: &[&str] = if reset { &RESET_AND_NAMED } else { &[] };
+                let kept = |block| {
+                    without_unused_rule_area_settings(&stripped(&stripped(block, &GEOMETRY), named))
+                };
                 let was = kept(was);
                 let now = shape_heads_as(&was, &kept(now));
                 (was, now)
@@ -2124,6 +2134,9 @@ fn apply(
         CallToolResult::json(&body)
     };
     if dry {
+        if !unchanged {
+            client.note_settings_reset_in(document, &updates);
+        }
         return Ok(report(
             &after,
             None,
@@ -2210,7 +2223,7 @@ fn apply(
         // The targets and the whole board text as the plan read them.
         let as_was = read_targets(client, document, &ids).is_ok_and(|held| held == before)
             && snapshot(client, document).is_ok_and(|text| {
-                board_text_changes(&contents, &text, &BTreeSet::new())
+                board_text_changes(&contents, &text, &BTreeSet::new(), false)
                     .is_ok_and(|(_, paths)| paths.is_empty())
             });
         return Ok(match as_was {
@@ -2290,8 +2303,9 @@ fn apply(
     }
     if renetted.is_empty() {
         let moved = ids.iter().cloned().collect();
+        let reset = update_resets_settings(&updates);
         let changes = snapshot(client, document)
-            .and_then(|text| board_text_changes(&contents, &text, &moved));
+            .and_then(|text| board_text_changes(&contents, &text, &moved, reset));
         return Ok(match changes {
             Ok((changed, paths)) if !paths.is_empty() => {
                 let more = changed.into_iter().filter(|id| !named.contains(id));

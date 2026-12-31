@@ -36,6 +36,8 @@ struct State {
     /// The reply to the first update lands after the receive timeout.
     late_update: bool,
     snapshot_generation: u32,
+    /// The board text, [`BOARD`] unless given.
+    board: Option<String>,
 }
 
 fn fixture() -> State {
@@ -81,7 +83,13 @@ fn answer(
                     // Snapshot changes with every native property and deliberate foreign-copper edit.
                     contents: format!(
                         "{}{}\t(copperpour_test_state \"{}\")\n)\n",
-                        BOARD.trim_end().strip_suffix(')').unwrap(),
+                        state
+                            .board
+                            .as_deref()
+                            .unwrap_or(BOARD)
+                            .trim_end()
+                            .strip_suffix(')')
+                            .unwrap(),
                         crate::tools::pcb_routing_items::tests::stitching_area(
                             &state
                                 .generated
@@ -378,6 +386,37 @@ async fn a_dry_run_refuses_to_erase_a_vias_teardrop_settings() {
         .await;
     assert!(!error, "{result}");
     scene.assert_no_writes();
+}
+
+/// KiCad before 10.0.7 cannot keep a moved via free either, which is named
+/// (#2149).
+#[tokio::test]
+async fn a_free_via_this_kicad_resets_is_named() {
+    use crate::tools::pcb_routing_items::tests::{
+        board_with_a_free_via, teardrop_via_before_10_0_7,
+    };
+    let via = teardrop_via_before_10_0_7();
+    let id = via.id.clone().unwrap().value;
+    let state = State {
+        board: Some(board_with_a_free_via()),
+        vias: [(id.clone(), via)].into(),
+        ..State::default()
+    };
+    let scene = Scene::new(state).await;
+    let (error, planned) = scene
+        .call(json!({"uuids": [id], "offset": {"x": 1, "y": 0}}))
+        .await;
+    assert!(!error, "{planned}");
+    let named = planned["not_carried"][0].as_str().unwrap_or_default();
+    assert!(
+        named.contains("free setting") && named.contains(&id),
+        "{planned}"
+    );
+    // A move by nothing sends nothing, so it resets nothing.
+    let (error, planned) = scene
+        .call(json!({"uuids": [id], "offset": {"x": 0, "y": 0}}))
+        .await;
+    assert!(!error && planned.get("not_carried").is_none(), "{planned}");
 }
 
 #[tokio::test]

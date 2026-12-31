@@ -4831,6 +4831,9 @@ fn spawn_text_board(board: Arc<Mutex<TextBoard>>) -> MockKicad {
                     "kiapi.common.commands.UpdateItemsResponse",
                 )))
             }
+            "SaveDocumentToString" => Some(unsupported_response(
+                kiapi::common::ApiStatusCode::AsUnhandled,
+            )),
             other => panic!("unexpected command {other}"),
         }
     })

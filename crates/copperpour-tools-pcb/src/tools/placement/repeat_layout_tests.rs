@@ -2120,7 +2120,7 @@ async fn a_write_kicad_refuses_is_a_refused_layout() {
     let commit: Vec<_> = sent
         .iter()
         .skip_while(|name| *name != "BeginCommit")
-        .filter(|name| *name != "GetItems")
+        .filter(|name| !["GetItems", "SaveDocumentToString"].contains(&name.as_str()))
         .collect();
     assert_eq!(
         commit,

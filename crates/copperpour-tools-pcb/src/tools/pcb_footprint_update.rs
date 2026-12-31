@@ -214,6 +214,9 @@ pub(crate) async fn handle_update_footprints_from_library(
                 }
             };
 
+            if dry_run {
+                client.note_settings_reset_in(&document, &plan.prepared_items);
+            }
             if dry_run || plan.status == PlanStatus::Conflict {
                 return Ok(plan_response(&plan, Reply::Preview, &ipc_board_path));
             }

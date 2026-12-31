@@ -483,6 +483,9 @@ fn apply(
     }
     let rev = revision(document, &contents, &before, &after);
     if dry {
+        if before != after {
+            client.note_settings_reset_in(document, &packed(&after));
+        }
         return Ok(CallToolResult::json(
             &json!({"dry_run": true, "plan_revision": rev,
             "via_count": after.len(), "vias": rows(&after), "source": "ipc_plan"}),

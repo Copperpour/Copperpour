@@ -1051,12 +1051,15 @@ where
     T: Send + 'static,
     F: FnOnce(&copperpour_ipc::client::KiCadIpcClient) -> anyhow::Result<T> + Send + 'static,
 {
-    let result = tokio::task::spawn_blocking(move || {
-        f(&endpoint.client())
-            .inspect_err(|error| warn_if_ipc_unreachable(endpoint.address(), error))
+    let (result, reset) = tokio::task::spawn_blocking(move || {
+        let client = endpoint.client();
+        let result =
+            f(&client).inspect_err(|error| warn_if_ipc_unreachable(endpoint.address(), error));
+        (result, client.take_settings_reset())
     })
     .await
     .map_err(|e| anyhow::anyhow!("Thread error: {e}"))?;
+    crate::mcp::handler::note_settings_reset(reset);
     Ok(result.map_err(classify_ipc_error))
 }
 
@@ -1657,12 +1660,16 @@ where
         .await?
     {
         AmbiguousBoardResolution::Unique(bound) => tokio::task::spawn_blocking(move || {
-            f(&bound.client, bound.document)
+            let result = f(&bound.client, bound.document)
                 .map(BoardBinding::Bound)
-                .inspect_err(|error| warn_if_ipc_unreachable(&bound.address, error))
+                .inspect_err(|error| warn_if_ipc_unreachable(&bound.address, error));
+            (result, bound.client.take_settings_reset())
         })
         .await
-        .map(|result| result.map_err(classify_ipc_error))
+        .map(|(result, reset)| {
+            crate::mcp::handler::note_settings_reset(reset);
+            result.map_err(classify_ipc_error)
+        })
         .map_err(|e| anyhow::anyhow!("Thread error: {e}")),
         AmbiguousBoardResolution::MultipleHolders(holders) => {
             let error = copperpour_ipc::BoardTargetError::AmbiguousDocument {
