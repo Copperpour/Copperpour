@@ -20,8 +20,10 @@ use copperpour_ipc::builders::{layer_name, nm_to_mm};
 use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, ViaType};
 use copperpour_ipc::proto::kiapi::common::types::{DocumentSpecifier, Vector2};
+use copperpour_sexp::SexpError;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const OPERATION: &str = "delete_routing";
@@ -119,29 +121,35 @@ fn parse_output(args: &Value) -> Refusal<Option<PathBuf>> {
 }
 
 /// Write the restore plan before anything is deleted. The file can be the only
-/// record of copper an earlier call deleted, so one that holds another plan is
-/// refused; the apply finds its own dry run's.
+/// record of copper another call deleted, so it is created, never replaced: one
+/// that holds another plan is refused. The apply finds its own dry run's. Any
+/// other failed write refuses the call whatever the file holds: the writer can
+/// also fail with the file made but not known to be durable.
 fn write_restore_plan(output: &Path, plan: &Value) -> Refusal<()> {
     let text = format!("{plan:#}\n");
+    let Err(error) = super::drc::create_report_parent(output)
+        .and_then(|()| Ok(copperpour_sexp::write_new_atomic(output, &text)?))
+    else {
+        return Ok(());
+    };
+    let existed = matches!(
+        error.downcast_ref::<SexpError>(),
+        Some(SexpError::Io(error)) if error.kind() == ErrorKind::AlreadyExists
+    );
     match std::fs::read(output) {
-        Ok(held) if held == text.as_bytes() => return Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        _ => {
-            return Err(invalid_arg(
-                "output",
-                "the file exists and does not hold this restore plan; nothing was deleted. \
-                 Choose a new path",
-            ));
-        }
-    }
-    super::drc::write_report_blocking(output, &text).map_err(|error| {
-        CallToolResult::error_kind(
+        Ok(held) if existed && held == text.as_bytes() => Ok(()),
+        Ok(_) if existed => Err(invalid_arg(
+            "output",
+            "the file exists and does not hold this restore plan; nothing was deleted. \
+             Choose a new path",
+        )),
+        _ => Err(CallToolResult::error_kind(
             ToolErrorKind::HandlerError {
                 reason: format!("the restore plan was not written: {error:#}"),
             },
             "Nothing was deleted. Choose a writable output path and run the call again.",
-        )
-    })
+        )),
+    }
 }
 
 fn layer(raw: i32) -> String {

@@ -481,10 +481,10 @@ async fn nothing_is_deleted_without_the_restore_plan_file() {
             "invalid_argument",
             "destination overlaps the board",
         ),
-        // Passes the check, but the writer's scratch name is too long.
-        #[cfg(unix)]
+        // Passes the check, but no file can be made there.
+        #[cfg(target_os = "linux")]
         (
-            "x".repeat(250),
+            "/proc/restore.json".to_string(),
             "handler_error",
             "the restore plan was not written",
         ),
@@ -502,6 +502,38 @@ async fn nothing_is_deleted_without_the_restore_plan_file() {
         let told = body["error"]["reason"].as_str().unwrap();
         assert!(told.contains(reason), "{body}");
     }
+    assert_eq!(scene.writes(), (0, 0));
+    assert_eq!(scene.items(), before);
+}
+
+/// The dry run's file stands in for the apply's write only when that failed
+/// because the file is there, not in a folder that takes no write.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_same_plan_does_not_excuse_another_write_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scene = Scene::new(fixture()).await;
+    let before = scene.items();
+    let folder = scene.path.with_file_name("read-only");
+    let mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
+    let mut args = json!({"nets": ["GND"], "output": folder.join("restore.json")});
+    let (error, plan) = scene.call(TOOL, args.clone()).await;
+    assert!(!error, "{plan}");
+
+    mode(0o555).unwrap();
+    if std::fs::write(folder.join("probe"), "").is_ok() {
+        eprintln!("witness unavailable: mode bits did not prevent writing");
+        return;
+    }
+    args["dry_run"] = json!(false);
+    args["expected_plan_revision"] = plan["plan_revision"].clone();
+    let (error, body) = scene.call(TOOL, args).await;
+    mode(0o755).unwrap();
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    let told = body["error"]["reason"].as_str().unwrap();
+    assert!(told.contains("the restore plan was not written"), "{body}");
     assert_eq!(scene.writes(), (0, 0));
     assert_eq!(scene.items(), before);
 }

@@ -58,7 +58,7 @@ struct ReportWriteFailure {
     replacement_possible: bool,
 }
 
-fn create_report_parent(path: &Path) -> anyhow::Result<()> {
+pub(super) fn create_report_parent(path: &Path) -> anyhow::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("could not create report directory {}", parent.display()))?;
