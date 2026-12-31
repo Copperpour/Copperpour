@@ -18,14 +18,18 @@ use std::path::{Path, PathBuf};
 
 const OPERATION: &str = "move_schematic_objects_between_sheets";
 
+#[cfg(test)]
+mod shared_sheet_tests;
 mod split;
 pub(super) use split::split_tool;
 
 pub(super) fn tool() -> ToolDef {
     tool!(
         "move_schematic_objects_between_sheets",
-        "Move existing circuit objects between explicit hierarchy instances in one saved \
-         project, preserving UUIDs, references and relative geometry. Defaults to dry-run. \
+        "Move existing circuit objects between explicit hierarchy instances in a saved \
+         project, preserving UUIDs, references and relative geometry. When several projects \
+         in the same folder place both sheets, every one of them is checked and updated \
+         together. Defaults to dry-run. \
          Apply requires kicad-cli for before/after netlist and ERC checks. Both sheets and the \
          project PCB must be closed. Reused source/destination sheets, buses, hierarchical \
          label moves, boundary connections and local-label collisions are refused with \
@@ -55,7 +59,7 @@ fn transfer_schema() -> Value {
     })
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Request {
     schematic: PathBuf,
     source_sheet_instance: String,
@@ -172,13 +176,21 @@ struct Document {
     after: String,
 }
 
+/// The move as one project sees it. Projects of a folder that place both sheets
+/// each have a plan, and are checked and written together.
 struct Plan {
     input_revision: String,
     split_global_pins: super::sch_split_plan::GlobalNetPins,
+    project: String,
     root: PathBuf,
     documents: BTreeMap<PathBuf, Document>,
     board: Option<PathBuf>,
     instances: BTreeMap<String, PathBuf>,
+    multi_root: bool,
+    source_instance: String,
+    destination_instance: String,
+    /// UUID of each moved symbol -> its reference in this project.
+    references: BTreeMap<String, String>,
     netlist_identities: BTreeMap<String, BTreeSet<String>>,
     report: Value,
 }
@@ -283,8 +295,8 @@ async fn transfer(
     } else {
         None
     };
-    let mut plan = match Plan::prepare_transfer(&request, boundary.as_ref()) {
-        Ok(plan) => plan,
+    let mut plans = match Plan::prepare_transfer(&request, boundary.as_ref()) {
+        Ok(plans) => plans,
         Err(error) if error.is::<StalePlanInputs>() => {
             return Ok(stale_plan(
                 operation,
@@ -304,99 +316,146 @@ async fn transfer(
         }
         Err(error) => return Ok(blocked(operation, format!("{error:#}"))),
     };
-    if let Some(error) = super::live_board::refuse_if_project_locked_by_kicad(
-        &plan.root.with_extension("kicad_pro"),
-        "cross-sheet transfer",
-    ) {
-        return Ok(error);
-    }
-    for path in plan.instances.values().collect::<BTreeSet<_>>() {
-        if let Err(error) = copperpour_sexp::writer::ensure_kicad_design_document_is_closed(path) {
-            return Ok(blocked(operation, error));
-        }
-    }
-    if let Some(board) = &plan.board
-        && let Some(error) = closed_board(ctx, board, operation).await?
-    {
-        return Ok(error);
-    }
-    match verify_with_kicad(&plan, &ctx.config.kicad_cli).await {
-        Ok(Some(verified)) => {
-            if let Err(error) = plan.finalize_pcb(&verified) {
-                return Ok(blocked(operation, format!("{error:#}")));
-            }
-            plan.report["connectivity_impacts"] = json!(verified.impacts);
-            plan.report["verification"] = json!({"status":"passed", "source":"kicad_cli", "netlist":"equivalent_pin_partitions", "erc":"no_new_violations"});
-        }
-        Ok(None) if request.dry_run && boundary.is_none() => {
-            plan.report["verification"] =
-                json!({"status":"not_run", "source":"kicad_cli", "reason":"kicad_cli_unavailable"});
-            plan.report["connectivity_impacts"] = Value::Null;
-            if plan.board.is_some() {
-                plan.report["pcb_net_name_mapping"] = Value::Null;
-            }
-        }
-        Ok(None) => {
-            let reason = if boundary.is_some() {
-                "kicad-cli is required to preview or apply a split"
-            } else {
-                "kicad-cli is required; no unverified apply is supported"
-            };
-            return Ok(blocked(operation, reason));
-        }
-        Err(error) => {
-            return Ok(blocked(
-                operation,
-                format!("KiCad candidate verification failed: {error:#}"),
-            ));
-        }
-    }
-    plan.report["affected_files"] = json!(
-        plan.documents
-            .iter()
-            .filter(|(_, doc)| doc.before != doc.after)
-            .map(|(path, _)| path)
-            .collect::<Vec<_>>()
-    );
-    let revision = plan.revision();
-    plan.report["plan_revision"] = json!(revision);
-    if request.dry_run {
-        plan.report["status"] = json!("planned");
-        return Ok(CallToolResult::json(&plan.report));
-    }
-    if request.expected_plan_revision.as_deref() != Some(revision.as_str()) {
-        return Ok(stale_plan(operation, &plan.root));
-    }
-    // A long CLI verification must not leave the board-open observation stale.
-    if let Some(board) = &plan.board {
-        if let Some(error) = closed_board(ctx, board, operation).await? {
+    for plan in &plans {
+        if let Some(error) = super::live_board::refuse_if_project_locked_by_kicad(
+            &plan.root.with_extension("kicad_pro"),
+            "cross-sheet transfer",
+        ) {
             return Ok(error);
         }
-    } else if plan.root.with_extension("kicad_pcb").try_exists()? {
-        return Ok(blocked(
-            operation,
-            "A project PCB appeared during verification; plan again",
-        ));
-    }
-    for path in optional_project_inputs(&plan.root) {
-        if !plan.documents.contains_key(&path) && path.try_exists()? {
-            return Ok(stale_plan(operation, &plan.root));
+        for path in plan.instances.values().collect::<BTreeSet<_>>() {
+            if let Err(error) =
+                copperpour_sexp::writer::ensure_kicad_design_document_is_closed(path)
+            {
+                return Ok(blocked(operation, error));
+            }
+        }
+        if let Some(board) = &plan.board
+            && let Some(error) = closed_board(ctx, board, operation).await?
+        {
+            return Ok(error);
         }
     }
-    if let Some(error) = super::live_board::refuse_if_project_locked_by_kicad(
-        &plan.root.with_extension("kicad_pro"),
-        "cross-sheet transfer",
-    ) {
-        return Ok(error);
+    let shared = plans.len() > 1;
+    for plan in &mut plans {
+        let project = if shared {
+            format!("Project '{}': ", plan.project)
+        } else {
+            String::new()
+        };
+        match verify_with_kicad(plan, &ctx.config.kicad_cli).await {
+            Ok(Some(verified)) => {
+                if let Err(error) = plan.finalize_pcb(&verified) {
+                    return Ok(blocked(operation, format!("{project}{error:#}")));
+                }
+                plan.report["connectivity_impacts"] = json!(verified.impacts);
+                plan.report["verification"] = json!({"status":"passed", "source":"kicad_cli", "netlist":"equivalent_pin_partitions", "erc":"no_new_violations"});
+            }
+            Ok(None) if request.dry_run && boundary.is_none() => {
+                plan.report["verification"] = json!({"status":"not_run", "source":"kicad_cli", "reason":"kicad_cli_unavailable"});
+                plan.report["connectivity_impacts"] = Value::Null;
+                if plan.board.is_some() {
+                    plan.report["pcb_net_name_mapping"] = Value::Null;
+                }
+            }
+            Ok(None) => {
+                let reason = if boundary.is_some() {
+                    "kicad-cli is required to preview or apply a split"
+                } else {
+                    "kicad-cli is required; no unverified apply is supported"
+                };
+                return Ok(blocked(operation, reason));
+            }
+            Err(error) => {
+                return Ok(blocked(
+                    operation,
+                    format!("{project}KiCad candidate verification failed: {error:#}"),
+                ));
+            }
+        }
+    }
+    let revision = plans
+        .iter()
+        .map(Plan::revision)
+        .collect::<Vec<_>>()
+        .join(".");
+    if request.dry_run {
+        return Ok(CallToolResult::json(&reply(&plans, "planned", &revision)));
+    }
+    if request.expected_plan_revision.as_deref() != Some(revision.as_str()) {
+        return Ok(stale_plan(operation, &plans[0].root));
+    }
+    for plan in &plans {
+        // A long CLI verification must not leave the board-open observation stale.
+        if let Some(board) = &plan.board {
+            if let Some(error) = closed_board(ctx, board, operation).await? {
+                return Ok(error);
+            }
+        } else if plan.root.with_extension("kicad_pcb").try_exists()? {
+            return Ok(blocked(
+                operation,
+                "A project PCB appeared during verification; plan again",
+            ));
+        }
+        for path in optional_project_inputs(&plan.root) {
+            if !plan.documents.contains_key(&path) && path.try_exists()? {
+                return Ok(stale_plan(operation, &plan.root));
+            }
+        }
+        if let Some(error) = super::live_board::refuse_if_project_locked_by_kicad(
+            &plan.root.with_extension("kicad_pro"),
+            "cross-sheet transfer",
+        ) {
+            return Ok(error);
+        }
     }
     let commit = match copperpour_sexp::try_commit_file_transaction(
-        plan.root.parent().unwrap(),
-        plan.transitions(),
+        plans[0].root.parent().unwrap(),
+        Plan::transitions(&plans),
     ) {
         Ok(commit) => commit,
         Err(failure) => return Ok(transaction_failure_result(failure, operation)),
     };
-    Ok(report_committed_transfer(plan, &commit.id, operation))
+    Ok(report_committed_transfer(
+        &plans, &revision, &commit.id, operation,
+    ))
+}
+
+/// The first plan's report, with what differs in each other project.
+fn reply(plans: &[Plan], status: &str, revision: &str) -> Value {
+    let mut report = plans[0].report.clone();
+    report["status"] = json!(status);
+    report["plan_revision"] = json!(revision);
+    report["affected_files"] = json!(
+        plans
+            .iter()
+            .flat_map(|plan| &plan.documents)
+            .filter(|(_, doc)| doc.before != doc.after)
+            .map(|(path, _)| path)
+            .collect::<BTreeSet<_>>()
+    );
+    let others: Vec<_> = plans[1..]
+        .iter()
+        .map(|plan| {
+            let mut other = json!({ "project": plan.project });
+            for key in [
+                "source_sheet_instance",
+                "destination_sheet_instance",
+                "path_mapping",
+                "pcb_present",
+                "pcb_path_mapping",
+                "pcb_net_name_mapping",
+                "connectivity_impacts",
+            ] {
+                other[key] = plan.report[key].clone();
+            }
+            other
+        })
+        .collect();
+    if !others.is_empty() {
+        report["shared_with"] = json!(others);
+    }
+    report
 }
 
 fn transaction_failure_result(
@@ -451,11 +510,12 @@ fn transaction_failure_result(
 }
 
 fn report_committed_transfer(
-    mut plan: Plan,
+    plans: &[Plan],
+    revision: &str,
     transaction_id: &str,
     operation: &str,
 ) -> CallToolResult {
-    for (path, doc) in &plan.documents {
+    for (path, doc) in plans.iter().flat_map(|plan| &plan.documents) {
         if !read_consistent(path).is_ok_and(|source| source == doc.after) {
             return super::mutation_outcome_uncertain(
                 path,
@@ -466,13 +526,14 @@ fn report_committed_transfer(
             );
         }
     }
-    plan.report["status"] = json!(if operation == split::OPERATION {
+    let status = if operation == split::OPERATION {
         "split"
     } else {
         "moved"
-    });
-    plan.report["transaction_id"] = json!(transaction_id);
-    CallToolResult::json(&plan.report)
+    };
+    let mut report = reply(plans, status, revision);
+    report["transaction_id"] = json!(transaction_id);
+    CallToolResult::json(&report)
 }
 
 async fn closed_board(
@@ -505,7 +566,10 @@ fn board_state_refusal(
         } if candidates.is_empty() => super::live_board::board_lock_refusal(board),
         _ => Some(blocked(
             operation,
-            "Cannot prove that the project PCB is closed. Close it cleanly and retry; live or uncertain board state cannot accept saved schematic-path edits.",
+            format!(
+                "Cannot prove that the project PCB is closed. Close '{}' cleanly and retry; live or uncertain board state cannot accept saved schematic-path edits.",
+                board.display()
+            ),
         )),
     }
 }
@@ -513,9 +577,9 @@ fn board_state_refusal(
 impl Plan {
     /// Every bound file: changed ones are replaced, unchanged ones are held
     /// as read-set guards, locked and checked but never written.
-    fn transitions(&self) -> Vec<FileTransition> {
-        let mut transitions: Vec<_> = self
-            .documents
+    fn transitions(plans: &[Self]) -> Vec<FileTransition> {
+        let documents: BTreeMap<_, _> = plans.iter().flat_map(|plan| &plan.documents).collect();
+        let mut transitions: Vec<_> = documents
             .iter()
             .map(|(path, doc)| {
                 if doc.before == doc.after {
@@ -525,18 +589,18 @@ impl Plan {
                 }
             })
             .collect();
-        for path in optional_project_inputs(&self.root)
-            .chain(std::iter::once(self.root.with_extension("kicad_pcb")))
-        {
-            if !self.documents.contains_key(&path) {
-                transitions.push(FileTransition::guard_absent(path));
-            }
+        let mut absent = BTreeSet::new();
+        for plan in plans {
+            absent.extend(
+                optional_project_inputs(&plan.root)
+                    .chain(std::iter::once(plan.root.with_extension("kicad_pcb")))
+                    .filter(|path| !documents.contains_key(path)),
+            );
+            absent.extend(copperpour_sexp::writer::kicad_project_lock_path(
+                &plan.root.with_extension("kicad_pro"),
+            ));
         }
-        if let Some(lock) =
-            copperpour_sexp::writer::kicad_project_lock_path(&self.root.with_extension("kicad_pro"))
-        {
-            transitions.push(FileTransition::guard_absent(lock));
-        }
+        transitions.extend(absent.into_iter().map(FileTransition::guard_absent));
         transitions
     }
 
@@ -695,22 +759,11 @@ impl Plan {
 
     #[cfg(test)]
     fn prepare(request: &Request) -> Result<Self> {
-        Self::prepare_transfer(request, None)
+        Ok(Self::prepare_transfer(request, None)?.remove(0))
     }
 
-    fn prepare_transfer(request: &Request, boundary: Option<&split::Boundary>) -> Result<Self> {
-        let selected = request
-            .object_uuids
-            .iter()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        ensure!(
-            !selected.is_empty() && selected.len() == request.object_uuids.len(),
-            "Select unique, nonempty object UUIDs"
-        );
-        for uuid in &selected {
-            uuid::Uuid::parse_str(uuid).context("Invalid selected UUID")?;
-        }
+    /// The saved project of `request.schematic`, with nothing moved yet.
+    fn load(request: &Request, boundary: Option<&split::Boundary>) -> Result<Self> {
         let root = std::fs::canonicalize(&request.schematic)?;
         ensure!(
             root.extension().is_some_and(|ext| ext == "kicad_sch"),
@@ -829,10 +882,6 @@ impl Plan {
                 path.display()
             );
         }
-        let source = &documents[&source_path].before;
-        let destination = &documents[&destination_path].before;
-        let source_tree = parse_sexp(source)?;
-        let destination_tree = parse_sexp(destination)?;
         ensure!(
             inherited_sim_exclusion(&request.source_sheet_instance, &instances, &documents)?
                 == inherited_sim_exclusion(
@@ -842,32 +891,118 @@ impl Plan {
                 )?,
             "Moving between these sheets would change inherited simulation exclusion"
         );
-        for (path, instance, content) in [
-            (&source_path, &request.source_sheet_instance, source),
-            (
-                &destination_path,
-                &request.destination_sheet_instance,
-                destination,
-            ),
-        ] {
-            validate_instances(
-                path,
-                content,
-                project,
-                instance,
-                instance[1..].contains('/'),
-            )?;
-            let owner = super::resolve_schematic_ownership(path)
-                .map_err(|error| {
-                    anyhow::anyhow!("Cannot prove unique project ownership: {error:?}")
-                })?
-                .context("Sheet has no proven owning project")?;
-            ensure!(
-                super::same_schematic_document(&owner.project_file, &pro)
-                    && owner.instance_paths.as_slice() == [instance.as_str()],
-                "Sheet ownership or instance path differs from the saved project"
+        Ok(Self {
+            input_revision,
+            split_global_pins: Vec::new(),
+            project: project.to_owned(),
+            root,
+            documents,
+            board,
+            instances,
+            multi_root,
+            source_instance: request.source_sheet_instance.clone(),
+            destination_instance: request.destination_sheet_instance.clone(),
+            references: BTreeMap::new(),
+            netlist_identities: BTreeMap::new(),
+            report: Value::Null,
+        })
+    }
+
+    /// Every project that places the sheet at `instance`, this one included.
+    fn owners(&self, instance: &str) -> Result<Vec<super::SchematicOwnership>> {
+        let owners = super::resolve_schematic_owners(&self.instances[instance])
+            .map_err(|error| anyhow::anyhow!("Cannot prove project ownership: {error:?}"))?;
+        let project_file = self.root.with_extension("kicad_pro");
+        ensure!(
+            owners.iter().any(|owner| {
+                super::same_schematic_document(&owner.project_file, &project_file)
+                    && owner.instance_paths.as_slice() == [instance]
+            }),
+            "Sheet ownership or instance path differs from the saved project"
+        );
+        Ok(owners)
+    }
+
+    /// The references KiCad reads for `symbol` in this project: the last record
+    /// of each path, whatever project it names, or else the saved property.
+    fn references(&self, symbol: &SexpNode) -> Vec<String> {
+        let records: BTreeMap<_, _> = symbol
+            .find("instances")
+            .into_iter()
+            .flat_map(|instances| instances.find_all("project"))
+            .flat_map(|project| project.find_all("path"))
+            .filter_map(|record| Some((record.get(1)?.as_str()?, record.find_str("reference")?)))
+            .filter(|(path, _)| self.instances.contains_key(*path))
+            .collect();
+        if records.is_empty() {
+            let saved = symbol.property_value("Reference");
+            return saved.into_iter().map(str::to_owned).collect();
+        }
+        records.into_values().map(str::to_owned).collect()
+    }
+
+    /// One plan per project that places both sheets, the requested one first.
+    fn prepare_transfer(
+        request: &Request,
+        boundary: Option<&split::Boundary>,
+    ) -> Result<Vec<Self>> {
+        let selected = request
+            .object_uuids
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        ensure!(
+            !selected.is_empty() && selected.len() == request.object_uuids.len(),
+            "Select unique, nonempty object UUIDs"
+        );
+        for uuid in &selected {
+            uuid::Uuid::parse_str(uuid).context("Invalid selected UUID")?;
+        }
+        let first = Self::load(request, boundary)?;
+        let source_path = first.instances[&request.source_sheet_instance].clone();
+        let destination_path = first.instances[&request.destination_sheet_instance].clone();
+        let source = first.documents[&source_path].before.clone();
+        let destination = first.documents[&destination_path].before.clone();
+        let source_owners = first.owners(&request.source_sheet_instance)?;
+        let destination_owners = first.owners(&request.destination_sheet_instance)?;
+        let placed = |owners: &[super::SchematicOwnership]| -> BTreeSet<_> {
+            owners.iter().map(|owner| owner.project_name()).collect()
+        };
+        let (from, to) = (placed(&source_owners), placed(&destination_owners));
+        ensure!(
+            from == to,
+            "Only one of the two sheets is placed by {}, so the move would add the objects there or remove them",
+            from.symmetric_difference(&to)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        validate_instances(&source_path, &source, &source_owners)?;
+        validate_instances(&destination_path, &destination, &destination_owners)?;
+        let mut plans = vec![first];
+        for source in &source_owners {
+            let project = source.project_name();
+            if project == plans[0].project {
+                continue;
+            }
+            let destination = destination_owners
+                .iter()
+                .find(|owner| owner.project_name() == project)
+                .context("The two sheets have different owners")?;
+            let request = Request {
+                schematic: source.editor_schematic(),
+                source_sheet_instance: source.instance_paths[0].clone(),
+                destination_sheet_instance: destination.instance_paths[0].clone(),
+                expected_plan_revision: None,
+                ..request.clone()
+            };
+            plans.push(
+                Self::load(&request, boundary)
+                    .with_context(|| format!("Project '{project}' places both sheets too"))?,
             );
         }
+        let source_tree = parse_sexp(&source)?;
+        let destination_tree = parse_sexp(&destination)?;
         for tree in [&source_tree, &destination_tree] {
             for group in tree.find_all("group") {
                 let members = group
@@ -898,14 +1033,14 @@ impl Plan {
         }
         let split = boundary
             .map(|boundary| {
-                split::StagedBoundary::cut(boundary, request, source, &source_tree, &selected)
+                split::StagedBoundary::cut(boundary, request, &source, &source_tree, &selected)
             })
             .transpose()?;
         // Only the in-memory source is cut. Documents retain the original
         // before images for both native verification and the commit read set.
         let source = split
             .as_ref()
-            .map_or(source.as_str(), |split| &split.cut_source);
+            .map_or(source.as_str(), |split| split.cut_source.as_str());
         let source_tree = if split.is_some() {
             parse_sexp(source)?
         } else {
@@ -918,9 +1053,7 @@ impl Plan {
         );
         let mut source_edits = Vec::new();
         let mut moved = Vec::new();
-        let mut path_mapping = BTreeMap::new();
-        let mut moved_references = BTreeSet::new();
-        let mut netlist_identities: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut symbols = Vec::new();
         let mut definitions = BTreeMap::new();
         let mut moved_ids = BTreeSet::new();
         let mut existing_ids = BTreeSet::new();
@@ -946,43 +1079,38 @@ impl Plan {
             collect_uuids(&tree, &mut moved_ids)?;
             let mut transferred = translate(block, request.offset_x_mm, request.offset_y_mm)?;
             if kind == "symbol" {
-                let reference = tree
-                    .property_value("Reference")
-                    .context("Moved symbol lacks Reference")?;
-                ensure!(
-                    !reference.contains('?') && !reference.is_empty(),
-                    "Annotate symbol {uuid} before transfer"
-                );
-                moved_references.insert(reference.to_owned());
-                if !reference.starts_with('#') {
-                    netlist_identities
-                        .entry(reference.to_owned())
-                        .or_default()
-                        .insert(uuid.clone());
+                for plan in &mut plans {
+                    let recorded = plan
+                        .references(&tree)
+                        .pop()
+                        .context("Moved symbol lacks Reference")?;
+                    ensure!(
+                        !recorded.contains('?'),
+                        "Annotate symbol {uuid} in project '{}' before transfer",
+                        plan.project
+                    );
+                    if !recorded.starts_with('#') {
+                        plan.netlist_identities
+                            .entry(recorded.clone())
+                            .or_default()
+                            .insert(uuid.clone());
+                    }
+                    plan.references.insert(uuid.clone(), recorded);
                 }
-                transferred = move_instance(
-                    &transferred,
-                    project,
-                    &request.source_sheet_instance,
-                    &request.destination_sheet_instance,
-                    reference,
-                )?;
-                path_mapping.insert(
-                    format!("{}/{uuid}", request.source_sheet_instance),
-                    format!("{}/{uuid}", request.destination_sheet_instance),
-                );
+                transferred = move_instance(&transferred, &plans)?;
+                symbols.push(uuid);
                 let name = tree
                     .find_str("lib_name")
                     .or_else(|| tree.find_str("lib_id"))
                     .context("Symbol lacks library identity")?;
                 let lib = library_definition(source, name)?
                     .context("Source symbol has no embedded library definition")?;
-                let lib = definition_for_sheet(lib, source, destination)?;
+                let lib = definition_for_sheet(lib, source, &destination)?;
                 ensure!(
                     parse_sexp(&lib)?.find("extends").is_none(),
                     "Derived library definitions require flattening before transfer"
                 );
-                if let Some(existing) = library_definition(destination, name)? {
+                if let Some(existing) = library_definition(&destination, name)? {
                     ensure!(
                         parse_sexp(&lib)? == parse_sexp(&existing)?,
                         "Destination library definition '{name}' conflicts with the source; resolve it explicitly"
@@ -997,44 +1125,48 @@ impl Plan {
         }
         // A physical symbol's units must stay together. Do not silently split
         // a footprint's unit association over two schematic paths.
-        for path in instances.values().collect::<BTreeSet<_>>() {
-            let tree = parse_sexp(&documents[path].before)?;
-            for symbol in tree.find_all("symbol") {
-                if symbol
-                    .property_value("Reference")
-                    .is_some_and(|reference| moved_references.contains(reference))
-                {
-                    ensure!(
-                        *path == source_path
-                            && symbol
-                                .find_str("uuid")
-                                .is_some_and(|uuid| selected.contains(uuid)),
-                        "All units of a moved reference must be selected in the source; a reference/unit conflict exists in '{}'",
-                        path.display()
-                    );
+        for plan in &plans {
+            let moved: BTreeSet<_> = plan.references.values().collect();
+            for path in plan.instances.values().collect::<BTreeSet<_>>() {
+                let tree = parse_sexp(&plan.documents[path].before)?;
+                for symbol in tree.find_all("symbol") {
+                    if plan
+                        .references(symbol)
+                        .iter()
+                        .any(|reference| moved.contains(reference))
+                    {
+                        ensure!(
+                            *path == source_path
+                                && symbol
+                                    .find_str("uuid")
+                                    .is_some_and(|uuid| selected.contains(uuid)),
+                            "All units of a moved reference must be selected in the source; a reference/unit conflict exists in '{}'",
+                            path.display()
+                        );
+                    }
                 }
-            }
-            let mut ids = BTreeSet::new();
-            for child in tree.children().unwrap_or_default() {
-                if child.head() == Some("lib_symbols") {
-                    continue;
+                let mut ids = BTreeSet::new();
+                for child in tree.children().unwrap_or_default() {
+                    if child.head() == Some("lib_symbols") {
+                        continue;
+                    }
+                    if *path == source_path
+                        && child
+                            .find_str("uuid")
+                            .is_some_and(|uuid| selected.contains(uuid))
+                    {
+                        continue;
+                    }
+                    collect_uuids(child, &mut ids)?;
                 }
-                if *path == source_path
-                    && child
-                        .find_str("uuid")
-                        .is_some_and(|uuid| selected.contains(uuid))
-                {
-                    continue;
+                ensure!(
+                    ids.is_disjoint(&moved_ids),
+                    "Moved object or pin UUID conflicts with an unselected object in '{}'",
+                    path.display()
+                );
+                if split.is_some() {
+                    existing_ids.extend(ids);
                 }
-                collect_uuids(child, &mut ids)?;
-            }
-            ensure!(
-                ids.is_disjoint(&moved_ids),
-                "Moved object or pin UUID conflicts with an unselected object in '{}'",
-                path.display()
-            );
-            if split.is_some() {
-                existing_ids.extend(ids);
             }
         }
         check_boundary(
@@ -1043,9 +1175,9 @@ impl Plan {
             false,
             split.as_ref().map(|plan| &plan.local_aliases),
         )?;
-        let mut destination_after = destination.to_owned();
+        let mut destination_after = destination.clone();
         if !definitions.is_empty() {
-            let lib_range = find_direct_child_blocks(destination, "kicad_sch")
+            let lib_range = find_direct_child_blocks(&destination, "kicad_sch")
                 .into_iter()
                 .find(|&(start, end)| {
                     parse_sexp(&destination[start..end])
@@ -1058,7 +1190,7 @@ impl Plan {
                 .collect::<String>();
             // The blocks keep the source's line breaks; they take the
             // destination's line ending, as the new lines do (#1513).
-            let additions = copperpour_sexp::writer::as_written_into(&additions, destination);
+            let additions = copperpour_sexp::writer::as_written_into(&additions, &destination);
             destination_after = apply_edits(
                 destination_after,
                 vec![SexpEdit::insert(lib_range.1 - 1, additions)],
@@ -1110,37 +1242,60 @@ impl Plan {
             Some(split.reconnect(
                 &mut source_after,
                 &mut destination_after,
-                &input_revision,
+                &plans[0].input_revision,
                 existing_ids,
             )?)
         } else {
             None
         };
         parse_sexp(&source_after)?;
-        validate_instances(
-            &source_path,
-            &source_after,
-            project,
-            &request.source_sheet_instance,
-            request.source_sheet_instance[1..].contains('/'),
-        )?;
-        validate_instances(
-            &destination_path,
-            &destination_after,
-            project,
-            &request.destination_sheet_instance,
-            request.destination_sheet_instance[1..].contains('/'),
-        )?;
-        documents.get_mut(&source_path).unwrap().after = source_after;
-        documents.get_mut(&destination_path).unwrap().after = destination_after;
-        let pcb_path_mapping = if let Some(path) = &board {
+        validate_instances(&source_path, &source_after, &source_owners)?;
+        validate_instances(&destination_path, &destination_after, &destination_owners)?;
+        for plan in &mut plans {
+            plan.split_global_pins = split_global_pins
+                .iter()
+                .map(|(names, pins)| {
+                    let recorded = |(uuid, number): &(String, String)| {
+                        (plan.references[uuid].clone(), number.clone())
+                    };
+                    (names.clone(), pins.iter().map(recorded).collect())
+                })
+                .collect();
+            plan.documents.get_mut(&source_path).unwrap().after = source_after.clone();
+            plan.documents.get_mut(&destination_path).unwrap().after = destination_after.clone();
+            plan.finish(request, &symbols, &moved, &definitions)?;
+            if let Some(boundary) = &boundary_report {
+                plan.report["boundary"] = boundary.clone();
+            }
+        }
+        Ok(plans)
+    }
+
+    /// Relink this project's board and report its part of the move.
+    fn finish(
+        &mut self,
+        request: &Request,
+        symbols: &[&String],
+        moved: &[Value],
+        definitions: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let path_mapping: BTreeMap<_, _> = symbols
+            .iter()
+            .map(|uuid| {
+                (
+                    format!("{}/{uuid}", self.source_instance),
+                    format!("{}/{uuid}", self.destination_instance),
+                )
+            })
+            .collect();
+        let pcb_path_mapping = if let Some(path) = &self.board {
             // The CLI exports root-relative PCB identities even for a
             // multi-root project. Prove each such alias is unique rather than
             // deriving its owner from the entry schematic alone.
             let mut aliases = BTreeMap::new();
-            if multi_root && !path_mapping.is_empty() {
-                for (instance, file) in &instances {
-                    let tree = parse_sexp(&documents[file].before)?;
+            if self.multi_root && !path_mapping.is_empty() {
+                for (instance, file) in &self.instances {
+                    let tree = parse_sexp(&self.documents[file].before)?;
                     for symbol in tree.find_all("symbol") {
                         let uuid = symbol.find_str("uuid").context("Symbol lacks UUID")?;
                         let full = format!("{instance}/{uuid}");
@@ -1149,9 +1304,13 @@ impl Plan {
                     }
                 }
             }
-            let (candidate, changed) =
-                move_pcb_paths(&documents[path].before, &path_mapping, multi_root, &aliases)?;
-            documents
+            let (candidate, changed) = move_pcb_paths(
+                &self.documents[path].before,
+                &path_mapping,
+                self.multi_root,
+                &aliases,
+            )?;
+            self.documents
                 .get_mut(path)
                 .context("Board was not staged")?
                 .after = candidate;
@@ -1159,36 +1318,19 @@ impl Plan {
         } else {
             BTreeMap::new()
         };
-        let files = documents
-            .iter()
-            .filter(|(_, doc)| doc.before != doc.after)
-            .map(|(path, _)| path.display().to_string())
-            .collect::<Vec<_>>();
-        let mut report = json!({
+        self.report = json!({
             "dry_run":request.dry_run, "source":"saved_project", "objects":moved,
-            "source_sheet_instance":request.source_sheet_instance,
-            "destination_sheet_instance":request.destination_sheet_instance,
+            "source_sheet_instance":self.source_instance,
+            "destination_sheet_instance":self.destination_instance,
             "offset_mm":{"x":request.offset_x_mm,"y":request.offset_y_mm},
             "path_mapping":path_mapping,
             "pcb_path_mapping":pcb_path_mapping, "pcb_net_name_mapping":{},
             "library_definitions_added":definitions.keys().collect::<Vec<_>>(),
-            "affected_files":files, "pcb_present":board.is_some(),
+            "pcb_present":self.board.is_some(),
             "connectivity_impacts":[],
             "limitations":["Saved-file operation; reload editors after completion", "Sheet-local net names can change with the hierarchy prefix"]
         });
-        if let Some(boundary_report) = boundary_report {
-            report["boundary"] = boundary_report;
-        }
-        Ok(Self {
-            input_revision,
-            split_global_pins,
-            root,
-            documents,
-            board,
-            instances,
-            netlist_identities,
-            report,
-        })
+        Ok(())
     }
 }
 
@@ -1335,17 +1477,16 @@ fn transfer_top_level_sheets(
 fn validate_instances(
     path: &Path,
     source: &str,
-    project: &str,
-    instance: &str,
-    is_child: bool,
+    owners: &[super::SchematicOwnership],
 ) -> Result<()> {
     let schematic = copperpour_schematic_editor::Schematic::from_source(path, source)?;
+    let first = &owners[0];
     let context = super::SheetInstanceContext {
-        project_name: project.into(),
-        instance_path: instance.into(),
-        instance_paths: vec![instance.into()],
-        is_child_sheet: is_child,
-        owners: Vec::new(),
+        project_name: first.project_name(),
+        instance_path: first.instance_paths[0].clone(),
+        instance_paths: first.instance_paths.clone(),
+        is_child_sheet: first.instance_paths[0][1..].contains('/'),
+        owners: owners.to_vec(),
     };
     super::validate_sheet_instance_state(path, &schematic, &context)
         .map_err(|error| anyhow::anyhow!("Stale hierarchy state: {error:?}"))
@@ -1528,54 +1669,31 @@ fn translate(block: &str, dx: f64, dy: f64) -> Result<String> {
     Ok(apply_edits(block.to_owned(), edits))
 }
 
-fn move_instance(
-    block: &str,
-    project: &str,
-    old: &str,
-    new: &str,
-    reference: &str,
-) -> Result<String> {
-    let tree = parse_sexp(block)?;
-    let projects = tree
-        .find("instances")
-        .context("Symbol lacks instances; save/repair hierarchy first")?
-        .find_all("project");
-    ensure!(
-        projects.len() == 1 && projects[0].get(1).and_then(SexpNode::as_str) == Some(project),
-        "Symbol has foreign or ambiguous project instances"
-    );
-    let paths = projects[0].find_all("path");
-    ensure!(
-        paths.len() == 1 && paths[0].get(1).and_then(SexpNode::as_str) == Some(old),
-        "Symbol instance path is stale or repeated"
-    );
-    ensure!(
-        paths[0].find_str("reference") == Some(reference),
-        "Symbol reference disagrees with its instance record"
-    );
-    ensure!(
-        paths[0].find_str("unit") == tree.find_str("unit"),
-        "Symbol unit disagrees with its instance record"
-    );
+/// Key a symbol's records, already proven current, to the destination sheet.
+fn move_instance(block: &str, plans: &[Plan]) -> Result<String> {
+    use copperpour_sexp::writer::find_block_starts;
     let mut edits = Vec::new();
-    for offset in copperpour_sexp::writer::find_block_starts(block, "path") {
-        let (_, end) = find_balanced_block(block, offset).context("Malformed instance path")?;
-        let part = &block[offset..end];
-        let path_node = parse_sexp(part)?;
-        ensure!(
-            path_node.get(1).and_then(SexpNode::as_str) == Some(old),
-            "Unsupported additional symbol path"
-        );
-        let children = find_direct_child_blocks(part, "path");
-        let tail = children
-            .first()
-            .map(|&(start, _)| &part[start..part.len() - 1])
-            .unwrap_or("");
-        edits.push(SexpEdit::replace(
-            offset,
-            end,
-            format!("(path {} {tail})", quote_string(new)),
-        ));
+    for start in find_block_starts(block, "project") {
+        let (_, end) = find_balanced_block(block, start).context("Malformed project instances")?;
+        let project = &block[start..end];
+        let name = parse_sexp(project)?;
+        let plan = plans
+            .iter()
+            .find(|plan| name.get(1).and_then(SexpNode::as_str) == Some(&plan.project))
+            .context("Symbol has foreign project instances")?;
+        for offset in find_block_starts(project, "path") {
+            let (_, end) =
+                find_balanced_block(project, offset).context("Malformed instance path")?;
+            let part = &project[offset..end];
+            let tail = find_direct_child_blocks(part, "path")
+                .first()
+                .map_or("", |&(first, _)| &part[first..part.len() - 1]);
+            edits.push(SexpEdit::replace(
+                start + offset,
+                start + end,
+                format!("(path {} {tail})", quote_string(&plan.destination_instance)),
+            ));
+        }
     }
     Ok(apply_edits(block.to_owned(), edits))
 }
@@ -2672,7 +2790,8 @@ impl ErcIdentityIndex {
                     collect_uuids(child, &mut sheet_ids)?;
                 }
             }
-            if plan.instances.values().filter(|file| *file == path).count() > 1 {
+            let sheet_repeated = plan.instances.values().filter(|file| *file == path).count() > 1;
+            if sheet_repeated {
                 index.repeated.extend(sheet_ids.iter().cloned());
             }
             for id in sheet_ids {
@@ -2689,17 +2808,17 @@ impl ErcIdentityIndex {
                     .uuid
                     .as_deref()
                     .context("Symbol lacks UUID for ERC comparison")?;
-                let projects = symbols
+                let recorded = symbols
                     .iter()
                     .find(|node| node.find_str("uuid") == Some(uuid))
-                    .and_then(|node| node.find("instances"))
-                    .map(|node| node.find_all("project"))
+                    .map(|node| plan.references(node))
                     .unwrap_or_default();
-                let repeated = projects.len() != 1 || projects[0].find_all("path").len() != 1;
+                let repeated = sheet_repeated || recorded.len() != 1;
+                let reference = recorded.first().unwrap_or(&symbol.reference);
                 for (pin, transform) in pins {
                     index.pins.push(ErcPinIdentity {
                         identity: format!("symbol:{uuid}:pin:{}", pin.number),
-                        reference: symbol.reference.clone(),
+                        reference: reference.clone(),
                         number: pin.number.clone(),
                         position: copperpour_sexp::schematic::pin_endpoint(&pin, transform),
                         repeated,
@@ -3300,7 +3419,7 @@ mod tests {
     fn transfer_holds_changed_and_unchanged_inputs_in_one_transaction() {
         let (_dir, request) = multi_root_fixture();
         let plan = Plan::prepare(&request).unwrap();
-        let transitions = plan.transitions();
+        let transitions = Plan::transitions(std::slice::from_ref(&plan));
         // The plan keys files by canonical path (`\\?\` on Windows, `/private` on macOS).
         let base = plan.root.parent().unwrap();
         for file in ["toplevel.kicad_sch", "second.kicad_sch"] {
@@ -3590,7 +3709,8 @@ mod tests {
         }
         std::fs::write(&board_path, board).unwrap();
         let plan = Plan::prepare(&request).unwrap();
-        assert_eq!(plan.report["affected_files"].as_array().unwrap().len(), 2);
+        let affected = reply(std::slice::from_ref(&plan), "planned", "")["affected_files"].take();
+        assert_eq!(affected.as_array().unwrap().len(), 2);
         let document = &plan.documents[plan.board.as_ref().unwrap()];
         assert_eq!(document.before, document.after);
     }
@@ -4471,7 +4591,11 @@ mod tests {
         request.destination_sheet_instance.push('/');
         request.destination_sheet_instance.push_str(&uuid);
         let plan = Plan::prepare(&request).unwrap();
-        copperpour_sexp::commit_file_transaction(dir.path(), plan.transitions()).unwrap();
+        copperpour_sexp::commit_file_transaction(
+            dir.path(),
+            Plan::transitions(std::slice::from_ref(&plan)),
+        )
+        .unwrap();
         let leaf = copperpour_schematic_editor::Schematic::load(dir.path().join("leaf.kicad_sch"))
             .unwrap();
         assert_eq!(leaf.symbols.len(), 1);
@@ -4768,8 +4892,11 @@ mod tests {
     fn transfer_reports_uncertainty_when_completed_transaction_no_longer_matches() {
         let (dir, request) = fixture();
         let plan = Plan::prepare(&request).unwrap();
-        let commit =
-            copperpour_sexp::try_commit_file_transaction(dir.path(), plan.transitions()).unwrap();
+        let commit = copperpour_sexp::try_commit_file_transaction(
+            dir.path(),
+            Plan::transitions(std::slice::from_ref(&plan)),
+        )
+        .unwrap();
         assert!(
             copperpour_sexp::inspect_file_transactions(dir.path())
                 .unwrap()
@@ -4781,7 +4908,12 @@ mod tests {
         std::fs::write(&destination, newer).unwrap();
         let changed = snapshot(dir.path());
 
-        let result = body(&report_committed_transfer(plan, &commit.id, OPERATION));
+        let result = body(&report_committed_transfer(
+            &[plan],
+            "",
+            &commit.id,
+            OPERATION,
+        ));
         assert_eq!(result["error"]["kind"], "mutation_outcome_uncertain");
         assert!(result["message"].as_str().unwrap().contains(&commit.id));
         assert!(result.get("transaction_id").is_none(), "{result}");

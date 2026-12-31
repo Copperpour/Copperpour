@@ -567,7 +567,7 @@ fn apply_pin_alternates<'a>(
 }
 
 /// Each project-wide net the block touches: every name it carries on this
-/// sheet, and the block's pins on it. KiCad reports one of the names.
+/// sheet, and the block's pins on it, by symbol UUID. KiCad reports one of the names.
 pub(super) type GlobalNetPins = Vec<(BTreeSet<String>, BTreeSet<(String, String)>)>;
 
 pub(super) struct SplitAnalysis {
@@ -818,7 +818,7 @@ pub(super) fn analyze(
                     .collect(),
                 net.inside
                     .iter()
-                    .map(|pin| (pin.reference.clone(), pin.number.clone()))
+                    .map(|pin| (pin.symbol_uuid.clone(), pin.number.clone()))
                     .collect(),
             ));
         } else {

@@ -2,11 +2,11 @@
 
 `move_schematic_objects_between_sheets`, in `sch_hierarchy`, moves UUID-selected symbols,
 wires, junctions, labels, no-connect flags, text and text boxes from one sheet to another
-in the same saved project. It moves the original objects instead of copying them, so
-symbol and pin UUIDs, reference designators, unit membership, properties, footprint
-assignments and BOM/DNP settings stay the same. Every moved coordinate, including field
-positions, shifts by the offset you give in millimetres. Objects you don't select stay
-where they are.
+in a saved project, or across every project in the same folder that places both sheets.
+It moves the original objects instead of copying them, so symbol and pin UUIDs, reference
+designators, unit membership, properties, footprint assignments and BOM/DNP settings stay
+the same. Every moved coordinate, including field positions, shifts by the offset you
+give in millimetres. Objects you don't select stay where they are.
 
 ## Moving objects to another sheet
 
@@ -84,9 +84,10 @@ prevents the move.
 
 ## What the tool refuses
 
-- Source or destination sheet files placed more than once, sheet instances that don't
-  exist, stale symbol paths, symbol instance records from another project, UUID or
-  reference conflicts, and selections that include only some units of a part.
+- Source or destination sheet files placed more than once in any owning project, sheet
+  instances that don't exist, stale symbol paths, symbol instance records from a project
+  that doesn't place both sheets in the same folder, unannotated parts, UUID or reference
+  conflicts, and selections that include only some units of a part.
 - A wire, pin or junction that connects a selected object to an unselected one on the
   source sheet, or a moved object that would touch an existing connection on the
   destination sheet.
@@ -107,6 +108,39 @@ prevents the move.
   footprint links, and Copperpour can't yet copy footprint libraries for that check.
 - Absolute library paths into the project, described under
   [Libraries and labels](#libraries-and-labels).
+
+## Sheets shared by several projects
+
+When several projects in one folder place both the source and destination sheets, each
+exactly once, `move_schematic_objects_between_sheets` and `apply_schematic_split` plan
+and apply the move for every one of them. No new argument is needed: `schematic` and the
+two sheet instance paths still name one project, and Copperpour finds the other projects
+and their paths.
+
+Each moved symbol's record is updated for every project, keeping each project's own
+reference for the symbol (for example `R2` in `alpha` and `R20` in `beta`). `kicad-cli`
+netlist and ERC checks run before and after on every project; a failure in any of them
+refuses the move with a reason starting with `Project '<name>': `. Editor locks, open PCB
+checks, changed-since-dry-run checks, and updates to each project's same-named
+`.kicad_pcb` (footprint paths, sheet metadata and renamed nets) cover every project in
+the same transaction.
+
+The reply describes the project of `schematic` as before. A new `shared_with` list
+reports the other projects (absent for one project), each entry giving `project`,
+`source_sheet_instance`, `destination_sheet_instance`, `path_mapping`, `pcb_present`,
+`pcb_path_mapping`, `pcb_net_name_mapping` and `connectivity_impacts`. `affected_files`
+covers all projects, and `plan_revision` covers every project (it is longer with several;
+pass it back unchanged).
+
+The move stays refused with `plan_blocked` when:
+
+- only one of the two sheets is placed by one of the projects (for example moving from
+  `alpha`'s root sheet to the shared sheet, which would add or drop parts in the other
+  project);
+- any project places a source or destination sheet more than once;
+- a moved part is not annotated in one of the projects, or its reference there is also
+  held by an unselected symbol of that project;
+- projects in different folders share a sheet.
 
 ## PCB and project settings
 
@@ -142,8 +176,9 @@ not a symlink or directory. The tool never rewrites custom rules.
 If the tool cannot rule out the relevant dependency, it refuses the move and names
 the rules file. Run PCB DRC after the move. The transfer checks do not replace it.
 
-The tool doesn't look at other boards or projects. In a multi-board workflow, reconcile
-them yourself before moving objects.
+Outside projects in the same folder that share both sheets, the tool doesn't look at
+other boards or projects. In other multi-board workflows, reconcile them yourself before
+moving objects.
 
 ## Libraries and labels
 
@@ -253,15 +288,15 @@ and ports in the preview are explicit; Copperpour does not pick or reroute the
 block. For a contact that the cuts cannot separate, the usual transfer boundary
 check refuses.
 
-The dry run compares the original uncut project and the finished split through
-KiCad before it returns an applicable `plan_revision`. It refuses if either
-netlist cannot prove that the approved global names still identify the same
-pins in the block. Check the reported cuts, ports, routes, changed net names
-and PCB mappings. With the designer's approval,
-repeat the same call with `dry_run: false` and that exact `expected_plan_revision`.
-A changed request or intervening save requires another preview. Replaying a
-completed apply with its old revision cannot add another interface.
+The dry run compares the original uncut design and the finished split through KiCad
+(in every project of the folder that places both sheets) before it returns an applicable
+`plan_revision`. It refuses if either netlist cannot prove that the approved global names
+still identify the same pins in the block. Check the reported cuts, ports, routes,
+changed net names and PCB mappings. With the designer's approval, repeat the same call
+with `dry_run: false` and that exact `expected_plan_revision`. A changed request or
+intervening save requires another preview. Replaying a completed apply with its old
+revision cannot add another interface.
 
-Cuts, transfer and reconnection are staged before any file is written. A foreign
-join or a failed KiCad check leaves the saved project untouched. The PCB rules,
+Cuts, transfer and reconnection are staged before any file is written. A foreign join or
+a failed KiCad check leaves the saved files untouched. The shared-sheet rules, PCB rules,
 revision checks and journal recovery above also apply to a split.
