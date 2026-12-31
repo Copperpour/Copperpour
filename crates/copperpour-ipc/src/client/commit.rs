@@ -231,6 +231,8 @@ impl KiCadIpcClient {
             commit_open: std::sync::atomic::AtomicBool::new(false),
             staged_read: Default::default(),
             read_items: self.read_items.clone(),
+            #[cfg(test)]
+            test_timeouts: self.test_timeouts,
         };
         scoped.run_commit_with_reply_policy(description, operation, checked)
     }
@@ -358,11 +360,12 @@ impl KiCadIpcClient {
         };
         // As a deadline, so NNG's request timer, which resends after 60 s by
         // default, cannot send the save a second time while KiCad writes.
+        let save_timeout = self.save_document_recv_timeout();
         self.send_command_with_deadline(
             &cmd,
             "kiapi.common.commands.SaveDocument",
-            SAVE_DOCUMENT_RECV_TIMEOUT,
-            Some(std::time::Instant::now() + SAVE_DOCUMENT_RECV_TIMEOUT),
+            save_timeout,
+            Some(std::time::Instant::now() + save_timeout),
         )?;
         Ok(())
     }
@@ -2621,5 +2624,152 @@ mod concurrency_tests {
             elapsed < Duration::from_millis(1100),
             "send_command_within overran total budget ({budget:?}) after {hold:?} gate wait: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn save_and_command_timeout_budgets_match_documented_limits() {
+        // Externally promised budgets (#1198): 30 s for regular commands and
+        // 120 s for SaveDocument on slow disks.
+        assert_eq!(COMMAND_RECV_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(SAVE_DOCUMENT_RECV_TIMEOUT, Duration::from_secs(120));
+    }
+
+    /// Fast counterpart to `mock_server_test::a_save_waits_longer_for_its_reply_than_other_commands`:
+    /// verifies that `save_board` uses `save_document_recv_timeout` (not
+    /// `command_recv_timeout`) and clears NNG's `ResendTime` so a slow save is
+    /// sent only once, without waiting 62 s on NNG's default 60 s timer.
+    #[test]
+    fn a_save_waits_longer_than_other_commands_and_disables_resend() {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let timeouts = transport::TestTimeouts {
+            command_recv: Duration::from_millis(250),
+            save_document_recv: Duration::from_secs(5),
+            initial_resend_time: Some(Duration::from_millis(100)),
+        };
+        // Past both initial_resend_time (100 ms) and command_recv (250 ms),
+        // well inside save_document_recv (5 s).
+        const LATE_SAVE: Duration = Duration::from_millis(500);
+        const LATE_LOOKUP: Duration = Duration::from_secs(5);
+
+        let open_board = || kiapi::common::ApiResponse {
+            status: Some(kiapi::common::ApiResponseStatus {
+                status: kiapi::common::ApiStatusCode::AsOk as i32,
+                error_message: String::new(),
+            }),
+            header: None,
+            message: Some(pack_any(
+                &kiapi::common::commands::GetOpenDocumentsResponse {
+                    documents: vec![dummy_doc()],
+                },
+                "kiapi.common.commands.GetOpenDocumentsResponse",
+            )),
+        };
+        let ok = || kiapi::common::ApiResponse {
+            status: Some(kiapi::common::ApiResponseStatus {
+                status: kiapi::common::ApiStatusCode::AsOk as i32,
+                error_message: String::new(),
+            }),
+            header: None,
+            message: None,
+        };
+
+        let saves = Arc::new(std::sync::Mutex::new(0usize));
+        let save_url = format!("inproc://fast-save-timeout-{id}");
+        let save_socket = nng::Socket::new(nng::Protocol::Rep0).unwrap();
+        save_socket.listen(&save_url).unwrap();
+        let save_control = save_socket.clone();
+        let saves_in_server = Arc::clone(&saves);
+        let save_worker = std::thread::spawn(move || {
+            while let Ok(raw) = save_socket.recv() {
+                let request = kiapi::common::ApiRequest::decode(raw.as_slice()).unwrap();
+                let command = request.message.unwrap();
+                let response = if command.type_url.ends_with("GetOpenDocuments") {
+                    open_board()
+                } else {
+                    assert!(
+                        command.type_url.ends_with("common.commands.SaveDocument"),
+                        "unexpected command {}",
+                        command.type_url
+                    );
+                    *saves_in_server.lock().unwrap() += 1;
+                    std::thread::sleep(LATE_SAVE);
+                    ok()
+                };
+                let bytes = response.encode_to_vec();
+                if save_socket
+                    .send(nng::Message::from(bytes.as_slice()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let lookup_url = format!("inproc://fast-lookup-timeout-{id}");
+        let lookup_socket = nng::Socket::new(nng::Protocol::Rep0).unwrap();
+        lookup_socket.listen(&lookup_url).unwrap();
+        let lookup_control = lookup_socket.clone();
+        let (release_lookup, lookup_released) = std::sync::mpsc::channel::<()>();
+        let lookup_worker = std::thread::spawn(move || {
+            while let Ok(raw) = lookup_socket.recv() {
+                let request = kiapi::common::ApiRequest::decode(raw.as_slice()).unwrap();
+                assert!(
+                    request
+                        .message
+                        .unwrap()
+                        .type_url
+                        .ends_with("GetOpenDocuments")
+                );
+                let _ = lookup_released.recv_timeout(LATE_LOOKUP);
+                let bytes = open_board().encode_to_vec();
+                if lookup_socket
+                    .send(nng::Message::from(bytes.as_slice()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let save = std::thread::spawn({
+            let url = save_url.clone();
+            move || {
+                KiCadIpcClient::new(&url)
+                    .with_test_timeouts(timeouts)
+                    .save_board()
+            }
+        });
+        let started = std::time::Instant::now();
+        let lookup = KiCadIpcClient::new(&lookup_url)
+            .with_test_timeouts(timeouts)
+            .get_open_documents();
+        let lookup_waited = started.elapsed();
+
+        let error = lookup.expect_err("a lookup answered after its wait has no reply");
+        assert!(
+            error.downcast_ref::<IpcOutcomeUnknown>().is_some(),
+            "{error:#}"
+        );
+        assert!(
+            lookup_waited < LATE_LOOKUP,
+            "the lookup waited {lookup_waited:?}"
+        );
+        drop(release_lookup);
+        lookup_control.close();
+        let _ = lookup_worker.join();
+
+        save.join()
+            .unwrap()
+            .expect("the save's late reply arrives within its wait");
+        // Follow-up round trip drains any resent SaveDocument already queued on
+        // the rep0 socket before we inspect the count.
+        KiCadIpcClient::new(&save_url)
+            .get_open_documents()
+            .expect("drain follow-up");
+        save_control.close();
+        let _ = save_worker.join();
+
+        assert_eq!(*saves.lock().unwrap(), 1, "the save is sent once");
     }
 }

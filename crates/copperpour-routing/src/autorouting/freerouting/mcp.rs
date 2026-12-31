@@ -28,6 +28,52 @@ const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub(super) const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[cfg(all(test, unix))]
+#[derive(Clone, Copy, Default)]
+pub(super) struct TestTimings {
+    pub(super) poll_interval: Option<Duration>,
+    pub(super) overall_timeout: Option<Duration>,
+    pub(super) shutdown_timeout: Option<Duration>,
+}
+
+#[cfg(all(test, unix))]
+tokio::task_local! {
+    static TEST_TIMINGS: TestTimings;
+}
+
+#[cfg(all(test, unix))]
+pub(super) async fn with_test_timings<T>(
+    timings: TestTimings,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    TEST_TIMINGS.scope(timings, future).await
+}
+
+fn effective_poll_interval(configured: Duration) -> Duration {
+    #[cfg(all(test, unix))]
+    if let Ok(Some(override_duration)) = TEST_TIMINGS.try_with(|t| t.poll_interval) {
+        return override_duration;
+    }
+    configured
+}
+
+fn effective_overall_timeout(configured: Duration) -> Duration {
+    #[cfg(all(test, unix))]
+    if let Ok(Some(override_duration)) = TEST_TIMINGS.try_with(|t| t.overall_timeout) {
+        return override_duration;
+    }
+    configured
+}
+
+fn effective_shutdown_timeout() -> Duration {
+    #[cfg(all(test, unix))]
+    if let Ok(Some(override_duration)) = TEST_TIMINGS.try_with(|t| t.shutdown_timeout) {
+        return override_duration;
+    }
+    SHUTDOWN_TIMEOUT
+}
+
 /// Polls in a row that may go unanswered before the job is given up. A busy
 /// JVM (garbage collection, a starved CPU) can stop answering for minutes in
 /// the middle of a long route; the overall timeout still bounds the wait.
@@ -266,7 +312,7 @@ pub async fn route_local(
     let started = Instant::now();
     let mut board_taken = HeldBoard::default();
     let outcome = timeout(
-        settings.overall_timeout,
+        effective_overall_timeout(settings.overall_timeout),
         run_state_machine(
             &mut client,
             dsn,
@@ -1219,7 +1265,7 @@ async fn run_state_machine(
                 board_taken.failure = Some(reason);
             }
         }
-        tokio::time::sleep(settings.poll_interval).await;
+        tokio::time::sleep(effective_poll_interval(settings.poll_interval)).await;
     };
 
     if !output_downloaded {
@@ -2022,7 +2068,9 @@ impl LocalMcpClient {
     async fn close(mut self) -> String {
         let _ = self.stdin.shutdown().await;
         if let Some(mut child) = self.child.take()
-            && timeout(SHUTDOWN_TIMEOUT, child.wait()).await.is_err()
+            && timeout(effective_shutdown_timeout(), child.wait())
+                .await
+                .is_err()
         {
             let _ = child.kill().await;
             let _ = child.wait().await;
@@ -2554,19 +2602,38 @@ pub(crate) mod tests {
         client.close().await;
     }
 
+    #[test]
+    fn freerouting_mcp_timeout_budgets_match_documented_limits() {
+        // Documented production budgets for local Freerouting MCP startup,
+        // per-request RPCs, and graceful shutdown before kill.
+        assert_eq!(STARTUP_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(SHUTDOWN_TIMEOUT, Duration::from_secs(3));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn request_with_only_progress_lines_times_out() {
-        let mut client = scripted_client("read line; while true; do echo '#'; sleep 0.1; done");
-        let error = client
-            .request("tools/list", json!({}), Duration::from_secs(1))
-            .await
-            .expect_err("progress lines alone are not a response");
-        assert!(
-            error.to_string().contains("timed out"),
-            "unexpected error: {error:#}"
-        );
-        client.close().await;
+        with_test_timings(
+            TestTimings {
+                shutdown_timeout: Some(Duration::from_millis(200)),
+                ..Default::default()
+            },
+            async {
+                let mut client =
+                    scripted_client("read line; while true; do echo '#'; sleep 0.02; done");
+                let error = client
+                    .request("tools/list", json!({}), Duration::from_millis(250))
+                    .await
+                    .expect_err("progress lines alone are not a response");
+                assert!(
+                    error.to_string().contains("timed out"),
+                    "unexpected error: {error:#}"
+                );
+                client.close().await;
+            },
+        )
+        .await;
     }
 
     /// The tool schemas `validate_tool_contracts` accepts, as `tools/list`
@@ -3034,7 +3101,7 @@ done
         let started = Instant::now();
         let mut held = HeldBoard::default();
         let outcome = timeout(
-            Duration::from_secs(2),
+            Duration::from_millis(500),
             super::run_state_machine(
                 &mut client,
                 &dsn,
@@ -3062,13 +3129,13 @@ done
             held,
             &mut scratch,
             started.elapsed(),
-            Duration::from_secs(2),
+            Duration::from_millis(500),
         )
         .expect("the board taken is the answer");
         assert_eq!(evidence.final_state, OVERALL_TIMEOUT);
         // The time is that of the timeout, not of the last take.
         assert!(
-            evidence.elapsed_seconds >= 2.0 && evidence.elapsed_seconds > elapsed_at_the_take,
+            evidence.elapsed_seconds >= 0.5 && evidence.elapsed_seconds > elapsed_at_the_take,
             "{} after {elapsed_at_the_take} at the take",
             evidence.elapsed_seconds
         );
@@ -3149,7 +3216,7 @@ done
         let started = Instant::now();
         let mut held = HeldBoard::default();
         let outcome = timeout(
-            Duration::from_secs(2),
+            Duration::from_millis(500),
             super::run_state_machine(
                 &mut client,
                 &dsn,
@@ -3172,7 +3239,7 @@ done
             held,
             &mut scratch,
             started.elapsed(),
-            Duration::from_secs(2),
+            Duration::from_millis(500),
         )
         .expect("the board of the bound is the answer");
         assert_eq!(evidence.final_state, OVERALL_TIMEOUT);
@@ -3225,25 +3292,34 @@ done
                 r#"{"state":"'$state'"}"#,
                 r#"{"content":[{"type":"text","text":"{\"status\":200,\"contentType\":\"application/json\",\"body\":{\"state\":\"'$state'\",\"stage\":\"ROUTING\",\"current_pass\":0}}"}],"isError":false}"#,
             );
-        let (result, captured) = with_fake_java(temp.path(), &server, async {
-            let handler = crate::test_handler(crate::tools::ServerConfig {
-                eager_toolsets: true,
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-            let sink = RecordingCaptureSink::install(&handler);
-            let result = served_call(
-                &handler,
-                "route_specctra_dsn",
-                json!({
-                    "dsn_path": dsn, "ses_output_path": ses, "jar_path": jar,
-                    "overall_timeout_seconds": 10
-                }),
-            )
-            .await;
-            (result, sink.captured())
-        });
+        let (result, captured) = with_fake_java_timings(
+            temp.path(),
+            &server,
+            TestTimings {
+                poll_interval: Some(Duration::from_millis(10)),
+                overall_timeout: Some(Duration::from_millis(500)),
+                shutdown_timeout: Some(Duration::from_millis(400)),
+            },
+            async {
+                let handler = crate::test_handler(crate::tools::ServerConfig {
+                    eager_toolsets: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+                let sink = RecordingCaptureSink::install(&handler);
+                let result = served_call(
+                    &handler,
+                    "route_specctra_dsn",
+                    json!({
+                        "dsn_path": dsn, "ses_output_path": ses, "jar_path": jar,
+                        "overall_timeout_seconds": 10
+                    }),
+                )
+                .await;
+                (result, sink.captured())
+            },
+        );
 
         let body = result_json(&result);
         assert!(result.is_error, "{body}");
@@ -3414,16 +3490,21 @@ done
     /// `RUNNING` until its poll number `completes_at`, after which it exits
     /// with the download that follows. Download number n writes the session
     /// `(session board n)` (the java wrapper has its own `last`, hence `finished`);
-    /// download number `hangs_at` (0 for none) waits
-    /// `hang_for` seconds, writes half a session (and an empty file named
-    /// after it with `.wrote` added, as proof), and then never answers nor
-    /// exits.
+    /// download number `hangs_at` (0 for none) waits `hang_for` seconds (or
+    /// for stdin EOF when `hang_for == "eof"`), writes half a session (and an
+    /// empty file named after it with `.wrote` added, as proof), and then
+    /// never answers nor exits.
     #[cfg(unix)]
     pub(crate) fn running_job_server(
         completes_at: usize,
         hangs_at: usize,
         hang_for: &str,
     ) -> String {
+        let hang_wait = if hang_for == "eof" {
+            "cat >/dev/null".to_string()
+        } else {
+            format!("sleep {hang_for}")
+        };
         format!(
             r#"polled=0; downloaded=0
 while read -r line; do
@@ -3443,7 +3524,7 @@ while read -r line; do
       downloaded=$((downloaded+1))
       file=$(printf '%s' "$line" | sed -n 's/.*"filePath":"\([^"]*\)".*/\1/p')
       if [ "$downloaded" -eq {hangs_at} ]; then
-        sleep {hang_for}
+        {hang_wait}
         printf '(session half' > "$file"
         : > "$file.wrote"
         exec sleep 30
@@ -3459,22 +3540,34 @@ done"#,
         )
     }
 
-    /// `route_local` for the tests below: a 5 s overall timeout, two polls
-    /// inside it (at 0 s and 2 s), and a `java` that serves `server`. Each
-    /// needs the child started and the first poll answered inside the limit,
-    /// and the second poll sent well inside it.
+    /// `route_local` for the tests below: a 500 ms overall timeout with fast
+    /// task-local polls (10 ms) and the given `shutdown_timeout`, and a `java`
+    /// that serves `server`.
     #[cfg(unix)]
-    fn route_with_a_short_limit(temp: &Path, server: &str) -> (Result<RouteEvidence>, PathBuf) {
+    fn route_with_a_short_limit(
+        temp: &Path,
+        server: &str,
+        shutdown_timeout: Duration,
+    ) -> (Result<RouteEvidence>, PathBuf) {
         let jar = temp.join("freerouting.jar");
         let dsn = temp.join("board.dsn");
         let ses = temp.join("board.ses");
         std::fs::write(&jar, "not a jar").unwrap();
         std::fs::write(&dsn, "(pcb board)").unwrap();
         let settings = RouteSettings {
-            overall_timeout: Duration::from_secs(5),
+            overall_timeout: Duration::from_millis(500),
             ..one_poll_settings()
         };
-        let result = with_fake_java(temp, server, route_local(&jar, &dsn, &ses, &settings));
+        let result = with_fake_java_timings(
+            temp,
+            server,
+            TestTimings {
+                poll_interval: Some(Duration::from_millis(10)),
+                overall_timeout: None,
+                shutdown_timeout: Some(shutdown_timeout),
+            },
+            route_local(&jar, &dsn, &ses, &settings),
+        );
         (result, ses)
     }
 
@@ -3499,9 +3592,10 @@ done"#,
     #[test]
     fn a_download_cut_off_by_the_overall_timeout_leaves_the_earlier_board() {
         let temp = tempfile::tempdir().unwrap();
-        // The second download, at the second poll (2 s), never answers.
+        // The second download, at the second poll (~10 ms), never answers.
         let server = running_job_server(1_000_000, 2, "0");
-        let (result, ses) = route_with_a_short_limit(temp.path(), &server);
+        let (result, ses) =
+            route_with_a_short_limit(temp.path(), &server, Duration::from_millis(150));
 
         let evidence = result.expect("the earlier board is the answer");
         assert_eq!(evidence.final_state, OVERALL_TIMEOUT);
@@ -3522,10 +3616,11 @@ done"#,
     #[test]
     fn a_download_still_writing_after_the_overall_timeout_does_not_replace_the_board() {
         let temp = tempfile::tempdir().unwrap();
-        // The second download, at the second poll (2 s), writes at 6 s; the
-        // timeout is at 5 s and the child is killed at 8 s.
-        let server = running_job_server(1_000_000, 2, "4");
-        let (result, ses) = route_with_a_short_limit(temp.path(), &server);
+        // The second download waits for stdin EOF (sent when `close` runs at
+        // the 500 ms timeout) before writing its half board.
+        let server = running_job_server(1_000_000, 2, "eof");
+        let (result, ses) =
+            route_with_a_short_limit(temp.path(), &server, Duration::from_millis(700));
 
         let evidence = result.expect("the earlier board is the answer");
         assert_eq!(evidence.poll_count, 1);
@@ -3536,10 +3631,10 @@ done"#,
             a_download_wrote(temp.path()),
             "the child never wrote after the timeout"
         );
-        // The time at the limit, not after the child, which stays for the
-        // 3 s `close` waits (the answer is at about 8 s).
+        // The time at the limit (500 ms), not after the child, which stays for
+        // the 700 ms `close` waits (the answer arrives at ~1.2 s).
         assert!(
-            (5.0..7.0).contains(&evidence.elapsed_seconds),
+            (0.5..1.1).contains(&evidence.elapsed_seconds),
             "{}",
             evidence.elapsed_seconds
         );
@@ -3567,7 +3662,7 @@ done"#,
             loop {
                 tokio::select! {
                     _ = &mut route => panic!("the job ends by itself"),
-                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {}
                 }
                 let names = temporary_ses_left(temp);
                 if ready(&names) {
@@ -6868,6 +6963,24 @@ done"#,
         server: &str,
         run: impl std::future::Future<Output = T>,
     ) -> T {
+        with_fake_java_timings(
+            temp,
+            server,
+            TestTimings {
+                poll_interval: Some(Duration::from_millis(10)),
+                ..Default::default()
+            },
+            run,
+        )
+    }
+
+    #[cfg(unix)]
+    fn with_fake_java_timings<T>(
+        temp: &Path,
+        server: &str,
+        timings: TestTimings,
+        run: impl std::future::Future<Output = T>,
+    ) -> T {
         use std::os::unix::fs::PermissionsExt;
         let bin = temp.join("jdk").join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -6895,7 +7008,7 @@ done"#,
             .enable_all()
             .build()
             .unwrap()
-            .block_on(run);
+            .block_on(with_test_timings(timings, run));
         match previous {
             // SAFETY: serialized by `JAVA_ENV_LOCK` held across this block.
             Some(value) => unsafe { std::env::set_var("JAVA_HOME", value) },

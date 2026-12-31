@@ -2290,8 +2290,8 @@ mod freerouting_tests {
         let ses = temp.path().join("board.ses");
         let java = temp.path().join("jdk/bin/java");
         std::fs::create_dir_all(java.parent().unwrap()).unwrap();
-        // The job never ends; the poll interval is 3 s, so each poll before the
-        // limit of 10 s takes a board.
+        // The job never ends; task-local timings shorten the poll interval to
+        // 10 ms and the wait to 500 ms while `overall_timeout_seconds` stays 10.
         write_executable_script(
             &java,
             format!(
@@ -2306,33 +2306,40 @@ mod freerouting_tests {
         let previous = std::env::var_os("JAVA_HOME");
         // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test.
         unsafe { std::env::set_var("JAVA_HOME", temp.path().join("jdk")) };
-        let response = block_on(async {
-            let handler = copperpour_tool_api::mcp::handler::McpHandler::from_tools(
-                ServerConfig {
-                    eager_toolsets: true,
-                    ..Default::default()
-                },
-                vec![("autorouting", super::tools())],
-            )
-            .await
-            .unwrap();
-            handler
-                .handle_message(json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "route_specctra_dsn",
-                        "arguments": {
-                            "dsn_path": dsn,
-                            "ses_output_path": ses,
-                            "jar_path": jar,
-                            "overall_timeout_seconds": 10
-                        }
-                    }
-                }))
+        let response = block_on(mcp::with_test_timings(
+            mcp::TestTimings {
+                poll_interval: Some(std::time::Duration::from_millis(10)),
+                overall_timeout: Some(std::time::Duration::from_millis(500)),
+                shutdown_timeout: Some(std::time::Duration::from_millis(400)),
+            },
+            async {
+                let handler = copperpour_tool_api::mcp::handler::McpHandler::from_tools(
+                    ServerConfig {
+                        eager_toolsets: true,
+                        ..Default::default()
+                    },
+                    vec![("autorouting", super::tools())],
+                )
                 .await
-        });
+                .unwrap();
+                handler
+                    .handle_message(json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "route_specctra_dsn",
+                            "arguments": {
+                                "dsn_path": dsn,
+                                "ses_output_path": ses,
+                                "jar_path": jar,
+                                "overall_timeout_seconds": 10
+                            }
+                        }
+                    }))
+                    .await
+            },
+        ));
         match previous {
             // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test.
             Some(value) => unsafe { std::env::set_var("JAVA_HOME", value) },
@@ -3400,7 +3407,7 @@ mod freerouting_tests {
              if [ \"$1\" = -version ]; then echo 'openjdk version \"25.0.1\" 2025-10-21' >&2; exit 0; fi\n\
              for last; do :; done\n\
              if [ \"$last\" = -help ]; then\n\
-               sleep 2\n\
+               sleep 0.5\n\
                echo '2026-11-28 07:58:17.477 INFO   Freerouting v2.6.0 (build-date: 2026-11-25)'; exit 0\n\
              fi\n\
              exit 1\n",
@@ -3414,7 +3421,7 @@ mod freerouting_tests {
         let args = json!({ "jar_path": jar });
         let timed_out = block_on(check_freerouting_with_probe_timeout(
             &args,
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(150),
         ));
         let succeeded = block_on(check_freerouting_with_probe_timeout(
             &args,
@@ -3431,8 +3438,9 @@ mod freerouting_tests {
         assert_eq!(timed_out_body["available"], false, "{timed_out_body}");
         assert_eq!(timed_out_body["java_available"], true, "{timed_out_body}");
         assert_eq!(timed_out_body["version_checked"], false, "{timed_out_body}");
+        // 150 ms truncates to 0 s via `Duration::as_secs()`.
         assert_eq!(
-            timed_out_body["version_output"], "Java command timed out after 1 seconds",
+            timed_out_body["version_output"], "Java command timed out after 0 seconds",
             "{timed_out_body}"
         );
         let note = timed_out_body["note"].as_str().unwrap();

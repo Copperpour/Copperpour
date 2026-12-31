@@ -87,6 +87,17 @@ pub(super) enum Listed {
     Refused(UnavailableReason),
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(super) struct TestTimeouts {
+    pub(super) command_recv: std::time::Duration,
+    pub(super) save_document_recv: std::time::Duration,
+    /// Initial NNG `ResendTime` applied before `send_command_impl`'s
+    /// `deadline.is_some()` guard clears it to `None`, so a fast test can
+    /// exercise NNG's real resend timer without waiting 60 s.
+    pub(super) initial_resend_time: Option<std::time::Duration>,
+}
+
 pub struct KiCadIpcClient {
     pub(super) socket_path: String,
     /// Set only by [`Self::ambiguous`]: the sockets detection could not tell
@@ -109,6 +120,8 @@ pub struct KiCadIpcClient {
     /// Every item read so far, to compare an update with. A recovering
     /// commit's scoped client shares it.
     pub(super) read_items: std::sync::Arc<std::sync::Mutex<unread_fields::ReadItems>>,
+    #[cfg(test)]
+    pub(super) test_timeouts: Option<TestTimeouts>,
 }
 
 /// `kiapi.common.commands.GetItems` → `GetItems`.
@@ -183,7 +196,31 @@ impl KiCadIpcClient {
             commit_open: std::sync::atomic::AtomicBool::new(false),
             staged_read: Default::default(),
             read_items: Default::default(),
+            #[cfg(test)]
+            test_timeouts: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_test_timeouts(mut self, timeouts: TestTimeouts) -> Self {
+        self.test_timeouts = Some(timeouts);
+        self
+    }
+
+    pub(super) fn command_recv_timeout(&self) -> std::time::Duration {
+        #[cfg(test)]
+        if let Some(timeouts) = self.test_timeouts {
+            return timeouts.command_recv;
+        }
+        COMMAND_RECV_TIMEOUT
+    }
+
+    pub(super) fn save_document_recv_timeout(&self) -> std::time::Duration {
+        #[cfg(test)]
+        if let Some(timeouts) = self.test_timeouts {
+            return timeouts.save_document_recv;
+        }
+        SAVE_DOCUMENT_RECV_TIMEOUT
     }
 
     /// A client for an endpoint detection could not settle: several sockets
@@ -244,7 +281,7 @@ impl KiCadIpcClient {
         command: &impl Message,
         type_name: &str,
     ) -> Result<Option<prost_types::Any>> {
-        self.send_command_with_deadline(command, type_name, COMMAND_RECV_TIMEOUT, None)
+        self.send_command_with_deadline(command, type_name, self.command_recv_timeout(), None)
     }
 
     /// As [`Self::send_command`], for a caller whose own deadline is shorter
@@ -384,6 +421,10 @@ impl KiCadIpcClient {
         } else {
             recv_timeout
         };
+        #[cfg(test)]
+        if let Some(resend) = self.test_timeouts.and_then(|t| t.initial_resend_time) {
+            socket.set_opt::<nng::options::protocol::reqrep::ResendTime>(Some(resend))?;
+        }
         // Do not let the request timer retransmit a mutation while waiting
         // for its original reply. Peer-disconnect resends are an NNG protocol
         // limitation, so uncertainty still never authorizes automatic retry.
