@@ -129,9 +129,15 @@ copperpour-viewer = { path = "crates/copperpour-viewer" }
 strip = "symbols"
 
 # Full debuginfo doubles the workspace test compile (221 s vs 109 s, #291).
-# Backtraces keep file:line; CARGO_PROFILE_DEV_DEBUG=true restores variables.
+# Backtraces keep file:line in workspace crates, but not in dependencies (see
+# below). CARGO_PROFILE_DEV_DEBUG=true restores variables in workspace crates.
 [profile.dev]
 debug = "line-tables-only"
+
+# Drop debuginfo for third-party dependencies while keeping line-tables-only
+# for workspace crates (#2144). Cuts binary size, link I/O, and target/ size.
+[profile.dev.package."*"]
+debug = 0
 
 # The S-expression parser is ~25x slower unoptimized. The installed-demo
 # tests parse 185 MB of KiCad boards, and debug servers parse real boards.
