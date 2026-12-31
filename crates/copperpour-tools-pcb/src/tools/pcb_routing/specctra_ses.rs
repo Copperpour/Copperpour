@@ -273,11 +273,13 @@ pub(super) async fn handle_apply_specctra_ses(
             ),
         ));
     }
-    if let Some(parent) = candidate
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        tokio::fs::create_dir_all(parent).await?;
+    let nothing_done = "Nothing was imported.";
+    if let Some(refusal) = crate::tools::cli_refusal::output_folder_refusal(
+        "candidate_output_path",
+        &candidate,
+        nothing_done,
+    )? {
+        return Ok(refusal);
     }
     let (ses_path, manifest_path, ses_source, manifest_source) =
         match read_specctra_inputs(args).await? {
