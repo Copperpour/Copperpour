@@ -17,8 +17,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// The marker types of KiCad 11.0.0-rc1's common/types/base_types.proto that
-// board/board_rules.proto uses, verbatim. See proto-manifest.toml.
+// The marker types and MinOptMax of KiCad 11.0.0-rc1's
+// common/types/base_types.proto that board/board_rules.proto uses, verbatim.
+// See proto-manifest.toml.
 
 syntax = "proto3";
 
@@ -46,4 +47,11 @@ enum MarkerType
   MT_RATSNEST      = 4;
   MT_PARITY        = 5;
   MT_SIMULATION    = 6;
+}
+
+message MinOptMax
+{
+  optional int32 min = 1;
+  optional int32 opt = 2;
+  optional int32 max = 3;
 }

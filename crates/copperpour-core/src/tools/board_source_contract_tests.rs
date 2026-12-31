@@ -2221,7 +2221,7 @@ async fn stage4b_saved_snapshot_tools_disclose_boundary_offline_and_with_lock() 
         rules["source_evidence"]["excludes_unsaved_editor_state"],
         true
     );
-    assert_eq!(rules["source_evidence"]["reason"], "saved_snapshot_only");
+    assert_eq!(rules["source_evidence"]["reason"], "kicad_ipc_unreachable");
 
     let sizes = body_of(
         &scene
@@ -2268,7 +2268,7 @@ async fn stage4b_saved_snapshot_tools_disclose_boundary_offline_and_with_lock() 
     );
     assert_eq!(
         custom_missing["source_evidence"]["reason"],
-        "saved_snapshot_only"
+        "kicad_ipc_unreachable"
     );
 
     // With a .kicad_dru file present, rules provenance is custom_rules_file.
@@ -2373,17 +2373,16 @@ async fn stage4b_saved_snapshot_tools_disclose_boundary_offline_and_with_lock() 
         "saved_snapshot_only"
     );
 
-    // Now place a sibling editor lock beside the board: all 8 tools still succeed
-    // and disclose `saved_snapshot_only_with_editor_lock`.
+    // Now place a sibling editor lock beside the board: all saved-snapshot tools
+    // still succeed and disclose `saved_snapshot_only_with_editor_lock`, while
+    // `get_design_rules` and `list_custom_rules` report the board_source lock reason.
     let lock_path = copperpour_sexp::writer::kicad_editor_lock_path(&scene.board).unwrap();
     std::fs::write(&lock_path, "locked").unwrap();
     for (tool, args) in [
         ("audit_manufacturing", json!({ "board": board })),
         ("check_3d_models", json!({ "board": board })),
         ("estimate_cost", json!({ "board": board })),
-        ("get_design_rules", json!({ "board": board })),
         ("get_predefined_sizes", json!({ "board": board })),
-        ("list_custom_rules", json!({ "board": board })),
         ("validate_for_manufacturing", json!({ "board": board })),
         (
             "run_design_review",
@@ -2400,6 +2399,21 @@ async fn stage4b_saved_snapshot_tools_disclose_boundary_offline_and_with_lock() 
         assert_eq!(
             body["source_evidence"]["reason"],
             json!("saved_snapshot_only_with_editor_lock"),
+            "{tool}: {body}"
+        );
+        assert_eq!(
+            body["source_evidence"]["excludes_unsaved_editor_state"],
+            json!(true),
+            "{tool}: {body}"
+        );
+    }
+    for tool in ["get_design_rules", "list_custom_rules"] {
+        let result = scene.call_with(tool, json!({ "board": board })).await;
+        assert!(!result.is_error, "{tool}: {}", text_of(&result));
+        let body = body_of(&result);
+        assert_eq!(
+            body["source_evidence"]["reason"],
+            json!("kicad_ipc_unreachable_with_editor_lock"),
             "{tool}: {body}"
         );
         assert_eq!(
@@ -2428,9 +2442,7 @@ async fn stage4b_saved_snapshot_tools_disclose_after_live_observation() {
         ("audit_manufacturing", json!({ "board": board })),
         ("check_3d_models", json!({ "board": board })),
         ("estimate_cost", json!({ "board": board })),
-        ("get_design_rules", json!({ "board": board })),
         ("get_predefined_sizes", json!({ "board": board })),
-        ("list_custom_rules", json!({ "board": board })),
         ("validate_for_manufacturing", json!({ "board": board })),
         (
             "run_design_review",
@@ -2539,7 +2551,13 @@ async fn stage4b_project_file_readers_disclose_project_lock() {
             .unwrap();
     std::fs::write(&pro_lock, "locked").unwrap();
 
-    for tool in ["get_design_rules", "get_predefined_sizes"] {
+    for (tool, expected_reason) in [
+        ("get_design_rules", "kicad_ipc_unreachable_with_editor_lock"),
+        (
+            "get_predefined_sizes",
+            "saved_snapshot_only_with_editor_lock",
+        ),
+    ] {
         let body = body_of(&scene.call_with(tool, json!({ "board": board })).await);
         assert_eq!(
             body["source_evidence"]["board_state"],
@@ -2548,7 +2566,7 @@ async fn stage4b_project_file_readers_disclose_project_lock() {
         );
         assert_eq!(
             body["source_evidence"]["reason"],
-            json!("saved_snapshot_only_with_editor_lock"),
+            json!(expected_reason),
             "{tool}: {body}"
         );
     }

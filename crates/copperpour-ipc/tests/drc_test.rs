@@ -288,3 +288,63 @@ fn the_design_rules_of_the_named_board_are_read() {
         assert_eq!(read.ok(), rules);
     }
 }
+
+/// Custom design rules are read from the named board and preserve KiCad's
+/// status, parsed rules and error text.
+#[test]
+fn the_custom_design_rules_of_the_named_board_are_read() {
+    let expected = kiapi::board::commands::CustomRulesResponse {
+        status: kiapi::board::commands::CustomRulesStatus::CrsValid as i32,
+        rules: vec![kiapi::board::CustomRule {
+            name: "HV".into(),
+            condition: "A.NetName == 'HV'".into(),
+            severity: kiapi::common::types::RuleSeverity::RsError as i32,
+            constraints: vec![kiapi::board::CustomRuleConstraint {
+                r#type: kiapi::board::CustomRuleConstraintType::CrctClearance as i32,
+                value: Some(kiapi::board::custom_rule_constraint::Value::Numeric(
+                    kiapi::common::types::MinOptMax {
+                        min: Some(500_000),
+                        opt: None,
+                        max: None,
+                    },
+                )),
+                ..Default::default()
+            }],
+            comments: Some("high voltage".into()),
+            layer_condition: Some(kiapi::board::custom_rule::LayerCondition::SingleLayer(
+                kiapi::board::types::BoardLayer::BlFCu as i32,
+            )),
+        }],
+        error_text: String::new(),
+    };
+    let held = expected.clone();
+    let (mock, received) = kicad(move |name, value| {
+        assert_eq!(name, "GetCustomDesignRules");
+        let command = kiapi::board::commands::GetCustomDesignRules::decode(value).unwrap();
+        assert_eq!(command.board, Some(doc_for("test.kicad_pcb")));
+        reply_with(pack_any(&held, "kiapi.board.commands.CustomRulesResponse"))
+    });
+    let read = KiCadIpcClient::new(&mock.url)
+        .get_custom_design_rules_in(doc_for("test.kicad_pcb"))
+        .unwrap();
+    assert_eq!(read, expected);
+    assert_eq!(*received.lock().unwrap(), ["GetCustomDesignRules"]);
+
+    // CRS_INVALID preserves error_text rather than dropping it.
+    let invalid = kiapi::board::commands::CustomRulesResponse {
+        status: kiapi::board::commands::CustomRulesStatus::CrsInvalid as i32,
+        rules: vec![],
+        error_text: "Syntax error on line 2".into(),
+    };
+    let held_invalid = invalid.clone();
+    let (mock, _) = kicad(move |_, _| {
+        reply_with(pack_any(
+            &held_invalid,
+            "kiapi.board.commands.CustomRulesResponse",
+        ))
+    });
+    let read = KiCadIpcClient::new(&mock.url)
+        .get_custom_design_rules_in(doc_for("test.kicad_pcb"))
+        .unwrap();
+    assert_eq!(read, invalid);
+}

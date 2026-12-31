@@ -1670,8 +1670,12 @@ Setting `min_text_thickness` in a section without `meta` records `meta.version` 
 The board file is not modified.
 
 #### `get_design_rules`
-Return the current design rule constraints from the sibling `.kicad_pro` project file.
-`min_text_thickness` is read from `min_silk_line_width` in a project KiCad 11 saved.
+Return the board-level design rule constraints.
+When `board_source` is `auto` (default) or `live` and the exact board is open in KiCad 11, reads the live rules over IPC, including unsaved changes.
+`board_source: "saved"` skips IPC and reads the saved sibling `.kicad_pro` project file even when the board is open.
+`board_source: "live"` never falls back: it refuses with `editor_unavailable` when KiCad is unreachable, a wrong-document refusal when the board is not open, or `unsupported_capability` on KiCad 10.
+Under `auto`, falls back to the sibling `.kicad_pro` project file (`min_text_thickness` is read from `min_silk_line_width` in a project KiCad 11 saved) when KiCad is unreachable, the board is not open, or KiCad predates KiCad 11, but refuses with `unsafe_file_fallback` if the board is lost after a live observation.
+Reports `sources` and `source_evidence`.
 
 #### `get_solder_mask_settings`
 Read the board's solder mask settings (Board Setup > Solder Mask/Paste) from the saved `.kicad_pcb`: expansion (`pad_to_mask_clearance`), minimum web width, whether bridges are allowed inside footprints, the stackup's mask colours, and how many pads and footprints override the expansion with their own margin; and from the sibling `.kicad_pro` the solder mask to copper clearance (`mask_to_copper_clearance_mm`, 0 where it holds none).
@@ -1708,12 +1712,15 @@ Delete one named rule from the sibling `.kicad_dru` with the blank space before 
 Refuses, writing nothing, when no rule or more than one has the name, when KiCad 10's rule parser would fault a rule left in the file (except `line_width`, which KiCad 11 reads and KiCad 10 does not, and KiCad 11 net chain, `microvia_stack_depth` and `hole_aspect_ratio` constraints when KiCad 11 saved the board), or when `kicad-cli` does not load what is left on a copy of the board (so KiCad 10's `kicad-cli` still refuses `line_width` on a board with items); on a board with no item yet, the first check alone decides.
 
 #### `list_custom_rules`
-List the rules in the sibling `.kicad_dru` in file order, each with its name, line and text as written, and `faults`, what `set_custom_rule`'s check of the file finds.
-A fault the check cannot read past hides the rules after it; a string left open, or a text variable, which KiCad expands and the check does not, hides them all.
+List the rules in the sibling `.kicad_dru`.
+When `board_source` is `auto` (default) or `live` and the exact board is open in KiCad 11, reads them through KiCad 11's `GetCustomDesignRules` IPC command, mapping KiCad's parse status to `exists`, `rules`, and `faults` (no raw status field is returned): no file sets `exists: false`, invalid sets `exists: true` with KiCad's error text in `faults`, and valid returns structured rules with `severity`, `condition`, `layer`, `layer_reported`, optional `layer_note`, `comments`, and `constraints` (`line` and raw `text` are `null`; KiCad 11.0.0-rc1 parses the `.kicad_dru` on disk and omits `layer_condition` for `outer`, `inner`, and wildcard/user-defined layer names, so unreported layers set `layer: null`, `layer_reported: false`, and `layer_note`).
+`board_source: "saved"` skips IPC and reads the saved `.kicad_dru` even when the board is open.
+`board_source: "live"` never falls back: it refuses with `editor_unavailable` when KiCad is unreachable, a wrong-document refusal when the board is not open, or `unsupported_capability` on KiCad 10.
+Under `auto`, falls back to the saved `.kicad_dru` in file order (each rule with its name, line and text as written, and `faults`, what `set_custom_rule`'s check of the file finds) when KiCad is unreachable, the board is not open, or KiCad predates KiCad 11, but refuses with `unsafe_file_fallback` if the board is lost after a live observation.
+On the saved path, a fault the check cannot read past hides the rules after it; a string left open, or a text variable, which KiCad expands and the check does not, hides them all; a rule with no name is not listed; and `kicad-cli` is not run, so property names come back in `unchecked_properties`.
 A `line_width` constraint, which KiCad 11 reads and KiCad 10 does not, is no fault; net chain constraints, `microvia_stack_depth` and `hole_aspect_ratio` are faults unless KiCad 11 saved the board.
-A rule with no name is not listed.
-`kicad-cli` is not run, so property names come back in `unchecked_properties`.
 A board with no rules file gives `exists: false` and no rules.
+Reports `sources` and `source_evidence`.
 
 #### `create_netclass`
 Create or update a netclass in the project's `net_settings` (the sibling `.kicad_pro`, where KiCad keeps netclasses since v7).
