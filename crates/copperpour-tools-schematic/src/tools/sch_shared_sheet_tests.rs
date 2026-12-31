@@ -433,15 +433,18 @@ async fn annotation_reads_the_sheets_of_the_project_it_is_given() {
     }
 }
 
-/// Adding a sheet to the shared one would need a record per project, which
-/// it does not write yet, so it stays refused and says why.
+/// An edit that takes no child sheet, whichever project places it.
+fn standalone_edit() -> Value {
+    json!({ "edit": { "direction": "labels_to_wire", "label_uuids": ["a", "b"] } })
+}
+
+/// A tool that needs a single owner says why the shared sheet is refused.
 #[tokio::test]
-async fn an_edit_within_one_project_names_every_owner() {
+async fn an_edit_that_needs_one_project_names_every_owner() {
     let (_directory, sheet) = projects();
     let before = std::fs::read(&sheet).unwrap();
-    let args = json!({ "sheet_name": "Sub", "sheet_file": "sub.kicad_sch",
-        "x": 50.8, "y": 127.0 });
-    let refused = served("add_hierarchical_sheet", &sheet, args).await;
+    let tool = "exchange_schematic_wires_and_labels";
+    let refused = served(tool, &sheet, standalone_edit()).await;
     assert_eq!(extract_error_kind(&refused).as_deref(), Some("conflict"));
     let message = result_text(&refused);
     assert!(message.contains("More than one project"), "{message}");
@@ -471,6 +474,10 @@ async fn an_unreadable_third_project_is_named_as_the_cause() {
         for (tool, args) in [
             ("add_schematic_component", resistor("R3")),
             ("repair_instance_metadata", json!({})),
+            (
+                "add_hierarchical_sheet",
+                json!({ "sheet_name": "New", "sheet_file": "new.kicad_sch" }),
+            ),
         ] {
             let refused = served(tool, &sheet, args).await;
             assert_eq!(extract_error_kind(&refused).as_deref(), Some("conflict"));
@@ -482,8 +489,8 @@ async fn an_unreadable_third_project_is_named_as_the_cause() {
             assert!(!text.contains("More than one project"), "{tool}: {text}");
         }
 
-        let args = json!({ "sheet_name": "New", "sheet_file": "new.kicad_sch", "x": 200, "y": 50 });
-        let refused = served("add_hierarchical_sheet", &sheet, args).await;
+        let tool = "exchange_schematic_wires_and_labels";
+        let refused = served(tool, &sheet, standalone_edit()).await;
         assert_eq!(extract_error_kind(&refused).as_deref(), Some("conflict"));
         let text = result_text(&refused);
         assert!(text.contains("More than one project"), "{text}");
@@ -569,4 +576,269 @@ fn a_unit_notation_holds_when_the_projects_agree() {
     assert!(agreed_unit_notation(&sheet).is_some_and(|n| n != UnitNotation::default()));
     set("beta", 45);
     assert!(agreed_unit_notation(&sheet).is_none());
+}
+
+/// The `(project, path)` records of the one symbol in `file`, sorted.
+fn placements(file: &Path) -> Vec<(String, String)> {
+    let symbols = Schematic::load(file).unwrap().symbols;
+    assert_eq!(symbols.len(), 1);
+    let mut paths = symbols.iter().next().unwrap().instance_paths();
+    paths.sort();
+    paths
+}
+
+/// What [`placements`] gives when both projects place the sheets in `uuids`.
+fn placed_by_both(uuids: &[&Value]) -> Vec<(String, String)> {
+    let mut paths: Vec<_> = [("alpha", ALPHA), ("beta", BETA)]
+        .into_iter()
+        .flat_map(|(project, parent)| {
+            uuids.iter().map(move |uuid| {
+                let path = format!("{parent}/{}", uuid.as_str().unwrap());
+                (project.to_owned(), path)
+            })
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// Every sheet edit inside the shared sheet leaves the files below it recorded
+/// for both projects, so the next write there is accepted (#2087).
+#[tokio::test]
+async fn sheets_inside_the_shared_sheet_are_edited_for_every_project() {
+    let (directory, sheet) = projects();
+    let file = |name: &str| directory.path().join(name);
+    // One more sheet in beta alone, so the free pages differ.
+    let own = json!({ "sheet_file": "own.kicad_sch", "sheet_name": "Own" });
+    let own = ok_json(&served("add_hierarchical_sheet", &file("beta.kicad_sch"), own).await);
+    assert_eq!(own["sheet"]["page"], "3");
+    assert!(own["sheet"].get("shared_with").is_none(), "{own}");
+
+    let new = json!({ "sheet_file": "new.kicad_sch", "sheet_name": "New" });
+    let added = ok_json(&served("add_hierarchical_sheet", &sheet, new).await)["sheet"].clone();
+    assert_eq!(added["page"], "3");
+    assert_eq!(added["project"], "alpha");
+    assert_eq!(
+        added["shared_with"],
+        json!([{ "project": "beta", "page": "4" }])
+    );
+    let saved = Schematic::load(&sheet).unwrap();
+    let saved = saved.sheets.by_name("New").unwrap();
+    assert_eq!(saved.page_at("alpha", ALPHA), Some("3"));
+    assert_eq!(saved.page_at("beta", BETA), Some("4"));
+    let tree = ok_json(&served("get_sheet_hierarchy", &sheet, json!({})).await);
+    assert_eq!(tree["children"][0]["page"], "3", "{tree}");
+
+    ok_json(
+        &served(
+            "add_schematic_component",
+            &file("new.kicad_sch"),
+            resistor("R20"),
+        )
+        .await,
+    );
+    let new = &added["uuid"];
+    assert_eq!(placements(&file("new.kicad_sch")), placed_by_both(&[new]));
+
+    let copy = json!({ "source_sheet_name": "New", "new_sheet_name": "Copy",
+        "new_file": "copy.kicad_sch" });
+    let copy = ok_json(&served("duplicate_sheet", &sheet, copy).await)["sheet"].clone();
+    assert_eq!(
+        copy["shared_with"],
+        json!([{ "project": "beta", "page": "5" }])
+    );
+    let copy = &copy["uuid"];
+    assert_eq!(placements(&file("copy.kicad_sch")), placed_by_both(&[copy]));
+
+    let repoint = json!({ "sheet_name": "Copy", "new_file": "new.kicad_sch",
+        "project_name": "beta" });
+    let edited = ok_json(&served("edit_sheet", &sheet, repoint).await);
+    assert_eq!(edited["sheet"]["page"], "5", "{edited}");
+    assert_eq!(
+        placements(&file("new.kicad_sch")),
+        placed_by_both(&[new, copy])
+    );
+
+    let delete = |name: &str| json!({ "sheet_name": name });
+    let deleted = ok_json(&served("delete_sheet", &sheet, delete("Copy")).await);
+    assert_eq!(deleted["unlinked_symbol_instances"], 2, "{deleted}");
+    assert_eq!(placements(&file("new.kicad_sch")), placed_by_both(&[new]));
+    ok_json(&served("delete_sheet", &sheet, delete("New")).await);
+    assert_eq!(placements(&file("new.kicad_sch")), []);
+
+    let again = json!({ "sheet_file": "new.kicad_sch", "sheet_name": "Again" });
+    let again = ok_json(&served("add_hierarchical_sheet", &sheet, again).await);
+    assert_eq!(again["patched_symbol_instances"], 2, "{again}");
+    assert_eq!(
+        placements(&file("new.kicad_sch")),
+        placed_by_both(&[&again["sheet"]["uuid"]])
+    );
+}
+
+/// The copy of a sheet places the files below its source once more, so they
+/// record the new paths too (#2087).
+#[tokio::test]
+async fn duplicating_a_sheet_records_the_files_below_the_copy() {
+    let (directory, sheet) = projects();
+    let file = |name: &str| directory.path().join(name);
+    let place = |file: &str, name: &str| json!({ "sheet_file": file, "sheet_name": name });
+    let leaf = file("leaf.kicad_sch");
+    let mid = place("mid.kicad_sch", "Mid");
+    let mid = ok_json(&served("add_hierarchical_sheet", &sheet, mid).await);
+    let below = place("leaf.kicad_sch", "Leaf");
+    ok_json(&served("add_hierarchical_sheet", &file("mid.kicad_sch"), below).await);
+    ok_json(&served("add_schematic_component", &leaf, resistor("R20")).await);
+
+    let copy = json!({ "source_sheet_name": "Mid", "new_sheet_name": "Copy",
+        "new_file": "copy.kicad_sch" });
+    let copy = ok_json(&served("duplicate_sheet", &sheet, copy).await);
+    assert_eq!(copy["patched_symbol_instances"], 2, "{copy}");
+    let through = |file_name: &str, placed: &Value| {
+        let sheets = Schematic::load(file(file_name)).unwrap().sheets;
+        let leaf_uuid = &sheets.by_name("Leaf").unwrap().uuid;
+        json!(format!(
+            "{}/{leaf_uuid}",
+            placed["sheet"]["uuid"].as_str().unwrap()
+        ))
+    };
+    let paths = [
+        &through("mid.kicad_sch", &mid),
+        &through("copy.kicad_sch", &copy),
+    ];
+    assert_eq!(placements(&leaf), placed_by_both(&paths));
+    ok_json(&served("add_schematic_component", &leaf, resistor("R21")).await);
+}
+
+/// A file another project still places loses the records of a project that
+/// stops placing it, so the next write there is accepted (#2087).
+#[tokio::test]
+async fn repointing_a_sheet_clears_its_old_file_for_a_project_that_leaves_it() {
+    let (directory, sheet) = projects();
+    let file = |name: &str| directory.path().join(name);
+    let place = |file: &str, name: &str| json!({ "sheet_file": file, "sheet_name": name });
+    let old = file("old.kicad_sch");
+    ok_json(
+        &served(
+            "add_hierarchical_sheet",
+            &sheet,
+            place("other.kicad_sch", "Other"),
+        )
+        .await,
+    );
+    ok_json(
+        &served(
+            "add_hierarchical_sheet",
+            &sheet,
+            place("old.kicad_sch", "Old"),
+        )
+        .await,
+    );
+    ok_json(&served("add_schematic_component", &old, resistor("R20")).await);
+    let top = place("old.kicad_sch", "Top");
+    let top = ok_json(&served("add_hierarchical_sheet", &file("alpha.kicad_sch"), top).await);
+    let root = &ALPHA[..ALPHA.rfind('/').unwrap()];
+    let alpha_only = [(
+        "alpha".to_owned(),
+        format!("{root}/{}", top["sheet"]["uuid"].as_str().unwrap()),
+    )];
+
+    let repoint = |name: &str| json!({ "sheet_name": name, "new_file": "other.kicad_sch" });
+    ok_json(&served("edit_sheet", &sheet, repoint("Old")).await);
+    assert_eq!(placements(&old), alpha_only);
+
+    // The same from a sheet of beta alone.
+    let beta = file("beta.kicad_sch");
+    let top = place("old.kicad_sch", "Top");
+    ok_json(&served("add_hierarchical_sheet", &beta, top).await);
+    assert_eq!(placements(&old).len(), 2);
+    ok_json(&served("edit_sheet", &beta, repoint("Top")).await);
+    assert_eq!(placements(&old), alpha_only);
+    ok_json(&served("add_schematic_component", &old, resistor("R21")).await);
+}
+
+/// A symlink cannot be a transaction target. One that another project still
+/// places keeps its records, and the edit still goes through.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sheet_can_be_repointed_from_a_symlink_another_project_places() {
+    let (directory, _sheet) = projects();
+    let file = |name: &str| directory.path().join(name);
+    let place = |file: &str, name: &str| json!({ "sheet_file": file, "sheet_name": name });
+    let (alpha, beta) = (file("alpha.kicad_sch"), file("beta.kicad_sch"));
+    let old = place("old.kicad_sch", "Top");
+    ok_json(&served("add_hierarchical_sheet", &alpha, old.clone()).await);
+    ok_json(&served("add_hierarchical_sheet", &beta, old).await);
+    let other = place("other.kicad_sch", "Other");
+    ok_json(&served("add_hierarchical_sheet", &beta, other).await);
+    let real = tempfile::tempdir().unwrap();
+    let target = real.path().join("old.kicad_sch");
+    ok_json(
+        &served(
+            "add_schematic_component",
+            &file("old.kicad_sch"),
+            resistor("R20"),
+        )
+        .await,
+    );
+    std::fs::rename(file("old.kicad_sch"), &target).unwrap();
+    std::os::unix::fs::symlink(&target, file("old.kicad_sch")).unwrap();
+    let before = std::fs::read(&target).unwrap();
+
+    let repoint = json!({ "sheet_name": "Top", "new_file": "other.kicad_sch" });
+    let edited = ok_json(&served("edit_sheet", &beta, repoint).await);
+    assert_eq!(edited["changed_fields"], json!(["file"]));
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+}
+
+/// A project can place the shared sheet through several top-level sheets. A
+/// file it stops placing loses its record of every one of them.
+#[tokio::test]
+async fn a_project_with_two_top_level_sheets_leaves_no_record_behind() {
+    let (directory, sheet) = projects();
+    let file = |name: &str| directory.path().join(name);
+    let place = |file: &str, name: &str| json!({ "sheet_file": file, "sheet_name": name });
+    let old = file("old.kicad_sch");
+    let inner = place("other.kicad_sch", "Inner");
+    ok_json(&served("add_hierarchical_sheet", &sheet, inner).await);
+    let top = place("old.kicad_sch", "Top");
+    ok_json(&served("add_hierarchical_sheet", &file("beta.kicad_sch"), top).await);
+    ok_json(&served("add_schematic_component", &old, resistor("R20")).await);
+    let beta_only = placements(&old);
+
+    let first = &ALPHA[1..ALPHA.rfind('/').unwrap()];
+    let second = "11111111-1111-1111-1111-111111111111";
+    let root = std::fs::read_to_string(file("alpha.kicad_sch")).unwrap();
+    std::fs::write(file("second.kicad_sch"), root.replace(first, second)).unwrap();
+    let project = file("alpha.kicad_pro");
+    let mut settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
+    settings["schematic"]["top_level_sheets"] = json!([
+        { "uuid": first, "name": "alpha", "filename": "alpha.kicad_sch" },
+        { "uuid": second, "name": "second", "filename": "second.kicad_sch" }
+    ]);
+    std::fs::write(&project, settings.to_string()).unwrap();
+
+    let repoint = |file: &str| json!({ "sheet_name": "Inner", "new_file": file });
+    for (tool, leave) in [
+        ("edit_sheet", repoint("other.kicad_sch")),
+        ("delete_sheet", json!({ "sheet_name": "Inner" })),
+    ] {
+        ok_json(&served("edit_sheet", &sheet, repoint("old.kicad_sch")).await);
+        assert_eq!(placements(&old).len(), 4, "two of alpha, two of beta");
+        ok_json(&served(tool, &sheet, leave).await);
+        assert_eq!(placements(&old), beta_only, "{tool}");
+    }
+    ok_json(&served("add_schematic_component", &old, resistor("R21")).await);
+}
+
+/// Page numbers follow one project's whole tree, so they are set from its root.
+#[tokio::test]
+async fn renumbering_pages_from_the_shared_sheet_is_refused() {
+    let (_directory, sheet) = projects();
+    let before = std::fs::read(&sheet).unwrap();
+    let refused = served("renumber_sheet_pages", &sheet, json!({})).await;
+    assert_eq!(extract_error_kind(&refused).as_deref(), Some("conflict"));
+    assert!(result_text(&refused).contains("alpha and beta"));
+    assert!(result_text(&refused).contains("each project's root"));
+    assert_eq!(std::fs::read(&sheet).unwrap(), before);
 }

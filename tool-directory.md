@@ -50,10 +50,11 @@ sets ([migration note](docs/API_MIGRATIONS.md#schematic-page-fit-and-overlap-too
 Several projects in one folder can place the same child sheet. Schematic tools that edit
 within that sheet apply to every project the saved files prove places it. A new symbol
 gets a record for each, a reference another part holds in any of them is refused, and the
-write is refused while KiCad has any of their root schematics open.
-`add_hierarchical_sheet`, `rename_schematic_net_label` and other tools that work on one
-project's hierarchy return `conflict`. Sharing between projects in different folders is
-still refused ([migration note](docs/api-migrations/shared-sheet-writes.md)).
+write is refused while KiCad has any of their root schematics open. A new sheet inside it
+gets a page in each. `rename_schematic_net_label`, `renumber_sheet_pages` and other tools
+that work on one project's hierarchy return `conflict`. Sharing between projects in
+different folders is still refused
+([migration note](docs/api-migrations/shared-sheet-writes.md)).
 
 ## Overview
 
@@ -919,11 +920,13 @@ Returns each sheet's block read back and `changed`.
 Insert a hierarchical sheet into a parent schematic, linking it to a child `.kicad_sch` file.
 Creates the child file if it doesn't exist, or links to an existing one (multi-instance reuse).
 Patches existing symbols' instance paths if the linked file already has components.
+In a parent that several projects place, the sheet and those symbols are recorded for each; `sheet.shared_with` lists the other projects' pages.
 
 #### `edit_sheet`
 Rename, resize, reposition, or repoint (`Sheetfile`) an existing sheet.
 A resize carries the pins on the right and bottom edges and the `Sheetfile` caption with those edges, and pulls a pin past the end of a shrunken edge back to its corner.
 `hide_name` and `hide_file` hide (`true`) or show (`false`) the sheet's name and file text, as KiCad's Sheet Properties dialog does; a field left out stays as it is.
+When `new_file` repoints a sheet, any symlink, file outside the parent schematic's folder, or unreadable file left behind in the old file's tree stays unchanged and keeps its records.
 
 #### `move_sheet`
 Reposition a sheet on the parent canvas without touching any other field.
@@ -931,13 +934,14 @@ Reposition a sheet on the parent canvas without touching any other field.
 #### `delete_sheet`
 Remove a sheet reference from the parent schematic.
 Does not delete the child file.
-When no placement of the child file remains after the delete, the call also removes the deleting project's `(project ...)` symbol-instance record from that file.
+When no placement of the child file remains after the delete, the call also removes the `(project ...)` symbol-instance record of each project that placed the deleted sheet from that file.
 A child file outside the deleted sheet's parent folder is not changed, so its record stays in place.
-A symlinked child file is not changed either, and neither is a child whose same-named project record holds a path from another root; those records stay in place.
+A symlinked child file is not changed either, and neither is a child whose same-named project record holds a path from a root the project does not list; those records stay in place.
 When no placement remains, a child that loads but cannot be read again or patched returns `malformed_file` with its path, and the sheet stays.
 
 #### `duplicate_sheet`
 Copy an existing sheet and its child file under a new name/file, offset from the source, with an independent internal UUID.
+The symbols in the files below the copy record its paths too. A symlink, a file outside the folder of the parent schematic, or one that cannot be read is left unchanged.
 
 #### `get_sheet_hierarchy`
 Recursively walk the sheet tree, returning nested JSON with each sheet's name/file/uuid/position/size/page/pins and its own children.

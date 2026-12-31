@@ -2012,12 +2012,34 @@ pub struct HierarchicalSheetSpec<'a> {
 }
 
 pub fn format_hierarchical_sheet(spec: HierarchicalSheetSpec<'_>) -> String {
+    format_shared_hierarchical_sheet(spec, &[])
+}
+
+/// [`format_hierarchical_sheet`] in a parent that other projects place too:
+/// each of `others` is a project name, the parent's instance path in that
+/// project, and the sheet's page there.
+pub fn format_shared_hierarchical_sheet(
+    spec: HierarchicalSheetSpec<'_>,
+    others: &[(&str, &str, &str)],
+) -> String {
     let uuid = crate::writer::new_uuid();
     let name = escape_quoted_text(spec.name);
     let file = escape_quoted_text(spec.file);
-    let project_name = escape_quoted_text(spec.project_name);
-    let parent_instance_path = escape_quoted_text(spec.parent_instance_path);
-    let page = escape_quoted_text(spec.page);
+    let first = (spec.project_name, spec.parent_instance_path, spec.page);
+    let instances: String = std::iter::once(&first)
+        .chain(others)
+        .map(|(project, path, page)| {
+            format!(
+                r#"
+      (project "{}"
+        (path "{}" (page "{}"))
+      )"#,
+                escape_quoted_text(project),
+                escape_quoted_text(path),
+                escape_quoted_text(page),
+            )
+        })
+        .collect();
     let (x, y) = (round6(spec.x), round6(spec.y));
     let (width, height) = (round6(spec.width), round6(spec.height));
     let name_y = round6(y - 0.635);
@@ -2046,10 +2068,7 @@ pub fn format_hierarchical_sheet(spec: HierarchicalSheetSpec<'_>) -> String {
       (do_not_autoplace no)
       (effects (font (size 1.27 1.27)) (justify left top))
     )
-    (instances
-      (project "{project_name}"
-        (path "{parent_instance_path}" (page "{page}"))
-      )
+    (instances{instances}
     )
   )"#,
     ))

@@ -992,6 +992,36 @@ async fn a_directory_as_the_child_sheet_is_an_invalid_argument() {
     assert_eq!(text_of(&root), root_before);
 }
 
+/// A file outside the folder cannot join the transaction, so it is left as it
+/// is, and the sheet above it is still duplicated.
+#[tokio::test]
+async fn duplicating_a_sheet_leaves_a_file_outside_the_folder_alone() {
+    let (_tmp, root, bank, cell) = nested_project();
+    let lib = TempDir::new().unwrap();
+    let outside = lib.path().join("cell.kicad_sch");
+    std::fs::rename(&cell, &outside).unwrap();
+    let relative = format!(
+        "\"../{}/cell.kicad_sch\"",
+        lib.path().file_name().unwrap().to_string_lossy()
+    );
+    std::fs::write(
+        &bank,
+        text_of(&bank).replace("\"cell.kicad_sch\"", &relative),
+    )
+    .unwrap();
+    let before = text_of(&outside);
+
+    let (failed, body) = served(
+        "duplicate_sheet",
+        json!({"schematic": root.display().to_string(), "source_sheet_name": "north",
+                   "new_sheet_name": "Copy", "new_file": "copy.kicad_sch"}),
+    )
+    .await;
+    assert!(!failed, "{body}");
+    assert!(bank.with_file_name("copy.kicad_sch").is_file());
+    assert_eq!(text_of(&outside), before);
+}
+
 #[tokio::test]
 async fn a_missing_child_file_is_file_not_found() {
     let (tmp, root) = project();
@@ -1741,7 +1771,7 @@ async fn add_hierarchical_sheet_fills_gaps_and_skips_reused_child_and_duplicate_
 }
 
 #[tokio::test]
-async fn add_hierarchical_sheet_refuses_cyclic_missing_and_ambiguous_hierarchies() {
+async fn add_hierarchical_sheet_refuses_cyclic_missing_and_reused_hierarchies() {
     // 1. Cyclic hierarchy (`demo -> mid -> demo`) must be refused before writing.
     {
         let (tmp, root) = project();
@@ -1809,33 +1839,7 @@ async fn add_hierarchical_sheet_refuses_cyclic_missing_and_ambiguous_hierarchies
         assert_eq!(std::fs::read(&mid).unwrap(), mid_before);
     }
 
-    // 3. Ambiguous ownership (two projects placing `mid.kicad_sch`) is refused with conflict.
-    {
-        let (tmp, root) = project();
-        let mid = tmp.path().join("mid.kicad_sch");
-        std::fs::copy(
-            tmp.path().join("demo.kicad_pro"),
-            tmp.path().join("other.kicad_pro"),
-        )
-        .unwrap();
-        std::fs::copy(&root, tmp.path().join("other.kicad_sch")).unwrap();
-        let mid_before = std::fs::read(&mid).unwrap();
-
-        let (failed, body) = served(
-            "add_hierarchical_sheet",
-            json!({
-                "schematic": mid.display().to_string(),
-                "sheet_file": "leaf.kicad_sch",
-                "sheet_name": "Leaf"
-            }),
-        )
-        .await;
-        assert!(failed, "{body}");
-        assert_eq!(body["error"]["kind"], json!("conflict"), "{body}");
-        assert_eq!(std::fs::read(&mid).unwrap(), mid_before);
-    }
-
-    // 4. Reused child parent (`bank.kicad_sch` placed twice) is refused with invalid_argument.
+    // 3. Reused child parent (`bank.kicad_sch` placed twice) is refused with invalid_argument.
     {
         let (_tmp, _root, bank, _cell) = nested_project();
         let bank_before = std::fs::read(&bank).unwrap();

@@ -1,6 +1,8 @@
 //! `renumber_sheet_pages` — project-wide sheet page renumbering.
 
-use super::sheet_files::{ensure_source_root_uuid, locate_sheet_parent, parent_dir};
+use super::sheet_files::{
+    ensure_source_root_uuid, locate_sheet_parents, page_allocation_conflict, parent_dir,
+};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tools::{ToolContext, get_path, opt_str};
 use copperpour_schematic_editor as cse;
@@ -29,9 +31,23 @@ pub(super) async fn handle_renumber_sheet_pages(
     // matching what eeschema writes.
     let root_before = read_consistent(&root_path)?;
     let (root_base, root_uuid) = ensure_source_root_uuid(&root_before)?;
-    let located = match locate_sheet_parent(&root_path, &root_uuid, opt_str(args, "project_name")) {
-        Ok(located) => located,
+    let parents = match locate_sheet_parents(&root_path, &root_uuid, opt_str(args, "project_name"))
+    {
+        Ok(parents) => parents,
         Err(error) => return Ok(error),
+    };
+    // Pages follow one project's whole tree, so a shared sheet has no order of its own.
+    let [located] = parents.as_slice() else {
+        let names: Vec<&str> = parents.iter().map(|p| p.project_name.as_str()).collect();
+        return Ok(page_allocation_conflict(
+            &root_path,
+            format!(
+                "The projects {} place '{}'; call renumber_sheet_pages on each project's root \
+                 schematic. Nothing was written.",
+                names.join(" and "),
+                root_path.display()
+            ),
+        ));
     };
     let project_name = located.project_name.clone();
     let root_prefix = match located.single_instance_path(&root_path, "renumbering sheet pages") {

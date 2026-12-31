@@ -83,8 +83,15 @@ reads its own `(project ...)` record from every symbol
   `repair_instance_metadata` adds the missing records.
 - `annotate_schematic` with file scope takes `project` to choose whose records to
   number, and reads that project's other sheets.
-- Adding, editing or deleting a sheet inside the shared one, moving objects between
-  sheets and renaming labels from it still return `conflict`.
+- A sheet added or duplicated inside the shared one gets a page record in every owning
+  project, on a page that is free there. The symbols below an added, duplicated or
+  repointed sheet get paths in each project. Deleting a sheet removes its paths for all
+  of them, except from the files
+  [`delete_sheet`](../tool-directory.md#delete_sheet) leaves alone.
+- `renumber_sheet_pages` is refused, because pages follow one project's whole tree. Call
+  it on each root schematic.
+- Moving objects between sheets and renaming labels from the shared sheet are still
+  refused.
 
 ## Hierarchy annotation
 
