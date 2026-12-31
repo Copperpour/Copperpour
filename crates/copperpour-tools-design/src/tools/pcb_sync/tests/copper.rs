@@ -1841,7 +1841,7 @@ async fn a_malformed_acknowledgement_is_an_invalid_argument() {
 /// that reaches it without the served schema.
 #[tokio::test]
 async fn the_handler_refuses_a_malformed_acknowledgement_itself() {
-    let context = ToolContext::<crate::tools::Standalone>::new(
+    let context = ToolContext::new(
         crate::tools::ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),

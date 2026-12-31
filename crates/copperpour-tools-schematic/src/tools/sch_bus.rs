@@ -29,7 +29,7 @@ use copperpour_sexp::schematic::{
 };
 use serde_json::json;
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "add_bus",
@@ -137,7 +137,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 
 async fn handle_add_bus(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let (x1, y1, x2, y2) = match read_xy_pair(args) {
@@ -176,7 +176,7 @@ async fn handle_add_bus(
 
 async fn handle_batch_add_bus(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let items = match args["buses"].as_array() {
@@ -231,7 +231,7 @@ async fn handle_batch_add_bus(
 
 async fn handle_add_bus_entry(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let x = match require_f64(args, "x") {
@@ -324,7 +324,7 @@ async fn handle_add_bus_entry(
 
 async fn handle_connect_pins_to_bus(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let conns = match args["connections"].as_array() {
@@ -511,7 +511,7 @@ mod tests {
         async fn direct_arguments_report_structured_refusals() {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("bus.kicad_sch");
-            let ctx = ToolContext::<crate::tools::Standalone>::new(
+            let ctx = ToolContext::new(
                 ServerConfig::default(),
                 std::sync::Arc::new(crate::router::ToolRouter::empty()),
             );
@@ -786,7 +786,7 @@ mod tests {
     async fn entry_response(path: &std::path::Path, x: f64, y: f64) -> serde_json::Value {
         let result = handle_add_bus_entry(
             &json!({ "schematic": path, "x": x, "y": y, "direction": "down_right" }),
-            &crate::tools::ToolContext::<crate::tools::Standalone>::new(
+            &crate::tools::ToolContext::new(
                 crate::tools::ServerConfig::default(),
                 std::sync::Arc::new(crate::router::ToolRouter::empty()),
             ),
@@ -857,7 +857,7 @@ mod tests {
                 "../../../copperpour-core/tests/fixtures/move_connected_kicad10.kicad_sch"
             ),
         );
-        let ctx = crate::tools::ToolContext::<crate::tools::Standalone>::new(
+        let ctx = crate::tools::ToolContext::new(
             crate::tools::ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -925,10 +925,7 @@ mod tests {
 
     #[test]
     fn all_four_tools_are_registered() {
-        let names: Vec<_> = tools::<crate::tools::Standalone>()
-            .iter()
-            .map(|t| t.name)
-            .collect();
+        let names: Vec<_> = tools().iter().map(|t| t.name).collect();
         assert_eq!(
             names,
             vec![

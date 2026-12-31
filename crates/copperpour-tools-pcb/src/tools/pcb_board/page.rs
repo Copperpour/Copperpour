@@ -79,7 +79,7 @@ fn set_title_block_over_ipc(
 
 pub(super) async fn handle_set_board_title_block(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     const OPERATION: &str = "set_board_title_block";
     let board_path = get_path(args, "board")?;
@@ -283,7 +283,7 @@ fn read_back_page(board_path: &Path, size: &str, portrait: bool) -> Result<SexpN
 
 pub(super) async fn handle_set_board_page(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     const OPERATION: &str = "set_board_page";
     let board_path = get_path(args, "board")?;

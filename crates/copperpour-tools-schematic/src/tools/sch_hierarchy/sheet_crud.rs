@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) async fn handle_add_hierarchical_sheet(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let parent_path = get_path(args, "schematic")?;
     let sheet_file = match require_str(args, "sheet_file") {
@@ -416,7 +416,7 @@ fn plan_repointed_sheet_relinks(
 
 pub(super) async fn handle_edit_sheet(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let sheet_name = match require_str(args, "sheet_name") {
@@ -583,7 +583,7 @@ pub(super) async fn handle_edit_sheet(
 
 pub(super) async fn handle_move_sheet(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let sheet_name = match require_str(args, "sheet_name") {
@@ -623,7 +623,7 @@ pub(super) async fn handle_move_sheet(
 
 pub(super) async fn handle_delete_sheet(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let sheet_name = match require_str(args, "sheet_name") {
@@ -694,7 +694,7 @@ pub(super) async fn handle_delete_sheet(
 
 pub(super) async fn handle_duplicate_sheet(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let source_name = match require_str(args, "source_sheet_name") {

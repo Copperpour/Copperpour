@@ -656,7 +656,7 @@ async fn a_repair_still_lands_when_the_nickname_is_already_registered() {
 
 #[test]
 fn register_footprint_library_schema_exposes_opt_in_replacement() {
-    let registration = tools::<crate::tools::Standalone>()
+    let registration = tools()
         .into_iter()
         .find(|tool| tool.name == "register_footprint_library")
         .expect("library must expose register_footprint_library");
@@ -1123,10 +1123,7 @@ fn bounded_tool_schemas_refuse_negative_limits_and_accept_integral_floats() {
         ("search_symbols", json!({"query":"R"})),
         ("search_footprints", json!({"query":"R"})),
     ] {
-        let def = tools::<crate::tools::Standalone>()
-            .into_iter()
-            .find(|def| def.name == tool)
-            .unwrap();
+        let def = tools().into_iter().find(|def| def.name == tool).unwrap();
         for (limit, valid) in [
             (json!(-1), false),
             (json!(1.5), false),

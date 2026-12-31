@@ -284,7 +284,7 @@ async fn edit_footprint_pad_rejects_non_string_new_number_without_writing() {
 
 #[test]
 fn edit_footprint_pad_schema_exposes_batch_renumbering_compatibly() {
-    let tool = footprint_tools::<crate::tools::Standalone>()
+    let tool = footprint_tools()
         .into_iter()
         .find(|tool| tool.name == "edit_footprint_pad")
         .expect("library must expose edit_footprint_pad");
@@ -732,7 +732,7 @@ fn pad_layers_are_written_in_kicads_order_and_wildcards() {
 
 #[test]
 fn edit_footprint_pad_schema_offers_the_create_footprint_layer_names() {
-    let tools = footprint_tools::<crate::tools::Standalone>();
+    let tools = footprint_tools();
     let edit = tools
         .iter()
         .find(|tool| tool.name == "edit_footprint_pad")
@@ -2298,7 +2298,7 @@ fn oval_drill_schema_accepts_legacy_and_slot_rejects_invalid() {
     ] {
         assert!(!validator.is_valid(&invalid));
     }
-    let defs = footprint_tools::<crate::tools::Standalone>();
+    let defs = footprint_tools();
     let create = defs.iter().find(|t| t.name == "create_footprint").unwrap();
     let edit = defs
         .iter()
@@ -2389,7 +2389,7 @@ async fn create_footprint_emits_courtyard_pin1_and_model() {
 
 #[test]
 fn create_footprint_schema_exposes_pad_layers_rotation_and_roundrect_ratio() {
-    let tool = footprint_tools::<crate::tools::Standalone>()
+    let tool = footprint_tools()
         .into_iter()
         .find(|tool| tool.name == "create_footprint")
         .expect("library must expose create_footprint");
@@ -2613,7 +2613,7 @@ async fn get_footprint_info_includes_graphics_only_when_requested() {
     assert_eq!(invalid["error"]["kind"], "invalid_argument");
     assert_eq!(invalid["error"]["field"], "graphics_layer");
 
-    let schema = tools::<crate::tools::Standalone>()
+    let schema = tools()
         .into_iter()
         .find(|tool| tool.name == "get_footprint_info")
         .unwrap()
@@ -2853,7 +2853,7 @@ mod argument_error_kind_tests {
         ];
 
         for (tool_name, args, field) in cases {
-            let def = tools::<crate::tools::Standalone>()
+            let def = tools()
                 .into_iter()
                 .find(|t| t.name == tool_name)
                 .unwrap_or_else(|| panic!("{tool_name} is registered"));
@@ -2921,7 +2921,7 @@ mod required_argument_tests {
     }
 
     async fn call(tool_name: &str, args: serde_json::Value) -> CallToolResult {
-        let def = tools::<crate::tools::Standalone>()
+        let def = tools()
             .into_iter()
             .chain(footprint_tools())
             .chain(symbol_tools())

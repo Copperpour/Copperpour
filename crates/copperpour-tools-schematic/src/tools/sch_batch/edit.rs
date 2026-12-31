@@ -30,7 +30,7 @@ use std::collections::HashSet;
 
 pub(super) async fn handle_batch_edit(
     args: &serde_json::Value,
-    _ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let edits_arr = match require_array(args, "edits") {

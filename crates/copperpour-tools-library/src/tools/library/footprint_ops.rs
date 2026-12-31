@@ -630,9 +630,9 @@ pub enum CourtyardSides {
     CopperPads,
 }
 
-pub async fn handle_create_footprint<F: crate::tools::ContextFlavor>(
+pub async fn handle_create_footprint(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     create_footprint_with_source(args, CourtyardSides::AllPads, None, None).await
 }
@@ -1220,9 +1220,9 @@ fn validate_footprint_pad_items(pads: &[serde_json::Value]) -> Result<(), CallTo
     Ok(())
 }
 
-pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
+pub async fn handle_edit_footprint_pad(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "footprint_path")?;
     let pad_number = match require_str(args, "pad_number") {

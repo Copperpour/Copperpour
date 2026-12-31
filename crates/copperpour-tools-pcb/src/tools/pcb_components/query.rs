@@ -12,7 +12,7 @@ use serde_json::json;
 
 pub(super) async fn handle_find_component(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let reference = match require_str(args, "reference") {
         Ok(v) => v.to_string(),
@@ -166,7 +166,7 @@ fn scope_pads(
 
 pub(super) async fn handle_get_component_pads(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let source_selector = match crate::tools::board_source::BoardSource::from_args(args) {
@@ -426,7 +426,7 @@ pub(super) async fn handle_get_component_pads(
 
 pub(super) async fn handle_get_pad_position(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let pad_number = match require_str(args, "pad_number") {
         Ok(v) => v.to_string(),
@@ -473,7 +473,7 @@ pub(super) async fn handle_get_pad_position(
 
 pub(super) async fn handle_get_component_list(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let references = match opt_str_list(args, "references") {
         Ok(Some(references)) if references.iter().any(String::is_empty) => {
@@ -555,7 +555,7 @@ pub(super) async fn handle_get_component_list(
 
 pub(super) async fn handle_get_board_2d_view(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     use base64::Engine;
     let board_path = get_path(args, "board")?;

@@ -37,7 +37,7 @@ use crate::tools::sch_wiring::test_support::handler;
 async fn direct(arguments: Value) -> CallToolResult {
     handle_batch_add_schematic_net_label(
         &arguments,
-        &ToolContext::<crate::tools::Standalone>::new(
+        &ToolContext::new(
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         ),

@@ -498,7 +498,7 @@ async fn differential_pair_settings_out_of_bounds_are_refused_by_name() {
     let (_dir, board) = fixture(true);
     let pro = board.with_extension("kicad_pro");
     let before = std::fs::read_to_string(&pro).unwrap();
-    let def = netclass_tools::<crate::tools::Standalone>()
+    let def = netclass_tools()
         .into_iter()
         .find(|tool| tool.name == "create_netclass")
         .expect("create_netclass is registered");

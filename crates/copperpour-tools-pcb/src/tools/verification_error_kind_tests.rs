@@ -250,7 +250,7 @@ async fn open_board_spawn_failure_returns_editor_unavailable() {
     std::fs::write(&pcbnew, "").unwrap();
     std::fs::set_permissions(&pcbnew, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-    let ctx = ToolContext::<crate::tools::Standalone>::new(
+    let ctx = ToolContext::new(
         ServerConfig {
             kicad_binary: kicad.display().to_string(),
             ipc_address: String::new(),

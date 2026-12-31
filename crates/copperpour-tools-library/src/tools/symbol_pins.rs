@@ -53,7 +53,7 @@ const PARTS: [&str; 8] = [
     "number", "type", "style", "name", "x", "y", "angle", "length",
 ];
 
-pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub fn tool() -> ToolDef {
     tool!(
         "edit_symbol_pin",
         "Set the electrical type, graphic style, name, number, position, angle, length or \
@@ -128,7 +128,7 @@ enum Keep {
     Body,
 }
 
-pub fn batch_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub fn batch_tool() -> ToolDef {
     let mut entry = pin_properties();
     entry.insert(
         "keep".to_string(),
@@ -503,9 +503,9 @@ fn parse_change<'a>(
     Ok(request)
 }
 
-async fn handle_edit_symbol_pin<F: crate::tools::ContextFlavor>(
+async fn handle_edit_symbol_pin(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = super::get_path(args, "library_path")?;
     if path.extension().and_then(|extension| extension.to_str()) != Some("kicad_sym") {
@@ -642,9 +642,9 @@ fn in_entry(index: usize, error: CallToolResult) -> CallToolResult {
     CallToolResult { content, is_error }
 }
 
-async fn handle_edit_symbol_pins<F: crate::tools::ContextFlavor>(
+async fn handle_edit_symbol_pins(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = super::get_path(args, "library_path")?;
     if path.extension().and_then(|extension| extension.to_str()) != Some("kicad_sym") {
@@ -1417,7 +1417,7 @@ fn readback_mismatch(
     None
 }
 
-pub fn delete_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub fn delete_tool() -> ToolDef {
     tool!(
         "delete_symbol_pin",
         "Remove one pin of an existing library symbol, chosen as edit_symbol_pin chooses one: \
@@ -1469,9 +1469,9 @@ fn parse_selection(args: &serde_json::Value) -> Result<Request<'_>, CallToolResu
     })
 }
 
-async fn handle_delete_symbol_pin<F: crate::tools::ContextFlavor>(
+async fn handle_delete_symbol_pin(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = super::get_path(args, "library_path")?;
     if path.extension().and_then(|extension| extension.to_str()) != Some("kicad_sym") {
@@ -2870,9 +2870,9 @@ mod tests {
         std::fs::write(&path, DELETE_SOURCE).unwrap();
         let mut arguments = arguments;
         arguments["library_path"] = json!(path);
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             ServerConfig::default(),
-            std::sync::Arc::new(crate::router::ToolRouter::<crate::tools::Standalone>::empty()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
         let result = handle_delete_symbol_pin(&arguments, &ctx).await.unwrap();
         (result, std::fs::read_to_string(&path).unwrap())
@@ -3044,7 +3044,7 @@ mod tests {
 
     #[test]
     fn delete_symbol_pin_takes_edit_symbol_pins_selectors_only() {
-        let schema = delete_tool::<crate::tools::Standalone>().input_schema;
+        let schema = delete_tool().input_schema;
         let properties: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
         assert_eq!(
             properties,
@@ -3081,9 +3081,9 @@ mod tests {
         std::fs::write(&path, library).unwrap();
         let mut arguments = arguments;
         arguments["library_path"] = json!(path);
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             ServerConfig::default(),
-            std::sync::Arc::new(crate::router::ToolRouter::<crate::tools::Standalone>::empty()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
         let result = handle_edit_symbol_pins(&arguments, &ctx).await.unwrap();
         (result, std::fs::read_to_string(&path).unwrap())
@@ -3449,7 +3449,7 @@ mod tests {
 
     #[test]
     fn each_entry_takes_edit_symbol_pins_arguments_and_keep() {
-        let single = tool::<crate::tools::Standalone>().input_schema;
+        let single = tool().input_schema;
         let mut expected: Vec<String> = single["properties"]
             .as_object()
             .unwrap()
@@ -3459,7 +3459,7 @@ mod tests {
             .collect();
         expected.push("keep".to_string());
         expected.sort();
-        let batch = batch_tool::<crate::tools::Standalone>().input_schema;
+        let batch = batch_tool().input_schema;
         let entry = &batch["properties"]["pins"]["items"];
         let mut keys: Vec<String> = entry["properties"]
             .as_object()

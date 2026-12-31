@@ -36,7 +36,7 @@ const DETOUR_MM: f64 = 10.0;
 const NM_PER_MM: f64 = 1_000_000.0;
 type Point = (i64, i64);
 
-pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool_def() -> ToolDef {
     tool!(
         "check_schematic_wire_runs",
         "Report long or indirect branch-free orthogonal wire runs on a saved sheet. Includes \

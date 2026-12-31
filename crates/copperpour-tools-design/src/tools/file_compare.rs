@@ -37,7 +37,7 @@ const BOARD_NOT_COMPARED: &str = "KiCad's board comparison leaves out some chang
 
 const IMAGE_SIDE_PX: u32 = 1600;
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "compare_kicad_files",
         "Compare two saved versions of a KiCad file and list added, removed, and \
@@ -106,7 +106,7 @@ impl Kind {
 
 async fn handle_compare_kicad_files(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let before = get_path(args, "before")?;
     let after = get_path(args, "after")?;

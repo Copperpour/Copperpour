@@ -74,7 +74,7 @@ pub(crate) struct JlcpcbComponentPricing {
 /// Without a catalog every part is at `average` (#92).
 pub(crate) async fn price_jlcpcb_components(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     footprints: &[BomFootprint],
     average: f64,
     boards: u64,

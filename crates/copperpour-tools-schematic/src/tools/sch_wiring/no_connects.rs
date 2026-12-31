@@ -26,7 +26,7 @@ use serde_json::json;
 
 pub(super) async fn handle_add_no_connect(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let x = match require_f64(args, "x") {
@@ -48,7 +48,7 @@ pub(super) async fn handle_add_no_connect(
 
 pub async fn handle_batch_add_no_connect(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     if !args["pins"].is_null() {
@@ -263,7 +263,7 @@ fn pin_entry(entry: &serde_json::Value) -> Result<(&str, Option<&str>), String> 
 
 pub(super) async fn handle_delete_no_connect(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let x = match require_f64(args, "x") {
@@ -321,7 +321,7 @@ pub(super) fn find_no_connect_block_at(content: &str, x: f64, y: f64) -> Option<
 
 pub(super) async fn handle_batch_delete_no_connect(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let positions = match require_array(args, "positions") {

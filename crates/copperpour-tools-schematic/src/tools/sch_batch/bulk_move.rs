@@ -68,7 +68,7 @@ fn property_translation_edits(
 
 pub(super) async fn handle_bulk_move(
     args: &serde_json::Value,
-    _ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let refs = match require_array(args, "references") {

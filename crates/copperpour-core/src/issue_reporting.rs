@@ -3105,9 +3105,7 @@ impl IssueReporterSlot {
 }
 
 #[cfg(feature = "issue-reporting")]
-impl copperpour_tool_api::hooks::IssueReportingHook<crate::router::ToolRouter>
-    for IssueReporterSlot
-{
+impl copperpour_tool_api::hooks::IssueReportingHook for IssueReporterSlot {
     fn on_initialize(&self) {
         let _ = self.get().drain_pending_if_automatic();
     }
@@ -3141,34 +3139,39 @@ impl copperpour_tool_api::hooks::IssueReportingHook<crate::router::ToolRouter>
 #[cfg(feature = "issue-reporting")]
 pub(crate) fn reporting_hook(
     ctx: &crate::tools::ToolContext,
-) -> std::sync::Arc<dyn copperpour_tool_api::hooks::IssueReportingHook<crate::router::ToolRouter>> {
+) -> Arc<dyn copperpour_tool_api::hooks::IssueReportingHook> {
     ctx.get_or_init_extension_with(|| {
         let reporter = IssueReporter::in_memory(
             IssueReportingConfig::default(),
             "unknown".to_string(),
             ctx.config.project_dir.clone(),
         );
-        IssueReporterSlot(std::sync::RwLock::new(std::sync::Arc::new(reporter)))
+        IssueReporterSlot(RwLock::new(Arc::new(reporter)))
     })
 }
 
 #[cfg(feature = "issue-reporting")]
-impl copperpour_tool_api::tools::ContextIssueReporter for crate::router::ToolRouter {
-    type Reporter = IssueReporter;
+fn reporter_slot(ctx: &crate::tools::ToolContext) -> Arc<IssueReporterSlot> {
+    ctx.extension::<IssueReporterSlot>()
+        .expect("core context installs a reporter slot")
+}
 
-    fn issue_reporter(ctx: &crate::tools::ToolContext) -> std::sync::Arc<IssueReporter> {
-        ctx.extension::<IssueReporterSlot>()
-            .expect("core context installs a reporter slot")
-            .get()
+/// The issue reporter of a full-catalogue context.
+/// Panics on a context whose catalogue has no reporting hook.
+#[cfg(feature = "issue-reporting")]
+pub trait ContextIssueReporter {
+    fn issue_reporter(&self) -> Arc<IssueReporter>;
+    fn set_issue_reporter(&self, reporter: Arc<IssueReporter>);
+}
+
+#[cfg(feature = "issue-reporting")]
+impl ContextIssueReporter for crate::tools::ToolContext {
+    fn issue_reporter(&self) -> Arc<IssueReporter> {
+        reporter_slot(self).get()
     }
 
-    fn set_issue_reporter(
-        ctx: &crate::tools::ToolContext,
-        reporter: std::sync::Arc<IssueReporter>,
-    ) {
-        ctx.extension::<IssueReporterSlot>()
-            .expect("core context installs a reporter slot")
-            .set(reporter);
+    fn set_issue_reporter(&self, reporter: Arc<IssueReporter>) {
+        reporter_slot(self).set(reporter);
     }
 }
 

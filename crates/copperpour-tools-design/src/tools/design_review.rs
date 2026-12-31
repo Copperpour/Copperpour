@@ -33,7 +33,7 @@ use tracing::info;
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "audit_decoupling",
@@ -228,11 +228,7 @@ impl StandaloneSchematicAudit {
         }
     }
 
-    async fn run_file(
-        self,
-        args: &Value,
-        ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-    ) -> anyhow::Result<CallToolResult> {
+    async fn run_file(self, args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
         match self {
             Self::Decoupling => handle_audit_decoupling_file(args, ctx).await,
             Self::Connections => handle_audit_connections_file(args, ctx).await,
@@ -244,28 +240,28 @@ impl StandaloneSchematicAudit {
 
 async fn handle_audit_decoupling(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     handle_scoped_schematic_audit(StandaloneSchematicAudit::Decoupling, args, ctx).await
 }
 
 async fn handle_audit_connections(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     handle_scoped_schematic_audit(StandaloneSchematicAudit::Connections, args, ctx).await
 }
 
 async fn handle_audit_power_rails(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     handle_scoped_schematic_audit(StandaloneSchematicAudit::PowerRails, args, ctx).await
 }
 
 async fn handle_check_bom_health(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     handle_scoped_schematic_audit(StandaloneSchematicAudit::BomHealth, args, ctx).await
 }
@@ -274,7 +270,7 @@ async fn handle_check_bom_health(
 
 async fn handle_audit_decoupling_file(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     info!(target: "copperpour_core::tools::design_review", schematic = %sch_path.display(), "[BETA] Running decoupling audit");
@@ -390,7 +386,7 @@ async fn handle_audit_decoupling_file(
 
 async fn handle_audit_connections_file(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     info!(target: "copperpour_core::tools::design_review", schematic = %sch_path.display(), "[BETA] Running connection audit");
@@ -548,7 +544,7 @@ fn drop_findings_pulled_on_any_sheet(findings: &mut Vec<Value>, bodies: &[Value]
 
 async fn handle_audit_power_rails_file(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     info!(target: "copperpour_core::tools::design_review", schematic = %sch_path.display(), "[BETA] Running power rail audit");
@@ -738,7 +734,7 @@ fn pool_global_rail_findings(findings: Vec<Value>, bodies: &[(String, Value)]) -
 
 async fn handle_audit_manufacturing(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let fab_house = args["fab_house"].as_str().unwrap_or("jlcpcb");
@@ -1252,7 +1248,7 @@ fn sum_sheet_metric(sheet_results: &[Value], key: &str) -> u64 {
 async fn handle_scoped_schematic_audit(
     audit: StandaloneSchematicAudit,
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let schematic_scope = match crate::tools::sch_components::requested_schematic_scope(args) {
         Ok(scope) => scope,
@@ -1412,7 +1408,7 @@ async fn handle_scoped_schematic_audit(
 
 async fn handle_run_design_review(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     info!(target: "copperpour_core::tools::design_review", "[BETA] Running full design review");
     let severity_filter = args["severity_filter"].as_str().unwrap_or("warning");
@@ -1743,7 +1739,7 @@ async fn handle_run_design_review(
 
 async fn handle_check_bom_health_file(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     info!(target: "copperpour_core::tools::design_review", schematic = %sch_path.display(), "[BETA] Running BOM health check");
@@ -2530,7 +2526,7 @@ mod review_completion_tests {
             "audit_power_rails",
             "check_bom_health",
         ] {
-            let tool = tools::<crate::tools::Standalone>()
+            let tool = tools()
                 .into_iter()
                 .find(|tool| tool.name == name)
                 .expect("standalone audit must exist");
@@ -3146,7 +3142,7 @@ mod review_completion_tests {
     /// handler does not run, and must name the checks and limits it actually has.
     #[test]
     fn audit_manufacturing_description_matches_actual_checks() {
-        let def = tools::<crate::tools::Standalone>()
+        let def = tools()
             .into_iter()
             .find(|t| t.name == "audit_manufacturing")
             .expect("audit_manufacturing tool");

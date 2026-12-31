@@ -171,7 +171,7 @@ async fn batch_add_junction_handler_checks_every_position_first() {
         let (_d, path) = sheet();
         let result = handle_batch_add_junction(
             &json!({ "schematic": path.display().to_string(), "positions": positions }),
-            &crate::tools::ToolContext::<crate::tools::Standalone>::new(
+            &crate::tools::ToolContext::new(
                 ServerConfig::default(),
                 std::sync::Arc::new(crate::router::ToolRouter::empty()),
             ),

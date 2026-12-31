@@ -23,9 +23,9 @@ async fn call_direct(
     mut args: serde_json::Value,
 ) -> CallToolResult {
     args["schematic"] = json!(path.display().to_string());
-    let def = tools::<crate::tools::Standalone>()
+    let def = tools()
         .into_iter()
-        .chain(crate::tools::sch_batch::tools::<crate::tools::Standalone>())
+        .chain(crate::tools::sch_batch::tools())
         .find(|def| def.name == tool)
         .unwrap();
     (def.handler)(&args, context()).await.unwrap()

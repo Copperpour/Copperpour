@@ -3,8 +3,8 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
-    BoardAccess, ContextFlavor, ToolContext, ToolDef, board_source, canonical_or_raw, get_path,
-    invalid_arg, malformed_file_refusal, paper_dimensions, read_file_or_refusal,
+    BoardAccess, ToolContext, ToolDef, board_source, canonical_or_raw, get_path, invalid_arg,
+    malformed_file_refusal, paper_dimensions, read_file_or_refusal,
 };
 use copperpour_sexp::{
     SexpNode,
@@ -25,7 +25,7 @@ const READ_FAILED: &str = "Cannot check page fit for board";
 const CLEARANCE_MM: f64 = 5.0;
 type Size = (f64, f64);
 
-pub(in crate::tools) fn tool<F: ContextFlavor>() -> ToolDef<F> {
+pub(in crate::tools) fn tool() -> ToolDef {
     tool!(
         "check_board_page_fit",
         "Check the saved board's Edge.Cuts and item boxes against its drawing frame and \
@@ -45,10 +45,7 @@ pub(in crate::tools) fn tool<F: ContextFlavor>() -> ToolDef<F> {
     .with_board_access(BoardAccess::SavedSnapshot)
 }
 
-fn handle_check_board_page_fit(
-    args: &Value,
-    ctx: &ToolContext<impl ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+fn handle_check_board_page_fit(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let board_path = canonical_or_raw(&get_path(args, "board")?);
     if board_path.as_os_str().is_empty() || board_path.metadata().is_ok_and(|m| !m.is_file()) {
         return Ok(invalid_arg("board", "expected a .kicad_pcb file path"));

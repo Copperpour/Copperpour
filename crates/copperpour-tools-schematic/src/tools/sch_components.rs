@@ -206,7 +206,14 @@ pub(crate) fn field_placement_unit_schema() -> serde_json::Value {
     })
 }
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+/// The toolset of a host without a parts catalog.
+pub fn tools() -> Vec<ToolDef> {
+    tools_for_host(false)
+}
+
+/// The toolset, offering `lcsc_id` when the host's services read a parts catalog.
+pub fn tools_for_host(has_lcsc_catalog: bool) -> Vec<ToolDef> {
+    let placement_schema = |schema| super::placement_schema(has_lcsc_catalog, schema);
     vec![
         tool!(
             "add_schematic_component",
@@ -217,7 +224,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              Reports joined_pins, each pin that landed on a wire, label, sheet pin or another \
              symbol's pin with the net it joined, and merged_nets when the placed symbol joins \
              differently named nets. Specify position in schematic mm coordinates.",
-            super::placement_schema::<F>(json!({
+            placement_schema(json!({
                 "type": "object",
                 "properties": {
                     "verbose": { "type": "boolean", "description": "Return the full saved readback per part (fields, field placements, instance paths, units) instead of the compact entry. Default false." },

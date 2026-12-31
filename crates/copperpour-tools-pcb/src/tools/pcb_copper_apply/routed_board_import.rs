@@ -68,7 +68,7 @@ const COPPER_CHECKS: [&str; 27] = [
     "via_diameter",
 ];
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "plan_routed_board_import",
         "Take the new copper of a board routed outside Copperpour, by a script or another \
@@ -135,7 +135,7 @@ enum Read {
 
 async fn handle_plan_routed_board_import(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let routed_path = get_path(args, "routed_board_path")?;

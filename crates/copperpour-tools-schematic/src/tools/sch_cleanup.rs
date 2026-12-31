@@ -62,7 +62,7 @@ fn cleanup_schema() -> Value {
     })
 }
 
-pub(super) fn definition<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn definition() -> ToolDef {
     tool!(
         "plan_schematic_cleanup",
         "Preview a net-preserving cleanup of a region on one saved schematic. Only \

@@ -19,11 +19,11 @@ fn assert_invalid_argument(text: &str, field: &str, reason: &str) {
 async fn required_batch_arrays_report_structured_errors_from_handlers() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("missing.kicad_sch");
-    let ctx = Arc::new(ToolContext::<crate::tools::Standalone>::new(
+    let ctx = Arc::new(ToolContext::new(
         ServerConfig::default(),
         Arc::new(crate::router::ToolRouter::empty()),
     ));
-    let definitions = tools::<crate::tools::Standalone>();
+    let definitions = tools();
     for (tool, field) in [
         ("batch_connect_to_net", "pins"),
         ("batch_place_components", "components"),

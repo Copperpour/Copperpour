@@ -912,7 +912,7 @@ async fn move_with_unit_moves_only_that_placement() {
         "fixture premise"
     );
     let before = std::fs::read_to_string(&path).unwrap();
-    let schema = tools::<crate::tools::Standalone>()
+    let schema = tools()
         .into_iter()
         .find(|tool| tool.name == "move_schematic_component")
         .unwrap()

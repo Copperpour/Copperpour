@@ -31,7 +31,7 @@ type Point = (f64, f64);
 #[cfg(test)]
 mod tests;
 
-pub(in crate::tools) fn split_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(in crate::tools) fn split_tool() -> ToolDef {
     let mut schema = transfer_schema();
     let point = json!({
         "type":"array", "minItems":2, "maxItems":2, "items":{"type":"number"}

@@ -22,11 +22,11 @@ mod edit_component_tests {
         let mut args = args;
         args["schematic"] = json!(f.path().to_str().unwrap());
 
-        let def = tools::<crate::tools::Standalone>()
+        let def = tools()
             .into_iter()
             .find(|t| t.name == "edit_schematic_component")
             .unwrap();
-        let ctx = Arc::new(ToolContext::<crate::tools::Standalone>::new(
+        let ctx = Arc::new(ToolContext::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -144,7 +144,7 @@ mod schematic_view_tests {
 
     #[test]
     fn get_schematic_view_description_names_render_schematic_png() {
-        let tool = tools::<crate::tools::Standalone>()
+        let tool = tools()
             .into_iter()
             .find(|tool| tool.name == "get_schematic_view")
             .expect("get_schematic_view tool definition");
@@ -210,10 +210,7 @@ mod schematic_view_tests {
             auto_load_toolsets: false,
             eager_toolsets: false,
         };
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
-            cfg,
-            std::sync::Arc::new(crate::router::ToolRouter::empty()),
-        );
+        let ctx = ToolContext::new(cfg, std::sync::Arc::new(crate::router::ToolRouter::empty()));
         let args = json!({ "schematic": sheet.display().to_string() });
 
         let first = handle_get_schematic_view(&args, &ctx).await.unwrap();

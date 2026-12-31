@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 const OPERATION: &str = "rename_symbol";
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "rename_symbol",
         "Rename a symbol in its .kicad_sym library, as KiCad's symbol editor does: the symbol \
@@ -51,9 +51,9 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     )
 }
 
-async fn handle_rename_symbol<F: crate::tools::ContextFlavor>(
+async fn handle_rename_symbol(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = super::get_path(args, "library_path")?;
     let old_name = match super::require_str(args, "symbol_name") {

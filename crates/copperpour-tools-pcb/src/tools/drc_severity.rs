@@ -127,7 +127,7 @@ pub(super) fn record_schema_for_old_names(project: &mut serde_json::Value) -> bo
 /// What `SeverityToString` writes (`common/widgets/ui_common.cpp:67-75`).
 const SEVERITIES: &[&str] = &["error", "warning", "ignore"];
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "set_drc_severity",
         "Set the severity of DRC checks in the project file: `severities` maps a check, by \
@@ -163,7 +163,7 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 pub async fn handle_set_drc_severity(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let project = get_path(args, "project")?;
     // KiCad's project lock is found only beside a .kicad_pro, so any other

@@ -32,7 +32,7 @@ use super::sch_connectivity::{net_graph_for, saved_net_labels};
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "export_schematic_svg",
@@ -226,7 +226,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 
 async fn handle_export_svg(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let output_path = get_path(args, "output")?;
@@ -264,7 +264,7 @@ const MAX_VISUAL_WIDTH: u64 = 4096;
 
 async fn handle_render_png(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let width_px = match args.get("width_px") {
@@ -457,7 +457,7 @@ fn baseline_paths(
 }
 
 async fn render_sheet_png(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     sch_path: &std::path::Path,
     width_px: u32,
     region: Option<copperpour_render::Region>,
@@ -499,7 +499,7 @@ async fn render_sheet_png(
 
 async fn handle_baseline_set(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let width_px = match args.get("width_px") {
@@ -570,7 +570,7 @@ const DRIFT_THRESHOLD_PCT: f64 = 2.0;
 
 async fn handle_baseline_compare(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let inline_diff = args["inline_diff"].as_bool().unwrap_or(false);
@@ -701,7 +701,7 @@ fn visual_plan_blocked(operation: &str, message: String) -> CallToolResult {
 
 async fn handle_export_pdf(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let output_path = get_path(args, "output")?;
@@ -778,7 +778,7 @@ fn schematic_cli_refusal(
 
 async fn handle_generate_netlist(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let output_path = get_path(args, "output")?;
@@ -802,7 +802,7 @@ async fn handle_generate_netlist(
 
 async fn handle_export_netlist_summary(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let (_, tree) = read_schematic(&sch_path)?;
@@ -965,7 +965,7 @@ fn erc_response(report: &cli::ErcReport, min_severity: &str) -> serde_json::Valu
 
 async fn handle_run_erc(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     use serde_json::Value;
 
@@ -1140,7 +1140,7 @@ fn erc_output_refusal(output: &Path) -> std::io::Result<Option<CallToolResult>> 
 
 async fn handle_fix_connectivity(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let snap_tol = args["snap_tolerance"].as_f64().unwrap_or(0.05);
@@ -1598,7 +1598,7 @@ mod netlist_summary_tests {
         f.write_all(content.as_bytes()).unwrap();
         f.flush().unwrap();
 
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -1740,11 +1740,11 @@ mod multi_unit_connectivity_tests {
         schematic.write_all(content.as_bytes()).unwrap();
         schematic.flush().unwrap();
 
-        let definition = tools::<crate::tools::Standalone>()
+        let definition = tools()
             .into_iter()
             .find(|tool_def| tool_def.name == "fix_connectivity")
             .unwrap();
-        let context = ToolContext::<crate::tools::Standalone>::new(
+        let context = ToolContext::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -1795,7 +1795,7 @@ mod connectivity_edit_tests {
         let mut file = tempfile::NamedTempFile::with_suffix(".kicad_sch").unwrap();
         file.write_all(content.as_bytes()).unwrap();
         file.flush().unwrap();
-        let context = ToolContext::<crate::tools::Standalone>::new(
+        let context = ToolContext::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -2210,7 +2210,7 @@ mod tests {
         root_with_child(tmp.path(), "proj.kicad_sch", "child.kicad_sch");
         let child = blank(tmp.path(), "child.kicad_sch");
 
-        let ctx = crate::tools::ToolContext::<crate::tools::Standalone>::new(
+        let ctx = crate::tools::ToolContext::new(
             crate::tools::ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -2430,7 +2430,7 @@ mod erc_response_tests {
             &format!("@echo off\r\n> \"%~4\" echo {report}\r\nexit /b 0\r\n"),
         );
 
-        let ctx = crate::tools::ToolContext::<crate::tools::Standalone>::new(
+        let ctx = crate::tools::ToolContext::new(
             crate::tools::ServerConfig {
                 kicad_cli: cli.to_str().unwrap().to_string(),
                 ..Default::default()

@@ -2001,12 +2001,12 @@ mod agreement_tests {
         file.flush().unwrap();
         args["schematic"] = json!(file.path().to_str().unwrap());
 
-        let definition = crate::tools::sch_analysis::tools::<crate::tools::Standalone>()
+        let definition = crate::tools::sch_analysis::tools()
             .into_iter()
-            .chain(crate::tools::sch_batch::tools::<crate::tools::Standalone>())
+            .chain(crate::tools::sch_batch::tools())
             .find(|tool| tool.name == tool_name)
             .unwrap_or_else(|| panic!("no tool named {tool_name}"));
-        let context = ToolContext::<crate::tools::Standalone>::new(
+        let context = ToolContext::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );

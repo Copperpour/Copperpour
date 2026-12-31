@@ -66,7 +66,7 @@ fn plan_blocked(reason: String) -> CallToolResult {
 
 pub(super) async fn handle_import_design(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let output_dir = get_path(args, "output_dir")?;
     let mut sources: Vec<(ImportKind, PathBuf)> = Vec::new();

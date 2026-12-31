@@ -100,7 +100,7 @@ fn insert_page(body: &mut serde_json::Value, page: Option<&BoardPage>) {
 
 pub(super) async fn handle_get_board_info(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
 
@@ -242,7 +242,7 @@ pub(super) async fn handle_get_board_info(
 
 pub(super) async fn handle_get_board_extents(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let source = match BoardSource::from_args(args) {

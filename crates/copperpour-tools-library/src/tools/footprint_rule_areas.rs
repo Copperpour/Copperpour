@@ -58,7 +58,7 @@ fn bound_parse_reason(reason: &str) -> String {
 #[path = "footprint_rule_areas_tests.rs"]
 mod tests;
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "set_footprint_rule_areas",
         "Atomically append, replace, or delete rule areas (keep-out zones) in an existing \
@@ -417,9 +417,9 @@ impl ObservedRuleArea {
     }
 }
 
-pub(crate) async fn handle_set_footprint_rule_areas<F: crate::tools::ContextFlavor>(
+pub(crate) async fn handle_set_footprint_rule_areas(
     args: &Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let Some(path) = args["footprint_path"].as_str().map(PathBuf::from) else {
         return Ok(invalid_arg("footprint_path", "missing or not a string"));

@@ -290,7 +290,7 @@ pub(super) fn format_npth_footprint(x: f64, y: f64, spec: &MountingHoleSpec) -> 
 
 pub(super) async fn handle_add_mounting_hole(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let x = match require_f64(args, "x") {

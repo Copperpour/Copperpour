@@ -39,14 +39,14 @@ use std::path::Path;
 /// The parts of the saved project under `root` by reference, from KiCad's own
 /// netlist, or the refusal to serve.
 pub async fn read_project_parts(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     root: &Path,
 ) -> anyhow::Result<Result<BTreeMap<String, ProjectPart>, CallToolResult>> {
     let nets = project::read(ctx, root).await?;
     Ok(nets.map(project::ProjectNets::into_parts))
 }
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     let mut tools = vec![
         tool!(
             "list_schematic_wires",
@@ -262,7 +262,7 @@ fn read_schematic_or_refusal(sch_path: &Path) -> anyhow::Result<Result<SexpNode,
 
 async fn handle_list_wires(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let tree = match read_schematic_or_refusal(&sch_path)? {
@@ -296,7 +296,7 @@ fn junction_items(tree: &SexpNode) -> Vec<(f64, f64, &str)> {
 
 async fn handle_list_junctions(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let tree = match read_schematic_or_refusal(&sch_path)? {
@@ -314,7 +314,7 @@ async fn handle_list_junctions(
 
 async fn handle_list_nets(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let tree = match read_schematic_or_refusal(&sch_path)? {
@@ -348,7 +348,7 @@ fn label_entry(label: &Label, mut fields: serde_json::Value) -> serde_json::Valu
 
 async fn handle_list_labels(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     // The typed editor supplies a default for an absent global label shape.
@@ -435,7 +435,7 @@ fn unknown_net(net: &str, labels: &[Label]) -> Option<CallToolResult> {
 
 async fn handle_get_net_connections(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let net = match require_str(args, "net") {
@@ -501,7 +501,7 @@ async fn handle_get_net_connections(
 
 async fn handle_get_net_connectivity(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let net = match require_str(args, "net") {
@@ -549,7 +549,7 @@ async fn handle_get_net_connectivity(
 
 async fn handle_get_pin_connections(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {
@@ -592,7 +592,7 @@ async fn handle_get_pin_connections(
 
 async fn handle_get_component_nets(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {
@@ -648,7 +648,7 @@ async fn handle_get_component_nets(
 
 async fn handle_get_net_components(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let net = match require_str(args, "net") {
@@ -712,7 +712,7 @@ async fn handle_get_net_components(
 
 async fn handle_trace_from_point(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let x = match require_f64(args, "x") {
@@ -797,7 +797,7 @@ pub(super) const ORPHAN_TOLERANCE: f64 = 0.05;
 
 async fn handle_find_orphan_items(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let tolerance = match opt_positive_f64(args, "tolerance") {
@@ -904,7 +904,7 @@ pub(super) fn orphan_findings(index: &ConnectivityIndex<'_>) -> Vec<serde_json::
 
 async fn handle_find_shorted_nets(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let tree = match read_schematic_or_refusal(&sch_path)? {
@@ -1108,7 +1108,7 @@ fn project_pins(sch_path: &std::path::Path) -> Option<ProjectPins> {
 /// old set, since it was wrong in both directions.
 async fn handle_find_single_pin_nets(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     if let Some(result) = project::query(args, ctx, &sch_path, Query::Singles).await? {
@@ -1257,7 +1257,7 @@ async fn handle_find_single_pin_nets(
 
 async fn handle_get_connected_items(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {
@@ -1370,7 +1370,7 @@ pub(super) const OVERLAP_TOLERANCE: f64 = 0.5;
 
 pub(super) async fn handle_check_overlaps(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let tol = opt_f64(args, "tolerance").unwrap_or(OVERLAP_TOLERANCE);
@@ -3165,11 +3165,11 @@ mod orphan_item_tests {
         file.flush().unwrap();
 
         args["schematic"] = json!(file.path().to_str().unwrap());
-        let definition = tools::<crate::tools::Standalone>()
+        let definition = tools()
             .into_iter()
             .find(|tool| tool.name == "find_orphan_items")
             .unwrap();
-        let context = ToolContext::<crate::tools::Standalone>::new(
+        let context = ToolContext::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -3512,13 +3512,13 @@ mod tool_call_support {
         mut args: serde_json::Value,
     ) -> CallToolResult {
         args["schematic"] = json!(path.to_str().unwrap());
-        let def = tools::<crate::tools::Standalone>()
+        let def = tools()
             .into_iter()
-            .chain(crate::tools::sch_batch::tools::<crate::tools::Standalone>())
-            .chain(crate::tools::sch_wiring::tools::<crate::tools::Standalone>())
+            .chain(crate::tools::sch_batch::tools())
+            .chain(crate::tools::sch_wiring::tools())
             .find(|t| t.name == tool)
             .unwrap();
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -4116,11 +4116,11 @@ mod multi_unit_tool_tests {
         schematic.flush().unwrap();
 
         args["schematic"] = json!(schematic.path().to_str().unwrap());
-        let definition = tools::<crate::tools::Standalone>()
+        let definition = tools()
             .into_iter()
             .find(|tool_def| tool_def.name == tool)
             .unwrap();
-        let context = ToolContext::<crate::tools::Standalone>::new(
+        let context = ToolContext::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -4173,7 +4173,7 @@ mod multi_unit_tool_tests {
         }
         let root = dir.path().join("nested_pages.kicad_sch");
         let cell = dir.path().join("cell.kicad_sch");
-        let context = Arc::new(ToolContext::<crate::tools::Standalone>::new(
+        let context = Arc::new(ToolContext::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         ));

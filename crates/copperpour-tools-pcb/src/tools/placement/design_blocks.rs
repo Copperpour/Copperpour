@@ -34,9 +34,8 @@ use crate::tools::pcb_board::{FILE_ONLY_EDIT_WARNING, block_tag, refuse_if_board
 use crate::tools::pcb_board_outline::{beyond_board_limit, board_coordinate_nm};
 use crate::tools::pcb_components::{ClosedBoardError, read_closed_board};
 use crate::tools::{
-    BoardAccess, ContextFlavor, ToolContext, ToolDef, get_path, invalid_arg, opt_bool_flag,
-    opt_f64, opt_str_list, opt_string, replace_if_unchanged, require_str, stale_plan_result,
-    write_if_unchanged,
+    BoardAccess, ToolContext, ToolDef, get_path, invalid_arg, opt_bool_flag, opt_f64, opt_str_list,
+    opt_string, replace_if_unchanged, require_str, stale_plan_result, write_if_unchanged,
 };
 use board::{Board, nets_of};
 use copperpour_sexp::writer::{find_direct_child_blocks, line_ending, parent_directory};
@@ -48,7 +47,7 @@ use std::path::{Path, PathBuf};
 const SAVE: &str = "save_pcb_design_block";
 const APPLY: &str = "apply_pcb_design_block";
 
-pub(super) fn save_tool<F: ContextFlavor>() -> ToolDef<F> {
+pub(super) fn save_tool() -> ToolDef {
     tool!(
         "save_pcb_design_block",
         "Save part of a saved board, a group or a list of items, as the layout of a KiCad PCB \
@@ -87,7 +86,7 @@ pub(super) fn save_tool<F: ContextFlavor>() -> ToolDef<F> {
     .with_board_access(BoardAccess::MixedSource)
 }
 
-pub(super) fn apply_tool<F: ContextFlavor>() -> ToolDef<F> {
+pub(super) fn apply_tool() -> ToolDef {
     tool!(
         "apply_pcb_design_block",
         "Place a KiCad PCB design block on a closed board as a new linked group, or apply its \
@@ -191,10 +190,7 @@ fn layout_path(library: &Path, name: &str) -> PathBuf {
 
 // ─── Save ─────────────────────────────────────────────────────────────────────
 
-async fn handle_save(
-    args: &Value,
-    _ctx: &ToolContext<impl ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_save(args: &Value, _ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     match save(args).await? {
         Ok(result) | Err(result) => Ok(result),
     }
@@ -323,10 +319,7 @@ async fn save(args: &Value) -> anyhow::Result<Result<CallToolResult, CallToolRes
 
 // ─── Apply ────────────────────────────────────────────────────────────────────
 
-async fn handle_apply(
-    args: &Value,
-    ctx: &ToolContext<impl ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_apply(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "board")?;
     if let Some(refusal) = refuse_if_board_open_in_kicad(ctx, &path, "design block").await? {
         return Ok(refusal);

@@ -6,7 +6,7 @@ use crate::mcp::protocol::{CallToolResult, McpToolDescription};
 use crate::observability::CallRecord;
 use crate::router::ReloadControl;
 use crate::router::startup::ToolAccess;
-use crate::tools::{ContextFlavor, Standalone, ToolContext};
+use crate::tools::ToolContext;
 use serde_json::{Value, json};
 use std::future::Future;
 use std::pin::Pin;
@@ -47,14 +47,14 @@ impl std::error::Error for ResourceRequestError {}
 
 /// Issue-reporting operations at the shared dispatch points.
 /// Standalone tool tests can record captures without linking the core reporter.
-pub trait IssueReportingHook<F: ContextFlavor = Standalone>: Send + Sync {
+pub trait IssueReportingHook: Send + Sync {
     fn on_initialize(&self) {}
 
     /// Record a served failure and optionally return a `pending_reports` JSON
     /// notice to attach to the tool result.
     fn capture_tool_error(
         &self,
-        ctx: &ToolContext<F>,
+        ctx: &ToolContext,
         tool: &str,
         error_kind: &str,
         message: &str,
@@ -72,7 +72,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 ///
 /// Tool-crate tests use [`NoopServerHooks`]. Core supplies the server's
 /// meta-tools, guidance and resources.
-pub trait ServerHooks<F: ContextFlavor = Standalone>: Send + Sync {
+pub trait ServerHooks: Send + Sync {
     /// Instructions returned in `initialize`.
     fn session_instructions(&self, notice: Option<&str>) -> String {
         notice.unwrap_or_default().to_string()
@@ -90,7 +90,7 @@ pub trait ServerHooks<F: ContextFlavor = Standalone>: Send + Sync {
         &'a self,
         _name: &'a str,
         _args: &'a Value,
-        _ctx: &'a Arc<ToolContext<F>>,
+        _ctx: &'a Arc<ToolContext>,
         _reload: &'a ReloadControl,
     ) -> BoxFuture<'a, Option<CallToolResult>> {
         Box::pin(async { None })
@@ -113,9 +113,9 @@ pub trait ServerHooks<F: ContextFlavor = Standalone>: Send + Sync {
         &'a self,
         name: &'a str,
         args: &'a Value,
-        ctx: &'a Arc<ToolContext<F>>,
+        ctx: &'a Arc<ToolContext>,
         reload: &'a ReloadControl,
-        _access: &'a ToolAccess<F>,
+        _access: &'a ToolAccess,
     ) -> BoxFuture<'a, Option<CallToolResult>> {
         self.handle_meta_tool(name, args, ctx, reload)
     }

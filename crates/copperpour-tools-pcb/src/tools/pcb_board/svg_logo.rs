@@ -14,7 +14,7 @@ use super::layers::board_layer_arg;
 
 pub(super) async fn handle_import_svg_logo(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let svg_path = get_path(args, "svg")?;

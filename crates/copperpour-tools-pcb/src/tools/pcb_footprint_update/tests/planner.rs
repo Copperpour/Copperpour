@@ -334,7 +334,7 @@ fn plan_revision_tracks_selected_board_library_and_filter_inputs_only() {
 
 #[test]
 fn tool_schema_defaults_to_dry_run_and_requires_only_the_board() {
-    let definition = tool::<crate::tools::Standalone>();
+    let definition = tool();
 
     assert_eq!(definition.name, "update_footprints_from_library");
     assert_eq!(

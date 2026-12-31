@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) async fn handle_renumber_sheet_pages(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let root_path = get_path(args, "schematic")?;
     if !root_path.exists() {

@@ -62,11 +62,11 @@ use serde_json::Value;
 #[cfg(test)]
 use std::sync::Arc;
 
-/// A placement tool's schema as this build offers it. Without the JLCPCB
+/// A placement tool's schema as the host offers it. Without the JLCPCB
 /// catalog (#210) nothing fills a symbol's fields from an LCSC number, so
 /// `lcsc_id` isn't offered; the `LCSC` field can still be set with `fields`.
-pub(crate) fn placement_schema<F: ContextFlavor>(mut schema: Value) -> Value {
-    if !F::HAS_LCSC_CATALOG {
+pub(crate) fn placement_schema(has_lcsc_catalog: bool, mut schema: Value) -> Value {
+    if !has_lcsc_catalog {
         fn drop_lcsc_id(node: &mut Value) {
             if let Some(properties) = node.get_mut("properties").and_then(Value::as_object_mut) {
                 properties.remove("lcsc_id");

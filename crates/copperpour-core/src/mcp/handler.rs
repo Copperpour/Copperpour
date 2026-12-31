@@ -34,7 +34,7 @@ use tokio::sync::mpsc;
 
 struct CoreServerHooks;
 
-impl ServerHooks<ToolRouter> for CoreServerHooks {
+impl ServerHooks for CoreServerHooks {
     fn session_instructions(&self, notice: Option<&str>) -> String {
         crate::guidance::session_instructions(notice)
     }
@@ -69,7 +69,7 @@ impl ServerHooks<ToolRouter> for CoreServerHooks {
         args: &'a Value,
         ctx: &'a Arc<crate::tools::ToolContext>,
         reload: &'a meta_tools::ReloadControl,
-        access: &'a ToolAccess<ToolRouter>,
+        access: &'a ToolAccess,
     ) -> BoxFuture<'a, Option<CallToolResult>> {
         Box::pin(modern::handle_meta_tool(name, args, ctx, reload, access))
     }
@@ -107,17 +107,17 @@ impl ServerHooks<ToolRouter> for CoreServerHooks {
 /// Clone-able handle to the full-catalogue Copperpour MCP request handler.
 #[derive(Clone)]
 pub struct McpHandler {
-    inner: copperpour_tool_api::mcp::handler::McpHandler<ToolRouter>,
+    inner: copperpour_tool_api::mcp::handler::McpHandler,
 }
 
 impl McpHandler {
     #[cfg(test)]
-    pub(crate) fn as_shared(&self) -> &copperpour_tool_api::mcp::handler::McpHandler<ToolRouter> {
+    pub(crate) fn as_shared(&self) -> &copperpour_tool_api::mcp::handler::McpHandler {
         &self.inner
     }
 
     #[cfg(test)]
-    pub(crate) fn into_shared(self) -> copperpour_tool_api::mcp::handler::McpHandler<ToolRouter> {
+    pub(crate) fn into_shared(self) -> copperpour_tool_api::mcp::handler::McpHandler {
         self.inner
     }
 
@@ -183,11 +183,13 @@ impl McpHandler {
 
     #[cfg(feature = "issue-reporting")]
     pub fn set_issue_reporter(&self, reporter: Arc<crate::issue_reporting::IssueReporter>) {
+        use crate::issue_reporting::ContextIssueReporter;
         self.inner.context().set_issue_reporter(reporter);
     }
 
     #[cfg(feature = "issue-reporting")]
     pub fn issue_reporter(&self) -> Arc<crate::issue_reporting::IssueReporter> {
+        use crate::issue_reporting::ContextIssueReporter;
         self.inner.context().issue_reporter()
     }
 

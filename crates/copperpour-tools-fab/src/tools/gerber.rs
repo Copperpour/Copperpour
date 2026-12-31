@@ -37,7 +37,7 @@ const MAX_TOLERANCE_NM: u64 = i32::MAX as u64;
 #[cfg(test)]
 mod tests;
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "get_gerber_info",
@@ -568,10 +568,7 @@ fn validate_non_empty_file_arg(
 
 // ─── Handlers ────────────────────────────────────────────────────────────────
 
-async fn handle_get_gerber_info(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_get_gerber_info(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let file = match validate_non_empty_file_arg(args, "file") {
         Ok(path) => path,
         Err(refusal) => return Ok(refusal),
@@ -624,10 +621,7 @@ async fn handle_get_gerber_info(
     })))
 }
 
-async fn handle_compare_gerbers(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_compare_gerbers(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let reference = match validate_non_empty_file_arg(args, "reference_file") {
         Ok(path) => path,
         Err(refusal) => return Ok(refusal),
@@ -798,7 +792,7 @@ async fn handle_compare_gerbers(
 
 async fn handle_render_gerber_png(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let file = match validate_non_empty_file_arg(args, "file") {
         Ok(path) => path,

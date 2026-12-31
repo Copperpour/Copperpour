@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 const OPERATION: &str = "delete_routing";
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     let mut properties = selection_properties();
     properties["board"] = json!({"type": "string",
         "description": "Path of the .kicad_pcb KiCad holds open"});
@@ -601,10 +601,7 @@ fn apply(
     }
 }
 
-async fn handle_delete_routing(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_delete_routing(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     serve(args, ctx, parse, apply).await
 }
 

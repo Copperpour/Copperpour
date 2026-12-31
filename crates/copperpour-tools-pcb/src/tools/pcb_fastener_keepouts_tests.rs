@@ -26,7 +26,7 @@ fn body(result: &CallToolResult) -> Value {
     }
 }
 
-async fn call(args: Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> CallToolResult {
+async fn call(args: Value, ctx: &ToolContext) -> CallToolResult {
     handle_add_fastener_keepouts(&args, ctx).await.unwrap()
 }
 
@@ -42,10 +42,7 @@ fn request(board: &Path) -> Value {
     })
 }
 
-async fn apply(
-    mut args: Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> (Value, CallToolResult) {
+async fn apply(mut args: Value, ctx: &ToolContext) -> (Value, CallToolResult) {
     let plan = body(&call(args.clone(), ctx).await);
     args["dry_run"] = json!(false);
     args["expected_plan_revision"] = plan["plan_revision"].clone();
@@ -350,7 +347,7 @@ async fn a_board_older_than_kicad_10_is_not_written() {
 
 #[test]
 fn a_misspelt_argument_is_refused_by_the_served_schema() {
-    let tool = tool::<crate::tools::Standalone>();
+    let tool = tool();
     let (_dir, board) = board_file(RULE_AREAS);
     let mut args = request(&board);
     assert!(tool.input_validator.is_valid(&args));

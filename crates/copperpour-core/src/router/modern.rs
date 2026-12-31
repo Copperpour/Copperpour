@@ -2,7 +2,7 @@
 //! at startup, so they point to `find_tools` and `call_tool` instead of
 //! `load_toolset`.
 
-use super::{ToolRouter, find_tools, meta_tools, registry};
+use super::{find_tools, meta_tools, registry};
 use crate::mcp::protocol::{CallToolResult, McpToolDescription};
 use crate::tools::ToolContext;
 use copperpour_tool_api::router::{ReloadControl, startup::ToolAccess};
@@ -43,7 +43,7 @@ pub(crate) async fn handle_meta_tool(
     args: &Value,
     ctx: &Arc<ToolContext>,
     reload: &ReloadControl,
-    access: &ToolAccess<ToolRouter>,
+    access: &ToolAccess,
 ) -> Option<CallToolResult> {
     match name {
         "find_tools" => Some(find_tools::handle_modern(args, access)),
@@ -52,7 +52,7 @@ pub(crate) async fn handle_meta_tool(
     }
 }
 
-fn list_toolboxes(access: &ToolAccess<ToolRouter>) -> CallToolResult {
+fn list_toolboxes(access: &ToolAccess) -> CallToolResult {
     let toolsets: Vec<Value> = registry::ALL_TOOLSETS
         .iter()
         .map(|toolset| {

@@ -8,23 +8,10 @@ pub(crate) use copperpour_tool_api::mcp;
 #[cfg(test)]
 pub(crate) use copperpour_tool_api::{app_dirs, router};
 
-/// Define a tool whose handler is generic over the host's [`copperpour_tool_api::tools::ContextFlavor`].
-macro_rules! tool {
-    ($name:expr, $desc:expr, $schema:expr, $handler:expr) => {{
-        let h: copperpour_tool_api::tools::ToolHandlerFn<_> =
-            std::sync::Arc::new(move |args, ctx| {
-                let args = args.clone();
-                let ctx = ctx.clone();
-                Box::pin(async move { ($handler)(&args, &*ctx).await })
-            });
-        copperpour_tool_api::tools::ToolDef::new($name, $desc, $schema, h)
-    }};
-}
-pub(crate) use tool;
+pub(crate) use copperpour_tool_api::tool;
 
-/// Build the `library_maintenance` toolset for any [`copperpour_tool_api::tools::ContextFlavor`].
-pub fn library_maintenance_tools<F: copperpour_tool_api::tools::ContextFlavor>()
--> Vec<copperpour_tool_api::tools::ToolDef<F>> {
+/// Build the `library_maintenance` toolset.
+pub fn library_maintenance_tools() -> Vec<copperpour_tool_api::tools::ToolDef> {
     tools::library_upgrade::tools()
         .into_iter()
         .chain(tools::library::unregister_tools())

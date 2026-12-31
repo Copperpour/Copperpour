@@ -240,7 +240,7 @@ pub(in crate::tools) fn read_saved_board_for(
 
 pub(super) async fn handle_delete_graphics(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let uuids = match opt_str_list(args, "uuids") {

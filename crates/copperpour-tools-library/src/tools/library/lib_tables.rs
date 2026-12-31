@@ -190,9 +190,9 @@ impl KiCadSymbolSource {
 
     /// As [`KiCadSymbolSource::for_file`], with the symbols of database
     /// libraries (#139).
-    pub fn for_placement<F: crate::tools::ContextFlavor>(
+    pub fn for_placement(
         file: &Path,
-        ctx: &ToolContext<F>,
+        ctx: &ToolContext,
     ) -> Result<Self, crate::tools::SchematicTargetError> {
         let mut source = Self::for_file(file)?;
         source.databases = Some(Databases::of(ctx));
@@ -833,9 +833,9 @@ pub fn resolve_footprint_path(
     ))
 }
 
-pub async fn handle_register_footprint_library<F: crate::tools::ContextFlavor>(
+pub async fn handle_register_footprint_library(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let lib_path = get_path(args, "library_path")?;
     let nickname = match require_str(args, "nickname") {
@@ -895,9 +895,9 @@ pub async fn handle_register_footprint_library<F: crate::tools::ContextFlavor>(
     ))
 }
 
-pub async fn handle_list_footprint_libraries<F: crate::tools::ContextFlavor>(
+pub async fn handle_list_footprint_libraries(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let scope = args["scope"].as_str().unwrap_or("all");
     let mut all_libs = Vec::new();
@@ -1162,9 +1162,9 @@ pub fn lib_table_target_path(
     Ok((table_dir.join(table_filename), Some(table_dir)))
 }
 
-pub async fn handle_register_symbol_library<F: crate::tools::ContextFlavor>(
+pub async fn handle_register_symbol_library(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let lib_path = get_path(args, "library_path")?;
     let nickname = match require_str(args, "nickname") {
@@ -1227,9 +1227,9 @@ pub async fn handle_register_symbol_library<F: crate::tools::ContextFlavor>(
     ))
 }
 
-pub async fn handle_list_symbol_libraries<F: crate::tools::ContextFlavor>(
+pub async fn handle_list_symbol_libraries(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let scope = args["scope"].as_str().unwrap_or("all");
     let mut all_libs = Vec::new();
@@ -2022,9 +2022,9 @@ async fn unregister_library_table_entry(
 }
 
 /// Counterpart to `register_footprint_library`: remove a library table entry.
-pub async fn handle_unregister_footprint_library<F: crate::tools::ContextFlavor>(
+pub async fn handle_unregister_footprint_library(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     unregister_library_table_entry(
         args,
@@ -2036,9 +2036,9 @@ pub async fn handle_unregister_footprint_library<F: crate::tools::ContextFlavor>
 }
 
 /// Counterpart to `register_symbol_library`: remove a library table entry.
-pub async fn handle_unregister_symbol_library<F: crate::tools::ContextFlavor>(
+pub async fn handle_unregister_symbol_library(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     unregister_library_table_entry(
         args,

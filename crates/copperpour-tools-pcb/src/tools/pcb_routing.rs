@@ -81,7 +81,7 @@ mod zone_net_format_tests;
 #[path = "pcb_routing/tests/query_routing_tests.rs"]
 mod query_routing_tests;
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "add_net",
@@ -332,7 +332,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 }
 
 /// The Specctra SES import, served in the `autorouting` toolset.
-pub(super) fn specctra_ses_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub(super) fn specctra_ses_tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "plan_specctra_ses_import",
@@ -370,7 +370,7 @@ pub(super) fn specctra_ses_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDe
 }
 
 /// `add_copper_pour`, served in the `pcb_zones` toolset.
-pub(super) fn copper_pour_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn copper_pour_tool() -> ToolDef {
     tool!(
         "add_copper_pour",
         "Alias of add_zone, kept for compatibility: identical arguments, \
@@ -384,7 +384,7 @@ pub(super) fn copper_pour_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 }
 
 /// The netclass tools, served in the `pcb_rules` toolset.
-pub(super) fn netclass_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub(super) fn netclass_tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "create_netclass",
@@ -514,7 +514,7 @@ pub(super) fn netclass_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>
 }
 
 /// The tuning profile tools, served in the `pcb_rules` toolset.
-pub(super) fn tuning_profile_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub(super) fn tuning_profile_tools() -> Vec<ToolDef> {
     let number = |description: &str| {
         json!({ "type": "number", "minimum": 0, "maximum": tuning_profiles::MAX_VALUE,
                 "description": description })
@@ -704,7 +704,7 @@ fn optional_str_arg(
 async fn query_live_board<T, F>(
     tool: &str,
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     f: F,
 ) -> anyhow::Result<Result<T, CallToolResult>>
 where
@@ -792,7 +792,7 @@ pub(crate) fn unready_result(
 /// defaults, and the #192 net-lookup bug had to be fixed twice).
 async fn handle_add_copper_pour(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     crate::tools::pcb_board::add_zone_impl(args, ctx).await
 }

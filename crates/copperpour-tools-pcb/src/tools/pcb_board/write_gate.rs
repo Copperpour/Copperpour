@@ -96,7 +96,7 @@ impl NoLiveBoard {
 ///   refusal: it has no unsaved state for a board it never opened, so the file
 ///   is authoritative and the edit proceeds there.
 pub async fn attempt_ipc_write<T, F>(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board_path: &std::path::Path,
     what: &str,
     f: F,
@@ -126,7 +126,7 @@ fn no_pcb_editor_write_refusal(what: &str) -> String {
 /// As [`attempt_ipc_write`], handing `f` the document KiCad identified as
 /// the requested board, for commands that name their document.
 pub(crate) async fn attempt_ipc_write_in<T, F>(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board_path: &std::path::Path,
     what: &str,
     f: F,
@@ -148,7 +148,7 @@ where
 /// refusal the structured kind a client matches, naming the tool's own
 /// argument (#240).
 pub async fn attempt_ipc_write_naming<T, F, K>(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board_path: &std::path::Path,
     what: &str,
     kind_of: K,
@@ -168,7 +168,7 @@ where
 }
 
 async fn write_through_gate<T, F, K>(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board_path: &std::path::Path,
     what: &str,
     kind_of: K,
@@ -478,7 +478,7 @@ pub(crate) fn write_board_edits(
 /// unreachable transport also proceeds after shared board-session evidence
 /// proves a clean close of this previously observed board.
 pub async fn refuse_if_board_open_in_kicad(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     board_path: &std::path::Path,
     what: &str,
 ) -> anyhow::Result<Option<CallToolResult>> {

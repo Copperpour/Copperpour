@@ -14,9 +14,7 @@
 
 use std::path::Path;
 
-use super::{
-    BoardBinding, BoardEditorAbsence, ContextFlavor, ToolContext, with_bound_board_ipc_classified,
-};
+use super::{BoardBinding, BoardEditorAbsence, ToolContext, with_bound_board_ipc_classified};
 
 /// The stable `reason` code for a board this process observed live and can no
 /// longer reach. Read and write gates report the same fact, so they must not
@@ -99,7 +97,7 @@ pub enum LiveBoard<T> {
 /// `f` receives the document KiCad resolved, so a caller cannot address the
 /// wrong board by reaching for a document-less client method.
 pub async fn observe<T, F>(
-    ctx: &ToolContext<impl ContextFlavor>,
+    ctx: &ToolContext,
     board_path: &Path,
     f: F,
 ) -> anyhow::Result<LiveBoard<T>>

@@ -10,7 +10,7 @@ const C_0603: &[u8] =
 
 #[test]
 fn edit_component_describes_the_unit_mapping_risk() {
-    let tool = tools::<crate::tools::Standalone>()
+    let tool = tools()
         .into_iter()
         .find(|tool| tool.name == "edit_component")
         .unwrap();

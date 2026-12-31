@@ -281,7 +281,7 @@ const COLLAPSED_WIRE: &str = "wire endpoints coincide after snapping to the 1.27
 
 pub(super) async fn handle_add_wire(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let x1 = match require_f64(args, "x1") {
@@ -350,7 +350,7 @@ fn junctions_since(sch: &cse::Schematic, from: usize) -> serde_json::Value {
 
 pub(super) async fn handle_batch_add_wire(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let wires = match require_array(args, "wires") {
@@ -419,7 +419,7 @@ pub(super) async fn handle_batch_add_wire(
 
 pub(super) async fn handle_delete_wire(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let content = read_consistent(&sch_path)?;
@@ -776,7 +776,7 @@ pub(crate) fn reconcile_junctions_after_wire_deletions(
 
 pub(super) async fn handle_batch_delete_wire(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let uuids: Vec<String> = match require_array(args, "uuids") {
@@ -917,7 +917,7 @@ pub(super) fn find_wire_block_by_endpoints(
 
 pub(super) async fn handle_split_wire_at_point(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let px = match require_f64(args, "x") {
@@ -1011,7 +1011,7 @@ pub(super) async fn handle_split_wire_at_point(
 
 pub(super) async fn handle_add_junction(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let x = match require_f64(args, "x") {
@@ -1037,7 +1037,7 @@ pub(super) async fn handle_add_junction(
 
 pub(super) async fn handle_batch_add_junction(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let positions = match require_array(args, "positions") {

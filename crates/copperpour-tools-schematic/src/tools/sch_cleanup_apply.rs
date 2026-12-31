@@ -20,7 +20,7 @@ mod tests;
 
 const TOOL: &str = "apply_schematic_cleanup";
 
-pub(in crate::tools) fn definition<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(in crate::tools) fn definition() -> ToolDef {
     let mut schema = cleanup_schema();
     schema["properties"]["revision"] = json!({
         "type": "string", "description": "The revision returned by plan_schematic_cleanup"

@@ -48,7 +48,7 @@ type Point = (f64, f64);
 const STUB_MM: f64 = 2.54;
 const OPERATION: &str = "exchange schematic wires and labels";
 
-pub(in crate::tools) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(in crate::tools) fn tool_def() -> ToolDef {
     let ids = json!({"type":"array", "minItems":1, "uniqueItems":true, "items":{"type":"string","minLength":1}});
     let pair = |items| json!({"type":"array", "minItems":2, "maxItems":2, "items":items});
     let point = pair(json!({"type":"number"}));

@@ -195,7 +195,7 @@ fn shape_variants(fill_values: &[&str]) -> Vec<serde_json::Value> {
     ]
 }
 
-pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub fn tool() -> ToolDef {
     tool!(
         "set_footprint_graphics",
         "Atomically append, replace, or delete graphical primitives in an existing \
@@ -330,9 +330,9 @@ fn access_remedy(error: &std::io::Error) -> Option<&'static str> {
     }
 }
 
-pub async fn handle_set_footprint_graphics<F: crate::tools::ContextFlavor>(
+pub async fn handle_set_footprint_graphics(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let Some(path) = args["footprint_path"]
         .as_str()
@@ -2420,7 +2420,7 @@ mod tests {
 
     #[test]
     fn footprint_editing_exposes_the_atomic_graphics_schema() {
-        let tool = crate::tools::footprint_editing::tools::<crate::tools::Standalone>()
+        let tool = crate::tools::footprint_editing::tools()
             .into_iter()
             .find(|tool| tool.name == "set_footprint_graphics")
             .expect("footprint_editing must expose set_footprint_graphics");
@@ -2879,7 +2879,7 @@ mod tests {
     /// symbol shapes share the variants without them.
     #[test]
     fn only_footprint_shapes_take_the_mask_keys() {
-        let tool = crate::tools::footprint_editing::tools::<crate::tools::Standalone>()
+        let tool = crate::tools::footprint_editing::tools()
             .into_iter()
             .find(|tool| tool.name == "set_footprint_graphics")
             .expect("footprint_editing must expose set_footprint_graphics");

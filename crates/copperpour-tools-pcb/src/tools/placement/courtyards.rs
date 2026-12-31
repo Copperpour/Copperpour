@@ -14,7 +14,7 @@ use copperpour_sexp::geometry::round6;
 use copperpour_sexp::parser::SexpNode;
 use serde_json::json;
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "list_footprint_courtyards",
         "List named footprints with their courtyards: each footprint's position, rotation \
@@ -49,7 +49,7 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 async fn handle_list_footprint_courtyards(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let source_selector = match BoardSource::from_args(args) {

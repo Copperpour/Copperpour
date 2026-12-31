@@ -159,7 +159,7 @@ pub(crate) const FASTENERS: &[Fastener] = &[
     },
 ];
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     let fastener_ids: Vec<&str> = FASTENERS.iter().map(|f| f.id).collect();
     tool!(
         "add_fastener_keepouts",
@@ -750,7 +750,7 @@ const STALE_PLAN: &str = "The plan revision is stale: the board, the request, or
 
 async fn handle_add_fastener_keepouts(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = match get_path(args, "board") {
         Ok(path) => path,

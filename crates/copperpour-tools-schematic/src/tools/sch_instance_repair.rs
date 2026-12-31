@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 
 const OPERATION: &str = "repair_instance_metadata";
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "repair_instance_metadata",
         "Repair the symbol instance records that make writes to a sheet fail as \
@@ -569,7 +569,7 @@ fn plan(
 
 async fn handle_repair_instance_metadata(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let schematic = get_path(args, "schematic")?;
     let dry_run = match args.get("dry_run") {
@@ -1571,7 +1571,7 @@ mod tests {
     async fn the_handler_checks_its_arguments_without_the_schema() {
         let (_dir, leaf) = case("dead");
         let before = read(&leaf);
-        let context = ToolContext::<crate::tools::Standalone>::new(
+        let context = ToolContext::new(
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );

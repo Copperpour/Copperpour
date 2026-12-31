@@ -442,13 +442,10 @@ fn old_java_message(java: &Path, found: u32, required: u32) -> String {
     )
 }
 
-/// Build the Freerouting MCP tools (`check_freerouting` and `route_specctra_dsn`)
-/// for any [`copperpour_tool_api::tools::ContextFlavor`].
-pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>()
--> Vec<copperpour_tool_api::tools::ToolDef<F>> {
+/// Build the Freerouting MCP tools (`check_freerouting` and `route_specctra_dsn`).
+pub fn tools() -> Vec<copperpour_tool_api::tools::ToolDef> {
     vec![
         copperpour_tool_api::tool!(
-            @context F;
             "check_freerouting",
             "Locate a Freerouting installation, including KiCad PCM plugin directories, and verify that its Java runtime is available.",
             json!({
@@ -461,7 +458,6 @@ pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>()
             |args, ctx| async move { check_freerouting(args, ctx).await }
         ),
         copperpour_tool_api::tool!(
-            @context F;
             "route_specctra_dsn",
             "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Requires a compatible Java runtime. A missing executable or a confirmed older Java release returns plan_blocked before routing. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output. Nets that export_specctra_dsn left out of routing (its copperpour_unrouted_* classes) are added to autorouter.ignore_net_classes, before any the caller lists, and named in ignored_net_classes; a DSN that names such classes but does not parse, is not UTF-8 and declares one, or writes one outside its network classes, is refused. A Freerouting older than 2.6.0 still routes ignored classes in its fanout and optimizer, so such a DSN is refused there (plan_blocked) before a job is created.",
             json!({
@@ -497,9 +493,9 @@ pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>()
 }
 
 /// The `check_freerouting` tool.
-pub async fn check_freerouting<F: copperpour_tool_api::tools::ContextFlavor>(
+pub async fn check_freerouting(
     args: &serde_json::Value,
-    _ctx: &copperpour_tool_api::tools::ToolContext<F>,
+    _ctx: &copperpour_tool_api::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     check_freerouting_with_probe_timeout(args, FREEROUTING_PROBE_TIMEOUT).await
 }
@@ -1002,9 +998,9 @@ fn note_ignored_classes(body: &mut serde_json::Value, ignored_net_classes: &[Str
 }
 
 /// The `route_specctra_dsn` tool.
-pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
+pub async fn route_specctra_dsn(
     args: &serde_json::Value,
-    _ctx: &copperpour_tool_api::tools::ToolContext<F>,
+    _ctx: &copperpour_tool_api::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let dsn = get_path(args, "dsn_path")?;
     // Freerouting does not find these rules in the DSN. The project is found

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::live_board::{self, LiveBoard};
-use crate::tools::{ContextFlavor, ToolContext, invalid_arg, ipc_target_error_result};
+use crate::tools::{ToolContext, invalid_arg, ipc_target_error_result};
 
 /// Which board state a read-only tool should answer about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -196,7 +196,7 @@ pub fn unsupported_live_evidence(board_state: &'static str, detail: impl Into<St
 
 /// Observed provenance for a saved-snapshot tool that reads `.kicad_pcb`
 /// (and/or runs `kicad-cli` against it) without consulting KiCad IPC.
-pub fn saved_snapshot_evidence(ctx: &ToolContext<impl ContextFlavor>, board_path: &Path) -> Value {
+pub fn saved_snapshot_evidence(ctx: &ToolContext, board_path: &Path) -> Value {
     saved_file_evidence(
         ctx,
         board_path,
@@ -207,17 +207,14 @@ pub fn saved_snapshot_evidence(ctx: &ToolContext<impl ContextFlavor>, board_path
 
 /// Observed provenance for a saved-snapshot tool that reads only the sibling
 /// `.kicad_pro` project file without consulting KiCad IPC.
-pub fn saved_project_evidence(ctx: &ToolContext<impl ContextFlavor>, board_path: &Path) -> Value {
+pub fn saved_project_evidence(ctx: &ToolContext, board_path: &Path) -> Value {
     let lock = board_or_project_lock(board_path);
     saved_file_evidence(ctx, board_path, FROM_PROJECT_FILE, lock)
 }
 
 /// [`saved_snapshot_evidence`] for an answer that also reads the sibling
 /// `.kicad_pro`, so the project lock counts as well.
-pub fn saved_board_and_project_evidence(
-    ctx: &ToolContext<impl ContextFlavor>,
-    board_path: &Path,
-) -> Value {
+pub fn saved_board_and_project_evidence(ctx: &ToolContext, board_path: &Path) -> Value {
     let lock = board_or_project_lock(board_path);
     saved_file_evidence(ctx, board_path, FROM_SAVED_BOARD, lock)
 }
@@ -233,10 +230,7 @@ fn board_or_project_lock(board_path: &Path) -> live_board::EditorLock {
 
 /// Observed provenance when a board path was supplied to a saved-snapshot
 /// workflow, but neither the board file nor CLI DRC could be read.
-pub fn saved_board_unavailable_evidence(
-    ctx: &ToolContext<impl ContextFlavor>,
-    board_path: &Path,
-) -> Value {
+pub fn saved_board_unavailable_evidence(ctx: &ToolContext, board_path: &Path) -> Value {
     saved_file_evidence(
         ctx,
         board_path,
@@ -290,7 +284,7 @@ pub fn schematic_only_evidence() -> Value {
 /// this server session previously saw the board live or whether an exact-board
 /// sibling lock file is present on disk.
 fn saved_file_evidence(
-    ctx: &ToolContext<impl ContextFlavor>,
+    ctx: &ToolContext,
     board_path: &Path,
     board_state: &'static str,
     lock: live_board::EditorLock,
@@ -364,7 +358,7 @@ pub enum BoardRead<T> {
 /// consumer cannot address the wrong one. `what` names the read in refusals,
 /// e.g. `"layer list"`.
 pub async fn read_board<T, F>(
-    ctx: &ToolContext<impl ContextFlavor>,
+    ctx: &ToolContext,
     board_path: &Path,
     source: BoardSource,
     what: &str,
@@ -513,7 +507,7 @@ fn not_live_enough(
 /// The caller asked for the saved file by name. KiCad is not consulted, so the
 /// disclosure is all the freshness evidence there is — and it is stronger when
 /// this server has watched KiCad hold the board.
-fn explicitly_requested(ctx: &ToolContext<impl ContextFlavor>, board_path: &Path) -> SavedBoard {
+fn explicitly_requested(ctx: &ToolContext, board_path: &Path) -> SavedBoard {
     if ctx.board_session.was_observed_live(board_path) {
         SavedBoard {
             reason: "explicitly_requested_after_live_observation",
@@ -631,9 +625,7 @@ fn lost_live_board(board_path: &Path, situation: &str) -> CallToolResult {
 ///    (`LivePreferredWithFallback` or `MixedSource`) advertises the canonical
 ///    `board_source` selector.
 #[cfg(any(test, feature = "test-support"))]
-pub fn validate_board_access_inventory(
-    tools: &[crate::tools::ToolDef<impl ContextFlavor>],
-) -> Vec<String> {
+pub fn validate_board_access_inventory(tools: &[crate::tools::ToolDef]) -> Vec<String> {
     use crate::router::call_tool_policy;
     use crate::tools::BoardAccess;
     use std::collections::BTreeSet;
@@ -1043,7 +1035,7 @@ mod tests {
 
     #[test]
     fn saved_file_evidence_discloses_uninspectable_lock() {
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             crate::tools::ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );

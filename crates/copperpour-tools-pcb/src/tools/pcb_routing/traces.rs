@@ -64,7 +64,7 @@ fn get_live_pad(
 
 pub(super) async fn handle_route_trace(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let net_name = match require_str(args, "net_name") {
         Ok(v) => v.to_string(),
@@ -118,7 +118,7 @@ pub(super) async fn handle_route_trace(
 
 pub(super) async fn handle_route_pad_to_pad(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let net_name = match require_str(args, "net_name") {
         Ok(v) => v.to_string(),
@@ -411,7 +411,7 @@ fn copper_conflicts_refused(
 
 pub(super) async fn handle_delete_trace(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let uuid = match require_str(args, "uuid") {
@@ -462,7 +462,7 @@ pub(super) async fn handle_delete_trace(
 
 pub(super) async fn handle_query_traces(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let net = match super::optional_str_arg(args, "net_name") {
         Ok(value) => value,
@@ -505,7 +505,7 @@ pub(super) async fn handle_query_traces(
 
 pub(super) async fn handle_modify_trace(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let uuid = match require_str(args, "uuid") {
         Ok(v) => v.to_string(),
@@ -638,7 +638,7 @@ fn trace_net_change_result(
 
 pub(super) async fn handle_route_diff_pair(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let net_pos = match require_str(args, "net_pos") {
         Ok(v) => v.to_string(),

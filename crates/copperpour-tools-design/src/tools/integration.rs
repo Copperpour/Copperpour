@@ -37,7 +37,7 @@ use crate::sourcing::{LcscCatalog, Lookup};
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "download_jlcpcb_database",
@@ -172,10 +172,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 // ─── JLCPCB database path helper ─────────────────────────────────────────────
 
 /// [`resolve_db_path`], or the refusal to return when there is none.
-fn require_db_path(
-    args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> Result<PathBuf, CallToolResult> {
+fn require_db_path(args: &serde_json::Value, ctx: &ToolContext) -> Result<PathBuf, CallToolResult> {
     super::require_user_path(
         resolve_db_path(args, ctx),
         "the JLCPCB database (set jlcpcb_db_path in the server config)",
@@ -262,7 +259,7 @@ mod configured_db_path_tests {
                 eager_toolsets: true,
                 ..Default::default()
             };
-            let direct = ToolContext::<crate::tools::Standalone>::new(
+            let direct = ToolContext::new(
                 config.clone(),
                 std::sync::Arc::new(crate::router::ToolRouter::empty()),
             );
@@ -308,7 +305,7 @@ mod configured_db_path_tests {
 
 async fn handle_download_jlcpcb(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let db_path = match require_db_path(args, ctx) {
         Ok(path) => path,
@@ -354,7 +351,7 @@ fn cache_key(tool: &str, db_path: &std::path::Path, parts: &[&str]) -> String {
 
 async fn handle_search_jlcpcb_parts(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     // Arguments before environment: a missing `query` is the caller's
     // mistake and is theirs to fix, whereas a missing database is transient
@@ -437,7 +434,7 @@ async fn handle_search_jlcpcb_parts(
 
 async fn handle_list_jlcpcb_categories(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let catalog = LcscCatalog::resolve(args, ctx);
     let contains = args["contains"]
@@ -507,7 +504,7 @@ async fn handle_list_jlcpcb_categories(
 
 async fn handle_get_jlcpcb_part(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let catalog = LcscCatalog::resolve(args, ctx);
     let db_path = match catalog.available_path() {
@@ -556,7 +553,7 @@ async fn handle_get_jlcpcb_part(
 
 async fn handle_suggest_alternatives(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     // Arguments before environment — see `handle_search_jlcpcb_parts`.
     let value = match require_str(args, "value") {
@@ -677,7 +674,7 @@ async fn handle_suggest_alternatives(
 
 async fn handle_jlcpcb_stats(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let catalog = LcscCatalog::resolve(args, ctx);
     let Some(db_path) = catalog.path().map(Path::to_path_buf) else {
@@ -740,7 +737,7 @@ enum CatalogDatasheets {
 /// `file_not_found` rather than replaced by the network.
 async fn datasheets_from_catalog_for_lcsc_ids(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     lcsc_ids: &[String],
 ) -> Result<CatalogDatasheets, CallToolResult> {
     let catalog = crate::sourcing::LcscCatalog::resolve(args, ctx);
@@ -786,7 +783,7 @@ fn count_skipped_existing_values(
 
 async fn handle_enrich_datasheets(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let overwrite = args["overwrite_existing"].as_bool().unwrap_or(false);
@@ -1280,7 +1277,7 @@ fn datasheet_commit_refusal(path: &Path, error: &SexpError) -> Option<CallToolRe
 /// database could not be read at all.
 async fn handle_get_datasheet_url(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let mpn = args["mpn"].as_str();
     let lcsc_id = args["lcsc_id"].as_str();
@@ -1815,7 +1812,7 @@ mod datasheet_enrichment_tests {
     }
 
     fn ctx_with_catalog(path: PathBuf) -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
+        ToolContext::new(
             ServerConfig {
                 jlcpcb_db_path: Some(path),
                 ..ServerConfig::default()
@@ -3026,7 +3023,7 @@ mod jlcpcb_cache_tests {
     }
 
     fn ctx_with_catalog(path: &Path) -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
+        ToolContext::new(
             ServerConfig {
                 jlcpcb_db_path: Some(path.to_path_buf()),
                 ..Default::default()

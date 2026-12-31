@@ -22,7 +22,7 @@ use copperpour_sexp::{
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "create_project",
@@ -282,7 +282,7 @@ fn create_project_files(
 
 async fn handle_create_project(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "path")?;
     let name = match require_str(args, "name") {
@@ -377,7 +377,7 @@ fn requested_board_path(
 
 async fn handle_open_project(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let requested = match requested_board_path(args) {
         Ok(requested) => requested,
@@ -490,7 +490,7 @@ fn unanswered_message(ping: &copperpour_ipc::PingOutcome) -> &'static str {
 
 async fn handle_save_project(
     _args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let ipc = ctx.ipc_endpoint().client();
     tokio::task::spawn_blocking(move || {
@@ -630,7 +630,7 @@ fn unsaved_result(error: anyhow::Error) -> anyhow::Result<CallToolResult> {
 
 async fn handle_get_project_info(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "path")?;
     if path.to_str().is_some_and(|path| path.contains('\0')) {
@@ -801,7 +801,7 @@ async fn read_generator_version(path: &Path) -> Option<String> {
 
 async fn handle_snapshot_project(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let schematic = get_path(args, "schematic")?;
     let output_dir = get_path(args, "output_dir")?;
@@ -860,7 +860,7 @@ async fn handle_snapshot_project(
 
 async fn handle_open_viewer(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let open_browser = match args.get("open_browser") {
@@ -1901,7 +1901,7 @@ mod tests {
         let board = dir.path().join("voice.kicad_pcb");
         std::fs::write(&schematic, "placeholder").unwrap();
         std::fs::write(&board, "placeholder").unwrap();
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             ServerConfig {
                 kicad_cli: cli.display().to_string(),
                 kicad_binary: String::new(),
@@ -2397,7 +2397,7 @@ fn rename_rewrite_failed(
 
 async fn handle_rename_project(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let pro_path = get_path(args, "project")?;
     let new_name = match require_str(args, "new_name") {

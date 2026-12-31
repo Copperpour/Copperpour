@@ -130,7 +130,7 @@ const DRC_ITEMS: &[&str] = &[
     "zone",
 ];
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "set_custom_rule",
         "Add or replace one named rule in the board's sibling .kicad_dru custom rules file: \
@@ -186,7 +186,7 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly)
 }
 
-pub(super) fn delete_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn delete_tool() -> ToolDef {
     tool!(
         "delete_custom_rule",
         "Delete one named rule from the board's sibling .kicad_dru custom rules file, with \
@@ -213,7 +213,7 @@ pub(super) fn delete_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly)
 }
 
-pub(super) fn list_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn list_tool() -> ToolDef {
     tool!(
         "list_custom_rules",
         "List the rules in the board's sibling .kicad_dru custom rules file. 'board_source' \
@@ -498,7 +498,7 @@ impl Request {
 
 async fn handle_set_custom_rule(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     const OPERATION: &str = "set_custom_rule";
     let board = get_path(args, "board")?;
@@ -615,7 +615,7 @@ async fn handle_set_custom_rule(
 
 async fn handle_delete_custom_rule(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     const OPERATION: &str = "delete_custom_rule";
     let board = get_path(args, "board")?;
@@ -1015,7 +1015,7 @@ fn live_custom_rule_json(
 
 async fn handle_list_custom_rules(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     use super::board_source::{self, BoardRead, BoardSource};
     use copperpour_ipc::client::ApiStatusError;
@@ -1281,7 +1281,7 @@ pub(super) fn rules_fault_refusal(
 /// loads: `checked`, its check, found a fault, or, on a board with an item,
 /// kicad-cli does not load it. `change` says what the call does to the file.
 async fn refusal_to_write(
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     operation: &str,
     board: &Path,
     next: &str,

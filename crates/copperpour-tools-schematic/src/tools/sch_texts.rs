@@ -37,7 +37,7 @@ const DELETE: &str = "delete_schematic_text";
 const MIN_SIZE_MM: f64 = 0.001;
 const MAX_SIZE_MM: f64 = 250.0;
 
-pub(super) fn list_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn list_tool() -> ToolDef {
     tool!(
         "list_schematic_texts",
         "List a sheet's free text items, as add_schematic_text writes them: each one's uuid, \
@@ -56,7 +56,7 @@ pub(super) fn list_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     )
 }
 
-pub(super) fn edit_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn edit_tool() -> ToolDef {
     tool!(
         "edit_schematic_text",
         "Change one free text item's text, position or font size, by the uuid and revision \
@@ -84,7 +84,7 @@ pub(super) fn edit_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     )
 }
 
-pub(super) fn delete_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn delete_tool() -> ToolDef {
     tool!(
         "delete_schematic_text",
         "Delete one free text item, by the uuid and revision list_schematic_texts returned. \
@@ -580,7 +580,7 @@ fn deleted(before: &Sheet, after: &Sheet, uuid: &str) -> Result<(), String> {
 
 async fn handle_list_schematic_texts(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let schematic = get_path(args, "schematic")?;
     let sheet = match read_sheet(&schematic)? {
@@ -597,7 +597,7 @@ async fn handle_list_schematic_texts(
 
 async fn handle_edit_schematic_text(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let given = |key: &str| args.get(key).is_some_and(|value| !value.is_null());
     // Carriage returns are dropped as `escaped_text` drops them, so this is
@@ -750,7 +750,7 @@ async fn handle_edit_schematic_text(
 
 async fn handle_delete_schematic_text(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let target = match target(args, DELETE)? {
         Ok(target) => target,
@@ -1280,7 +1280,7 @@ mod tests {
     async fn a_move_or_resize_it_cannot_make_writes_nothing() {
         let (_dir, path) = sheet_with(&fixture(SHEET));
         let revision = revision_of(&path).await;
-        let context = ToolContext::<crate::tools::Standalone>::new(
+        let context = ToolContext::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -1354,7 +1354,7 @@ mod tests {
     async fn the_handlers_check_their_arguments_without_the_schema() {
         let (_dir, path) = sheet_with(&fixture(SHEET));
         let revision = revision_of(&path).await;
-        let context = ToolContext::<crate::tools::Standalone>::new(
+        let context = ToolContext::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );

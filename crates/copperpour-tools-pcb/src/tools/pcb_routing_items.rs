@@ -501,7 +501,7 @@ pub(super) fn stale(path: &Path, operation: &str) -> CallToolResult {
 /// the outcome envelope.
 pub(super) async fn serve<Request, Work>(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
     parse: impl FnOnce(&Value) -> Refusal<Request>,
     work: Work,
 ) -> anyhow::Result<CallToolResult>

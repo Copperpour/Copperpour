@@ -5,7 +5,7 @@ use crate::hooks::IssueReportingHook;
 use crate::mcp::handler::McpHandler;
 use crate::observability::CallRecord;
 use crate::router::{DynamicCatalogue, ToolRouter, ToolsetMeta};
-use crate::tools::{ContextFlavor, ServerConfig, ToolContext, ToolDef};
+use crate::tools::{ServerConfig, ToolContext, ToolDef};
 use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use serde_json::Value;
@@ -75,11 +75,11 @@ pub fn write_executable_script(path: &Path, script: impl AsRef<str>) {
     crate::write_executable_script::write_executable_script(path, script);
 }
 
-/// Invoke `tool` through served `tools/call` on any [`McpHandler`] flavor,
+/// Invoke `tool` through served `tools/call` on an [`McpHandler`],
 /// asserting that tool failures surface as MCP `CallToolResult`s rather than
 /// JSON-RPC protocol errors.
-pub async fn served_call<F: ContextFlavor>(
-    handler: &McpHandler<F>,
+pub async fn served_call(
+    handler: &McpHandler,
     tool: &str,
     arguments: Value,
 ) -> crate::mcp::protocol::CallToolResult {
@@ -345,7 +345,7 @@ impl RecordingCaptureSink {
         Arc::new(Self::default())
     }
 
-    pub fn install<F: ContextFlavor>(handler: &McpHandler<F>) -> Arc<Self> {
+    pub fn install(handler: &McpHandler) -> Arc<Self> {
         let sink = Self::new();
         assert!(
             handler.context().failure_capture.set(sink.clone()).is_ok(),
@@ -362,10 +362,10 @@ impl RecordingCaptureSink {
     }
 }
 
-impl<F: ContextFlavor> IssueReportingHook<F> for RecordingCaptureSink {
+impl IssueReportingHook for RecordingCaptureSink {
     fn capture_tool_error(
         &self,
-        _ctx: &ToolContext<F>,
+        _ctx: &ToolContext,
         tool: &str,
         error_kind: &str,
         message: &str,

@@ -22,7 +22,7 @@ use std::path::Path;
 
 const OPERATION: &str = "set_routing_lock";
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     let mut properties = selection_properties();
     properties["board"] = json!({"type": "string",
         "description": "Path of the .kicad_pcb KiCad holds open"});
@@ -257,7 +257,7 @@ fn apply(
 
 async fn handle_set_routing_lock(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     serve(args, ctx, parse, apply).await
 }

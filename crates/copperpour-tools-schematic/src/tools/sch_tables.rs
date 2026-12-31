@@ -68,11 +68,11 @@ fn rows_schema() -> Value {
     })
 }
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![add_tool(), list_tool(), edit_tool()]
 }
 
-fn add_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+fn add_tool() -> ToolDef {
     tool!(
         "add_schematic_table",
         "Add a table to a sheet, as KiCad's Place > Add Table draws one: cells of 1.27 mm text \
@@ -117,7 +117,7 @@ fn add_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     )
 }
 
-fn list_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+fn list_tool() -> ToolDef {
     tool!(
         "list_schematic_tables",
         "List a sheet's tables: each one's uuid, position, size, column widths, row heights and \
@@ -136,7 +136,7 @@ fn list_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     )
 }
 
-fn edit_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+fn edit_tool() -> ToolDef {
     tool!(
         "edit_schematic_table",
         "Replace a table's rows, by the uuid and revision list_schematic_tables returned. The \
@@ -789,7 +789,7 @@ impl NewTable {
 
 async fn handle_add_schematic_table(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let schematic = get_path(args, "schematic")?;
     let table = match NewTable::requested(args) {
@@ -839,7 +839,7 @@ async fn handle_add_schematic_table(
 
 async fn handle_list_schematic_tables(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let schematic = get_path(args, "schematic")?;
     let sheet = match read_sheet(&schematic)? {
@@ -860,7 +860,7 @@ async fn handle_list_schematic_tables(
 
 async fn handle_edit_schematic_table(
     args: &Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let schematic = get_path(args, "schematic")?;
     let (uuid, revision) = match (require_str(args, "uuid"), require_str(args, "revision")) {

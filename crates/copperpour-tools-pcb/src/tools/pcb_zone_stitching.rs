@@ -96,7 +96,7 @@ const MAX_ARC_CHORDS: usize = 1024;
 /// [`ARC_TOLERANCE_MM`] of its true edge.
 const CIRCLE_SIDES: usize = 16;
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "plan_zone_stitching",
         "Find the pieces of a net's copper pours that are electrically cut off from the \
@@ -3791,7 +3791,7 @@ fn optional_size(args: &Value, key: &str) -> Result<Option<f64>, CallToolResult>
 
 async fn handle_plan_zone_stitching(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = match canonical_board(args) {
         Ok(path) => path,

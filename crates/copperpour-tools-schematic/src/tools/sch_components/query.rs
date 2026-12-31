@@ -26,7 +26,7 @@ fn symbol_properties(symbol: &cse::Symbol) -> BTreeMap<&str, &str> {
 
 pub(super) async fn handle_get_schematic_component(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {
@@ -108,7 +108,7 @@ fn listed_properties<'a>(mut properties: BTreeMap<&'a str, &'a str>) -> BTreeMap
 
 pub(super) async fn handle_list_schematic_components(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let verbose = wants_verbose(args);
@@ -153,7 +153,7 @@ pub(super) async fn handle_list_schematic_components(
 
 pub(super) async fn handle_annotate_schematic(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     use crate::tools::sch_annotate::{
         AnnotateOptions, annotate_file, annotate_hierarchy, opt_bool, opt_string,
@@ -189,7 +189,7 @@ pub(super) async fn handle_annotate_schematic(
 
 pub(super) async fn handle_get_schematic_pin_locations(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {
@@ -309,7 +309,7 @@ pub(super) fn pin_locations_for_reference(
 
 pub(super) async fn handle_batch_get_pin_locations(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     // Required by the schema. Defaulting it returned `{"components": []}` —
@@ -357,7 +357,7 @@ pub(super) fn schematic_view_dir(schematic: &std::path::Path) -> std::path::Path
 
 pub(super) async fn handle_get_schematic_view(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let out_dir = schematic_view_dir(&sch_path);

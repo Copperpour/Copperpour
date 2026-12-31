@@ -66,11 +66,11 @@ const MASK_TO_COPPER_RANGE_MM: (f64, f64) = (0.0, 25.0);
 /// so it is not written.
 const BRIDGES_FLAG_VERSION: u64 = 20220815;
 
-pub(crate) fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub(crate) fn tools() -> Vec<ToolDef> {
     vec![get_tool(), set_tool()]
 }
 
-fn get_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+fn get_tool() -> ToolDef {
     tool!(
         "get_solder_mask_settings",
         "Read the board's solder mask settings (Board Setup > Solder Mask/Paste) from the \
@@ -92,7 +92,7 @@ fn get_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     .with_board_access(BoardAccess::SavedSnapshot)
 }
 
-fn set_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+fn set_tool() -> ToolDef {
     tool!(
         "set_solder_mask_settings",
         "Set the board's solder mask settings (Board Setup > Solder Mask/Paste) in a board \
@@ -264,10 +264,7 @@ fn malformed(path: &Path, action: &str, reason: String) -> CallToolResult {
     )
 }
 
-async fn handle_get(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_get(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let text = match read_board(&board, READ_FAILED)? {
         Ok(text) => text,
@@ -542,10 +539,7 @@ fn written_mismatch(written: &str, target: MaskSettings) -> Option<String> {
     }
 }
 
-async fn handle_set(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_set(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let dry_run = match opt_bool_flag(args, "dry_run") {
         Ok(value) => value.unwrap_or(true),

@@ -43,7 +43,7 @@ pub(crate) fn check_net_label_pin(reference: &str, pin: &NamedPin) -> Result<(),
 
 pub(super) async fn handle_connect_to_net(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let net = match require_str(args, "net") {
@@ -345,7 +345,7 @@ pub(crate) fn add_stub_label(
 
 pub(super) async fn handle_connect_pins(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     const OPERATION: &str = "connect_pins";
     let sch_path = get_path(args, "schematic")?;
@@ -481,7 +481,7 @@ fn connect_pins_legacy_error(error: impl std::fmt::Display) -> CallToolResult {
 
 pub(super) async fn handle_add_schematic_connection(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let x1 = match require_f64(args, "x1") {

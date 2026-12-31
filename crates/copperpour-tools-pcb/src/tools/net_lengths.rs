@@ -37,7 +37,7 @@ const UNREACHABLE_MM: f64 = 2000.0;
 /// Each rule's name, before its index.
 const RULE_PREFIX: &str = "copperpour_net_length_";
 
-pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool() -> ToolDef {
     tool!(
         "list_net_lengths",
         "Report the routed length of named nets as KiCad's DRC measures it for a `length` \
@@ -79,7 +79,7 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 async fn handle_list_net_lengths(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let nets = match opt_str_list(args, "nets") {

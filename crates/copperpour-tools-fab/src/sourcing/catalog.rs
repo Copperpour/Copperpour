@@ -35,10 +35,7 @@ pub fn default_jlcpcb_db_path() -> Option<PathBuf> {
 /// `output_path`, and the other callers declare neither and use the configured
 /// or default catalog. Each schema refuses the names it does not declare, so
 /// through served dispatch a tool only ever passes its own.
-pub fn resolve_db_path(
-    args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> Option<PathBuf> {
+pub fn resolve_db_path(args: &serde_json::Value, ctx: &ToolContext) -> Option<PathBuf> {
     if let Some(p) = args["db_path"]
         .as_str()
         .or_else(|| args["output_path"].as_str())

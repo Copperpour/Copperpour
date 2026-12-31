@@ -200,7 +200,7 @@ pub mod sch_batch {
     #[cfg(all(test, feature = "jlcpcb"))]
     pub(crate) use copperpour_tools_schematic::tools::sch_batch::*;
     pub fn tools() -> Vec<crate::tools::ToolDef> {
-        copperpour_tools_schematic::tools::sch_batch::tools()
+        copperpour_tools_schematic::tools::sch_batch::tools_for_host(super::HAS_LCSC_CATALOG)
     }
 }
 pub mod sch_bus {
@@ -212,7 +212,7 @@ pub mod sch_components {
     #[cfg(all(test, feature = "jlcpcb"))]
     pub(crate) use copperpour_tools_schematic::tools::sch_components::*;
     pub fn tools() -> Vec<crate::tools::ToolDef> {
-        copperpour_tools_schematic::tools::sch_components::tools()
+        copperpour_tools_schematic::tools::sch_components::tools_for_host(super::HAS_LCSC_CATALOG)
     }
 }
 pub mod sch_export {
@@ -266,15 +266,18 @@ pub mod verification {
     }
 }
 
+/// Whether this build's services read a parts catalog (`CoreCatalogue::services`).
+const HAS_LCSC_CATALOG: bool = cfg!(feature = "jlcpcb");
+
 pub(crate) use copperpour_tool_api::tools::*;
 pub use copperpour_tool_api::tools::{
     BoardAccess, IpcEndpoint, IpcEndpointOrigin, MissingArgument, QueryCache, ServerConfig,
-    SheetInstanceContext, blank_schematic_template, blank_schematic_template_with_paper,
-    ensure_lib_symbol_in_schematic, ensure_root_uuid, find_all_symbol_instance_blocks,
-    find_symbol_instance_block, get_path, ipc_failure_evidence, ipc_failure_evidence_for_endpoint,
-    kicad_config_dir, lib_symbol_not_found_error, opt_bool_flag, opt_f64, opt_positive_f64,
-    opt_str, opt_str_list, opt_u32, project_name_for, require_array, require_f64, require_str,
-    require_str_list, require_u64, with_ipc_classified,
+    SheetInstanceContext, ToolContext, ToolDef, ToolHandlerFn, blank_schematic_template,
+    blank_schematic_template_with_paper, ensure_lib_symbol_in_schematic, ensure_root_uuid,
+    find_all_symbol_instance_blocks, find_symbol_instance_block, get_path, ipc_failure_evidence,
+    ipc_failure_evidence_for_endpoint, kicad_config_dir, lib_symbol_not_found_error, opt_bool_flag,
+    opt_f64, opt_positive_f64, opt_str, opt_str_list, opt_u32, project_name_for, require_array,
+    require_f64, require_str, require_str_list, require_u64, with_ipc_classified,
 };
 pub mod cli {
     pub(crate) use copperpour_tool_api::tools::cli::*;
@@ -289,24 +292,8 @@ pub mod cli {
     };
 }
 
+#[cfg(test)]
 use crate::router::ToolRouter;
-
-pub type ToolContext = copperpour_tool_api::tools::ToolContext<ToolRouter>;
-pub type ToolDef = copperpour_tool_api::tools::ToolDef<ToolRouter>;
-pub type ToolHandlerFn = copperpour_tool_api::tools::ToolHandlerFn<ToolRouter>;
-
-/// Define a tool whose handler receives the full-catalogue context.
-#[macro_export]
-macro_rules! tool {
-    ($name:expr, $desc:expr, $schema:expr, $handler:expr) => {{
-        let h: $crate::tools::ToolHandlerFn = std::sync::Arc::new(move |args, ctx| {
-            let args = args.clone();
-            let ctx = ctx.clone();
-            Box::pin(async move { ($handler)(&args, &*ctx).await })
-        });
-        $crate::tools::ToolDef::new($name, $desc, $schema, h)
-    }};
-}
 
 #[cfg(test)]
 use crate::mcp::protocol::CallToolResult;

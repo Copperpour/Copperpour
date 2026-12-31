@@ -28,7 +28,7 @@ fn xyz_schema(default: [f64; 3], description: Option<&str>) -> serde_json::Value
     schema
 }
 
-pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub fn tool() -> ToolDef {
     tool!(
         "set_footprint_models",
         "Atomically append, replace, or delete top-level 3D model blocks in an existing \
@@ -235,9 +235,9 @@ struct PreparedMutation {
     warnings: Vec<String>,
 }
 
-pub async fn handle_set_footprint_models<F: crate::tools::ContextFlavor>(
+pub async fn handle_set_footprint_models(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let Some(path) = args["footprint_path"]
         .as_str()
@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn schema_exposes_modes_and_xyz_model_fields() {
-        let model_tool = tool::<crate::tools::Standalone>();
+        let model_tool = tool();
         assert_eq!(model_tool.name, "set_footprint_models");
         assert_eq!(
             model_tool.input_schema["required"],
@@ -1022,8 +1022,7 @@ mod tests {
             let error = parse_request(&json!({ "mode": "append", "models": [model] })).unwrap_err();
             assert_eq!(error.field, "models", "{model}");
         }
-        let schema = &tool::<crate::tools::Standalone>().input_schema["properties"]["models"]["items"]
-            ["properties"];
+        let schema = &tool().input_schema["properties"]["models"]["items"]["properties"];
         assert_eq!(schema["visible"]["type"], "boolean");
         assert_eq!(schema["opacity"]["maximum"], 1.0);
     }

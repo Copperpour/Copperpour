@@ -25,7 +25,7 @@ const WINDOWS_RESERVED_NAMES: [&str; 22] = [
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "rename_footprint",
         "Rename a footprint in its .pretty library, as KiCad's footprint editor does: the file \
@@ -59,9 +59,9 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     )
 }
 
-async fn handle_rename_footprint<F: crate::tools::ContextFlavor>(
+async fn handle_rename_footprint(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let library = super::get_path(args, "library_path")?;
     let old_name = match super::require_str(args, "footprint_name") {

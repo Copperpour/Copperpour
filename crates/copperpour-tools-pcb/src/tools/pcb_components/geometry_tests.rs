@@ -190,7 +190,7 @@ mod board_footprint_graphics_tests {
     /// the defect #217 was about, one layer up.
     #[test]
     fn both_board_graphics_tools_are_registered_with_the_arguments_they_read() {
-        let tools = tools::<crate::tools::Standalone>();
+        let tools = tools();
         for (name, required) in [
             ("list_board_footprint_graphics", vec!["board", "reference"]),
             (
@@ -480,7 +480,7 @@ mod board_footprint_graphics_tests {
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(captured, 0, "{body:#}");
 
-        let ctx = ToolContext::<crate::tools::Standalone>::new(
+        let ctx = ToolContext::new(
             crate::tools::ServerConfig {
                 ipc_address: server.address().to_string(),
                 ..Default::default()

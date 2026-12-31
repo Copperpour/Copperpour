@@ -142,9 +142,9 @@ fn placed_pin_tip(
     }
 }
 
-pub async fn handle_batch_place_components<F: crate::tools::ContextFlavor>(
+pub async fn handle_batch_place_components(
     args: &serde_json::Value,
-    ctx: &crate::tools::ToolContext<F>,
+    ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let verbose = crate::tools::sch_components::wants_verbose(args);
@@ -246,7 +246,7 @@ pub async fn handle_batch_place_components<F: crate::tools::ContextFlavor>(
         let extras = crate::tools::sch_components::ComponentPlacementExtras {
             lcsc_id,
             fields,
-            catalog: Some(&catalog),
+            catalog: Some(catalog.as_ref()),
         };
 
         let anchor_pin = comp["anchor_pin"].as_str();

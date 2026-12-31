@@ -487,9 +487,9 @@ impl SymbolNameCache {
     }
 }
 
-pub(super) async fn handle_list_symbols_in_library<F: crate::tools::ContextFlavor>(
+pub(super) async fn handle_list_symbols_in_library(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let lib_path = get_path(args, "library_path")?;
     let limit = match crate::tools::response_limit(args, 100) {
@@ -521,9 +521,9 @@ pub(super) async fn handle_list_symbols_in_library<F: crate::tools::ContextFlavo
     ))
 }
 
-pub(super) async fn handle_search_symbols<F: crate::tools::ContextFlavor>(
+pub(super) async fn handle_search_symbols(
     args: &serde_json::Value,
-    ctx: &ToolContext<F>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let query = match require_str(args, "query") {
         Ok(v) => v.to_lowercase(),
@@ -601,10 +601,7 @@ fn search_databases(
 
 /// The project whose library table a search reads besides the global one:
 /// `project_dir`, or the configured project.
-fn search_project_dir<F: crate::tools::ContextFlavor>(
-    args: &serde_json::Value,
-    ctx: &ToolContext<F>,
-) -> Option<PathBuf> {
+fn search_project_dir(args: &serde_json::Value, ctx: &ToolContext) -> Option<PathBuf> {
     args["project_dir"]
         .as_str()
         .map(PathBuf::from)
@@ -667,9 +664,9 @@ pub(super) fn search_response(
     }))
 }
 
-pub(super) async fn handle_list_library_footprints<F: crate::tools::ContextFlavor>(
+pub(super) async fn handle_list_library_footprints(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let library_path_str = match require_str(args, "library_path") {
         Ok(v) => v,
@@ -711,9 +708,9 @@ pub(super) async fn handle_list_library_footprints<F: crate::tools::ContextFlavo
     ))
 }
 
-pub(super) async fn handle_get_footprint_info<F: crate::tools::ContextFlavor>(
+pub(super) async fn handle_get_footprint_info(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let fp_path_str = match require_str(args, "footprint_path") {
         Ok(v) => v,
@@ -884,9 +881,9 @@ pub(super) async fn handle_get_footprint_info<F: crate::tools::ContextFlavor>(
 
 // ─── search_footprints (moved from verification toolset) ─────────────────────
 
-pub(super) async fn handle_search_footprints<F: crate::tools::ContextFlavor>(
+pub(super) async fn handle_search_footprints(
     args: &serde_json::Value,
-    ctx: &ToolContext<F>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let query = match require_str(args, "query") {
         Ok(v) => v.to_lowercase(),
@@ -1055,9 +1052,9 @@ pub(super) fn collect_3d_models_in_dir(
     }
 }
 
-pub(super) async fn handle_search_3d_models<F: crate::tools::ContextFlavor>(
+pub(super) async fn handle_search_3d_models(
     args: &serde_json::Value,
-    ctx: &ToolContext<F>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let raw_query = match require_str(args, "query") {
         Ok(v) => v,
@@ -1127,9 +1124,9 @@ pub(super) async fn handle_search_3d_models<F: crate::tools::ContextFlavor>(
 
 // ─── get_symbol_info (moved from verification toolset) ───────────────────────
 
-pub(super) async fn handle_get_symbol_info<F: crate::tools::ContextFlavor>(
+pub(super) async fn handle_get_symbol_info(
     args: &serde_json::Value,
-    ctx: &ToolContext<F>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let given = |name: &str| args.get(name).is_some_and(|value| !value.is_null());
     // The library, the symbol's name in it, how the library is named in

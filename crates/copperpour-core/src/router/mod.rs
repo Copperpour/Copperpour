@@ -6,7 +6,8 @@ pub mod registry;
 
 use crate::tools::ToolDef;
 use copperpour_tool_api::router::ToolRouter as SharedRouter;
-use copperpour_tool_api::tools::ContextFlavor;
+use copperpour_tool_api::tools::HostRouter;
+use std::sync::Arc;
 
 /// Static metadata for a toolset (not the tools themselves).
 #[derive(Debug, Clone)]
@@ -24,13 +25,13 @@ impl ToolsetMeta {
 }
 
 /// Tracks which toolsets from the full catalogue are loaded in the session.
-pub struct ToolRouter(SharedRouter<Self>);
+pub struct ToolRouter(Arc<SharedRouter>);
 
 impl ToolRouter {
     pub fn new() -> Self {
-        Self(SharedRouter::from_catalogue(std::sync::Arc::new(
+        Self(Arc::new(SharedRouter::from_catalogue(Arc::new(
             registry::CoreCatalogue,
-        )))
+        ))))
     }
 
     pub fn all_toolsets(&self) -> &'static [ToolsetMeta] {
@@ -83,32 +84,9 @@ impl ToolRouter {
     }
 }
 
-impl ContextFlavor for ToolRouter {
-    type Router = Self;
-
-    const HAS_LCSC_CATALOG: bool = cfg!(feature = "jlcpcb");
-
-    fn placement_catalog(
-        args: &serde_json::Value,
-        ctx: &crate::tools::ToolContext,
-    ) -> impl copperpour_tool_api::tools::lcsc_catalog::LcscCatalogProvider {
-        crate::sourcing::LcscCatalog::resolve(args, ctx)
-    }
-
-    #[cfg(feature = "dblib")]
-    fn dblib_provider() -> &'static dyn copperpour_tool_api::tools::dblib::DbLibProvider {
-        &crate::dblib::SqliteDbLibProvider
-    }
-
-    fn shared_router(router: &Self::Router) -> &SharedRouter<Self> {
-        &router.0
-    }
-
-    #[cfg(feature = "issue-reporting")]
-    fn reporting_hook(
-        ctx: &crate::tools::ToolContext,
-    ) -> Option<std::sync::Arc<dyn copperpour_tool_api::hooks::IssueReportingHook<Self>>> {
-        Some(crate::issue_reporting::reporting_hook(ctx))
+impl HostRouter for ToolRouter {
+    fn shared_router(self: Arc<Self>) -> Arc<SharedRouter> {
+        Arc::clone(&self.0)
     }
 }
 
@@ -121,6 +99,45 @@ impl Default for ToolRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Services come with the catalogue, so a context built from another
+    /// context's shared router keeps them (#2142).
+    #[cfg(all(feature = "issue-reporting", feature = "dblib", feature = "jlcpcb"))]
+    #[test]
+    fn a_context_on_the_shared_router_keeps_this_builds_services() {
+        use crate::issue_reporting::ContextIssueReporter;
+        use crate::tools::{ServerConfig, ToolContext, dblib::Databases};
+
+        let first = ToolContext::new(ServerConfig::default(), Arc::new(ToolRouter::new()));
+        let context = ToolContext::new(ServerConfig::default(), first.router.clone());
+
+        context.issue_reporter();
+        let missing = std::path::Path::new("no-such-dir/parts.sqlite");
+        let error = Databases::of(&context).provider.open(missing, true).err();
+        assert_eq!(error.unwrap().kind(), std::io::ErrorKind::NotFound);
+        let args = serde_json::json!({ "db_path": "no-such-dir/parts.db" });
+        let catalog = context.placement_catalog(&args);
+        assert_eq!(
+            catalog.path(),
+            Some(std::path::Path::new("no-such-dir/parts.db"))
+        );
+    }
+
+    /// Embedders keep their own router beside the context (#2142).
+    #[tokio::test]
+    async fn a_context_shares_loaded_toolsets_with_the_callers_router() {
+        use crate::tools::{ServerConfig, ToolContext};
+
+        let router = Arc::new(ToolRouter::new());
+        let context = ToolContext::new(ServerConfig::default(), router.clone());
+        assert!(!context.router.is_active("project").await);
+
+        router.load("project").await.expect("known toolset");
+        assert!(context.router.is_active("project").await);
+
+        assert!(context.router.unload("project").await);
+        assert!(!router.is_active("project").await);
+    }
 
     #[tokio::test]
     async fn every_toolset_loads() {

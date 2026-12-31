@@ -74,7 +74,7 @@ use crate::tools::ToolDef;
 use crate::tools::title_block_args;
 use serde_json::json;
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "create_schematic",

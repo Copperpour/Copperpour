@@ -5033,7 +5033,7 @@ done"#,
             "ses_output_path".into(),
             json!(temp.join("board.ses").display().to_string()),
         );
-        let context = crate::tools::ToolContext::<crate::tools::Standalone>::new(
+        let context = crate::tools::ToolContext::new(
             crate::tools::ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -5043,7 +5043,7 @@ done"#,
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            std::sync::Arc::new(crate::router::ToolRouter::<crate::tools::Standalone>::empty()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
         let result = with_fake_java(
             temp,

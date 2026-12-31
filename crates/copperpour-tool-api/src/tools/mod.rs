@@ -32,10 +32,10 @@ use std::sync::Arc;
 
 // ─── Tool Handler Type ────────────────────────────────────────────────────────
 
-pub type ToolHandlerFn<F = Standalone> = Arc<
+pub type ToolHandlerFn = Arc<
     dyn Fn(
             &Value,
-            Arc<ToolContext<F>>,
+            Arc<ToolContext>,
         ) -> Pin<Box<dyn Future<Output = anyhow::Result<CallToolResult>> + Send>>
         + Send
         + Sync,
@@ -44,14 +44,15 @@ pub type ToolHandlerFn<F = Standalone> = Arc<
 // ─── ToolDef ─────────────────────────────────────────────────────────────────
 
 /// A single tool definition: schema + async handler.
-pub struct ToolDef<F: ContextFlavor = Standalone> {
+#[derive(Clone)]
+pub struct ToolDef {
     pub name: &'static str,
     pub description: &'static str,
     pub input_schema: Value,
     /// Compiled once with the tool definition and reused for every dispatch.
     /// The schema shown to clients is therefore the schema the server enforces.
     pub input_validator: Arc<jsonschema::Validator>,
-    pub handler: ToolHandlerFn<F>,
+    pub handler: ToolHandlerFn,
     /// How the tool interacts with a board held by KiCad. Client guidance can
     /// derive warnings from this runtime contract instead of maintaining a
     /// second list of tool names.
@@ -125,12 +126,12 @@ impl BoardAccess {
     }
 }
 
-impl<F: ContextFlavor> ToolDef<F> {
+impl ToolDef {
     pub fn new(
         name: &'static str,
         description: &'static str,
         mut input_schema: Value,
-        handler: ToolHandlerFn<F>,
+        handler: ToolHandlerFn,
     ) -> Self {
         close_input_schema(&mut input_schema);
         let input_validator = compile_input_validator(name, &input_schema);
@@ -276,20 +277,7 @@ mod input_record_policy_tests {
     }
 }
 
-impl<F: ContextFlavor> Clone for ToolDef<F> {
-    fn clone(&self) -> Self {
-        Self {
-            name: self.name,
-            description: self.description,
-            input_schema: self.input_schema.clone(),
-            input_validator: self.input_validator.clone(),
-            handler: self.handler.clone(),
-            board_access: self.board_access,
-        }
-    }
-}
-
-impl<F: ContextFlavor> std::fmt::Debug for ToolDef<F> {
+impl std::fmt::Debug for ToolDef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ToolDef")
             .field("name", &self.name)
@@ -300,50 +288,43 @@ impl<F: ContextFlavor> std::fmt::Debug for ToolDef<F> {
 
 // ─── ToolContext ──────────────────────────────────────────────────────────────
 
-/// Connects the shared context and dispatch code to a concrete router.
-/// The full-catalogue adapter uses this to retain its public router type.
-pub trait ContextFlavor: Sized + Send + Sync + 'static {
-    type Router: Send + Sync;
+/// Resolves the parts catalog of one placement call from its arguments.
+pub type PlacementCatalogFn =
+    for<'a> fn(&'a Value, &'a ToolContext) -> Box<dyn lcsc_catalog::LcscCatalogProvider + 'a>;
 
-    fn shared_router(router: &Self::Router) -> &ToolRouter<Self>;
+/// Builds the sink for a new context's reportable tool failures.
+pub type ReportingHookFn = fn(&ToolContext) -> Arc<dyn crate::hooks::IssueReportingHook>;
 
-    fn reporting_hook(
-        _ctx: &ToolContext<Self>,
-    ) -> Option<Arc<dyn crate::hooks::IssueReportingHook<Self>>> {
-        None
-    }
-
-    const HAS_LCSC_CATALOG: bool = false;
-
-    fn placement_catalog(
-        _args: &Value,
-        _ctx: &ToolContext<Self>,
-    ) -> impl lcsc_catalog::LcscCatalogProvider {
-        lcsc_catalog::NoopLcscCatalogProvider
-    }
-
+/// What a host adds to every context on its catalogue. Trait objects and function
+/// pointers keep the tool handlers non-generic, so each tool crate compiles its
+/// own handlers once (#2142).
+#[derive(Clone, Copy)]
+pub struct HostServices {
     /// What reads the databases of KiCad's database libraries (#139).
-    fn dblib_provider() -> &'static dyn dblib::DbLibProvider {
-        &dblib::NoopDbLibProvider
+    pub databases: &'static dyn dblib::DbLibProvider,
+    pub placement_catalog: PlacementCatalogFn,
+    pub reporting_hook: Option<ReportingHookFn>,
+}
+
+impl Default for HostServices {
+    fn default() -> Self {
+        Self {
+            databases: &dblib::NoopDbLibProvider,
+            placement_catalog: |_, _| Box::new(lcsc_catalog::NoopLcscCatalogProvider),
+            reporting_hook: None,
+        }
     }
 }
 
-pub enum Standalone {}
-
-impl ContextFlavor for Standalone {
-    type Router = ToolRouter<Self>;
-
-    fn shared_router(router: &Self::Router) -> &ToolRouter<Self> {
-        router
-    }
+/// A router a [`ToolContext`] can be built from.
+pub trait HostRouter {
+    fn shared_router(self: Arc<Self>) -> Arc<ToolRouter>;
 }
 
-/// Typed access to a host's reporter, available only on contexts that have one.
-pub trait ContextIssueReporter: ContextFlavor {
-    type Reporter;
-
-    fn issue_reporter(ctx: &ToolContext<Self>) -> Arc<Self::Reporter>;
-    fn set_issue_reporter(ctx: &ToolContext<Self>, reporter: Arc<Self::Reporter>);
+impl HostRouter for ToolRouter {
+    fn shared_router(self: Arc<Self>) -> Arc<ToolRouter> {
+        self
+    }
 }
 
 /// Shared context passed to every tool handler.
@@ -352,9 +333,9 @@ pub trait ContextIssueReporter: ContextFlavor {
 /// KiCad IPC endpoint state, and a typed extension map for area- and
 /// core-specific state (such as `ViewerRegistry`, `PrerequisiteHealth`, or
 /// `IssueReporter`) so `copperpour-tool-api` stays free of area dependencies.
-pub struct ToolContext<F: ContextFlavor = Standalone> {
+pub struct ToolContext {
     pub config: ServerConfig,
-    pub router: Arc<F::Router>,
+    pub router: Arc<ToolRouter>,
     pub observer: crate::observability::CallObserver,
     /// In-memory TTL cache for repeated query results.
     pub jlcpcb_cache: QueryCache,
@@ -389,23 +370,23 @@ pub struct ToolContext<F: ContextFlavor = Standalone> {
     #[cfg(all(any(test, feature = "test-support"), unix))]
     ipc_kicad_dir_override: std::sync::Mutex<Option<std::path::PathBuf>>,
     /// Optional sink invoked by `McpHandler` on reportable tool failures.
-    pub(crate) failure_capture: std::sync::OnceLock<Arc<dyn crate::hooks::IssueReportingHook<F>>>,
+    pub(crate) failure_capture: std::sync::OnceLock<Arc<dyn crate::hooks::IssueReportingHook>>,
     /// Typed extension slots for area-specific and core-specific state.
     extensions: std::sync::RwLock<
         std::collections::HashMap<std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>>,
     >,
 }
 
-impl<F: ContextFlavor> ToolContext<F> {
+impl ToolContext {
     pub fn placement_catalog<'a>(
         &'a self,
         args: &'a Value,
-    ) -> impl lcsc_catalog::LcscCatalogProvider + 'a {
-        F::placement_catalog(args, self)
+    ) -> Box<dyn lcsc_catalog::LcscCatalogProvider + 'a> {
+        (self.router.services().placement_catalog)(args, self)
     }
 
     /// Construct a context with an in-memory-only observer (no JSONL).
-    pub fn new(config: ServerConfig, router: Arc<F::Router>) -> Self {
+    pub fn new(config: ServerConfig, router: Arc<impl HostRouter>) -> Self {
         Self::new_with_observer(
             config,
             router,
@@ -417,7 +398,15 @@ impl<F: ContextFlavor> ToolContext<F> {
     /// so the JSONL log and in-memory ring are shared across all tool calls.
     pub fn new_with_observer(
         config: ServerConfig,
-        router: Arc<F::Router>,
+        router: Arc<impl HostRouter>,
+        observer: crate::observability::CallObserver,
+    ) -> Self {
+        Self::build(config, router.shared_router(), observer)
+    }
+
+    fn build(
+        config: ServerConfig,
+        router: Arc<ToolRouter>,
         observer: crate::observability::CallObserver,
     ) -> Self {
         install_schematic_editor_owners();
@@ -439,19 +428,13 @@ impl<F: ContextFlavor> ToolContext<F> {
             failure_capture: std::sync::OnceLock::new(),
             extensions: std::sync::RwLock::new(std::collections::HashMap::new()),
         };
-        if let Some(hook) = F::reporting_hook(&ctx) {
-            let _ = ctx.failure_capture.set(hook);
+        if let Some(hook) = ctx.router.services().reporting_hook {
+            let _ = ctx.failure_capture.set(hook(&ctx));
         }
         ctx
     }
 
-    pub(crate) fn tool_router(&self) -> &ToolRouter<F> {
-        F::shared_router(&self.router)
-    }
-
-    pub(crate) fn issue_reporting_hook(
-        &self,
-    ) -> Option<Arc<dyn crate::hooks::IssueReportingHook<F>>> {
+    pub(crate) fn issue_reporting_hook(&self) -> Option<Arc<dyn crate::hooks::IssueReportingHook>> {
         self.failure_capture.get().cloned()
     }
 
@@ -501,7 +484,7 @@ impl<F: ContextFlavor> ToolContext<F> {
 
 /// Shared implementation methods for host and tool modules. Keep these out of
 /// the inherent method set of core's public `ToolContext`.
-pub trait ContextInternals<F: ContextFlavor> {
+pub trait ContextInternals {
     /// Look up a typed extension previously stored on this context.
     fn extension<T: Send + Sync + 'static>(&self) -> Option<Arc<T>>;
     /// Store or replace a typed extension, dropping the old value after unlocking.
@@ -527,7 +510,7 @@ pub trait ContextInternals<F: ContextFlavor> {
     fn forget_ipc_selection(&self, address: &str);
 }
 
-impl<F: ContextFlavor> ContextInternals<F> for ToolContext<F> {
+impl ContextInternals for ToolContext {
     fn extension<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         let map = self
             .extensions
@@ -652,16 +635,6 @@ impl<F: ContextFlavor> ContextInternals<F> for ToolContext<F> {
         if selected.as_deref() == Some(address) {
             *selected = None;
         }
-    }
-}
-
-impl<F: ContextIssueReporter> ToolContext<F> {
-    pub fn issue_reporter(&self) -> Arc<F::Reporter> {
-        F::issue_reporter(self)
-    }
-
-    pub fn set_issue_reporter(&self, reporter: Arc<F::Reporter>) {
-        F::set_issue_reporter(self, reporter);
     }
 }
 
@@ -829,10 +802,7 @@ mod query_cache_tests {
 #[macro_export]
 macro_rules! tool {
     ($name:expr, $desc:expr, $schema:expr, $handler:expr) => {{
-        $crate::tool!(@context $crate::tools::Standalone; $name, $desc, $schema, $handler)
-    }};
-    (@context $flavor:ty; $name:expr, $desc:expr, $schema:expr, $handler:expr) => {{
-        let h: $crate::tools::ToolHandlerFn<$flavor> = std::sync::Arc::new(move |args, ctx| {
+        let h: $crate::tools::ToolHandlerFn = std::sync::Arc::new(move |args, ctx| {
             let args = args.clone();
             let ctx = ctx.clone();
             Box::pin(async move { ($handler)(&args, &*ctx).await })
@@ -1579,7 +1549,7 @@ fn unresolved_board_candidates(
 /// it asks again, then reselects the bound board or fails with
 /// `StaleDocument` if that board has since closed.
 pub async fn with_bound_board_ipc_classified<T, F>(
-    ctx: &ToolContext<impl ContextFlavor>,
+    ctx: &ToolContext,
     board_path: &std::path::Path,
     f: F,
 ) -> anyhow::Result<Result<BoardBinding<T>, copperpour_ipc::IpcFailure>>

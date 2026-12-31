@@ -129,7 +129,7 @@ async fn place(name: &str, child: &Path) -> CallToolResult {
     args["schematic"] = json!(child.display().to_string());
     // These tests check the full readback, not the compact default (#114).
     args["verbose"] = json!(true);
-    let context = Arc::new(ToolContext::<crate::tools::Standalone>::new(
+    let context = Arc::new(ToolContext::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -141,9 +141,9 @@ async fn place(name: &str, child: &Path) -> CallToolResult {
         },
         Arc::new(ToolRouter::empty()),
     ));
-    let mut tools = sch_components::tools::<crate::tools::Standalone>();
-    tools.extend(sch_batch::tools::<crate::tools::Standalone>());
-    tools.extend(sch_wiring::tools::<crate::tools::Standalone>());
+    let mut tools = sch_components::tools();
+    tools.extend(sch_batch::tools());
+    tools.extend(sch_wiring::tools());
     let tool = tools.iter().find(|tool| tool.name == name).unwrap();
     (tool.handler)(&args, context).await.unwrap()
 }
@@ -153,11 +153,11 @@ async fn add_native_component(child: &Path, component: Value) -> CallToolResult 
     args["schematic"] = json!(child.display().to_string());
     // These tests check the full readback, not the compact default (#114).
     args["verbose"] = json!(true);
-    let context = Arc::new(ToolContext::<crate::tools::Standalone>::new(
+    let context = Arc::new(ToolContext::new(
         ServerConfig::default(),
         Arc::new(ToolRouter::empty()),
     ));
-    let tool = sch_components::tools::<crate::tools::Standalone>()
+    let tool = sch_components::tools()
         .into_iter()
         .find(|tool| tool.name == "add_schematic_component")
         .unwrap();

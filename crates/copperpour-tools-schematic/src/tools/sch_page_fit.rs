@@ -28,7 +28,7 @@ use copperpour_sexp::{
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, ops::RangeInclusive, path::Path};
 
-pub(super) fn tool_def<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(super) fn tool_def() -> ToolDef {
     tool!(
         "check_schematic_page_fit",
         "Check one saved schematic against its inner frame and title block without changing it. \

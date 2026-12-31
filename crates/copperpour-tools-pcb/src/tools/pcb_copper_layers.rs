@@ -26,7 +26,7 @@ const NOTE: &str = "The board is not saved, and KiCad records no undo step for t
      still omits the new inner layers; set it with set_board_stackup on the closed board, or in \
      Board Setup, before fabrication.";
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "expand_copper_layers",
         "Add inner copper layers to the board open in KiCad, up to an even total of 32, keeping \
@@ -61,7 +61,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 async fn handle_expand_copper_layers(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     serve(args, ctx, parse, |client, document, path, request| {
         if request.dry {

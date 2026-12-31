@@ -15,7 +15,7 @@ use std::path::Path;
 
 pub(crate) async fn handle_create_schematic(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "path")?;
     let size = opt_str(args, "size").unwrap_or("A4").to_string();

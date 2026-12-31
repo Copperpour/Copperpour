@@ -542,9 +542,7 @@ async fn handle_list_toolboxes(ctx: &std::sync::Arc<ToolContext>) -> CallToolRes
     use std::collections::HashSet;
     let active: HashSet<String> = ctx.router.active_names().await.into_iter().collect();
 
-    let toolsets: Vec<Value> = ctx
-        .router
-        .all_toolsets()
+    let toolsets: Vec<Value> = super::registry::ALL_TOOLSETS
         .iter()
         .map(|t| {
             let loaded = active.contains(t.name);
@@ -744,7 +742,7 @@ async fn handle_get_installation_info(args: &Value, ctx: &ToolContext) -> CallTo
 
 async fn handle_get_active_toolsets(ctx: &std::sync::Arc<ToolContext>) -> CallToolResult {
     let active = ctx.router.active_names().await;
-    let all = ctx.router.all_toolsets();
+    let all = super::registry::ALL_TOOLSETS;
 
     let result: Vec<Value> = active
         .iter()
@@ -821,7 +819,8 @@ fn partition_resolved_ids(
 #[cfg(feature = "issue-reporting")]
 async fn handle_report_issue(args: &Value, ctx: &std::sync::Arc<ToolContext>) -> CallToolResult {
     use crate::issue_reporting::{
-        IssueReportPayload, SanitizedCallRecord, compiled_features, report_type_for_category,
+        ContextIssueReporter, IssueReportPayload, SanitizedCallRecord, compiled_features,
+        report_type_for_category,
     };
 
     let reporter = ctx.issue_reporter();
@@ -1094,6 +1093,8 @@ async fn handle_discard_pending_reports(
     args: &Value,
     ctx: &std::sync::Arc<ToolContext>,
 ) -> CallToolResult {
+    use crate::issue_reporting::ContextIssueReporter;
+
     let reporter = ctx.issue_reporter();
     let never_ask = args
         .get("never_ask")

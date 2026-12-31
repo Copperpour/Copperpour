@@ -1197,7 +1197,7 @@ async fn a_board_with_zones_is_told_to_refill_them() {
             })
         },
     );
-    let ctx = ToolContext::<crate::tools::Standalone>::new(
+    let ctx = ToolContext::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),

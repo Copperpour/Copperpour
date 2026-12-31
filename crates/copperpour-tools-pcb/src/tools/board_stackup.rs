@@ -43,7 +43,7 @@ const DEFAULT_NOTE: &str = "KiCad serves its default stackup for a board that de
      a finish a board can name, so it is not reported as missing: give expected.finish to \
      check it.";
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "get_board_stackup",
         "Read the physical stackup of the board KiCad holds open: each layer's type, \
@@ -91,7 +91,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 async fn handle_get_board_stackup(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let expected = match Expected::from_args(args) {
@@ -1068,7 +1068,7 @@ mod tests {
     /// level, so it is refused before dispatch.
     #[test]
     fn the_served_schema_refuses_a_field_it_does_not_compare() {
-        let def = tool::<crate::tools::Standalone>();
+        let def = tool();
         let call = |expected: Value| json!({ "board": "/b.kicad_pcb", "expected": expected });
         assert!(def.input_validator.is_valid(&call(json!({
             "board_thickness_mm": 0.7912,

@@ -6,20 +6,20 @@
 
 use super::call_tool_policy::{self, Refusal};
 use super::{ToolCatalogue, ToolRouter};
-use crate::tools::{ContextFlavor, Standalone, ToolDef};
+use crate::tools::ToolDef;
 use std::sync::Arc;
 
 /// Tools in registry order: by toolset, then as the toolset declares them.
-pub struct StartupCatalogue<F: ContextFlavor = Standalone> {
-    tools: Vec<ToolDef<F>>,
+pub struct StartupCatalogue {
+    tools: Vec<ToolDef>,
 }
 
-impl<F: ContextFlavor> StartupCatalogue<F> {
+impl StartupCatalogue {
     /// The starter kit plus every tool or toolset in `names`. A name that
     /// matches neither is an error, so a typo does not silently leave a tool
     /// out. `None` is the default, every tool; only this function decides it.
     pub(super) fn build(
-        catalogue: &dyn ToolCatalogue<F>,
+        catalogue: &dyn ToolCatalogue,
         names: Option<&[String]>,
     ) -> anyhow::Result<Self> {
         let every_tool = names.is_none();
@@ -45,23 +45,23 @@ impl<F: ContextFlavor> StartupCatalogue<F> {
         Ok(Self { tools })
     }
 
-    pub fn tools(&self) -> &[ToolDef<F>] {
+    pub fn tools(&self) -> &[ToolDef] {
         &self.tools
     }
 
-    pub fn get(&self, name: &str) -> Option<&ToolDef<F>> {
+    pub fn get(&self, name: &str) -> Option<&ToolDef> {
         self.tools.iter().find(|def| def.name == name)
     }
 }
 
 /// How a `2026-07-28` request can reach each tool. Search and dispatch both
 /// ask this, so they cannot disagree.
-pub struct ToolAccess<F: ContextFlavor = Standalone> {
-    pub(crate) startup: Arc<StartupCatalogue<F>>,
+pub struct ToolAccess {
+    pub(crate) startup: Arc<StartupCatalogue>,
     pub(crate) allow_writes: bool,
 }
 
-impl<F: ContextFlavor> ToolAccess<F> {
+impl ToolAccess {
     /// Whether the tool is in `tools/list`, and so callable by its own name.
     pub fn listed(&self, tool: &str) -> bool {
         self.startup.get(tool).is_some()
@@ -73,11 +73,8 @@ impl<F: ContextFlavor> ToolAccess<F> {
     }
 }
 
-impl<F: ContextFlavor> ToolRouter<F> {
-    pub fn startup_catalogue(
-        &self,
-        names: Option<&[String]>,
-    ) -> anyhow::Result<StartupCatalogue<F>> {
+impl ToolRouter {
+    pub fn startup_catalogue(&self, names: Option<&[String]>) -> anyhow::Result<StartupCatalogue> {
         StartupCatalogue::build(self.catalogue.as_ref(), names)
     }
 }

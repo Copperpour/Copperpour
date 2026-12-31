@@ -18,7 +18,7 @@ use crate::router::startup::StartupCatalogue;
 use crate::router::{DynamicCatalogue, ReloadControl, ReloadPlan, ToolRouter, call_tool_policy};
 #[cfg(any(test, all(feature = "test-support", unix)))]
 use crate::tools::ContextInternals;
-use crate::tools::{ContextFlavor, ServerConfig, Standalone, ToolContext, ToolDef};
+use crate::tools::{ServerConfig, ToolContext, ToolDef};
 use axum::response::sse::Event;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -33,9 +33,10 @@ const LOG_TARGET: &str = "copperpour_core::mcp::handler";
 
 /// Clone-able handle to the MCP request handler kernel.
 /// Multiple transports (STDIO + HTTP) share the same handler.
-pub struct McpHandler<F: ContextFlavor = Standalone> {
-    ctx: Arc<ToolContext<F>>,
-    hooks: Arc<dyn ServerHooks<F>>,
+#[derive(Clone)]
+pub struct McpHandler {
+    ctx: Arc<ToolContext>,
+    hooks: Arc<dyn ServerHooks>,
     reload: ReloadControl,
     sse_senders: Arc<RwLock<Vec<mpsc::Sender<Event>>>>,
     /// Raw-JSON-line notification sinks for non-SSE transports (stdio). A
@@ -58,31 +59,13 @@ pub struct McpHandler<F: ContextFlavor = Standalone> {
     /// the server configuration; no request can change it.
     call_tool_allow_writes: Arc<AtomicBool>,
     /// What `2026-07-28` requests list and call directly.
-    startup: Arc<StartupCatalogue<F>>,
+    startup: Arc<StartupCatalogue>,
     /// One-shot guidance drift notice latched on the first non-`get_guidance`
     /// tool call of this session (#722). Kept on non-`get_guidance` tool
     /// results throughout that one drifted session so multi-step turns still
     /// see it right before replying to the user, while `.guidance-checked-*`
     /// silences later sessions.
     session_guidance_notice: Arc<std::sync::OnceLock<Option<String>>>,
-}
-
-impl<F: ContextFlavor> Clone for McpHandler<F> {
-    fn clone(&self) -> Self {
-        Self {
-            ctx: self.ctx.clone(),
-            hooks: self.hooks.clone(),
-            reload: self.reload.clone(),
-            sse_senders: self.sse_senders.clone(),
-            notif_sinks: self.notif_sinks.clone(),
-            immediate_sinks: self.immediate_sinks.clone(),
-            observer: self.observer.clone(),
-            meta_tool_inputs: self.meta_tool_inputs.clone(),
-            call_tool_allow_writes: self.call_tool_allow_writes.clone(),
-            startup: self.startup.clone(),
-            session_guidance_notice: self.session_guidance_notice.clone(),
-        }
-    }
 }
 
 /// Which protocol a request came in on: the `initialize` session of
@@ -349,14 +332,9 @@ impl McpHandler {
         let router = Arc::new(ToolRouter::from_catalogue(catalogue));
         Self::with_hooks(ToolContext::new(config, router), Arc::new(NoopServerHooks)).await
     }
-}
 
-impl<F: ContextFlavor> McpHandler<F> {
     /// Serve an already configured context using its own router and observer.
-    pub async fn with_hooks(
-        ctx: ToolContext<F>,
-        hooks: Arc<dyn ServerHooks<F>>,
-    ) -> anyhow::Result<Self> {
+    pub async fn with_hooks(ctx: ToolContext, hooks: Arc<dyn ServerHooks>) -> anyhow::Result<Self> {
         // Load only the starter kit at startup so baseline `tools/list` stays small
         // (~5K tokens, not ~127K). The LLM expands on demand via `load_toolset`.
         //
@@ -365,9 +343,9 @@ impl<F: ContextFlavor> McpHandler<F> {
         // a tool missing from the first listing is permanently uncallable
         // (#134, #169). Costs ~127K tokens per listing, hence off by default.
         if ctx.config.eager_toolsets {
-            ctx.tool_router().load_all().await;
+            ctx.router.load_all().await;
         } else {
-            ctx.tool_router().load_starter_kit().await;
+            ctx.router.load_starter_kit().await;
         }
 
         let meta_descriptions = hooks.meta_tool_descriptions(cfg!(unix));
@@ -386,7 +364,7 @@ impl<F: ContextFlavor> McpHandler<F> {
             })
             .collect();
 
-        let startup = ctx.tool_router().startup_catalogue(None)?;
+        let startup = ctx.router.startup_catalogue(None)?;
 
         Ok(McpHandler {
             startup: Arc::new(startup),
@@ -404,7 +382,7 @@ impl<F: ContextFlavor> McpHandler<F> {
     }
 
     /// Borrow the handler's [`ToolContext`].
-    pub fn context(&self) -> &Arc<ToolContext<F>> {
+    pub fn context(&self) -> &Arc<ToolContext> {
         &self.ctx
     }
 
@@ -448,7 +426,7 @@ impl<F: ContextFlavor> McpHandler<F> {
     /// starter kit plus these tools or whole toolsets. Takes `&mut self` because the list
     /// must be settled before the handler is shared with a transport.
     pub fn set_startup_tools(&mut self, names: &[String]) -> anyhow::Result<()> {
-        self.startup = Arc::new(self.ctx.tool_router().startup_catalogue(Some(names))?);
+        self.startup = Arc::new(self.ctx.router.startup_catalogue(Some(names))?);
         Ok(())
     }
 
@@ -604,7 +582,7 @@ impl<F: ContextFlavor> McpHandler<F> {
                 target: LOG_TARGET,
                 "client caches its tool list; loading every toolset before the first tools/list"
             );
-            self.ctx.tool_router().load_all().await;
+            self.ctx.router.load_all().await;
         }
     }
 
@@ -635,7 +613,7 @@ impl<F: ContextFlavor> McpHandler<F> {
 
             "tools/list" => {
                 let mut tools = self.hooks.meta_tool_descriptions(self.reload.is_enabled());
-                for def in self.ctx.tool_router().active_tools().await {
+                for def in self.ctx.router.active_tools().await {
                     tools.push(def.to_mcp_description());
                 }
                 let result = ListToolsResult {
@@ -688,7 +666,7 @@ impl<F: ContextFlavor> McpHandler<F> {
         };
         let toolset = self
             .ctx
-            .tool_router()
+            .router
             .find_toolset_for_tool(&recorded_name)
             .map(str::to_string);
 
@@ -825,7 +803,7 @@ impl<F: ContextFlavor> McpHandler<F> {
             };
         }
 
-        let router = self.ctx.tool_router();
+        let router = &self.ctx.router;
         let mut tool_def = router.get_tool(name).await;
         if tool_def.is_none()
             && self.ctx.config.auto_load_toolsets
@@ -874,7 +852,7 @@ impl<F: ContextFlavor> McpHandler<F> {
             return tool_not_permitted(target, refusal, listed);
         }
         let is_meta_tool = self.meta_tool_inputs.contains_key(target);
-        let router = self.ctx.tool_router();
+        let router = &self.ctx.router;
         if !is_meta_tool && router.find_toolset_for_tool(target).is_none() {
             return self.tool_not_loaded(target);
         }
@@ -897,7 +875,7 @@ impl<F: ContextFlavor> McpHandler<F> {
     async fn run_tool_definition(
         &self,
         name: &str,
-        tool_def: &ToolDef<F>,
+        tool_def: &ToolDef,
         args: &Value,
     ) -> (CallToolResult, CallStatus, Option<String>) {
         if let Some(missing) = first_missing_required(&tool_def.input_schema, args) {
@@ -988,7 +966,7 @@ impl<F: ContextFlavor> McpHandler<F> {
     }
 
     fn tool_not_loaded(&self, name: &str) -> (CallToolResult, CallStatus, Option<String>) {
-        match self.ctx.tool_router().find_toolset_for_tool(name) {
+        match self.ctx.router.find_toolset_for_tool(name) {
             Some(toolset) => {
                 let kind = ToolErrorKind::ToolsetNotLoaded {
                     toolset: toolset.to_string(),
@@ -1032,7 +1010,7 @@ impl<F: ContextFlavor> McpHandler<F> {
     }
 
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub fn ipc_context_for_test(&self) -> &ToolContext<F> {
+    pub fn ipc_context_for_test(&self) -> &ToolContext {
         &self.ctx
     }
 

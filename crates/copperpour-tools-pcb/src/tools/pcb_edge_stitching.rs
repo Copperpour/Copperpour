@@ -130,7 +130,7 @@ enum InsetLimit {
 /// that a site at the least inset keeps the copper to edge clearance.
 const NM_SLACK_MM: f64 = 1e-6;
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "plan_edge_stitching",
         "Propose a fence of stitching vias along the board edge, without changing the board. \
@@ -1126,7 +1126,7 @@ fn edge_args(args: &Value) -> Result<EdgeArgs, CallToolResult> {
 
 async fn handle_plan_edge_stitching(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = match canonical_board(args) {
         Ok(path) => path,

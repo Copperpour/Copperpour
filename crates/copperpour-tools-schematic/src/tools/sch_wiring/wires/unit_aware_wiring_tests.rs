@@ -672,7 +672,7 @@ async fn a_negative_stub_length_is_refused() {
 
 #[test]
 fn schema_refuses_a_negative_stub() {
-    let def = tools::<crate::tools::Standalone>()
+    let def = tools()
         .into_iter()
         .find(|t| t.name == "connect_to_net")
         .unwrap();

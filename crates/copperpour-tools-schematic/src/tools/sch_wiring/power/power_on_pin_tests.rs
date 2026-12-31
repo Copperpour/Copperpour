@@ -219,7 +219,7 @@ async fn a_malformed_selector_keeps_its_own_reason() {
             "schematic": path.display().to_string(),
             "power_net": "GND", "reference": "R1", "pin_number": 1
         }),
-        &crate::tools::ToolContext::<crate::tools::Standalone>::new(
+        &crate::tools::ToolContext::new(
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         ),

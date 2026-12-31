@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) async fn handle_add_component_annotation(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {
@@ -158,7 +158,7 @@ pub(super) async fn handle_add_component_annotation(
 
 pub(super) async fn handle_group_components(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let group_name = match require_str(args, "group_name") {
@@ -282,9 +282,9 @@ pub(super) async fn handle_group_components(
     })))
 }
 
-pub(super) async fn handle_update_symbols_from_library<F: crate::tools::ContextFlavor>(
+pub(super) async fn handle_update_symbols_from_library(
     args: &serde_json::Value,
-    ctx: &ToolContext<F>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let only: Option<Vec<String>> = args["references"].as_array().map(|a| {
@@ -467,7 +467,7 @@ pub(super) async fn handle_update_symbols_from_library<F: crate::tools::ContextF
 /// offset regardless of what the symbol's definition asked for (#101).
 pub(super) async fn handle_reset_schematic_field_positions(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let only: Option<std::collections::HashSet<String>> = args["references"].as_array().map(|a| {
@@ -598,9 +598,9 @@ fn set_property_at(prop: &mut cse::types::Property, x: f64, y: f64, rotation: f6
     true
 }
 
-pub(super) async fn handle_replace_component<F: crate::tools::ContextFlavor>(
+pub(super) async fn handle_replace_component(
     args: &serde_json::Value,
-    ctx: &ToolContext<F>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let reference = match require_str(args, "reference") {

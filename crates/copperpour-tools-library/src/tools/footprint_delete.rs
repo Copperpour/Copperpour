@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 const OPERATION: &str = "delete_footprint";
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "delete_footprint",
         "Delete a footprint from its .pretty library, as KiCad's footprint editor does: its \
@@ -48,9 +48,9 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     )
 }
 
-async fn handle_delete_footprint<F: crate::tools::ContextFlavor>(
+async fn handle_delete_footprint(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let library = super::get_path(args, "library_path")?;
     let name = match super::require_str(args, "footprint_name") {

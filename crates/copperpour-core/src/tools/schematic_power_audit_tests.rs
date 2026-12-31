@@ -4,7 +4,7 @@ use copperpour_tools_schematic::tools::power_witness::{Witness, rows, string_col
 use serde_json::json;
 use std::path::Path;
 
-async fn handler() -> copperpour_tool_api::mcp::handler::McpHandler<crate::router::ToolRouter> {
+async fn handler() -> copperpour_tool_api::mcp::handler::McpHandler {
     McpHandler::new(ServerConfig {
         eager_toolsets: true,
         ..Default::default()

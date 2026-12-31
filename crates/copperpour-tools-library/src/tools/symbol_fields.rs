@@ -680,7 +680,7 @@ fn is_generated_name(name: &str) -> bool {
         .is_some_and(|word| word.chars().all(|c| c.is_alphanumeric() || c == '_'))
 }
 
-pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub fn tool() -> ToolDef {
     tool!(
         "set_symbol_properties",
         "Set the Reference prefix, Value, Footprint, Datasheet, Description, keywords, footprint filters or custom fields \
@@ -737,9 +737,9 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     )
 }
 
-async fn handle_set_symbol_properties<F: crate::tools::ContextFlavor>(
+async fn handle_set_symbol_properties(
     args: &serde_json::Value,
-    _ctx: &ToolContext<F>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = super::get_path(args, "library_path")?;
     let symbol = match super::require_str(args, "symbol_name") {
@@ -3159,9 +3159,9 @@ pub(super) mod tests {
     /// enforces first.
     #[tokio::test]
     async fn rename_and_remove_shape_refusals_without_dispatch() {
-        let context = ToolContext::<crate::tools::Standalone>::new(
+        let context = ToolContext::new(
             ServerConfig::default(),
-            std::sync::Arc::new(crate::router::ToolRouter::<crate::tools::Standalone>::empty()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
         for (arguments, field, reason) in [
             (
@@ -3325,9 +3325,9 @@ pub(super) mod tests {
         let mut arguments = arguments;
         arguments["library_path"] = json!(path);
         arguments["symbol_name"] = json!("CAP");
-        let context = ToolContext::<crate::tools::Standalone>::new(
+        let context = ToolContext::new(
             crate::tools::ServerConfig::default(),
-            std::sync::Arc::new(crate::router::ToolRouter::<crate::tools::Standalone>::empty()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
         let result = handle_set_symbol_properties(&arguments, &context)
             .await

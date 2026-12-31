@@ -173,7 +173,7 @@ enum LiveOutcome {
     Uncertain(String),
 }
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "add_stackup_table",
         "Place KiCad's 7-column physical stackup table (Layer Name, Type, Material, \
@@ -207,7 +207,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 async fn handle_add_stackup_table(
     args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let layer = match board_layer_arg(args, None) {

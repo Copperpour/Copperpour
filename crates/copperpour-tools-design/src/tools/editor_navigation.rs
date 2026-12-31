@@ -20,7 +20,7 @@ use super::navigation_target::{
     NavigationTargetErrorKind, NavigationTargetRequest, resolve_navigation_target,
 };
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     let mut tools = vec![
         tool!(
             "get_editor_state",
@@ -117,7 +117,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 
 async fn handle_get_editor_state(
     _args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let endpoint = ctx.ipc_endpoint();
     if let Some(reason) = endpoint.unavailable_reason() {
@@ -292,7 +292,7 @@ fn sheet_instance_path(
 
 async fn handle_get_editor_selection(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let target = match parse_selection_target(args) {
         Ok(target) => target,
@@ -422,7 +422,7 @@ fn selection_error_result(error: anyhow::Error) -> CallToolResult {
 
 async fn handle_resolve_navigation_target(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let request = match parse_navigation_target_request(args) {
         Ok(request) => request,
@@ -542,7 +542,7 @@ struct SelectionMutationRequest {
 
 async fn handle_mutate_editor_selection(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let request = match parse_selection_mutation_request(args) {
         Ok(request) => request,
@@ -721,7 +721,7 @@ fn selection_mutation_error_result(error: anyhow::Error, document_path: &str) ->
 
 async fn handle_resolve_cross_probe_target(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let request = match parse_cross_probe_request(args) {
         Ok(request) => request,
@@ -1081,7 +1081,7 @@ mod tests {
 
     #[test]
     fn public_tool_is_read_only_and_takes_no_required_arguments() {
-        let definitions = tools::<crate::tools::Standalone>();
+        let definitions = tools();
         assert_eq!(definitions.len(), 8);
         let state = definitions
             .iter()

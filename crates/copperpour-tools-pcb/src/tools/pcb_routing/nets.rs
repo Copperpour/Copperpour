@@ -11,7 +11,7 @@ use serde_json::json;
 
 pub(super) async fn handle_add_net(
     args: &serde_json::Value,
-    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let net_name = match require_str(args, "net_name") {
@@ -99,7 +99,7 @@ fn board_is_kicad_10(tree: &copperpour_sexp::SexpNode) -> bool {
 
 pub(super) async fn handle_get_nets_list(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let nets = match with_bound_board_ipc_classified(ctx, &board_path, |client, document| {

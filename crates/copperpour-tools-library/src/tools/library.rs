@@ -378,7 +378,7 @@ fn pin_item_schema(type_desc: &str, require_xy: bool) -> serde_json::Value {
     })
 }
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "register_footprint_library",
@@ -592,7 +592,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 }
 
 /// `create_footprint` and `edit_footprint_pad`, served in the `footprint_editing` toolset.
-pub(super) fn footprint_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub(super) fn footprint_tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "create_footprint",
@@ -752,7 +752,7 @@ pub(super) fn footprint_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F
 }
 
 /// `create_symbol` and `delete_symbol`, served in the `symbol_editing` toolset.
-pub(super) fn symbol_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub(super) fn symbol_tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "create_symbol",
@@ -840,7 +840,7 @@ pub(super) fn symbol_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> 
 
 /// The two `unregister_*` tools, served in the `library_maintenance` toolset:
 /// retiring a table entry maintains the library tables as a whole.
-pub fn unregister_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn unregister_tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "unregister_footprint_library",
@@ -897,7 +897,7 @@ mod rotate_schema_tests {
 
     #[test]
     fn create_footprint_model_rotate_clarifies_kicad_dialog_sign() {
-        let def = footprint_tools::<crate::tools::Standalone>()
+        let def = footprint_tools()
             .into_iter()
             .find(|t| t.name == "create_footprint")
             .unwrap();

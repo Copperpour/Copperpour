@@ -41,11 +41,11 @@ pub(crate) const FREEROUTING_RULE_AREA_WARNING: &str = "Freerouting supports str
      are left out of the DSN and enforced by refill and DRC after apply. export_specctra_dsn \
      refuses enabled placement, cutouts and arc edges.";
 
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools() -> Vec<ToolDef> {
     vec![tool(), super::pcb_fastener_keepouts::tool()]
 }
 
-pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
+pub(crate) fn tool() -> ToolDef {
     tool!(
         "add_rule_area",
         "Add a KiCad rule area (keep-out zone) on one or more enabled copper layers of a live \
@@ -161,10 +161,7 @@ struct AppliedOutcome {
     diagnostic: Option<String>,
 }
 
-async fn handle_add_rule_area(
-    args: &Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<CallToolResult> {
+async fn handle_add_rule_area(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let board_path = match get_path(args, "board") {
         Ok(path) => path,
         Err(error) => {
@@ -1526,7 +1523,7 @@ mod tests {
 
     #[test]
     fn catalogue_discloses_live_only_and_freerouting_profile() {
-        let def = tool::<crate::tools::Standalone>();
+        let def = tool();
         assert_eq!(def.name, "add_rule_area");
         assert_eq!(def.board_access, BoardAccess::LiveOnly);
         assert!(def.description.contains("export_specctra_dsn"));

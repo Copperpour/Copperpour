@@ -10,7 +10,7 @@ use std::path::Path;
 
 pub(super) async fn handle_edit_component(
     args: &serde_json::Value,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let reference = match require_str(args, "reference") {
         Ok(v) => v.to_string(),
