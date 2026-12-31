@@ -7,8 +7,8 @@
 
 use super::pcb_copper_apply::is_arc;
 use super::pcb_routing_items::{
-    Item, Picked, Refusal, Selected, blocked, board_snapshot, parse_mode, parse_picked, read_first,
-    read_inside, revision, select, selection_properties, serve, stale,
+    Item, Picked, Refusal, Selected, Selection, blocked, board_snapshot, parse_mode, parse_picked,
+    read_first, read_inside, revision, select, selection_properties, serve, stale,
 };
 use super::pcb_via_positions::uncertain;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
@@ -34,8 +34,10 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "description": "Path of the .kicad_pcb KiCad holds open"});
     properties["include_locked"] = json!({"type": "boolean", "default": false,
         "description": "Also delete locked items; otherwise a locked item refuses the request"});
+    properties["unlocked_only"] = json!({"type": "boolean", "default": false,
+        "description": "With nets or all: delete only the unlocked items and keep the locked ones, listed in kept_locked. A locked item named in uuids still refuses the request. Not with include_locked"});
     properties["limit"] = json!({"type": "integer", "minimum": 0, "default": 50,
-        "description": "Most UUIDs listed in deleted_uuids and in not_restorable; the plan, its revision and restore_plan stay whole"});
+        "description": "Most UUIDs listed in deleted_uuids, not_restorable and kept_locked; the plan, its revision and restore_plan stay whole"});
     properties["output"] = json!({"type": "string", "minLength": 1,
         "description": "Optional path to write restore_plan to as JSON, on a dry run too and before anything is deleted; the response then gives the path and the plan's counts in its place. A file holding anything but this same plan is refused"});
     tool!(
@@ -43,8 +45,9 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "Delete existing tracks, arcs and vias on the board open in KiCad, in one live commit \
          and undo step. Select them by `uuids`, by `nets` (every routing item on those nets), or \
          with `all: true`; `item_types` narrows the selection to track, arc and/or via. A locked \
-         item refuses the request (plan_blocked) unless `include_locked: true`, as does a UUID \
-         that is not a track, arc or via of the requested kinds; requested nets with no routing \
+         item refuses the request (plan_blocked) unless `include_locked: true` deletes it too or, \
+         with `nets` or `all`, `unlocked_only: true` keeps it. A UUID that is not a track, arc or \
+         via of the requested kinds refuses it as well; requested nets with no routing \
          are named. Dry run by default; apply requires its expected_plan_revision, and a board \
          changed since the dry run is stale_target. The response gives, per net, the deleted \
          copper (track count and length per layer, arc count, via count) and `restore_plan`, \
@@ -72,6 +75,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 struct Request {
     picked: Picked,
     include_locked: bool,
+    unlocked_only: bool,
     dry: bool,
     expected: Option<String>,
     limit: usize,
@@ -81,12 +85,21 @@ struct Request {
 fn parse(args: &Value) -> Refusal<Request> {
     let picked = parse_picked(args)?;
     let include_locked = opt_bool_flag(args, "include_locked")?.unwrap_or(false);
+    let unlocked_only = opt_bool_flag(args, "unlocked_only")?.unwrap_or(false);
+    if unlocked_only && include_locked {
+        return Err(invalid_arg(
+            "unlocked_only",
+            "cannot be combined with include_locked: one keeps the locked items, the other \
+             deletes them",
+        ));
+    }
     let (dry, expected) = parse_mode(args)?;
     let limit = response_limit(args, 50)?;
     let output = parse_output(args)?;
     Ok(Request {
         picked,
         include_locked,
+        unlocked_only,
         dry,
         expected,
         limit,
@@ -398,31 +411,46 @@ fn apply(
         .filter(|(_, item)| !item.is_unlocked())
         .map(|(id, _)| id.clone())
         .collect();
-    if !locked.is_empty() && !request.include_locked {
+    // As with item_types, a filter never skips an item the caller named.
+    let named = matches!(request.picked.selection, Selection::Uuids(_));
+    if !locked.is_empty() && !request.include_locked && (named || !request.unlocked_only) {
         return Ok(blocked(
             OPERATION,
             vec![format!(
                 "{} selected item(s) are locked or of unknown lock state; pass include_locked: \
-                 true to delete them, or unlock them first: {}",
+                 true to delete them, {} to keep them, or unlock them first: {}",
                 locked.len(),
+                if named {
+                    "leave them out of uuids"
+                } else {
+                    "unlocked_only: true"
+                },
                 locked.join(", ")
             )],
         ));
     }
-    let (per_net, restore_plan, not_restorable) = summarize(&items);
+    // `items` stays the whole selection: the revision and the check inside the
+    // commit compare the kept items too, so a changed lock is a stale plan.
+    let mut deleting = items.clone();
+    if request.unlocked_only {
+        deleting.retain(|_, item| item.is_unlocked());
+    }
+    let (per_net, restore_plan, not_restorable) = summarize(&deleting);
     // The request's selector and every selected item: an apply whose
     // selection or filter differs from the dry run is stale, even where it
-    // would delete the same items.
+    // would delete the same items. unlocked_only is bound too: its dry run
+    // must not let an apply with include_locked delete what it showed as kept.
     let rev = revision(
         "delete_routing/2",
         document,
         &contents,
         std::iter::once(request.picked.canonical())
+            .chain(request.unlocked_only.then(|| b"unlocked_only".to_vec()))
             .chain(items.values().map(|item| item.pack().value)),
     );
-    let ids: Vec<_> = items.keys().cloned().collect();
-    // Only the two lists are bounded: the revision above, the restore plan
-    // and the commit below take every selected item.
+    let ids: Vec<_> = deleting.keys().cloned().collect();
+    // Only the lists are bounded: the revision above, the restore plan and the
+    // commit below take every item.
     let deleted = BoundedList::new(&ids, request.limit);
     let unrestorable = BoundedList::new(&not_restorable, request.limit);
     let restorable = |kind: &str| restore_plan[kind].as_array().map_or(0, Vec::len);
@@ -434,7 +462,7 @@ fn apply(
             "changed_shown": deleted.shown,
             "changed_truncated": deleted.truncated,
             "deleted_uuids": deleted.items,
-            "locked_deleted_count": locked.len(),
+            "locked_deleted_count": deleting.values().filter(|item| !item.is_unlocked()).count(),
             "nets": per_net,
             "nets_without_routing": nets_without_routing,
             "not_restorable_count": unrestorable.count,
@@ -443,6 +471,13 @@ fn apply(
             "not_restorable": unrestorable.items,
             "source": source,
         });
+        if request.unlocked_only {
+            let kept = BoundedList::new(&locked, request.limit);
+            body["kept_locked_count"] = json!(kept.count);
+            body["kept_locked_shown"] = json!(kept.shown);
+            body["kept_locked_truncated"] = json!(kept.truncated);
+            body["kept_locked"] = json!(kept.items);
+        }
         match &request.output {
             None => body["restore_plan"] = restore_plan.clone(),
             Some(output) => {

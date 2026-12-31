@@ -50,6 +50,8 @@ pub(crate) struct State {
     frozen_text: Option<String>,
     /// When the commit opens, this item moves by a nanometre.
     pub(crate) hidden_race: Option<&'static str>,
+    /// When the commit opens, this item is locked, as by a concurrent edit.
+    pub(crate) lock_on_commit: Option<&'static str>,
     /// When the commit opens, this item is deleted, as by a concurrent edit.
     pub(crate) vanish_on_commit: Option<&'static str>,
     /// When the commit opens, update this net's code (or remove it when code == 0).
@@ -123,6 +125,13 @@ pub(crate) struct State {
     pub(crate) delay_first_update_ms: u64,
     staged_uuids: Vec<String>,
     pub(crate) published_batches: Vec<Vec<String>>,
+}
+
+impl State {
+    pub(crate) fn set_lock(&mut self, uuid: &str, lock: LockedState) {
+        let item = self.items.get_mut(uuid).unwrap();
+        *item = item.with_locked(lock);
+    }
 }
 
 fn net(name: &str) -> Option<Net> {
@@ -400,6 +409,9 @@ fn answer(
             state.staged_uuids.clear();
             if let Some(uuid) = state.hidden_race {
                 nudge(state.items.get_mut(uuid).unwrap());
+            }
+            if let Some(uuid) = state.lock_on_commit {
+                state.set_lock(uuid, LockedState::LsLocked);
             }
             if let Some(uuid) = state.vanish_on_commit {
                 state.items.remove(uuid);

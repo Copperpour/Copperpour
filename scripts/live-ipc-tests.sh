@@ -64,6 +64,7 @@ board_extents_live_and_saved_agree_on_an_unedited_board|-p copperpour --test liv
 pcb_text_edits_round_trip_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 footprint_field_style_round_trips_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 footprint_field_layer_and_visibility_round_trip_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
+tools::pcb_routing_delete::tests::live_routing_delete_and_restore|-p copperpour-tools-pcb --lib|teardrops_kicad10.kicad_pcb|
 add_stackup_table_round_trips_through_live_kicad|-p copperpour --test live_kicad_tools|four_layer_stackup_kicad10.kicad_pcb|
 tools::pcb_item_transform::tests::live_transform_block_and_benchmark|-p copperpour-tools-pcb --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
 tools::pcb_item_transform::tests::live_transform_fixture_kinds_and_groups|-p copperpour-tools-pcb --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
@@ -147,7 +148,8 @@ while IFS='|' read -r name args fixture extra; do
   # shellcheck disable=SC2086
   env KICAD_API_SOCKET="ipc://$sock" KICAD_CONFIG_HOME="$CFG" \
       COPPERPOUR_LIVE_KICAD_BOARD="$board" COPPERPOUR_LIVE_TEARDROP_BOARD="$board" \
-      COPPERPOUR_LIVE_TRANSFORM_BOARD="$board" COPPERPOUR_LIVE_TRANSFORM_FIXTURE="$board" $shared \
+      COPPERPOUR_LIVE_TRANSFORM_BOARD="$board" COPPERPOUR_LIVE_TRANSFORM_FIXTURE="$board" \
+      COPPERPOUR_LIVE_ROUTING_BOARD="$board" $shared \
       RUST_LOG=copperpour_ipc=debug NO_COLOR=1 \
       timeout 600 cargo test --locked $args -- --ignored --exact "$name" --nocapture \
       > "$d/test.log" 2>&1 < /dev/null
