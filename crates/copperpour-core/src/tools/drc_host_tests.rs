@@ -2165,7 +2165,9 @@ async fn permissions_on_the_board_and_the_report_path_are_refusals() {
             return;
         }
         let executable = cli_fixture(dir.path(), &board);
-        let handler = handler("", &executable).await;
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let server = mock(&board, commands.clone(), "ok");
+        let handler = handler(server.address(), &executable).await;
         let reporter = isolated_reporter(&handler, dir.path());
         let result = call_served(&handler, tool, &board, json!({})).await;
         mode(&board, 0o644);
@@ -2176,25 +2178,33 @@ async fn permissions_on_the_board_and_the_report_path_are_refusals() {
         let parent = dir.path().join("unsearchable");
         std::fs::create_dir(&parent).unwrap();
         let output = parent.join("report.json");
-        mode(&parent, 0o000);
-        let result = call_served(&handler, tool, &board, json!({ "output": output })).await;
-        assert_eq!(result["isError"], true, "{result}");
-        assert_eq!(result["error"]["kind"], "invalid_argument", "{result}");
-        assert_eq!(result["error"]["field"], "output");
-        let message = result["message"].as_str().unwrap();
-        for part in [
-            "writable directory",
-            "No refill, save or CLI DRC was started",
-        ] {
-            assert!(message.contains(part), "{message}");
+        // A folder that cannot be searched, and one that takes no file.
+        for denied in [0o000, 0o555] {
+            mode(&parent, denied);
+            commands.lock().unwrap().clear();
+            let args = json!({ "output": output, "sync_live_board": true });
+            let result = call_served(&handler, tool, &board, args).await;
+            assert_eq!(result["isError"], true, "{result}");
+            assert_eq!(result["error"]["kind"], "invalid_argument", "{result}");
+            assert_eq!(result["error"]["field"], "output");
+            let message = result["message"].as_str().unwrap();
+            for part in [
+                "writable directory",
+                "No refill, save or CLI DRC was started",
+            ] {
+                assert!(message.contains(part), "{message}");
+            }
+            assert_eq!(result["outcome"]["status"], "failed", "{result}");
+            assert!(commands.lock().unwrap().is_empty(), "KiCad was asked");
+            assert!(reporter.list_pending().is_empty());
+            assert!(!board.with_extension("kicad_pcb.observed").exists());
         }
-        assert!(reporter.list_pending().is_empty());
-        assert!(!board.with_extension("kicad_pcb.observed").exists());
-
-        mode(&parent, 0o555);
-        assert_unwritable_report(tool, dir.path(), &output, "writable directory").await;
         mode(&parent, 0o755);
         assert!(!output.exists());
+
+        // The folder takes a file, but the writer's longer scratch name fails.
+        let long = dir.path().join("x".repeat(250));
+        assert_unwritable_report(tool, dir.path(), &long, "Choose a shorter").await;
     }
 }
 

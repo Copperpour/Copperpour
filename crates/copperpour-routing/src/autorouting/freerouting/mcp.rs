@@ -5,7 +5,7 @@
 //! server's routing state machine, and returns only compact job evidence.
 
 use crate::mcp::error::ToolErrorKind;
-use crate::tools::extension_is;
+use crate::tools::{cli_refusal::prepare_output_folder, extension_is};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::{Map, Number, Value, json};
@@ -243,7 +243,10 @@ pub async fn route_local(
     validate_inputs(jar, dsn, ses_output, settings)?;
     let java = crate::java_runtime::java_executable();
     check_route_java(jar, &java).await?;
-    prepare_ses_directory(copperpour_sexp::writer::parent_directory(ses_output))?;
+    // The routed board would be lost if the folder took no file (#2040).
+    prepare_output_folder(ses_output).map_err(|error| {
+        ses_directory_error(copperpour_sexp::writer::parent_directory(ses_output), error)
+    })?;
     let temporary = temporary_output_path(ses_output)?;
     if temporary.exists() {
         bail!(
@@ -345,16 +348,6 @@ pub async fn route_local(
         diagnostics_error,
         ..evidence
     })
-}
-
-/// Creates the SES folder if missing, and a file in it that is removed at
-/// once: permission bits do not show a read-only mount or a Windows ACL, and
-/// the routed board would be lost if the folder took no file (#2040).
-fn prepare_ses_directory(directory: &Path) -> Result<()> {
-    std::fs::create_dir_all(directory)
-        .and_then(|()| tempfile::NamedTempFile::with_prefix_in(".copperpour-", directory))
-        .and_then(tempfile::NamedTempFile::close)
-        .map_err(|error| ses_directory_error(directory, error))
 }
 
 /// A folder the caller's `ses_output_path` cannot have or write to is theirs

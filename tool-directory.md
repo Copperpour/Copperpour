@@ -889,6 +889,7 @@ Added footprints are staged in bounded columns beside the board; a plan that wou
 An unresolved commit can block apply with `ipc_outcome_unknown`, including a plan that looks complete only because of staged changes.
 Added footprints keep the solder mask of copper whose mask is open; KiCad before 10.0.7 adds that copper without it and lists that in `not_carried` (a later sync does not restore it; Update Footprints from Library on 10.0.7+ does), and skips a replacement with such copper as `unsupported_library_footprint`.
 Before KiCad 10.0.7, a planned via net change on a via whose teardrop settings differ from KiCad's defaults refuses the plan with `plan_blocked`, since KiCad's API would reset them.
+An `output` folder that cannot be created or written to (permission, read-only file system, or a file in its place) returns `invalid_argument` before planning or applying the sync.
 
 ### `sch_hierarchy` · 20 tools
 **Purpose:** Sheet files and hierarchical sheets: create a schematic file and set its page
@@ -1838,6 +1839,7 @@ Returns `editor_unavailable` when no PCB editor answers at the IPC endpoint (`AS
 A manifest or session it cannot use returns `malformed_file` on that file, and a manifest the live board or its project no longer matches `stale_target`, before any change.
 A pending commit can block import with `ipc_outcome_unknown` before any candidate items are sent.
 Leaves out any segment whose ends a DSN writes as the same point (six significant figures in micrometres), keeps every other point, track and via in place, and counts them in `dropped_track_count` instead of `track_count`.
+A `candidate_output_path` folder that cannot be created or written to (permission, read-only file system, or a file in its place) returns `invalid_argument` before changing the open board.
 
 #### `plan_routed_board_import`
 Read-only: take the tracks and vias a `.kicad_pcb` routed by a script or another router (`routed_board_path`) adds to the live board, and grade them as a plan for `apply_copper`.
@@ -2274,6 +2276,7 @@ Reports the saved snapshot checked, `ignored_checks`, `rules_at_kicad_limit` (ea
 Optional `sync_live_board` saves the exact live board first; busy or not ready before any sync change gives `plan_blocked`.
 Optional `live_board` runs KiCad 11's own DRC on the board open in the PCB Editor, unsaved changes included, without saving; it leaves schematic parity out, replaces the editor's DRC markers, and is `unsupported_capability` on KiCad 10.
 `rules` filters the summary by exact name (KiCad 11 reports `text_thickness` as `line_width`), and `output` writes the full report.
+An `output` folder that cannot be created or written to (permission, read-only file system, or a file in its place) returns `invalid_argument` before any refill, save, or DRC starts.
 Finding items identify ownership by exact UUID where available.
 An unresolved commit can block live sync with `ipc_outcome_unknown` before DRC runs.
 
@@ -2321,6 +2324,7 @@ Reports totals before `limit`, `shown`/`truncated`, the saved snapshot checked, 
 Optional `sync_live_board` saves the exact live board first; busy or not ready before any sync change gives `plan_blocked`.
 Optional `live_board` runs KiCad 11's own DRC on the board open in the PCB Editor, unsaved changes included, without saving; it leaves schematic parity out, replaces the editor's DRC markers, and is `unsupported_capability` on KiCad 10.
 `output` writes the full report.
+An `output` folder that cannot be created or written to (permission, read-only file system, or a file in its place) returns `invalid_argument` before any refill, save, or DRC starts.
 Finding items identify ownership by exact UUID where available.
 An unresolved commit can block live sync with `ipc_outcome_unknown` before DRC runs.
 

@@ -184,6 +184,34 @@ pub fn output_io_reason(output: &Path, error: &std::io::Error) -> Option<String>
     ))
 }
 
+/// Creates the folder of `output` if missing, and a file in it that is removed
+/// at once: permission bits do not show a read-only mount or a Windows ACL.
+pub fn prepare_output_folder(output: &Path) -> std::io::Result<()> {
+    let folder = copperpour_sexp::writer::parent_directory(output);
+    std::fs::create_dir_all(folder)?;
+    tempfile::NamedTempFile::with_prefix_in(".copperpour-", folder)?.close()
+}
+
+/// The refusal for an `output` whose folder takes no file, for a tool to make
+/// before it changes the open board. `nothing_done` says so to the caller. Any
+/// other failure, such as a full disk, stays an error.
+pub fn output_folder_refusal(
+    field: &str,
+    output: &Path,
+    nothing_done: &str,
+) -> anyhow::Result<Option<CallToolResult>> {
+    let Err(error) = prepare_output_folder(output) else {
+        return Ok(None);
+    };
+    let reason = format!("cannot write '{}': {error}", output.display());
+    if is_path_fault(&error) {
+        let reason = format!("{reason}. {WRITABLE} {nothing_done}");
+        Ok(Some(invalid_arg(field, reason)))
+    } else {
+        Err(anyhow::anyhow!(reason))
+    }
+}
+
 /// The refusal for a staged export whose `output` could not be written. A file
 /// already there is unchanged. `extension` completes the example path.
 pub fn output_refusal(error: &anyhow::Error, extension: &str) -> Option<CallToolResult> {
@@ -244,6 +272,32 @@ mod tests {
 
         let synthetic = Error::new(ErrorKind::IsADirectory, "synthetic");
         assert!(output_io_reason(output, &synthetic).is_none());
+    }
+
+    #[test]
+    fn the_output_folder_check_leaves_the_folder_as_it_was() {
+        let folder = tempfile::tempdir().unwrap();
+        let output = folder.path().join("report.json");
+        std::fs::write(&output, "old report").unwrap();
+        assert!(
+            output_folder_refusal("output", &output, "")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "old report");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_failure_of_the_output_folder_check_stays_an_error() {
+        let folder = tempfile::tempdir().unwrap();
+        // A link to itself cannot be followed.
+        let link = folder.path().join("loop");
+        std::os::unix::fs::symlink(&link, &link).unwrap();
+        let output = link.join("new").join("report.json");
+        let error = output_folder_refusal("output", &output, "").unwrap_err();
+        assert!(error.to_string().starts_with("cannot write"), "{error}");
     }
 
     #[test]

@@ -26,7 +26,7 @@ before each operation; another open board is never substituted.
 | CLI failure after save or source changed during synchronized DRC | No accepted DRC result; structured uncertainty with recovery instructions. Already applied work is not replayed. |
 | Source changed during saved-file DRC | `conflict`; no accepted DRC result or published report. Retry when the saved board is stable. |
 | Wrong-typed/unknown options | Served schema validation rejects before the handler; no write. |
-| Optional report output | The destination cannot replace the board, its project, custom rules, or a schematic sheet, or create parents at their paths. It is checked again before directory creation and replacement. Reports publish by atomic sibling-file replacement with readback. On a later error, `report_publication` distinguishes refusal from unverified publication; the DRC source receipt survives. |
+| Optional report output | The destination cannot replace the board, its project, custom rules, or a schematic sheet, or create parents at their paths. It is checked before the folder is created and again before replacement. A folder that cannot take a file returns `invalid_argument` before any refill, save, or DRC starts. Reports publish by atomic sibling-file replacement with readback. On a later error, `report_publication` distinguishes refusal from unverified publication; the DRC source receipt survives. |
 | Standalone refill | Exact target -> refill -> readiness; success does not mean saved. Failure is an MCP error, not a success containing `success:false`. |
 
 KiCad explicitly acknowledges `RefillZones` immediately and returns `AS_BUSY`

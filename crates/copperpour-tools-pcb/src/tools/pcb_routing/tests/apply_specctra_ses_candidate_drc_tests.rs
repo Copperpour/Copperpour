@@ -479,6 +479,29 @@ async fn ses_plan_and_apply_report_the_segment_they_drop() {
     }
 }
 
+/// A candidate folder that takes no file is refused before the import, which
+/// would otherwise be committed and then deleted again.
+#[tokio::test]
+async fn a_candidate_folder_that_takes_no_file_is_refused_before_the_import() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Root writes to a folder whatever its permission bits say.
+    if std::fs::write(folder.path().join("probe"), "").is_ok() {
+        return;
+    }
+    let candidate = folder.path().join("candidate.kicad_pcb");
+    let applied = apply_in_project(RULES, json!({ "candidate_output_path": candidate })).await;
+    assert!(applied.result.is_error);
+    let body = &applied.body;
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "candidate_output_path");
+    let message = body["message"].as_str().unwrap();
+    assert!(message.ends_with("Nothing was imported."), "{message}");
+    assert_eq!(applied.reports, 0, "{body}");
+    assert!(applied.writes.is_empty(), "{:?}", applied.writes);
+}
+
 /// KiCad answering `AS_BUSY` before the import took any change is
 /// `plan_blocked` for the tool, with nothing sent to write (#1282).
 #[tokio::test]

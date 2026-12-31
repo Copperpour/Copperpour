@@ -1843,6 +1843,50 @@ async fn an_output_over_the_board_a_schematic_or_a_file_is_refused_first() {
     assert!(reporter.captured().is_empty());
 }
 
+/// A folder that takes no file is refused before the commit, not after it.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_output_in_a_folder_that_takes_no_file_is_refused_before_the_commit() {
+    use std::os::unix::fs::PermissionsExt;
+    let served = ServedSync::new().await;
+    let reporter = isolated_sync_reporter(&served);
+    let netlist = additions(1);
+    let plan = served.dry_run(&netlist).await;
+    let out = tempfile::tempdir().unwrap();
+    let mode = |mode| {
+        std::fs::set_permissions(out.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let output = out.path().join("sync.json");
+    let apply = json!({
+        "dry_run": false,
+        "expected_plan_revision": plan["plan_revision"],
+        "output": output
+    });
+    // A folder that cannot be searched, and one that takes no file.
+    for denied in [0o000, 0o555] {
+        mode(denied);
+        // Root writes to a folder whatever its permission bits say.
+        if std::fs::write(&output, "").is_ok() {
+            return;
+        }
+        for extra in [json!({ "output": output }), apply.clone()] {
+            let (is_error, refused) = served.sync(&netlist, extra).await;
+            assert!(is_error, "{refused:#}");
+            assert_eq!(refused["error"]["kind"], "invalid_argument", "{refused:#}");
+            assert_eq!(refused["error"]["field"], "output");
+            let reason = refused["error"]["reason"].as_str().unwrap();
+            assert!(
+                reason.ends_with("Nothing was planned or applied."),
+                "{reason}"
+            );
+            assert_eq!(refused["outcome"]["status"], "failed");
+        }
+    }
+    mode(0o755);
+    assert_eq!(served.sent("BeginCommit"), 0);
+    assert!(reporter.captured().is_empty());
+}
+
 /// A destination that cannot be inspected is an unexpected failure,
 /// reported with its cause and captured, and nothing is planned or applied.
 #[cfg(unix)]

@@ -7,7 +7,7 @@ use super::{
 use crate::hex::sha256_hex;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::outcome::{self, OutcomeStatus};
-use crate::tools::cli_refusal::{CliInput, output_io_reason};
+use crate::tools::cli_refusal::{CliInput, output_folder_refusal, output_io_reason};
 use anyhow::Context;
 use copperpour_ipc::{
     IpcFailure, client::KiCadIpcClient, proto::kiapi::common::types::DocumentSpecifier,
@@ -717,6 +717,14 @@ pub(crate) async fn serve(
     } else {
         None
     };
+    if let Some(output) = output {
+        let nothing_done = "No refill, save or CLI DRC was started.";
+        match output_folder_refusal("output", Path::new(output), nothing_done) {
+            Ok(None) => {}
+            Ok(Some(refusal)) => return Ok(failed(refusal)),
+            Err(error) => return Ok(failed(handler_error(&error))),
+        }
+    }
     let live = match bool_option(args, "live_board") {
         Ok(live) => live,
         Err(error) => return Ok(failed(error)),

@@ -949,6 +949,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 "Choose a writable file path for the response. Nothing was planned or applied.",
             )));
         }
+        let nothing_done = "Nothing was planned or applied.";
         // The board's project and custom-rules files too, as `run_drc`
         // protects them.
         match super::drc::report_destination_is_safe(output, &board) {
@@ -966,6 +967,10 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 )));
             }
             Err(error) => {
+                if let Some(reason) = super::cli_refusal::output_io_reason(output, &error) {
+                    let reason = format!("{reason} {nothing_done}");
+                    return Ok(refused(crate::tools::invalid_arg("output", reason)));
+                }
                 let reason = format!(
                     "could not resolve report destination {}: {error}",
                     output.display()
@@ -975,6 +980,19 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                         reason: reason.clone(),
                     },
                     format!("Tool error: {reason}"),
+                )));
+            }
+        }
+        match super::cli_refusal::output_folder_refusal("output", output, nothing_done) {
+            Ok(None) => {}
+            Ok(Some(refusal)) => return Ok(refused(refusal)),
+            Err(error) => {
+                let reason = format!("{error:#}");
+                return Ok(refused(CallToolResult::error_kind(
+                    crate::mcp::error::ToolErrorKind::HandlerError {
+                        reason: reason.clone(),
+                    },
+                    format!("Tool error: {reason}. {nothing_done}"),
                 )));
             }
         }
