@@ -783,7 +783,7 @@ impl KiCadIpcClient {
             self.send_command_with_deadline(
                 &command,
                 "kiapi.common.commands.GetOpenDocuments",
-                COMMAND_RECV_TIMEOUT,
+                self.command_recv_timeout(),
                 deadline,
             )?,
             "GetOpenDocuments",

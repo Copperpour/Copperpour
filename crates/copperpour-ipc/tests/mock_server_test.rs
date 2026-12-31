@@ -5492,7 +5492,15 @@ fn unknown_targets_and_preflight_refusals_write_nothing() {
 /// on a slow disk takes longer than the 30 s every other command waits. The
 /// save waits longer for its reply; another command answered as late still
 /// gives up at the usual bound.
+///
+/// Ignored by default: it necessarily waits 62 s (past NNG's default 60 s
+/// request resend timer). Fast coverage of the timeout and resend wiring runs
+/// by default in
+/// `client::commit::concurrency_tests::a_save_waits_longer_than_other_commands_and_disables_resend`.
+/// Run explicitly with:
+/// `cargo test -p copperpour-ipc --test mock_server_test -- --ignored`
 #[test]
+#[ignore = "takes ~62s (past NNG's 60s resend timer) by design"]
 fn a_save_waits_longer_for_its_reply_than_other_commands() {
     // Past NNG's 60 s request resend timer, inside the save's 120 s: a save
     // sent with the resend timer on would reach KiCad twice.
