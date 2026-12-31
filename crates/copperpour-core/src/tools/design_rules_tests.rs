@@ -137,6 +137,63 @@ async fn sets_annular_width_and_hole_clearance_and_reads_them_back() {
     assert_eq!(rules["min_via_annular_width"], json!(0.13));
 }
 
+/// KiCad's name for `min_via_drill` sets the same rule (#2114).
+#[tokio::test]
+async fn min_through_hole_diameter_sets_the_min_via_drill_rule() {
+    let project = project();
+    let handler = handler_talking_to("").await;
+
+    let result = call(
+        &handler,
+        "set_design_rules",
+        &project.board,
+        &json!({ "min_through_hole_diameter": 0.2 }),
+    )
+    .await;
+    assert!(!result.is_error, "{}", text_of(&result));
+    assert_eq!(
+        body(&result)["changed"],
+        json!(["min_through_hole_diameter = 0.2"])
+    );
+    assert_eq!(body(&result)["rules"]["min_via_drill"], json!(0.2));
+    let saved = read_json(&project.project_file);
+    assert_eq!(
+        saved["board"]["design_settings"]["rules"]["min_through_hole_diameter"],
+        json!(0.2)
+    );
+
+    // Both names with one value agree.
+    let result = call(
+        &handler,
+        "set_design_rules",
+        &project.board,
+        &json!({ "min_via_drill": 0.25, "min_through_hole_diameter": 0.25 }),
+    )
+    .await;
+    assert!(!result.is_error, "{}", text_of(&result));
+    assert_eq!(body(&result)["rules"]["min_via_drill"], json!(0.25));
+
+    // Two values for the one rule are refused before anything is written.
+    let bytes = std::fs::read(&project.project_file).unwrap();
+    let mtime = backdate(&project.project_file);
+    let result = call(
+        &handler,
+        "set_design_rules",
+        &project.board,
+        &json!({ "min_via_drill": 0.3, "min_through_hole_diameter": 0.2 }),
+    )
+    .await;
+    assert!(result.is_error, "{}", text_of(&result));
+    let error = &body(&result)["error"];
+    assert_eq!(error["kind"], "invalid_argument");
+    assert_eq!(error["field"], "min_through_hole_diameter");
+    assert!(
+        error["reason"].as_str().unwrap().contains("0.2 and 0.3 mm"),
+        "{error}"
+    );
+    assert_untouched(&project.project_file, &bytes, mtime, "two values");
+}
+
 /// The fixture project's board beside a project file KiCad 11.0.0-rc1 saved
 /// (`silk_line_width_kicad11.README.md`).
 fn kicad_11_project() -> Project {
