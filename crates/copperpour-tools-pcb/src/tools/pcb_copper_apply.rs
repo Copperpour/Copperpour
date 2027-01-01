@@ -14,6 +14,13 @@
 //! revision stale. An apply needs the revision, and may name the plan by it
 //! alone: the server keeps its last few dry runs' plans (#1018).
 //!
+//! A plan of many items can lie in a file of the project instead of in the
+//! call ([`PlanFile`]): a JSON object of the same fields, held to the same input
+//! schema and parsed by the same code. The revision covers the file, and an
+//! apply reads it again, so that what is applied is what the dry run showed and
+//! what the file still says. The answers count every item and list at most
+//! `limit` of each kind.
+//!
 //! The dry run and the apply alike then test every item against the copper that
 //! stays on the board (#1699, [`pcb_copper_check::check_planned`]): a track, arc
 //! or via that would touch a pad, via, track or arc of another net is reported,
@@ -67,22 +74,24 @@
 
 use crate::hex::encode_hex;
 use crate::mcp::error::ToolErrorKind;
+use crate::mcp::handler::schema_validation_error;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::tool;
 use crate::tools::cli;
 use crate::tools::footprint_graphics::point_schema;
 use crate::tools::pcb_board_outline::{beyond_board_limit, board_coordinate_nm, mm_text};
 use crate::tools::pcb_copper_check::{self, PlannedCheck, PlannedCopper};
-use crate::tools::pcb_routing_items::{Item, read_inside};
+use crate::tools::pcb_routing_items::{Item, Refusal, read_inside};
 use crate::tools::{
-    BoardAccess, BoardBinding, ContextInternals, ToolContext, ToolDef, get_path, invalid_arg,
-    ipc_failure_result, with_bound_board_ipc_classified,
+    BoardAccess, BoardBinding, BoundedList, ContextInternals, ToolContext, ToolDef, extension_is,
+    get_path, invalid_arg, ipc_failure_result, response_limit, with_bound_board_ipc_classified,
 };
 use anyhow::Context as _;
 use copperpour_ipc::builders::{self, nm_to_mm, pack_any};
 use copperpour_ipc::client::{IpcItemCreation, IpcOutcomeUnknown, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::{IpcEnabledLayers, IpcNet};
+use copperpour_sexp::paths::display_path;
 use copperpour_sexp::text_bounds::unescape;
 use copperpour_sexp::title_block::quote;
 use copperpour_sexp::writer::{
@@ -96,6 +105,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -119,6 +129,13 @@ const LISTED_FAULTS: usize = 20;
 
 /// How far a point of a place given in `remove` may lie from the item's own.
 const PLACE_TOLERANCE_NM: i64 = 1_000;
+
+/// The largest plan file that is read: room for tens of thousands of items.
+const PLAN_FILE_MIB: u64 = 8;
+
+/// How much of the schema's reason a fault in a plan file keeps: it can quote
+/// the whole value that has the wrong type.
+const FAULT_REASON_CHARS: usize = 300;
 
 pub(crate) fn tool() -> ToolDef {
     let mut track = serde_json::Map::new();
@@ -179,14 +196,20 @@ pub(crate) fn tool() -> ToolDef {
          item and returns the normalized plan (millimetres rounded to the nanometre, layers and \
          nets resolved, the items to remove as KiCad holds them) and a plan_revision; apply with \
          dry_run=false and that plan_revision as expected_plan_revision. The apply may omit \
-         tracks, arcs, vias and remove: it then takes the plan from that dry run, which this \
+         tracks, arcs, vias, remove and file: it then takes the plan from that dry run, which this \
          server process keeps for its last 8 dry runs, and is refused as invalid_argument before \
          anything is sent to KiCad when it does not hold it. A \
          kept plan for a different board path is refused as stale_target before contacting \
          KiCad. The plan is checked against the board again before any edit. It applies a plan of \
          plan_routed_board_import by its plan_revision the same way; that one is stale_target \
          after any change of the board, its net classes, the saved rules or text variables, and the answer \
-         counts the items without listing them. Refused before \
+         counts the items without listing them. A plan can lie in a \
+         file instead: file names a JSON object with tracks, arcs, vias and remove, no other key, \
+         in the board's directory or below. The apply reads it again: a fault in a \
+         file it names is refused as in a dry run, and any other change since the dry run is \
+         stale_target. The answers of a dry run and of any other apply count every item and list the \
+         first limit (default 50) of tracks, arcs, vias and removed; the plan and the commit take \
+         all. Refused before \
          anything is written: a net the board does not have (an empty net is refused, never bound to no \
          net), a layer that is not a copper layer of the board, a width, drill or size of zero \
          or less, a drill not smaller than its via, a via span that is not its via_type's, a \
@@ -275,6 +298,17 @@ pub(crate) fn tool() -> ToolDef {
                         "required": ["net"]
                     }
                 },
+                "file": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Path of a JSON file to take the plan from, absolute or relative to the board's directory: one object with tracks, arcs, vias and remove, each as in this call, and no other key. Not together with any of those. Once links are resolved the file must lie in the board's directory or below; at most 8 MiB"
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 50,
+                    "description": "Most items listed in each of tracks, arcs, vias and removed; the counts, the plan, its revision and the commit take every item"
+                },
                 "dry_run": {
                     "type": "boolean",
                     "default": true,
@@ -282,7 +316,7 @@ pub(crate) fn tool() -> ToolDef {
                 },
                 "expected_plan_revision": {
                     "type": "string",
-                    "description": "Required when dry_run is false: the plan_revision of a current dry run, or of plan_routed_board_import. With tracks, arcs, vias and remove omitted, as they must be for an import, the apply takes that plan from this server process"
+                    "description": "Required when dry_run is false: the plan_revision of a current dry run, or of plan_routed_board_import. With tracks, arcs, vias, remove and file omitted, as they must be for an import, the apply takes that plan from this server process"
                 },
                 "allow_copper_conflicts": {
                     "type": "boolean",
@@ -484,6 +518,8 @@ struct Request {
     /// The tracks, arcs and vias to take off the board; no UUID is given twice,
     /// and `read_removed` refuses a place that names an item already named.
     remove: Vec<Removal>,
+    /// The file the plan was read from, if it was not in the call.
+    file: Option<PlanFile>,
 }
 
 /// Why the plan cannot be applied, under the argument path that names it, as
@@ -507,8 +543,9 @@ impl Fault {
 }
 
 /// Every fault at once, so a large plan is corrected in one pass. The first
-/// one is the structured error; the message lists them all.
-fn refusal(faults: &[Fault]) -> CallToolResult {
+/// one is the structured error; the message lists them all and names the
+/// `file` they are in.
+fn refusal(faults: &[Fault], file: Option<&PlanFile>) -> CallToolResult {
     let first = &faults[0];
     let listed: Vec<String> = faults
         .iter()
@@ -530,8 +567,9 @@ fn refusal(faults: &[Fault]) -> CallToolResult {
     CallToolResult::error_kind(
         kind,
         format!(
-            "apply_copper refused the plan before writing anything ({} fault{}): {}{}. Nothing \
+            "apply_copper refused the plan{} before writing anything ({} fault{}): {}{}. Nothing \
              was written.",
+            file.map_or_else(String::new, |file| format!(" in {}", file.shown())),
             faults.len(),
             if faults.len() == 1 { "" } else { "s" },
             listed.join("; "),
@@ -958,6 +996,154 @@ fn layer_text(layer: BoardLayer) -> &'static str {
     builders::layer_name(layer).unwrap_or("an unnamed layer")
 }
 
+// ─── The plan from a file ─────────────────────────────────────────────────────
+
+/// The file a plan was read from: its path with links resolved, and the SHA-256
+/// of the bytes that were parsed.
+#[derive(Debug, Clone, PartialEq)]
+struct PlanFile {
+    path: PathBuf,
+    digest: [u8; 32],
+}
+
+impl PlanFile {
+    /// Reads the file `given`, absolute or relative to the board file's
+    /// directory, once. With the links in both paths resolved it must be a
+    /// regular file in that directory or below. `board_path` must lead to a
+    /// board file: any other path would open its own directory.
+    fn read(given: &Path, board_path: &Path) -> Refusal<(Self, Vec<u8>)> {
+        let refused = |reason: String| invalid_arg("file", reason);
+        let board = (board_path.canonicalize().ok())
+            .filter(|board| board.is_file() && extension_is(board, "kicad_pcb"))
+            .ok_or_else(|| {
+                invalid_arg(
+                    "board",
+                    format!(
+                        "{} is no board file (.kicad_pcb), and a plan file is read only from the \
+                         directory of one",
+                        display_path(board_path)
+                    ),
+                )
+            })?;
+        let directory = board.parent().unwrap_or(&board);
+        let asked = directory.join(given);
+        // Missing or unreadable, as DEV.md defines the kind.
+        let not_found = |message: String| {
+            CallToolResult::error_kind(
+                ToolErrorKind::file_not_found_with_checked(given, &asked),
+                format!("{message}. Nothing was written."),
+            )
+        };
+        let path = asked.canonicalize().map_err(|error| {
+            let shown = display_path(&asked);
+            match error.kind() {
+                ErrorKind::NotFound => not_found(format!("The plan file does not exist: {shown}")),
+                ErrorKind::PermissionDenied => {
+                    not_found(format!("{shown} cannot be read: {error}"))
+                }
+                _ => refused(format!("{shown} cannot be resolved: {error}")),
+            }
+        })?;
+        if !path.starts_with(directory) {
+            return Err(refused(format!(
+                "{} lies outside the board's directory {} once links are resolved",
+                display_path(&asked),
+                display_path(directory)
+            )));
+        }
+        let shown = display_path(&path);
+        // Asked before the file is opened: opening a pipe waits for a writer.
+        if !path.metadata().is_ok_and(|found| found.is_file()) {
+            return Err(refused(format!("{shown} is not a regular file")));
+        }
+        let limit = PLAN_FILE_MIB * 1024 * 1024;
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+            .map_err(|error| {
+                let reason = format!("{shown} cannot be read: {error}");
+                match error.kind() {
+                    ErrorKind::PermissionDenied => not_found(reason),
+                    _ => refused(reason),
+                }
+            })?;
+        if bytes.len() as u64 > limit {
+            return Err(refused(format!(
+                "{shown} is larger than {PLAN_FILE_MIB} MiB, the most a plan file may be"
+            )));
+        }
+        let digest = Sha256::digest(&bytes).into();
+        Ok((Self { path, digest }, bytes))
+    }
+
+    /// Whether the file still holds what the plan was read from.
+    fn is_unchanged(&self, board_path: &Path) -> bool {
+        Self::read(&self.path, board_path).is_ok_and(|(now, _)| now == *self)
+    }
+
+    fn shown(&self) -> String {
+        display_path(&self.path)
+    }
+}
+
+/// The request in the file `given`. Its object is refused for what the call's
+/// arguments are refused for, by the tool's input schema and then by
+/// [`parse_request`]: the schema names a key it does not know, which the parser
+/// would pass over.
+fn request_from_file(given: &Path, board_path: &Path) -> Refusal<Request> {
+    let (file, bytes) = PlanFile::read(given, board_path)?;
+    let malformed = |reason: String| {
+        crate::tools::malformed_file_refusal(&file.path, "Cannot read the plan file", reason)
+    };
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|error| malformed(format!("it is not UTF-8: {error}")))?;
+    let mut plan: Value = serde_json::from_str(text)
+        .map_err(|error| malformed(format!("it is not JSON: {error}")))?;
+    let Some(fields) = plan.as_object_mut() else {
+        return Err(malformed(
+            "it does not hold one JSON object with tracks, arcs, vias and remove".to_string(),
+        ));
+    };
+    let mut faults: Vec<Fault> = fields
+        .keys()
+        .filter(|key| !PLAN_FIELDS.contains(&key.as_str()))
+        .map(|key| {
+            Fault::new(
+                key,
+                "is no field of a plan file, which holds tracks, arcs, vias and remove",
+            )
+        })
+        .collect();
+    if faults.is_empty() {
+        fields.insert("board".to_string(), json!(display_path(board_path)));
+        let call = tool();
+        faults = call
+            .input_validator
+            .iter_errors(&plan)
+            .map(|error| {
+                let (field, mut reason) = schema_validation_error(&call.input_schema, &error);
+                if let Some((end, _)) = reason.char_indices().nth(FAULT_REASON_CHARS) {
+                    reason.truncate(end);
+                    reason.push('…');
+                }
+                Fault::new(field, reason)
+            })
+            .collect();
+    }
+    let request = if faults.is_empty() {
+        parse_request(&plan)
+    } else {
+        Err(faults)
+    };
+    match request {
+        Ok(request) => Ok(Request {
+            file: Some(file),
+            ..request
+        }),
+        Err(faults) => Err(refusal(&faults, Some(&file))),
+    }
+}
+
 // ─── The plan against the board ───────────────────────────────────────────────
 
 /// The request resolved against the board KiCad holds: each net's code read
@@ -968,6 +1154,7 @@ struct Plan {
     arcs: Vec<(ArcRequest, i32)>,
     vias: Vec<(ViaRequest, i32)>,
     removed: Vec<Removed>,
+    file: Option<PlanFile>,
 }
 
 /// An item to remove as KiCad held it when the plan was resolved.
@@ -1137,6 +1324,7 @@ fn resolve(
         arcs: Vec::with_capacity(request.arcs.len()),
         vias: Vec::with_capacity(request.vias.len()),
         removed: Vec::new(),
+        file: request.file.clone(),
     };
     for (index, track) in request.tracks.iter().enumerate() {
         if let Some(code) = line(track, format!("tracks[{index}]"), &mut faults) {
@@ -1178,8 +1366,8 @@ fn copper_layers_text(layers: &BTreeSet<i32>) -> String {
 
 /// What a dry run promises an apply: this plan, on the document KiCad named
 /// for the board, with this net table and these enabled layers. A renamed,
-/// added or removed net, a changed layer set, or an item to remove that KiCad
-/// no longer holds as it was, makes it stale.
+/// added or removed net, a changed layer set, an item to remove that KiCad no
+/// longer holds as it was, or a changed plan file makes it stale.
 fn plan_revision(
     document: &DocumentSpecifier,
     nets: &[IpcNet],
@@ -1249,6 +1437,12 @@ fn plan_revision(
     for removed in &plan.removed {
         field(&mut digest, removed.message.type_url.as_bytes());
         field(&mut digest, &removed.message.value);
+    }
+    // Two dry runs of one plan in two files are two plans to keep. A plan given
+    // in the call adds nothing.
+    if let Some(file) = &plan.file {
+        field(&mut digest, file.path.as_os_str().as_encoded_bytes());
+        field(&mut digest, &file.digest);
     }
     format!("sha256:{}", encode_hex(&digest.finalize()))
 }
@@ -1327,8 +1521,8 @@ fn saved_rules(board_path: &Path) -> String {
     json!([project, custom]).to_string()
 }
 
-/// The dry run's answer: the plan as it will be sent.
-fn plan_json(plan: &Plan, revision: &str) -> Value {
+/// The dry run's answer: the plan as it will be sent, each list cut at `limit`.
+fn plan_json(plan: &Plan, revision: &str, limit: usize) -> Value {
     let line = |track: &TrackRequest, code: i32| {
         json!({
             "start": point_json(track.start),
@@ -1344,15 +1538,9 @@ fn plan_json(plan: &Plan, revision: &str) -> Value {
         row["mid"] = point_json(arc.mid);
         row
     };
-    json!({
-        "dry_run": true,
-        "plan_revision": revision,
-        "track_count": plan.tracks.len(),
-        "arc_count": plan.arcs.len(),
-        "via_count": plan.vias.len(),
-        "tracks": plan.tracks.iter().map(|(track, code)| line(track, *code)).collect::<Vec<_>>(),
-        "arcs": plan.arcs.iter().map(arc).collect::<Vec<_>>(),
-        "vias": plan.vias.iter().map(|(via, code)| json!({
+    let tracks = plan.tracks.iter().map(|(track, code)| line(track, *code));
+    let vias = plan.vias.iter().map(|(via, code)| {
+        json!({
             "position": point_json(via.position),
             "drill": nm_to_mm(via.drill),
             "size": nm_to_mm(via.size),
@@ -1361,11 +1549,50 @@ fn plan_json(plan: &Plan, revision: &str) -> Value {
             "via_type": via_type_name(via.via_type),
             "start_layer": layer_text(via.span().0),
             "end_layer": layer_text(via.span().1),
-        })).collect::<Vec<_>>(),
-        "removed_count": plan.removed.len(),
-        "removed": removed_json(&plan.removed),
+        })
+    });
+    let mut answer = json!({
+        "dry_run": true,
+        "plan_revision": revision,
         "source": "ipc",
-    })
+    });
+    list_items(
+        &mut answer,
+        plan,
+        Some(limit),
+        [
+            tracks.collect(),
+            plan.arcs.iter().map(arc).collect(),
+            vias.collect(),
+        ],
+    );
+    answer
+}
+
+/// Counts in `answer` the new tracks, arcs and vias, as `rows`, and the items
+/// `plan` removes. Given a `limit`, lists the first that many of each, with how
+/// many it shows and whether that cuts the list short. The plan's file is named
+/// when it has one.
+fn list_items(answer: &mut Value, plan: &Plan, limit: Option<usize>, rows: [Vec<Value>; 3]) {
+    let [tracks, arcs, vias] = rows;
+    for (key, noun, rows) in [
+        ("tracks", "track", tracks),
+        ("arcs", "arc", arcs),
+        ("vias", "via", vias),
+        ("removed", "removed", removed_json(&plan.removed)),
+    ] {
+        answer[format!("{noun}_count")] = json!(rows.len());
+        let Some(limit) = limit else {
+            continue;
+        };
+        let listed = BoundedList::new(&rows, limit);
+        answer[format!("{noun}_shown")] = json!(listed.shown);
+        answer[format!("{noun}_truncated")] = json!(listed.truncated);
+        answer[key] = json!(listed.items);
+    }
+    if let Some(file) = &plan.file {
+        answer["file"] = json!(file.shown());
+    }
 }
 
 /// The removed items as the answers list them: as the read-back lists items,
@@ -1934,15 +2161,28 @@ fn no_kept_plan() -> CallToolResult {
         ToolErrorKind::InvalidArgument {
             field: "expected_plan_revision".to_string(),
             reason: format!(
-                "names no plan this server keeps: tracks, arcs, vias and remove were omitted, and \
-                 only the last {KEPT_PLANS} dry runs of this server process are kept"
+                "names no plan this server keeps: tracks, arcs, vias, remove and file were \
+                 omitted, and only the last {KEPT_PLANS} dry runs of this server process are kept"
             ),
         },
         "apply_copper has no dry-run plan with that revision: the server may have restarted, \
          the plan may have given way to newer dry runs, or the dry run went to another server \
          process. Nothing was sent to KiCad; send tracks, arcs, vias and remove with the \
-         revision, or dry-run again. For a plan of plan_routed_board_import, run that tool \
-         again.",
+         revision, or dry-run again. A plan from a file is sent as file. For one of \
+         plan_routed_board_import, run that tool again.",
+    )
+}
+
+/// `file` does not hold what the dry run whose revision is given read.
+fn changed_file(file: &PlanFile) -> CallToolResult {
+    crate::tools::stale_plan_result(
+        &file.path,
+        &format!(
+            "The plan file {} is not as the dry run read it: it changed or is gone since, or that \
+             dry run was of another plan. Nothing was sent to KiCad; run the dry run again and \
+             apply its plan_revision.",
+            file.shown()
+        ),
     )
 }
 
@@ -1997,7 +2237,7 @@ fn uncertain(
 
 /// The copper check found conflicts the caller did not allow. Nothing was
 /// sent to KiCad but reads.
-fn conflicts_refused(check: &PlannedCheck) -> CallToolResult {
+fn conflicts_refused(check: &PlannedCheck, file: Option<&PlanFile>) -> CallToolResult {
     let reasons = check.conflict_reasons();
     let more = reasons.len().saturating_sub(LISTED_FAULTS);
     let message = format!(
@@ -2019,7 +2259,7 @@ fn conflicts_refused(check: &PlannedCheck) -> CallToolResult {
             String::new()
         },
     );
-    let body = json!({
+    let mut body = json!({
         "message": message,
         "error": ToolErrorKind::PlanBlocked {
             operation: "apply_copper".to_string(),
@@ -2027,6 +2267,9 @@ fn conflicts_refused(check: &PlannedCheck) -> CallToolResult {
         },
         "copper_check": check.report(),
     });
+    if let Some(file) = file {
+        body["file"] = json!(file.shown());
+    }
     CallToolResult {
         content: vec![ToolContent::Text {
             text: body.to_string(),
@@ -2045,7 +2288,7 @@ const DRC_FINDINGS_LIMIT: usize = 50;
 /// dry run's to complete with the DRC on a copy.
 enum Live {
     Done(CallToolResult),
-    Drc(DrcCopy),
+    Drc(Box<DrcCopy>),
 }
 
 /// A dry run's answer, its plan, and KiCad's nets and text of the board.
@@ -2501,36 +2744,70 @@ async fn handle_apply_copper(args: &Value, ctx: &ToolContext) -> anyhow::Result<
              to KiCad.",
         ));
     }
+    let limit = match response_limit(args, 50) {
+        Ok(limit) => limit,
+        Err(refusal) => return Ok(refusal),
+    };
+    let file = match &args["file"] {
+        Value::Null => None,
+        Value::String(file) => Some(Path::new(file)),
+        _ => return Ok(invalid_arg("file", "must be a string")),
+    };
+    let in_call = PLAN_FIELDS.into_iter().find(|key| args.get(key).is_some());
+    if let (Some(_), Some(key)) = (file, in_call) {
+        return Ok(invalid_arg(
+            "file",
+            format!("holds the whole plan, so {key} cannot be given beside it"),
+        ));
+    }
     let kept = ctx.get_or_init_extension::<KeptPlans>();
+    let kept_plan = expected
+        .as_deref()
+        .filter(|_| !dry_run)
+        .and_then(|revision| kept.get(revision));
     let mut graded = None;
-    let (request, live_path) = match expected.as_deref() {
-        Some(revision) if !dry_run && PLAN_FIELDS.iter().all(|key| args.get(*key).is_none()) => {
-            let Some(plan) = kept.get(revision) else {
-                return Ok(no_kept_plan());
-            };
-            let live_path = crate::tools::canonical_or_raw(&board_path);
-            if plan.board_path != live_path {
-                return Ok(crate::tools::stale_plan_result(
-                    &board_path,
-                    "The kept plan belongs to a different board path. Nothing was sent to KiCad; \
-                     run the dry run, or plan_routed_board_import, for this board and apply its \
-                     plan_revision.",
-                ));
-            }
-            graded = plan.graded;
-            (plan.request, live_path)
+    let (request, live_path) = if !dry_run && file.is_none() && in_call.is_none() {
+        let Some(plan) = kept_plan else {
+            return Ok(no_kept_plan());
+        };
+        let live_path = crate::tools::canonical_or_raw(&board_path);
+        if plan.board_path != live_path {
+            return Ok(crate::tools::stale_plan_result(
+                &board_path,
+                "The kept plan belongs to a different board path. Nothing was sent to KiCad; \
+                 run the dry run, or plan_routed_board_import, for this board and apply its \
+                 plan_revision.",
+            ));
         }
-        _ => match parse_request(args) {
-            Ok(request) => {
-                let live_path = if dry_run {
-                    crate::tools::canonical_or_raw(&board_path)
-                } else {
-                    board_path.clone()
-                };
-                (request, live_path)
-            }
-            Err(faults) => return Ok(refusal(&faults)),
-        },
+        if let Some(file) = &plan.request.file
+            && !file.is_unchanged(&live_path)
+        {
+            return Ok(changed_file(file));
+        }
+        graded = plan.graded;
+        (plan.request, live_path)
+    } else {
+        let request = match file {
+            Some(file) => request_from_file(file, &board_path),
+            None => parse_request(args).map_err(|faults| refusal(&faults, None)),
+        };
+        let request = match request {
+            Ok(request) => request,
+            Err(refusal) => return Ok(refusal),
+        };
+        // Known before KiCad is asked anything when the dry run's plan is kept,
+        // and otherwise by the revision.
+        if let Some(file) = &request.file
+            && kept_plan.is_some_and(|kept| kept.request.file != request.file)
+        {
+            return Ok(changed_file(file));
+        }
+        let live_path = if dry_run {
+            crate::tools::canonical_or_raw(&board_path)
+        } else {
+            board_path.clone()
+        };
+        (request, live_path)
     };
 
     let bound_path = live_path.clone();
@@ -2546,6 +2823,7 @@ async fn handle_apply_copper(args: &Value, ctx: &ToolContext) -> anyhow::Result<
                 allow_copper_conflicts,
                 drc,
                 graded.as_deref(),
+                limit,
             )
         };
         match graded {
@@ -2560,7 +2838,7 @@ async fn handle_apply_copper(args: &Value, ctx: &ToolContext) -> anyhow::Result<
     Ok(match outcome {
         Ok(BoardBinding::Bound(Live::Done(result))) => result,
         Ok(BoardBinding::Bound(Live::Drc(copy))) => {
-            checked_on_copy(&ctx.config.kicad_cli, &bound_path, copy, skip_creepage).await?
+            checked_on_copy(&ctx.config.kicad_cli, &bound_path, *copy, skip_creepage).await?
         }
         Ok(BoardBinding::Unserved { absence, message }) => {
             crate::tools::ipc_unserved_result(absence, &message)
@@ -2600,6 +2878,7 @@ fn apply_live(
     allow_copper_conflicts: bool,
     drc: bool,
     graded: Option<&Path>,
+    limit: usize,
 ) -> anyhow::Result<Live> {
     let nets = client.get_nets_in(document.clone())?;
     let enabled = client.get_enabled_layers_in(document.clone())?;
@@ -2619,7 +2898,7 @@ fn apply_live(
                 plan.err().unwrap_or_default(),
                 removed.err().unwrap_or_default(),
             ];
-            return Ok(Live::Done(refusal(&faults.concat())));
+            return Ok(Live::Done(refusal(&faults.concat(), request.file.as_ref())));
         }
     };
     let removed_vias: Vec<_> = plan
@@ -2654,7 +2933,7 @@ fn apply_live(
             revision,
             &check,
             allow_copper_conflicts,
-            false,
+            None,
         )
         .map(Live::Done);
     }
@@ -2666,16 +2945,16 @@ fn apply_live(
     let check = check(client)?;
     if let Some(kept) = keep_in {
         kept.keep(revision.clone(), board_path, request, None);
-        let mut answer = plan_json(&plan, &revision);
+        let mut answer = plan_json(&plan, &revision, limit);
         answer["copper_check"] = check.report();
         if drc {
             let board_text = client.save_document_to_string_in(document)?;
-            return Ok(Live::Drc(DrcCopy {
+            return Ok(Live::Drc(Box::new(DrcCopy {
                 answer,
                 plan,
                 nets,
                 board_text,
-            }));
+            })));
         }
         return Ok(Live::Done(CallToolResult::json(&answer)));
     }
@@ -2687,14 +2966,14 @@ fn apply_live(
         revision,
         &check,
         allow_copper_conflicts,
-        true,
+        Some(limit),
     )
     .map(Live::Done)
 }
 
 /// The batch in one commit, read back and guarded, when the copper check finds
-/// no conflict or `allow_copper_conflicts` lets one through. The answer lists
-/// every item as read back when `list_items` is set, and counts them always.
+/// no conflict or `allow_copper_conflicts` lets one through. The answer counts
+/// every item and, given a `limit`, lists that many of each kind as read back.
 #[allow(clippy::too_many_arguments)]
 fn apply_checked(
     client: &KiCadIpcClient,
@@ -2704,10 +2983,10 @@ fn apply_checked(
     revision: String,
     check: &PlannedCheck,
     allow_copper_conflicts: bool,
-    list_items: bool,
+    limit: Option<usize>,
 ) -> anyhow::Result<CallToolResult> {
     if check.has_conflicts() && !allow_copper_conflicts {
-        return Ok(conflicts_refused(check));
+        return Ok(conflicts_refused(check, plan.file.as_ref()));
     }
 
     let requested = plan.requested();
@@ -2838,10 +3117,10 @@ fn apply_checked(
         stored
             .iter()
             .filter(|stored| stored.kind == kind)
-            .map(|stored| &stored.report)
+            .map(|stored| stored.report.clone())
             .collect::<Vec<_>>()
     };
-    let (tracks, arcs, vias) = (of(Kind::Track), of(Kind::Arc), of(Kind::Via));
+    let rows = [of(Kind::Track), of(Kind::Arc), of(Kind::Via)];
     let undoes = if plan.removed.is_empty() {
         "removes the whole batch"
     } else {
@@ -2850,22 +3129,13 @@ fn apply_checked(
     let mut answer = json!({
         "dry_run": false,
         "plan_revision": revision,
-        "track_count": tracks.len(),
-        "arc_count": arcs.len(),
-        "via_count": vias.len(),
-        "removed_count": plan.removed.len(),
         "source": "ipc_readback",
         "undo": format!(
             "One KiCad undo step ('{UNDO_DESCRIPTION}') {undoes}. The board was not saved."
         ),
         "copper_check": check.report(),
     });
-    if list_items {
-        answer["tracks"] = json!(tracks);
-        answer["arcs"] = json!(arcs);
-        answer["vias"] = json!(vias);
-        answer["removed"] = json!(removed_json(&plan.removed));
-    }
+    list_items(&mut answer, plan, limit, rows);
     if check.has_conflicts() {
         let count = check.conflict_count();
         answer["warning"] = json!(format!(
@@ -3312,7 +3582,7 @@ mod plan_tests {
             fields(&faults),
             ["tracks[0].width", "tracks[1].layer", "vias[0].drill"]
         );
-        let result = refusal(&faults);
+        let result = refusal(&faults, None);
         assert_eq!(
             crate::mcp::error::extract_error_kind(&result).as_deref(),
             Some("invalid_argument")
@@ -3386,7 +3656,7 @@ mod plan_tests {
     #[test]
     fn the_dry_run_plan_is_the_resolved_plan() {
         let plan = plan_of(&batch());
-        let answer = plan_json(&plan, "sha256:x");
+        let answer = plan_json(&plan, "sha256:x", 50);
         assert_eq!(answer["track_count"], 2);
         assert_eq!(answer["via_count"], 2);
         assert_eq!(
@@ -3630,7 +3900,7 @@ mod plan_tests {
         let request = parse_request(&json!({ "vias": [front, back] })).unwrap();
         let plan = resolve(&request, &nets(), &four_layers()).unwrap();
 
-        let answer = plan_json(&plan, "sha256:x");
+        let answer = plan_json(&plan, "sha256:x", 50);
         assert_eq!(answer["vias"][0]["via_type"], "blind");
         assert_eq!(answer["vias"][0]["start_layer"], "F.Cu");
         assert_eq!(answer["vias"][0]["end_layer"], "In1.Cu");
@@ -3870,6 +4140,29 @@ mod plan_tests {
                 &plan
             )
         );
+
+        // The plan's file, by its path and its bytes.
+        let in_file = |path: &str, byte: u8| {
+            let mut plan = plan.clone();
+            plan.file = Some(PlanFile {
+                path: path.into(),
+                digest: [byte; 32],
+            });
+            plan_revision(
+                &document("/boards/issue96.kicad_pcb"),
+                &nets(),
+                &enabled(),
+                &plan,
+            )
+        };
+        let revisions: HashSet<String> = [
+            base,
+            in_file("/boards/a.json", 1),
+            in_file("/boards/a.json", 2),
+            in_file("/boards/b.json", 1),
+        ]
+        .into();
+        assert_eq!(revisions.len(), 4);
     }
 
     /// The descriptions are as kicad-cli 10.0.9 writes them, for nets whose files spell them
@@ -4203,6 +4496,7 @@ mod served_tests {
     use copperpour_ipc::builders::{any_is, any_type_name, pack_any};
     use copperpour_ipc::client::GET_ITEMS_BY_ID_NONE_FOUND;
     use copperpour_ipc::proto::kiapi;
+    use copperpour_sexp::paths::display_path;
     use kiapi::common::commands as command;
     use kiapi::common::{ApiRequest, ApiResponse, ApiResponseStatus, ApiStatusCode};
     use prost::Message;
@@ -5199,6 +5493,19 @@ mod served_tests {
             *item = edit(routed(item)).pack();
         }
 
+        /// A context of its own, which keeps no dry run.
+        fn ctx(&self) -> crate::tools::ToolContext {
+            let address = self._server.address().to_string();
+            crate::tools::pcb_board::board_mock::ctx_talking_to(address)
+        }
+
+        /// Writes the file `name` beside the board.
+        fn write(&self, name: &str, contents: impl AsRef<[u8]>) -> std::path::PathBuf {
+            let path = self.board_path.with_file_name(name);
+            std::fs::write(&path, contents).unwrap();
+            path
+        }
+
         /// Nothing that could change the board reached KiCad.
         fn assert_untouched(&self) {
             let sent = self.sent();
@@ -5711,6 +6018,376 @@ mod served_tests {
         assert!(kicad.reports.captured().is_empty());
     }
 
+    /// The plan of a file, by its relative and its absolute path, is the plan
+    /// the same fields give in the call; both ways of applying it apply it.
+    #[tokio::test]
+    async fn a_plan_from_a_file_is_the_plan_of_the_same_arguments() {
+        let mut batch = clear_batch();
+        batch["arcs"] = json!([a1()]);
+        batch["remove"] = json!([LONE_TRACK]);
+        for by_file in [true, false] {
+            let kicad = kicad().await;
+            let (is_error, mut in_call) = kicad.call(batch.clone()).await;
+            assert!(!is_error, "{in_call}");
+            let path = kicad.write("plan.json", batch.to_string());
+            let path = path.canonicalize().unwrap();
+            let shown = json!(display_path(&path));
+            let mut revision = Value::Null;
+            for file in [json!(path), json!("plan.json")] {
+                let (is_error, mut answer) = kicad.call(json!({ "file": file })).await;
+                assert!(!is_error, "{answer}");
+                assert_eq!(answer["file"].take(), shown);
+                revision = answer["plan_revision"].take();
+                in_call["file"] = Value::Null;
+                in_call["plan_revision"] = Value::Null;
+                assert_eq!(answer, in_call);
+            }
+            let mut apply = by_revision(revision.as_str().unwrap());
+            if by_file {
+                apply["file"] = json!("plan.json");
+            }
+            let (is_error, applied) = kicad.call(apply).await;
+            assert!(!is_error, "{applied}");
+            assert_eq!(applied["file"], shown);
+            assert_eq!(applied["plan_revision"], revision);
+            assert_eq!(
+                kicad.on_board(),
+                [T1, V1, A1].map(str::to_string).into_iter().collect()
+            );
+            assert!(kicad.own(LONE_TRACK).is_none());
+        }
+    }
+
+    /// The file must lie in the board's directory once links are resolved; a
+    /// link that stays there is as good as the file.
+    #[tokio::test]
+    async fn a_plan_file_outside_the_boards_directory_is_refused() {
+        let kicad = kicad().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let outside = elsewhere.path().join("plan.json");
+        std::fs::write(&outside, clear_batch().to_string()).unwrap();
+        let name = elsewhere.path().file_name().unwrap().to_str().unwrap();
+        #[cfg_attr(not(unix), expect(unused_mut))]
+        let mut files = vec![json!(outside), json!(format!("../{name}/plan.json"))];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&outside, kicad.board_path.with_file_name("link.json")).unwrap();
+            symlink(elsewhere.path(), kicad.board_path.with_file_name("linked")).unwrap();
+            files.extend([json!("link.json"), json!("linked/plan.json")]);
+        }
+        for file in files {
+            let (is_error, answer) = kicad.call(json!({ "file": file })).await;
+            assert!(is_error, "{file}: {answer}");
+            assert_eq!(kind(&answer), "invalid_argument", "{file}: {answer}");
+            assert_eq!(answer["error"]["field"], "file");
+            let message = answer["message"].as_str().unwrap();
+            assert!(
+                message.contains("outside the board's directory"),
+                "{message}"
+            );
+        }
+        assert!(kicad.sent().is_empty(), "{:?}", kicad.sent());
+
+        #[cfg(unix)]
+        {
+            let path = kicad.write("plan.json", clear_batch().to_string());
+            let inside = kicad.board_path.with_file_name("inside.json");
+            std::os::unix::fs::symlink("plan.json", inside).unwrap();
+            let (is_error, answer) = kicad.call(json!({ "file": "inside.json" })).await;
+            assert!(!is_error, "{answer}");
+            assert_eq!(answer["file"], json!(path.canonicalize().unwrap()));
+        }
+    }
+
+    /// Only a board file has a directory to read from: another path in
+    /// `board` would open that path's directory.
+    #[tokio::test]
+    async fn a_plan_file_is_read_only_beside_a_board_file() {
+        let kicad = kicad().await;
+        let plan = kicad.write("plan.json", clear_batch().to_string());
+        let revision = kicad.plan(&json!({ "file": plan })).await;
+        kicad.board.lock().unwrap().sent.clear();
+        let beside = |name: &str| kicad.board_path.with_file_name(name);
+        std::fs::create_dir(beside("folder")).unwrap();
+        std::fs::create_dir(beside("folder.kicad_pcb")).unwrap();
+        std::fs::write(beside("notes.txt"), "").unwrap();
+        #[cfg_attr(not(unix), expect(unused_mut))]
+        let mut boards = vec![
+            beside("folder"),
+            beside("folder.kicad_pcb"),
+            beside("notes.txt"),
+            beside("absent.kicad_pcb"),
+            std::path::PathBuf::from("/"),
+        ];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("notes.txt", beside("link.kicad_pcb")).unwrap();
+            boards.push(beside("link.kicad_pcb"));
+        }
+        for board in boards {
+            let dry_run = json!({ "board": board, "file": plan });
+            let mut apply = by_revision(&revision);
+            apply["board"] = json!(board);
+            apply["file"] = json!(plan);
+            for arguments in [dry_run, apply] {
+                let (is_error, answer) = kicad.call(arguments).await;
+                assert!(is_error, "{}: {answer}", board.display());
+                assert_eq!(kind(&answer), "invalid_argument", "{answer}");
+                assert_eq!(answer["error"]["field"], "board", "{answer}");
+            }
+        }
+        assert!(kicad.sent().is_empty(), "{:?}", kicad.sent());
+    }
+
+    #[tokio::test]
+    async fn a_plan_file_that_cannot_be_read_is_refused_with_the_reason() {
+        let kicad = kicad().await;
+        std::fs::create_dir(kicad.board_path.with_file_name("folder.json")).unwrap();
+        let large = std::fs::File::create(kicad.board_path.with_file_name("large.json")).unwrap();
+        large.set_len(8 * 1024 * 1024 + 1).unwrap();
+        kicad.write("bytes.json", b"{\"tracks\": \"\xff\"}");
+        kicad.write("text.json", "tracks: []");
+        kicad.write("array.json", "[]");
+        #[cfg_attr(not(unix), expect(unused_mut))]
+        let mut files = vec![
+            ("absent.json", "file_not_found", "does not exist"),
+            ("nul\0.json", "invalid_argument", "cannot be resolved"),
+            ("folder.json", "invalid_argument", "is not a regular file"),
+            ("large.json", "invalid_argument", "larger than 8 MiB"),
+            ("bytes.json", "malformed_file", "not UTF-8"),
+            ("text.json", "malformed_file", "not JSON"),
+            ("array.json", "malformed_file", "one JSON object"),
+        ];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = kicad.write("locked.json", clear_batch().to_string());
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            // Listed but not searched, so that the test folder can be removed.
+            let closed = kicad.board_path.with_file_name("closed");
+            std::fs::create_dir(&closed).unwrap();
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o600)).unwrap();
+            if std::fs::read(&path).is_ok() {
+                eprintln!("witness unavailable: mode bits did not prevent reading");
+            } else {
+                files.push(("locked.json", "file_not_found", "cannot be read"));
+                files.push(("closed/plan.json", "file_not_found", "cannot be read"));
+            }
+        }
+        for (file, code, words) in files {
+            let (is_error, answer) = kicad.call(json!({ "file": file })).await;
+            assert!(is_error, "{file}: {answer}");
+            assert_eq!(kind(&answer), code, "{file}: {answer}");
+            if code == "invalid_argument" {
+                assert_eq!(answer["error"]["field"], "file", "{file}: {answer}");
+            }
+            let message = answer["message"].as_str().unwrap();
+            assert!(
+                message.contains(words) && message.contains(file),
+                "{message}"
+            );
+        }
+        assert!(kicad.sent().is_empty(), "{:?}", kicad.sent());
+        assert!(kicad.reports.captured().is_empty());
+    }
+
+    /// Whatever refuses it (the input schema, the parser, the board), a fault
+    /// in a file has the field and the reason it has in the call.
+    #[tokio::test]
+    async fn a_fault_in_a_plan_file_is_refused_as_in_the_call() {
+        let kicad = kicad().await;
+        let edited = |mut item: Value, key: &str, value: Value| {
+            item[key] = value;
+            item
+        };
+        let mut netless = t1();
+        netless.as_object_mut().unwrap().remove("net");
+        for plan in [
+            json!({ "tracks": [t1(), edited(t1(), "width", json!(0))] }),
+            json!({ "tracks": [edited(t1(), "layr", json!("F.Cu"))] }),
+            json!({ "vias": [edited(v1(), "via_typ", json!("blind"))] }),
+            json!({ "tracks": [netless] }),
+            json!({ "tracks": t1() }),
+            json!({ "tracks": [edited(t1(), "end", t1()["start"].clone())] }),
+            json!({ "vias": [edited(v1(), "drill", json!(0.6))] }),
+            json!({ "remove": [LONE_TRACK, LONE_TRACK] }),
+            json!({ "tracks": [] }),
+            json!({ "tracks": [edited(t1(), "net", json!("NET_X"))] }),
+            json!({ "tracks": [edited(t1(), "layer", json!("In1.Cu"))] }),
+        ] {
+            let (is_error, in_call) = kicad.call(plan.clone()).await;
+            assert!(is_error, "{plan}: {in_call}");
+            assert_eq!(kind(&in_call), "invalid_argument", "{plan}: {in_call}");
+            let path = kicad.write("plan.json", plan.to_string());
+            let (is_error, in_file) = kicad.call(json!({ "file": "plan.json" })).await;
+            assert!(is_error, "{plan}: {in_file}");
+            assert_eq!(in_file["error"], in_call["error"], "{plan}");
+            let message = in_file["message"].as_str().unwrap();
+            let shown = display_path(&path.canonicalize().unwrap());
+            assert!(message.contains(&shown), "{message}");
+        }
+
+        // The schema's reason quotes a value of the wrong type: not all of it.
+        kicad.write(
+            "plan.json",
+            json!({ "tracks": { "0": vec![t1(); 100] } }).to_string(),
+        );
+        let (_, answer) = kicad.call(json!({ "file": "plan.json" })).await;
+        assert_eq!(answer["error"]["field"], "tracks", "{answer}");
+        assert!(answer.to_string().len() < 2000, "{answer}");
+        kicad.assert_untouched();
+    }
+
+    /// A key a file may not have is refused by name, be it an argument of the
+    /// call, and so is a call that gives a file and part of a plan.
+    #[tokio::test]
+    async fn a_plan_file_holds_the_whole_plan_and_nothing_else() {
+        let kicad = kicad().await;
+        for key in ["track", "board", "file", "dry_run"] {
+            let mut plan = clear_batch();
+            plan[key] = json!(false);
+            kicad.write("plan.json", plan.to_string());
+            let (is_error, answer) = kicad.call(json!({ "file": "plan.json" })).await;
+            assert!(is_error, "{key}: {answer}");
+            assert_eq!(kind(&answer), "invalid_argument", "{key}: {answer}");
+            assert_eq!(answer["error"]["field"], key, "{answer}");
+        }
+        kicad.write("plan.json", clear_batch().to_string());
+        for key in ["tracks", "arcs", "vias", "remove"] {
+            let (is_error, answer) = kicad.call(json!({ "file": "plan.json", key: [] })).await;
+            assert!(is_error, "{key}: {answer}");
+            assert_eq!(kind(&answer), "invalid_argument", "{key}: {answer}");
+            assert_eq!(answer["error"]["field"], "file", "{answer}");
+            assert!(
+                answer["message"].as_str().unwrap().contains(key),
+                "{answer}"
+            );
+        }
+        assert!(kicad.sent().is_empty(), "{:?}", kicad.sent());
+    }
+
+    /// Changed since the dry run, if only by a space, or gone, the file stops
+    /// the apply before KiCad is asked anything, named in the call or not. A
+    /// server that no longer keeps the dry run goes by the revision.
+    #[tokio::test]
+    async fn a_plan_file_changed_since_the_dry_run_stops_the_apply() {
+        let kicad = kicad().await;
+        let (as_planned, changed) = (clear_batch().to_string(), format!("{} ", clear_batch()));
+        let path = kicad.write("plan.json", &as_planned);
+        let revision = kicad.plan(&json!({ "file": "plan.json" })).await;
+        let alone = by_revision(&revision);
+        let mut named = alone.clone();
+        named["file"] = json!("plan.json");
+        kicad.board.lock().unwrap().sent.clear();
+
+        kicad.write("plan.json", &changed);
+        for apply in [&alone, &named] {
+            let (is_error, answer) = kicad.call(apply.clone()).await;
+            assert!(is_error, "{answer}");
+            assert_eq!(kind(&answer), "stale_target", "{answer}");
+            assert_eq!(
+                answer["error"]["target"],
+                json!(path.canonicalize().unwrap())
+            );
+        }
+        std::fs::remove_file(&path).unwrap();
+        for (apply, code) in [(&alone, "stale_target"), (&named, "file_not_found")] {
+            let (is_error, answer) = kicad.call(apply.clone()).await;
+            assert!(is_error, "{answer}");
+            assert_eq!(kind(&answer), code, "{answer}");
+        }
+        assert!(kicad.sent().is_empty(), "{:?}", kicad.sent());
+
+        kicad.write("plan.json", &changed);
+        named["board"] = json!(kicad.board_path);
+        let result = super::handle_apply_copper(&named, &kicad.ctx())
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::mcp::error::extract_error_kind(&result).as_deref(),
+            Some("stale_target")
+        );
+        kicad.assert_untouched();
+
+        kicad.write("plan.json", &as_planned);
+        let (is_error, answer) = kicad.call(alone).await;
+        assert!(!is_error, "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_refusal_for_conflicts_names_the_plan_file() {
+        let kicad = kicad().await;
+        let path = kicad.write("plan.json", full_batch().to_string());
+        let (is_error, answer) = kicad.apply(&json!({ "file": "plan.json" })).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "plan_blocked", "{answer}");
+        assert_eq!(answer["copper_check"], full_batch_check(), "{answer:#}");
+        let shown = display_path(&path.canonicalize().unwrap());
+        assert_eq!(answer["file"], json!(shown));
+        kicad.assert_untouched();
+    }
+
+    /// `limit` cuts each list of the answers and nothing else: the revision,
+    /// the kept plan and the commit take every item.
+    #[tokio::test]
+    async fn limit_bounds_only_the_listed_items() {
+        let kicad = kicad().await;
+        let mut batch = clear_batch();
+        batch["arcs"] = json!([a1()]);
+        batch["remove"] = json!([LONE_TRACK, LONE_VIA]);
+        let revision = kicad.plan(&batch).await;
+        let mut many = clear_batch();
+        many["tracks"] = json!(vec![many["tracks"][0].clone(); 51]);
+        let (is_error, by_default) = kicad.call(many).await;
+        assert!(!is_error, "{by_default}");
+        assert_eq!(by_default["track_count"], 51, "{by_default}");
+        assert_eq!(by_default["track_shown"], 50, "{by_default}");
+        assert_eq!(by_default["track_truncated"], true, "{by_default}");
+        batch["limit"] = json!(0);
+        let (is_error, planned) = kicad.call(batch).await;
+        assert!(!is_error, "{planned}");
+        assert_eq!(planned["plan_revision"], json!(revision));
+        let mut apply = by_revision(&revision);
+        apply["limit"] = json!(0);
+        let (is_error, applied) = kicad.call(apply).await;
+        assert!(!is_error, "{applied}");
+        for answer in [&planned, &applied] {
+            for (key, noun, count) in [
+                ("tracks", "track", 1),
+                ("arcs", "arc", 1),
+                ("vias", "via", 1),
+                ("removed", "removed", 2),
+            ] {
+                assert_eq!(answer[format!("{noun}_count")], count, "{answer}");
+                assert_eq!(answer[format!("{noun}_shown")], 0, "{answer}");
+                assert_eq!(answer[format!("{noun}_truncated")], true, "{answer}");
+                assert_eq!(answer[key].as_array().unwrap().len(), 0, "{answer}");
+            }
+        }
+        assert_eq!(
+            kicad.on_board(),
+            [T1, V1, A1].map(str::to_string).into_iter().collect()
+        );
+        assert!(kicad.own(LONE_TRACK).is_none() && kicad.own(LONE_VIA).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_direct_call_with_a_bad_limit_is_refused() {
+        let kicad = kicad().await;
+        let mut arguments = clear_batch();
+        arguments["board"] = json!(kicad.board_path);
+        arguments["limit"] = json!(-1);
+        let result = super::handle_apply_copper(&arguments, &kicad.ctx())
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::mcp::error::extract_error_kind(&result).as_deref(),
+            Some("invalid_argument")
+        );
+        assert!(kicad.sent().is_empty(), "{:?}", kicad.sent());
+    }
+
     #[tokio::test]
     async fn a_clear_batch_is_one_commit_reported_from_the_read_back() {
         let kicad = kicad().await;
@@ -6100,6 +6777,7 @@ mod served_tests {
             ("allow_copper_conflicts", json!("yes")),
             ("drc", json!("yes")),
             ("skip_creepage", json!(1)),
+            ("file", json!(7)),
         ] {
             let mut arguments = clear_batch();
             arguments["board"] = json!("/boards/issue96.kicad_pcb");

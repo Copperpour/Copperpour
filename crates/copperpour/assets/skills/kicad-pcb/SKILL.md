@@ -346,14 +346,20 @@ In the `pcb_copper` toolset. A planned batch of straight tracks, arc tracks and 
 vias, created, and old ones removed, in one KiCad commit.
 
 ```
-apply_copper(board, tracks?: [{start, end, width, layer, net}], arcs?: [{start, mid, end, width, layer, net}], vias?: [{position, drill, size, net}], remove?: [uuid | {net, layer, start, end} | {net, position}], dry_run?, expected_plan_revision?, allow_copper_conflicts?, drc?, skip_creepage?)
+apply_copper(board, tracks?: [{start, end, width, layer, net}], arcs?: [{start, mid, end, width, layer, net}], vias?: [{position, drill, size, net}], remove?: [uuid | {net, layer, start, end} | {net, position}], file?, limit?, dry_run?, expected_plan_revision?, allow_copper_conflicts?, drc?, skip_creepage?)
 ```
 
 - Dry run first (the default), then apply with `dry_run: false` and the revision
   it returned as `expected_plan_revision`. The apply can omit `tracks`, `arcs`,
-  `vias` and `remove`: the server keeps its last 8 dry-run plans. If it does not hold
-  the plan, the apply is refused before anything is sent to KiCad; send the arrays
-  again, or for a plan of `plan_routed_board_import` run that tool again
+  `vias`, `remove` and `file`: the server keeps its last 8 dry-run plans. If it does not
+  hold the plan, the apply is refused before anything is sent to KiCad; send the arrays,
+  or `file`, again, or for a plan of `plan_routed_board_import` run that tool again
+- A large plan can go in a JSON file: `file` names one object with `tracks`, `arcs`,
+  `vias` and `remove`, in the board's directory or below, at most 8 MiB, and none of
+  those beside it. The apply reads it again: a fault in a file it names is refused as
+  in a dry run, and any other change since the dry run is `stale_target`
+- The dry run and the apply count every item and list at most `limit` (default 50) of
+  each of `tracks`, `arcs`, `vias` and `removed`; the plan and the commit take them all
 - `remove` takes unlocked tracks, arcs and vias off, in the same commit as the new
   copper, which may lie where they lay. A plan may only remove. Name each by UUID, or
   by its place: `{net, layer, start, end}` for a track or arc (either end first),

@@ -1165,12 +1165,14 @@ mod tests {
                     arcs: vec![],
                     vias: vec![],
                     remove: vec![],
+                    file: None,
                 },
                 plan: Plan {
                     tracks: vec![],
                     arcs: vec![],
                     vias: vec![],
                     removed: vec![],
+                    file: None,
                 },
                 revision: String::new(),
                 on: GradedOn {
