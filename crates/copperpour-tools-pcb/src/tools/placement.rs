@@ -57,7 +57,7 @@ mod design_blocks;
 mod design_blocks_tests;
 mod overview;
 mod plan_status;
-mod repeat_layout;
+pub(super) mod repeat_layout;
 #[cfg(test)]
 mod repeat_layout_tests;
 #[cfg(test)]

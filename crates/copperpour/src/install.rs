@@ -2979,8 +2979,11 @@ mod tests {
             registered.get("create_netclass"),
             Some(&copperpour_core::tools::BoardAccess::LivePreferredWithFallback)
         );
+        assert_eq!(
+            registered.get("copy_routing_pattern"),
+            Some(&copperpour_core::tools::BoardAccess::LivePreferredWithFallback)
+        );
         for tool_name in [
-            "copy_routing_pattern",
             "set_design_rules",
             "set_predefined_sizes",
             "assign_net_to_class",
