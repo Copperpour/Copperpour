@@ -23,6 +23,8 @@ use tracing::{debug, warn};
 mod footprint_edit;
 mod footprint_pads;
 mod teardrops;
+#[cfg(feature = "test-hooks")]
+pub mod test_hooks;
 mod text_edit;
 pub use footprint_pads::FootprintEditTargetError;
 pub use teardrops::{

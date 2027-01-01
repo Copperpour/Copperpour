@@ -1132,6 +1132,7 @@ enum SyncReplyFault {
     ItemUpdateRejected,
     CopperUpdateRejected,
     CommandRejected(&'static str),
+    /// The test also makes the `CreateItems` reply late; this drops the item.
     LateCreate,
     PostCommitWrongBoard,
     BeginWrongReplyType,
@@ -1789,10 +1790,6 @@ impl ServedSync {
                             .lock()
                             .unwrap()
                             .extend(request.items.iter().cloned());
-                    }
-                    if fault == Some(SyncReplyFault::LateCreate) {
-                        // Exercise the production receive window and late-reply recovery.
-                        std::thread::sleep(std::time::Duration::from_secs(31));
                     }
                     return Some(copperpour_ipc::builders::pack_any(
                         &kiapi::common::commands::CreateItemsResponse {

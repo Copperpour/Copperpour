@@ -23,6 +23,11 @@ prost-types.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[features]
+default = []
+# Test seams for dependents' test suites. Never enable in normal dependencies.
+test-hooks = []
+
 [build-dependencies]
 prost-build = "0.13"
 

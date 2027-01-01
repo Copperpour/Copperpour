@@ -409,6 +409,7 @@ struct Faults {
     misread: Option<Misread>,
     /// `GetItemsById` finds nothing inside the first commit.
     blind_in_commit: bool,
+    /// The reply to the first update lands after the receive timeout.
     late_update: bool,
     /// The same, on the restoring update.
     late_restore: bool,
@@ -1039,11 +1040,6 @@ fn answer(state: &mut State, command: &prost_types::Any) -> Option<prost_types::
             if state.faults.appear && first {
                 state.clone_via(TIED_VIA, 900, (0, 1_000_000));
             }
-            if (state.faults.late_update && first) || (state.faults.late_restore && !first) {
-                // The production 30 s receive window and its late-reply
-                // recovery, not an injected envelope.
-                std::thread::sleep(std::time::Duration::from_secs(31));
-            }
             pack_any(
                 &commands::UpdateItemsResponse {
                     status: ItemRequestStatus::IrsOk as i32,
@@ -1168,6 +1164,8 @@ impl Scene {
         let unreadable = state.faults.groups_unreadable;
         let busy_drop = std::cell::Cell::new(state.faults.busy_drop);
         let busy_restore = std::cell::Cell::new(state.faults.busy_restore);
+        let late_update = state.faults.late_update;
+        let late_restore = state.faults.late_restore;
         let state = std::sync::Arc::new(Mutex::new(state));
         let (held, seen) = (state.clone(), state.clone());
         let server = spawn_kicad_holding_board_with_reply_override(
@@ -1185,6 +1183,12 @@ impl Scene {
             },
             move |command| answer(&mut held.lock().unwrap(), command),
         );
+        if late_update {
+            server.make_reply_late("UpdateItems", 0);
+        }
+        if late_restore {
+            server.make_reply_late("UpdateItems", 1);
+        }
         let handler = crate::test_handler(crate::tools::ServerConfig {
             ipc_address: server.address().into(),
             eager_toolsets: true,

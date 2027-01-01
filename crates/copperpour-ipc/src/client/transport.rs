@@ -421,6 +421,12 @@ impl KiCadIpcClient {
         } else {
             recv_timeout
         };
+        #[cfg(feature = "test-hooks")]
+        let recv_timeout = if test_hooks::reply_is_late(&self.socket_path, command_kind) {
+            std::time::Duration::ZERO
+        } else {
+            recv_timeout
+        };
         #[cfg(test)]
         if let Some(resend) = self.test_timeouts.and_then(|t| t.initial_resend_time) {
             socket.set_opt::<nng::options::protocol::reqrep::ResendTime>(Some(resend))?;

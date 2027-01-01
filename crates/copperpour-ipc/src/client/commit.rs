@@ -2640,6 +2640,23 @@ mod concurrency_tests {
         assert_eq!(SAVE_DOCUMENT_RECV_TIMEOUT, Duration::from_secs(120));
     }
 
+    /// The tool crates' late-reply tests skip the wait, so the windows the
+    /// tools really get are held here.
+    #[test]
+    fn recovering_commits_get_the_documented_windows() {
+        let windows = |client: &KiCadIpcClient| {
+            let window = client.recovery.as_ref().unwrap().lock().unwrap();
+            Ok((window.receive_timeout, window.budget))
+        };
+        let documented = (Duration::from_secs(30), Duration::from_secs(30));
+        let mock = CommitMock::start();
+        let client = KiCadIpcClient::new(&mock.address);
+        let plain = client.run_commit_recovering_in(dummy_doc(), "plain", windows);
+        assert_eq!(plain.unwrap(), documented);
+        let checked = client.run_commit_recovering_checked_in(dummy_doc(), "checked", windows);
+        assert_eq!(checked.unwrap(), documented);
+    }
+
     /// Fast counterpart to `mock_server_test::a_save_waits_longer_for_its_reply_than_other_commands`:
     /// verifies that `save_board` uses `save_document_recv_timeout` (not
     /// `command_recv_timeout`) and clears NNG's `ResendTime` so a slow save is
