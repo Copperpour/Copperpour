@@ -3,6 +3,7 @@
 use super::readback::{field_placements, wants_verbose};
 use super::{component_not_found_error, malformed_schematic_error};
 use crate::mcp::protocol::CallToolResult;
+use crate::tools::sch_row_filter::listed_rows;
 use crate::tools::{ToolContext, get_path, require_array, require_str};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::schematic::{
@@ -117,9 +118,14 @@ pub(super) async fn handle_list_schematic_components(
         Err(refusal) => return Ok(refusal),
     };
 
-    let items: Vec<serde_json::Value> = sch
-        .symbols
-        .iter()
+    let symbols = match listed_rows(args, sch.symbols.iter().collect(), |sym| {
+        sym.reference().unwrap_or("?")
+    }) {
+        Ok(symbols) => symbols,
+        Err(refusal) => return Ok(refusal),
+    };
+    let items: Vec<serde_json::Value> = symbols
+        .into_iter()
         .map(|sym| {
             let (x, y) = sym.position();
             let rotation = sym.at.rotation.unwrap_or(0.0);

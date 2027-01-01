@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 use super::cli;
 use super::sch_connectivity::{net_graph_for, saved_net_labels};
+use super::sch_row_filter::{include_power_schema, listed_rows, references_schema};
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
@@ -169,11 +170,16 @@ pub fn tools() -> Vec<ToolDef> {
             "export_netlist_summary",
             "Return a human-readable JSON summary of the schematic netlist: all \
              components, their nets, pin counts. Nets come from labels and from \
-             power symbols. Does not require kicad-cli.",
+             power symbols. Does not require kicad-cli. 'include_power' and 'references' \
+             narrow 'components', together when both are given; a reference not on the \
+             sheet is refused. component_count is the number of components listed; \
+             'nets' and net_count stay the whole sheet's.",
             json!({
                 "type": "object",
                 "properties": {
-                    "schematic": { "type": "string", "description": "Path to .kicad_sch file" }
+                    "schematic": { "type": "string", "description": "Path to .kicad_sch file" },
+                    "include_power": include_power_schema(),
+                    "references": references_schema()
                 },
                 "required": ["schematic"]
             }),
@@ -825,6 +831,12 @@ async fn handle_export_netlist_summary(
     let mut net_names: Vec<String> = labels.iter().map(|l| l.net.clone()).collect();
     net_names.sort();
     net_names.dedup();
+
+    // Filtered only here, so the nets above are the whole sheet's.
+    let instances = match listed_rows(args, instances, |inst| &inst.reference) {
+        Ok(instances) => instances,
+        Err(refusal) => return Ok(refusal),
+    };
 
     // Build per-component net map
     let components: Vec<serde_json::Value> = instances
