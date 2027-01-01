@@ -7,7 +7,8 @@
 pub mod mcp;
 
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
-use crate::tools::{extension_is, get_path};
+use crate::tools::{BoundedList, extension_is, get_path, response_limit};
+use anyhow::Context;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -459,7 +460,7 @@ pub fn tools() -> Vec<copperpour_tool_api::tools::ToolDef> {
         ),
         copperpour_tool_api::tool!(
             "route_specctra_dsn",
-            "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Requires a compatible Java runtime. A missing executable or a confirmed older Java release returns plan_blocked before routing. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output. Nets that export_specctra_dsn left out of routing (its copperpour_unrouted_* classes) are added to autorouter.ignore_net_classes, before any the caller lists, and named in ignored_net_classes; a DSN that names such classes but does not parse, is not UTF-8 and declares one, or writes one outside its network classes, is refused. A Freerouting older than 2.6.0 still routes ignored classes in its fanout and optimizer, so such a DSN is refused there (plan_blocked) before a job is created.",
+            "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Requires a compatible Java runtime. A missing executable or a confirmed older Java release returns plan_blocked before routing. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output. Nets that export_specctra_dsn left out of routing (its copperpour_unrouted_* classes) are added to autorouter.ignore_net_classes, before any the caller lists, and named in ignored_net_classes; a DSN that names such classes but does not parse, is not UTF-8 and declares one, or writes one outside its network classes, is refused. A Freerouting older than 2.6.0 still routes ignored classes in its fanout and optimizer, so such a DSN is refused there (plan_blocked) before a job is created. When overall_timeout_seconds is reached (final_state OVERALL_TIMEOUT), open_nets names the nets the SES leaves open, worked out from the DSN and the SES.",
             json!({
                 "type": "object",
                 "properties": {
@@ -483,7 +484,8 @@ pub fn tools() -> Vec<copperpour_tool_api::tools::ToolDef> {
                         settings_checked is false when the settings could not be read back from Freerouting (no get_effective_settings): the routing then runs unchecked." },
                     "job_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Freerouting's own job limit. A job that reaches it ends TIMED_OUT and Freerouting refuses its output: the routing is lost. To bound the optimizer, use optimize_seconds." },
                     "optimize_seconds": { "type": "integer", "minimum": 0, "maximum": 86399, "description": "Once routing is complete and the optimizer has started (optimizer_enabled), let it run this many seconds, then keep the best board found so far and stop the job (final_state OPTIMIZATION_STOPPED). Detection reads Freerouting's log; without it the optimizer runs to its end. overall_timeout_seconds still bounds the whole call (see there); its default leaves 900 s for routing on top of optimize_seconds. At most 86399: overall_timeout_seconds is at most 86400 and must exceed it." },
-                    "overall_timeout_seconds": { "type": "integer", "minimum": 10, "maximum": 86400, "description": "Hard limit on the whole call, routing and optimizer together. At every poll while the job runs, the call takes the board Freerouting has last published. A job that ends before the limit is returned as usual; if the limit is reached first, the call returns the last board taken, written to ses_output_path, and the job is killed: success false, final_state OVERALL_TIMEOUT, since the call did not get the job's final output. That board can be older than the router's latest pass: when Freerouting restores an earlier board while routing (every fourth pass from the eighth, or on a strict_drc rejection), the published board stops advancing until that pass loop ends; and when a loop stops incomplete, Freerouting's fallback attempts (on by default; router_settings autorouter.fallback_strategies \"none\" turns them off) start again from the input, so the last board taken can be an early board of an attempt, worse than one taken before. unrouted_connections and last_activity come from Freerouting's log when the board was taken and can differ from it; poll_count is the poll that took it, elapsed_seconds the time at the limit. If no board was held at the limit, the call returns plan_blocked with no SES. Default 900, plus optimize_seconds when that is given, at most 86400. With optimize_seconds, it must exceed optimize_seconds, whether or not the optimizer runs (optimizer_enabled), since the optimizer window opens only once routing is done; a call that breaks this is refused before Java starts." }
+                    "overall_timeout_seconds": { "type": "integer", "minimum": 10, "maximum": 86400, "description": "Hard limit on the whole call, routing and optimizer together. At every poll while the job runs, the call takes the board Freerouting has last published. A job that ends before the limit is returned as usual; if the limit is reached first, the call returns the last board taken, written to ses_output_path, and the job is killed: success false, final_state OVERALL_TIMEOUT, since the call did not get the job's final output. That board can be older than the router's latest pass: when Freerouting restores an earlier board while routing (every fourth pass from the eighth, or on a strict_drc rejection), the published board stops advancing until that pass loop ends; and when a loop stops incomplete, Freerouting's fallback attempts (on by default; router_settings autorouter.fallback_strategies \"none\" turns them off) start again from the input, so the last board taken can be an early board of an attempt, worse than one taken before. unrouted_connections and last_activity come from Freerouting's log when the board was taken and can differ from it; poll_count is the poll that took it, elapsed_seconds the time at the limit. If no board was held at the limit, the call returns plan_blocked with no SES. Default 900, plus optimize_seconds when that is given, at most 86400. With optimize_seconds, it must exceed optimize_seconds, whether or not the optimizer runs (optimizer_enabled), since the optimizer window opens only once routing is done; a call that breaks this is refused before Java starts." },
+                    "limit": { "type": "integer", "minimum": 0, "description": "Most nets listed in open_nets and in its undecided (default 200, 0 for counts only). open_nets is in an OVERALL_TIMEOUT answer: count and nets are the nets whose pads and routing are still in separate parts, for export_specctra_dsn's nets_to_route; undecided lists, each with its reason, the nets the DSN and SES do not settle, such as one joined only through a copper zone, whose fill neither file has. Nets in classes left out of routing, by the export or by ignore_net_classes, are in neither. When the files cannot be compared, count is null and reason says why." }
                 },
                 "required": ["dsn_path", "ses_output_path"]
             }),
@@ -997,6 +999,53 @@ fn note_ignored_classes(body: &mut serde_json::Value, ignored_net_classes: &[Str
     }
 }
 
+/// Name in `body` the nets the board taken at the overall timeout leaves open,
+/// without those in the classes `router_settings` told Freerouting to ignore. The
+/// routing is delivered either way, so files that cannot be compared give the reason.
+fn note_open_nets(
+    body: &mut serde_json::Value,
+    dsn: &[u8],
+    ses: &Path,
+    router_settings: Option<&serde_json::Map<String, serde_json::Value>>,
+    limit: usize,
+) {
+    if body["final_state"] != mcp::OVERALL_TIMEOUT {
+        return;
+    }
+    let ignored = router_settings
+        .and_then(|settings| settings.get("autorouter")?["ignore_net_classes"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|class| class.as_str().map(str::to_string))
+        .collect::<Vec<_>>();
+    let compare = || {
+        let dsn = std::str::from_utf8(dsn).context("read the DSN")?;
+        let ses = std::fs::read_to_string(ses).context("read the SES")?;
+        crate::specctra::open_nets(dsn, &ses, &ignored)
+    };
+    let found = match compare() {
+        Ok(found) => found,
+        Err(error) => {
+            body["open_nets"] = json!({ "count": null, "reason": format!("{error:#}") });
+            return;
+        }
+    };
+    let open = BoundedList::new(&found.open, limit);
+    let undecided = BoundedList::new(&found.undecided, limit);
+    let reasons = undecided.items.iter();
+    let reasons = reasons.map(|(net, reason)| json!({ "net": net, "reason": reason }));
+    body["open_nets"] = json!({
+        "count": open.count,
+        "truncated": open.truncated,
+        "nets": open.items,
+        "undecided": {
+            "count": undecided.count,
+            "truncated": undecided.truncated,
+            "nets": reasons.collect::<Vec<_>>()
+        }
+    });
+}
+
 /// The `route_specctra_dsn` tool.
 pub async fn route_specctra_dsn(
     args: &serde_json::Value,
@@ -1030,6 +1079,10 @@ pub async fn route_specctra_dsn(
         Err(refusal) => return Ok(refusal),
     };
     let ses_output = get_path(args, "ses_output_path")?;
+    let limit = match response_limit(args, 200) {
+        Ok(limit) => limit,
+        Err(refusal) => return Ok(refusal),
+    };
     let overall_timeout_seconds = args["overall_timeout_seconds"]
         .as_u64()
         .unwrap_or_else(|| mcp::default_overall_timeout_seconds(args["optimize_seconds"].as_u64()));
@@ -1211,6 +1264,9 @@ pub async fn route_specctra_dsn(
         Ok(evidence) => {
             let mut body = route_response(&evidence, &project, &jar, &dsn, &ses_output);
             note_ignored_classes(&mut body, &ignored_net_classes);
+            let dsn = dsn_bytes.unwrap_or_default();
+            let router_settings = settings.router_settings.as_ref();
+            note_open_nets(&mut body, &dsn, &ses_output, router_settings, limit);
             Ok(CallToolResult::json(&body))
         }
         Err(error) => routing_failed(error),
@@ -2278,14 +2334,27 @@ mod freerouting_tests {
         let temp = tempfile::tempdir().unwrap();
         let jar = java_25_jar(temp.path());
         let dsn = temp.path().join("board.dsn");
-        std::fs::write(
-            &dsn,
-            include_bytes!("../../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.native-kicad-10.dsn"),
-        )
-        .unwrap();
+        // `SIG` is in a class of its own, which the call leaves out of routing.
+        let board = include_str!(
+            "../../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.native-kicad-10.dsn"
+        );
+        let quiet = r#"(class quiet SIG (circuit (use_via "Via[0-1]_600:300_um"))
+            (rule (width 200) (clearance 200))) (class kicad_default GND"#;
+        let board = board.replace("(class kicad_default GND SIG", quiet);
+        std::fs::write(&dsn, board).unwrap();
         let ses = temp.path().join("board.ses");
+        // Freerouting's session with its front tracks on the back, where no pad is.
+        let session = temp.path().join("published.ses");
+        let routed = include_str!(
+            "../../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.native-kicad-10.freerouting-2.3.0.ses"
+        );
+        std::fs::write(&session, routed.replace("(path F.Cu", "(path B.Cu")).unwrap();
         let java = temp.path().join("jdk/bin/java");
         std::fs::create_dir_all(java.parent().unwrap()).unwrap();
+        let settings_tool = json!({
+            "name": "update_job_settings",
+            "inputSchema": { "properties": { "path": { "properties": { "jobId": {} } } } }
+        });
         // The job never ends; task-local timings shorten the poll interval to
         // 10 ms and the wait to 500 ms while `overall_timeout_seconds` stays 10.
         write_executable_script(
@@ -2296,6 +2365,11 @@ mod freerouting_tests {
                  if [ \"$last\" = -version ]; then echo 'openjdk version \"25\"' >&2; exit 0; fi\n\
                  {}\n",
                 mcp::tests::running_job_server(1_000_000, 0, "0")
+                    .replace(
+                        r#"printf '(session board %s)' "$downloaded""#,
+                        &format!("cat '{}'", session.display())
+                    )
+                    .replace(r#""tools":["#, &format!(r#""tools":[{settings_tool},"#))
             ),
         );
 
@@ -2329,7 +2403,9 @@ mod freerouting_tests {
                                 "dsn_path": dsn,
                                 "ses_output_path": ses,
                                 "jar_path": jar,
-                                "overall_timeout_seconds": 10
+                                "overall_timeout_seconds": 10,
+                                "limit": 1,
+                                "router_settings": { "autorouter": { "ignore_net_classes": ["quiet"] } }
                             }
                         }
                     }))
@@ -2356,11 +2432,16 @@ mod freerouting_tests {
             "{message}"
         );
         assert!(!message.contains("incomplete"), "{message}");
-        assert!(
-            std::fs::read_to_string(&ses)
-                .unwrap()
-                .starts_with("(session board "),
+        assert_eq!(
+            std::fs::read(&ses).unwrap(),
+            std::fs::read(&session).unwrap(),
             "the last board taken is at the requested path"
+        );
+        let none = json!({ "count": 0, "truncated": false, "nets": [] });
+        assert_eq!(
+            body["open_nets"],
+            json!({ "count": 2, "truncated": true, "nets": ["GND"], "undecided": none }),
+            "{body}"
         );
         let scratch = std::fs::read_dir(temp.path())
             .unwrap()
@@ -2368,6 +2449,43 @@ mod freerouting_tests {
             .filter(|name| name.ends_with(".tmp.ses"))
             .collect::<Vec<_>>();
         assert!(scratch.is_empty(), "{scratch:?}");
+    }
+
+    /// Nets of a class the caller ignores are not listed, nets a zone fill decides
+    /// are listed apart, and a session that cannot be compared is not a complete one.
+    /// An answer that is not the timeout's says nothing of them.
+    #[test]
+    fn open_nets_names_what_the_two_files_do_not_settle() {
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/tests/fixtures");
+        let dsn = std::fs::read(fixtures.join("specctra_zones.native-kicad-10.dsn")).unwrap();
+        let ses = fixtures.join("specctra_zones.native-kicad-10.freerouting-2.3.0.ses");
+        let report = |final_state, ses: &Path, settings: serde_json::Value| {
+            let mut body = json!({ "final_state": final_state });
+            note_open_nets(&mut body, &dsn, ses, settings.as_object(), 1);
+            body["open_nets"].take()
+        };
+        assert!(report("COMPLETED", &ses, json!({})).is_null());
+
+        let body = report("OVERALL_TIMEOUT", &ses, json!({}));
+        assert_eq!(body["count"], 0, "{body}");
+        let undecided = &body["undecided"];
+        assert_eq!(undecided["count"], 2, "{body}");
+        assert_eq!(undecided["truncated"], true, "{body}");
+        assert_eq!(undecided["nets"].as_array().unwrap().len(), 1, "{body}");
+        assert_eq!(undecided["nets"][0]["net"], "GND", "{body}");
+        let reason = undecided["nets"][0]["reason"].as_str().unwrap();
+        assert!(reason.contains("refill the zones"), "{reason}");
+
+        let settings = json!({ "autorouter": { "ignore_net_classes": ["kicad_default"] } });
+        let body = report("OVERALL_TIMEOUT", &ses, settings);
+        assert_eq!(body["undecided"]["count"], 0, "{body}");
+
+        let body = report("OVERALL_TIMEOUT", &fixtures.join("missing.ses"), json!({}));
+        assert!(body["count"].is_null(), "{body}");
+        let reason = body["reason"].as_str().unwrap();
+        assert!(reason.contains("read the SES"), "{reason}");
+        assert!(body.get("nets").is_none(), "{body}");
     }
 
     #[test]
