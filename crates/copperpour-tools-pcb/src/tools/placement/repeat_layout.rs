@@ -1756,6 +1756,13 @@ async fn handle_repeat_layout(args: &Value, ctx: &ToolContext) -> anyhow::Result
                     })
                 })
                 .collect();
+            // From the read that made the copies: the check reads the board
+            // again. It gets the copies without these fields, to decode them.
+            let mut complete = copies.clone();
+            let sources = layout.routing.iter().flat_map(|target| &target.copies);
+            for ((index, _), (copy, _)) in sources.zip(&mut complete) {
+                client.keep_unread_fields_of(&planned[*index].id, copy)?;
+            }
             let ignored = removed.iter().cloned().collect();
             let contacts = match copies.is_empty() {
                 true => None,
@@ -1797,7 +1804,7 @@ async fn handle_repeat_layout(args: &Value, ctx: &ToolContext) -> anyhow::Result
                 &requests,
                 &ignored,
                 options,
-                |client| apply_live(client, &document, &layout.placements, removed, copies),
+                |client| apply_live(client, &document, &layout.placements, removed, complete),
             )
             .or_else(|error| {
                 refused_commit_result(OPERATION, "repeat layout", error).map(Checked::Refused)

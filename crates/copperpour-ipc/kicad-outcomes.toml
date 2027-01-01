@@ -204,8 +204,11 @@ names = ["InjectDrcError"]
 [[outcome]]
 is = "waiting"
 why = """
-KiCad 11's whole protocol, once 11.0.0 is out. Until then, a tool that lists the vias of an
-open board fails if one is post-machined: its size is now a message."""
+KiCad 11's whole protocol, once 11.0.0 is out. Until then, `client/unread_fields.rs`
+strips KiCad 11's message-typed `size`/`depth`/`angle` fields on decode so vias, pads,
+and `NetClassesResponse`/`NetClassForNetsResponse` padstacks read cleanly, and puts
+them back on `UpdateItems` (or refuses an update that drops the post-machining
+submessage) and into an item created from one KiCad sent."""
 names = [
     "board.types.PostMachiningProperties 2",
     "board.types.PostMachiningProperties 3",

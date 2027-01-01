@@ -97,6 +97,41 @@ async fn copies_go_into_the_open_board_in_one_commit() {
     );
 }
 
+/// #2077: a copy has the source's counterbore and countersink with their
+/// dimensions, which Copperpour cannot read from KiCad 11.
+#[tokio::test]
+async fn a_copied_post_machined_via_keeps_its_dimensions() {
+    use crate::tools::pcb_board::board_mock::{post_machined, post_machining};
+    let kicad = kicad_with_a_pattern().await;
+    kicad.edit_own_message(LONE_VIA, post_machined);
+    let machined = post_machining(&kicad.own(LONE_VIA).unwrap());
+    let arguments = pattern(json!({ "NET_C": "NET_D" }));
+    let (is_error, answer) = kicad.call_tool(TOOL, arguments).await;
+    assert!(!is_error, "{answer:#}");
+    let sent = kicad.board.lock().unwrap().created[0].items.clone();
+    assert_eq!(post_machining(&sent[1]), machined);
+}
+
+/// A field whose meaning is not known may not hold for the copy.
+#[tokio::test]
+async fn a_source_with_a_field_copperpour_does_not_know_is_refused() {
+    use crate::tools::pcb_board::board_mock::with_unknown_field;
+    for source in [LONE_TRACK, LONE_VIA] {
+        let kicad = kicad_with_a_pattern().await;
+        kicad.edit_own_message(source, with_unknown_field);
+        let arguments = pattern(json!({ "NET_C": "NET_D" }));
+        let (is_error, answer) = kicad.call_tool(TOOL, arguments).await;
+        assert!(is_error, "{answer:#}");
+        assert_eq!(kind(&answer), "plan_blocked", "{answer:#}");
+        let message = answer["message"].as_str().unwrap();
+        assert!(
+            message.contains(source) && message.contains("a copy would not have it"),
+            "{message}"
+        );
+        assert!(kicad.changes().is_empty(), "{:?}", kicad.changes());
+    }
+}
+
 #[tokio::test]
 async fn not_carried_names_a_via_only_for_a_setting_it_has() {
     let kicad = kicad_with_a_pattern().await;

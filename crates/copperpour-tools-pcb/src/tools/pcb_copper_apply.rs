@@ -1161,7 +1161,8 @@ struct Plan {
 #[derive(Debug, Clone, PartialEq)]
 struct Removed {
     held: Stored,
-    /// KiCad's own message of it, which creates it again as it was.
+    /// KiCad's own message of it, with what a newer KiCad sent that Copperpour
+    /// cannot read, which creates it again as it was.
     message: prost_types::Any,
 }
 
@@ -1241,10 +1242,11 @@ fn read_removed(
         .collect();
     let uuids: Vec<String> = named.iter().flatten().cloned().collect();
     let mut found = HashMap::new();
-    for message in client.get_items_by_id_in(document, &uuids)? {
+    for mut message in client.get_items_by_id_in(document, &uuids)? {
         if let Some(item) = Item::decode(&message)?
             && let Some(held) = stored(&item)
         {
+            client.keep_unread_fields_of(&held.kiid, &mut message)?;
             let removed = Removed { held, message };
             found.insert(removed.held.kiid.clone(), (item.is_unlocked(), removed));
         }
@@ -2104,8 +2106,12 @@ impl NotUndone {
     ) -> anyhow::Result<Self> {
         let mut missing = kiids_of(removed);
         let mut left = Vec::new();
-        for item in client.get_items_by_id_in(document, &[created, &missing].concat())? {
-            match stored_item(&item) {
+        for mut item in client.get_items_by_id_in(document, &[created, &missing].concat())? {
+            let stored = stored_item(&item);
+            if let Some(stored) = &stored {
+                client.keep_unread_fields_of(&stored.kiid, &mut item)?;
+            }
+            match stored {
                 Some(stored) if removed.iter().any(|was| was.message == item) => {
                     missing.retain(|kiid| *kiid != stored.kiid);
                 }
@@ -4717,7 +4723,8 @@ mod served_tests {
     }
 
     fn routed(item: &prost_types::Any) -> Item {
-        Item::decode(item).unwrap().expect("a track, arc or via")
+        let item = crate::tools::pcb_board::board_mock::not_post_machined(item);
+        Item::decode(&item).unwrap().expect("a track, arc or via")
     }
 
     /// A track's ends, an arc's three points or a via's position, in nm: how
@@ -5508,6 +5515,17 @@ mod served_tests {
             let mut board = self.board.lock().unwrap();
             let item = board.own.iter_mut().find(|item| kiid(item) == id).unwrap();
             *item = edit(routed(item)).pack();
+        }
+
+        /// Replaces the board's own item `id` in KiCad's encoding of it.
+        fn edit_own_message(
+            &self,
+            id: &str,
+            edit: impl FnOnce(&prost_types::Any) -> prost_types::Any,
+        ) {
+            let mut board = self.board.lock().unwrap();
+            let item = board.own.iter_mut().find(|item| kiid(item) == id).unwrap();
+            *item = edit(item);
         }
 
         /// A context of its own, which keeps no dry run.
@@ -7455,6 +7473,54 @@ mod served_tests {
             before
         );
         assert!(kicad.on_board().is_empty());
+    }
+
+    /// #2077: KiCad 11's message of a post-machined via does not decode as it
+    /// is, so the via is put back from the message before it was made to.
+    #[tokio::test]
+    async fn a_removed_post_machined_via_is_put_back_with_its_dimensions() {
+        use crate::tools::pcb_board::board_mock::{post_machined, post_machining};
+        let kicad = kicad().await;
+        kicad.edit_own_message(LONE_VIA, post_machined);
+        let machined = post_machining(&kicad.own(LONE_VIA).unwrap());
+        let mut batch = allowing(full_batch());
+        batch["remove"] = json!([LONE_VIA]);
+        let (is_error, answer) = kicad.apply(&batch).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "plan_blocked", "{answer}");
+        let created = kicad.board.lock().unwrap().created[1].items.clone();
+        assert_eq!(created.len(), 1);
+        assert_eq!(post_machining(&created[0]), machined);
+        assert_eq!(post_machining(&kicad.own(LONE_VIA).unwrap()), machined);
+    }
+
+    /// #2077: the plan revision covers the dimensions too.
+    #[tokio::test]
+    async fn a_via_post_machined_otherwise_since_the_dry_run_makes_the_plan_stale() {
+        use crate::tools::pcb_board::board_mock::post_machined;
+        let kicad = kicad().await;
+        kicad.edit_own_message(LONE_VIA, post_machined);
+        let mut batch = clear_batch();
+        batch["remove"] = json!([LONE_VIA]);
+        let revision = kicad.plan(&batch).await;
+        // The counterbore's 1.6 mm become 1.7 mm, a varint as long.
+        kicad.edit_own_message(LONE_VIA, |via| {
+            let varint = |nm: u64| {
+                let mut bytes = Vec::new();
+                prost::encoding::encode_varint(nm, &mut bytes);
+                bytes
+            };
+            let (old, new) = (varint(1_600_000), varint(1_700_000));
+            let mut via = via.clone();
+            let at = via.value.windows(old.len()).position(|held| held == old);
+            let at = at.expect("the counterbore's size");
+            via.value[at..at + old.len()].copy_from_slice(&new);
+            via
+        });
+        let (is_error, answer) = kicad.call(by_revision(&revision)).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "stale_target", "{answer}");
+        kicad.assert_untouched();
     }
 
     /// Unless a lookup finds the removed items again as they were, the outcome

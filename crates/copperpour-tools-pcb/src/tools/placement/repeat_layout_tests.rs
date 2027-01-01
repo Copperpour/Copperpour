@@ -1841,6 +1841,17 @@ impl Kicad {
         settle: impl Fn(&mut prost_types::Any) + Send + 'static,
         create: impl Fn(&prost_types::Any, &mut ItemStore) -> Option<prost_types::Any> + Send + 'static,
     ) -> Self {
+        Self::routed_and_edited(fixture, settle, create, |_| {}).await
+    }
+
+    /// As [`Self::routed`], where `edit` changes the board once the routing to
+    /// copy was read: when KiCad is asked for the items' boxes.
+    async fn routed_and_edited(
+        fixture: &str,
+        settle: impl Fn(&mut prost_types::Any) + Send + 'static,
+        create: impl Fn(&prost_types::Any, &mut ItemStore) -> Option<prost_types::Any> + Send + 'static,
+        edit: impl Fn(&mut ItemStore) + Send + 'static,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join(fixture);
         std::fs::copy(Path::new(FIXTURE_DIR).join(fixture), &board).unwrap();
@@ -1866,6 +1877,9 @@ impl Kicad {
                         _ => "EndCommit(commit)",
                     }
                     .to_string();
+                }
+                if name == "GetBoundingBox" {
+                    edit(store);
                 }
                 log.lock().unwrap().push(name);
                 if any_type_name(command) == "kiapi.common.commands.CreateItems"
@@ -2017,6 +2031,97 @@ async fn a_live_board_takes_the_routing_in_the_layouts_one_commit() {
         "{sent:?}"
     );
     assert!(sent.iter().any(|name| name == "GetItemsById"), "{sent:?}");
+}
+
+/// Edit KiCad's message of each via `store` holds.
+fn edit_vias(store: &mut ItemStore, edit: impl Fn(&prost_types::Any) -> prost_types::Any) {
+    let vias = |item: &&mut prost_types::Any| any_is(item, "kiapi.board.types.Via");
+    for via in store.items.iter_mut().filter(vias) {
+        *via = edit(via);
+    }
+}
+
+/// #2077: a copy has the source via's counterbore and countersink with their
+/// dimensions, which Copperpour cannot read from KiCad 11: those of the read it
+/// was made from, though the via is edited before the copies are checked.
+#[tokio::test]
+async fn a_copied_post_machined_via_keeps_its_dimensions() {
+    use crate::tools::pcb_board::board_mock::{not_post_machined, post_machined, post_machining};
+    use kiapi::common::commands;
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let log = created.clone();
+    // The mock's own answer decodes each via, which KiCad 11's are not for.
+    let create = move |command: &prost_types::Any, _: &mut ItemStore| {
+        let request = commands::CreateItems::decode(command.value.as_slice()).unwrap();
+        let created_items = request.items.iter().map(|item| {
+            let status = commands::ItemStatus {
+                code: commands::ItemStatusCode::IscOk as i32,
+                error_message: String::new(),
+            };
+            commands::ItemCreationResult {
+                status: Some(status),
+                item: Some(item.clone()),
+            }
+        });
+        let answer = commands::CreateItemsResponse {
+            header: None,
+            status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+            created_items: created_items.collect(),
+        };
+        log.lock().unwrap().extend(request.items);
+        Some(pack_any(
+            &answer,
+            "kiapi.common.commands.CreateItemsResponse",
+        ))
+    };
+    let kicad = Kicad::routed_and_edited(
+        ROUTED,
+        |_| {},
+        create,
+        |store| edit_vias(store, not_post_machined),
+    )
+    .await;
+    edit_vias(&mut kicad.store.lock().unwrap(), post_machined);
+    let machined = {
+        let store = kicad.store.lock().unwrap();
+        let via = |item: &&prost_types::Any| any_is(item, "kiapi.board.types.Via");
+        post_machining(store.items.iter().find(via).unwrap())
+    };
+    let (is_error, body) = call_with(
+        &kicad.handler,
+        &kicad.board,
+        json!({ "anchor_reference": "R1" }),
+    )
+    .await;
+    assert!(!is_error, "{body:#}");
+    let created = created.lock().unwrap();
+    let copies: Vec<_> = created
+        .iter()
+        .filter(|item| any_is(item, "kiapi.board.types.Via"))
+        .collect();
+    assert!(!copies.is_empty());
+    for copy in copies {
+        assert_eq!(post_machining(copy), machined);
+    }
+}
+
+/// A field whose meaning is not known may not hold for the copy, so the layout
+/// is refused, at the dry run too.
+#[tokio::test]
+async fn a_via_with_a_field_copperpour_does_not_know_is_not_copied() {
+    use crate::tools::pcb_board::board_mock::with_unknown_field;
+    for dry_run in [true, false] {
+        let kicad = Kicad::routed(ROUTED, |_| {}, as_kicad).await;
+        edit_vias(&mut kicad.store.lock().unwrap(), with_unknown_field);
+        let arguments = json!({ "anchor_reference": "R1", "dry_run": dry_run });
+        let (is_error, body) = call_with(&kicad.handler, &kicad.board, arguments).await;
+        assert!(is_error, "{body:#}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("a copy would not have it"), "{message}");
+        let sent = kicad.sent();
+        assert!(!sent.iter().any(|name| name == "BeginCommit"), "{sent:?}");
+    }
 }
 
 #[tokio::test]
