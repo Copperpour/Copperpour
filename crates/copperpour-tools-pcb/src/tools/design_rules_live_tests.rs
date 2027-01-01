@@ -970,3 +970,736 @@ async fn get_design_rules_discloses_project_lock_when_board_not_open_in_kicad() 
     assert!(detail.contains("sibling lock"), "{body:#}");
     assert!(!detail.contains("holds no unsaved state"), "{body:#}");
 }
+
+// ─── Live set_design_rules (#1896 step 3) ───────────────────────────────────
+
+fn rich_board_design_rules() -> BoardDesignRules {
+    use copperpour_ipc::proto::kiapi::board::{
+        DrcErrorType, DrcExclusion, DrcMarker, DrcSeveritySetting, PredefinedSizes,
+        PresetDiffPairDimension, PresetTrackWidth, PresetViaDimension, SolderMaskPasteDefaults,
+        TeardropDefaults, ViaProtectionDefaults,
+    };
+    let d = |value_nm| Some(Distance { value_nm });
+    BoardDesignRules {
+        constraints: Some(MinimumConstraints {
+            min_clearance: d(200_000),
+            min_groove_width: d(150_000),
+            min_connection_width: d(180_000),
+            min_track_width: d(250_000),
+            min_via_annular_width: d(120_000),
+            min_via_size: d(550_000),
+            min_through_drill: d(300_000),
+            min_microvia_size: d(400_000),
+            min_microvia_drill: d(100_000),
+            copper_edge_clearance: d(500_000),
+            hole_clearance: d(260_000),
+            hole_to_hole_min: d(270_000),
+            silk_clearance: d(190_000),
+            min_resolved_spokes: 2,
+            min_silk_text_height: d(800_000),
+            min_silk_text_thickness: d(100_000),
+        }),
+        predefined_sizes: Some(PredefinedSizes {
+            tracks: vec![PresetTrackWidth { width: d(350_000) }],
+            vias: vec![PresetViaDimension {
+                diameter: d(600_000),
+                drill: d(300_000),
+            }],
+            diff_pairs: vec![PresetDiffPairDimension {
+                width: d(200_000),
+                gap: d(150_000),
+                via_gap: d(250_000),
+            }],
+        }),
+        solder_mask_paste: Some(SolderMaskPasteDefaults {
+            mask_expansion: d(50_000),
+            mask_min_width: d(100_000),
+            mask_to_copper_clearance: d(75_000),
+            paste_margin: d(-10_000),
+            paste_margin_ratio: 0.05,
+            allow_soldermask_bridges_in_footprints: true,
+        }),
+        teardrops: Some(TeardropDefaults {
+            target_vias: true,
+            ..Default::default()
+        }),
+        via_protection: Some(ViaProtectionDefaults {
+            tent_front: true,
+            fill: true,
+            ..Default::default()
+        }),
+        severities: vec![DrcSeveritySetting {
+            rule_type: DrcErrorType::DrcetClearance as i32,
+            severity: RuleSeverity::RsWarning as i32,
+        }],
+        exclusions: vec![DrcExclusion {
+            marker: Some(DrcMarker {
+                error_type: DrcErrorType::DrcetTrackWidth as i32,
+                ..Default::default()
+            }),
+            comment: "kept exclusion".into(),
+        }],
+    }
+}
+
+struct WriteSetup {
+    _dir: tempfile::TempDir,
+    board: PathBuf,
+    project_file: PathBuf,
+    _mock: Option<MockIpcServer>,
+    state: Arc<Mutex<WriteMockState>>,
+    handler: McpHandler,
+}
+
+type RulesMutator = Box<dyn Fn(&mut BoardDesignRules) + Send>;
+
+struct WriteMockState {
+    rules: BoardDesignRules,
+    asked: Vec<String>,
+    sent_sets: Vec<kiapi::board::commands::SetBoardDesignRules>,
+    get_reply_override: Option<ApiResponse>,
+    set_reply_override: Option<ApiResponse>,
+    post_set_get_override: Option<RulesMutator>,
+    post_set_get_status: Option<ApiResponse>,
+    return_none_constraints_on_get: bool,
+    return_none_constraints_after_set: bool,
+    return_none_rules_on_set: bool,
+    /// How long KiCad takes to answer each request.
+    delay: std::time::Duration,
+}
+
+impl WriteSetup {
+    async fn new(initial: BoardDesignRules) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let board = fixture_project(dir.path());
+        let project_file = board.with_extension("kicad_pro");
+        let state = Arc::new(Mutex::new(WriteMockState {
+            rules: initial,
+            asked: Vec::new(),
+            sent_sets: Vec::new(),
+            get_reply_override: None,
+            set_reply_override: None,
+            post_set_get_override: None,
+            post_set_get_status: None,
+            return_none_constraints_on_get: false,
+            return_none_constraints_after_set: false,
+            return_none_rules_on_set: false,
+            delay: std::time::Duration::ZERO,
+        }));
+        let state_status = Arc::clone(&state);
+        let state_payload = Arc::clone(&state);
+        let mock = spawn_kicad_holding_board_with_reply_override(
+            &board,
+            Vec::new(),
+            move |command| {
+                let short = command.type_url.rsplit('.').next().unwrap_or("");
+                let delay = state_status.lock().unwrap().delay;
+                std::thread::sleep(delay);
+                let mut st = state_status.lock().unwrap();
+                match short {
+                    "GetBoardDesignRules" => {
+                        st.asked.push(short.to_string());
+                        if !st.sent_sets.is_empty()
+                            && let Some(resp) = st.post_set_get_status.clone()
+                        {
+                            return Some(resp);
+                        }
+                        st.get_reply_override.clone()
+                    }
+                    "SetBoardDesignRules" => {
+                        st.asked.push(short.to_string());
+                        if let Some(resp) = st.set_reply_override.clone() {
+                            return Some(resp);
+                        }
+                        None
+                    }
+                    _ => None,
+                }
+            },
+            move |command| {
+                use prost::Message;
+                let short = command.type_url.rsplit('.').next().unwrap_or("");
+                let mut st = state_payload.lock().unwrap();
+                match short {
+                    "GetBoardDesignRules" => {
+                        let mut rules = st.rules.clone();
+                        if st.return_none_constraints_on_get
+                            || (!st.sent_sets.is_empty() && st.return_none_constraints_after_set)
+                        {
+                            rules.constraints = None;
+                        }
+                        Some(pack_any(
+                            &kiapi::board::commands::BoardDesignRulesResponse {
+                                rules: Some(rules),
+                                ..Default::default()
+                            },
+                            "kiapi.board.commands.BoardDesignRulesResponse",
+                        ))
+                    }
+                    "SetBoardDesignRules" => {
+                        let req = kiapi::board::commands::SetBoardDesignRules::decode(
+                            command.value.as_slice(),
+                        )
+                        .unwrap();
+                        st.sent_sets.push(req.clone());
+                        if let Some(incoming) = req.rules {
+                            if let Some(c) = incoming.constraints {
+                                st.rules.constraints = Some(c);
+                            }
+                            if incoming.predefined_sizes.is_some() {
+                                st.rules.predefined_sizes = incoming.predefined_sizes;
+                            }
+                            if incoming.solder_mask_paste.is_some() {
+                                st.rules.solder_mask_paste = incoming.solder_mask_paste;
+                            }
+                            if incoming.teardrops.is_some() {
+                                st.rules.teardrops = incoming.teardrops;
+                            }
+                            if incoming.via_protection.is_some() {
+                                st.rules.via_protection = incoming.via_protection;
+                            }
+                            st.rules.severities = incoming.severities;
+                            st.rules.exclusions = incoming.exclusions;
+                        }
+                        if let Some(mutate) = st.post_set_get_override.take() {
+                            mutate(&mut st.rules);
+                        }
+                        Some(pack_any(
+                            &kiapi::board::commands::BoardDesignRulesResponse {
+                                rules: if st.return_none_rules_on_set {
+                                    None
+                                } else {
+                                    Some(st.rules.clone())
+                                },
+                                ..Default::default()
+                            },
+                            "kiapi.board.commands.BoardDesignRulesResponse",
+                        ))
+                    }
+                    _ => None,
+                }
+            },
+        );
+        let handler = crate::test_handler(ServerConfig {
+            eager_toolsets: true,
+            ipc_address: mock.address().to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        Self {
+            _dir: dir,
+            board,
+            project_file,
+            _mock: Some(mock),
+            state,
+            handler,
+        }
+    }
+
+    async fn call(&self, tool: &str, mut args: Value) -> (bool, Value) {
+        args["board"] = json!(self.board);
+        let result = served_call(&self.handler, tool, args).await;
+        (result.is_error, result_json(&result))
+    }
+}
+
+#[tokio::test]
+async fn set_design_rules_writes_live_kicad11_board_and_preserves_other_settings() {
+    let initial = rich_board_design_rules();
+    let setup = WriteSetup::new(initial.clone()).await;
+    let project_before = std::fs::read(&setup.project_file).unwrap();
+
+    let (is_error, body) = setup
+        .call(
+            "set_design_rules",
+            json!({
+                "min_clearance": 0.33,
+                "min_through_hole_diameter": 0.35,
+                "min_copper_edge_clearance": -0.01,
+                "min_text_thickness": 0.14
+            }),
+        )
+        .await;
+    assert!(!is_error, "{body:#}");
+    assert_eq!(body["success"], true);
+    assert_eq!(body["source"], "ipc");
+    assert_eq!(body["saved"], false);
+    assert_eq!(
+        body["changed"],
+        json!([
+            "min_clearance = 0.33",
+            "min_through_hole_diameter = 0.35",
+            "min_copper_edge_clearance = -0.01",
+            "min_silk_line_width = 0.14"
+        ])
+    );
+    assert_eq!(body["rules"]["min_clearance"], json!(0.33));
+    assert_eq!(body["rules"]["min_via_drill"], json!(0.35));
+    assert_eq!(body["rules"]["min_copper_edge_clearance"], json!(-0.01));
+    assert_eq!(body["rules"]["min_text_thickness"], json!(0.14));
+    assert_eq!(body["rules"]["min_trace_width"], json!(0.25));
+    assert!(
+        body["note"]
+            .as_str()
+            .unwrap()
+            .contains("board_source='saved'"),
+        "{body:#}"
+    );
+    assert_eq!(
+        std::fs::read(&setup.project_file).unwrap(),
+        project_before,
+        "live write must not touch .kicad_pro on disk"
+    );
+
+    {
+        let st = setup.state.lock().unwrap();
+        assert_eq!(
+            st.sent_sets.len(),
+            1,
+            "expected exactly one SetBoardDesignRules"
+        );
+        let sent = st.sent_sets[0].rules.as_ref().unwrap();
+        assert_eq!(sent.predefined_sizes, None);
+        assert_eq!(sent.solder_mask_paste, None);
+        assert_eq!(sent.teardrops, None);
+        assert_eq!(sent.via_protection, None);
+        assert_eq!(sent.severities, initial.severities);
+        assert_eq!(sent.exclusions, initial.exclusions);
+        // Mock's held non-constraint settings remain untouched after the write.
+        assert_eq!(st.rules.predefined_sizes, initial.predefined_sizes);
+        assert_eq!(st.rules.solder_mask_paste, initial.solder_mask_paste);
+        assert_eq!(st.rules.teardrops, initial.teardrops);
+        assert_eq!(st.rules.via_protection, initial.via_protection);
+        assert_eq!(st.rules.severities, initial.severities);
+        assert_eq!(st.rules.exclusions, initial.exclusions);
+        let sent_c = sent.constraints.unwrap();
+        let orig_c = initial.constraints.unwrap();
+        // Unrequested MinimumConstraints fields (including the 6 not exposed by tool) stay intact.
+        assert_eq!(sent_c.min_groove_width, orig_c.min_groove_width);
+        assert_eq!(sent_c.min_connection_width, orig_c.min_connection_width);
+        assert_eq!(sent_c.min_track_width, orig_c.min_track_width);
+        assert_eq!(sent_c.min_via_annular_width, orig_c.min_via_annular_width);
+        assert_eq!(sent_c.min_via_size, orig_c.min_via_size);
+        assert_eq!(sent_c.min_microvia_size, orig_c.min_microvia_size);
+        assert_eq!(sent_c.min_microvia_drill, orig_c.min_microvia_drill);
+        assert_eq!(sent_c.hole_clearance, orig_c.hole_clearance);
+        assert_eq!(sent_c.hole_to_hole_min, orig_c.hole_to_hole_min);
+        assert_eq!(sent_c.silk_clearance, orig_c.silk_clearance);
+        assert_eq!(sent_c.min_resolved_spokes, orig_c.min_resolved_spokes);
+        assert_eq!(sent_c.min_silk_text_height, orig_c.min_silk_text_height);
+    }
+
+    let (is_error, live_read) = setup
+        .call("get_design_rules", json!({ "board_source": "live" }))
+        .await;
+    assert!(!is_error, "{live_read:#}");
+    assert_eq!(live_read["sources"]["rules"], "ipc");
+    assert_eq!(live_read["rules"]["min_clearance"], json!(0.33));
+    assert_eq!(live_read["rules"]["min_via_drill"], json!(0.35));
+    assert_eq!(
+        live_read["rules"]["min_copper_edge_clearance"],
+        json!(-0.01)
+    );
+    assert_eq!(live_read["rules"]["min_text_thickness"], json!(0.14));
+}
+
+#[tokio::test]
+async fn set_design_rules_live_noop_skips_set_command() {
+    let setup = WriteSetup::new(rich_board_design_rules()).await;
+    let project_before = std::fs::read(&setup.project_file).unwrap();
+
+    // Matching requested values in nm.
+    let (is_error, body) = setup
+        .call(
+            "set_design_rules",
+            json!({ "min_clearance": 0.2, "min_text_thickness": 0.1 }),
+        )
+        .await;
+    assert!(!is_error, "{body:#}");
+    assert_eq!(body["success"], true);
+    assert_eq!(body["source"], "ipc");
+    assert_eq!(body["saved"], false);
+    assert_eq!(body["changed"], json!([]));
+    assert!(
+        body["note"].as_str().unwrap().contains("nothing was sent"),
+        "{body:#}"
+    );
+    assert_eq!(setup.state.lock().unwrap().sent_sets.len(), 0);
+    assert_eq!(std::fs::read(&setup.project_file).unwrap(), project_before);
+
+    // No rule arguments at all.
+    let (is_error, body) = setup.call("set_design_rules", json!({})).await;
+    assert!(!is_error, "{body:#}");
+    assert_eq!(body["changed"], json!([]));
+    assert_eq!(setup.state.lock().unwrap().sent_sets.len(), 0);
+}
+
+#[tokio::test]
+async fn set_design_rules_refuses_kicad10_open_board_with_conflict() {
+    for (label, code, on_set) in [
+        ("get_unhandled", ApiStatusCode::AsUnhandled, false),
+        ("get_unimplemented", ApiStatusCode::AsUnimplemented, false),
+        ("set_unhandled", ApiStatusCode::AsUnhandled, true),
+        ("set_unimplemented", ApiStatusCode::AsUnimplemented, true),
+    ] {
+        let setup = WriteSetup::new(rich_board_design_rules()).await;
+        let project_before = std::fs::read(&setup.project_file).unwrap();
+        {
+            let mut st = setup.state.lock().unwrap();
+            if on_set {
+                st.set_reply_override = Some(status_reply(code, "unsupported"));
+            } else {
+                st.get_reply_override = Some(status_reply(code, "unsupported"));
+            }
+        }
+        let (is_error, body) = setup
+            .call("set_design_rules", json!({ "min_clearance": 0.33 }))
+            .await;
+        assert!(is_error, "{label}: {body:#}");
+        assert_eq!(body["error"]["kind"], "conflict", "{label}: {body:#}");
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            message.contains("currently holds this board open") && message.contains("KiCad 11"),
+            "{label}: {body:#}"
+        );
+        assert_eq!(
+            std::fs::read(&setup.project_file).unwrap(),
+            project_before,
+            "{label}: must not touch .kicad_pro"
+        );
+    }
+}
+
+#[tokio::test]
+async fn set_design_rules_live_refuses_missing_constraints_and_kicad_bad_request() {
+    // Missing constraints in GetBoardDesignRules -> handler_error, Set never sent.
+    let missing = WriteSetup::new(rich_board_design_rules()).await;
+    let project_before = std::fs::read(&missing.project_file).unwrap();
+    missing.state.lock().unwrap().return_none_constraints_on_get = true;
+    let (is_error, body) = missing
+        .call("set_design_rules", json!({ "min_clearance": 0.33 }))
+        .await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "handler_error", "{body:#}");
+    assert!(
+        body["message"].as_str().unwrap().contains("no constraints"),
+        "{body:#}"
+    );
+    assert_eq!(missing.state.lock().unwrap().sent_sets.len(), 0);
+    assert_eq!(
+        std::fs::read(&missing.project_file).unwrap(),
+        project_before
+    );
+
+    // AS_BAD_REQUEST from SetBoardDesignRules -> plan_blocked.
+    let bad = WriteSetup::new(rich_board_design_rules()).await;
+    let project_before = std::fs::read(&bad.project_file).unwrap();
+    bad.state.lock().unwrap().set_reply_override = Some(status_reply(
+        ApiStatusCode::AsBadRequest,
+        "Invalid board design rules: min_clearance: invalid",
+    ));
+    let (is_error, body) = bad
+        .call("set_design_rules", json!({ "min_clearance": 0.33 }))
+        .await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid board design rules"),
+        "{body:#}"
+    );
+    assert_eq!(std::fs::read(&bad.project_file).unwrap(), project_before);
+
+    // AS_BUSY from SetBoardDesignRules -> plan_blocked (unready with recovery).
+    let busy = WriteSetup::new(rich_board_design_rules()).await;
+    let project_before = std::fs::read(&busy.project_file).unwrap();
+    busy.state.lock().unwrap().set_reply_override =
+        Some(status_reply(ApiStatusCode::AsBusy, "editor is busy"));
+    let (is_error, body) = busy
+        .call("set_design_rules", json!({ "min_clearance": 0.33 }))
+        .await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
+    assert!(body["recovery"].is_object(), "{body:#}");
+    assert_eq!(std::fs::read(&busy.project_file).unwrap(), project_before);
+}
+
+/// Slow answers make the requests of two unserialized calls alternate, so both
+/// would read the old rules and the later write would undo the earlier one.
+#[tokio::test]
+async fn two_overlapping_live_set_design_rules_calls_keep_both_changes() {
+    let setup = WriteSetup::new(rich_board_design_rules()).await;
+    setup.state.lock().unwrap().delay = std::time::Duration::from_millis(50);
+    let (clearance, width) = tokio::join!(
+        setup.call("set_design_rules", json!({ "min_clearance": 0.33 })),
+        setup.call("set_design_rules", json!({ "min_trace_width": 0.35 })),
+    );
+    assert!(!clearance.0, "{:#}", clearance.1);
+    assert!(!width.0, "{:#}", width.1);
+    let st = setup.state.lock().unwrap();
+    assert_eq!(st.sent_sets.len(), 2);
+    let held = st.rules.constraints.unwrap();
+    let nm = |distance: Option<Distance>| distance.unwrap().value_nm;
+    assert_eq!(nm(held.min_clearance), 330_000);
+    assert_eq!(nm(held.min_track_width), 350_000);
+}
+
+fn says_kicad_accepted(body: &Value) -> bool {
+    let message = body["message"].as_str().unwrap();
+    let accepted = message.contains("KiCad accepted");
+    assert_ne!(
+        accepted,
+        message.contains("may or may not have been applied"),
+        "{body:#}"
+    );
+    accepted
+}
+
+/// KiCad 11.0.0-rc1 sends `via_stitch_overlap` as `DRCET_UNKNOWN` and, once the
+/// rules are written, checks it as `error`.
+#[tokio::test]
+async fn set_design_rules_live_reports_the_severity_kicad_cannot_name() {
+    use copperpour_ipc::proto::kiapi::board::{DrcErrorType, DrcSeveritySetting};
+    let setting = |rule_type, severity: RuleSeverity| DrcSeveritySetting {
+        rule_type,
+        severity: severity as i32,
+    };
+    let unknown = DrcErrorType::DrcetUnknown as i32;
+    for (label, setting, lost) in [
+        ("ignore", setting(unknown, RuleSeverity::RsIgnore), true),
+        ("warning", setting(unknown, RuleSeverity::RsWarning), true),
+        ("error", setting(unknown, RuleSeverity::RsError), false),
+        // A check named only by a later KiCad keeps its number in the echo.
+        ("later", setting(7777, RuleSeverity::RsIgnore), false),
+    ] {
+        let mut rules = rich_board_design_rules();
+        rules.severities.push(setting);
+        let setup = WriteSetup::new(rules.clone()).await;
+
+        let (is_error, body) = setup
+            .call("set_design_rules", json!({ "min_clearance": 0.2 }))
+            .await;
+        assert!(!is_error, "{label}: {body:#}");
+        assert_eq!(body["changed"], json!([]), "{label}");
+        assert!(body.get("warnings").is_none(), "{label}: {body:#}");
+
+        let (is_error, body) = setup
+            .call("set_design_rules", json!({ "min_clearance": 0.33 }))
+            .await;
+        assert!(!is_error, "{label}: {body:#}");
+        assert_eq!(body["changed"], json!(["min_clearance = 0.33"]), "{label}");
+        if lost {
+            let warnings = body["warnings"].as_array().unwrap();
+            assert_eq!(warnings.len(), 1, "{label}: {body:#}");
+            let warning = warnings[0].as_str().unwrap();
+            assert!(warning.contains("via_stitch_overlap"), "{label}: {warning}");
+        } else {
+            assert!(body.get("warnings").is_none(), "{label}: {body:#}");
+        }
+        let sent = setup.state.lock().unwrap().sent_sets[0].clone();
+        assert_eq!(sent.rules.unwrap().severities, rules.severities, "{label}");
+
+        // The loss is named as well when the write may have been applied.
+        let setup = WriteSetup::new(rules).await;
+        setup.state.lock().unwrap().set_reply_override =
+            Some(status_reply(ApiStatusCode::AsTimeout, "timed out"));
+        let (is_error, body) = setup
+            .call("set_design_rules", json!({ "min_clearance": 0.33 }))
+            .await;
+        assert!(is_error, "{label}: {body:#}");
+        let message = body["message"].as_str().unwrap();
+        assert_eq!(message.contains("via_stitch_overlap"), lost, "{label}");
+    }
+}
+
+#[tokio::test]
+async fn set_design_rules_live_returns_uncertain_on_stale_or_failed_readback() {
+    // First requested rule reads back stale.
+    let stale_first = WriteSetup::new(rich_board_design_rules()).await;
+    stale_first.state.lock().unwrap().post_set_get_override = Some(Box::new(|rules| {
+        rules.constraints.as_mut().unwrap().min_clearance = Some(Distance { value_nm: 200_000 });
+    }));
+    let (is_error, body) = stale_first
+        .call(
+            "set_design_rules",
+            json!({ "min_clearance": 0.33, "min_trace_width": 0.3 }),
+        )
+        .await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body:#}"
+    );
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("min_clearance"),
+        "{body:#}"
+    );
+    assert!(says_kicad_accepted(&body), "{body:#}");
+
+    // Last requested rule reads back stale.
+    let stale_last = WriteSetup::new(rich_board_design_rules()).await;
+    stale_last.state.lock().unwrap().post_set_get_override = Some(Box::new(|rules| {
+        rules.constraints.as_mut().unwrap().min_silk_text_thickness =
+            Some(Distance { value_nm: 100_000 });
+    }));
+    let (is_error, body) = stale_last
+        .call(
+            "set_design_rules",
+            json!({ "min_clearance": 0.33, "min_text_thickness": 0.14 }),
+        )
+        .await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body:#}"
+    );
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("min_silk_line_width"),
+        "{body:#}"
+    );
+
+    // Readback returns no constraints -> mutation_outcome_uncertain.
+    let empty_after = WriteSetup::new(rich_board_design_rules()).await;
+    empty_after
+        .state
+        .lock()
+        .unwrap()
+        .return_none_constraints_after_set = true;
+    let (is_error, body) = empty_after
+        .call("set_design_rules", json!({ "min_clearance": 0.33 }))
+        .await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body:#}"
+    );
+    assert!(says_kicad_accepted(&body), "{body:#}");
+
+    // Readback fails with IPC status error -> mutation_outcome_uncertain.
+    let fail_after = WriteSetup::new(rich_board_design_rules()).await;
+    fail_after.state.lock().unwrap().post_set_get_status =
+        Some(status_reply(ApiStatusCode::AsBusy, "busy on readback"));
+    let (is_error, body) = fail_after
+        .call("set_design_rules", json!({ "min_clearance": 0.33 }))
+        .await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body:#}"
+    );
+    assert!(says_kicad_accepted(&body), "{body:#}");
+
+    // SetBoardDesignRules returning AS_OK with rules: None -> mutation_outcome_uncertain.
+    let empty_set_reply = WriteSetup::new(rich_board_design_rules()).await;
+    empty_set_reply
+        .state
+        .lock()
+        .unwrap()
+        .return_none_rules_on_set = true;
+    let (is_error, body) = empty_set_reply
+        .call("set_design_rules", json!({ "min_clearance": 0.33 }))
+        .await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body:#}"
+    );
+    assert!(!says_kicad_accepted(&body), "{body:#}");
+
+    // SetBoardDesignRules returning AS_TIMEOUT -> mutation_outcome_uncertain.
+    let timeout_set = WriteSetup::new(rich_board_design_rules()).await;
+    timeout_set.state.lock().unwrap().set_reply_override =
+        Some(status_reply(ApiStatusCode::AsTimeout, "timed out"));
+    let (is_error, body) = timeout_set
+        .call("set_design_rules", json!({ "min_clearance": 0.33 }))
+        .await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body:#}"
+    );
+    assert!(!says_kicad_accepted(&body), "{body:#}");
+}
+
+#[tokio::test]
+async fn set_design_rules_closed_board_and_no_pcb_editor_fallback() {
+    // Unreachable IPC -> edits .kicad_pro with source="file", saved=true.
+    let dir = tempfile::tempdir().unwrap();
+    let board = fixture_project(dir.path());
+    let offline = crate::test_handler(ServerConfig {
+        eager_toolsets: true,
+        ipc_address: "ipc:///nonexistent/copperpour-test.sock".into(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let result = served_call(
+        &offline,
+        "set_design_rules",
+        json!({ "board": board, "min_clearance": 0.33 }),
+    )
+    .await;
+    let body = result_json(&result);
+    assert!(!result.is_error, "{body:#}");
+    assert_eq!(body["source"], "file");
+    assert_eq!(body["saved"], true);
+    assert_eq!(body["fallback_reason"]["kind"], "transport_unreachable");
+
+    // Project manager with no PCB editor -> edits .kicad_pro with board_not_open.
+    let dir2 = tempfile::tempdir().unwrap();
+    let board2 = fixture_project(dir2.path());
+    let manager = MockIpcServer::spawn("no-pcb-editor-manager", |request| {
+        let short = request
+            .message
+            .as_ref()
+            .and_then(|m| m.type_url.rsplit('.').next())
+            .unwrap_or("");
+        match short {
+            "Ping" => status_reply(ApiStatusCode::AsOk, ""),
+            "GetOpenDocuments" => status_reply(ApiStatusCode::AsUnhandled, "no pcb editor"),
+            _ => status_reply(ApiStatusCode::AsUnhandled, "unsupported"),
+        }
+    });
+    let handler = crate::test_handler(ServerConfig {
+        eager_toolsets: true,
+        ipc_address: manager.address().to_owned(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let result = served_call(
+        &handler,
+        "set_design_rules",
+        json!({ "board": board2, "min_clearance": 0.33 }),
+    )
+    .await;
+    let body = result_json(&result);
+    assert!(!result.is_error, "{body:#}");
+    assert_eq!(body["source"], "file");
+    assert_eq!(body["saved"], true);
+    assert_eq!(body["fallback_reason"]["kind"], "board_not_open");
+
+    // Previously observed live, then lost -> refuses with unsafe_file_fallback.
+    let mut setup = WriteSetup::new(rich_board_design_rules()).await;
+    let (is_error, body) = setup
+        .call("get_design_rules", json!({ "board_source": "live" }))
+        .await;
+    assert!(!is_error, "{body:#}");
+    let project_before = std::fs::read(&setup.project_file).unwrap();
+    setup._mock.take();
+    let (is_error, lost) = setup
+        .call("set_design_rules", json!({ "min_clearance": 0.33 }))
+        .await;
+    assert!(is_error, "{lost:#}");
+    assert_eq!(lost["error"]["kind"], "unsafe_file_fallback", "{lost:#}");
+    assert_eq!(std::fs::read(&setup.project_file).unwrap(), project_before);
+}

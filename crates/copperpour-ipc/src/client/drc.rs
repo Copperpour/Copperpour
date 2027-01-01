@@ -174,6 +174,36 @@ impl KiCadIpcClient {
             .context("KiCad's GetBoardDesignRules reply holds no rules")
     }
 
+    /// Update the design rules of the board KiCad holds, returning the rules
+    /// KiCad reports back.
+    ///
+    /// `SetBoardDesignRules` leaves optional sub-messages (`constraints`,
+    /// `predefined_sizes`, `solder_mask_paste`, `teardrops`, `via_protection`)
+    /// untouched when `None`, but always clears and replaces `severities` and
+    /// `exclusions` (`11.0.0-rc1`, `API_HANDLER_PCB::handleSetBoardDesignRules`).
+    /// Echo both repeated fields from [`Self::get_board_design_rules_in`] to
+    /// preserve them. A severity sent as `DRCET_UNKNOWN` is lost even so: KiCad
+    /// files it under code 0, and the check it came from (`via_stitch_overlap`
+    /// in `11.0.0-rc1`) goes back to `error`.
+    pub fn set_board_design_rules_in(
+        &self,
+        board: DocumentSpecifier,
+        rules: kiapi::board::BoardDesignRules,
+    ) -> Result<kiapi::board::BoardDesignRules> {
+        let response = self.send_command(
+            &kiapi::board::commands::SetBoardDesignRules {
+                board: Some(board),
+                rules: Some(rules),
+            },
+            "kiapi.board.commands.SetBoardDesignRules",
+        )?;
+        let response: kiapi::board::commands::BoardDesignRulesResponse =
+            unpack_required(response, "SetBoardDesignRules")?;
+        response
+            .rules
+            .context("KiCad's SetBoardDesignRules reply holds no rules")
+    }
+
     /// The custom design rules KiCad parses for `board`.
     pub fn get_custom_design_rules_in(
         &self,

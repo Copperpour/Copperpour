@@ -2983,8 +2983,14 @@ mod tests {
             registered.get("copy_routing_pattern"),
             Some(&copperpour_core::tools::BoardAccess::LivePreferredWithFallback)
         );
+        // set_design_rules updates live KiCad 11 boards over IPC, with the
+        // project-file write as its guarded fallback (and refuses KiCad 10
+        // open boards with conflict).
+        assert_eq!(
+            registered.get("set_design_rules"),
+            Some(&copperpour_core::tools::BoardAccess::LivePreferredWithFallback)
+        );
         for tool_name in [
-            "set_design_rules",
             "set_predefined_sizes",
             "assign_net_to_class",
             "delete_netclass",

@@ -238,11 +238,24 @@ pub(super) fn design_rule_tools() -> Vec<ToolDef> {
             "set_design_rules",
             "Set board-level design rules (clearance, trace width, minimum drill size, \
              via size, via annular width, hole clearance, copper-to-edge clearance, silkscreen \
-             text minima) in the sibling KiCAD project file. Setting min_text_thickness in a section without meta records \
-             meta.version 2 (reported in changed as meta.version = 2) even when the value is \
-             already there, so KiCad 11 migrates it. Refuses while KiCad holds the board or \
-             the project (its ~<project>.kicad_pro.lck), because pcbnew and Eeschema rewrite \
-             the project file from their own copy when they save.",
+             text minima). When the exact board is open in KiCad 11, updates the live board's \
+             design rules over IPC (source 'ipc', saved false; the PCB Editor writes them to the \
+             project file when it saves the board, but kicad-cli api-server 11.0.0-rc1 does \
+             not, so check with get_design_rules(board_source='saved') after saving), \
+             preserving unrequested constraints, predefined sizes, solder mask/paste \
+             defaults, teardrops, via protection, DRC exclusions, and DRC severities, except \
+             that a check KiCad's API has no name for (via_stitch_overlap in 11.0.0-rc1) goes \
+             back to error, which warnings reports. While \
+             KiCad 10 holds the board open, refuses with conflict (never writing the project \
+             file, which KiCad would overwrite on save). When no live KiCad holds the board \
+             (and it was not previously observed live, or KiCad closed it cleanly since), \
+             writes the sibling KiCAD project file \
+             (source 'file', saved true, fallback_reason); setting min_text_thickness in a \
+             section without meta records meta.version 2 (reported in changed as \
+             meta.version = 2) even when the value is already there, so KiCad 11 migrates \
+             it. On the file path, refuses while KiCad holds the project \
+             (its ~<project>.kicad_pro.lck), because pcbnew and Eeschema rewrite the project \
+             file from their own copy when they save.",
             json!({
                 "type": "object",
                 "properties": {
@@ -263,7 +276,7 @@ pub(super) fn design_rule_tools() -> Vec<ToolDef> {
             }),
             |args, ctx| async move { handle_set_design_rules(args, ctx).await }
         )
-        .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly),
+        .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
         tool!(
             "get_design_rules",
             "Return the current board-level design rule constraints. 'board_source' selects \
@@ -460,6 +473,109 @@ impl DesignRule {
             self.key
         }
     }
+
+    /// The key name reported in `changed` for live KiCad 11 updates.
+    fn live_key(&self) -> &'static str {
+        if self.key == "min_text_thickness" {
+            "min_silk_line_width"
+        } else {
+            self.key
+        }
+    }
+}
+
+fn constraint_slot<'a>(
+    constraints: &'a mut copperpour_ipc::proto::kiapi::board::MinimumConstraints,
+    rule: &DesignRule,
+) -> &'a mut Option<copperpour_ipc::proto::kiapi::common::types::Distance> {
+    match rule.arg {
+        "min_clearance" => &mut constraints.min_clearance,
+        "min_trace_width" => &mut constraints.min_track_width,
+        "min_via_drill" => &mut constraints.min_through_drill,
+        "min_via_size" => &mut constraints.min_via_size,
+        "min_hole_to_hole" => &mut constraints.hole_to_hole_min,
+        "min_via_annular_width" => &mut constraints.min_via_annular_width,
+        "min_hole_clearance" => &mut constraints.hole_clearance,
+        "min_copper_edge_clearance" => &mut constraints.copper_edge_clearance,
+        "min_text_height" => &mut constraints.min_silk_text_height,
+        "min_text_thickness" => &mut constraints.min_silk_text_thickness,
+        other => unreachable!("unmapped design rule '{other}'"),
+    }
+}
+
+fn constraint_nm(
+    constraints: &copperpour_ipc::proto::kiapi::board::MinimumConstraints,
+    rule: &DesignRule,
+) -> Option<i64> {
+    match rule.arg {
+        "min_clearance" => constraints.min_clearance.as_ref(),
+        "min_trace_width" => constraints.min_track_width.as_ref(),
+        "min_via_drill" => constraints.min_through_drill.as_ref(),
+        "min_via_size" => constraints.min_via_size.as_ref(),
+        "min_hole_to_hole" => constraints.hole_to_hole_min.as_ref(),
+        "min_via_annular_width" => constraints.min_via_annular_width.as_ref(),
+        "min_hole_clearance" => constraints.hole_clearance.as_ref(),
+        "min_copper_edge_clearance" => constraints.copper_edge_clearance.as_ref(),
+        "min_text_height" => constraints.min_silk_text_height.as_ref(),
+        "min_text_thickness" => constraints.min_silk_text_thickness.as_ref(),
+        other => unreachable!("unmapped design rule '{other}'"),
+    }
+    .map(|distance| distance.value_nm)
+}
+
+/// The requested live rules that `constraints` does not hold at the requested
+/// value in nanometres.
+fn live_rules_not_holding(
+    constraints: &copperpour_ipc::proto::kiapi::board::MinimumConstraints,
+    requested: &[(&DesignRule, f64)],
+) -> Vec<&'static str> {
+    use copperpour_ipc::builders::mm_to_nm;
+    requested
+        .iter()
+        .filter(|(rule, value)| constraint_nm(constraints, rule) != Some(mm_to_nm(*value)))
+        .map(|(rule, _)| rule.live_key())
+        .collect()
+}
+
+enum SetDesignRulesIpcOutcome {
+    Applied {
+        changed: Vec<String>,
+        constraints: Box<copperpour_ipc::proto::kiapi::board::MinimumConstraints>,
+        written: bool,
+        severity_loss: Option<String>,
+    },
+    Unsupported,
+    Malformed(&'static str),
+    RejectedByKiCad(String),
+    Uncertain {
+        /// Whether KiCad answered `SetBoardDesignRules` with the new rules.
+        accepted: bool,
+        reason: String,
+        severity_loss: Option<String>,
+    },
+}
+
+/// What `SetBoardDesignRules` does to the severity of a check KiCad's API has
+/// no name for. KiCad sends it as `DRCET_UNKNOWN`, files the echo under code 0
+/// and then uses `error` for the check, so only `error` survives. The readback
+/// gives the code 0 entry, which looks like the old one.
+fn unnamed_severity_loss(
+    severities: &[copperpour_ipc::proto::kiapi::board::DrcSeveritySetting],
+) -> Option<String> {
+    use copperpour_ipc::proto::kiapi::{board::DrcErrorType, common::types::RuleSeverity};
+    severities
+        .iter()
+        .any(|setting| {
+            setting.rule_type == DrcErrorType::DrcetUnknown as i32
+                && setting.severity != RuleSeverity::RsError as i32
+        })
+        .then(|| {
+            "KiCad's API has no name for a DRC check whose severity was not 'error' \
+             (via_stitch_overlap in KiCad 11.0.0-rc1), and this edit resets that check to \
+             'error' on the live board. Set it again in KiCad's Board Setup, or save the board \
+             and reopen it to load the severity kept in the project file."
+                .to_string()
+        })
 }
 
 /// A function rather than a `const`, so the schema-usage test sees the
@@ -683,6 +799,11 @@ async fn handle_set_design_rules(
     args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
+    use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
+    use copperpour_ipc::client::{ApiStatusError, is_explicit_refusal};
+    use copperpour_ipc::proto::kiapi::board::BoardDesignRules;
+    use copperpour_ipc::proto::kiapi::common::types::Distance;
+
     let board = get_path(args, "board")?;
     let mut requested = Vec::new();
     for rule in design_rules() {
@@ -692,15 +813,228 @@ async fn handle_set_design_rules(
             Err(refusal) => return Ok(refusal),
         }
     }
-    // KiCad rewrites the project file from memory when it saves the board, so
-    // a rule written here while it holds the board is reverted (#791). Asked
-    // before the read too: the file can be older than what KiCad holds.
-    if let Some(refusal) =
-        crate::tools::pcb_board::refuse_if_board_open_in_kicad(ctx, &board, "design rule").await?
-    {
-        return Ok(refusal);
-    }
     let project_path = sibling_project_path(&board);
+
+    // On KiCad 11, update live design rules over IPC without touching the
+    // project file; on KiCad 10 (AS_UNHANDLED/AS_UNIMPLEMENTED), refuse with
+    // conflict because pcbnew overwrites .kicad_pro when it saves (#1896).
+    let ipc_requested = requested.clone();
+    let write = crate::tools::pcb_board::attempt_ipc_write_or_file(
+        ctx,
+        &board,
+        "design rule",
+        |refusal| {
+            crate::tools::pcb_board::preflight_refusal_kind("set_design_rules", refusal, |_, f| {
+                f.to_string()
+            })
+        },
+        move |client, document| {
+            // The write carries every constraint, so a second call must read
+            // the first one's change or it would undo it. KiCad has no
+            // conditional form of the command, so an edit made in KiCad between
+            // the read and the write stays possible.
+            client.run_exclusive("SetBoardDesignRules", |client| {
+                let current = match client.get_board_design_rules_in(document.clone()) {
+                    Ok(rules) => rules,
+                    Err(error)
+                        if ApiStatusError::from_error(&error)
+                            .is_some_and(ApiStatusError::is_unsupported) =>
+                    {
+                        return Ok(SetDesignRulesIpcOutcome::Unsupported);
+                    }
+                    Err(error) => return Err(error),
+                };
+                let Some(mut constraints) = current.constraints else {
+                    return Ok(SetDesignRulesIpcOutcome::Malformed(
+                        "KiCad's GetBoardDesignRules reply holds no constraints",
+                    ));
+                };
+                let mut changed = Vec::new();
+                for &(rule, value) in &ipc_requested {
+                    let target_nm = mm_to_nm(value);
+                    let slot = constraint_slot(&mut constraints, rule);
+                    if slot.as_ref().map(|distance| distance.value_nm) != Some(target_nm) {
+                        *slot = Some(Distance {
+                            value_nm: target_nm,
+                        });
+                        let mm = nm_to_mm(target_nm);
+                        changed.push(format!("{} = {mm}", rule.live_key()));
+                    }
+                }
+                if changed.is_empty() {
+                    return Ok(SetDesignRulesIpcOutcome::Applied {
+                        changed,
+                        constraints: Box::new(constraints),
+                        written: false,
+                        severity_loss: None,
+                    });
+                }
+                let severity_loss = unnamed_severity_loss(&current.severities);
+                // SetBoardDesignRules leaves optional sub-messages untouched when
+                // None, but clears and replaces severities and exclusions. An echoed
+                // severity is kept unless `unnamed_severity_loss` reports it.
+                let update = BoardDesignRules {
+                    constraints: Some(constraints),
+                    predefined_sizes: None,
+                    solder_mask_paste: None,
+                    teardrops: None,
+                    via_protection: None,
+                    severities: current.severities,
+                    exclusions: current.exclusions,
+                };
+                if let Err(error) = client.set_board_design_rules_in(document.clone(), update) {
+                    if let Some(status) = ApiStatusError::from_error(&error) {
+                        if status.is_unsupported() {
+                            return Ok(SetDesignRulesIpcOutcome::Unsupported);
+                        }
+                        if is_explicit_refusal(&status.code_name) {
+                            return Ok(SetDesignRulesIpcOutcome::RejectedByKiCad(format!(
+                                "KiCad refused {}: {}",
+                                status.command,
+                                status.message.trim_end_matches('.')
+                            )));
+                        }
+                        if crate::tools::pcb_board::UNREADY_STATUSES
+                            .contains(&status.code_name.as_str())
+                        {
+                            return Err(error);
+                        }
+                    }
+                    // Any other error (AS_OK with missing/empty payload, AS_TIMEOUT,
+                    // AS_UNKNOWN, or lost reply) leaves the live board outcome uncertain.
+                    return Ok(SetDesignRulesIpcOutcome::Uncertain {
+                        accepted: false,
+                        reason: format!("KiCad did not confirm SetBoardDesignRules: {error:#}"),
+                        severity_loss,
+                    });
+                }
+                let after = match client.get_board_design_rules_in(document) {
+                    Ok(rules) => rules,
+                    Err(error) => {
+                        return Ok(SetDesignRulesIpcOutcome::Uncertain {
+                            accepted: true,
+                            reason: format!(
+                                "the live design rules could not be read back: {error:#}"
+                            ),
+                            severity_loss,
+                        });
+                    }
+                };
+                let Some(after_constraints) = after.constraints else {
+                    return Ok(SetDesignRulesIpcOutcome::Uncertain {
+                        accepted: true,
+                        reason: "KiCad's readback held no constraints".to_string(),
+                        severity_loss,
+                    });
+                };
+                let missing = live_rules_not_holding(&after_constraints, &ipc_requested);
+                if !missing.is_empty() {
+                    return Ok(SetDesignRulesIpcOutcome::Uncertain {
+                        accepted: true,
+                        reason: format!(
+                            "the live design rules read back without {}",
+                            missing.join(", ")
+                        ),
+                        severity_loss,
+                    });
+                }
+                Ok(SetDesignRulesIpcOutcome::Applied {
+                    changed,
+                    constraints: Box::new(after_constraints),
+                    written: true,
+                    severity_loss,
+                })
+            })
+        },
+    )
+    .await?;
+
+    let fallback = match write {
+        crate::tools::pcb_board::BoardWrite::Ipc(SetDesignRulesIpcOutcome::Applied {
+            changed,
+            constraints,
+            written,
+            severity_loss,
+        }) => {
+            let note = if written {
+                "KiCad holds the design rules in memory. The PCB Editor writes them to the \
+                 project file when it saves the board; kicad-cli api-server 11.0.0-rc1 does not. \
+                 After saving, check with get_design_rules(board_source='saved'), which reads \
+                 that file, before closing the board."
+            } else {
+                "KiCad already holds the requested design rules; nothing was sent."
+            };
+            let mut body = json!({
+                "success": true,
+                "project": project_path,
+                "changed": changed,
+                "rules": live_design_rules_json(&constraints),
+                "source": "ipc",
+                "saved": false,
+                "note": note
+            });
+            if let Some(loss) = severity_loss {
+                body["warnings"] = json!([loss]);
+            }
+            return Ok(CallToolResult::text(body.to_string()));
+        }
+        crate::tools::pcb_board::BoardWrite::Ipc(SetDesignRulesIpcOutcome::Unsupported) => {
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::Conflict {
+                    paths: vec![board.display().to_string()],
+                },
+                "KiCAD currently holds this board open, and the running KiCAD does not support \
+                 editing design rules over its API (which requires KiCad 11); a design rule \
+                 written to the project file would be discarded by KiCAD's next save. Close the \
+                 board in KiCAD (or make the edit there) and retry.",
+            ));
+        }
+        crate::tools::pcb_board::BoardWrite::Ipc(SetDesignRulesIpcOutcome::Malformed(message)) => {
+            return Ok(crate::tools::malformed_reply_result(message));
+        }
+        crate::tools::pcb_board::BoardWrite::Ipc(SetDesignRulesIpcOutcome::RejectedByKiCad(
+            reason,
+        )) => {
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::PlanBlocked {
+                    operation: "set_design_rules".to_string(),
+                    reasons: vec![reason.clone()],
+                },
+                format!(
+                    "The design rule was not written: {reason}. Neither the live board nor the \
+                     project file was modified."
+                ),
+            ));
+        }
+        crate::tools::pcb_board::BoardWrite::Ipc(SetDesignRulesIpcOutcome::Uncertain {
+            accepted,
+            reason,
+            severity_loss,
+        }) => {
+            let outcome = if accepted {
+                format!("KiCad accepted the design rule change, but {reason}.")
+            } else {
+                format!("The design rule change may or may not have been applied: {reason}.")
+            };
+            let loss = severity_loss
+                .map(|loss| format!(" If it was applied: {loss}"))
+                .unwrap_or_default();
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::MutationOutcomeUncertain {
+                    operation: "set_design_rules".to_string(),
+                    path: project_path.display().to_string(),
+                    reason: reason.clone(),
+                },
+                format!(
+                    "{outcome} Inspect the rules in KiCad's Board Setup or with \
+                     get_design_rules(board_source='live') before retrying.{loss}"
+                ),
+            ));
+        }
+        crate::tools::pcb_board::BoardWrite::Refused(refusal) => return Ok(refusal),
+        crate::tools::pcb_board::BoardWrite::File(fallback) => fallback,
+    };
+
     // Eeschema rewrites the project file on save too, and holds no board (#804).
     if let Some(refusal) =
         crate::tools::pcb_board::refuse_if_project_locked_by_kicad(&project_path, "design rule")
@@ -765,7 +1099,10 @@ async fn handle_set_design_rules(
             "success": true,
             "project": project_path,
             "changed": changed,
-            "rules": design_rules_json(&project)
+            "rules": design_rules_json(&project),
+            "source": "file",
+            "saved": true,
+            "fallback_reason": fallback.evidence()
         }))
         .unwrap(),
     ))
@@ -2950,6 +3287,55 @@ mod tests {
         assert_eq!(rules["min_through_hole_diameter"], 0.30);
         assert_eq!(rules["min_via_diameter"], 0.70);
         assert_eq!(rules["min_hole_to_hole"], 0.45);
+    }
+
+    #[test]
+    fn live_rules_not_holding_checks_nm_and_absent_constraints() {
+        use copperpour_ipc::proto::kiapi::board::MinimumConstraints;
+        use copperpour_ipc::proto::kiapi::common::types::Distance;
+
+        let by_arg = |arg: &str| design_rules().iter().find(|r| r.arg == arg).unwrap();
+        let d = |value_nm| Some(Distance { value_nm });
+        let constraints = MinimumConstraints {
+            min_clearance: d(330_000),
+            min_track_width: d(250_000),
+            min_through_drill: d(300_000),
+            min_via_size: d(500_000),
+            hole_to_hole_min: d(270_000),
+            min_via_annular_width: d(120_000),
+            hole_clearance: d(260_000),
+            copper_edge_clearance: d(-10_000),
+            min_silk_text_height: d(800_000),
+            min_silk_text_thickness: None,
+            ..Default::default()
+        };
+
+        let matching = [
+            (by_arg("min_clearance"), 0.33),
+            (by_arg("min_trace_width"), 0.25),
+            (by_arg("min_via_drill"), 0.30),
+            (by_arg("min_via_size"), 0.50),
+            (by_arg("min_hole_to_hole"), 0.27),
+            (by_arg("min_via_annular_width"), 0.12),
+            (by_arg("min_hole_clearance"), 0.26),
+            (by_arg("min_copper_edge_clearance"), -0.01),
+            (by_arg("min_text_height"), 0.80),
+        ];
+        assert!(live_rules_not_holding(&constraints, &matching).is_empty());
+
+        let mismatched = [
+            (by_arg("min_clearance"), 0.20),
+            (by_arg("min_copper_edge_clearance"), 0.50),
+            (by_arg("min_text_thickness"), 0.14),
+        ];
+        assert_eq!(
+            live_rules_not_holding(&constraints, &mismatched),
+            vec![
+                "min_clearance",
+                "min_copper_edge_clearance",
+                "min_silk_line_width"
+            ]
+        );
     }
 
     fn text_of(result: &CallToolResult) -> String {

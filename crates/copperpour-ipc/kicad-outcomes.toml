@@ -30,8 +30,14 @@ names = [
 ]
 
 [[outcome]]
-is = "waiting"
-why = "The rules of the open board (#1896)."
+is = "not exposed"
+why = """
+In KiCad 11.0.0-rc1 (`API_HANDLER_PCB::handleSetCustomDesignRules`), this writes
+`.kicad_dru` directly to disk rather than in-memory board state, forces `(version 2)`,
+drops top-level comments, and with `GetCustomDesignRules` omitting wildcard, user-defined
+and unreported `(layer ...)` filters would silently strip layer limits on round-trip.
+`set_custom_rule` and `delete_custom_rule` keep their lossless, revision-checked
+`.kicad_dru` writer instead (#1896)."""
 names = ["SetCustomDesignRules"]
 
 [[outcome]]
