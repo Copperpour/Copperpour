@@ -1435,7 +1435,7 @@ KiCad 10 has no top-level net table, so this fails closed there and points at `r
 
 #### `route_trace`
 Route a trace segment between two points on a copper layer via KiCad IPC.
-Before writing, tests the track against the live board's copper as `route_pad_to_pad` does: one that would touch a pad, via, track or arc of another net is refused as `plan_blocked` with each conflict and its `copper_check`; copper with no net is not refused, and can take the track's net.
+Before writing, tests the track against the live board's copper as `route_pad_to_pad` does: one that would touch a pad, via, track or arc of another net, or a pad with no net (unless the track has none either), is refused as `plan_blocked` with each conflict and its `copper_check`; a via, track or arc with no net is not refused, and can take the track's net.
 If KiCad still stores the track, or any track, arc or via, on another net, the track is removed, the rest is put back in a second commit and the call fails with `plan_blocked` naming each; an undoing it cannot confirm gives `ipc_outcome_unknown`.
 Reports `zone_refill` guidance after success.
 Busy or not ready before the create, with no pending commit, gives `plan_blocked`.
@@ -1514,7 +1514,7 @@ An unresolved commit can block the live write with `ipc_outcome_unknown`.
 
 #### `route_differential_pair`
 Route a differential pair (two parallel traces with a specified gap).
-Refuses contact with copper of another net, and undoes a net change by KiCad, as `route_trace` does.
+Refuses contact with copper of another net or a pad with no net, and undoes a net change by KiCad, as `route_trace` does.
 Reports `zone_refill` guidance after success.
 Returns `editor_unavailable` if the IPC endpoint cannot serve open PCB documents.
 An unresolved commit blocks the route with `ipc_outcome_unknown`.
@@ -1965,7 +1965,7 @@ Place the footprints of every other placement of a sheet as they are placed on o
 Each entry of the reply's `placements` names the footprint it was matched to, `counterpart_reference`, and its target's anchor, `target_reference`.
 Refuses (`plan_blocked`), moving nothing, a placement whose footprints differ in number, library footprint, pad count or side.
 Unless `copy_routing` is false, copies the reference's tracks, arcs and vias inside the area KiCad's Generate Placement Rule Areas would draw around it onto each target, on the nets the matched pads give them there, replacing the routing inside the target's area; refuses a net that does not become one net there, or a net local to the reference that does not become one local to the target.
-On a live board a copy that would touch copper of another net that stays is refused (`plan_blocked`) unless `allow_copper_conflicts`; the refusal lists it in top-level `copper_check`, a dry run or an apply in `routing.copper_check`.
+On a live board a copy that would touch copper of another net that stays, or a pad with no net that stays if the copy has a net, is refused (`plan_blocked`) unless `allow_copper_conflicts`; the refusal lists it in top-level `copper_check`, a dry run or an apply in `routing.copper_check`.
 Writes through `set_component_placements`' copper check and one live KiCad update, or one revision-aware closed-board write.
 A missing or unreadable inventory or an outline missing a centred pad blocks even a live preview; the outline test cannot detect stale outlines for off-centre pads.
 With no pending commit, a busy or not-ready live editor before the write gives `plan_blocked`, and so does KiCad refusing the update once it confirms dropping the commit, with nothing applied; an unconfirmed drop gives `ipc_outcome_unknown`.

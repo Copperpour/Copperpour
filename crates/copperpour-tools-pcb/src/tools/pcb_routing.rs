@@ -113,8 +113,10 @@ pub fn tools() -> Vec<ToolDef> {
             zone_refill_remedy!(routing
                 "Route a trace segment between two points on a copper layer via KiCad IPC. A track \
                  that would touch a pad, via, track or arc of another net is refused as plan_blocked \
-                 before writing; copper with no net is not refused. If KiCad still stores it, or \
-                 other copper, on another net, all of it is undone in a second commit and the call \
+                 before writing, and so is one on a net that would touch a pad \
+                 with no net; a via, track or arc with no net is not refused. If \
+                 KiCad still stores it, or other copper, on another net, all of \
+                 it is undone in a second commit and the call \
                  fails with plan_blocked naming each, or ipc_outcome_unknown when that is not \
                  confirmed."
             ),
@@ -321,8 +323,8 @@ pub fn tools() -> Vec<ToolDef> {
             "route_differential_pair",
             zone_refill_remedy!(routing
                 "Route a differential pair (two parallel traces with a specified gap). Contact with \
-                 copper of another net is refused, and a net change by KiCad undone, as route_trace \
-                 does."
+                 copper of another net or a pad with no net is refused, and a net change by KiCad \
+                 undone, as route_trace does."
             ),
             json!({
                 "type": "object",

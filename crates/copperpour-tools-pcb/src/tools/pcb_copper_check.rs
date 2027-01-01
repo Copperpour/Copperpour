@@ -1137,7 +1137,7 @@ impl PlannedConflict {
             "{} ({} on {}) touches {item} ({}) on {}",
             self.planned,
             self.planned_kind,
-            self.planned_net,
+            net_label(&self.planned_net),
             net_label(&self.item_net),
             self.layer
         )
@@ -1179,11 +1179,23 @@ impl PlannedCheck {
         })
     }
 
-    /// The check without its contacts with copper that has no net.
+    /// The check without its contacts with vias, tracks and arcs that have no
+    /// net: on commit KiCad gives those the net of the copper they join, but
+    /// never a pad, which stays shorted (#2197) unless the new copper has no
+    /// net either.
     pub(crate) fn between_nets(mut self) -> Self {
-        self.conflicts
-            .retain(|conflict| !conflict.item_net.is_empty());
+        self.conflicts.retain(|conflict| {
+            !conflict.item_net.is_empty()
+                || (conflict.item_pad.is_some() && !conflict.planned_net.is_empty())
+        });
         self
+    }
+
+    /// Whether the planned copper touches copper with no net.
+    pub(crate) fn touches_no_net(&self) -> bool {
+        self.conflicts
+            .iter()
+            .any(|conflict| conflict.item_net.is_empty())
     }
 
     /// The conflicts of the planned items whose names `keep` accepts, with the
