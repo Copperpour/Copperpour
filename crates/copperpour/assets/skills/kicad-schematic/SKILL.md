@@ -48,7 +48,7 @@ When beginning schematic creation or editing, start or reuse the live browser
 viewer once a saved root `.kicad_sch` exists:
 
 ```
-open_schematic_viewer(schematic, open_browser?)
+open_schematic_viewer(schematic, board?, open_browser?)
 ```
 
 - Pass `open_browser: false` so Copperpour returns the viewer URL without
@@ -59,7 +59,9 @@ open_schematic_viewer(schematic, open_browser?)
   sheet).
 - Always pass the **root schematic** path for hierarchical designs, never a
   child sheet. The server reuses the existing viewer session for the same
-  canonical root (`reused: true`).
+  canonical root and `board` (`reused: true`).
+- The project's saved board is on the viewer's PCB tab. Pass `board` only for a board
+  that is not beside the root schematic with its name.
 - Present the actual `url` returned by the tool as a clickable
   `[Open schematic viewer](<url>)` link in an early progress update, and
   briefly explain that the viewer refreshes as changes are saved. Avoid

@@ -75,7 +75,8 @@ directly:
   800k parts and suggest alternatives
 - **Start from reference circuits** — USB-C, LDO, buck converter, STM32, I2C, LED
   templates with verified component values
-- **Watch it happen** — a live schematic viewer auto-refreshes as the AI edits
+- **Watch it happen** — a live viewer of the schematic and the board auto-refreshes on
+  every save
 
 The full tool catalog is documented in [tool-directory.md](tool-directory.md).
 Copperpour can also send scrubbed bug and feature reports to Sentry with your approval (automatic sending is off by default); see [Issue reporting and privacy](docs/CONFIGURATION.md#issue-reporting-and-privacy).
@@ -575,7 +576,12 @@ selector. The tool returns a private loopback URL and asks the OS to open it;
 use `open_browser: false` to return the URL without opening a browser. If opening
 a browser fails, the service remains available at the returned URL.
 
-The server reuses one viewer per canonical root schematic for the MCP server
+When the project has a board, a **PCB** tab shows it beside the schematic, and a saved
+board refreshes it. Copper, silkscreen and mask can be shown or hidden as groups or layer
+by layer, and Edge.Cuts on its own; the masks start hidden. The board is the
+`.kicad_pcb` beside the root schematic with its name; pass `board` for another one.
+
+The server reuses one viewer per canonical root schematic and board for the MCP server
 context. Keep the URL private: its fragment contains the launch credential.
 Stdio disconnect or HTTP server shutdown ends the viewer; disconnecting a client
 from the stateless HTTP transport does not stop it. The display reflects saved

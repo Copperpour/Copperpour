@@ -347,7 +347,7 @@ fn schematic_guidance_offers_the_live_viewer_link_safely() {
 
     let skill = std::fs::read_to_string(root.join("skills/kicad-schematic/SKILL.md")).unwrap();
     for marker in [
-        "open_schematic_viewer(schematic, open_browser?)",
+        "open_schematic_viewer(schematic, board?, open_browser?)",
         "viewer failure does not block schematic work",
     ] {
         if !skill.contains(marker) {

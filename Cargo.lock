@@ -707,6 +707,7 @@ version = "0.22.0"
 dependencies = [
  "axum",
  "copperpour-schematic-editor",
+ "copperpour-sexp",
  "copperpour-tool-api",
  "hyper",
  "hyper-util",

@@ -2,8 +2,8 @@
 
 The crate contains the GUI-independent viewer engine and browser service.
 `open_schematic_viewer` uses this service by default; `ToolContext` owns and reuses
-an instance per canonical root until the MCP server context ends (stdio disconnect
-or HTTP server shutdown). Set `open_browser: false`
+an instance per canonical root and board until the MCP server context ends (stdio
+disconnect or HTTP server shutdown). Set `open_browser: false`
 to obtain the private URL without launching a browser. The standalone Tauri
 command has been [retired](../../docs/api-migrations/archive/v0.17.0.md#standalone-tauri-schematic-viewer-retired-minor-release).
 
@@ -15,7 +15,7 @@ cargo run -p copperpour-viewer --example browser_viewer -- /absolute/root.kicad_
 
 Open the printed loopback URL, including its fragment credential. Treat it as a
 local capability: do not publish it. Ctrl-C shuts down the service. It can show
-changes made by KiCad or an MCP agent to the saved schematic, without changing
+changes made by KiCad or an MCP agent to the saved schematic and board, without changing
 how the agent connects to Copperpour. It does not show unsaved editor changes.
 
 The browser module embeds `frontend/index.html` and `frontend/viewer.js` from
@@ -23,13 +23,19 @@ this crate. It uses authenticated HTTP and SSE. Instances are bound to their
 launch root, so there is no file-drop/open control. Pan, zoom, theme, sheet
 selection, manual refresh and explicit KiCad launch are available.
 
+A board is shown on a PCB tab, which is there only while its file is. The layers panel
+turns copper, silkscreen and mask on and off as groups or layer by layer, and Edge.Cuts
+on its own. The choice is the page's alone: it asks the service for nothing and holds
+over a refresh. The masks start hidden, as they cover the copper.
+
 ## Service contract
 
 `BrowserViewer::start` takes the root path, an explicit CLI executable and a
 positive per-render timeout. It binds IPv4 loopback on an ephemeral port and
 returns a handle and credential URL; it does not launch a browser.
 `BrowserViewer::start_with_kicad` also takes the KiCad executable that Open in
-KiCAD runs; `start` uses `resolve_kicad_binary()`. Drop signals
+KiCAD runs and, optionally, the board to show; `start` uses `resolve_kicad_binary()` and
+the `.kicad_pcb` beside the root with its name, which need not exist yet. Drop signals
 shutdown; `request_shutdown()` signals stop while retaining the handle, and
 `shutdown().await` also waits for the render worker and HTTP service.
 Accepted HTTP/1 connections are owned tasks, with one second to drain before
@@ -64,6 +70,15 @@ returns 503 rather than an old SVG. Updates and manual refreshes are serialized;
 unchanged sheets retain their cache on watcher updates. SSE sends complete current
 snapshots on connection/reconnection, including revision, rendering status and
 render/watch errors. It is resynchronization, not a replay log.
+
+The board is plotted from a private copy by one `kicad-cli pcb export svg --mode-multi`
+run, which writes an SVG per layer on a common page. Their contents are stacked, bottom
+side first, into one SVG with a `<g data-layer="F.Cu" data-name="…">` per layer: the
+canonical name and the one the board shows. `/state` names the board in `board_file`,
+`null` while there is none, and `/sheet`, `/refresh` and `/open-in-kicad` take it as they
+take a sheet. Only its own save or a refresh plots the board again. A board that cannot be
+plotted is an entry in `errors` and a 503; it does not stop startup. A layer KiCad did not
+write is named there while the others are shown. Either stays there until the next plot.
 
 The browser path currently requires child references to be relative, without
 parent traversal, and to resolve inside the root directory. Missing files,

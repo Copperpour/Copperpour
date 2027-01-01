@@ -206,6 +206,73 @@ fn selected_layer_pcb_svg_export_through_mcp() {
     assert!(!silk_svg.contains("M120.0000 56.5000\nL160.0000 56.5000"));
 }
 
+/// The viewer finds each layer's plot by the file name KiCad gives it, and the
+/// board's own names for its copper layers are in those names.
+#[test]
+#[ignore = "requires kicad-cli; run via e2e workflow"]
+fn the_viewer_draws_every_layer_kicad_plots_of_a_board() {
+    use std::io::Read;
+    let kicad_cli = find_kicad_cli().expect("kicad-cli not found — set KICAD_CLI");
+    let crates = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = tempfile::tempdir().unwrap();
+    let schematic = dir.path().join("ecc83-pp.kicad_sch");
+    std::fs::copy(
+        crates.join("copperpour-core/tests/fixtures/derived_lib_name.kicad_sch"),
+        &schematic,
+    )
+    .unwrap();
+    std::fs::copy(
+        crates.join("copperpour-sexp/tests/fixtures/ecc83-pp.kicad_pcb"),
+        schematic.with_extension("kicad_pcb"),
+    )
+    .unwrap();
+    let mut mcp = Mcp::spawn(&kicad_cli);
+    mcp.load("project");
+    let opened = body(&mcp.tool(
+        "open_schematic_viewer",
+        json!({"schematic": schematic, "open_browser": false}),
+    ));
+    let (base, token) = opened["url"]
+        .as_str()
+        .unwrap()
+        .split_once("/#token=")
+        .unwrap();
+    let address = base.strip_prefix("http://").unwrap();
+    let get = |route: &str| {
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        write!(stream, "GET {route} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        response
+    };
+    let state = get("/state");
+    assert!(state.contains(r#""errors":[]"#), "{state}");
+    let board = opened["board"].as_str().unwrap();
+    let encoded: String = board.bytes().map(|byte| format!("%{byte:02X}")).collect();
+    let drawing = get(&format!("/sheet?file={encoded}"));
+    for (layer, shown) in [
+        ("B.Cu", "bottom_cu"),
+        ("B.Mask", "B.Mask"),
+        ("F.Cu", "top_cu"),
+        ("F.Mask", "F.Mask"),
+        ("F.SilkS", "F.Silkscreen"),
+        ("Edge.Cuts", "Edge.Cuts"),
+    ] {
+        let opening = format!(r#"<g data-layer="{layer}" data-name="{shown}">"#);
+        let (_, drawn) = drawing
+            .split_once(&opening)
+            .unwrap_or_else(|| panic!("no {opening}"));
+        let drawn = drawn.split("<g data-layer").next().unwrap();
+        // Drill marks are white or black, on every layer.
+        let mut colors = drawn
+            .split("style=")
+            .filter_map(|style| style.split('#').nth(1));
+        let drawn = colors.any(|c| !c.starts_with("FFFFFF") && !c.starts_with("000000"));
+        assert!(drawn, "nothing but holes on {layer}");
+    }
+}
+
 /// KiCad clears a silkscreen by drawing the mask openings in clear polarity
 /// (`%LPC*%`) after it. Two resistors on the front have four pads.
 #[test]

@@ -1,7 +1,8 @@
 //! Loopback browser transport for the shared viewer engine.
 //!
 //! Instances own one root, their listener, watcher and render worker. HTTP
-//! clients can select cached sheets, never supply paths to read or execute.
+//! clients can select cached sheets and the board, never supply paths to read or
+//! execute.
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Query, Request, State},
@@ -39,10 +40,22 @@ const SVG_CSP: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; i
 pub struct BrowserSnapshot {
     pub sheets: Vec<crate::SheetEntry>,
     pub root_file: String,
+    /// The board shown beside the sheets, while its file exists.
+    pub board_file: Option<String>,
     pub revision: u64,
     pub rendering: bool,
     pub errors: Vec<String>,
     pub closed: bool,
+}
+impl BrowserSnapshot {
+    fn is_board(&self, file: &str) -> bool {
+        self.board_file.as_deref() == Some(file)
+    }
+    /// Whether `file` is one of the files this viewer shows. HTTP requests may
+    /// name no other.
+    fn shows(&self, file: &str) -> bool {
+        self.is_board(file) || self.sheets.iter().any(|entry| entry.file == file)
+    }
 }
 struct Cache {
     snapshot: BrowserSnapshot,
@@ -80,12 +93,16 @@ pub struct BrowserViewer {
 impl BrowserViewer {
     /// Start a root-bound viewer on an ephemeral IPv4 loopback port. The CLI is
     /// supplied by the caller, not accepted from HTTP. Each render is bounded.
+    /// The root's own board, the `.kicad_pcb` beside it, is shown when there is one.
     pub async fn start(root: &Path, cli: &str, render_timeout: Duration) -> Result<Self, String> {
-        Self::start_with_kicad(root, cli, crate::resolve_kicad_binary(), render_timeout).await
+        let kicad = crate::resolve_kicad_binary();
+        Self::start_with_kicad(root, None, cli, kicad, render_timeout).await
     }
-    /// As [`Self::start`], with Open in KiCAD running `kicad`.
+    /// As [`Self::start`], with Open in KiCAD running `kicad`, and showing `board`
+    /// rather than the root's own. `board` is a canonical path.
     pub async fn start_with_kicad(
         root: &Path,
+        board: Option<&Path>,
         cli: &str,
         kicad: String,
         render_timeout: Duration,
@@ -96,6 +113,7 @@ impl BrowserViewer {
         let root = root
             .canonicalize()
             .map_err(|e| format!("resolve schematic: {e}"))?;
+        let board = board.map_or_else(|| root.with_extension("kicad_pcb"), Path::to_path_buf);
         let mut revisions = HashMap::new();
         let sheets = checked_sheets_observed(&root, &mut |path| {
             revisions
@@ -104,12 +122,26 @@ impl BrowserViewer {
         })?;
         let project = root.with_extension("kicad_pro");
         revisions.insert(project.clone(), source_revision(&project));
+        revisions.insert(board.clone(), source_revision(&board));
+        let board_file = existing_file(&board);
         let (stop, stop_rx) = watch::channel(false);
-        let (svg, errors) = render(&root, &sheets, cli, render_timeout, stop_rx.clone()).await;
+        let board_render = async {
+            if board_file.is_none() {
+                return Default::default();
+            }
+            crate::board::render(&board, cli, render_timeout, stop_rx.clone()).await
+        };
+        let ((mut svg, mut errors), (board_svg, board_errors)) = tokio::join!(
+            render(&root, &sheets, cli, render_timeout, stop_rx.clone()),
+            board_render,
+        );
         let root_file = root.to_string_lossy().into_owned();
         if !svg.contains_key(&root_file) {
             return Err(format!("root render failed: {}", errors.join("; ")));
         }
+        // Like a child sheet's, a board's failure is shown and does not stop the viewer.
+        svg.extend(board_file.clone().zip(board_svg));
+        errors.extend(board_errors.iter().cloned());
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|e| format!("bind viewer: {e}"))?;
@@ -117,6 +149,7 @@ impl BrowserViewer {
         let snapshot = BrowserSnapshot {
             sheets,
             root_file,
+            board_file,
             revision: 1,
             rendering: false,
             errors,
@@ -140,6 +173,7 @@ impl BrowserViewer {
         });
         let (changes, change_rx) = mpsc::unbounded_channel();
         let notifications = changes.clone();
+        let board_name = board.file_name().map(ToOwned::to_owned);
         let mut watcher =
             notify::recommended_watcher(move |event: Result<notify::Event, notify::Error>| {
                 let relevant = match &event {
@@ -147,7 +181,10 @@ impl BrowserViewer {
                         matches!(
                             event.kind,
                             EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
-                        ) && event.paths.iter().any(|p| crate::is_relevant_sch_change(p))
+                        ) && event.paths.iter().any(|p| {
+                            crate::is_relevant_sch_change(p)
+                                || p.file_name() == board_name.as_deref()
+                        })
                     }
                     Err(_) => true,
                 };
@@ -163,7 +200,7 @@ impl BrowserViewer {
                 }
             })
             .map_err(|e| format!("create watcher: {e}"))?;
-        let watched = crate::compute_watch_dirs(&shared.cache.read().await.snapshot.sheets);
+        let watched = watch_dirs(&shared.cache.read().await.snapshot.sheets, &board);
         for dir in &watched {
             watcher
                 .watch(dir, RecursiveMode::NonRecursive)
@@ -187,6 +224,8 @@ impl BrowserViewer {
             shared.clone(),
             Worker {
                 root,
+                board,
+                board_errors,
                 cli: cli.to_owned(),
                 timeout: render_timeout,
                 stop: stop_rx.clone(),
@@ -339,15 +378,28 @@ fn startup_changes(
         })
         .map(|(path, _)| path.clone())
         .collect();
-    // Project settings affect every sheet, including ones whose source is stable.
+    // Project settings affect every sheet and the board, including ones whose
+    // source is stable.
     if changed.iter().any(|path| path == project) {
         sheets
             .iter()
             .map(|sheet| PathBuf::from(&sheet.file))
+            .chain(before.keys().filter(|path| *path != project).cloned())
             .collect()
     } else {
         changed
     }
+}
+
+/// The directories to watch: each sheet's, and the board's even while it has no
+/// file, to show it once it is saved.
+fn watch_dirs(sheets: &[crate::SheetEntry], board: &Path) -> HashSet<PathBuf> {
+    let mut dirs = crate::compute_watch_dirs(sheets);
+    dirs.extend(board.parent().map(Path::to_path_buf));
+    dirs
+}
+fn existing_file(path: &Path) -> Option<String> {
+    path.is_file().then(|| path.to_string_lossy().into_owned())
 }
 
 fn checked_sheets(root: &Path) -> Result<Vec<crate::SheetEntry>, String> {
@@ -519,13 +571,12 @@ async fn render_selected(
     (cache, errors)
 }
 /// A kicad-cli that ran to its end.
-struct RendererRun {
-    status: std::process::ExitStatus,
-    diagnostic: String,
+pub(crate) struct RendererRun {
+    pub status: std::process::ExitStatus,
+    pub diagnostic: String,
 }
 
-/// Plot `schematic` into `out`, all of it or one `page`. `None` once `stop`
-/// changes, with the process killed.
+/// Plot `schematic` into `out`, all of it or one `page`, as [`run_cli`] does.
 async fn run_renderer(
     cli: &str,
     schematic: &Path,
@@ -534,13 +585,22 @@ async fn run_renderer(
     timeout: Duration,
     stop: &mut watch::Receiver<bool>,
 ) -> Option<Result<RendererRun, String>> {
-    use std::io::{Read, Seek};
     let mut command = tokio::process::Command::new(cli);
     command.args(["sch", "export", "svg", "--output"]).arg(out);
     if let Some(page) = page {
         command.args(["--pages", page]);
     }
     command.arg(schematic);
+    run_cli(command, timeout, stop).await
+}
+/// Run `command` for at most `timeout`. `None` once `stop` changes, with the
+/// process killed.
+pub(crate) async fn run_cli(
+    mut command: tokio::process::Command,
+    timeout: Duration,
+    stop: &mut watch::Receiver<bool>,
+) -> Option<Result<RendererRun, String>> {
+    use std::io::{Read, Seek};
     let mut diagnostics = match tempfile::tempfile() {
         Ok(file) => file,
         Err(error) => return Some(Err(format!("create diagnostic capture: {error}"))),
@@ -588,6 +648,9 @@ async fn run_renderer(
     Some(Ok(RendererRun { status, diagnostic }))
 }
 fn valid_svg(svg: &str) -> bool {
+    parse_svg(svg).is_some()
+}
+pub(crate) fn parse_svg(svg: &str) -> Option<roxmltree::Document<'_>> {
     // KiCad emits the SVG 1.1 external DOCTYPE. No resolver is supplied:
     // parsing this declaration must never fetch a DTD or a local entity.
     roxmltree::Document::parse_with_options(
@@ -598,7 +661,8 @@ fn valid_svg(svg: &str) -> bool {
             ..Default::default()
         },
     )
-    .is_ok_and(|document| {
+    .ok()
+    .filter(|document| {
         let root = document.root_element();
         root.tag_name().name() == "svg"
             && root.tag_name().namespace() == Some("http://www.w3.org/2000/svg")
@@ -606,6 +670,9 @@ fn valid_svg(svg: &str) -> bool {
 }
 struct Worker {
     root: PathBuf,
+    board: PathBuf,
+    /// What the last plot of the board reported.
+    board_errors: Vec<String>,
     cli: String,
     timeout: Duration,
     stop: watch::Receiver<bool>,
@@ -630,6 +697,8 @@ fn publish(events: &watch::Sender<BrowserSnapshot>, snapshot: BrowserSnapshot) {
 async fn worker(shared: Arc<Shared>, worker: Worker) {
     let Worker {
         root,
+        board,
+        mut board_errors,
         cli,
         timeout,
         mut stop,
@@ -683,9 +752,9 @@ async fn worker(shared: Arc<Shared>, worker: Worker) {
         shared.cache.write().await.snapshot = latest.clone();
         publish(&shared.events, latest.clone());
         let result = checked_sheets(&root);
-        let (sheets, svg, mut errors) = match result {
+        let (sheets, mut svg, mut errors) = match result {
             Ok(sheets) => {
-                let desired = crate::compute_watch_dirs(&sheets);
+                let desired = watch_dirs(&sheets, &board);
                 let mut watch_errors = Vec::new();
                 {
                     let mut guard = watcher.lock().unwrap();
@@ -737,6 +806,20 @@ async fn worker(shared: Arc<Shared>, worker: Worker) {
             }
             Err(error) => (latest.sheets.clone(), HashMap::new(), vec![error]),
         };
+        // Apart from the sheets: a hierarchy that cannot be read hides no board.
+        latest.board_file = existing_file(&board);
+        if let Some(file) = latest.board_file.clone() {
+            let mut drawing = old_cache.get(&file).cloned();
+            let plotted = drawing.is_some() || !board_errors.is_empty();
+            if full_refresh || changed.contains(&board) || !plotted {
+                (drawing, board_errors) =
+                    crate::board::render(&board, &cli, timeout, stop.clone()).await;
+            }
+            errors.extend(board_errors.iter().cloned());
+            svg.extend(drawing.map(|drawing| (file, drawing)));
+        } else {
+            board_errors.clear();
+        }
         if *stop.borrow() {
             break;
         }
@@ -864,7 +947,7 @@ async fn sheet(State(shared): State<Arc<Shared>>, Query(query): Query<Parameters
     let Some(file) = query.file else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    if !cache.snapshot.sheets.iter().any(|entry| entry.file == file) {
+    if !cache.snapshot.shows(&file) {
         return StatusCode::NOT_FOUND.into_response();
     }
     match cache.svg.get(&file) {
@@ -896,15 +979,7 @@ struct FileRequest {
     file: String,
 }
 async fn refresh(State(shared): State<Arc<Shared>>, Json(request): Json<FileRequest>) -> Response {
-    if !shared
-        .cache
-        .read()
-        .await
-        .snapshot
-        .sheets
-        .iter()
-        .any(|entry| entry.file == request.file)
-    {
+    if !shared.cache.read().await.snapshot.shows(&request.file) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let (result, receive) = oneshot::channel();
@@ -932,19 +1007,20 @@ async fn open_in_kicad(
 ) -> Response {
     let target = {
         let cache = shared.cache.read().await;
-        let Some(sheet) = cache
-            .snapshot
-            .sheets
-            .iter()
-            .find(|entry| entry.file == request.file)
-        else {
+        if !cache.snapshot.shows(&request.file) {
             return StatusCode::NOT_FOUND.into_response();
+        }
+        // A board chosen by the caller can belong to another project than the root.
+        let owner = if cache.snapshot.is_board(&request.file) {
+            &request.file
+        } else {
+            &cache.snapshot.root_file
         };
-        let project = PathBuf::from(&cache.snapshot.root_file).with_extension("kicad_pro");
+        let project = PathBuf::from(owner).with_extension("kicad_pro");
         if project.is_file() {
             project
         } else {
-            PathBuf::from(&sheet.file)
+            PathBuf::from(&request.file)
         }
     };
     let Ok(_launching) = shared.launching.try_lock() else {
@@ -990,6 +1066,10 @@ mod tests {
     use super::*;
     use crate::write_executable_script::write_executable_script;
     use tempfile::TempDir;
+    /// The layers of `Fixture::save_board`, under the names it shows them by.
+    const PLOT_EVERY_LAYER: &str = r#"for layer in bottom_cu B_Mask B_Silkscreen top_cu F_Mask F_Silkscreen Edge_Cuts; do
+    printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 297 210"><g>%s %d</g></svg>' "$layer" "$(wc -c < "$board")" > "$5/$(basename "$board" .kicad_pcb)-$layer.svg"
+  done"#;
     struct Fixture {
         _dir: TempDir,
         root: PathBuf,
@@ -1033,13 +1113,52 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
             .await
             .unwrap()
         }
+        /// Saves a board at `path`.
+        fn save_board(&self, path: &Path) {
+            std::fs::write(
+                path,
+                include_str!("../../copperpour-sexp/tests/fixtures/ecc83-pp.kicad_pcb"),
+            )
+            .unwrap();
+        }
+        /// Has the cli plot boards too: `plot`, run with the board's path in
+        /// `$board` and the output directory in `$5`.
+        fn plot_boards_with(&self, plot: &str) {
+            let sheets = std::fs::read_to_string(&self.cli).unwrap();
+            let boards = format!(
+                r##"#!/bin/sh
+if [ "$1" = pcb ]; then
+  for board; do :; done
+  printf '%s\n' "$(basename "$board")" >> "$0.calls"
+  {plot}
+  exit
+fi
+"##
+            );
+            write_executable_script(&self.cli, sheets.replacen("#!/bin/sh\n", &boards, 1));
+        }
+        /// As [`Self::plot_boards_with`], each layer under the file name kicad-cli
+        /// gives it and holding the board's size.
+        fn plot_boards(&self) {
+            self.plot_boards_with(PLOT_EVERY_LAYER);
+        }
+        /// How often the cli has run on `file`.
+        fn renders(&self, file: &Path) -> usize {
+            let calls = std::fs::read_to_string(self.cli.with_extension("calls")).unwrap();
+            let name = file.file_name().unwrap().to_str().unwrap();
+            calls.lines().filter(|call| *call == name).count()
+        }
         /// Starts a viewer whose Open in KiCAD runs `script` as KiCad.
         async fn start_with_kicad(&self, script: &str) -> BrowserViewer {
+            self.start_with_board(None, script).await
+        }
+        async fn start_with_board(&self, board: Option<&Path>, script: &str) -> BrowserViewer {
             let kicad = self.root.with_file_name("kicad");
             write_executable_script(&kicad, format!("#!/bin/sh\n{script}\n"));
 
             BrowserViewer::start_with_kicad(
                 &self.root,
+                board,
                 self.cli.to_str().unwrap(),
                 kicad.to_string_lossy().into_owned(),
                 Duration::from_secs(2),
@@ -1183,6 +1302,10 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
             })
             .await
             .unwrap()
+        }
+        async fn sheet(&self, file: &Path) -> reqwest::Response {
+            let request = self.http.get(self.sheet_url(file));
+            request.bearer_auth(&self.token).send().await.unwrap()
         }
         fn sheet_url(&self, file: &Path) -> String {
             let mut url = reqwest::Url::parse(&format!("{}/sheet", self.base)).unwrap();
@@ -1520,6 +1643,11 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
                 .collect(),
             "mtime-only project change must refresh all sheets"
         );
+        // The project holds the board's settings too.
+        let board = fixture.root.with_extension("kicad_pcb");
+        let mut with_board = HashMap::from([(board.clone(), source_revision(&board))]);
+        with_board.insert(project.clone(), SourceRevision::Missing);
+        assert!(startup_changes(&with_board, &project, &sheets).contains(&board));
         revisions.insert(project.clone(), source_revision(&project));
         revisions.insert(child.clone(), SourceRevision::Unavailable);
         assert_eq!(startup_changes(&revisions, &project, &sheets), vec![child]);
@@ -1920,6 +2048,199 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
         viewer.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn browser_serves_the_roots_board_as_one_drawing_of_its_layers() {
+        let fixture = Fixture::new();
+        let board = fixture.root.with_extension("kicad_pcb");
+        fixture.save_board(&board);
+        fixture.plot_boards();
+        let viewer = fixture.start().await;
+        let client = Client::new(&viewer);
+        let state = client.state().await;
+        assert_eq!(state["board_file"], board.to_str().unwrap());
+        assert_eq!(state["errors"], serde_json::json!([]));
+        assert_eq!(state["sheets"].as_array().unwrap().len(), 1);
+        let response = client.sheet(&board).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-security-policy"], SVG_CSP);
+        let drawing = response.text().await.unwrap();
+        let layers: Vec<_> = parse_svg(&drawing)
+            .expect("one SVG document")
+            .root_element()
+            .children()
+            .filter_map(|layer| layer.attribute("data-layer").map(str::to_owned))
+            .collect();
+        assert_eq!(
+            layers,
+            [
+                "B.Cu",
+                "B.Mask",
+                "B.SilkS",
+                "F.Cu",
+                "F.Mask",
+                "F.SilkS",
+                "Edge.Cuts"
+            ]
+        );
+        assert!(
+            drawing.contains(r#"data-name="top_cu"><g>top_cu "#),
+            "{drawing}"
+        );
+
+        let refreshed = client.post("/refresh", &board).send().await.unwrap();
+        assert_eq!(refreshed.status(), 200);
+        assert_eq!(refreshed.json::<String>().await.unwrap(), drawing);
+        assert_eq!(fixture.renders(&board), 2);
+        viewer.shutdown().await;
+    }
+    #[tokio::test]
+    async fn browser_plots_only_what_was_saved_the_board_or_a_sheet() {
+        let fixture = Fixture::new();
+        let board = fixture.root.with_extension("kicad_pcb");
+        fixture.save_board(&board);
+        fixture.plot_boards();
+        let viewer = fixture.start().await;
+        let client = Client::new(&viewer);
+        let mut text = std::fs::read_to_string(&board).unwrap();
+        text.push('\n');
+        std::fs::write(&board, &text).unwrap();
+        wait_revision(&client, 1).await;
+        let drawing = client.sheet(&board).await.text().await.unwrap();
+        assert!(
+            drawing.contains(&format!("top_cu {}<", text.len())),
+            "{drawing}"
+        );
+        assert_eq!(
+            (fixture.renders(&board), fixture.renders(&fixture.root)),
+            (2, 1)
+        );
+
+        let mut text = std::fs::read_to_string(&fixture.root).unwrap();
+        text.push('\n');
+        std::fs::write(&fixture.root, text).unwrap();
+        wait_revision(&client, 2).await;
+        assert_eq!(
+            (fixture.renders(&board), fixture.renders(&fixture.root)),
+            (2, 2)
+        );
+        assert_eq!(client.sheet(&board).await.text().await.unwrap(), drawing);
+        viewer.shutdown().await;
+    }
+    #[tokio::test]
+    async fn browser_shows_a_board_once_it_is_saved_and_until_it_is_deleted() {
+        let fixture = Fixture::new();
+        let board = fixture.root.with_extension("kicad_pcb");
+        fixture.plot_boards();
+        let viewer = fixture.start().await;
+        let client = Client::new(&viewer);
+        assert_eq!(client.state().await["board_file"], serde_json::Value::Null);
+        assert_eq!(client.sheet(&board).await.status(), 404);
+        fixture.save_board(&board);
+        let state = wait_revision(&client, 1).await;
+        assert_eq!(state["board_file"], board.to_str().unwrap());
+        assert_eq!(client.sheet(&board).await.status(), 200);
+        std::fs::remove_file(&board).unwrap();
+        let state = wait_revision(&client, 2).await;
+        assert_eq!(state["board_file"], serde_json::Value::Null);
+        for response in [
+            client.sheet(&board).await,
+            client.post("/refresh", &board).send().await.unwrap(),
+            client.post("/open-in-kicad", &board).send().await.unwrap(),
+        ] {
+            assert_eq!(response.status(), 404);
+        }
+        viewer.shutdown().await;
+    }
+    #[tokio::test]
+    async fn browser_board_failures_are_reported_beside_what_was_plotted() {
+        let fixture = Fixture::new();
+        let board = fixture.root.with_extension("kicad_pcb");
+        fixture.save_board(&board);
+        fixture.plot_boards_with("echo 'Failed to load board'; exit 3");
+        let viewer = fixture.start().await;
+        let client = Client::new(&viewer);
+        assert_eq!(client.sheet(&fixture.root).await.status(), 200);
+        assert_eq!(client.sheet(&board).await.status(), 503);
+        // A saved sheet does not try the board again, and its errors stay.
+        let mut text = std::fs::read_to_string(&fixture.root).unwrap();
+        text.push('\n');
+        std::fs::write(&fixture.root, text).unwrap();
+        let errors = wait_revision(&client, 1).await["errors"].to_string();
+        assert_eq!(fixture.renders(&board), 1);
+        assert!(
+            errors.contains("root.revision.kicad_pcb: renderer produced no valid"),
+            "{errors}"
+        );
+        assert!(errors.contains("Failed to load board"), "{errors}");
+
+        // One layer is missing and the exit is a failure: the others are shown.
+        let partly = PLOT_EVERY_LAYER.replace("F_Mask ", "") + "; echo 'lock file'; exit 255";
+        fixture.plot_boards_with(&partly);
+        let refreshed = client.post("/refresh", &board).send().await.unwrap();
+        assert_eq!(refreshed.status(), 200);
+        let drawing = refreshed.json::<String>().await.unwrap();
+        assert!(drawing.contains(r#"data-layer="F.Cu""#), "{drawing}");
+        assert!(!drawing.contains(r#"data-layer="F.Mask""#), "{drawing}");
+        let errors = client.state().await["errors"].to_string();
+        assert!(errors.contains("layer F.Mask was not plotted"), "{errors}");
+        assert!(errors.contains("valid SVG retained: lock file"), "{errors}");
+
+        std::fs::write(&board, "(kicad_pcb").unwrap();
+        let errors = wait_revision(&client, 3).await["errors"].to_string();
+        assert!(
+            errors.contains("root.revision.kicad_pcb: read board: "),
+            "{errors}"
+        );
+        assert_eq!(client.sheet(&board).await.status(), 503);
+        assert_eq!(client.sheet(&fixture.root).await.status(), 200);
+        viewer.shutdown().await;
+    }
+    #[tokio::test]
+    async fn browser_keeps_the_board_when_the_hierarchy_cannot_be_read() {
+        let fixture = Fixture::new();
+        let board = fixture.root.with_extension("kicad_pcb");
+        fixture.save_board(&board);
+        fixture.plot_boards();
+        let viewer = fixture.start().await;
+        let client = Client::new(&viewer);
+        add_child(&fixture.root, "gone", "gone.kicad_sch");
+        let state = wait_revision(&client, 1).await;
+        assert!(
+            state["errors"].to_string().contains("missing child sheet"),
+            "{state}"
+        );
+        assert_eq!(client.sheet(&fixture.root).await.status(), 503);
+        assert_eq!(client.sheet(&board).await.status(), 200);
+        viewer.shutdown().await;
+    }
+    #[tokio::test]
+    async fn browser_watches_a_chosen_board_and_opens_its_own_project() {
+        let fixture = Fixture::new();
+        let folder = fixture.root.with_file_name("panel");
+        std::fs::create_dir(&folder).unwrap();
+        let board = folder.join("panel.kicad_pcb");
+        fixture.save_board(&board);
+        fixture.save_board(&fixture.root.with_extension("kicad_pcb"));
+        fixture.plot_boards();
+        for project in [&board, &fixture.root] {
+            std::fs::write(project.with_extension("kicad_pro"), "{}").unwrap();
+        }
+        let args = fixture.root.with_file_name("kicad.args");
+        let script = format!("echo \"$@\" >> '{}'; sleep 3", args.display());
+        let viewer = fixture.start_with_board(Some(&board), &script).await;
+        let client = Client::new(&viewer);
+        assert_eq!(client.state().await["board_file"], board.to_str().unwrap());
+        fixture.save_board(&board);
+        wait_revision(&client, 1).await;
+        for file in [&board, &fixture.root] {
+            let opened = client.post("/open-in-kicad", file).send().await.unwrap();
+            assert_eq!(opened.status(), 200);
+        }
+        let projects = [&board, &fixture.root]
+            .map(|file| format!("{}\n", file.with_extension("kicad_pro").display()));
+        assert_eq!(std::fs::read_to_string(&args).unwrap(), projects.concat());
+        viewer.shutdown().await;
+    }
     #[tokio::test]
     async fn browser_render_failure_is_unavailable_not_a_stale_success() {
         let fixture = Fixture::new();

@@ -407,7 +407,7 @@ mod tests {
         .unwrap();
         assert_eq!(via_resource["contents"][0]["text"].as_str(), Some(text));
         for marker in [
-            "open_schematic_viewer(schematic, open_browser?)",
+            "open_schematic_viewer(schematic, board?, open_browser?)",
             "open_browser: false",
             "[Open schematic viewer](<url>)",
             "before substantive edits",
