@@ -1865,9 +1865,19 @@ const GEOMETRY: [&str; 12] = [
     "justify",
 ];
 
-/// A via's free flag and a pad's teardrop settings, which KiCad before 10.0.7
-/// resets and the served reply names in `not_carried`.
-const RESET_AND_NAMED: [&str; 2] = ["free", "teardrops"];
+/// `node` without what KiCad before 10.0.7 resets and the served reply names in
+/// `not_carried`: a via's free flag, and a pad's teardrop settings, fabrication
+/// property and zone connections.
+fn without_reset_and_named(node: &SexpNode) -> SexpNode {
+    match (node.head(), node) {
+        (Some("via"), _) => stripped(node, &["free"]),
+        (Some("pad"), _) => stripped(node, &["teardrops", "property", "zone_layer_connections"]),
+        (_, SexpNode::List(children)) => {
+            SexpNode::List(children.iter().map(without_reset_and_named).collect())
+        }
+        _ => node.clone(),
+    }
+}
 
 /// `node` without the nodes whose heads `drop` names, at any depth.
 fn stripped(node: &SexpNode, drop: &[&str]) -> SexpNode {
@@ -1952,7 +1962,7 @@ fn shape_heads_as(was: &SexpNode, now: &SexpNode) -> SexpNode {
 /// it rebuilds when their pad or via moves. KiCad's API does not carry every
 /// property, and an update resets what it does not carry; the item read-back
 /// cannot see that, the board text does. `reset` leaves out of a moved item
-/// the settings the reply names as reset ([`RESET_AND_NAMED`]).
+/// the settings the reply names as reset ([`without_reset_and_named`]).
 fn board_text_changes(
     before: &str,
     after: &str,
@@ -1979,9 +1989,12 @@ fn board_text_changes(
     for id in ids_seen {
         let (was, now) = match (blocks.get(id), blocks_after.get(id)) {
             (Some(was), Some(now)) if moved.contains(id) => {
-                let named: &[&str] = if reset { &RESET_AND_NAMED } else { &[] };
                 let kept = |block| {
-                    without_unused_rule_area_settings(&stripped(&stripped(block, &GEOMETRY), named))
+                    let kept = without_unused_rule_area_settings(&stripped(block, &GEOMETRY));
+                    match reset {
+                        true => without_reset_and_named(&kept),
+                        false => kept,
+                    }
                 };
                 let was = kept(was);
                 let now = shape_heads_as(&was, &kept(now));

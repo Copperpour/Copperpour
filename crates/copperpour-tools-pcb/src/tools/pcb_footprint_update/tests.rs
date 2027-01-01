@@ -731,7 +731,8 @@ pub(super) fn spawn_planner_mock_with_readback(
                     kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).ok()?;
                 let uuid = instance.id?.value;
                 Some(format!(
-                    "(footprint \"Mock:Part\" (uuid \"{uuid}\") (pad \"1\" (teardrops)))"
+                    "(footprint \"Mock:Part\" (uuid \"{uuid}\") (pad \"1\" \
+                     (property pad_prop_bga) (zone_layer_connections \"In1.Cu\") (teardrops)))"
                 ))
             })
             .collect::<Vec<_>>()
@@ -1113,11 +1114,18 @@ pub(super) async fn served_reset(
     });
     let plan = result_json(&served_call(&handler, arguments.clone()).await);
     assert_eq!(plan["status"], "ready", "{plan}");
-    // The pad from the library has no teardrop settings, the board's has.
+    // The pad from the library has no teardrop settings or zone connections,
+    // the board's has. Its fabrication property is the library's.
+    let named = plan["not_carried"].to_string();
     assert!(
-        plan["not_carried"].to_string().contains("SW1 (1)"),
+        named.contains("teardrop settings of pad(s) SW1 (1)"),
         "{plan}"
     );
+    assert!(
+        named.contains("zone connections of pad(s) SW1 (1)"),
+        "{plan}"
+    );
+    assert!(!named.contains("fabrication property of"), "{plan}");
     let change = &plan["changes"][0];
     assert!(
         change["changed_domains"]

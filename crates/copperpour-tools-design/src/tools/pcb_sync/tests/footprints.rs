@@ -1426,9 +1426,10 @@ async fn a_replacement_needs_no_pad_for_a_pin_kicad_left_unconnected() {
 }
 
 /// A replacement takes its pads from the library, so it resets their teardrop
-/// settings on KiCad 10.0.7 and later too (#2149).
+/// settings and zone connections on KiCad 10.0.7 and later too, but not the
+/// fabrication property, which is the library's (#2149, #2193).
 #[tokio::test]
-async fn a_replacement_names_the_pad_teardrop_settings_it_resets() {
+async fn a_replacement_names_the_pad_settings_it_resets() {
     use copperpour_ipc::builders::{any_is, pack_any};
     use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad, PadTeardropSettings};
     let mut held = holding_r1();
@@ -1443,7 +1444,8 @@ async fn a_replacement_names_the_pad_teardrop_settings_it_resets() {
     held.footprints[0] = pack_any(&r1, "kiapi.board.types.FootprintInstance");
     let served = ServedSync::holding(held).await;
     served.hold_board_text(&format!(
-        "(kicad_pcb (footprint (uuid \"{}\") (pad \"1\" smd rect (teardrops (enabled yes)))))",
+        "(kicad_pcb (footprint (uuid \"{}\") (pad \"1\" smd rect (property pad_prop_bga) \
+         (zone_layer_connections \"In1.Cu\") (teardrops (enabled yes)))))",
         r1.id.unwrap().value
     ));
     let netlist = r1_netlist_with("10k", STOCK_0603, "", R1_PIN_3_NO_CONNECT);
@@ -1454,7 +1456,15 @@ async fn a_replacement_names_the_pad_teardrop_settings_it_resets() {
     assert_eq!(applied["status"], "applied", "{applied:#}");
     for body in [plan, applied] {
         let named = body["not_carried"].to_string();
-        assert!(named.contains("pad(s) R1 (1):"), "{body:#}");
+        assert!(
+            named.contains("teardrop settings of pad(s) R1 (1):"),
+            "{body:#}"
+        );
+        assert!(
+            named.contains("zone connections of pad(s) R1 (1):"),
+            "{body:#}"
+        );
+        assert!(!named.contains("fabrication property of"), "{body:#}");
     }
 }
 
@@ -2738,11 +2748,12 @@ async fn pad_fabrication_properties_an_older_kicad_cannot_take_are_reported() {
         assert_eq!(diagnostics[1]["code"], "symbol_units_not_carried");
     }
     assert_eq!(applied["status"], "applied", "{applied:#}");
-    // Sent as before: KiCad 10.0.6 has no field to read.
+    // Sent without the property: KiCad 10.0.6 has no field to read.
+    let none = copperpour_ipc::proto::kiapi::board::types::PadFabricationProperty::PfpNone as i32;
     assert!(
         pad_properties_of(&served.sent_footprints()[0])
             .iter()
-            .all(|(_, property)| *property == 0)
+            .all(|(_, property)| *property == none)
     );
 }
 

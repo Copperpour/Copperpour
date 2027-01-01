@@ -4009,18 +4009,29 @@ async fn moving_a_via_whose_teardrop_settings_would_be_erased_is_refused() {
     assert_eq!(scene.state.lock().unwrap().count("BeginCommit"), 0);
 }
 
-/// Where KiCad carries a via's free flag or a pad's teardrop settings, losing
-/// them is a change like any other.
+/// Where KiCad carries a via's free flag or a pad's settings, losing them is a
+/// change like any other. So is losing what no reply names: a footprint's own
+/// field, or a via's zone connections.
 #[test]
 fn a_lost_setting_is_left_out_only_where_kicad_resets_it() {
-    let board = "(kicad_pcb (via (free yes) (uuid \"v\")) \
-                 (footprint (uuid \"f\") (pad \"1\" (teardrops (enabled yes)))))";
-    for (id, setting) in [("v", "(free yes)"), ("f", "(teardrops (enabled yes))")] {
+    let board = "(kicad_pcb \
+                 (via (free yes) (zone_layer_connections \"In2.Cu\") (uuid \"v\")) \
+                 (footprint (uuid \"f\") (property \"MPN\" \"X\") \
+                 (pad \"1\" (property pad_prop_bga) (zone_layer_connections \"In1.Cu\") \
+                 (teardrops (enabled yes)))))";
+    for (id, setting, named) in [
+        ("v", "(free yes)", true),
+        ("v", "(zone_layer_connections \"In2.Cu\")", false),
+        ("f", "(teardrops (enabled yes))", true),
+        ("f", "(property pad_prop_bga)", true),
+        ("f", "(zone_layer_connections \"In1.Cu\")", true),
+        ("f", "(property \"MPN\" \"X\")", false),
+    ] {
         let after = board.replace(setting, "");
         let moved = BTreeSet::from([id.to_string()]);
         let changed = |reset| board_text_changes(board, &after, &moved, reset).unwrap();
         assert_eq!(changed(false).0, [id]);
-        assert!(changed(true).0.is_empty());
+        assert_eq!(changed(true).0.is_empty(), named, "{setting}");
     }
 }
 

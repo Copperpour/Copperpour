@@ -867,9 +867,10 @@ async fn place_component_before_10_0_7_places_and_reports_not_carried() {
         .filter(|item| any_is(item, "kiapi.board.types.Pad"))
         .map(|item| Pad::decode(item.value.as_slice()).unwrap())
         .collect();
-    // Fab properties are omitted on 10.0.6 (`PfpUnknown` = 0), but
+    // The library's fab properties are left out on 10.0.6, but
     // zone_settings are still carried.
-    assert!(pads.iter().all(|p| p.fab_property == 0));
+    let none = copperpour_ipc::proto::kiapi::board::types::PadFabricationProperty::PfpNone;
+    assert!(pads.iter().all(|p| p.fab_property() == none));
     assert!(pads.iter().any(|p| {
         p.pad_stack
             .as_ref()
@@ -1648,9 +1649,12 @@ async fn c2_pad_metadata_back_side_repair_mirrors_pad_and_preserves_offset() {
         .await;
         assert!(!dry_err, "{dry_out}");
         assert_eq!(dry_out["status"], "ready", "{dry_out}");
-        // The library's pad replaces the board's, teardrop settings and all.
+        // The library's pad replaces the board's, teardrop settings, zone
+        // connections and all. Its fabrication property is the library's.
         let named = dry_out["not_carried"].to_string();
         assert!(named.contains("teardrop settings of pad(s)"), "{dry_out}");
+        assert!(named.contains("zone connections of pad(s)"), "{dry_out}");
+        assert!(!named.contains("fabrication property of"), "{dry_out}");
         {
             let mock = state.lock().unwrap();
             assert_eq!(mock.items, vec![before]);
@@ -3566,7 +3570,7 @@ async fn spawn_repair_mock(
             return ok_response(Some(pack_any(
                 &commands::SavedDocumentResponse {
                     document: req.document,
-                    contents: "(kicad_pcb (footprint \"Test:Q\" (uuid \"fp-q\") (pad \"1\" (teardrops))))\n"
+                    contents: "(kicad_pcb (footprint \"Test:Q\" (uuid \"fp-q\") (pad \"1\" (property pad_prop_bga) (zone_layer_connections \"In1.Cu\") (teardrops))))\n"
                         .to_string(),
                 },
                 "kiapi.common.commands.SavedDocumentResponse",

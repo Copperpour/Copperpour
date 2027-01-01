@@ -29,14 +29,16 @@ tools with `plan_blocked`
 ([migration note](docs/API_MIGRATIONS.md#live-pcb-edits-keep-data-only-a-newer-kicad-has-or-refuse-patch-release)).
 
 On KiCad before 10.0.7, a live PCB edit that rewrites a via turns off its `free` setting
-and one that rewrites a placed footprint resets its pads' teardrop settings. The call goes
-through and reports affected via UUIDs and pads (or that those settings could not be
-checked) in `not_carried`, in dry runs too, naming at most 50 per entry with the count of
-the rest and the total. `update_footprints_from_library`, `repair_corrupted_footprints`,
-and `update_pcb_from_schematic` when it replaces a footprint with another library
-footprint also reset pad teardrops on KiCad 10.0.7 and newer and report them in
-`not_carried` in both dry run and apply; footprints that `update_pcb_from_schematic` only
-updates keep them there
+and one that rewrites a placed footprint resets its pads' teardrop settings, fabrication
+property, and zone connections. The call goes through and reports affected via UUIDs and
+pads (or that those settings could not be checked) in `not_carried`, in dry runs too,
+naming at most 50 per entry with the count of the rest and the total.
+`update_footprints_from_library`, `repair_corrupted_footprints`, and
+`update_pcb_from_schematic` when it replaces a footprint with another library footprint
+also reset pad teardrops and clear pad zone connections on KiCad 10.0.7 and newer and
+report them in `not_carried` in both dry run and apply (they take the fabrication property
+from the library, so it is not named as lost there); footprints that
+`update_pcb_from_schematic` only updates keep them there
 ([migration note](docs/api-migrations/settings-reset-before-kicad-10-0-7.md)).
 
 Schematic tools that keep clear of labels and pin text when they place or route measure it
@@ -1600,7 +1602,7 @@ A missing or unreadable inventory or an outline missing a centred pad blocks eve
 Refuses other types, a group moved in part, teardrops, tuning patterns, hatches KiCad's API would drop, a graphic Copperpour cannot read (a KiCad 11 ellipse), and locked, missing or duplicate targets.
 Before KiCad 10.0.7, a via whose teardrop settings differ from KiCad's defaults refuses the call with `plan_blocked`, since KiCad's API would reset them.
 Dry run by default; apply needs `expected_plan_revision`.
-Read back, board text compared (but for the copper zone settings a rule area does not use, which KiCad resets, and before KiCad 10.0.7 on moved items only, a via's `free` setting and pads' teardrop settings, which KiCad resets and the reply names in `not_carried`), a net change undone; else `mutation_outcome_uncertain`, as is a dropped commit that sent a group, since KiCad's rollback can leave group members outside their groups.
+Read back, board text compared (but for the copper zone settings a rule area does not use, which KiCad resets, and before KiCad 10.0.7 on moved items only, a via's `free` setting and pads' teardrop settings, fabrication property, and zone connections, which KiCad resets and the reply names in `not_carried`), a net change undone; else `mutation_outcome_uncertain`, as is a dropped commit that sent a group, since KiCad's rollback can leave group members outside their groups.
 Before KiCad 10.0.7, a confirmed undo of a net change names the vias whose teardrop settings it reset.
 No save or refill; fills stay stale.
 A transform prepared from staged items can return `ipc_outcome_unknown` before any update.
