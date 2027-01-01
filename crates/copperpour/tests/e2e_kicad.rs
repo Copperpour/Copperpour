@@ -1115,6 +1115,7 @@ fn e2e_windows_open_board_live_kicad() {
     // Dismiss any headless-CI modal popups (e.g. OpenGL fallback "Information"
     // or first-run welcome dialogs) that would otherwise keep KiCad answering
     // AS_NOT_READY on a GPU-less Windows Server runner.
+    // "Load PCB" is KiCad's progress window: closing it cancels the load.
     struct DismissDialogsGuard(Option<Child>);
     impl Drop for DismissDialogsGuard {
         fn drop(&mut self) {
@@ -1158,7 +1159,7 @@ while ($true) {
                     Write-Host "[dialog-dismisser] confirming $c '$t' (pid=$p)"
                     [void][WinDlg]::PostMessage($h, 0x0111, [IntPtr]6, [IntPtr]::Zero)
                     [void][WinDlg]::PostMessage($h, 0x0100, [IntPtr]0x0D, [IntPtr]::Zero)
-                } elseif ($c -eq "#32770" -or $t -eq "Information" -or $t.StartsWith("Welcome") -or $t.StartsWith("Configure")) {
+                } elseif (($c -eq "#32770" -and $t -ne "Load PCB") -or $t -eq "Information" -or $t.StartsWith("Welcome") -or $t.StartsWith("Configure")) {
                     Write-Host "[dialog-dismisser] closing $c '$t' (pid=$p)"
                     [void][WinDlg]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
                 }
