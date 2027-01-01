@@ -1,0 +1,490 @@
+(kicad_sch
+	(version 20260306)
+	(generator "eeschema")
+	(generator_version "10.0")
+	(uuid "5bb6fa7d-2923-5dd7-bb15-bf97c2143e37")
+	(paper "A4")
+	(lib_symbols)
+	(image
+		(at 203.2 38.1)
+		(uuid "0926b915-5daa-5826-8498-dcab0599b662")
+		(data "iVBORw0KGgoAAAANSUhEUgAAADwAAAAeCAIAAAD/+uoYAAAANElEQVR42u3OQQkAAAgEsItjHGMb"
+			"yxQ+hMECLNP1TqSlpaWlpaWlpaWlpaWlpaWlpaWlryw+9sp5NCn25gAAAABJRU5ErkJggg=="
+		)
+	)
+	(image
+		(at 203.2 58.42)
+		(scale 2.5)
+		(uuid "0d06741b-e5e6-5dfd-aec6-82fe95b1c650")
+		(data "iVBORw0KGgoAAAANSUhEUgAAADwAAAAeCAIAAAD/+uoYAAAACXBIWXMAAC4jAAAuIwF4pT92AAAA"
+			"NElEQVR42u3OQQkAAAgEsItjHGMbyxQ+hMECLNP1TqSlpaWlpaWlpaWlpaWlpaWlpaWlryw+9sp5"
+			"NCn25gAAAABJRU5ErkJggg=="
+		)
+	)
+	(image
+		(at 203.2 78.74)
+		(uuid "b726823f-8b2a-5445-8a87-3ee3c41f7b6e")
+		(data "iVBORw0KGgoAAAANSUhEUgAAACkAAAAVCAIAAABUulB3AAAACXBIWXMAAA7DAAAdhgFUAQ4NAAAA"
+			"JklEQVR42mM4EaAxUIhh1O5Ru0ftHrV71O5Ru0ftHrV71O5BbTcAIrc0fZCyMloAAAAASUVORK5C"
+			"YII="
+		)
+	)
+	(image
+		(at 203.2 101.6)
+		(scale 0.5)
+		(uuid "c9376f1f-804c-5358-8703-c2a858508301")
+		(data "iVBORw0KGgoAAAANSUhEUgAAADwAAAAeCAIAAAD/+uoYAAAACXBIWXMAAABkAAAAZAAPlsXdAAAA"
+			"NElEQVR42u3OQQkAAAgEsItjHGMbyxQ+hMECLNP1TqSlpaWlpaWlpaWlpaWlpaWlpaWlryw+9sp5"
+			"NCn25gAAAABJRU5ErkJggg=="
+		)
+	)
+	(rule_area
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(polyline
+			(pts
+				(xy 127 101.6) (xy 152.4 101.6) (xy 152.4 120.65) (xy 127 120.65)
+			)
+			(stroke
+				(width 0)
+				(type dash)
+			)
+			(fill
+				(type none)
+			)
+			(uuid "237e7543-4dc4-516e-8c50-071315954178")
+		)
+	)
+	(rule_area
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(polyline
+			(pts
+				(xy 50.8 101.6) (xy 76.2 101.6) (xy 76.2 114.3) (xy 63.5 114.3) (xy 63.5 120.65) (xy 50.8 120.65)
+			)
+			(stroke
+				(width 0)
+				(type solid)
+			)
+			(fill
+				(type none)
+			)
+			(uuid "64be808b-5782-576b-9bf4-c2402b08192a")
+		)
+	)
+	(rule_area
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(polyline
+			(pts
+				(xy 88.9 101.6) (xy 114.3 101.6) (xy 114.3 120.65)
+			)
+			(stroke
+				(width 0.5)
+				(type solid)
+			)
+			(fill
+				(type none)
+			)
+			(uuid "86e68eee-86e9-53d1-8c33-7ddbd22ac05d")
+		)
+	)
+	(rule_area
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(polyline
+			(pts
+				(xy 165.1 101.6) (xy 177.8 101.6) (xy 177.8 120.65)
+			)
+			(stroke
+				(width 0)
+				(type solid)
+			)
+			(fill
+				(type background)
+			)
+			(uuid "98938cfa-4e92-59cf-8b0c-f0e58ce1e640")
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape rectangle)
+		(at 76.2 83.82 90)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "074d6431-dcfb-5140-a904-a4fc7aedc1b5")
+		(property "Netclass" ""
+			(at 73.66 82.296 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape round)
+		(at 76.2 38.1 90)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "19ed818d-e120-5810-a66b-4cc46a8e454f")
+		(property "Netclass" "HV"
+			(at 73.66 36.576 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape round)
+		(at 127 38.1 270)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "5b45dfe6-7c49-5032-afad-fa4c69e6c4dc")
+		(property "Netclass" "HV"
+			(at 129.54 36.576 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape diamond)
+		(at 127 68.58 270)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "6c5644a6-876c-5e58-bae1-a4ade637d84a")
+		(property "Netclass" ""
+			(at 129.54 67.056 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape diamond)
+		(at 101.6 68.58 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "7191036a-89ce-5ea0-97d3-e5006839242b")
+		(property "Netclass" ""
+			(at 103.124 71.12 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape dot)
+		(at 50.8 53.34 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "7500659e-b5d5-5600-92cb-6b12feab780f")
+		(property "Netclass" ""
+			(at 52.324 50.8 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape round)
+		(at 101.6 38.1 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "7c622f2d-5f97-5b34-aa20-24f9d32eddcc")
+		(property "Netclass" "HV"
+			(at 103.124 40.64 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape dot)
+		(at 76.2 53.34 90)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "98f2a573-1219-5277-932f-05d069a0c892")
+		(property "Netclass" ""
+			(at 73.66 51.816 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape diamond)
+		(at 76.2 68.58 90)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "a7b9c2db-6941-5110-bb6e-7127f234527e")
+		(property "Netclass" ""
+			(at 73.66 67.056 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape rectangle)
+		(at 101.6 83.82 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "a867a386-9b16-537b-8f25-f9ab05ed7cbb")
+		(property "Netclass" ""
+			(at 103.124 86.36 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape round)
+		(at 50.8 38.1 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "a92be05a-6a78-5c50-9235-cfaaff5307ad")
+		(property "Netclass" "HV"
+			(at 52.324 35.56 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape rectangle)
+		(at 127 83.82 270)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "ae97d284-c56f-5497-9496-35a3a8cea6a3")
+		(property "Netclass" ""
+			(at 129.54 82.296 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape rectangle)
+		(at 50.8 83.82 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "b50b9ae3-dc67-5ac6-8008-b98edd09935f")
+		(property "Netclass" ""
+			(at 52.324 81.28 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape dot)
+		(at 101.6 53.34 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "c845a2c2-5ff7-5192-b431-f92c2b71a01a")
+		(property "Netclass" ""
+			(at 103.124 55.88 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape dot)
+		(at 127 53.34 270)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "e146fdba-091a-5283-9c3a-8ec715c57927")
+		(property "Netclass" ""
+			(at 129.54 51.816 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(netclass_flag ""
+		(length 2.54)
+		(shape diamond)
+		(at 50.8 68.58 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "e7252632-f59f-5988-8ba3-43c9cd84e5e3")
+		(property "Netclass" ""
+			(at 52.324 66.04 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(sheet_instances
+		(path "/"
+			(page "1")
+		)
+	)
+)

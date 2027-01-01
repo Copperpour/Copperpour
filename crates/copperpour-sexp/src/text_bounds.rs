@@ -813,6 +813,17 @@ enum Spin {
     Bottom,
 }
 
+impl Spin {
+    fn of(vertical: bool, horizontal: Justify) -> Self {
+        match (vertical, horizontal) {
+            (false, Justify::End) => Spin::Left,
+            (false, _) => Spin::Right,
+            (true, Justify::End) => Spin::Bottom,
+            (true, _) => Spin::Up,
+        }
+    }
+}
+
 /// The ink bounds in mm of a top-level KiCad stroke-font note. `Ok(None)`
 /// means the note draws no ink; `Err` means this model cannot measure it.
 pub fn free_note_bounds(node: &SexpNode) -> Result<Option<SymbolBounds>, &'static str> {
@@ -1227,12 +1238,7 @@ pub fn label_placement(
     // The parser keeps the text upright, 180° reading as 0° and 270° as 90°,
     // and the spin style follows from that angle and the justification.
     let vertical = is_vertical(angle);
-    let spin = match (vertical, style.horizontal) {
-        (false, Justify::End) => Spin::Left,
-        (false, _) => Spin::Right,
-        (true, Justify::End) => Spin::Bottom,
-        (true, _) => Spin::Up,
-    };
+    let spin = Spin::of(vertical, style.horizontal);
     let text_angle = if vertical { 90.0 } else { 0.0 };
     let h = style.height;
     let run_at = |dx: f64, dy: f64| {
@@ -1324,6 +1330,90 @@ pub fn label_placement(
         extent: TextExtent::new(owner, text, run, bounds, compared),
         field_offset: offset,
         outline,
+    })
+}
+
+/// The flag KiCad draws for a directive label, without its fields.
+pub struct DirectiveFlag {
+    /// Centrelines of the lines drawn with a pen of `stroke_radius`.
+    pub lines: Vec<((f64, f64), (f64, f64))>,
+    pub stroke_radius: f64,
+    /// Centre, inner and outer radius of the inked ring or dot at the end.
+    pub head: Option<((f64, f64), f64, f64)>,
+}
+
+/// `SCH_DIRECTIVE_LABEL::CreateGraphicShape`, as `SCH_LABEL_BASE::Plot` draws it.
+pub fn directive_flag(node: &SexpNode) -> Result<DirectiveFlag, &'static str> {
+    let invalid = "invalid_item_geometry";
+    // KiCad gives a directive label no text of its own, but would plot one.
+    if node.get(1).and_then(SexpNode::as_str) != Some("") {
+        return Err("directive_label_text_not_measured");
+    }
+    let (x, y, angle) = parse_at(node).ok_or(invalid)?;
+    let length = match node.find("length") {
+        Some(length) => length.get_f64(1).ok_or(invalid)?,
+        None => 2.54,
+    };
+    if ![x, y, angle, length].into_iter().all(f64::is_finite) {
+        return Err(invalid);
+    }
+    let style = TextStyle::of(node);
+    let spin = Spin::of(is_vertical(angle), style.horizontal);
+    // `out` along the stem from the anchor, and `across` it.
+    let at = |across: f64, out: f64| {
+        let quarter = match spin {
+            Spin::Right => 0.0,
+            Spin::Up => 90.0,
+            Spin::Left => 180.0,
+            Spin::Bottom => 270.0,
+        };
+        let (dx, dy) = turn((-across, -out), quarter);
+        (x + dx, y + dy)
+    };
+    let stroke_radius = style.stroke.max(DEFAULT_PLOT_MIN_PEN_MM) / 2.0;
+    let symbol = 0.508; // m_symbolSize, 20 mil
+    // Half the head's length along the stem, its corners, and its ring.
+    let (half, corners, ring) = match node.find_str("shape").unwrap_or("round") {
+        "round" => (
+            symbol,
+            vec![],
+            Some((symbol - stroke_radius, symbol + stroke_radius)),
+        ),
+        "dot" => (symbol * 0.7, vec![], Some((0.0, symbol * 0.7))),
+        "diamond" => {
+            let wide = 2.0 * symbol;
+            let corners = vec![
+                (0.0, -symbol),
+                (-wide, 0.0),
+                (0.0, symbol),
+                (wide, 0.0),
+                (0.0, -symbol),
+            ];
+            (symbol, corners, None)
+        }
+        "rectangle" => {
+            let half = symbol * 0.8;
+            let wide = 2.0 * half;
+            let corners = vec![
+                (-wide, -half),
+                (-wide, half),
+                (wide, half),
+                (wide, -half),
+                (-wide, -half),
+            ];
+            (half, corners, None)
+        }
+        _ => return Err(invalid),
+    };
+    let mut lines = vec![(at(0.0, 0.0), at(0.0, length - half))];
+    lines.extend(corners.windows(2).map(|pair| {
+        let [a, b] = [pair[0], pair[1]].map(|(across, out)| at(across, length + out));
+        (a, b)
+    }));
+    Ok(DirectiveFlag {
+        lines,
+        stroke_radius,
+        head: ring.map(|(inner, outer)| (at(0.0, length), inner, outer)),
     })
 }
 

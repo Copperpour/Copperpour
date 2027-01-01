@@ -1,8 +1,8 @@
 # Drawing-area fixtures for schematic page fit
 
 These sheets back the proposed read-only check for content outside a schematic's drawing
-frame or inside its title block. Except for the pin shapes and DNP sheets, described in
-their own sections, each `schematic_page_fit_*_kicad10.kicad_sch` sheet was drawn by
+frame or inside its title block. Except for the pin shapes, DNP and annotations sheets,
+described in their own sections, each `schematic_page_fit_*_kicad10.kicad_sch` sheet was drawn by
 tool calls, not by hand (`create_schematic`, `add_schematic_text`, `add_wire`,
 `add_schematic_component`, `add_schematic_net_label`, `add_no_connect`), then resaved with
 `kicad-cli sch upgrade --force` (KiCad 10.0.8), so each carries `(generator "eeschema")`
@@ -586,3 +586,114 @@ x = 11.9490, 0.0510 past the frame, and the unit A texts start at 12.0397. With 
 On a copy of [the do-not-populate fixture](#schematic_page_fit_dnp_kicad10kicad_sch) with
 R1's record changed to unit 2, and its saved `(unit 1)` left alone, KiCad draws R1 without
 its pins. The centreline corners of the X become (49.6570, 48.1330) to (51.9430, 53.4670).
+
+## `schematic_page_fit_annotations_kicad10.kicad_sch`
+
+A4 landscape with 16 directive labels, four rule areas and four PNG images. No Copperpour
+tool or `kicad-cli` command places these items, so a script wrote them out, varying the
+shape and angle of the directive label in
+[the block-move fixture](rigid_block_move_kicad10.README.md). KiCad 10.0.9 then loaded
+and rewrote the sheet with `kicad-cli sch upgrade --force`. The images are plain
+rectangles of one colour.
+
+Each item was plotted alone with KiCad 10.0.9 using
+`kicad-cli sch export svg --exclude-drawing-sheet`. The bounds below include half the
+stroke width and are in millimetres. The sheet fits.
+
+Directive labels are 2.54 long. The round ones also show the Netclass field `HV`.
+
+| Shape | Angle | Ink bounds |
+| --- | --- | --- |
+| round | 0° | (50.2158, 34.7933) to (54.7985, 38.1762) |
+| round | 90° | (72.8933, 34.1014) to (76.2762, 38.6842) |
+| round | 180° | (101.016, 38.0238) to (105.599, 41.2957) |
+| round | 270° | (126.924, 34.1014) to (130.196, 38.6842) |
+| dot | 0° | (50.4444, 50.4444) to (51.1556, 53.4162) |
+| dot | 90° | (73.3044, 52.9844) to (76.2762, 53.6956) |
+| dot | 180° | (101.244, 53.2638) to (101.956, 56.2356) |
+| dot | 270° | (126.924, 52.9844) to (129.896, 53.6956) |
+| diamond | 0° | (49.7078, 65.4558) to (51.8922, 68.6562) |
+| diamond | 90° | (73.0758, 67.4878) to (76.2762, 69.6722) |
+| diamond | 180° | (100.508, 68.5038) to (102.692, 71.7042) |
+| diamond | 270° | (126.924, 67.4878) to (130.124, 69.6722) |
+| rectangle | 0° | (49.911, 80.7974) to (51.689, 83.8962) |
+| rectangle | 90° | (73.1774, 82.931) to (76.2762, 84.709) |
+| rectangle | 180° | (100.711, 83.7438) to (102.489, 86.8426) |
+| rectangle | 270° | (126.924, 82.931) to (130.023, 84.709) |
+
+A label at 0° justified right points down like one at 180° justified right, and one at
+180° justified left points up like one at 0° justified left.
+
+The flag takes the pen of the label's own text, at least 0.0847 wide:
+
+| Edit | Ink bounds |
+| --- | --- |
+| diamond, 0°, bold | (49.657, 65.405) to (51.943, 68.707) |
+| round, 0°, thickness 0.3 | (50.142, 34.7933) to (54.7985, 38.25) |
+| diamond, 0°, text size 0.2 | (49.7416, 65.4896) to (51.8584, 68.6223) |
+| round, 0°, without its length and shape | unchanged |
+
+KiCad draws a shown Netclass name in the language of its user interface, which the sheet
+doesn't record. These are the round flag at 0° with `(show_name yes)` and its field
+renamed, plotted with `LANG` set as given. The bounds are of the field alone:
+
+| Saved name | Language | Drawn text | Ink bounds |
+| --- | --- | --- | --- |
+| `Netclass` | `en_US` | `Net Class: HV` | (52.6503, 34.7933) to (65.6237, 36.2157) |
+| `Netclass` | `de_DE` | `Netzklasse: HV` | (52.6503, 34.7933) to (66.5309, 36.2157) |
+| `Net Class` | `en_US`, `de_DE` | as for `Netclass` | as for `Netclass` |
+| `Netzklasse`, ten other older names in Latin letters, `网络类` | `en_US` | `Net Class: HV` | as for `Netclass` |
+| `Netclass`, without a value | `en_US` | `Net Class: ` | (52.6503, 34.7933) to (62.116, 36.2157) |
+| `Other` | `en_US`, `de_DE` | `Other: HV` | (52.5899, 34.7933) to (61.4509, 36.2157) |
+
+Local, global and hierarchical labels draw the same text. With the flag, or a local label
+in its place, at (268.3, 38.1) and the field at (272.3, 35.56), the field ends at
+x = 285.5997 in English and 286.5069 in German, past the right frame at 285.0022. The name
+is therefore reported as not measured.
+
+| Rule area | Ink bounds |
+| --- | --- |
+| six corners, solid | (50.7238, 101.524) to (76.2762, 120.726) |
+| triangle, solid, 0.5 wide | (88.65, 101.35) to (114.55, 120.9) |
+| rectangle, dashed | (126.924, 101.524) to (152.476, 120.726) |
+| triangle, solid, background fill | (165.024, 101.524) to (177.876, 120.726) |
+
+KiCad draws the edge from the last corner back to the first, and no hatching. With a line
+width of −1, only a visible fill is left, without the stroke's margin. A `color` fill
+without a colour is transparent, and so is an `outline` fill when the outline has none.
+
+| Image | Resolution in the PNG | Scale | Drawn at |
+| --- | --- | --- | --- |
+| 60 × 30 | none, so 300 PPI | 1 | (200.66, 36.83) to (205.74, 39.37) |
+| 60 × 30 | 11811 per metre, so 300 PPI | 2.5 | (196.85, 55.245) to (209.55, 61.595) |
+| 41 × 21 | 3779 per metre across, 7558 down, so 94 PPI | 1 | (197.661, 75.9027) to (208.739, 81.5772) |
+| 60 × 30 | 100, no unit | 0.5 | (199.39, 99.695) to (207.01, 103.505) |
+
+KiCad cuts pixels per centimetre to a whole number and uses the horizontal resolution for
+both directions. Plotting edited copies shows the other rules:
+
+| Edit | Drawn at |
+| --- | --- |
+| second image, scale 0 or −2 | (200.66, 57.15) to (205.74, 59.69), as at scale 1 |
+| third image, file version 20230121 | (201.4643, 77.851) to (204.9356, 79.629), 300 PPI |
+| fourth image, file version 20230121 | (201.93, 100.965) to (204.47, 102.235), 300 PPI |
+| 6 × 3 image at 150 per metre | 0.508 wide: 1 per centimetre is ignored |
+| 6 × 3 image at 200 per metre | 30.48 wide |
+| 6 × 3 image at 1, no unit | 0.508 wide: ignored |
+| 60 × 30 image at 0x80000001, no unit | 300 PPI: ignored |
+| 60 × 30 image with two resolutions | the first one counts |
+
+Each row below changes one item in a copy and leaves its fields in place unless it says
+otherwise. The left frame is at x = 12 and the title block's corner at
+(177.0022, 166.0072).
+
+| Change | SVG measurement | Expected result |
+| --- | --- | --- |
+| first image to (14, 38.1) | Starts at x = 11.46. | Left overflow 0.54. |
+| dot, 90°, to (14.8, 53.34) | The dot reaches x = 11.9044. | Left overflow 0.0956. |
+| round, 0°, to (176.6, 168.14) | Ring centre (176.6, 165.6) is 0.5723 from the corner, inside the outer radius of 0.5842. | Title-block intrusion. |
+| round, 0°, to (176.55, 168.14) | Ring centre is 0.6085 from the corner. | Fits, though the bounding boxes overlap. |
+| round, 0°, to (174, 168.9), field to (175.524, 166.36) | The field reaches (177.9985, 167.0157); the flag stays left of x = 174.5842. | Title-block intrusion. |
+| six-corner area to (170, 180), (172, 160), (185, 160) | Only the closing edge enters. | Title-block intrusion. |
+| six-corner area to (160, 180), (160, 160), (180, 160) | The closing edge passes the corner outside. | Fits. |
+| dashed area to a step around the corner | Every edge stays outside. | Fits. |
