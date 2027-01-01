@@ -417,10 +417,12 @@ pub fn preflight_refusal_kind(
             capability: tool.to_string(),
             kicad_version: None,
         },
-        PreflightCause::CheckIncomplete => ToolErrorKind::PlanBlocked {
-            operation: tool.to_string(),
-            reasons: vec![refusal.reason.clone()],
-        },
+        PreflightCause::LockedFootprints { .. } | PreflightCause::CheckIncomplete => {
+            ToolErrorKind::PlanBlocked {
+                operation: tool.to_string(),
+                reasons: vec![refusal.reason.clone()],
+            }
+        }
     }
 }
 

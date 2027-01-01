@@ -1044,7 +1044,7 @@ pub fn footprint_courtyard(fp: &SexpNode) -> Option<FootprintCourtyard> {
 /// times across the installed demo boards, almost all of it on pads and
 /// graphics, so a text scan or a recursive search would report nearly every
 /// footprint as locked. Only a direct child describes the footprint itself.
-fn footprint_locked(fp: &SexpNode) -> bool {
+pub fn footprint_locked(fp: &SexpNode) -> bool {
     for child in fp.children().unwrap_or(&[]) {
         match child {
             // Legacy inline form: a bare `locked` token among the children.

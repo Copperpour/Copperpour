@@ -175,7 +175,9 @@ async fn zones_and_points_follow_the_footprint_as_in_kicad() {
 fn an_unchanged_placement_keeps_the_zones_text() {
     let (x, y, rotation) = children(BEFORE, "R2").placement;
     let update = FootprintPlacementUpdate::Set { x, y, rotation };
-    let updated = prepare_closed_board_footprint_update(BEFORE, "R2", update).unwrap();
+    let updated =
+        prepare_closed_board_footprint_update(BEFORE, "R2", update, FootprintLocks::Include)
+            .unwrap();
     assert_eq!(updated, BEFORE);
 }
 
@@ -192,7 +194,13 @@ fn a_10_99_board_keeps_its_outlines_and_points() {
     ] {
         let update = FootprintPlacementUpdate::Set { x, y, rotation };
         let place = |board| {
-            let updated = prepare_closed_board_footprint_update(board, reference, update).unwrap();
+            let updated = prepare_closed_board_footprint_update(
+                board,
+                reference,
+                update,
+                FootprintLocks::Include,
+            )
+            .unwrap();
             children(&updated, reference)
         };
         let nightly = place(RULE_AREAS_10_99);
@@ -225,7 +233,9 @@ fn a_10_99_board_keeps_its_outlines_and_points() {
         y: 20.0,
         rotation: 45.0,
     };
-    let updated = prepare_closed_board_footprint_update(POINTS_10_99, "J1", update).unwrap();
+    let updated =
+        prepare_closed_board_footprint_update(POINTS_10_99, "J1", update, FootprintLocks::Include)
+            .unwrap();
     assert_eq!(children(&updated, "J1").points, points);
 }
 
@@ -239,7 +249,9 @@ fn a_fill_moves_whatever_the_boards_version() {
     for (version, outline_moves) in [("20260615", true), ("20260616", false)] {
         let board = BEFORE.replacen("(version 20260206)", &format!("(version {version})"), 1);
         assert_ne!(board, BEFORE);
-        let updated = prepare_closed_board_footprint_update(&board, "R1", update).unwrap();
+        let updated =
+            prepare_closed_board_footprint_update(&board, "R1", update, FootprintLocks::Include)
+                .unwrap();
         let got = children(&updated, "R1");
         assert!(close(&got.fills, &children(AFTER, "R1").fills), "{version}");
         let outlines = if outline_moves { AFTER } else { BEFORE };
@@ -270,7 +282,8 @@ fn a_zone_corner_that_cannot_be_moved_is_refused() {
     ] {
         let broken = BEFORE.replacen(from, to, 1);
         assert_ne!(broken, BEFORE);
-        let result = prepare_closed_board_footprint_update(&broken, "J1", update);
+        let result =
+            prepare_closed_board_footprint_update(&broken, "J1", update, FootprintLocks::Include);
         assert!(
             matches!(&result, Err(ClosedBoardError::Unusable(reason)) if reason.contains("has an invalid (")),
             "{to}: {}",
@@ -377,8 +390,14 @@ fn a_10_99_boards_points_are_mirrored_in_the_footprints_frame() {
             copperpour_sexp::geometry::transform_pad(px, py, x, y, rotation)
         };
         let before = children(POINTS_10_99, reference);
-        let (updated, changed) =
-            prepare_closed_board_footprint_side(POINTS_10_99, reference, None, "B.Cu").unwrap();
+        let (updated, changed) = prepare_closed_board_footprint_side(
+            POINTS_10_99,
+            reference,
+            None,
+            "B.Cu",
+            FootprintLocks::Include,
+        )
+        .unwrap();
         assert!(changed);
         let after = children(&updated, reference);
         assert_eq!(after.point_layers, ["F.Fab"], "{reference}");
@@ -452,7 +471,13 @@ fn a_point_that_cannot_be_flipped_is_refused() {
     ] {
         let broken = BEFORE.replacen(from, to, 1);
         assert_ne!(broken, BEFORE);
-        let result = prepare_closed_board_footprint_side(&broken, "S3", None, "B.Cu");
+        let result = prepare_closed_board_footprint_side(
+            &broken,
+            "S3",
+            None,
+            "B.Cu",
+            FootprintLocks::Include,
+        );
         assert!(
             matches!(&result, Err(ClosedBoardError::Unusable(reason)) if reason.contains(named)),
             "{to}: {}",

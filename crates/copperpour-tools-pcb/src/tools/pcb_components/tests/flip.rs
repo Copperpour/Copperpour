@@ -374,7 +374,8 @@ fn spawn_flip_capable_kicad(
     })
 }
 
-fn flip_test_footprint(
+pub(super) fn flip_test_footprint(
+    reference: &str,
     kiid: &str,
     layer: copperpour_ipc::proto::kiapi::board::types::BoardLayer,
 ) -> copperpour_ipc::proto::kiapi::board::types::FootprintInstance {
@@ -390,7 +391,7 @@ fn flip_test_footprint(
             name: "Reference".to_string(),
             text: Some(kiapi::board::types::BoardText {
                 text: Some(kiapi::common::types::Text {
-                    text: "U1".to_string(),
+                    text: reference.to_string(),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -414,6 +415,7 @@ async fn flip_over_ipc_succeeds_when_kicad_holds_this_exact_board() {
     let before = std::fs::read_to_string(&board).unwrap();
 
     let footprint = std::sync::Arc::new(std::sync::Mutex::new(flip_test_footprint(
+        "U1",
         "U1-kiid",
         kiapi::board::types::BoardLayer::BlFCu,
     )));
@@ -464,6 +466,7 @@ async fn flip_over_ipc_takes_kiid_and_refuses_a_stale_one() {
     let board = tmp.path().join("flip.kicad_pcb");
     std::fs::write(&board, "(kicad_pcb\n  (version 20260206)\n)\n").unwrap();
     let footprint = std::sync::Arc::new(std::sync::Mutex::new(flip_test_footprint(
+        "U1",
         "U1-kiid",
         kiapi::board::types::BoardLayer::BlFCu,
     )));
@@ -537,6 +540,7 @@ async fn flip_over_ipc_reports_unsupported_capability_on_as_unhandled() {
     let before = std::fs::read_to_string(&board).unwrap();
 
     let footprint = std::sync::Arc::new(std::sync::Mutex::new(flip_test_footprint(
+        "U1",
         "U1-kiid",
         kiapi::board::types::BoardLayer::BlFCu,
     )));
@@ -652,6 +656,7 @@ async fn flip_over_ipc_reports_uncertain_outcome_when_readback_disagrees() {
     let before = std::fs::read_to_string(&board).unwrap();
 
     let footprint = std::sync::Arc::new(std::sync::Mutex::new(flip_test_footprint(
+        "U1",
         "U1-kiid",
         kiapi::board::types::BoardLayer::BlFCu,
     )));
@@ -1034,9 +1039,14 @@ fn closed_board_flip_reads_a_footprints_tstamp_as_its_kiid() {
         &format!("(tstamp \"{SHARED_SECOND_UUID}\")"),
     );
     assert_ne!(older, SHARED_REFERENCE_BOARD);
-    let (flipped, changed) =
-        prepare_closed_board_footprint_side(&older, "REF**", Some(SHARED_SECOND_UUID), "B.Cu")
-            .unwrap();
+    let (flipped, changed) = prepare_closed_board_footprint_side(
+        &older,
+        "REF**",
+        Some(SHARED_SECOND_UUID),
+        "B.Cu",
+        FootprintLocks::Include,
+    )
+    .unwrap();
     assert!(changed);
     let layers: Vec<_> = copperpour_sexp::parse_sexp(&flipped)
         .unwrap()
@@ -1054,7 +1064,7 @@ fn closed_board_flip_reads_a_footprints_tstamp_as_its_kiid() {
 fn closed_board_flip_refuses_a_kiid_two_footprints_carry() {
     let twice = SHARED_REFERENCE_BOARD.replace(SHARED_SECOND_UUID, SHARED_FIRST_UUID);
     assert!(matches!(
-        prepare_closed_board_footprint_side(&twice, "REF**", Some(SHARED_FIRST_UUID), "B.Cu"),
+        prepare_closed_board_footprint_side(&twice, "REF**", Some(SHARED_FIRST_UUID), "B.Cu", FootprintLocks::Include),
         Err(ClosedBoardError::Unusable(reason)) if reason.contains("2 footprints")
     ));
 }
@@ -1123,7 +1133,8 @@ fn stale_closed_board_flip_is_rejected_without_overwriting_newer_content() {
     let board = tmp.path().join("stale-flip.kicad_pcb");
     let expected = flip_board(&[FLIP_FOOTPRINT], "\n");
     let (replacement, changed) =
-        prepare_closed_board_footprint_side(&expected, "U1", None, "B.Cu").unwrap();
+        prepare_closed_board_footprint_side(&expected, "U1", None, "B.Cu", FootprintLocks::Include)
+            .unwrap();
     assert!(changed);
     let newer = expected.replace("(net 0 \"\")", "(net 0 \"\")\n  (net 1 \"GND\")");
     std::fs::write(&board, &newer).unwrap();
@@ -1359,7 +1370,14 @@ fn flip_refuses_an_irregular_or_repeated_layer_table() {
         "(net 0 \"\")",
         "(layers (0 \"F.Cu\" signal) (6 \"In2.Cu\" signal) (2 \"B.Cu\" signal))\n  (net 0 \"\")",
     );
-    let error = prepare_closed_board_footprint_side(&irregular, "U1", None, "B.Cu").unwrap_err();
+    let error = prepare_closed_board_footprint_side(
+        &irregular,
+        "U1",
+        None,
+        "B.Cu",
+        FootprintLocks::Include,
+    )
+    .unwrap_err();
     let result = error.into_result(Path::new("board.kicad_pcb")).unwrap();
     assert_eq!(
         crate::mcp::error::extract_error_kind(&result).as_deref(),
@@ -1377,7 +1395,7 @@ fn flip_refuses_an_irregular_or_repeated_layer_table() {
          (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal))\n  (net 0 \"\")",
     );
     assert!(matches!(
-        prepare_closed_board_footprint_side(&repeated, "U1", None, "B.Cu"),
+        prepare_closed_board_footprint_side(&repeated, "U1", None, "B.Cu", FootprintLocks::Include),
         Err(ClosedBoardError::Unusable(reason)) if reason.contains("more than one")
     ));
 }

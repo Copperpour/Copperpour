@@ -555,6 +555,12 @@ pub fn field_text(field: Option<&crate::proto::kiapi::board::types::Field>) -> &
         .unwrap_or("")
 }
 
+/// True when KiCad reports `footprint` as locked (`LS_LOCKED`), matching
+/// `edit_component`'s lock-state readback.
+pub fn footprint_is_locked(footprint: &kiapi::board::types::FootprintInstance) -> bool {
+    footprint.locked == kiapi::common::types::LockedState::LsLocked as i32
+}
+
 /// The reference designator text of a placed footprint, or `""` when the
 /// instance carries no reference field.
 pub(crate) fn footprint_reference(

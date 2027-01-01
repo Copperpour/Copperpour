@@ -377,6 +377,7 @@ fn rotating_splices_the_root_at_before_the_children_move_it() {
             &board,
             "R1",
             FootprintPlacementUpdate::Rotate { rotation: target },
+            FootprintLocks::Include,
         )
         .unwrap_or_else(|error| panic!("{label}: {error:?}"));
 
@@ -425,6 +426,7 @@ fn the_root_orientation_is_spelled_the_way_kicad_spells_it() {
             &board,
             "R1",
             FootprintPlacementUpdate::Rotate { rotation: target },
+            FootprintLocks::Include,
         )
         .unwrap_or_else(|error| panic!("{target}: {error:?}"));
         assert!(updated.contains(expected), "{target} =>\n{updated}");
@@ -440,6 +442,7 @@ fn the_root_orientation_is_spelled_the_way_kicad_spells_it() {
         &board,
         "R1",
         FootprintPlacementUpdate::Move { x: 1.0, y: 2.0 },
+        FootprintLocks::Include,
     )
     .expect("move");
     assert!(moved.contains("(at 1 2 247.5)"), "{moved}");
@@ -530,6 +533,7 @@ fn moving_keeps_every_child_untouched() {
         &board,
         "R1",
         FootprintPlacementUpdate::Move { x: 40.0, y: 50.0 },
+        FootprintLocks::Include,
     )
     .expect("move must succeed");
 
@@ -878,6 +882,7 @@ async fn stale_closed_board_move_is_rejected_without_overwriting_newer_content()
         &expected,
         "R1",
         FootprintPlacementUpdate::Move { x: 40.0, y: 50.0 },
+        FootprintLocks::Include,
     )
     .unwrap();
     let newer = expected.replace("(net 0 \"\")", "(net 0 \"\")\n\t(net 1 \"GND\")");
@@ -1177,6 +1182,9 @@ fn closed_board_error_shape(error: ClosedBoardError) -> (&'static str, String) {
             ("StaleTarget", format!("{target}: {reason}"))
         }
         ClosedBoardError::FlipBlocked(reason) => ("FlipBlocked", reason),
+        ClosedBoardError::LockedFootprints { operation, reason } => {
+            ("LockedFootprints", format!("{operation}: {reason}"))
+        }
         ClosedBoardError::Io(e) => ("Io", format!("{e:#}")),
     }
 }
@@ -1444,7 +1452,12 @@ fn closed_board_errors_match_pre_1486() {
     ] {
         let before =
             prepare_closed_board_footprint_update_before_1486(base_board, reference, update);
-        let after = prepare_closed_board_footprint_update(base_board, reference, update);
+        let after = prepare_closed_board_footprint_update(
+            base_board,
+            reference,
+            update,
+            FootprintLocks::Include,
+        );
         match (before, after) {
             (Ok(b), Ok(a)) => assert_eq!(a, b, "{label}: output mismatch"),
             (Err(b), Err(a)) => assert_eq!(
@@ -1605,6 +1618,7 @@ async fn closed_board_dry_run_matches_apply_and_refuses_invalid_inputs() {
     let chained_res = closed_board_dry_run(
         &board_path,
         &chained_updates,
+        FootprintLocks::Include,
         &crate::tools::pcb_board::NoLiveBoard::Unreachable,
     )
     .unwrap();
@@ -1821,7 +1835,9 @@ fn closed_board_placement_timing() {
         let before_dry_ms = t2.elapsed().as_secs_f64() * 1000.0;
 
         let t3 = Instant::now();
-        let after_dry_res = closed_board_dry_run(&board_path, &dry_updates, &reason).unwrap();
+        let after_dry_res =
+            closed_board_dry_run(&board_path, &dry_updates, FootprintLocks::Include, &reason)
+                .unwrap();
         let after_dry_ms = t3.elapsed().as_secs_f64() * 1000.0;
         assert!(!after_dry_res.is_error, "{:?}", after_dry_res.content);
         let after_dry_json: serde_json::Value =

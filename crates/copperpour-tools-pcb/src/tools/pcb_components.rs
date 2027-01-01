@@ -36,6 +36,8 @@ macro_rules! ipc {
 mod closed_board;
 mod edit;
 mod footprint_data;
+mod locks;
+pub(super) use locks::FootprintLocks;
 mod placement;
 mod query;
 mod repair;
@@ -138,12 +140,14 @@ pub fn tools() -> Vec<ToolDef> {
         .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
         tool!(
             "move_component",
-            "Move a placed footprint to a new X/Y position. Uses live KiCAD IPC when reachable; \
-             otherwise safely edits a closed board file with revision checks. On a live board it \
-             first checks that no moved pad would overlap a via, track or arc of another net \
-             (overlap only, not clearance; zones and other footprints' pads are not checked) and \
-             refuses as plan_blocked, moving nothing, if one would. allow_copper_conflicts applies \
-             anyway; dry_run only reports. The closed-file path cannot run the check and reports \
+            "Move a placed footprint to a new X/Y position. Uses live KiCad IPC when reachable; \
+             otherwise safely edits a closed board file with revision checks. Refuses a locked \
+             footprint as plan_blocked without moving it unless include_locked is true (which keeps \
+             the lock). On a live board it first checks that no moved pad would overlap a via, \
+             track or arc of another net (overlap only, not clearance; zones and other footprints' \
+             pads are not checked) and refuses as plan_blocked, moving nothing, if one would. \
+             allow_copper_conflicts applies anyway; dry_run only reports copper conflicts and \
+             enforces the same lock policy. The closed-file path cannot run the check and reports \
              copper_check.status not_run.",
             json!({
                 "type": "object",
@@ -161,6 +165,11 @@ pub fn tools() -> Vec<ToolDef> {
                         "type": "boolean",
                         "default": false,
                         "description": pcb_copper_check::ALLOW_COPPER_CONFLICTS_DESCRIPTION
+                    },
+                    "include_locked": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": locks::INCLUDE_LOCKED_DESCRIPTION
                     }
                 },
                 "required": ["board", "reference", "x", "y"]
@@ -170,13 +179,15 @@ pub fn tools() -> Vec<ToolDef> {
         .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
         tool!(
             "rotate_component",
-            "Set the rotation angle of a placed footprint. Uses live KiCAD IPC when reachable; \
-             otherwise safely edits a closed board file with revision checks. On a live board it \
-             first checks that no rotated pad would overlap a via, track or arc of another net \
-             (overlap only, not clearance; zones and other footprints' pads are not checked) and \
-             refuses as plan_blocked, moving nothing, if one would. allow_copper_conflicts applies \
-             anyway; dry_run only reports. The closed-file path cannot run the check and reports \
-             copper_check.status not_run.",
+            "Set the rotation angle of a placed footprint. Uses live KiCad IPC when reachable; \
+             otherwise safely edits a closed board file with revision checks. Refuses a locked \
+             footprint as plan_blocked without rotating it unless include_locked is true (which \
+             keeps the lock). On a live board it first checks that no rotated pad would overlap a \
+             via, track or arc of another net (overlap only, not clearance; zones and other \
+             footprints' pads are not checked) and refuses as plan_blocked, moving nothing, if one \
+             would. allow_copper_conflicts applies anyway; dry_run only reports copper conflicts \
+             and enforces the same lock policy. The closed-file path cannot run the check and \
+             reports copper_check.status not_run.",
             json!({
                 "type": "object",
                 "properties": {
@@ -192,6 +203,11 @@ pub fn tools() -> Vec<ToolDef> {
                         "type": "boolean",
                         "default": false,
                         "description": pcb_copper_check::ALLOW_COPPER_CONFLICTS_DESCRIPTION
+                    },
+                    "include_locked": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": locks::INCLUDE_LOCKED_DESCRIPTION
                     }
                 },
                 "required": ["board", "reference", "rotation"]
@@ -201,7 +217,17 @@ pub fn tools() -> Vec<ToolDef> {
         .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
         tool!(
             "set_component_placements",
-            "Set X/Y positions and rotations for multiple existing footprints atomically. Uses one live KiCAD IPC update and one undo step when reachable; otherwise safely edits a closed board file once with revision checks. On a live board it first checks that no moved pad would overlap a via, track or arc of another net (overlap only, not clearance; zones and other footprints' pads, including others in the batch, are not checked) and refuses the whole batch as plan_blocked, moving nothing, if one would. allow_copper_conflicts applies anyway; dry_run only reports. The closed-file path cannot run the check and reports copper_check.status not_run.",
+            "Set X/Y positions and rotations for multiple existing footprints atomically. Uses one \
+             live KiCad IPC update and one undo step when reachable; otherwise safely edits a \
+             closed board file once with revision checks. Refuses the whole batch as plan_blocked, \
+             moving nothing, if any targeted footprint is locked unless include_locked is true \
+             (which keeps the lock on moved footprints). On a live board it first checks that no \
+             moved pad would overlap a via, track or arc of another net (overlap only, not \
+             clearance; zones and other footprints' pads, including others in the batch, are not \
+             checked) and refuses the whole batch as plan_blocked, moving nothing, if one would. \
+             allow_copper_conflicts applies anyway; dry_run only reports copper conflicts and \
+             enforces the same lock policy. The closed-file path cannot run the check and reports \
+             copper_check.status not_run.",
             json!({
                 "type": "object",
                 "properties": {
@@ -229,6 +255,11 @@ pub fn tools() -> Vec<ToolDef> {
                         "type": "boolean",
                         "default": false,
                         "description": pcb_copper_check::ALLOW_COPPER_CONFLICTS_DESCRIPTION
+                    },
+                    "include_locked": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": locks::INCLUDE_LOCKED_DESCRIPTION
                     }
                 },
                 "required": ["board", "placements"]
@@ -240,22 +271,24 @@ pub fn tools() -> Vec<ToolDef> {
             "flip_component",
             "Set a placed footprint to F.Cu or B.Cu. When the board is open in KiCad 10.0.6 or \
              newer, this uses KiCad's own native FlipItems IPC command — the same transform the \
-             GUI's F key performs, including 3D-model offset/rotation — inside one KiCad undo \
-             step. Older or unsupported KiCad reachable over IPC returns an explicit \
-             unsupported_capability error when it comes to apply the flip, after the copper \
-             check below, rather than falling back to the file. Only when no \
-             live KiCad holds this board does it fall back to a guarded closed-board file edit, \
-             which flips supported geometry with revision checks and refuses any footprint whose \
-             3D model would need a transform the file path cannot perform. Optional kiid pins \
-             one footprint: without it, a reference several footprints share (such as 'REF**') \
-             is refused as ambiguous_target naming each KIID. On a live board it first checks \
+             GUI's F key performs, including 3D-model offset/rotation — inside one KiCad undo step. \
+             Older or unsupported KiCad reachable over IPC returns an explicit \
+             unsupported_capability error when it comes to apply the flip, after the copper check \
+             below, rather than falling back to the file. Only when no live KiCad holds this board \
+             does it fall back to a guarded closed-board file edit, which flips supported geometry \
+             with revision checks and refuses any footprint whose 3D model would need a transform \
+             the file path cannot perform. Optional kiid pins one footprint: without it, a \
+             reference several footprints share (such as 'REF**') is refused as ambiguous_target \
+             naming each KIID. Refuses a locked footprint as plan_blocked without flipping it \
+             unless include_locked is true (which keeps the lock). On a live board it first checks \
              that no flipped pad, mirrored onto the other side, would overlap a via, track or arc \
-             of another net (overlap only, not clearance; zones and other footprints' pads are \
-             not checked) and refuses as plan_blocked, flipping nothing, if one would. \
-             allow_copper_conflicts applies anyway; dry_run only reports. When KiCad still answers \
-             a pad as before an earlier flip (its padstack presence contradicts its layers, or \
-             its outline misses a centred pad), until the board is reopened, the flip cannot be checked \
-             and is refused as plan_blocked. The closed-file path cannot run the check and reports \
+             of another net (overlap only, not clearance; zones and other footprints' pads are not \
+             checked) and refuses as plan_blocked, flipping nothing, if one would. \
+             allow_copper_conflicts applies anyway; dry_run only reports copper conflicts and \
+             enforces the same lock policy. When KiCad still answers a pad as before an earlier \
+             flip (its padstack presence contradicts its layers, or its outline misses a centred \
+             pad), until the board is reopened, the flip cannot be checked and is refused as \
+             plan_blocked. The closed-file path cannot run the check and reports \
              copper_check.status not_run; its dry run reports whether the flip would change the \
              file and writes nothing.",
             json!({
@@ -274,6 +307,11 @@ pub fn tools() -> Vec<ToolDef> {
                         "type": "boolean",
                         "default": false,
                         "description": pcb_copper_check::ALLOW_COPPER_CONFLICTS_DESCRIPTION
+                    },
+                    "include_locked": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": locks::INCLUDE_LOCKED_DESCRIPTION
                     }
                 },
                 "required": ["board", "reference", "layer"]
@@ -283,12 +321,18 @@ pub fn tools() -> Vec<ToolDef> {
         .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
         tool!(
             "delete_component",
-            "Remove a footprint from the board via KiCAD IPC.",
+            "Remove a footprint from the board via KiCad IPC. Refuses a locked footprint as \
+             plan_blocked without deleting it unless include_locked is true.",
             json!({
                 "type": "object",
                 "properties": {
                     "board":     { "type": "string" },
-                    "reference": { "type": "string" }
+                    "reference": { "type": "string" },
+                    "include_locked": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Allow deleting a locked footprint. Default false."
+                    }
                 },
                 "required": ["board", "reference"]
             }),
@@ -542,11 +586,14 @@ pub fn tools() -> Vec<ToolDef> {
         .with_board_access(crate::tools::BoardAccess::LiveOnly),
         tool!(
             "align_components",
-            "Align multiple footprints along a common X or Y axis via KiCAD IPC. It first checks \
-             that no moved pad would overlap a via, track or arc of another net (overlap only, \
-             not clearance; zones and other footprints' pads, including others it aligns, are \
-             not checked) and refuses as plan_blocked, moving nothing, if one would. \
-             allow_copper_conflicts applies anyway; dry_run only reports.",
+            "Align multiple footprints along a common X or Y axis via KiCad IPC. Refuses the whole \
+             batch as plan_blocked, moving nothing, if any targeted footprint is locked unless \
+             include_locked is true (which keeps the lock on moved footprints). It first checks \
+             that no moved pad would overlap a via, track or arc of another net (overlap only, not \
+             clearance; zones and other footprints' pads, including others it aligns, are not \
+             checked) and refuses as plan_blocked, moving nothing, if one would. \
+             allow_copper_conflicts applies anyway; dry_run only reports copper conflicts and \
+             enforces the same lock policy.",
             json!({
                 "type": "object",
                 "properties": {
@@ -563,6 +610,11 @@ pub fn tools() -> Vec<ToolDef> {
                         "type": "boolean",
                         "default": false,
                         "description": pcb_copper_check::ALLOW_COPPER_CONFLICTS_DESCRIPTION
+                    },
+                    "include_locked": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": locks::INCLUDE_LOCKED_DESCRIPTION
                     }
                 },
                 "required": ["board", "references", "value"]

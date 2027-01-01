@@ -1,5 +1,6 @@
 //! Safe closed-board / headless S-expression placement, movement, rotation, and flip.
 
+use super::FootprintLocks;
 use super::edit::ambiguous_footprint_result;
 use super::footprint_data::{
     apply_rotation_to_children, format_at, normalize_root_angle, quote_sexp_string,
@@ -100,6 +101,11 @@ pub(crate) enum ClosedBoardError {
     /// mirror on the other side, or the footprint holds an item this path
     /// cannot mirror ([`UnsupportedFlip`]).
     FlipBlocked(String),
+    /// One or more targeted footprints are locked on the board.
+    LockedFootprints {
+        operation: &'static str,
+        reason: String,
+    },
     /// Reading or writing failed, or the file changed under us.
     Io(anyhow::Error),
 }
@@ -173,18 +179,41 @@ impl ClosedBoardError {
                 },
                 format!("Refusing to flip: {reason}. The board file was not modified."),
             ),
+            Self::LockedFootprints { operation, reason } => CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::PlanBlocked {
+                    operation: operation.to_string(),
+                    reasons: vec![reason.clone()],
+                },
+                format!("{reason}. The board file was not modified."),
+            ),
             Self::Io(error) => return board_read_refusal(error, board_path),
         })
     }
+}
+
+fn check_saved_locks<'a>(
+    locks: FootprintLocks,
+    targets: impl IntoIterator<Item = (&'a str, bool)>,
+) -> Result<(), ClosedBoardError> {
+    if let FootprintLocks::Refuse(operation) = locks {
+        locks
+            .check(targets)
+            .map_err(|refusal| ClosedBoardError::LockedFootprints {
+                operation,
+                reason: refusal.reason,
+            })?;
+    }
+    Ok(())
 }
 
 pub(super) fn update_closed_board_footprint(
     board_path: &Path,
     reference: &str,
     update: FootprintPlacementUpdate,
+    locks: FootprintLocks,
 ) -> Result<(), ClosedBoardError> {
     let content = read_closed_board(board_path)?;
-    let updated = prepare_closed_board_footprint_update(&content, reference, update)?;
+    let updated = prepare_closed_board_footprint_update(&content, reference, update, locks)?;
     persist_board_replacement(board_path, &content, &updated)
         .map_err(|e| ClosedBoardError::Io(e.into()))?;
     Ok(())
@@ -194,8 +223,17 @@ pub(crate) fn update_closed_board_footprints(
     board_path: &Path,
     placements: &[copperpour_ipc::types::IpcFootprintPlacement],
 ) -> Result<Vec<copperpour_ipc::types::IpcFootprintPlacement>, ClosedBoardError> {
+    update_closed_board_footprints_with_options(board_path, placements, FootprintLocks::Include)
+}
+
+pub(super) fn update_closed_board_footprints_with_options(
+    board_path: &Path,
+    placements: &[copperpour_ipc::types::IpcFootprintPlacement],
+    locks: FootprintLocks,
+) -> Result<Vec<copperpour_ipc::types::IpcFootprintPlacement>, ClosedBoardError> {
     let content = read_closed_board(board_path)?;
-    let (updated, applied) = place_closed_board_footprints(&content, placements)?;
+    let (updated, applied) =
+        place_closed_board_footprints_with_options(&content, placements, locks)?;
     persist_board_replacement(board_path, &content, &updated)
         .map_err(|error| ClosedBoardError::Io(error.into()))?;
     Ok(applied)
@@ -208,6 +246,7 @@ enum IndexedFootprint {
     Unique {
         span: FootprintSpan,
         placement: Option<FootprintPose>,
+        locked: bool,
     },
     Ambiguous,
 }
@@ -224,7 +263,12 @@ fn index_closed_board_footprints(content: &str) -> HashMap<String, IndexedFootpr
         match index.entry(reference) {
             Entry::Vacant(slot) => {
                 let placement = copperpour_sexp::board::footprint_placement(&footprint).ok();
-                slot.insert(IndexedFootprint::Unique { span, placement });
+                let locked = copperpour_sexp::board::footprint_locked(&footprint);
+                slot.insert(IndexedFootprint::Unique {
+                    span,
+                    placement,
+                    locked,
+                });
             }
             Entry::Occupied(mut slot) => {
                 slot.insert(IndexedFootprint::Ambiguous);
@@ -242,12 +286,25 @@ struct PreparedClosedBoardBatch {
 fn prepare_closed_board_footprint_updates(
     content: &str,
     updates: &[(&str, FootprintPlacementUpdate)],
+    locks: FootprintLocks,
 ) -> Result<PreparedClosedBoardBatch, ClosedBoardError> {
     if let Err(reason) = check_single_board_form(content) {
         return Err(ClosedBoardError::Unusable(reason.to_string()));
     }
 
     let index = index_closed_board_footprints(content);
+    // Only a unique target has a lock we can attribute to this reference.
+    // Keep missing, ambiguous and malformed targets in the original validation
+    // loop so an earlier geometry error still precedes a later lookup failure.
+    check_saved_locks(
+        locks,
+        updates
+            .iter()
+            .filter_map(|&(reference, _)| match index.get(reference) {
+                Some(IndexedFootprint::Unique { locked, .. }) => Some((reference, *locked)),
+                Some(IndexedFootprint::Ambiguous) | None => None,
+            }),
+    )?;
     let frame = board_zone_frame(content);
     let mut replacements: BTreeMap<FootprintSpan, String> = BTreeMap::new();
     let mut target_poses: HashMap<FootprintSpan, Option<FootprintPose>> = HashMap::new();
@@ -256,7 +313,9 @@ fn prepare_closed_board_footprint_updates(
 
     for &(reference, update) in updates {
         let (span, current_pose) = match index.get(reference) {
-            Some(IndexedFootprint::Unique { span, placement }) => (*span, *placement),
+            Some(IndexedFootprint::Unique {
+                span, placement, ..
+            }) => (*span, *placement),
             Some(IndexedFootprint::Ambiguous) => {
                 return Err(ClosedBoardError::ReferenceAmbiguous(reference.to_string()));
             }
@@ -316,6 +375,14 @@ pub(crate) fn place_closed_board_footprints(
     content: &str,
     placements: &[copperpour_ipc::types::IpcFootprintPlacement],
 ) -> Result<(String, Vec<copperpour_ipc::types::IpcFootprintPlacement>), ClosedBoardError> {
+    place_closed_board_footprints_with_options(content, placements, FootprintLocks::Include)
+}
+
+fn place_closed_board_footprints_with_options(
+    content: &str,
+    placements: &[copperpour_ipc::types::IpcFootprintPlacement],
+    locks: FootprintLocks,
+) -> Result<(String, Vec<copperpour_ipc::types::IpcFootprintPlacement>), ClosedBoardError> {
     let updates: Vec<(&str, FootprintPlacementUpdate)> = placements
         .iter()
         .map(|placement| {
@@ -329,7 +396,7 @@ pub(crate) fn place_closed_board_footprints(
             )
         })
         .collect();
-    let prepared = prepare_closed_board_footprint_updates(content, &updates)?;
+    let prepared = prepare_closed_board_footprint_updates(content, &updates, locks)?;
     // Report what was written, not what was asked: the file path normalizes
     // the root angle to KiCad's (-180, 180] (a requested 270 is stored as
     // -90), and the response has to say the number the file now holds.
@@ -359,6 +426,7 @@ pub(crate) fn place_closed_board_footprints(
 pub(super) fn closed_board_dry_run(
     board_path: &Path,
     updates: &[(String, FootprintPlacementUpdate)],
+    locks: FootprintLocks,
     reason: &NoLiveBoard,
 ) -> anyhow::Result<CallToolResult> {
     let planned = read_closed_board(board_path).and_then(|content| {
@@ -366,7 +434,7 @@ pub(super) fn closed_board_dry_run(
             .iter()
             .map(|(reference, update)| (reference.as_str(), *update))
             .collect();
-        let prepared = prepare_closed_board_footprint_updates(&content, &borrowed)?;
+        let prepared = prepare_closed_board_footprint_updates(&content, &borrowed, locks)?;
         updates
             .iter()
             .zip(prepared.poses)
@@ -405,10 +473,11 @@ pub(super) fn closed_board_flip_dry_run(
     reference: &str,
     kiid: Option<&str>,
     target_layer: &str,
+    locks: FootprintLocks,
     reason: &NoLiveBoard,
 ) -> anyhow::Result<CallToolResult> {
     let changed = read_closed_board(board_path).and_then(|content| {
-        prepare_closed_board_footprint_side(&content, reference, kiid, target_layer)
+        prepare_closed_board_footprint_side(&content, reference, kiid, target_layer, locks)
     });
     match changed {
         Ok((_, changed)) => Ok(CallToolResult::json(&json!({
@@ -428,8 +497,9 @@ pub(super) fn prepare_closed_board_footprint_update(
     content: &str,
     reference: &str,
     update: FootprintPlacementUpdate,
+    locks: FootprintLocks,
 ) -> Result<String, ClosedBoardError> {
-    prepare_closed_board_footprint_updates(content, &[(reference, update)])
+    prepare_closed_board_footprint_updates(content, &[(reference, update)], locks)
         .map(|prepared| prepared.updated)
 }
 
@@ -1172,9 +1242,10 @@ struct ClosedBoardTarget {
     uuid: String,
     reference: Option<String>,
     at: (f64, f64),
+    locked: bool,
 }
 
-/// The span of the footprint to flip, chosen as the live flip chooses it
+/// The footprint to flip, chosen as the live flip chooses it
 /// (`select_footprint_target` in copperpour-ipc): the one with UUID `kiid`
 /// when given, so long as it still carries `reference`, otherwise the one
 /// footprint carrying `reference`. `targets` are the footprints carrying
@@ -1183,7 +1254,7 @@ fn select_closed_board_target(
     mut targets: Vec<ClosedBoardTarget>,
     reference: &str,
     kiid: Option<&str>,
-) -> Result<(usize, usize), ClosedBoardError> {
+) -> Result<ClosedBoardTarget, ClosedBoardError> {
     if let Some(kiid) = kiid {
         return match targets.len() {
             0 => Err(ClosedBoardError::StaleTarget {
@@ -1194,7 +1265,7 @@ fn select_closed_board_target(
                 ),
             }),
             1 => match targets[0].reference.as_deref() {
-                Some(observed) if observed == reference => Ok(targets[0].span),
+                Some(observed) if observed == reference => Ok(targets.remove(0)),
                 observed => Err(ClosedBoardError::StaleTarget {
                     target: kiid.to_string(),
                     reason: format!(
@@ -1211,7 +1282,7 @@ fn select_closed_board_target(
     }
     match targets.len() {
         0 => Err(ClosedBoardError::ReferenceNotFound(reference.to_string())),
-        1 => Ok(targets[0].span),
+        1 => Ok(targets.remove(0)),
         count => {
             // Distinct UUIDs let the caller pick one with `kiid`; a UUID
             // missing or listed twice leaves nothing to pick by.
@@ -1247,6 +1318,7 @@ pub(super) fn prepare_closed_board_footprint_side(
     reference: &str,
     kiid: Option<&str>,
     target_layer: &str,
+    locks: FootprintLocks,
 ) -> Result<(String, bool), ClosedBoardError> {
     if let Err(reason) = check_single_board_form(content) {
         return Err(ClosedBoardError::Unusable(reason.to_string()));
@@ -1284,10 +1356,18 @@ pub(super) fn prepare_closed_board_footprint_side(
                 uuid,
                 reference: footprint_ref,
                 at: (at.0, at.1),
+                locked: copperpour_sexp::board::footprint_locked(&footprint),
             });
         }
     }
-    let (start, end) = select_closed_board_target(targets, reference, kiid)?;
+    let target = select_closed_board_target(targets, reference, kiid)?;
+    let label = if reference.is_empty() {
+        target.uuid.as_str()
+    } else {
+        reference
+    };
+    check_saved_locks(locks, [(label, target.locked)])?;
+    let (start, end) = target.span;
     let block = &content[start..end];
     let current_layer = footprint_layer(block).map_err(ClosedBoardError::Io)?;
     if !matches!(current_layer.as_str(), "F.Cu" | "B.Cu") {
@@ -1350,10 +1430,11 @@ pub(super) fn set_closed_board_footprint_side(
     reference: &str,
     kiid: Option<&str>,
     target_layer: &str,
+    locks: FootprintLocks,
 ) -> Result<bool, ClosedBoardError> {
     let content = read_closed_board(board_path)?;
     let (updated, changed) =
-        prepare_closed_board_footprint_side(&content, reference, kiid, target_layer)?;
+        prepare_closed_board_footprint_side(&content, reference, kiid, target_layer, locks)?;
     if changed {
         persist_board_replacement(board_path, &content, &updated)
             .map_err(|e| ClosedBoardError::Io(e.into()))?;
