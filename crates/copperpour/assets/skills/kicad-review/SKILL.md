@@ -129,6 +129,11 @@ Checks schematic-level rules:
 - Missing net connections
 
 Review each violation. Some can be waived (e.g., intentional unconnected pins marked with no-connect flag).
+By default, `run_erc` checks the saved schematic file with `kicad-cli`. On KiCad 11,
+`live_schematic: true` checks the open schematic unsaved instead and replaces the editor's
+ERC markers: use it between edits, and finish with an ERC of the saved file. Right after a
+save in the same KiCad session, a `kicad-cli` ERC of the saved file can report more
+library mismatch findings than the live check until the schematic is reopened in KiCad.
 
 ### DRC — Design Rules Check
 

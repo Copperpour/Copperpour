@@ -6,7 +6,7 @@ use super::drc_live::refused;
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
 use copperpour_ipc::builders::pack_any;
-use copperpour_ipc::client::{DrcUnfinished, KiCadIpcClient};
+use copperpour_ipc::client::{CheckUnfinished, KiCadIpcClient};
 use copperpour_ipc::proto::kiapi::{
     self,
     board::{BoardDesignRules, DrcErrorType, DrcMarker, DrcSeveritySetting},
@@ -501,7 +501,15 @@ async fn an_answer_of_kicad_that_cannot_be_read_gives_no_result() {
 fn a_drc_that_outlasts_the_limit_is_an_error_that_says_it_may_still_run() {
     let client = KiCadIpcClient::new("ipc:///nonexistent-copperpour-live-drc.sock");
     let limit = std::time::Duration::from_secs(1);
-    let answer = refused(&client, DrcUnfinished { limit }.into()).unwrap();
+    let answer = refused(
+        &client,
+        CheckUnfinished {
+            check: "DRC",
+            limit,
+        }
+        .into(),
+    )
+    .unwrap();
     let result = answer.unwrap_err();
     assert!(result.is_error);
     let body = result_json(&result);

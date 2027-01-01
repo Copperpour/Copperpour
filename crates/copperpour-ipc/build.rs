@@ -123,6 +123,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "proto/board/design_rules_commands.proto",
         "proto/board/specctra_jobs.proto",
         "proto/schematic/schematic_items.proto",
+        "proto/schematic/schematic_rules.proto",
+        "proto/schematic/schematic_tasks.proto",
         "proto/schematic/schematic_types.proto",
     ];
 

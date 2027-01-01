@@ -33,7 +33,7 @@ use crate::tools::cli::{self, DrcViolation, api_server};
 use crate::tools::{handler_error_result, mm_text, opt_string, require_str, require_str_list};
 use anyhow::Context;
 use copperpour_ipc::client::{
-    ApiStatusError, DrcTaskEnded, IpcOutcomeUnknown, is_explicit_refusal,
+    ApiStatusError, CheckTaskEnded, IpcOutcomeUnknown, is_explicit_refusal,
 };
 use copperpour_ipc::proto::kiapi::board::{DrcErrorType, DrcExclusion, DrcMarker};
 use serde_json::{Value, json};
@@ -539,7 +539,7 @@ fn stored_entries(project: &mut Value) -> anyhow::Result<&mut Vec<Value>> {
 /// The answer when an addition fails before it writes the project: a refusal
 /// where KiCad gives the reason.
 fn failure_before_the_write(board: &Path, error: &anyhow::Error) -> CallToolResult {
-    if let Some(ended) = error.downcast_ref::<DrcTaskEnded>() {
+    if let Some(ended) = error.downcast_ref::<CheckTaskEnded>() {
         let reason = ended.message.trim_end_matches('.');
         return blocked(ADD, format!("KiCad did not finish its DRC: {reason}."));
     }

@@ -688,6 +688,8 @@ dependencies = [
  "copperpour-sexp",
  "copperpour-tool-api",
  "copperpour-tools-library",
+ "prost",
+ "prost-types",
  "roxmltree 0.21.3",
  "serde",
  "serde_json",
