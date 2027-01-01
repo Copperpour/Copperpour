@@ -635,6 +635,11 @@ async fn a_label_rename_tells_what_two_projects_share_once() {
     for shared in [&sheet, &file("second.kicad_sch")] {
         ok_json(&served("add_schematic_net_label", shared, label.clone()).await);
     }
+    // Beta has the two sheets in the other page order.
+    let beta = std::fs::read_to_string(file("beta.kicad_sch")).unwrap();
+    assert_eq!(beta.matches("(page \"2\")").count(), 1);
+    let beta = beta.replace("(page \"2\")", "(page \"4\")");
+    std::fs::write(file("beta.kicad_sch"), beta).unwrap();
 
     let both = json!({ "net": "OLD", "new_name": "NEW", "scope": "hierarchy" });
     let both = served("rename_schematic_net_label", &file("alpha.kicad_sch"), both).await;
@@ -645,6 +650,36 @@ async fn a_label_rename_tells_what_two_projects_share_once() {
     let one = json!({ "net": "NEW", "new_name": "LAST", "scope": "sheet", "allow_split": true });
     let one = ok_json(&served("rename_schematic_net_label", &sheet, one).await);
     assert_eq!(one["split"].as_array().unwrap().len(), 1, "{one}");
+}
+
+/// Both projects see the same wire left with two names. It is listed once, at
+/// its first label, though the other project's path does not run through a link.
+#[tokio::test]
+async fn a_wire_left_with_two_names_is_told_once() {
+    let (_directory, sheet) = projects();
+    #[cfg(unix)]
+    let elsewhere = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let sheet = {
+        let link = elsewhere.path().join("link");
+        std::os::unix::fs::symlink(sheet.parent().unwrap(), &link).unwrap();
+        link.join(sheet.file_name().unwrap())
+    };
+    let wire = json!({ "x1": 25.4, "y1": 152.4, "x2": 101.6, "y2": 152.4 });
+    ok_json(&served("add_wire", &sheet, wire).await);
+    for x in [25.4, 38.1, 50.8, 63.5, 76.2] {
+        let label = json!({ "net": "AAA", "x": x, "y": 152.4, "label_type": "net_label" });
+        ok_json(&served("add_schematic_net_label", &sheet, label).await);
+    }
+    let last = json!({ "net": "AAA", "x": 76.2, "y": 152.4, "new_name": "ZZZ" });
+    ok_json(&served("rename_schematic_net_label", &sheet, last).await);
+    let rename = json!({ "net": "AAA", "new_name": "BBB", "scope": "sheet" });
+    let reply = ok_json(&served("rename_schematic_net_label", &sheet, rename).await);
+    assert_eq!(reply["shared_with"].as_array().unwrap().len(), 1, "{reply}");
+    let wires = reply["two_names"].as_array().unwrap();
+    assert_eq!(wires.len(), 1, "{reply}");
+    assert_eq!(wires[0]["x"], 25.4, "{reply}");
+    assert_eq!(wires[0]["file"], sheet.to_str().unwrap(), "{reply}");
 }
 
 /// A reusable module in `sub/` has a project of its own, and another project

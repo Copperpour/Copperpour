@@ -1292,7 +1292,16 @@ impl Design {
                 }
             }
         }
+        // The reply names a file one way, however each project's path spells it.
+        let files = self.hierarchy.files.iter();
+        let mut named: HashMap<PathBuf, PathBuf> = files
+            .map(|file| (file.canonical.clone(), file.path.clone()))
+            .collect();
         for (design, theirs) in &mut others {
+            for file in &mut design.hierarchy.files {
+                let path = named.entry(file.canonical.clone());
+                file.path = path.or_insert_with(|| file.path.clone()).clone();
+            }
             let mut at = BTreeMap::new();
             for file in renamed.files() {
                 let ours = &self.hierarchy.files[file];
@@ -1662,7 +1671,8 @@ impl Design {
     fn two_names(&self, renamed: &HashSet<(usize, usize)>, after: &Naming) -> Vec<Value> {
         let mut entries = Vec::new();
         let mut seen = HashSet::new();
-        for &(file, k) in renamed {
+        // In file order, so every project names a wire by the same label.
+        for &(file, k) in renamed.iter().collect::<BTreeSet<_>>() {
             let sheet = &self.contents[file];
             let segment = sheet.labels[k].segment;
             if !seen.insert((file, segment)) {
@@ -1874,6 +1884,19 @@ fn rename_labels(args: &Value, rules: JoinRules) -> anyhow::Result<CallToolResul
             }
         }
     }
+    // Each project lists the parts of a net in its own sheet order.
+    fn add_new_nets(all: &mut Vec<Vec<String>>, more: Vec<Vec<String>>) {
+        let sorted = |nets: &[String]| {
+            let mut nets = nets.to_vec();
+            nets.sort();
+            nets
+        };
+        for one in more {
+            if !all.iter().any(|nets| sorted(nets) == sorted(&one)) {
+                all.push(one);
+            }
+        }
+    }
     let mut reasons = Vec::new();
     for (design, renamed) in &designs {
         match design.bus_refusals(&renamed.labels, [&old_name, &new_name]) {
@@ -1900,8 +1923,8 @@ fn rename_labels(args: &Value, rules: JoinRules) -> anyhow::Result<CallToolResul
         };
         let (joined, broken) =
             joins_and_splits(&design.contents, &design.instances, &before, &after, rules);
-        add_new(&mut merges, joined);
-        add_new(&mut splits, broken);
+        add_new_nets(&mut merges, joined);
+        add_new_nets(&mut splits, broken);
         add_new(&mut two_names, design.two_names(&renamed.labels, &after));
         add_new(
             &mut pins_left,
