@@ -307,26 +307,87 @@ async fn handle_download_jlcpcb(
     args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
+    handle_download_jlcpcb_with_feed(args, ctx, JLCPCB_FEED_BASE_URL).await
+}
+
+async fn handle_download_jlcpcb_with_feed(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+    feed: &str,
+) -> anyhow::Result<CallToolResult> {
+    let explicit_output_path = args["output_path"].as_str().is_some();
     let db_path = match require_db_path(args, ctx) {
         Ok(path) => path,
         Err(refusal) => return Ok(refusal),
     };
     let force = args["force"].as_bool().unwrap_or(false);
 
-    if db_path.exists() && !force {
-        let meta = tokio::fs::metadata(&db_path).await?;
-        return Ok(CallToolResult::text(
-            serde_json::to_string(&json!({
-                "status": "already_exists",
-                "path": db_path.to_str().unwrap_or(""),
-                "size_bytes": meta.len(),
-                "note": "Use force=true to re-download"
-            }))
-            .unwrap(),
-        ));
+    if let Some(refusal) = validate_db_path_shape(&db_path, explicit_output_path) {
+        return Ok(refusal);
     }
 
-    let catalog = install_jlcpcb_catalog(&db_path, Default::default()).await?;
+    match tokio::fs::metadata(&db_path).await {
+        Ok(meta) if meta.is_dir() => {
+            return Ok(destination_path_refusal(
+                &db_path,
+                explicit_output_path,
+                "it is a directory",
+                destination_file_advice(explicit_output_path),
+            ));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Ok(destination_path_refusal(
+                &db_path,
+                explicit_output_path,
+                "it is not a regular file",
+                destination_file_advice(explicit_output_path),
+            ));
+        }
+        Ok(meta) if !force => {
+            return Ok(CallToolResult::text(
+                serde_json::to_string(&json!({
+                    "status": "already_exists",
+                    "path": db_path.to_str().unwrap_or(""),
+                    "size_bytes": meta.len(),
+                    "note": "Use force=true to re-download"
+                }))
+                .unwrap(),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A broken link blocks the no-clobber install, so say it before the download.
+            if !force && tokio::fs::symlink_metadata(&db_path).await.is_ok() {
+                let shown = copperpour_sexp::paths::display_path(&db_path);
+                return Ok(CallToolResult::error_kind(
+                    ToolErrorKind::Conflict {
+                        paths: vec![shown.clone()],
+                    },
+                    format!(
+                        "'{shown}' is a link to a file that does not exist. Fix or remove the link, or retry with force=true to replace it. Nothing was downloaded or written."
+                    ),
+                ));
+            }
+        }
+        Err(error) if is_destination_path_fault(&error) => {
+            return Ok(destination_path_refusal(
+                &db_path,
+                explicit_output_path,
+                &error.to_string(),
+                destination_advice(explicit_output_path),
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    }
+
+    let install = CatalogInstall {
+        keep_existing: !force,
+        ..Default::default()
+    };
+    let catalog = match install_jlcpcb_catalog_from_feed(feed, &db_path, install.into()).await {
+        Ok(catalog) => catalog,
+        Err(error) => return classify_catalog_install_error(&db_path, explicit_output_path, error),
+    };
 
     Ok(CallToolResult::text(
         serde_json::to_string(&json!({
@@ -334,12 +395,284 @@ async fn handle_download_jlcpcb(
             "path": db_path.to_str().unwrap_or(""),
             "size_bytes": catalog.size_bytes,
             "part_count": catalog.part_count,
-            "source": JLCPCB_FEED_BASE_URL,
+            "source": feed,
             "downloaded_chunks": catalog.chunk_count,
             "downloaded_bytes": catalog.downloaded_bytes
         }))
         .unwrap(),
     ))
+}
+
+fn download_plan_blocked(message: String) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: "download_jlcpcb_database".to_owned(),
+            reasons: vec![message.clone()],
+        },
+        message,
+    )
+}
+
+fn destination_file_advice(explicit_output_path: bool) -> &'static str {
+    if explicit_output_path {
+        "Pass a file path in output_path, for example <folder>/jlcpcb.db"
+    } else {
+        "Set jlcpcb_db_path to a file path in the server config, or pass output_path"
+    }
+}
+
+fn destination_advice(explicit_output_path: bool) -> &'static str {
+    if explicit_output_path {
+        "Choose a writable file path in output_path and retry"
+    } else {
+        "Set jlcpcb_db_path to a writable file path in the server config, or pass output_path, and retry"
+    }
+}
+
+fn destination_path_refusal(
+    db_path: &Path,
+    explicit_output_path: bool,
+    cause: &str,
+    advice: &str,
+) -> CallToolResult {
+    destination_refusal(
+        db_path,
+        explicit_output_path,
+        cause,
+        advice,
+        "Nothing was downloaded or written.",
+    )
+}
+
+/// A destination that failed once the download had begun.
+fn late_destination_refusal(
+    db_path: &Path,
+    explicit_output_path: bool,
+    cause: &str,
+) -> CallToolResult {
+    destination_refusal(
+        db_path,
+        explicit_output_path,
+        cause,
+        destination_advice(explicit_output_path),
+        "Any existing catalog was left unchanged.",
+    )
+}
+
+fn destination_refusal(
+    db_path: &Path,
+    explicit_output_path: bool,
+    cause: &str,
+    advice: &str,
+    state: &str,
+) -> CallToolResult {
+    let shown = copperpour_sexp::paths::display_path(db_path);
+    let reason = format!("cannot use '{shown}': {cause}. {advice}. {state}");
+    if explicit_output_path {
+        CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: "output_path".to_owned(),
+                reason: reason.clone(),
+            },
+            reason,
+        )
+    } else {
+        download_plan_blocked(reason)
+    }
+}
+
+fn validate_db_path_shape(db_path: &Path, explicit_output_path: bool) -> Option<CallToolResult> {
+    let bytes = db_path.as_os_str().as_encoded_bytes();
+    if bytes.is_empty() {
+        return Some(destination_path_refusal(
+            db_path,
+            explicit_output_path,
+            "the path is empty",
+            destination_file_advice(explicit_output_path),
+        ));
+    }
+    if bytes.contains(&0) {
+        return Some(destination_path_refusal(
+            db_path,
+            explicit_output_path,
+            "the path contains a NUL byte",
+            destination_file_advice(explicit_output_path),
+        ));
+    }
+    let text = db_path.as_os_str().to_string_lossy();
+    let last = text.rsplit(std::path::is_separator).next();
+    if matches!(last, None | Some("" | "." | "..")) || db_path.file_name().is_none() {
+        return Some(destination_path_refusal(
+            db_path,
+            explicit_output_path,
+            "it does not name a file",
+            destination_file_advice(explicit_output_path),
+        ));
+    }
+    None
+}
+
+fn is_destination_path_fault(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::ReadOnlyFilesystem
+            | std::io::ErrorKind::NotADirectory
+            | std::io::ErrorKind::AlreadyExists
+            | std::io::ErrorKind::InvalidFilename
+            | std::io::ErrorKind::InvalidInput
+            | std::io::ErrorKind::IsADirectory
+    )
+}
+
+fn is_disk_full(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    )
+}
+
+fn is_windows_sharing_or_lock_code(code: Option<i32>) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    matches!(code, Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION))
+}
+
+fn is_file_in_use(error: &std::io::Error) -> bool {
+    cfg!(windows) && is_windows_sharing_or_lock_code(error.raw_os_error())
+}
+
+fn classify_catalog_install_error(
+    db_path: &Path,
+    explicit_output_path: bool,
+    error: CatalogInstallError,
+) -> anyhow::Result<CallToolResult> {
+    let shown = copperpour_sexp::paths::display_path(db_path);
+    match error {
+        CatalogInstallError::PrepareDirectory { ref source, .. } => {
+            if is_disk_full(source) {
+                Ok(download_plan_blocked(format!(
+                    "Cannot prepare catalog directory for '{shown}': {source}. Free at least 1.5 GB or pass another output_path. Nothing was downloaded or written."
+                )))
+            } else if is_destination_path_fault(source)
+                || source.kind() == std::io::ErrorKind::NotFound
+            {
+                Ok(destination_path_refusal(
+                    db_path,
+                    explicit_output_path,
+                    &source.to_string(),
+                    destination_advice(explicit_output_path),
+                ))
+            } else {
+                Err(error.into())
+            }
+        }
+        CatalogInstallError::FeedRequest { url, source } => Ok(download_plan_blocked(format!(
+            "Failed to download the JLCPCB catalog from '{url}': {}. Check network access, firewall/proxy settings, or upstream availability and retry; any existing catalog at '{shown}' was left unchanged.",
+            error_with_causes(&source)
+        ))),
+        CatalogInstallError::FeedHttpStatus { url, status } => Ok(download_plan_blocked(format!(
+            "JLCPCB feed '{url}' returned HTTP {status}. Retry later or verify upstream feed availability; any existing catalog at '{shown}' was left unchanged."
+        ))),
+        CatalogInstallError::InvalidFeedData { reason } => Ok(download_plan_blocked(format!(
+            "JLCPCB feed data could not be validated: {reason}. Retry later when the upstream feed is healthy; any existing catalog at '{shown}' was left unchanged."
+        ))),
+        CatalogInstallError::StagingIo { stage, ref source } => {
+            if is_disk_full(source) {
+                Ok(download_plan_blocked(format!(
+                    "Not enough disk space to {stage} for '{shown}': {source}. Free at least 1.5 GB or pass another output_path; any existing catalog at '{shown}' was left unchanged."
+                )))
+            } else if matches!(
+                source.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+            ) {
+                Ok(late_destination_refusal(
+                    db_path,
+                    explicit_output_path,
+                    &format!("failed to {stage}: {source}"),
+                ))
+            } else {
+                Err(error.into())
+            }
+        }
+        CatalogInstallError::SqliteBuild { stage, ref source } => {
+            if source.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+                Ok(download_plan_blocked(format!(
+                    "Not enough disk space during SQLite {stage} for '{shown}': {source}. Free at least 1.5 GB or pass another output_path; any existing catalog at '{shown}' was left unchanged."
+                )))
+            } else {
+                Err(error.into())
+            }
+        }
+        CatalogInstallError::TargetAlreadyExists { destination } => {
+            let dest = copperpour_sexp::paths::display_path(&destination);
+            Ok(CallToolResult::error_kind(
+                ToolErrorKind::Conflict {
+                    paths: vec![dest.clone()],
+                },
+                format!(
+                    "Another file appeared at '{dest}' during installation, so download_jlcpcb_database left it unchanged. Inspect the file or retry with force=true."
+                ),
+            ))
+        }
+        CatalogInstallError::ReplaceFailed {
+            ref destination,
+            ref source,
+        } => {
+            let dest = copperpour_sexp::paths::display_path(destination);
+            let existed = destination.exists();
+            if is_file_in_use(source)
+                || (source.kind() == std::io::ErrorKind::PermissionDenied && existed)
+            {
+                let state = if existed {
+                    "any existing catalog was preserved."
+                } else {
+                    "no file existed at that path."
+                };
+                Ok(CallToolResult::error_kind(
+                    ToolErrorKind::Conflict {
+                        paths: vec![dest.clone()],
+                    },
+                    format!(
+                        "Cannot replace JLCPCB database at '{dest}': {source}. Close any program or session holding the file open (or pass another output_path), then retry; {state}"
+                    ),
+                ))
+            } else if is_disk_full(source) {
+                Ok(download_plan_blocked(format!(
+                    "Not enough disk space to install JLCPCB database at '{dest}': {source}. Free at least 1.5 GB or pass another output_path; any existing catalog was preserved."
+                )))
+            } else if is_destination_path_fault(source) {
+                Ok(late_destination_refusal(
+                    destination,
+                    explicit_output_path,
+                    &source.to_string(),
+                ))
+            } else {
+                Err(error.into())
+            }
+        }
+        CatalogInstallError::ReplaceUncertain {
+            destination,
+            reason,
+        } => {
+            let dest = copperpour_sexp::paths::display_path(&destination);
+            let inspect = if explicit_output_path {
+                format!("Inspect '{dest}' directly before retrying with force=true.")
+            } else {
+                "Inspect the catalog (for example with get_jlcpcb_database_stats) before retrying with force=true."
+                    .to_owned()
+            };
+            Ok(crate::tools::file_outcome_uncertain(
+                &destination,
+                "download_jlcpcb_database",
+                format!("{reason}. {inspect}"),
+            ))
+        }
+        CatalogInstallError::HttpClient { .. }
+        | CatalogInstallError::InvalidBuild { .. }
+        | CatalogInstallError::BuildTask { .. }
+        | CatalogInstallError::Canceled => Err(error.into()),
+    }
 }
 
 /// Build a deterministic cache key from a tool name, the resolved DB path
@@ -3919,6 +4252,846 @@ mod catalog_unknown_values_tests {
                 .unwrap()
                 .contains("has no LCSC number"),
             "{body}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod download_jlcpcb_tests {
+    use super::*;
+    use crate::tools::ServerConfig;
+    use std::io::Write;
+
+    async fn call_download(
+        handler: &crate::mcp::handler::McpHandler,
+        args: serde_json::Value,
+    ) -> (bool, serde_json::Value) {
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 2169,
+                "method": "tools/call",
+                "params": { "name": "download_jlcpcb_database", "arguments": args }
+            }))
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        let is_error = response["isError"].as_bool().unwrap_or(false);
+        let body: serde_json::Value =
+            serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        (is_error, body)
+    }
+
+    fn result_json(result: &CallToolResult) -> serde_json::Value {
+        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+            panic!("expected text result");
+        };
+        serde_json::from_str(text).unwrap()
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    fn stored_zip(name: &str, data: &[u8]) -> Vec<u8> {
+        let name_bytes = name.as_bytes();
+        let crc = crc32(data);
+        let size = u32::try_from(data.len()).unwrap();
+        let name_len = u16::try_from(name_bytes.len()).unwrap();
+        let mut out = Vec::new();
+        // Local file header
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+        let cd_offset = u32::try_from(out.len()).unwrap();
+        // Central directory header
+        out.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        let cd_size = u32::try_from(out.len()).unwrap() - cd_offset;
+        // End of central directory
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn seed_upstream_archive(dir: &Path, insert_row: bool) -> Vec<u8> {
+        let filename = if insert_row {
+            "upstream.db"
+        } else {
+            "upstream-empty.db"
+        };
+        let upstream = dir.join(filename);
+        let conn = rusqlite::Connection::open(&upstream).unwrap();
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE parts USING fts5 (
+                 \"LCSC Part\", \"First Category\", \"Second Category\", \"MFR.Part\",
+                 \"Package\", \"Manufacturer\", \"Library Type\", \"Description\",
+                 \"Datasheet\", \"Price\", \"Stock\"
+             );",
+        )
+        .unwrap();
+        if insert_row {
+            conn.execute_batch(
+                "INSERT INTO parts VALUES (
+                     'C14663', 'Resistors', 'Chip Resistor', 'RC0402FR-0710KL', '0402',
+                     'YAGEO', 'Basic', '10k resistor 0402', 'https://example.com/ds.pdf',
+                     '1-9:0.012', '5000'
+                 );",
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let bytes = std::fs::read(&upstream).unwrap();
+        stored_zip("parts.db", &bytes)
+    }
+
+    fn serve_feed(
+        handler: impl Fn(&str) -> (u16, &'static str, Vec<u8>) + Send + 'static,
+    ) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let feed = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut socket in listener.incoming().flatten() {
+                let mut head = String::new();
+                let mut reader = std::io::BufReader::new(&socket);
+                while !head.ends_with("\r\n\r\n") {
+                    if std::io::BufRead::read_line(&mut reader, &mut head).unwrap() == 0 {
+                        break;
+                    }
+                }
+                let path = head.split(' ').nth(1).unwrap_or("");
+                let (code, reason, body) = handler(path);
+                let length = body.len();
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 {code} {reason}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(&body);
+            }
+        });
+        feed
+    }
+
+    /// A feed that refuses connections. The port stays bound while the socket lives,
+    /// so that no other test can take it and answer.
+    fn refusing_feed() -> (tokio::net::TcpSocket, String) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let feed = format!("http://{}", socket.local_addr().unwrap());
+        (socket, feed)
+    }
+
+    /// These come after some or all of the download.
+    fn assert_late_refusal(result: &CallToolResult) {
+        let body = result_json(result);
+        let message = body["message"].as_str().unwrap();
+        assert!(!message.contains("Nothing was downloaded"), "{message}");
+        assert!(
+            message.contains("existing catalog was left unchanged"),
+            "{message}"
+        );
+    }
+
+    fn direct_ctx(jlcpcb_db_path: Option<PathBuf>) -> ToolContext {
+        ToolContext::new(
+            ServerConfig {
+                jlcpcb_db_path,
+                ..Default::default()
+            },
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
+        )
+    }
+
+    #[tokio::test]
+    async fn served_invalid_shapes_and_directories_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("existing_dir");
+        std::fs::create_dir(&folder).unwrap();
+        let blocking_file = dir.path().join("not_a_dir");
+        std::fs::write(&blocking_file, "x").unwrap();
+
+        let handler = crate::test_handler(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        for bad_path in [
+            "".to_owned(),
+            format!("{}/", folder.display()),
+            format!("{}/.", folder.display()),
+            format!("{}/..", folder.display()),
+            ".".to_owned(),
+            "..".to_owned(),
+            format!("{}/bad\0name.db", dir.path().display()),
+        ] {
+            let (is_error, body) =
+                call_download(&handler, json!({ "output_path": bad_path })).await;
+            assert!(is_error, "{bad_path:?}: {body}");
+            assert_eq!(
+                body["error"]["kind"], "invalid_argument",
+                "{bad_path:?}: {body}"
+            );
+            assert_eq!(
+                body["error"]["field"], "output_path",
+                "{bad_path:?}: {body}"
+            );
+        }
+
+        for force in [false, true] {
+            let (is_error, body) =
+                call_download(&handler, json!({ "output_path": folder, "force": force })).await;
+            assert!(is_error, "force={force}: {body}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+            assert_eq!(body["error"]["field"], "output_path", "{body}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("it is a directory"),
+                "force={force}: {body}"
+            );
+        }
+
+        let blocked = blocking_file.join("jlcpcb.db");
+        let (is_error, body) = call_download(&handler, json!({ "output_path": blocked })).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "output_path", "{body}");
+
+        // Configured path variants return plan_blocked.
+        let cfg_dir_handler = crate::test_handler(ServerConfig {
+            jlcpcb_db_path: Some(folder),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (is_error, body) = call_download(&cfg_dir_handler, json!({})).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(
+            body["error"]["operation"], "download_jlcpcb_database",
+            "{body}"
+        );
+
+        let cfg_blocked_handler = crate::test_handler(ServerConfig {
+            jlcpcb_db_path: Some(blocked),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (is_error, body) = call_download(&cfg_blocked_handler, json!({})).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(
+            body["error"]["operation"], "download_jlcpcb_database",
+            "{body}"
+        );
+
+        let cfg_empty_handler = crate::test_handler(ServerConfig {
+            jlcpcb_db_path: Some(PathBuf::from("dir/")),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (is_error, body) = call_download(&cfg_empty_handler, json!({})).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(
+            body["error"]["operation"], "download_jlcpcb_database",
+            "{body}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn served_readonly_parent_directory_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let readonly = dir.path().join("readonly");
+        std::fs::create_dir(&readonly).unwrap();
+        let mut perms = std::fs::metadata(&readonly).unwrap().permissions();
+        perms.set_mode(0o555);
+        std::fs::set_permissions(&readonly, perms).unwrap();
+
+        // Skip only when running as root (or equivalent) where mode 0555 is writable.
+        let probe = tempfile::Builder::new().tempdir_in(&readonly);
+        if probe.is_ok() {
+            drop(probe);
+            let mut restore = std::fs::metadata(&readonly).unwrap().permissions();
+            restore.set_mode(0o755);
+            std::fs::set_permissions(&readonly, restore).unwrap();
+            return;
+        }
+
+        let target = readonly.join("jlcpcb.db");
+        let explicit_handler = crate::test_handler(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (is_error, body) =
+            call_download(&explicit_handler, json!({ "output_path": target })).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "output_path", "{body}");
+
+        let configured_handler = crate::test_handler(ServerConfig {
+            jlcpcb_db_path: Some(target),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (is_error, body) = call_download(&configured_handler, json!({})).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(
+            body["error"]["operation"], "download_jlcpcb_database",
+            "{body}"
+        );
+
+        let mut restore = std::fs::metadata(&readonly).unwrap().permissions();
+        restore.set_mode(0o755);
+        std::fs::set_permissions(&readonly, restore).unwrap();
+    }
+
+    #[tokio::test]
+    async fn download_from_feed_succeeds_and_refuses_bad_feeds_without_clobbering() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("jlcpcb.db");
+        let ctx = direct_ctx(Some(db_path.clone()));
+
+        let archive = seed_upstream_archive(dir.path(), true);
+        let ok_feed = serve_feed(move |path| {
+            if path.ends_with(JLCPCB_FEED_SENTINEL) {
+                (200, "OK", b"1".to_vec())
+            } else {
+                (200, "OK", archive.clone())
+            }
+        });
+        let ok = handle_download_jlcpcb_with_feed(&json!({}), &ctx, &ok_feed)
+            .await
+            .unwrap();
+        assert!(!ok.is_error, "{ok:?}");
+        let body = result_json(&ok);
+        assert_eq!(body["success"], true, "{body}");
+        assert_eq!(body["part_count"], 1, "{body}");
+        assert_eq!(body["source"], ok_feed, "{body}");
+        assert!(db_path.is_file());
+
+        let original_bytes = std::fs::read(&db_path).unwrap();
+
+        let bad_http = serve_feed(|_| (404, "Not Found", Vec::new()));
+        let bad_manifest = serve_feed(|_| (200, "OK", b"not-a-count".to_vec()));
+        let bad_zip = serve_feed(|path| {
+            if path.ends_with(JLCPCB_FEED_SENTINEL) {
+                (200, "OK", b"1".to_vec())
+            } else {
+                (200, "OK", b"corrupt-zip".to_vec())
+            }
+        });
+        let empty_archive = seed_upstream_archive(dir.path(), false);
+        let empty_feed = serve_feed(move |path| {
+            if path.ends_with(JLCPCB_FEED_SENTINEL) {
+                (200, "OK", b"1".to_vec())
+            } else {
+                (200, "OK", empty_archive.clone())
+            }
+        });
+        let (_socket, unreachable) = refusing_feed();
+
+        for (label, feed) in [
+            ("http 404", bad_http),
+            ("bad manifest", bad_manifest),
+            ("corrupt zip", bad_zip),
+            ("empty feed", empty_feed),
+            ("unreachable", unreachable),
+        ] {
+            let res = handle_download_jlcpcb_with_feed(&json!({ "force": true }), &ctx, &feed)
+                .await
+                .unwrap();
+            assert!(res.is_error, "{label}: {res:?}");
+            let body = result_json(&res);
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{label}: {body}");
+            assert_eq!(
+                body["error"]["operation"], "download_jlcpcb_database",
+                "{label}: {body}"
+            );
+            if label == "unreachable" {
+                // The operating system's own message, e.g. "Connection refused (os error 111)".
+                let message = body["message"].as_str().unwrap();
+                assert!(message.contains("(os error "), "{message}");
+            }
+            assert_eq!(
+                std::fs::read(&db_path).unwrap(),
+                original_bytes,
+                "{label} modified existing catalog"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn without_force_a_file_that_appears_during_the_download_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = seed_upstream_archive(dir.path(), true);
+        for force in [false, true] {
+            let target = dir.path().join(format!("force-{force}.db"));
+            let feed = serve_feed({
+                let (archive, target) = (archive.clone(), target.clone());
+                move |path| {
+                    if path.ends_with(JLCPCB_FEED_SENTINEL) {
+                        (200, "OK", b"1".to_vec())
+                    } else {
+                        std::fs::write(&target, "mine").unwrap();
+                        (200, "OK", archive.clone())
+                    }
+                }
+            });
+            let result = handle_download_jlcpcb_with_feed(
+                &json!({ "output_path": target, "force": force }),
+                &direct_ctx(None),
+                &feed,
+            )
+            .await
+            .unwrap();
+            let body = result_json(&result);
+            let kept = std::fs::read(&target).unwrap() == b"mine";
+            if force {
+                assert_eq!(body["success"], true, "{body}");
+                assert!(!kept, "{body}");
+            } else {
+                assert_eq!(body["error"]["kind"], "conflict", "{body}");
+                assert!(kept, "{body}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn special_files_and_broken_links_are_refused_before_the_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        // Nothing is served, so a refusal that comes too late reads as a feed failure.
+        let (_socket, feed) = refusing_feed();
+        let ctx = direct_ctx(None);
+
+        for force in [false, true] {
+            let args = json!({ "output_path": socket, "force": force });
+            let result = handle_download_jlcpcb_with_feed(&args, &ctx, &feed)
+                .await
+                .unwrap();
+            let body = result_json(&result);
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+            assert_eq!(body["error"]["field"], "output_path", "{body}");
+            let message = body["message"].as_str().unwrap();
+            assert!(message.contains("it is not a regular file"), "{message}");
+        }
+
+        let link = dir.path().join("link.db");
+        std::os::unix::fs::symlink(dir.path().join("gone.db"), &link).unwrap();
+        let result = handle_download_jlcpcb_with_feed(&json!({ "output_path": link }), &ctx, &feed)
+            .await
+            .unwrap();
+        let body = result_json(&result);
+        assert_eq!(body["error"]["kind"], "conflict", "{body}");
+        assert!(link.is_symlink());
+
+        let archive = seed_upstream_archive(dir.path(), true);
+        let feed = serve_feed(move |path| {
+            if path.ends_with(JLCPCB_FEED_SENTINEL) {
+                (200, "OK", b"1".to_vec())
+            } else {
+                (200, "OK", archive.clone())
+            }
+        });
+        let args = json!({ "output_path": link, "force": true });
+        let result = handle_download_jlcpcb_with_feed(&args, &ctx, &feed)
+            .await
+            .unwrap();
+        assert!(!result.is_error, "{result:?}");
+        assert!(!link.is_symlink() && link.is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_catalog_held_open_by_another_program_is_a_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("existing.db");
+        std::fs::write(&existing, b"old").unwrap();
+        for code in [32, 33] {
+            let result = classify_catalog_install_error(
+                &existing,
+                true,
+                CatalogInstallError::ReplaceFailed {
+                    destination: existing.clone(),
+                    source: std::io::Error::from_raw_os_error(code),
+                },
+            )
+            .unwrap();
+            let body = result_json(&result);
+            assert_eq!(body["error"]["kind"], "conflict", "{code}: {body}");
+            let shown = copperpour_sexp::paths::display_path(&existing);
+            assert_eq!(body["error"]["paths"], json!([shown]), "{code}: {body}");
+            assert_eq!(std::fs::read(&existing).unwrap(), b"old");
+        }
+    }
+
+    #[test]
+    fn classify_catalog_install_error_maps_every_variant() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("existing.db");
+        std::fs::write(&existing, b"old").unwrap();
+        let missing = dir.path().join("missing.db");
+
+        // Windows sharing/lock violation helper.
+        assert!(is_windows_sharing_or_lock_code(Some(32)));
+        assert!(is_windows_sharing_or_lock_code(Some(33)));
+        assert!(!is_windows_sharing_or_lock_code(Some(5)));
+        assert!(!is_windows_sharing_or_lock_code(None));
+
+        // StorageFull across PrepareDirectory, StagingIo, and ReplaceFailed -> plan_blocked.
+        for err in [
+            CatalogInstallError::PrepareDirectory {
+                path: dir.path().to_path_buf(),
+                source: std::io::Error::new(std::io::ErrorKind::StorageFull, "disk full"),
+            },
+            CatalogInstallError::StagingIo {
+                stage: "write staged archive chunk",
+                source: std::io::Error::new(std::io::ErrorKind::StorageFull, "disk full"),
+            },
+            CatalogInstallError::ReplaceFailed {
+                destination: missing.clone(),
+                source: std::io::Error::new(std::io::ErrorKind::StorageFull, "disk full"),
+            },
+            CatalogInstallError::SqliteBuild {
+                stage: "import components",
+                source: rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+                    Some("database or disk is full".into()),
+                ),
+            },
+        ] {
+            let res = classify_catalog_install_error(&missing, true, err).unwrap();
+            let body = result_json(&res);
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+            assert_eq!(
+                body["error"]["operation"], "download_jlcpcb_database",
+                "{body}"
+            );
+        }
+
+        // StagingIo PermissionDenied / ReadOnlyFilesystem -> invalid_argument (explicit) or plan_blocked (configured).
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::ReadOnlyFilesystem,
+        ] {
+            let explicit = classify_catalog_install_error(
+                &missing,
+                true,
+                CatalogInstallError::StagingIo {
+                    stage: "create staged archive file",
+                    source: std::io::Error::new(kind, "denied"),
+                },
+            )
+            .unwrap();
+            assert_eq!(result_json(&explicit)["error"]["kind"], "invalid_argument");
+            assert_late_refusal(&explicit);
+
+            let configured = classify_catalog_install_error(
+                &missing,
+                false,
+                CatalogInstallError::StagingIo {
+                    stage: "create staged archive file",
+                    source: std::io::Error::new(kind, "denied"),
+                },
+            )
+            .unwrap();
+            assert_eq!(result_json(&configured)["error"]["kind"], "plan_blocked");
+        }
+
+        // TargetAlreadyExists -> conflict.
+        let res = classify_catalog_install_error(
+            &existing,
+            true,
+            CatalogInstallError::TargetAlreadyExists {
+                destination: existing.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(result_json(&res)["error"]["kind"], "conflict");
+
+        // ReplaceFailed PermissionDenied on existing file -> conflict; on missing file -> invalid_argument/plan_blocked.
+        let conflict = classify_catalog_install_error(
+            &existing,
+            true,
+            CatalogInstallError::ReplaceFailed {
+                destination: existing.clone(),
+                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+            },
+        )
+        .unwrap();
+        assert_eq!(result_json(&conflict)["error"]["kind"], "conflict");
+
+        let missing_explicit = classify_catalog_install_error(
+            &missing,
+            true,
+            CatalogInstallError::ReplaceFailed {
+                destination: missing.clone(),
+                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            result_json(&missing_explicit)["error"]["kind"],
+            "invalid_argument"
+        );
+
+        let missing_configured = classify_catalog_install_error(
+            &missing,
+            false,
+            CatalogInstallError::ReplaceFailed {
+                destination: missing.clone(),
+                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            result_json(&missing_configured)["error"]["kind"],
+            "plan_blocked"
+        );
+
+        // ReplaceUncertain -> mutation_outcome_uncertain, with target-appropriate advice.
+        let uncertain_explicit = classify_catalog_install_error(
+            &existing,
+            true,
+            CatalogInstallError::ReplaceUncertain {
+                destination: existing.clone(),
+                reason: "rollback failed".into(),
+            },
+        )
+        .unwrap();
+        let body = result_json(&uncertain_explicit);
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("rollback failed"), "{message}");
+        assert!(!message.contains("committed a mutation"), "{message}");
+        assert_eq!(
+            body["error"]["kind"], "mutation_outcome_uncertain",
+            "{body}"
+        );
+        assert_eq!(
+            body["error"]["operation"], "download_jlcpcb_database",
+            "{body}"
+        );
+        assert!(
+            !body["message"]
+                .as_str()
+                .unwrap()
+                .contains("get_jlcpcb_database_stats"),
+            "{body}"
+        );
+
+        let uncertain_configured = classify_catalog_install_error(
+            &existing,
+            false,
+            CatalogInstallError::ReplaceUncertain {
+                destination: existing.clone(),
+                reason: "rollback failed".into(),
+            },
+        )
+        .unwrap();
+        let body = result_json(&uncertain_configured);
+        assert_eq!(
+            body["error"]["kind"], "mutation_outcome_uncertain",
+            "{body}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("get_jlcpcb_database_stats"),
+            "{body}"
+        );
+
+        // PrepareDirectory handles NotFound and path faults as refusals, unexpected errors stay Err.
+        let prep_not_found = classify_catalog_install_error(
+            &missing,
+            true,
+            CatalogInstallError::PrepareDirectory {
+                path: dir.path().to_path_buf(),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "missing drive"),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            result_json(&prep_not_found)["error"]["kind"],
+            "invalid_argument"
+        );
+        let prep_not_found_cfg = classify_catalog_install_error(
+            &missing,
+            false,
+            CatalogInstallError::PrepareDirectory {
+                path: dir.path().to_path_buf(),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "missing drive"),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            result_json(&prep_not_found_cfg)["error"]["kind"],
+            "plan_blocked"
+        );
+        assert!(
+            classify_catalog_install_error(
+                &missing,
+                true,
+                CatalogInstallError::PrepareDirectory {
+                    path: dir.path().to_path_buf(),
+                    source: std::io::Error::other("unexpected"),
+                },
+            )
+            .is_err()
+        );
+
+        // QuotaExceeded maps to plan_blocked like StorageFull.
+        let quota = classify_catalog_install_error(
+            &missing,
+            true,
+            CatalogInstallError::StagingIo {
+                stage: "write staged archive chunk",
+                source: std::io::Error::new(std::io::ErrorKind::QuotaExceeded, "quota exceeded"),
+            },
+        )
+        .unwrap();
+        assert_eq!(result_json(&quota)["error"]["kind"], "plan_blocked");
+
+        // ReplaceFailed NotFound (e.g. missing staged file) must stay reportable Err.
+        assert!(
+            classify_catalog_install_error(
+                &missing,
+                true,
+                CatalogInstallError::ReplaceFailed {
+                    destination: missing.clone(),
+                    source: std::io::Error::new(std::io::ErrorKind::NotFound, "staged missing"),
+                },
+            )
+            .is_err()
+        );
+        // ReplaceFailed non-PermissionDenied path fault -> invalid_argument/plan_blocked.
+        let ro_replace = classify_catalog_install_error(
+            &missing,
+            true,
+            CatalogInstallError::ReplaceFailed {
+                destination: missing.clone(),
+                source: std::io::Error::new(std::io::ErrorKind::ReadOnlyFilesystem, "ro"),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            result_json(&ro_replace)["error"]["kind"],
+            "invalid_argument"
+        );
+        assert_late_refusal(&ro_replace);
+        assert!(
+            classify_catalog_install_error(
+                &missing,
+                true,
+                CatalogInstallError::ReplaceFailed {
+                    destination: missing.clone(),
+                    source: std::io::Error::other("unexpected"),
+                },
+            )
+            .is_err()
+        );
+
+        // Unexpected failures remain reportable Err(...).
+        assert!(
+            classify_catalog_install_error(
+                &missing,
+                true,
+                CatalogInstallError::InvalidBuild {
+                    reason: "row 1 missing from index".into(),
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            classify_catalog_install_error(&missing, true, CatalogInstallError::Canceled).is_err()
+        );
+        assert!(
+            classify_catalog_install_error(
+                &missing,
+                true,
+                CatalogInstallError::StagingIo {
+                    stage: "sync staged archive file",
+                    source: std::io::Error::other("unexpected"),
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            classify_catalog_install_error(
+                &missing,
+                true,
+                CatalogInstallError::SqliteBuild {
+                    stage: "create components table",
+                    source: rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERNAL),
+                        None,
+                    ),
+                },
+            )
+            .is_err()
         );
     }
 }

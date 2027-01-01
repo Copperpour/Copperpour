@@ -4164,3 +4164,80 @@ async fn outline_reports_name_their_cause() {
         }
     }
 }
+
+#[cfg(feature = "jlcpcb")]
+#[tokio::test]
+async fn download_jlcpcb_database_refusals_do_not_capture_and_unexpected_errors_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("existing_dir");
+    std::fs::create_dir(&folder).unwrap();
+    let blocking_file = dir.path().join("not_a_dir");
+    std::fs::write(&blocking_file, "x").unwrap();
+    let blocked = blocking_file.join("jlcpcb.db");
+
+    let store = dir.path().join("reports");
+    let (handler, events) = make_handler_with_server_config(
+        IssueReportingConfig::default(),
+        store.clone(),
+        None,
+        ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    for (args, expected_kind) in [
+        (json!({ "output_path": folder }), "invalid_argument"),
+        (json!({ "output_path": blocked }), "invalid_argument"),
+    ] {
+        let (is_error, body) = call_tool(&handler, "download_jlcpcb_database", args).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], expected_kind, "{body}");
+    }
+    assert!(
+        handler.issue_reporter().list_pending().is_empty(),
+        "expected refusals must not capture pending reports"
+    );
+
+    let cfg_store = dir.path().join("cfg_reports");
+    let (cfg_handler, _) = make_handler_with_server_config(
+        IssueReportingConfig::default(),
+        cfg_store,
+        None,
+        ServerConfig {
+            jlcpcb_db_path: Some(blocked),
+            eager_toolsets: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (is_error, body) = call_tool(&cfg_handler, "download_jlcpcb_database", json!({})).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert!(cfg_handler.issue_reporter().list_pending().is_empty());
+
+    #[cfg(unix)]
+    {
+        let loop_link = dir.path().join("loop");
+        std::os::unix::fs::symlink(&loop_link, &loop_link).unwrap();
+        let (is_error, body) = call_tool(
+            &handler,
+            "download_jlcpcb_database",
+            json!({ "output_path": loop_link.join("jlcpcb.db") }),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        let pending = handler.issue_reporter().list_pending();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert!(
+            pending[0]
+                .signature
+                .starts_with("handler_error:download_jlcpcb_database:"),
+            "{pending:?}"
+        );
+    }
+
+    assert!(events.lock().unwrap().is_empty());
+}

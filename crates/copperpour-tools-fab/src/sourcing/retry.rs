@@ -29,7 +29,7 @@ pub(crate) fn backoff_delay(attempt: u32) -> std::time::Duration {
 pub async fn get_with_backoff(
     client: &reqwest::Client,
     url: &str,
-) -> anyhow::Result<reqwest::Response> {
+) -> Result<reqwest::Response, reqwest::Error> {
     let mut attempt = 0u32;
     loop {
         attempt += 1;
@@ -50,7 +50,7 @@ pub async fn get_with_backoff(
             }
             Err(e) => {
                 if attempt >= RETRY_MAX_ATTEMPTS {
-                    return Err(e.into());
+                    return Err(e);
                 }
                 tracing::warn!(
                     target: "copperpour_core::sourcing::lcsc_api",
