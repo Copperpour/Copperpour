@@ -3,8 +3,9 @@
 //! verified read-back commit every sheet mutation goes through.
 
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
-use crate::tools::{TopLevelSheet, invalid_arg, project_name_for};
+use crate::tools::{SchematicOwnership, TopLevelSheet, invalid_arg, project_name_for};
 use copperpour_schematic_editor as cse;
+use copperpour_sexp::schematic::{HierarchicalSheetSpec, format_shared_hierarchical_sheet};
 use copperpour_sexp::{
     FileTransition, ItemId, SchematicCommand, SexpError, TransactionFailure, commit_command,
     parse_sexp, prepare_command, read_consistent, try_commit_file_transaction,
@@ -154,7 +155,7 @@ fn collect_used_pages(
             Err(_) if depth > 0 => {
                 // An unreadable descendant cannot be walked, but its own sheet
                 // block in its parent was already recorded. Nested targets have
-                // already been refused by `resolve_schematic_ownership`.
+                // already been refused by `resolve_schematic_owners`.
                 visited.remove(&canon);
                 return Ok(());
             }
@@ -799,38 +800,41 @@ pub(super) fn is_valid_relative_sheet_file(file: &str) -> bool {
             .is_some_and(|extension| extension == "kicad_sch")
 }
 
+/// Refuse a `project_name` that is none of the `owners` of `parent_path`.
 fn check_project_name(
     parent_path: &Path,
-    owner_name: String,
+    owners: &[String],
     requested: Option<&str>,
-) -> Result<String, CallToolResult> {
-    if requested.is_some_and(|name| name != owner_name) {
+) -> Result<(), CallToolResult> {
+    if requested.is_some_and(|name| owners.iter().all(|owner| owner != name)) {
         return Err(invalid_arg(
             "project_name",
             format!(
-                "'{}' belongs to project '{owner_name}'; omit project_name or pass that name",
-                parent_path.display()
+                "'{}' belongs to project '{}'; omit project_name or pass that name",
+                parent_path.display(),
+                owners.join("' and '")
             ),
         ));
     }
-    Ok(owner_name)
+    Ok(())
 }
 
-/// The owning project's name for `path`, when determinable without failing on
-/// an incomplete hierarchy.
-pub(super) fn owner_project_name(path: &Path) -> Option<String> {
+/// The names of the projects that place `path`, when determinable without
+/// failing on an incomplete hierarchy.
+pub(super) fn owner_project_names(path: &Path) -> Vec<String> {
     let project_file = path.with_extension("kicad_pro");
     if project_file.is_file()
         && crate::tools::listed_top_level_sheets(&project_file)
             .iter()
             .any(|(sheet, _)| crate::tools::same_schematic_document(sheet, path))
     {
-        return Some(project_name_for(path));
+        return vec![project_name_for(path)];
     }
-    match crate::tools::resolve_schematic_ownership(path) {
-        Ok(Some(owner)) => Some(project_name_for(&owner.project_file)),
-        Ok(None) | Err(_) => None,
-    }
+    crate::tools::resolve_schematic_owners(path)
+        .unwrap_or_default()
+        .iter()
+        .map(SchematicOwnership::project_name)
+        .collect()
 }
 
 /// Resolve the project name for `edit_sheet` when `Sheetfile` does not change.
@@ -841,25 +845,28 @@ pub(super) fn resolve_edit_sheet_project_name(
     path: &Path,
     requested: Option<&str>,
 ) -> Result<String, CallToolResult> {
-    match owner_project_name(path) {
-        Some(owner) => check_project_name(path, owner, requested),
-        None => Ok(requested
-            .map(str::to_owned)
-            .unwrap_or_else(|| project_name_for(path))),
+    let owners = owner_project_names(path);
+    if !owners.is_empty() {
+        check_project_name(path, &owners, requested)?;
     }
+    Ok(requested
+        .map(str::to_owned)
+        .or_else(|| owners.into_iter().next())
+        .unwrap_or_else(|| project_name_for(path)))
 }
 
 /// Place `parent_path` in its project, as `validate_sheet_instance_state`
 /// will: keyed from the owning project's root and named after it, so a sheet
 /// nested in a child sheet is keyed through that sheet (#478). A project root
-/// or a loose file is its own root. A `project_name` other than the owning
-/// project's is refused, since symbols keyed to it would fail every later
-/// write.
-pub(super) fn locate_sheet_parent(
+/// or a loose file is its own root. A child sheet that several projects of one
+/// folder place has an entry for each, since each reads its own records. A
+/// `project_name` that is no owning project's is refused, since symbols keyed
+/// to it would fail every later write.
+pub(super) fn locate_sheet_parents(
     parent_path: &Path,
     parent_uuid: &str,
     project_name: Option<&str>,
-) -> Result<SheetParent, CallToolResult> {
+) -> Result<Vec<SheetParent>, CallToolResult> {
     let alone = || {
         Some(vec![TopLevelSheet {
             schematic: parent_path.to_path_buf(),
@@ -886,34 +893,118 @@ pub(super) fn locate_sheet_parent(
             .find(|(sheet, _)| crate::tools::same_schematic_document(sheet, parent_path))
             .map(|(_, uuid)| uuid.clone().unwrap_or_else(|| parent_uuid.to_owned()));
         if let Some(root_uuid) = root_uuid {
-            let name =
-                check_project_name(parent_path, project_name_for(parent_path), project_name)?;
+            let name = project_name_for(parent_path);
+            check_project_name(parent_path, std::slice::from_ref(&name), project_name)?;
             let sheets =
                 crate::tools::key_top_level_sheets(listed, Some((parent_path, parent_uuid)));
-            return Ok(own_root(name, &root_uuid, sheets));
+            return Ok(vec![own_root(name, &root_uuid, sheets)]);
         }
     }
-    let owner = crate::tools::resolve_schematic_ownership(parent_path)
+    let owners = crate::tools::resolve_schematic_owners(parent_path)
         .map_err(|error| error.into_tool_result())?;
-    let Some(owner) = owner else {
-        return Ok(own_root(
+    if owners.is_empty() {
+        return Ok(vec![own_root(
             project_name
                 .map(str::to_owned)
                 .unwrap_or_else(|| project_name_for(parent_path)),
             parent_uuid,
             alone(),
-        ));
-    };
-    Ok(SheetParent {
-        project_name: check_project_name(
+        )]);
+    }
+    let names: Vec<String> = owners
+        .iter()
+        .map(SchematicOwnership::project_name)
+        .collect();
+    check_project_name(parent_path, &names, project_name)?;
+    Ok(owners
+        .into_iter()
+        .map(|owner| SheetParent {
+            project_name: owner.project_name(),
+            is_root: crate::tools::same_schematic_document(&owner.root_schematic, parent_path),
+            top_level_sheets: Some(owner.top_level_sheets),
+            instance_paths: owner.instance_paths,
+        })
+        .collect())
+}
+
+/// Where a new sheet goes in one project that places its parent.
+pub(super) struct NewSheetPlace {
+    pub(super) located: SheetParent,
+    /// The parent's instance path in the project.
+    pub(super) path: String,
+    pub(super) page: String,
+}
+
+/// A place in each project that places `parent_path`, on a page that is free
+/// in that project.
+pub(super) fn places_for_new_sheet(
+    parent_path: &Path,
+    parent_uuid: &str,
+    parent: &cse::Schematic,
+    project_name: Option<&str>,
+    operation: &str,
+) -> Result<Vec<NewSheetPlace>, CallToolResult> {
+    locate_sheet_parents(parent_path, parent_uuid, project_name)?
+        .into_iter()
+        .map(|located| {
+            let path = located.single_instance_path(parent_path, operation)?;
+            let page = next_free_page(&located, parent_path, parent, &located.project_name)?;
+            Ok(NewSheetPlace {
+                located,
+                path,
+                page: page.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// The new sheet's block, with its page in every project. `spec` holds the
+/// first project's.
+pub(super) fn new_sheet_block(spec: HierarchicalSheetSpec<'_>, places: &[NewSheetPlace]) -> String {
+    let others: Vec<_> = places
+        .iter()
+        .skip(1)
+        .map(|place| {
+            (
+                place.located.project_name.as_str(),
+                place.path.as_str(),
+                place.page.as_str(),
+            )
+        })
+        .collect();
+    format_shared_hierarchical_sheet(spec, &others)
+}
+
+/// [`verify_committed_sheet`] for every project, and the reply's `sheet` with
+/// the first project's page. The other projects' pages are its `shared_with`.
+pub(super) fn verify_new_sheet(
+    parent_path: &Path,
+    sheet_uuid: &str,
+    places: &[NewSheetPlace],
+    operation: &str,
+) -> Result<Value, CallToolResult> {
+    let mut sheets = Vec::new();
+    for place in places {
+        sheets.push(verify_committed_sheet(
             parent_path,
-            project_name_for(&owner.project_file),
-            project_name,
-        )?,
-        is_root: crate::tools::same_schematic_document(&owner.root_schematic, parent_path),
-        top_level_sheets: Some(owner.top_level_sheets),
-        instance_paths: owner.instance_paths,
-    })
+            sheet_uuid,
+            &place.located.project_name,
+            &place.path,
+            &place.page,
+            operation,
+        )?);
+    }
+    let mut sheet = sheets.swap_remove(0);
+    if let [first, others @ ..] = places
+        && !others.is_empty()
+    {
+        sheet["project"] = json!(first.located.project_name);
+        sheet["shared_with"] = others
+            .iter()
+            .map(|place| json!({ "project": place.located.project_name, "page": place.page }))
+            .collect();
+    }
+    Ok(sheet)
 }
 
 /// What a file's symbols must record for one project once a sheet naming it,
@@ -989,21 +1080,86 @@ impl ChildLink {
                     let mut wanted = paths.clone();
                     wanted.sort();
                     wanted.dedup();
-                    match crate::tools::resolve_schematic_ownership(child_path) {
-                        Ok(Some(owner)) if owner.instance_paths != wanted => format!(
-                            "the project's hierarchy places the child at [{}], not at the \
-                             recorded [{}]",
-                            owner.instance_paths.join(", "),
-                            wanted.join(", ")
-                        ),
-                        _ => return None,
-                    }
+                    let owners = crate::tools::resolve_schematic_owners(child_path);
+                    let owner = owners.unwrap_or_default().into_iter().find(|owner| {
+                        owner.project_name() == project_name && owner.instance_paths != wanted
+                    })?;
+                    format!(
+                        "the project's hierarchy places the child at [{}], not at the \
+                         recorded [{}]",
+                        owner.instance_paths.join(", "),
+                        wanted.join(", ")
+                    )
                 }
             },
         };
         Some(crate::tools::mutation_outcome_uncertain(
             child_path, operation, reason,
         ))
+    }
+}
+
+/// One child file and the links it takes, one per project, in one write.
+pub(super) struct ChildPatch {
+    pub(super) file: PathBuf,
+    before: String,
+    pub(super) after: String,
+    links: Vec<(String, ChildLink)>,
+    /// Symbol instance records the links change.
+    pub(super) changed: usize,
+}
+
+impl ChildPatch {
+    pub(super) fn new(file: PathBuf, before: String) -> Self {
+        Self {
+            file,
+            after: before.clone(),
+            before,
+            links: Vec::new(),
+            changed: 0,
+        }
+    }
+
+    /// Add `project_name`'s link, unless the symbols record it already.
+    pub(super) fn link(
+        &mut self,
+        project_name: &str,
+        link: ChildLink,
+        label: &str,
+    ) -> anyhow::Result<()> {
+        if let Some((after, changed)) =
+            link.prepare(&self.file, &self.after, project_name, label)?
+        {
+            self.after = after;
+            self.changed += changed;
+            self.links.push((project_name.to_owned(), link));
+        }
+        Ok(())
+    }
+
+    /// The link of a project that no longer places the file, or `None` when its
+    /// record holds a path from a root the project does not list. That path
+    /// belongs to another hierarchy under the same project name, so the record
+    /// is left alone.
+    pub(super) fn dropped(&self, located: &SheetParent) -> anyhow::Result<Option<ChildLink>> {
+        let recorded = project_record_paths(&self.file, &self.before, &located.project_name)?;
+        let roots = located.top_level_sheets.iter().flatten();
+        let ours = recorded
+            .iter()
+            .all(|path| roots.clone().any(|root| root.uuid == root_of(path)));
+        Ok(ours.then_some(ChildLink::Dropped))
+    }
+
+    /// The file's write, or `None` when no link changes it.
+    pub(super) fn transition(&self) -> Option<FileTransition> {
+        (!self.links.is_empty())
+            .then(|| FileTransition::replace(&self.file, self.before.clone(), self.after.clone()))
+    }
+
+    pub(super) fn verify(&self, operation: &str) -> Option<CallToolResult> {
+        self.links
+            .iter()
+            .find_map(|(project, link)| link.verify(&self.file, project, operation))
     }
 }
 
@@ -1016,6 +1172,14 @@ pub(super) struct FilesBelow {
     /// Each file the walk could not take in, with why: one that cannot be
     /// read, or one deeper than [`MAX_HIERARCHY_DEPTH`] sheets below.
     pub(super) left_out: Vec<(PathBuf, String)>,
+}
+
+/// Whether `file` can be a target of the transaction journaled in `dir`: not a
+/// file outside that folder, nor a symlink.
+pub(super) fn joins_transaction(dir: &Path, file: &Path) -> bool {
+    let folder = file.parent().and_then(|folder| folder.canonicalize().ok());
+    let inside = matches!((folder, dir.canonicalize()), (Some(folder), Ok(root)) if folder.starts_with(&root));
+    inside && !std::fs::symlink_metadata(file).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
 /// The files a sheet's file places below it. A file not yet on disk is left
@@ -1107,26 +1271,17 @@ fn project_record_paths(
         .collect())
 }
 
-/// The edit that drops a deleted sheet's paths from the symbols of one file
-/// below it.
-pub(super) struct ChildUnlink {
-    pub(super) file: PathBuf,
-    pub(super) project_name: String,
-    pub(super) link: ChildLink,
-    pub(super) transition: FileTransition,
-    pub(super) changed: usize,
-}
-
 /// Unlink a deleted sheet's file, and every file below it, where other sheets
-/// still place them. A file is left out when nothing changes, nothing else
-/// places it, the hierarchy cannot be read in full to prove which of its paths
-/// are gone, it cannot be read or patched, or it lies past the depth limit;
-/// none of these stops the sheet itself being deleted. A file that no placement
-/// remains for has the project's whole symbol-instance record dropped from it,
-/// unless that record holds a path from another root, which belongs to another
-/// hierarchy under the same project name; the file is then left alone. If that
-/// file cannot be read or patched, the error is returned, before anything is
-/// written, so the record is never left behind silently.
+/// still place them, in each project that placed the sheet. A file is left out
+/// when nothing changes, nothing else places it, the hierarchy cannot be read
+/// in full to prove which of its paths are gone, it cannot be read or patched,
+/// or it lies past the depth limit; none of these stops the sheet itself being
+/// deleted. A file that no placement remains for has the project's whole
+/// symbol-instance record dropped from it, unless that record holds a path from
+/// a root the project does not list, which belongs to another hierarchy under
+/// the same project name; that record is then left alone. If that file cannot
+/// be read or patched, the error is returned, before anything is written, so
+/// the record is never left behind silently.
 /// The transaction's journal root is the parent's folder, so a file outside
 /// it cannot join the transaction: such a file keeps its record, and the
 /// delete still goes through. A symlink is skipped for the same reason.
@@ -1135,84 +1290,62 @@ pub(super) fn remaining_child_links(
     parent_uuid: &str,
     child_path: &Path,
     sheet_uuid: &str,
-) -> Result<Vec<ChildUnlink>, CallToolResult> {
-    let Ok(located) = locate_sheet_parent(parent_path, parent_uuid, None) else {
+) -> Result<Vec<ChildPatch>, CallToolResult> {
+    let Ok(parents) = locate_sheet_parents(parent_path, parent_uuid, None) else {
         return Ok(Vec::new());
-    };
-    let deleted: Vec<String> = located
-        .instance_paths
-        .iter()
-        .map(|path| format!("{path}/{sheet_uuid}"))
-        .collect();
-    let below_deleted = |path: &String| {
-        deleted
-            .iter()
-            .any(|gone| path == gone || path.starts_with(&format!("{gone}/")))
-    };
-    let journal_root = parent_dir(parent_path).canonicalize().ok();
-    let inside_journal_root = |file: &Path| {
-        let dir = file.parent().and_then(|dir| dir.canonicalize().ok());
-        matches!((dir, &journal_root), (Some(dir), Some(root)) if dir.starts_with(root))
     };
     let mut unlinks = Vec::new();
     for (file, _) in files_below(child_path).found {
-        if !inside_journal_root(&file) {
+        if !joins_transaction(&parent_dir(parent_path), &file) {
             continue;
         }
-        // A symlink cannot be a transaction target, so it is left alone, as a
-        // file outside the journal root is.
-        if std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            continue;
-        }
-        let Some(live) = located.live_paths_of(&file) else {
-            continue;
-        };
-        let remaining: Vec<String> = live
-            .into_iter()
-            .filter(|path| !below_deleted(path))
-            .collect();
-        let dropped = remaining.is_empty();
         // A dropped record that cannot be removed is an error; other files
         // that cannot be edited are left out and keep their records.
-        let before = match read_consistent(&file) {
-            Ok(before) => before,
-            Err(error) if dropped => return Err(malformed_child(&file, &error.to_string())),
-            Err(_) => continue,
-        };
-        let link = if dropped {
-            // The whole block goes only when every path it records starts at
-            // the deleting project's root. A path from another root belongs to
-            // another hierarchy under the same project name, so the file is
-            // left alone.
-            let recorded = project_record_paths(&file, &before, &located.project_name)
-                .map_err(|error| malformed_child(&file, &error.to_string()))?;
-            let own_root = located.instance_paths.first().map(|path| root_of(path));
-            if own_root.is_none() || !recorded.iter().all(|path| Some(root_of(path)) == own_root) {
+        let mut patch = None;
+        for located in &parents {
+            let Some(live) = located.live_paths_of(&file) else {
                 continue;
+            };
+            let below_deleted = |path: &String| {
+                located
+                    .instance_paths
+                    .iter()
+                    .any(|parent| path.starts_with(&format!("{parent}/{sheet_uuid}")))
+            };
+            let remaining: Vec<String> = live
+                .into_iter()
+                .filter(|path| !below_deleted(path))
+                .collect();
+            let dropped = remaining.is_empty();
+            if patch.is_none() {
+                patch = match read_consistent(&file) {
+                    Ok(before) => Some(ChildPatch::new(file.clone(), before)),
+                    Err(error) if dropped => {
+                        return Err(malformed_child(&file, &error.to_string()));
+                    }
+                    Err(_) => continue,
+                };
             }
-            ChildLink::Dropped
-        } else {
-            ChildLink::Exact(remaining)
-        };
-        let edit = link.prepare(
-            &file,
-            &before,
-            &located.project_name,
-            "Unlink deleted sheet's symbols",
-        );
-        let (after, changed) = match edit {
-            Ok(Some(edit)) => edit,
-            Ok(None) => continue,
-            Err(error) if dropped => return Err(malformed_child(&file, &error.to_string())),
-            Err(_) => continue,
-        };
-        unlinks.push(ChildUnlink {
-            transition: FileTransition::replace(&file, before, after),
-            file,
-            project_name: located.project_name.clone(),
-            link,
-            changed,
-        });
+            let patch = patch.as_mut().expect("read above");
+            let link = if dropped {
+                match patch.dropped(located) {
+                    Ok(Some(link)) => link,
+                    Ok(None) => continue,
+                    Err(error) => return Err(malformed_child(&file, &error.to_string())),
+                }
+            } else {
+                ChildLink::Exact(remaining)
+            };
+            match patch.link(
+                &located.project_name,
+                link,
+                "Unlink deleted sheet's symbols",
+            ) {
+                Err(error) if dropped => return Err(malformed_child(&file, &error.to_string())),
+                _ => {}
+            }
+        }
+        unlinks.extend(patch);
     }
     Ok(unlinks)
 }

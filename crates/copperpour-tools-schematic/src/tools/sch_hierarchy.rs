@@ -202,7 +202,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "hide_file": { "type": "boolean", "description": "true hides the sheet's file name text on the sheet; false shows it. Omit to leave it as it is." },
                     "x": { "type": "number" }, "y": { "type": "number" },
                     "width": { "type": "number", "exclusiveMinimum": 0 }, "height": { "type": "number", "exclusiveMinimum": 0 },
-                    "project_name": { "type": "string", "description": PLACED_PROJECT_NAME_DESC }
+                    "project_name": { "type": "string", "description": EDITED_PROJECT_NAME_DESC }
                 },
                 "required": ["schematic", "sheet_name"]
             }),
@@ -286,7 +286,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "schematic": { "type": "string", "description": "Root schematic to start from" },
-                    "project_name": { "type": "string", "description": PLACED_PROJECT_NAME_DESC }
+                    "project_name": { "type": "string", "description": RENUMBERED_PROJECT_NAME_DESC }
                 },
                 "required": ["schematic"]
             }),
@@ -405,7 +405,15 @@ pub fn tools() -> Vec<ToolDef> {
 }
 
 const QUERY_PROJECT_NAME_DESC: &str = "Project name key for instance entries. Default: the \
-     project that owns the schematic, or the schematic file's stem when none does";
-const PLACED_PROJECT_NAME_DESC: &str = "Project name key for instance entries. Default: the \
-     project that owns the schematic, or the schematic file's stem when none does. A name \
-     other than the owning project's is refused";
+     first project that owns the schematic, or the schematic file's stem when none does";
+const PLACED_PROJECT_NAME_DESC: &str = "Project name key for instance entries; defaults to the \
+     schematic file's stem when no project owns it. The edit applies to every project that places \
+     the schematic whatever name is given, and the reply's sheet field reports the first owning \
+     project's page and lists the others in shared_with. A name other than an owning project's is \
+     refused";
+const EDITED_PROJECT_NAME_DESC: &str = "Project name whose page the reply reports; the edit \
+     itself applies to every owning project. Default: the first owning project, or the schematic \
+     file's stem when no project owns it. A name other than an owning project's is refused";
+const RENUMBERED_PROJECT_NAME_DESC: &str = "Project name key for instance entries. Default: the \
+     first project that owns the schematic, or the schematic file's stem when none does. A \
+     name other than an owning project's is refused";

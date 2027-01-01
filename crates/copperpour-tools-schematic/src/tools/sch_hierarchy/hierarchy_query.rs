@@ -1,6 +1,6 @@
 //! `get_sheet_hierarchy` — the recursive hierarchy and page-number query.
 
-use super::sheet_files::{MAX_HIERARCHY_DEPTH, owner_project_name, parent_dir, sheet_json};
+use super::sheet_files::{MAX_HIERARCHY_DEPTH, owner_project_names, parent_dir, sheet_json};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tools::{ToolContext, get_path, opt_str, project_name_for};
 use copperpour_schematic_editor as cse;
@@ -21,9 +21,8 @@ pub(super) async fn handle_get_sheet_hierarchy(
     }
     let project_name = opt_str(args, "project_name")
         .map(str::to_string)
-        .unwrap_or_else(|| {
-            owner_project_name(&root_path).unwrap_or_else(|| project_name_for(&root_path))
-        });
+        .or_else(|| owner_project_names(&root_path).into_iter().next())
+        .unwrap_or_else(|| project_name_for(&root_path));
 
     let mut visited = HashSet::new();
     let tree = build_hierarchy_node(&root_path, &project_name, 0, &mut visited)?;

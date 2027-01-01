@@ -2,12 +2,13 @@
 //! `move_sheet`, `delete_sheet` and `duplicate_sheet`.
 
 use super::sheet_files::{
-    ChildLink, FilesBelow, SheetMutationIntent, argument_refusal, commit_edited_sheet_item,
-    commit_edited_sheet_item_with_children, commit_verified_sheet_mutation,
-    ensure_hierarchy_root_footer, ensure_source_root_uuid, files_below,
-    is_valid_relative_sheet_file, locate_sheet_parent, next_free_page, page_allocation_conflict,
-    parent_dir, regenerate_item_uuids, remaining_child_links, replace_source_root_uuid,
-    resolve_edit_sheet_project_name, sheet_json, sheet_not_found, verify_committed_sheet,
+    ChildLink, ChildPatch, FilesBelow, NewSheetPlace, SheetMutationIntent, argument_refusal,
+    commit_edited_sheet_item, commit_edited_sheet_item_with_children,
+    commit_verified_sheet_mutation, ensure_hierarchy_root_footer, ensure_source_root_uuid,
+    files_below, is_valid_relative_sheet_file, joins_transaction, locate_sheet_parents,
+    new_sheet_block, owner_project_names, page_allocation_conflict, parent_dir,
+    places_for_new_sheet, regenerate_item_uuids, remaining_child_links, replace_source_root_uuid,
+    resolve_edit_sheet_project_name, sheet_json, sheet_not_found, verify_new_sheet,
 };
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tools::{
@@ -15,7 +16,7 @@ use crate::tools::{
     require_f64, require_str,
 };
 use copperpour_schematic_editor as cse;
-use copperpour_sexp::schematic::{HierarchicalSheetSpec, format_hierarchical_sheet};
+use copperpour_sexp::schematic::HierarchicalSheetSpec;
 use copperpour_sexp::writer::read_consistent;
 use copperpour_sexp::{
     FileTransition, ItemAnchor, ItemId, SchematicCommand, commit_file_transaction, prepare_command,
@@ -86,39 +87,35 @@ pub(super) async fn handle_add_hierarchical_sheet(
         ));
     }
     let (parent_base, parent_uuid) = ensure_source_root_uuid(&parent_before)?;
-    let located =
-        match locate_sheet_parent(&parent_path, &parent_uuid, opt_str(args, "project_name")) {
-            Ok(located) => located,
-            Err(error) => return Ok(error),
-        };
-    let parent_instance_path = match located.single_instance_path(&parent_path, "adding a sheet") {
-        Ok(path) => path,
+    let places = match places_for_new_sheet(
+        &parent_path,
+        &parent_uuid,
+        &parent,
+        opt_str(args, "project_name"),
+        "adding a sheet",
+    ) {
+        Ok(places) => places,
         Err(error) => return Ok(error),
     };
-    let project_name = located.project_name.clone();
-    let page = match next_free_page(&located, &parent_path, &parent, &project_name) {
-        Ok(page) => page.to_string(),
-        Err(error) => return Ok(error),
-    };
-    let parent_base = if located.is_root {
+    let parent_base = if places[0].located.is_root {
         ensure_hierarchy_root_footer(&parent_base)?
     } else {
         parent_base
     };
-    let block = format_hierarchical_sheet(HierarchicalSheetSpec {
+    let spec = HierarchicalSheetSpec {
         name: &sheet_name,
         file: &sheet_file,
         x,
         y,
         width,
         height,
-        project_name: &project_name,
-        parent_instance_path: &parent_instance_path,
-        page: &page,
-    });
+        project_name: &places[0].located.project_name,
+        parent_instance_path: &places[0].path,
+        page: &places[0].page,
+    };
     let parent_command = SchematicCommand::insert_item(
         &parent_base,
-        block,
+        new_sheet_block(spec, &places),
         ItemAnchor::BeforeFooter,
         "Add hierarchical sheet",
     )?
@@ -130,18 +127,13 @@ pub(super) async fn handle_add_hierarchical_sheet(
         .ok_or_else(|| anyhow::anyhow!("sheet insertion produced no item change"))?;
     let (parent_after, _) = prepare_command(&parent_path, &parent_base, &parent_command)?;
 
-    let child_before = child_path
-        .is_file()
-        .then(|| read_consistent(&child_path))
-        .transpose()?;
     let mut transitions = vec![FileTransition::replace(
         &parent_path,
         parent_before,
         parent_after,
     )];
-    let mut patched = 0usize;
-    let mut links = Vec::new();
-    if let Some(child_before) = child_before {
+    let mut patches = Vec::new();
+    if child_existed {
         // The child, and every file the sheets in it place, keeps the paths
         // other sheets still give it and gains the new ones, one per placement
         // below the new sheet, since the sheets inside a file keep their own
@@ -174,34 +166,8 @@ pub(super) async fn handle_add_hierarchical_sheet(
                 ),
             ));
         }
-        for (file, suffixes) in below {
-            let added: Vec<String> = suffixes
-                .iter()
-                .map(|suffix| format!("{parent_instance_path}/{sheet_uuid}{suffix}"))
-                .collect();
-            let link = match located.live_paths_of(&file) {
-                Some(mut live) => {
-                    live.extend(added);
-                    ChildLink::Exact(live)
-                }
-                None => ChildLink::Added(added),
-            };
-            let before = if crate::tools::same_schematic_document(&file, &child_path) {
-                child_before.clone()
-            } else {
-                read_consistent(&file)?
-            };
-            if let Some((after, changed)) = link.prepare(
-                &file,
-                &before,
-                &project_name,
-                "Link hierarchical child symbols",
-            )? {
-                patched += changed;
-                transitions.push(FileTransition::replace(&file, before, after));
-                links.push((file, link));
-            }
-        }
+        patches = link_below_new_sheet(below, &places, &sheet_uuid)?;
+        transitions.extend(patches.iter().filter_map(ChildPatch::transition));
     } else {
         transitions.push(FileTransition::create(
             &child_path,
@@ -210,19 +176,13 @@ pub(super) async fn handle_add_hierarchical_sheet(
     }
     commit_file_transaction(&dir, transitions)?;
 
-    for (file, link) in &links {
-        if let Some(error) = link.verify(file, &project_name, "add_hierarchical_sheet") {
+    for patch in &patches {
+        if let Some(error) = patch.verify("add_hierarchical_sheet") {
             return Ok(error);
         }
     }
-    let sheet = match verify_committed_sheet(
-        &parent_path,
-        &sheet_uuid,
-        &project_name,
-        &parent_instance_path,
-        &page,
-        "add_hierarchical_sheet",
-    ) {
+    let sheet = match verify_new_sheet(&parent_path, &sheet_uuid, &places, "add_hierarchical_sheet")
+    {
         Ok(sheet) => sheet,
         Err(error) => return Ok(error),
     };
@@ -231,17 +191,47 @@ pub(super) async fn handle_add_hierarchical_sheet(
         "sheet": sheet,
         "child_file": child_path.display().to_string(),
         "reused_existing_file": child_existed,
-        "patched_symbol_instances": patched
+        "patched_symbol_instances": patches.iter().map(|patch| patch.changed).sum::<usize>()
     })))
 }
 
+/// The files `below` a new sheet, each with its hierarchy paths from that
+/// sheet, keeping the paths other sheets give them and gaining the new ones in
+/// every project.
+fn link_below_new_sheet(
+    below: Vec<(PathBuf, Vec<String>)>,
+    places: &[NewSheetPlace],
+    sheet_uuid: &str,
+) -> anyhow::Result<Vec<ChildPatch>> {
+    let mut patches = Vec::new();
+    for (file, suffixes) in below {
+        let before = read_consistent(&file)?;
+        let mut patch = ChildPatch::new(file, before);
+        for NewSheetPlace { located, path, .. } in places {
+            let added = suffixes
+                .iter()
+                .map(|suffix| format!("{path}/{sheet_uuid}{suffix}"));
+            let link = match located.live_paths_of(&patch.file) {
+                Some(mut live) => {
+                    live.extend(added);
+                    ChildLink::Exact(live)
+                }
+                None => ChildLink::Added(added.collect()),
+            };
+            patch.link(
+                &located.project_name,
+                link,
+                "Link hierarchical child symbols",
+            )?;
+        }
+        patches.push(patch);
+    }
+    Ok(patches)
+}
+
 struct RepointedSheetRelinks {
-    project_name: String,
     parent_base: String,
-    transitions: Vec<FileTransition>,
-    links: Vec<(PathBuf, ChildLink)>,
-    /// Symbol instance records the relinked files change.
-    changed: usize,
+    patches: Vec<ChildPatch>,
 }
 
 fn plan_repointed_sheet_relinks(
@@ -315,8 +305,8 @@ fn plan_repointed_sheet_relinks(
     }
 
     let (parent_base, parent_uuid) = ensure_source_root_uuid(before)?;
-    let located = match locate_sheet_parent(sch_path, &parent_uuid, requested_project_name) {
-        Ok(located) => located,
+    let parents = match locate_sheet_parents(sch_path, &parent_uuid, requested_project_name) {
+        Ok(parents) => parents,
         Err(error) => return Ok(Err(error)),
     };
 
@@ -327,7 +317,9 @@ fn plan_repointed_sheet_relinks(
 
     let mut entries: Vec<Entry> = Vec::new();
     for (file, _) in files_below(&dir.join(old_file)).found {
-        if crate::tools::same_schematic_document(&file, sch_path) {
+        // One that cannot join the transaction does not stop the edit.
+        if crate::tools::same_schematic_document(&file, sch_path) || !joins_transaction(&dir, &file)
+        {
             continue;
         }
         entries.push(Entry {
@@ -349,68 +341,56 @@ fn plan_repointed_sheet_relinks(
         }
     }
 
-    let mut transitions = Vec::new();
-    let mut links = Vec::new();
-    let mut changed = 0;
+    let mut patches = Vec::new();
     for entry in entries {
-        let added: Vec<String> = located
-            .instance_paths
+        let is_new_target = !entry.new_suffixes.is_empty();
+        let before_child = match read_consistent(&entry.file) {
+            Ok(content) => content,
+            Err(error) if is_new_target => return Err(error.into()),
+            Err(_) => continue,
+        };
+        let mut patch = ChildPatch::new(entry.file, before_child);
+        let wanted: Vec<_> = parents
             .iter()
-            .flat_map(|parent| {
-                entry
-                    .new_suffixes
-                    .iter()
-                    .map(move |suffix| format!("{parent}/{sheet_uuid}{suffix}"))
+            .map(|located| {
+                located.live_paths_of_with_override(&patch.file, Some((sch_path, edited_sch)))
             })
             .collect();
-        let is_new_target = !added.is_empty();
-        let link =
-            match located.live_paths_of_with_override(&entry.file, Some((sch_path, edited_sch))) {
-                Some(wanted) => (!wanted.is_empty()).then_some(ChildLink::Exact(wanted)),
-                None => (!added.is_empty()).then_some(ChildLink::Added(added)),
+        // A file nothing places any more keeps its records. One another project
+        // still places must lose those of a project that does not.
+        let still_placed = wanted.iter().flatten().any(|paths| !paths.is_empty())
+            || owner_project_names(&patch.file)
+                .iter()
+                .any(|owner| parents.iter().all(|parent| parent.project_name != *owner));
+        for (located, wanted) in parents.iter().zip(wanted) {
+            let link = match wanted {
+                Some(wanted) if !wanted.is_empty() => Some(ChildLink::Exact(wanted)),
+                Some(_) if still_placed => patch.dropped(located).ok().flatten(),
+                Some(_) => None,
+                None => is_new_target.then(|| {
+                    let below = |parent| {
+                        entry
+                            .new_suffixes
+                            .iter()
+                            .map(move |suffix| format!("{parent}/{sheet_uuid}{suffix}"))
+                    };
+                    ChildLink::Added(located.instance_paths.iter().flat_map(below).collect())
+                }),
             };
-        let Some(link) = link else {
-            continue;
-        };
-        let before_child = if is_new_target {
-            read_consistent(&entry.file)?
-        } else {
-            match read_consistent(&entry.file) {
-                Ok(content) => content,
-                Err(_) => continue,
+            let Some(link) = link else {
+                continue;
+            };
+            match patch.link(&located.project_name, link, "Relink edited sheet's symbols") {
+                Err(error) if is_new_target => return Err(error),
+                _ => {}
             }
-        };
-        let label = if is_new_target {
-            "Relink edited sheet's symbols"
-        } else {
-            "Unlink edited sheet's symbols"
-        };
-        let prepared = if is_new_target {
-            link.prepare(&entry.file, &before_child, &located.project_name, label)?
-        } else {
-            match link.prepare(&entry.file, &before_child, &located.project_name, label) {
-                Ok(prepared) => prepared,
-                Err(_) => continue,
-            }
-        };
-        let Some((after_child, count)) = prepared else {
-            continue;
-        };
-        changed += count;
-        transitions.push(FileTransition::replace(
-            &entry.file,
-            before_child,
-            after_child,
-        ));
-        links.push((entry.file, link));
+        }
+        patches.push(patch);
     }
 
     Ok(Ok(RepointedSheetRelinks {
-        project_name: located.project_name,
         parent_base,
-        transitions,
-        links,
-        changed,
+        patches,
     }))
 }
 
@@ -515,8 +495,15 @@ pub(super) async fn handle_edit_sheet(
         ));
     }
 
-    let (project_name, relinks) = if let Some(new_file) = repointed_file.as_deref() {
-        let relinks = match plan_repointed_sheet_relinks(
+    let project_name = match resolve_edit_sheet_project_name(&sch_path, requested_project_name) {
+        Ok(name) => name,
+        Err(error) => return Ok(error),
+    };
+    let RepointedSheetRelinks {
+        parent_base,
+        patches,
+    } = match repointed_file.as_deref() {
+        Some(new_file) => match plan_repointed_sheet_relinks(
             &sch_path,
             &before,
             &sch,
@@ -527,18 +514,13 @@ pub(super) async fn handle_edit_sheet(
         )? {
             Ok(relinks) => relinks,
             Err(error) => return Ok(error),
-        };
-        (relinks.project_name.clone(), Some(relinks))
-    } else {
-        let project_name = match resolve_edit_sheet_project_name(&sch_path, requested_project_name)
-        {
-            Ok(name) => name,
-            Err(error) => return Ok(error),
-        };
-        (project_name, None)
+        },
+        None => RepointedSheetRelinks {
+            parent_base: before.clone(),
+            patches: Vec::new(),
+        },
     };
 
-    let relinked = relinks.as_ref().map_or(0, |relinks| relinks.changed);
     let summary = {
         let sheet = sch
             .sheets
@@ -550,23 +532,19 @@ pub(super) async fn handle_edit_sheet(
     // the whole sheet (#210) and produce a diff for a request that asked for
     // the state already on disk.
     if !changed.is_empty() {
-        let (base, transitions, links) = match relinks {
-            Some(relinks) => (relinks.parent_base, relinks.transitions, relinks.links),
-            None => (before.clone(), Vec::new(), Vec::new()),
-        };
         if let Some(error) = commit_edited_sheet_item_with_children(
             &sch_path,
             &before,
-            &base,
+            &parent_base,
             &sch,
             &sheet_uuid,
             "edit_sheet",
-            transitions,
+            patches.iter().filter_map(ChildPatch::transition).collect(),
         )? {
             return Ok(error);
         }
-        for (file, link) in &links {
-            if let Some(error) = link.verify(file, &project_name, "edit_sheet") {
+        for patch in &patches {
+            if let Some(error) = patch.verify("edit_sheet") {
                 return Ok(error);
             }
         }
@@ -577,7 +555,7 @@ pub(super) async fn handle_edit_sheet(
         "changed_fields": changed,
         "requested_fields": requested,
         "sheet": summary,
-        "relinked_symbol_instances": relinked
+        "relinked_symbol_instances": patches.iter().map(|patch| patch.changed).sum::<usize>()
     })))
 }
 
@@ -650,40 +628,25 @@ pub(super) async fn handle_delete_sheet(
                 }
                 None => Vec::new(),
             };
-            let (transitions, unlinked): (Vec<_>, Vec<_>) = unlinks
-                .into_iter()
-                .map(|unlink| {
-                    (
-                        unlink.transition,
-                        (
-                            unlink.file,
-                            unlink.link,
-                            unlink.project_name,
-                            unlink.changed,
-                        ),
-                    )
-                })
-                .unzip();
             if let Some(error) = commit_verified_sheet_mutation(
                 &sch_path,
                 &before,
                 &command,
                 &intent,
                 "delete_sheet",
-                transitions,
+                unlinks.iter().filter_map(ChildPatch::transition).collect(),
             )? {
                 return Ok(error);
             }
-            for (file, link, project_name, _) in &unlinked {
-                if let Some(error) = link.verify(file, project_name, "delete_sheet") {
+            for unlink in &unlinks {
+                if let Some(error) = unlink.verify("delete_sheet") {
                     return Ok(error);
                 }
             }
-            let unlinked: usize = unlinked.iter().map(|(_, _, _, changed)| changed).sum();
             Ok(CallToolResult::json(&json!({
                 "deleted": sheet_name,
                 "child_file_preserved": child_file,
-                "unlinked_symbol_instances": unlinked,
+                "unlinked_symbol_instances": unlinks.iter().map(|unlink| unlink.changed).sum::<usize>(),
                 "note": "The child schematic file was not deleted. Remaining sheets' page \
                          numbers may now have a gap — call renumber_sheet_pages if needed."
             })))
@@ -758,40 +721,35 @@ pub(super) async fn handle_duplicate_sheet(
 
     const DUPLICATE_OFFSET_MM: f64 = 20.0;
     let (parent_base, parent_uuid) = ensure_source_root_uuid(&parent_before)?;
-    let located = match locate_sheet_parent(&sch_path, &parent_uuid, opt_str(args, "project_name"))
-    {
-        Ok(located) => located,
+    let places = match places_for_new_sheet(
+        &sch_path,
+        &parent_uuid,
+        &parent,
+        opt_str(args, "project_name"),
+        "duplicating a sheet",
+    ) {
+        Ok(places) => places,
         Err(error) => return Ok(error),
     };
-    let parent_instance_path = match located.single_instance_path(&sch_path, "duplicating a sheet")
-    {
-        Ok(path) => path,
-        Err(error) => return Ok(error),
-    };
-    let project_name = located.project_name.clone();
-    let page = match next_free_page(&located, &sch_path, &parent, &project_name) {
-        Ok(page) => page.to_string(),
-        Err(error) => return Ok(error),
-    };
-    let parent_base = if located.is_root {
+    let parent_base = if places[0].located.is_root {
         ensure_hierarchy_root_footer(&parent_base)?
     } else {
         parent_base
     };
-    let block = format_hierarchical_sheet(HierarchicalSheetSpec {
+    let spec = HierarchicalSheetSpec {
         name: &new_name,
         file: &new_file,
         x: src_x + DUPLICATE_OFFSET_MM,
         y: src_y + DUPLICATE_OFFSET_MM,
         width: src_w,
         height: src_h,
-        project_name: &project_name,
-        parent_instance_path: &parent_instance_path,
-        page: &page,
-    });
+        project_name: &places[0].located.project_name,
+        parent_instance_path: &places[0].path,
+        page: &places[0].page,
+    };
     let parent_command = SchematicCommand::insert_item(
         &parent_base,
-        block,
+        new_sheet_block(spec, &places),
         ItemAnchor::BeforeFooter,
         "Duplicate hierarchical sheet",
     )?
@@ -809,36 +767,49 @@ pub(super) async fn handle_duplicate_sheet(
     let refreshed_child = regenerate_item_uuids(&source_child_content);
     let duplicated_uuid = uuid::Uuid::new_v4().to_string();
     let duplicated_base = replace_source_root_uuid(&refreshed_child, &duplicated_uuid)?;
-    // The copy is placed once, so it drops the source's paths in this project.
-    let link = ChildLink::Exact(vec![format!("{parent_instance_path}/{sheet_uuid}")]);
-    let (duplicated_after, patched) = match link.prepare(
-        &new_child,
-        &duplicated_base,
-        &project_name,
-        "Link duplicated child symbols",
-    )? {
-        Some(prepared) => prepared,
-        None => (duplicated_base, 0),
-    };
-    commit_file_transaction(
-        &dir,
-        vec![
-            FileTransition::replace(&sch_path, parent_before, parent_after),
-            FileTransition::create(&new_child, duplicated_after),
-        ],
-    )?;
-    if let Some(error) = link.verify(&new_child, &project_name, "duplicate_sheet") {
-        return Ok(error);
+    let mut patch = ChildPatch::new(new_child.clone(), duplicated_base);
+    for place in &places {
+        // The copy is placed once, so it drops the source's paths in this project.
+        patch.link(
+            &place.located.project_name,
+            ChildLink::Exact(vec![format!("{}/{sheet_uuid}", place.path)]),
+            "Link duplicated child symbols",
+        )?;
+    }
+    // The sheets in the copy place the source's files once more. One that
+    // cannot be read or join the transaction does not stop the duplicate.
+    let copy = cse::Schematic::from_source(&new_child, &patch.after)?;
+    let mut below: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    for sheet in copy.sheets.iter() {
+        for (file, suffixes) in files_below(&parent_dir(&new_child).join(sheet.file())).found {
+            if !joins_transaction(&dir, &file) {
+                continue;
+            }
+            let suffixes = suffixes.iter().map(|s| format!("/{}{s}", sheet.uuid));
+            match below
+                .iter_mut()
+                .find(|(known, _)| crate::tools::same_schematic_document(known, &file))
+            {
+                Some((_, known)) => known.extend(suffixes),
+                None => below.push((file, suffixes.collect())),
+            }
+        }
+    }
+    let mut patches = link_below_new_sheet(below, &places, &sheet_uuid)?;
+    let mut transitions = vec![
+        FileTransition::replace(&sch_path, parent_before, parent_after),
+        FileTransition::create(&new_child, patch.after.clone()),
+    ];
+    transitions.extend(patches.iter().filter_map(ChildPatch::transition));
+    commit_file_transaction(&dir, transitions)?;
+    patches.push(patch);
+    for patch in &patches {
+        if let Some(error) = patch.verify("duplicate_sheet") {
+            return Ok(error);
+        }
     }
 
-    let sheet = match verify_committed_sheet(
-        &sch_path,
-        &sheet_uuid,
-        &project_name,
-        &parent_instance_path,
-        &page,
-        "duplicate_sheet",
-    ) {
+    let sheet = match verify_new_sheet(&sch_path, &sheet_uuid, &places, "duplicate_sheet") {
         Ok(sheet) => sheet,
         Err(error) => return Ok(error),
     };
@@ -846,6 +817,6 @@ pub(super) async fn handle_duplicate_sheet(
         "duplicated_from": source_name,
         "sheet": sheet,
         "child_file": new_child.display().to_string(),
-        "patched_symbol_instances": patched
+        "patched_symbol_instances": patches.iter().map(|patch| patch.changed).sum::<usize>()
     })))
 }
