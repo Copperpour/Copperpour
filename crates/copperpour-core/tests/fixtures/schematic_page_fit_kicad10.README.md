@@ -697,3 +697,121 @@ otherwise. The left frame is at x = 12 and the title block's corner at
 | six-corner area to (170, 180), (172, 160), (185, 160) | Only the closing edge enters. | Title-block intrusion. |
 | six-corner area to (160, 180), (160, 160), (180, 160) | The closing edge passes the corner outside. | Fits. |
 | dashed area to a step around the corner | Every edge stays outside. | Fits. |
+
+## Non-default text pens and overbar offsets
+
+Plotted with KiCad 10.0.9 using `kicad-cli sch export svg --exclude-drawing-sheet` and
+a version 1 project holding `schematic.drawing.default_line_thickness` and/or
+`schematic.drawing.overbar_offset_ratio`. Ink bounds include half the plotted stroke
+width on each side and are in millimetres.
+
+### `default_line_thickness`
+
+When text has neither an explicit `(thickness > 0)` nor `(bold yes)`, KiCad plots it
+with `default_line_thickness` (rounded to 1/254 mil, valid range 5..=1000 mil). Non-pin
+text clamps stroke width to `0.25 * min(width, height)`:
+
+| Item (size 1.27 mm, at (50, 50)) | 5 mil | 6 mil | 12 mil | 20 mil |
+| --- | --- | --- | --- | --- |
+| Local label `AB` (`left bottom`) | (50.1409, 48.1550) to (52.2636, 49.5520) | (50.1449, 48.1410) to (52.2930, 49.5634) | (50.1690, 48.0569) to (52.4695, 49.6317) | (50.1710, 48.0499) to (52.4842, 49.6374) |
+| Global label `AB` (`input`, `left`) | (49.9365, 48.6661) to (54.8675, 51.3339) | (49.9238, 48.6534) to (54.8802, 51.3466) | (49.8476, 48.5772) to (54.9564, 51.4228) | (49.8413, 48.5709) to (54.9628, 51.4292) |
+| Hierarchical label `AB` (`input`, `left`) | (49.9365, 49.2473) to (53.7241, 50.6985) | (49.9238, 49.2333) to (53.7535, 50.7112) | (49.8476, 49.1492) to (53.9300, 50.7874) | (49.8413, 49.1422) to (53.9447, 50.7938) |
+| Free text `AB` (`left`) | (50.1409, 48.9973) to (52.2636, 50.3943) | (50.1449, 48.9833) to (52.2930, 50.4057) | (50.1690, 48.8992) to (52.4695, 50.4740) | (50.1710, 48.8922) to (52.4842, 50.4797) |
+| Library text `AB` (`left`) | (50.1409, 49.2473) to (52.2636, 50.6443) | (50.1449, 49.2333) to (52.2930, 50.6557) | (50.1690, 49.1492) to (52.4695, 50.7240) | (50.1710, 49.1422) to (52.4842, 50.7297) |
+| Text box `AB` (`width 0` or omitted) | (51.0934, 50.9427) to (53.2161, 52.3397) | (51.0974, 50.9287) to (53.2455, 52.3511) | (51.1215, 50.8446) to (53.4220, 52.4194) | (51.1235, 50.8376) to (53.4367, 52.4251) |
+| Directive round flag | (49.4285, 46.8885) to (50.5715, 50.0635) | (49.4158, 46.8758) to (50.5842, 50.0762) | (49.3396, 46.7996) to (50.6604, 50.1524) | (49.3333, 46.7933) to (50.6668, 50.1588) |
+| Plotted stroke (mm) | 0.127 | 0.1524 | 0.3048 | 0.3175 |
+
+Bold text (`0.254 mm` at size 1.27 mm) and explicit `(thickness 0.2)` stay unchanged
+across 5, 6, 12 and 20 mil. At size 0.2 mm, fields (`symbol`, `sheet` and `label`
+fields) floor to the 0.0847 mm minimum pen before clamping to `0.25 * size` (`0.05 mm`),
+whereas labels, notes, text boxes, library graphic text and directive flags clamp first
+and floor after (`0.0847 mm`). An explicit `(thickness 0.01)` on a 1.27 mm symbol field
+plots at `0.0847 mm`.
+
+An unwrapped `text_box` with omitted `(stroke ...)` uses border width `0` for its
+legacy text margin, matching `(stroke (width 0))` (`width 0.3` adds 0.15 mm; `width -1`
+subtracts 0.5 mm).
+
+Pin text and stacked pin numbers on `schematic_page_fit_stacked_pins_kicad10.kicad_sch`
+use `default_line_thickness` without clamping:
+
+| Symbol, pin | 6 mil | 8 mil | 20 mil |
+| --- | --- | --- | --- |
+| U10 `[1,2]` (0.3 mm, stroke) | 0.1524 | 0.2032 | 0.508 |
+| U10 `[1,2]` (x_min, y_min, x_max) | 161.7624, 98.2549, 162.8576 | 161.7370, 98.1761, 162.8830 | 161.5846, 97.7030, 163.0354 |
+| U10 `[3,4]` (x_min, y_min, x_max) | 161.8033, 102.7925, 162.8167 | 161.7779, 102.7163, 162.8421 | 161.6255, 102.2591, 162.9945 |
+
+Pin lines and library graphics of line width 0 ignore `default_line_thickness`: KiCad
+plots them at 0.1524 mm at 5, 6 and 12 mil. Library text follows it. On the coverage
+fixture with R1 moved so that the named edge is nearest the frame's top (y = 12):
+
+| R1 drawing | 5 mil | 6 mil | 12 mil |
+| --- | --- | --- | --- |
+| Pin end at y = 12.07, ink top | 11.9938 | 11.9938 | 11.9938 |
+| Pin end at y = 12.1, ink top | 12.0238 | 12.0238 | 12.0238 |
+| Width-0 rectangle, polyline, circle or arc, top at 12.07, ink top | 11.9938 | 11.9938 | 11.9938 |
+| Width-0 rectangle, polyline, circle or arc, top at 12.1, ink top | 12.0238 | 12.0238 | 12.0238 |
+| Added text `AB` (`left`) at y = 12.81, ink top | 12.0573 | 12.0433 | 11.9592 |
+
+On the DNP fixture with `LM358_2_1` named `"Secondary"`, `sep=46`, `first=49`,
+`U1.Secondary` plots at:
+
+| `default_line_thickness` | Stroke (mm) | Ink bounds (mm) |
+| --- | --- | --- |
+| 6 mil | 0.1524 | (127.3373, 95.7533) to (139.8872, 97.5991) |
+| 8 mil | 0.2032 | (127.3119, 95.7253) to (139.9126, 97.6219) |
+| 20 mil | 0.3175 | (127.2548, 95.6621) to (139.9698, 97.6731) |
+
+On the annotations fixture, the right-pointing rectangle directive flag
+(`074d6431-dcfb-5140-a904-a4fc7aedc1b5`) at 8 mil plots at
+`(73.1520, 82.9056)` to `(76.3016, 84.7344)`.
+
+### `overbar_offset_ratio`
+
+KiCad 10.0.9 accepts any finite JSON number for `overbar_offset_ratio` without clamping
+(verified from `-100.0` to `1000.0`, including `meta.version: 0` and missing `meta`).
+Non-numeric values (`null`, booleans, strings) fall back to `1.23`. Negative values draw
+the bar below the baseline.
+
+| Item | Ratio | Ink bounds (mm) |
+| --- | --- | --- |
+| Local label `~{AB}` at (50, 50) | 0.0 / 0.5 | (50.1449, 48.1410) to (52.4080, 49.5634) |
+| Local label `~{AB}` at (50, 50) | 1.23 | (50.1449, 47.7885) to (52.4080, 49.5634) |
+| Local label `~{AB}` at (50, 50) | 2.0 | (50.1449, 46.8106) to (52.4080, 49.5634) |
+| Local label `~{AB}` at (50, 50) | −1.0 | (50.1449, 48.1410) to (52.4080, 50.7730) |
+| Local label `~{ }` at (50, 50) | 1.23 / 2.0 / −0.5 | y: 47.7885..47.9409 / 46.8106..46.9630 / 49.9856..50.1380 |
+| Local label `_{~{A}}` at (50, 50) | −0.5 | (50.1207, 48.5353) to (50.9504, 50.1380) |
+| Text box `~{AB}` at (50, 50) (`width 0`) | 1.23 / 2.0 / −1.0 | y: 50.5762..52.3511 / 49.5983..52.3511 / 50.9287..53.5607 |
+| DNP `U1~{OPA}` | 1.23 / 1.5 / −0.5 | (101.9373, 95.4008 / 95.0579 / 95.7533) to (107.8955, 97.1757 / 97.1757 / 97.7503) |
+| Coverage global label `~{SIGNAL}` at (20.32, 13.5) | 1.23 / 2.5 / −1.5 | y: 12.1534..14.8466 / 10.8587..14.8466 / 12.1534..16.0911 |
+| Sheet `Sheetname` `~{SH}` at (50, 45) | 2.0 (12 mil) / −0.5 (6 mil) | (50.1751, 42.0758) to (52.7659, 44.9810) / (50.1510, 43.4903) to (52.5894, 45.4873) |
+| Hierarchical label `~{AB}` at (50, 50) | 2.0 (12 mil) / −0.5 (6 mil) | (49.8476, 47.8188) to (54.0450, 50.7874) / (49.9238, 49.2333) to (53.8685, 51.2303) |
+
+Global-label outlines and symbol-field `GetTextBox` boxes do not resize with
+`overbar_offset_ratio`, so large or negative values push the bar past the outline. Pin
+text (names `~{CLK}`, pin numbers `~{1}`, inline `[~{1,2}]` and wrapped stacked
+`[~{1},~{2}]`) ignores `overbar_offset_ratio` completely and always plots overbars at
+`1.23`.
+
+A small `label_size_ratio` lets the overbar leave a global label's outline even at 1.23.
+Global label `~{AB}` (`input`, `left`) at (50, 50), 6 mil:
+
+| `label_size_ratio` | Ink bounds (mm) |
+| --- | --- |
+| 0 | (49.9238, 48.9716) to (53.4513, 50.8703) |
+| 0.1 | (49.9238, 48.9716) to (53.8323, 50.9973) |
+| 0.375 (default) | (49.9238, 48.6534) to (54.8802, 51.3466) |
+
+Frame-overflow checks against A4 landscape (top edge `12.0`, bottom edge `198.0072`):
+
+- Coverage local label `AB` at `(50.8, 13.9)`: fits at 6 mil (`y_min 12.0410`), top
+  overflow `0.0431` at 12 mil (`y_min 11.9569`).
+- Coverage local label `~{SIGNAL}` at `(50.8, 14.0)`: top overflow `0.2115` at `1.23`,
+  `1.1894` at `2.0`.
+- Coverage local label `~{SIGNAL}` at `(50.8, 198.0)`: fits at `1.23`, bottom overflow
+  `1.4008` at `-1.5`.
+- Coverage global label `~{SIGNAL}` at `(20.32, 13.5)`: fits at `1.23`, top overflow
+  `1.1413` at `2.5`.
+- Coverage unwrapped `text_box` `~{AB}` at `(50, 12.1)`, size `(20, 8)`, `width 0`: fits
+  at `1.23`, top overflow `0.3017` at `2.0`.

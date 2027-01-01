@@ -21,7 +21,7 @@
 //! - a net label: from its anchor, raised off its wire by
 //!   `SCH_LABEL_BASE::GetSchematicTextOffset`, justified as written;
 //! - a global label: inside the outline `SCH_GLOBALLABEL::CreateGraphicShape`
-//!   draws, which is its extent;
+//!   draws (plus any overbar protruding past it);
 //! - a hierarchical label: beside the flag `SCH_HIERLABEL::CreateGraphicShape`
 //!   draws, the two together its extent.
 //!
@@ -32,11 +32,12 @@
 //! plus-minus, micro and ohm signs are their entries'; any other glyph is taken
 //! as `X`. A string is counted as drawn: escapes
 //! such as `{slash}` read as `UnescapeString` reads them, and markup braces
-//! (`~{}`, `_{}`, `^{}`) left out. The text offset and label size ratios and
-//! the default line width are eeschema's defaults, not a project's own
-//! schematic setup; italic, outline fonts, unit names other than letters and
-//! text variables are taken as written for labels and fields. Sheet fields,
-//! sheet pins, labels' own fields and private fields are not measured.
+//! (`~{}`, `_{}`, `^{}`) left out. The default-plot helpers use eeschema's
+//! default ratios, line width and overbar offset ratio; the `*_with_pen` and
+//! `*_with_plot` variants accept project settings ([`TextPlot`]). Italic,
+//! outline fonts, unit names other than letters and text variables are taken
+//! as written for labels and fields. Sheet fields, sheet pins, labels' own
+//! fields and private fields are not measured by [`text_extents`].
 //! [`free_note_bounds`] covers plain sheet notes separately.
 
 use crate::geometry::{PinTransform, round6, transform_pin};
@@ -139,6 +140,28 @@ const DEFAULT_LINE_WIDTH_MM: f64 = 0.1524;
 
 /// `JOB_EXPORT_SCH_PLOT`'s default minimum pen: a hairline at 300 dpi.
 const DEFAULT_PLOT_MIN_PEN_MM: f64 = 0.0847;
+
+/// KiCad's default `schematic.drawing.overbar_offset_ratio`
+/// (`METRICS::m_OverbarHeight`).
+const DEFAULT_OVERBAR_OFFSET_RATIO: f64 = 1.23;
+
+/// Project-level text plotting metrics from `schematic.drawing`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextPlot {
+    /// `default_line_thickness` in millimetres (default 6 mil = 0.1524 mm).
+    pub default_pen: f64,
+    /// `overbar_offset_ratio` as a multiple of text height (default 1.23).
+    pub overbar_ratio: f64,
+}
+
+impl Default for TextPlot {
+    fn default() -> Self {
+        Self {
+            default_pen: DEFAULT_LINE_WIDTH_MM,
+            overbar_ratio: DEFAULT_OVERBAR_OFFSET_RATIO,
+        }
+    }
+}
 
 const SCHEMATIC_IU_PER_MM: f64 = 10_000.0;
 // KiCad's parseInternalUnits uses 7071/10000, not the exact 1/sqrt(2).
@@ -254,10 +277,19 @@ struct TextStyle {
 
 impl TextStyle {
     fn of(node: &SexpNode) -> Self {
-        Self::with_explicit_thickness(node, |t| *t > 0.0)
+        Self::with_pen(node, DEFAULT_LINE_WIDTH_MM, false)
     }
 
-    fn with_explicit_thickness(node: &SexpNode, is_explicit: impl FnOnce(&f64) -> bool) -> Self {
+    fn with_pen(node: &SexpNode, default_pen: f64, floor_before_clamp: bool) -> Self {
+        Self::with_explicit_thickness(node, default_pen, |t| *t > 0.0, floor_before_clamp)
+    }
+
+    fn with_explicit_thickness(
+        node: &SexpNode,
+        default_pen: f64,
+        is_explicit: impl FnOnce(&f64) -> bool,
+        floor_before_clamp: bool,
+    ) -> Self {
         let effects = node.find("effects");
         let font = effects.and_then(|e| e.find("font"));
         let size = font.and_then(|f| f.find("size"));
@@ -269,10 +301,18 @@ impl TextStyle {
             .filter(is_explicit);
         // `ClampTextPenSize`: no more than a quarter of the smaller size.
         let clamp = |pen: f64| pen.min(width.min(height) * 0.25);
-        let (pen, stroke) = match thickness {
+        let (pen, raw_stroke) = match thickness {
             Some(t) => (t, t),
             None if bold => (width / 5.0, width / 5.0),
-            None => (width / 8.0, DEFAULT_LINE_WIDTH_MM),
+            None => (width / 8.0, default_pen),
+        };
+        // Fields (SCH_FIELD::Plot) floor to the minimum pen before clamping to
+        // size / 4, so tiny fields plot at size / 4; labels, notes, text boxes,
+        // library graphic text and directive flags clamp first and floor after.
+        let stroke = if floor_before_clamp {
+            clamp(raw_stroke.max(DEFAULT_PLOT_MIN_PEN_MM))
+        } else {
+            clamp(raw_stroke).max(DEFAULT_PLOT_MIN_PEN_MM)
         };
         let justify = effects.and_then(|e| e.find("justify"));
         let token = |t: &str| {
@@ -301,7 +341,7 @@ impl TextStyle {
             height,
             width,
             pen: clamp(pen),
-            stroke: clamp(stroke),
+            stroke,
             horizontal,
             vertical,
         }
@@ -327,7 +367,7 @@ impl TextStyle {
     /// frame: along x from where `FONT::getLinePositions` puts the first
     /// glyph for the justification of the cursor's travel, a pen's 1/1.52 in
     /// at either end, and across it about the baseline for the vertical one.
-    fn drawn(&self, drawn: &Drawn, vertical: Justify) -> SymbolBounds {
+    fn drawn(&self, drawn: &Drawn, vertical: Justify, overbar_ratio: f64) -> SymbolBounds {
         let (w, s) = (self.width, self.stroke);
         let origin = match self.horizontal {
             Justify::Start => s / 1.52,
@@ -336,7 +376,7 @@ impl TextStyle {
         };
         let (first, last) = drawn.ink();
         let baseline = self.baseline(vertical);
-        let (top, foot) = drawn.reach();
+        let (top, foot) = drawn.reach(overbar_ratio);
         SymbolBounds {
             min_x: origin + first * w - s / 2.0,
             min_y: baseline - top * self.height - s / 2.0,
@@ -465,7 +505,7 @@ impl Drawn {
 
     /// How far the strokes reach above and below the baseline, as fractions
     /// of the height.
-    fn reach(&self) -> (f64, f64) {
+    fn reach(&self, overbar_ratio: f64) -> (f64, f64) {
         let (mut top, mut foot) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         for (c, script, _) in self.chars.iter().filter(|(c, _, _)| *c != ' ') {
             let (_, t, f, _, _) = glyph(*c);
@@ -478,11 +518,11 @@ impl Drawn {
             top = top.max(t);
             foot = foot.max(f);
         }
-        if !top.is_finite() {
-            (top, foot) = (20.0 / 21.0, 1.0 / 21.0);
-        }
         if self.overbar() {
-            top = top.max(1.23);
+            top = top.max(overbar_ratio);
+            foot = foot.max(-overbar_ratio);
+        } else if !top.is_finite() {
+            (top, foot) = (20.0 / 21.0, 1.0 / 21.0);
         }
         (top, foot)
     }
@@ -610,6 +650,16 @@ pub fn library_text_bounds(
     node: &SexpNode,
     transform: PinTransform,
 ) -> Result<Option<SymbolBounds>, &'static str> {
+    library_text_bounds_with_pen(node, transform, DEFAULT_LINE_WIDTH_MM)
+}
+
+/// Like [`library_text_bounds`], using `default_pen` when the text sets no
+/// explicit thickness and is not bold.
+pub fn library_text_bounds_with_pen(
+    node: &SexpNode,
+    transform: PinTransform,
+    default_pen: f64,
+) -> Result<Option<SymbolBounds>, &'static str> {
     if node.head() != Some("text") {
         return Err("library_symbol_graphic_text_not_measured");
     }
@@ -648,7 +698,7 @@ pub fn library_text_bounds(
     } else {
         90.0
     };
-    let style = TextStyle::of(node);
+    let style = TextStyle::with_pen(node, default_pen, false);
     let drawn = Drawn::of(&text);
     let anchor = transform_pin(x, y, transform);
     let drawn_vertical = (lib_angle == 90.0) != is_vertical(transform.rotation_deg);
@@ -690,7 +740,7 @@ pub fn library_text_bounds(
         vertical: eff_v,
         ..style
     };
-    let mut bounds = oriented.drawn(&drawn, eff_v);
+    let mut bounds = oriented.drawn(&drawn, eff_v, DEFAULT_OVERBAR_OFFSET_RATIO);
     if drawn_vertical {
         bounds = turned(bounds, 90.0);
     }
@@ -703,6 +753,17 @@ pub fn saved_field_bounds(
     node: &SexpNode,
     offset: (f64, f64),
     sheet_file: bool,
+) -> Result<Option<SymbolBounds>, &'static str> {
+    saved_field_bounds_with_plot(node, offset, sheet_file, TextPlot::default())
+}
+
+/// Like [`saved_field_bounds`], applying the project's text pen and overbar
+/// offset ratio from `plot`.
+pub fn saved_field_bounds_with_plot(
+    node: &SexpNode,
+    offset: (f64, f64),
+    sheet_file: bool,
+    plot: TextPlot,
 ) -> Result<Option<SymbolBounds>, &'static str> {
     if matches!(node.get(1), Some(SexpNode::Atom(a)) if a == "private")
         || flag(node, "hide")
@@ -733,8 +794,8 @@ pub fn saved_field_bounds(
     if ![x, y, a].into_iter().all(f64::is_finite) {
         return Err("invalid_field_position");
     }
-    let style = TextStyle::of(node);
-    let bounds = style.drawn(&Drawn::of(&text), style.vertical);
+    let style = TextStyle::with_pen(node, plot.default_pen, true);
+    let bounds = style.drawn(&Drawn::of(&text), style.vertical, plot.overbar_ratio);
     Ok(Some(moved(
         turned(bounds, if is_vertical(a) { 90.0 } else { 0.0 }),
         x + offset.0,
@@ -827,12 +888,32 @@ impl Spin {
 /// The ink bounds in mm of a top-level KiCad stroke-font note. `Ok(None)`
 /// means the note draws no ink; `Err` means this model cannot measure it.
 pub fn free_note_bounds(node: &SexpNode) -> Result<Option<SymbolBounds>, &'static str> {
-    Ok(free_note_lines(node)?.into_iter().reduce(joined))
+    free_note_bounds_with_pen(node, DEFAULT_LINE_WIDTH_MM)
+}
+
+/// Like [`free_note_bounds`], using `default_pen` when the note sets no
+/// explicit thickness and is not bold.
+pub fn free_note_bounds_with_pen(
+    node: &SexpNode,
+    default_pen: f64,
+) -> Result<Option<SymbolBounds>, &'static str> {
+    Ok(free_note_lines_with_pen(node, default_pen)?
+        .into_iter()
+        .reduce(joined))
 }
 
 /// The ink bounds of each line of a note, blank lines left out, measured as
 /// [`free_note_bounds`] says. Empty means the note draws no ink.
 pub fn free_note_lines(node: &SexpNode) -> Result<Vec<SymbolBounds>, &'static str> {
+    free_note_lines_with_pen(node, DEFAULT_LINE_WIDTH_MM)
+}
+
+/// Like [`free_note_lines`], using `default_pen` when the note sets no
+/// explicit thickness and is not bold.
+pub fn free_note_lines_with_pen(
+    node: &SexpNode,
+    default_pen: f64,
+) -> Result<Vec<SymbolBounds>, &'static str> {
     if node.head() != Some("text") {
         return Err("unsupported_note_type");
     }
@@ -900,9 +981,12 @@ pub fn free_note_lines(node: &SexpNode) -> Result<Vec<SymbolBounds>, &'static st
         return Err("unsupported_glyph");
     }
     // GetEffectiveTextPenWidth treats a saved pen of at most 1 internal unit as automatic.
-    let mut style =
-        TextStyle::with_explicit_thickness(node, |t| (t * SCHEMATIC_IU_PER_MM).round() > 1.0);
-    style.stroke = style.stroke.max(DEFAULT_PLOT_MIN_PEN_MM);
+    let style = TextStyle::with_explicit_thickness(
+        node,
+        default_pen,
+        |t| (t * SCHEMATIC_IU_PER_MM).round() > 1.0,
+        false,
+    );
     // GetLinePositions uses the stroke font's 1.68 pitch times its legacy
     // factor, rounded to schematic internal units (0.0001 mm). SCH_TEXT
     // then subtracts 2500 internal units along the sheet's Y axis at plot time.
@@ -923,7 +1007,7 @@ pub fn free_note_lines(node: &SexpNode) -> Result<Vec<SymbolBounds>, &'static st
             }
             let drawn = Drawn::of(line);
             let local = moved(
-                style.drawn(&drawn, style.vertical),
+                style.drawn(&drawn, style.vertical, DEFAULT_OVERBAR_OFFSET_RATIO),
                 0.0,
                 (index as f64 * interline - shift) / SCHEMATIC_IU_PER_MM,
                 0.0,
@@ -974,7 +1058,7 @@ pub fn symbol_field_extent(
     instance: &crate::schematic::SymbolInstance,
     lib_symbol: Option<&SexpNode>,
 ) -> Result<Option<TextExtent>, &'static str> {
-    symbol_field_extent_inner(property, instance, lib_symbol, None)
+    symbol_field_extent_with_plot(property, instance, lib_symbol, None, TextPlot::default())
 }
 
 /// Like [`symbol_field_extent`], formatting multi-unit `Reference` suffixes
@@ -985,14 +1069,23 @@ pub fn symbol_field_extent_with_notation(
     lib_symbol: Option<&SexpNode>,
     notation: UnitNotation,
 ) -> Result<Option<TextExtent>, &'static str> {
-    symbol_field_extent_inner(property, instance, lib_symbol, Some(notation))
+    symbol_field_extent_with_plot(
+        property,
+        instance,
+        lib_symbol,
+        Some(notation),
+        TextPlot::default(),
+    )
 }
 
-fn symbol_field_extent_inner(
+/// Like [`symbol_field_extent`], applying optional multi-unit `notation` and
+/// the project's text pen and overbar offset ratio from `plot`.
+pub fn symbol_field_extent_with_plot(
     property: &SexpNode,
     instance: &crate::schematic::SymbolInstance,
     lib_symbol: Option<&SexpNode>,
     notation: Option<UnitNotation>,
+    plot: TextPlot,
 ) -> Result<Option<TextExtent>, &'static str> {
     if symbol_field_is_hidden(property) {
         return Ok(None);
@@ -1023,10 +1116,11 @@ fn symbol_field_extent_inner(
         text = format!("{name}: {text}");
     }
     let run = field_run(
-        &TextStyle::of(property),
+        &TextStyle::with_pen(property, plot.default_pen, true),
         &text,
         at,
         &instance.pin_transform(),
+        plot.overbar_ratio,
     );
     let owner = TextOwner::Field {
         reference: instance.reference.clone(),
@@ -1054,6 +1148,7 @@ fn field_run(
     text: &str,
     (x, y, angle): (f64, f64, f64),
     t: &PinTransform,
+    overbar_ratio: f64,
 ) -> SymbolBounds {
     let drawn = Drawn::of(text);
     // The box: the width and its justification, and across it the height
@@ -1085,7 +1180,7 @@ fn field_run(
         horizontal: Justify::Center,
         ..*style
     };
-    let upright = centred.drawn(&drawn, Justify::Center);
+    let upright = centred.drawn(&drawn, Justify::Center, overbar_ratio);
     let upright = if field_drawn_orientation(angle, t.rotation_deg) == "vertical" {
         turned(upright, 90.0)
     } else {
@@ -1230,11 +1325,22 @@ pub fn label_placement(
     kind: LabelKind,
     ratios: LabelRatios,
 ) -> Option<LabelPlacement> {
+    label_placement_with_plot(node, kind, ratios, TextPlot::default())
+}
+
+/// Like [`label_placement`], applying the project's text pen and overbar
+/// offset ratio from `plot`.
+pub fn label_placement_with_plot(
+    node: &SexpNode,
+    kind: LabelKind,
+    ratios: LabelRatios,
+    plot: TextPlot,
+) -> Option<LabelPlacement> {
     let net = node.get(1)?.as_str()?.to_string();
     let (x, y, angle) = parse_at(node)?;
     let text = unescape(&net);
     let drawn = Drawn::of(&text);
-    let style = TextStyle::of(node);
+    let style = TextStyle::with_pen(node, plot.default_pen, false);
     // The parser keeps the text upright, 180° reading as 0° and 270° as 90°,
     // and the spin style follows from that angle and the justification.
     let vertical = is_vertical(angle);
@@ -1243,7 +1349,10 @@ pub fn label_placement(
     let h = style.height;
     let run_at = |dx: f64, dy: f64| {
         moved(
-            turned(style.drawn(&drawn, style.vertical), text_angle),
+            turned(
+                style.drawn(&drawn, style.vertical, plot.overbar_ratio),
+                text_angle,
+            ),
             x + dx,
             y + dy,
             0.0,
@@ -1286,7 +1395,8 @@ pub fn label_placement(
             };
             let line = moved(turned(outline, quarter), x, y, 0.0);
             let stroked = moved(line, 0.0, 0.0, style.stroke / 2.0);
-            (run_at(dx, dy), stroked, line, (dx, dy), Some(stroked))
+            let run = run_at(dx, dy);
+            (run, joined(run, stroked), line, (dx, dy), Some(stroked))
         }
         LabelKind::HierarchicalLabel => {
             // `SCH_HIERLABEL::GetSchematicTextOffset`, and the flag's corners
@@ -1344,6 +1454,15 @@ pub struct DirectiveFlag {
 
 /// `SCH_DIRECTIVE_LABEL::CreateGraphicShape`, as `SCH_LABEL_BASE::Plot` draws it.
 pub fn directive_flag(node: &SexpNode) -> Result<DirectiveFlag, &'static str> {
+    directive_flag_with_pen(node, DEFAULT_LINE_WIDTH_MM)
+}
+
+/// Like [`directive_flag`], using `default_pen` when the label sets no
+/// explicit thickness and is not bold.
+pub fn directive_flag_with_pen(
+    node: &SexpNode,
+    default_pen: f64,
+) -> Result<DirectiveFlag, &'static str> {
     let invalid = "invalid_item_geometry";
     // KiCad gives a directive label no text of its own, but would plot one.
     if node.get(1).and_then(SexpNode::as_str) != Some("") {
@@ -1357,7 +1476,7 @@ pub fn directive_flag(node: &SexpNode) -> Result<DirectiveFlag, &'static str> {
     if ![x, y, angle, length].into_iter().all(f64::is_finite) {
         return Err(invalid);
     }
-    let style = TextStyle::of(node);
+    let style = TextStyle::with_pen(node, default_pen, false);
     let spin = Spin::of(is_vertical(angle), style.horizontal);
     // `out` along the stem from the anchor, and `across` it.
     let at = |across: f64, out: f64| {
@@ -1370,7 +1489,7 @@ pub fn directive_flag(node: &SexpNode) -> Result<DirectiveFlag, &'static str> {
         let (dx, dy) = turn((-across, -out), quarter);
         (x + dx, y + dy)
     };
-    let stroke_radius = style.stroke.max(DEFAULT_PLOT_MIN_PEN_MM) / 2.0;
+    let stroke_radius = style.stroke / 2.0;
     let symbol = 0.508; // m_symbolSize, 20 mil
     // Half the head's length along the stem, its corners, and its ring.
     let (half, corners, ring) = match node.find_str("shape").unwrap_or("round") {
@@ -1512,7 +1631,6 @@ pub fn pin_text_bounds<'a, F: Fn(&str) -> Option<PinNameChoice<'a>> + 'a>(
     default_pen: f64,
     text_offset_ratio: f64,
     choice: F,
-    default_overbar: bool,
 ) -> impl Iterator<Item = Result<PinText, &'static str>> + use<'a, F> {
     use crate::schematic::{lib_pin_nodes_for_body_style, parse_lib_pin};
     let show_name = lib.find("pin_names").is_none_or(|e| !flag(e, "hide"));
@@ -1598,9 +1716,6 @@ pub fn pin_text_bounds<'a, F: Fn(&str) -> Option<PinNameChoice<'a>> + 'a>(
                 };
                 let is_name = role == PinTextRole::Name;
                 checked_text(&text, node)?;
-                if !default_overbar && text.contains("~{") {
-                    return Err("project_overbar_offset_not_measured");
-                }
                 if !is_name && text.starts_with('[') && text.ends_with(']') {
                     if text.contains(' ') || unbalanced_markup(&text) {
                         return Err("unsupported_stacked_pin_number");
@@ -1712,7 +1827,11 @@ pub fn pin_text_bounds<'a, F: Fn(&str) -> Option<PinNameChoice<'a>> + 'a>(
                 };
                 let run = moved(
                     turned(
-                        style.drawn(&Drawn::of(&text), vertical_justify),
+                        style.drawn(
+                            &Drawn::of(&text),
+                            vertical_justify,
+                            DEFAULT_OVERBAR_OFFSET_RATIO,
+                        ),
                         if vertical { 90.0 } else { 0.0 },
                     ),
                     at.0,
@@ -1781,7 +1900,10 @@ fn stacked_pin_plot(
             (midpoint.0, center)
         };
         let box_bounds = moved(
-            turned(style.drawn(&drawn, Justify::Center), angle),
+            turned(
+                style.drawn(&drawn, Justify::Center, DEFAULT_OVERBAR_OFFSET_RATIO),
+                angle,
+            ),
             x,
             y,
             0.0,
@@ -1849,6 +1971,16 @@ pub fn unwrapped_text_box_bounds(
     node: &SexpNode,
     b: SymbolBounds,
 ) -> Result<Option<SymbolBounds>, &'static str> {
+    unwrapped_text_box_bounds_with_plot(node, b, TextPlot::default())
+}
+
+/// Like [`unwrapped_text_box_bounds`], applying the project's text pen and
+/// overbar offset ratio from `plot`.
+pub fn unwrapped_text_box_bounds_with_plot(
+    node: &SexpNode,
+    b: SymbolBounds,
+    plot: TextPlot,
+) -> Result<Option<SymbolBounds>, &'static str> {
     let text = unescape(
         node.get(1)
             .and_then(SexpNode::as_str)
@@ -1859,7 +1991,7 @@ pub fn unwrapped_text_box_bounds(
     }
     checked_text(&text, node)?;
     let angle = parse_at(node).map_or(0.0, |(_, _, angle)| angle);
-    let style = TextStyle::of(node);
+    let style = TextStyle::with_pen(node, plot.default_pen, false);
     let (left, top, right, bottom) = if let Some(margins) = node.find("margins") {
         let margin = |i| {
             margins
@@ -1874,7 +2006,7 @@ pub fn unwrapped_text_box_bounds(
         let width = node
             .find("stroke")
             .and_then(|s| s.find_f64("width"))
-            .unwrap_or(DEFAULT_LINE_WIDTH_MM);
+            .unwrap_or(0.0);
         let margin = round(width / 2.0) + round(style.width * 0.75);
         (margin, margin, margin, margin)
     };
@@ -1909,7 +2041,7 @@ pub fn unwrapped_text_box_bounds(
         ),
         _ => return Err("unsupported_rotation"),
     };
-    let ink = style.drawn(&drawn, style.vertical);
+    let ink = style.drawn(&drawn, style.vertical, plot.overbar_ratio);
     Ok(Some(moved(turned(ink, angle), x, y, 0.0)))
 }
 
@@ -2219,7 +2351,7 @@ mod tests {
 
     #[test]
     fn the_band_reaches_as_far_as_the_strings_glyphs() {
-        let reach = |t: &str| Drawn::of(t).reach();
+        let reach = |t: &str| Drawn::of(t).reach(DEFAULT_OVERBAR_OFFSET_RATIO);
         assert_eq!(reach("R10"), (20.0 / 21.0, 1.0 / 21.0));
         assert_eq!(reach("NRST_CH347"), (21.0 / 21.0, 3.0 / 21.0));
         assert_eq!(reach("SDA/SCL"), (21.0 / 21.0, 6.0 / 21.0));
@@ -2279,7 +2411,10 @@ mod tests {
         let (euro, x) = (Drawn::of("\u{20ac}"), Drawn::of("X"));
         assert_eq!(euro.travel(), x.travel());
         assert_eq!(euro.ink(), x.ink());
-        assert_eq!(euro.reach(), x.reach());
+        assert_eq!(
+            euro.reach(DEFAULT_OVERBAR_OFFSET_RATIO),
+            x.reach(DEFAULT_OVERBAR_OFFSET_RATIO)
+        );
     }
 
     #[test]
@@ -2287,7 +2422,11 @@ mod tests {
         for text in ["", "  "] {
             let drawn = Drawn::of(text);
             assert_eq!(drawn.ink(), (0.0, 0.0), "{text:?}");
-            assert_eq!(drawn.reach(), (20.0 / 21.0, 1.0 / 21.0), "{text:?}");
+            assert_eq!(
+                drawn.reach(DEFAULT_OVERBAR_OFFSET_RATIO),
+                (20.0 / 21.0, 1.0 / 21.0),
+                "{text:?}"
+            );
         }
     }
 
@@ -2695,5 +2834,352 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_global_labels_bounds_hold_an_overbar_past_its_outline() {
+        let sheet = parse_sexp(
+            r#"(kicad_sch (global_label "~{AB}" (shape input) (at 50 50 0) (effects (font (size 1.27 1.27)) (justify left))))"#,
+        )
+        .unwrap();
+        // KiCad 10.0.9 SVG ink at small `label_size_ratio`s and the default overbar
+        // offset. The overbar is the top edge, the outline the other three.
+        for (label_size, expected) in [
+            (0.0, [49.9238, 48.9716, 53.4513, 50.8703]),
+            (0.1, [49.9238, 48.9716, 53.8323, 50.9973]),
+        ] {
+            let ratios = LabelRatios {
+                label_size,
+                ..LabelRatios::default()
+            };
+            let b = text_extents(&sheet, ratios)[0].bounds;
+            for (got, want) in [b.min_x, b.min_y, b.max_x, b.max_y]
+                .into_iter()
+                .zip(expected)
+            {
+                assert!(
+                    (got - want).abs() < 0.01,
+                    "{label_size}: {b:?} vs {expected:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_plot_pen_and_overbar_match_kicad_10_0_9_svg() {
+        let near_box = |got: SymbolBounds, exp: [f64; 4], ctx: &str| {
+            let actual = [got.min_x, got.min_y, got.max_x, got.max_y];
+            for (a, e) in actual.into_iter().zip(exp) {
+                assert!(
+                    (a - e).abs() < 0.005,
+                    "{ctx}: got {actual:?} vs expected {exp:?}"
+                );
+            }
+        };
+
+        // default_line_thickness (5, 6, 12, 20 mil) on a local label; 20 mil clamps at 0.3175.
+        let lbl = parse_sexp(
+            r#"(label "AB" (at 50 50 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"#,
+        )
+        .unwrap();
+        for (mils, exp) in [
+            (5.0, [50.1409, 48.155, 52.2636, 49.552]),
+            (6.0, [50.1449, 48.141, 52.293, 49.5634]),
+            (12.0, [50.169, 48.0569, 52.4695, 49.6317]),
+            (20.0, [50.171, 48.0499, 52.4842, 49.6374]),
+        ] {
+            let plot = TextPlot {
+                default_pen: mils * 0.0254,
+                overbar_ratio: DEFAULT_OVERBAR_OFFSET_RATIO,
+            };
+            let p =
+                label_placement_with_plot(&lbl, LabelKind::NetLabel, LabelRatios::default(), plot)
+                    .unwrap();
+            near_box(p.extent.run, exp, &format!("local label {mils} mil"));
+        }
+
+        // Bold and explicit thickness ignore default_line_thickness.
+        for (font, exp) in [
+            (
+                "(size 1.27 1.27) (bold yes)",
+                [50.161, 48.9272, 52.4107, 50.4512],
+            ),
+            (
+                "(size 1.27 1.27) (thickness 0.2)",
+                [50.1524, 48.9571, 52.3481, 50.4271],
+            ),
+        ] {
+            let note = parse_sexp(&format!(
+                r#"(text "AB" (at 50 50 0) (effects (font {font}) (justify left)))"#
+            ))
+            .unwrap();
+            for mils in [5.0, 12.0, 20.0] {
+                let got = free_note_bounds_with_pen(&note, mils * 0.0254)
+                    .unwrap()
+                    .unwrap();
+                near_box(got, exp, &format!("note {font} at {mils} mil"));
+            }
+        }
+
+        // Floor order at size 0.2 mm: non-field items floor AFTER clamp (0.0847 mm),
+        // while fields floor BEFORE clamp (0.05 mm).
+        let small_lbl = parse_sexp(
+            r#"(label "AB" (at 50 50 0) (effects (font (size 0.2 0.2)) (justify left bottom)))"#,
+        )
+        .unwrap();
+        let small_lbl_plot = TextPlot {
+            default_pen: 12.0 * 0.0254,
+            overbar_ratio: DEFAULT_OVERBAR_OFFSET_RATIO,
+        };
+        let p = label_placement_with_plot(
+            &small_lbl,
+            LabelKind::NetLabel,
+            LabelRatios::default(),
+            small_lbl_plot,
+        )
+        .unwrap();
+        near_box(
+            p.extent.run,
+            [50.0324, 49.6737, 50.4314, 49.9584],
+            "small label 0.2mm floors at 0.0847",
+        );
+
+        let small_field = parse_sexp(
+            r#"(property "Sheetname" "AB" (at 74.92 67.85 0) (effects (font (size 0.2 0.2)) (justify left bottom)))"#,
+        )
+        .unwrap();
+        let sf_got = saved_field_bounds_with_plot(
+            &small_field,
+            (0.0, 0.0),
+            false,
+            TextPlot {
+                default_pen: 12.0 * 0.0254,
+                overbar_ratio: DEFAULT_OVERBAR_OFFSET_RATIO,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            ((sf_got.max_y - sf_got.min_y) - (0.2 + 0.05)).abs() < 0.01,
+            "small field height at 0.2 mm should use 0.05 mm stroke: {sf_got:?}"
+        );
+        let sf_style = TextStyle::with_pen(&small_field, 12.0 * 0.0254, true);
+        assert!((sf_style.stroke - 0.05).abs() < 1e-9, "{}", sf_style.stroke);
+
+        // saved_field_bounds_with_plot on sheet Sheetname "~{SH}" (KiCad 10.0.9 SVG).
+        let sh_field = parse_sexp(
+            r#"(property "Sheetname" "~{SH}" (at 50 45 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"#,
+        )
+        .unwrap();
+        for (mils, ratio, exp) in [
+            (12.0, 2.0, [50.1751, 42.0758, 52.7659, 44.981]),
+            (6.0, -0.5, [50.151, 43.4903, 52.5894, 45.4873]),
+        ] {
+            let got = saved_field_bounds_with_plot(
+                &sh_field,
+                (0.0, 0.0),
+                false,
+                TextPlot {
+                    default_pen: mils * 0.0254,
+                    overbar_ratio: ratio,
+                },
+            )
+            .unwrap()
+            .unwrap();
+            near_box(
+                got,
+                exp,
+                &format!("Sheetname ~{{SH}} {mils} mil ratio={ratio}"),
+            );
+        }
+
+        // hierarchical_label "~{AB}" (KiCad 10.0.9 SVG).
+        let hl = parse_sexp(
+            r#"(hierarchical_label "~{AB}" (shape input) (at 50 50 0) (effects (font (size 1.27 1.27)) (justify left)))"#,
+        )
+        .unwrap();
+        for (mils, ratio, exp) in [
+            (12.0, 2.0, [49.8476, 47.8188, 54.045, 50.7874]),
+            (6.0, -0.5, [49.9238, 49.2333, 53.8685, 51.2303]),
+        ] {
+            let placed = label_placement_with_plot(
+                &hl,
+                LabelKind::HierarchicalLabel,
+                LabelRatios::default(),
+                TextPlot {
+                    default_pen: mils * 0.0254,
+                    overbar_ratio: ratio,
+                },
+            )
+            .unwrap();
+            near_box(
+                placed.extent.bounds,
+                exp,
+                &format!("hier_label ~{{AB}} {mils} mil ratio={ratio}"),
+            );
+        }
+
+        let small_field_explicit = parse_sexp(
+            r#"(property "Value" "AB" (at 80 50 0) (effects (font (size 1.27 1.27) (thickness 0.01)) (justify left)))"#,
+        )
+        .unwrap();
+        let sfe_got = saved_field_bounds_with_plot(
+            &small_field_explicit,
+            (0.0, 0.0),
+            false,
+            TextPlot::default(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            ((sfe_got.max_y - sfe_got.min_y) - (1.27 + DEFAULT_PLOT_MIN_PEN_MM)).abs() < 0.01,
+            "explicit 0.01 thickness field should floor to 0.0847: {sfe_got:?}"
+        );
+        let sfe_style = TextStyle::with_pen(&small_field_explicit, 0.1524, true);
+        assert!(
+            (sfe_style.stroke - DEFAULT_PLOT_MIN_PEN_MM).abs() < 1e-9,
+            "{}",
+            sfe_style.stroke
+        );
+
+        // Overbar ratio: positive, negative, space-only, and nested sub/superscripts.
+        let ov_lbl = parse_sexp(
+            r#"(label "~{AB}" (at 50 50 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"#,
+        )
+        .unwrap();
+        for (ratio, exp) in [
+            (0.0, [50.1449, 48.141, 52.408, 49.5634]),
+            (0.5, [50.1449, 48.141, 52.408, 49.5634]),
+            (1.23, [50.1449, 47.7885, 52.408, 49.5634]),
+            (2.0, [50.1449, 46.8106, 52.408, 49.5634]),
+            (-1.0, [50.1449, 48.141, 52.408, 50.773]),
+        ] {
+            let plot = TextPlot {
+                default_pen: DEFAULT_LINE_WIDTH_MM,
+                overbar_ratio: ratio,
+            };
+            let p = label_placement_with_plot(
+                &ov_lbl,
+                LabelKind::NetLabel,
+                LabelRatios::default(),
+                plot,
+            )
+            .unwrap();
+            near_box(p.extent.run, exp, &format!("overbar ~{{AB}} ratio={ratio}"));
+        }
+
+        let space_ov = parse_sexp(
+            r#"(label "~{ }" (at 50 50 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"#,
+        )
+        .unwrap();
+        for (ratio, exp) in [
+            (1.23, [50.151, 47.7885, 51.017, 47.9409]),
+            (2.0, [50.151, 46.8106, 51.017, 46.963]),
+            (-0.5, [50.151, 49.9856, 51.017, 50.138]),
+        ] {
+            let plot = TextPlot {
+                default_pen: DEFAULT_LINE_WIDTH_MM,
+                overbar_ratio: ratio,
+            };
+            let p = label_placement_with_plot(
+                &space_ov,
+                LabelKind::NetLabel,
+                LabelRatios::default(),
+                plot,
+            )
+            .unwrap();
+            near_box(p.extent.run, exp, &format!("overbar ~{{ }} ratio={ratio}"));
+        }
+
+        let sub_ov = parse_sexp(
+            r#"(label "_{~{A}}" (at 50 50 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"#,
+        )
+        .unwrap();
+        let p = label_placement_with_plot(
+            &sub_ov,
+            LabelKind::NetLabel,
+            LabelRatios::default(),
+            TextPlot {
+                default_pen: DEFAULT_LINE_WIDTH_MM,
+                overbar_ratio: -0.5,
+            },
+        )
+        .unwrap();
+        near_box(
+            p.extent.run,
+            [50.1207, 48.5353, 50.9504, 50.138],
+            "nested _{~{A}} at -0.5",
+        );
+
+        // Unwrapped text_box: omitted stroke uses 0 mm border for legacy margin;
+        // overbar_offset_ratio moves ink without changing margins.
+        let tb_omitted = parse_sexp(
+            r#"(text_box "AB" (at 50 50 0) (size 20 10) (fill (type none)) (effects (font (size 1.27 1.27)) (justify left top)))"#,
+        )
+        .unwrap();
+        let tb_bounds = SymbolBounds::spanning((50.0, 50.0), (70.0, 60.0));
+        for (mils, exp) in [
+            (6.0, [51.0974, 50.9287, 53.2455, 52.3511]),
+            (12.0, [51.1215, 50.8446, 53.422, 52.4194]),
+        ] {
+            let got = unwrapped_text_box_bounds_with_plot(
+                &tb_omitted,
+                tb_bounds,
+                TextPlot {
+                    default_pen: mils * 0.0254,
+                    overbar_ratio: DEFAULT_OVERBAR_OFFSET_RATIO,
+                },
+            )
+            .unwrap()
+            .unwrap();
+            near_box(got, exp, &format!("text_box omitted stroke {mils} mil"));
+        }
+
+        let tb_ov = parse_sexp(
+            r#"(text_box "~{AB}" (at 50 50 0) (size 20 10) (stroke (width 0) (type solid)) (fill (type none)) (effects (font (size 1.27 1.27)) (justify left top)))"#,
+        )
+        .unwrap();
+        let got = unwrapped_text_box_bounds_with_plot(
+            &tb_ov,
+            tb_bounds,
+            TextPlot {
+                default_pen: DEFAULT_LINE_WIDTH_MM,
+                overbar_ratio: -1.0,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        near_box(
+            got,
+            [51.0974, 50.9287, 53.3605, 53.5607],
+            "text_box ~{AB} at -1.0",
+        );
+
+        // Library graphic text and directive flag honour default_pen.
+        let lib_txt = parse_sexp(
+            r#"(text "AB" (at 0 0 0) (effects (font (size 1.27 1.27)) (justify left)))"#,
+        )
+        .unwrap();
+        let t = PinTransform {
+            comp_x: 50.0,
+            comp_y: 50.0,
+            rotation_deg: 0.0,
+            mirror_x: false,
+            mirror_y: false,
+        };
+        near_box(
+            library_text_bounds_with_pen(&lib_txt, t, 20.0 * 0.0254)
+                .unwrap()
+                .unwrap(),
+            [50.171, 49.1422, 52.4842, 50.7297],
+            "lib text 20 mil",
+        );
+
+        let dir_flag = parse_sexp(
+            r#"(netclass_flag "" (length 2.54) (shape round) (at 50 50 0) (effects (font (size 1.27 1.27)) (justify left)))"#,
+        )
+        .unwrap();
+        let flag = directive_flag_with_pen(&dir_flag, 12.0 * 0.0254).unwrap();
+        assert!((flag.stroke_radius - 0.1524).abs() < 1e-9);
     }
 }

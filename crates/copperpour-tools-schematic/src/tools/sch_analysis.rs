@@ -2103,7 +2103,6 @@ pub(super) fn pin_text_runs(
                     PIN_TEXT_PEN_MM,
                     ratios.text_offset,
                     choice,
-                    true,
                 ) {
                     match text {
                         Ok(text) => {

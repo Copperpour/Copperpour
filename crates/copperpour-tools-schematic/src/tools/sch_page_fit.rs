@@ -18,10 +18,11 @@ use copperpour_sexp::{
         read_schematic, rule_area_outline, symbol_instance, symbol_parts_for_body_style,
     },
     text_bounds::{
-        LabelPlacement, LabelRatios, PinNameChoice, PinTextRole, TextExtent, UnitNotation,
-        check_text_extent, directive_flag, flag, free_note_bounds, label_placement,
-        library_text_bounds, pin_text_bounds, saved_field_bounds, symbol_field_extent,
-        symbol_field_extent_with_notation, unwrapped_text_box_bounds,
+        LabelPlacement, LabelRatios, PinNameChoice, TextExtent, TextPlot, UnitNotation,
+        check_text_extent, directive_flag_with_pen, flag, free_note_bounds_with_pen,
+        label_placement_with_plot, library_text_bounds_with_pen, pin_text_bounds,
+        saved_field_bounds_with_plot, symbol_field_extent_with_plot,
+        unwrapped_text_box_bounds_with_plot,
     },
     transform_pin,
     writer::read_consistent,
@@ -35,16 +36,18 @@ pub(super) fn tool_def() -> ToolDef {
     tool!(
         "check_schematic_page_fit",
         "Check one saved schematic against its inner frame and title block without changing it. \
-         Includes labels at the project's text offset and label size ratios, multi-unit \
-         reference suffixes from project settings and symbol unit names, pin graphic \
-         styles, visible no-connect pins, stacked pin numbers and selected pin alternates at \
-         the default pin symbol size and line width, single-line quarter-turn library-symbol \
-         graphic text, the X over a do-not-populate symbol whose visible pins are plain \
-         lines and whose body has no text, directive labels, rule areas, and PNG images by \
-         their whole rectangle. A symbol on a reused sheet is checked with its \
-         Reference and unit in every placement. \
-         Reports per-item overflow and intrusion in millimetres. fits is null when there is \
-         no known conflict but the drawing area or some item bounds could not be checked.",
+         Includes labels at the project's text offset and label size ratios, labels, fields, \
+         notes, unwrapped text boxes, directive labels and single-line quarter-turn \
+         library-symbol graphic text at the project's line thickness and overbar offset \
+         ratio, pin text and stacked pin numbers at the project's line thickness, multi-unit \
+         reference suffixes from project settings and symbol unit names, pin graphic styles, \
+         visible no-connect pins and selected pin alternates at the default pin symbol size \
+         and line width, the X over a do-not-populate symbol whose visible pins are plain \
+         lines and whose body has no text, rule areas, and PNG images by their whole \
+         rectangle. A symbol on a reused sheet is checked with its Reference and unit in \
+         every placement. Reports per-item overflow and intrusion in millimetres. fits is \
+         null when there is no known conflict but the drawing area or some item bounds could \
+         not be checked.",
         json!({
             "type": "object",
             "properties": {
@@ -234,6 +237,8 @@ const UNIT_NOT_MEASURED: &str = "per_instance_unit_not_measured";
 type Point = (f64, f64);
 /// The two strokes of an X.
 type Cross = [(Point, Point); 2];
+/// KiCad's 6 mil default line. Pin strokes and library graphics of width 0 plot at this
+/// whatever the project's `default_line_thickness`, which text and sheet shapes follow.
 const DEFAULT_PLOT_PEN_MM: f64 = 0.1524;
 /// KiCad's fixed `TARGET_PIN_RADIUS` (15 mil), the reach of a no-connect pin's
 /// X and the radius of the circle around a dangling tip.
@@ -337,19 +342,10 @@ impl PlotSettings {
         }
     }
 
-    fn default_text_pen(&self) -> Result<(), &'static str> {
-        if (self.pen - DEFAULT_PLOT_PEN_MM).abs() < 1e-9 {
-            Ok(())
-        } else {
-            Err("project_text_pen_not_measured")
-        }
-    }
-
-    fn overbar(&self, text: &str) -> Result<(), &'static str> {
-        if self.overbar_ratio != 1.23 && text.contains("~{") {
-            Err("project_overbar_offset_not_measured")
-        } else {
-            Ok(())
+    fn text_plot(&self) -> TextPlot {
+        TextPlot {
+            default_pen: self.pen,
+            overbar_ratio: self.overbar_ratio,
         }
     }
 }
@@ -444,7 +440,7 @@ impl Measurement {
         {
             return Err("invalid_pin_geometry");
         }
-        let half_pen = plot.pen / 2.0;
+        let half_pen = DEFAULT_PLOT_PEN_MM / 2.0;
         let no_connect = pin.electrical_type == "no_connect";
         if shape == Some("line") && !no_connect {
             self.include_stroked_segment((tip, root), half_pen, title);
@@ -734,50 +730,43 @@ fn measure_symbol(
     }
     // Check the parts separately: the space between a field and its symbol
     // is not an intrusion, even if their reported envelope covers that space.
+    let text_plot = plot.text_plot();
     for property in node.find_all("property") {
         let name = property.get(1).and_then(SexpNode::as_str);
         if name == Some("Reference") {
             for (reference, unit) in shown.iter().flatten() {
                 instance.unit = *unit;
                 let property = with_text(property, reference);
-                let field = symbol_field_extent_with_notation(
+                let field = symbol_field_extent_with_plot(
                     &property,
                     &instance,
                     lib,
-                    plot.unit_notation,
+                    Some(plot.unit_notation),
+                    text_plot,
                 )
-                .and_then(|extent| measure_field(&property, extent, title, plot, measured));
+                .and_then(|extent| match extent {
+                    Some(extent) => measure_text(&property, extent, title, measured),
+                    None => Ok(()),
+                });
                 measured.record(field);
             }
             continue;
         }
-        let field = symbol_field_extent(property, &instance, lib).and_then(|extent| {
-            if extent.is_some()
-                && name == Some("Value")
-                && lib.is_some_and(|lib| lib.find_str("power") == Some("local"))
-            {
-                measured.record(Err("local_power_icon_not_measured"));
-            }
-            measure_field(property, extent, title, plot, measured)
-        });
+        let field = symbol_field_extent_with_plot(property, &instance, lib, None, text_plot)
+            .and_then(|extent| {
+                let Some(extent) = extent else {
+                    return Ok(());
+                };
+                if name == Some("Value")
+                    && lib.is_some_and(|lib| lib.find_str("power") == Some("local"))
+                {
+                    measured.record(Err("local_power_icon_not_measured"));
+                }
+                measure_text(property, extent, title, measured)
+            });
         measured.record(field);
     }
     Ok(())
-}
-
-fn measure_field(
-    property: &SexpNode,
-    extent: Option<TextExtent>,
-    title: SymbolBounds,
-    plot: &PlotSettings,
-    measured: &mut Measurement,
-) -> Result<(), &'static str> {
-    let Some(extent) = extent else {
-        return Ok(());
-    };
-    plot.default_text_pen()?;
-    plot.overbar(&extent.text)?;
-    measure_text(property, extent, title, measured)
 }
 
 /// The drawing and pins of the symbol's `instance.unit`, without its fields.
@@ -837,8 +826,10 @@ fn measure_unit(
                             saved_shape_bounds(child)
                                 .ok_or("invalid_symbol_shape")
                                 .and_then(|b| {
-                                    let bounds =
-                                        grow(b.placed(transform), pen_radius(child, plot)?);
+                                    let bounds = grow(
+                                        b.placed(transform),
+                                        shape_pen_radius(child, DEFAULT_PLOT_PEN_MM)?,
+                                    );
                                     if patterned_stroke(child) || patterned_fill(child) {
                                         measured.include_uncertain_outline(bounds, title);
                                         return Ok(());
@@ -861,8 +852,9 @@ fn measure_unit(
                                 })
                         }
                         Some("text") => (|| {
-                            plot.default_text_pen()?;
-                            if let Some(bounds) = library_text_bounds(child, transform)? {
+                            if let Some(bounds) =
+                                library_text_bounds_with_pen(child, transform, plot.pen)?
+                            {
                                 measured.include_box(bounds, title)?;
                             }
                             Ok(())
@@ -920,11 +912,9 @@ fn measure_unit(
                     Some(PlacedAlternate::Selected(name)) => Some(PinNameChoice::Alternate(name)),
                     Some(PlacedAlternate::Ambiguous | PlacedAlternate::Invalid) => None,
                 },
-                plot.overbar_ratio == 1.23,
             ) {
                 let result = text.and_then(|text| {
                     if let Some(stacked) = text.stacked {
-                        plot.default_text_pen()?;
                         for line in stacked.lines {
                             measured.include_box(line, title)?;
                         }
@@ -937,12 +927,6 @@ fn measure_unit(
                         }
                         Ok(())
                     } else {
-                        if text.role == PinTextRole::Number
-                            && text.text.starts_with('[')
-                            && text.text.ends_with(']')
-                        {
-                            plot.default_text_pen()?;
-                        }
                         measured.include_box(text.run, title)
                     }
                 });
@@ -988,12 +972,9 @@ fn measure_item(
             .ok_or(invalid)
     };
     let bounds = match kind {
-        "text" => match free_note_bounds(node)? {
+        "text" => match free_note_bounds_with_pen(node, plot.pen)? {
             None => return Ok(()),
-            Some(bounds) => {
-                plot.default_text_pen()?;
-                bounds
-            }
+            Some(bounds) => bounds,
         },
         "label" | "global_label" | "hierarchical_label" => {
             let label = match kind {
@@ -1185,8 +1166,7 @@ fn measure_item(
             SymbolBounds::spanning((x - w / 2.0, y - h / 2.0), (x + w / 2.0, y + h / 2.0))
         }
         "netclass_flag" | "directive_label" => {
-            plot.default_text_pen()?;
-            let flag = directive_flag(node)?;
+            let flag = directive_flag_with_pen(node, plot.pen)?;
             for line in flag.lines {
                 measured.include_stroked_segment(line, flag.stroke_radius, title);
             }
@@ -1268,8 +1248,11 @@ fn measure_item(
                 measured.include_rect_edges(bounds, pen, title);
             }
             if kind == "text_box" {
-                plot.default_text_pen()?;
-                return include_optional(measured, unwrapped_text_box_bounds(node, bounds), title);
+                return include_optional(
+                    measured,
+                    unwrapped_text_box_bounds_with_plot(node, bounds, plot.text_plot()),
+                    title,
+                );
             }
             if node.find_str("dnp") == Some("yes") {
                 measured.record(Err("dnp_marker_not_measured"));
@@ -1324,13 +1307,13 @@ fn measure_label(
     plot: &PlotSettings,
     measured: &mut Measurement,
 ) -> Result<(f64, f64), &'static str> {
-    plot.default_text_pen()?;
     let LabelPlacement {
         extent,
         field_offset,
         outline,
-    } = label_placement(node, kind, plot.label_ratios).ok_or("invalid_item_geometry")?;
-    let text = check_text_extent(node, &extent).and_then(|()| plot.overbar(&extent.text));
+    } = label_placement_with_plot(node, kind, plot.label_ratios, plot.text_plot())
+        .ok_or("invalid_item_geometry")?;
+    let text = check_text_extent(node, &extent);
     if let Some(outline) = outline {
         // A hierarchical flag does not depend on the label string's width.
         if text.is_ok() || kind == LabelKind::HierarchicalLabel {
@@ -1390,7 +1373,10 @@ fn measure_label_field(
     let name = field.get(1).and_then(SexpNode::as_str);
     if flag(field, "show_name")
         && name.is_some_and(|name| NETCLASS_NAMES.contains(&name))
-        && !matches!(saved_field_bounds(field, (0.0, 0.0), false), Ok(None))
+        && !matches!(
+            saved_field_bounds_with_plot(field, (0.0, 0.0), false, plot.text_plot()),
+            Ok(None)
+        )
     {
         measured.record(Err("netclass_field_name_not_measured"));
         return;
@@ -1407,9 +1393,8 @@ fn measure_saved_field(
     plot: &PlotSettings,
     measured: &mut Measurement,
 ) {
-    let result = plot.default_text_pen().and_then(|()| {
-        plot.overbar(field.get(2).and_then(SexpNode::as_str).unwrap_or_default())?;
-        let bounds = saved_field_bounds(field, offset?, is_filename);
+    let result = offset.and_then(|offset| {
+        let bounds = saved_field_bounds_with_plot(field, offset, is_filename, plot.text_plot());
         include_optional(measured, bounds, title)
     });
     measured.record(result);

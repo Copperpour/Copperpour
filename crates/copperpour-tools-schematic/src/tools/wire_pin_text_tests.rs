@@ -222,15 +222,9 @@ fn an_edge_touch_is_not_an_entry() {
         .unwrap();
     let library = tree.find("lib_symbols").unwrap().find_all("symbol");
     let lib = find_lib_symbol(&library, &instance).unwrap();
-    let run = pin_text_bounds(
-        lib,
-        &instance,
-        1,
-        0.1524,
-        0.15,
-        |_| Some(PinNameChoice::Base),
-        true,
-    )
+    let run = pin_text_bounds(lib, &instance, 1, 0.1524, 0.15, |_| {
+        Some(PinNameChoice::Base)
+    })
     .map(Result::unwrap)
     .find(|text| text.number == "1" && text.role == PinTextRole::Number)
     .unwrap()

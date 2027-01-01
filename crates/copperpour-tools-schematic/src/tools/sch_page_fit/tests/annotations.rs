@@ -607,7 +607,7 @@ async fn an_italic_directive_field_still_lets_the_flag_overflow() {
 }
 
 #[tokio::test]
-async fn project_text_settings_gate_directive_labels_only() {
+async fn project_text_settings_are_measured_for_directive_labels() {
     let sheet = Sheet::new(ANNOTATIONS).await;
     // One label has no field, so only its flag depends on the pen.
     let whole = source();
@@ -616,23 +616,48 @@ async fn project_text_settings_gate_directive_labels_only() {
     fs::write(&sheet.path, whole.replacen(old, &bare, 1)).unwrap();
     sheet.set_project(json!({ "drawing": { "default_line_thickness": 8.0 } }));
     let body = sheet.report().await;
-    let rows = body["unmeasured"].as_array().unwrap();
-    assert_eq!(rows.len(), 16, "{body}");
-    for row in rows {
-        assert_eq!(row["kind"], "netclass_flag", "{body}");
-        assert_eq!(row["reason"], "project_text_pen_not_measured", "{body}");
+    assert_eq!(body["unmeasured"], json!([]), "{body}");
+    assert_eq!(body["fits"], true, "{body}");
+    let rect_uuid = "074d6431-dcfb-5140-a904-a4fc7aedc1b5";
+    let rect_tree = parse_sexp(&source()).unwrap();
+    let rect_node = rect_tree
+        .find_all("netclass_flag")
+        .into_iter()
+        .find(|n| item_uuid(n) == Some(rect_uuid))
+        .unwrap();
+    let far_title = SymbolBounds::spanning(
+        (f64::INFINITY, f64::INFINITY),
+        (f64::INFINITY, f64::INFINITY),
+    );
+    let frame = (
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::INFINITY,
+    );
+    let m = measure_layout_item(
+        rect_node,
+        "netclass_flag",
+        &[],
+        frame,
+        far_title,
+        &plot_settings(json!({ "drawing": { "default_line_thickness": 8.0 } })),
+    );
+    assert!(m.missing.is_empty(), "{:?}", m.missing);
+    // KiCad 10.0.9 SVG for RECT_RIGHT at 8 mil (0.2032 mm).
+    let b = m.bounds.unwrap();
+    for (got, expected) in [b.min_x, b.min_y, b.max_x, b.max_y]
+        .into_iter()
+        .zip([73.152, 82.9056, 76.3016, 84.7344])
+    {
+        assert!((got - expected).abs() < 0.005, "{b:?} vs {expected}");
     }
-    let source = edited(&source(), ROUND_FLAG, "\"HV\"", "\"~{HV}\"");
-    fs::write(&sheet.path, source).unwrap();
+    let source_ov = edited(&source(), ROUND_FLAG, "\"HV\"", "\"~{HV}\"");
+    fs::write(&sheet.path, &source_ov).unwrap();
     sheet.set_project(json!({ "drawing": { "overbar_offset_ratio": 1.5 } }));
     let body = sheet.report().await;
-    assert_eq!(
-        body["unmeasured"],
-        json!([{
-            "kind": "netclass_flag", "uuid": ROUND_FLAG,
-            "reason": "project_overbar_offset_not_measured"
-        }])
-    );
+    assert_eq!(body["unmeasured"], json!([]), "{body}");
+    assert_eq!(body["fits"], true, "{body}");
 }
 
 #[test]

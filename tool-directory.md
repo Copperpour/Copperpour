@@ -43,9 +43,10 @@ mounting holes have none. `move_component`, `rotate_component`, `flip_component`
 `compare_schematic_layout`, `autoplace_schematic_fields` and `preview_block_order` measure
 KiCad 10 stacked pin numbers such as `[1-3]` and `[1,3,5-7]`, including lists that wrap
 into lines with braces. Malformed ones stay `unsupported_stacked_pin_number`. Page fit and
-`preview_block_order` measure stacked numbers only at KiCad's default 6 mil line
-thickness; the other four assume that thickness for all pin text, whatever the project
-sets ([migration note](docs/API_MIGRATIONS.md#schematic-page-fit-and-overlap-tools-measure-stacked-pin-numbers-minor-release)).
+`preview_block_order` use the project's line thickness for all pin text, including
+stacked numbers; the other four assume 6 mil, whatever the project sets
+([migration note](docs/API_MIGRATIONS.md#schematic-page-fit-and-overlap-tools-measure-stacked-pin-numbers-minor-release),
+[text pen and overbar note](docs/api-migrations/schematic-page-fit-text-pen-and-overbar.md)).
 
 Several projects in one folder can place the same child sheet. Schematic tools that edit
 within that sheet apply to every project the saved files prove places it. A new symbol
@@ -624,7 +625,7 @@ Name symbols checked using the origin fallback, symbols whose pin text could not
 Places labels and pin text at the owning project's text offset and label size ratios, given in `text_ratios`, which says when defaults were assumed.
 
 #### `check_schematic_page_fit`
-Check a saved schematic against its inner frame and title block, including labels at the project's text offset and label size ratios, multi-unit reference suffixes from project settings and symbol unit names, pin graphic styles, visible no-connect pins, stacked pin numbers and selected pin alternates at the default pin symbol size and line width, single-line quarter-turn library-symbol graphic text, the X over a do-not-populate symbol whose visible pins are plain lines and whose body has no text, directive labels, rule areas, and PNG images by their whole rectangle.
+Check a saved schematic against its inner frame and title block, including labels at the project's text offset and label size ratios, labels, fields, notes, unwrapped text boxes, directive labels and single-line quarter-turn library-symbol graphic text at the project's line thickness and overbar offset ratio, pin text and stacked pin numbers at the project's line thickness, multi-unit reference suffixes from project settings and symbol unit names, pin graphic styles, visible no-connect pins and selected pin alternates at the default pin symbol size and line width, the X over a do-not-populate symbol whose visible pins are plain lines and whose body has no text, rule areas, and PNG images by their whole rectangle.
 A symbol on a reused sheet is checked with its Reference and unit in every placement.
 Report per-item overflow, intrusion and missing coverage without editing the schematic or changing paper size.
 
