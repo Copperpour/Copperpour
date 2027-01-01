@@ -1,0 +1,12 @@
+*
+
+.subckt 
++       AAA_PORT ; input
++       AAA_PORT ; input
+
+
+U1 __U1
+R2 AAA_PORT unconnected-_R2-Pad2_ R
+C1 /B/VCC unconnected-_C1-Pad2_ 10u
+
+.ends

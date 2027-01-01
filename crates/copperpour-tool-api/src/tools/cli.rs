@@ -2644,8 +2644,9 @@ pub async fn export_netlist(
     Ok(())
 }
 
-/// Report the parts a SPICE netlist just written to `output` has without a
-/// model, as `unmodeled_references`. Other formats leave `response` alone.
+/// Report the parts a `spice` or `spicemodel` netlist just written to `output`
+/// has without a model, as `unmodeled_references`. Other formats leave
+/// `response` alone.
 ///
 /// KiCad writes such a part as its reference and a model name made from it,
 /// with no nets between them: `U1 __U1`.
@@ -2654,7 +2655,7 @@ pub fn attach_unmodeled_references(
     format: &str,
     output: &Path,
 ) -> Result<()> {
-    if netlist_cli_format(format) != Some("spice") {
+    if !matches!(netlist_cli_format(format), Some("spice" | "spicemodel")) {
         return Ok(());
     }
     let netlist = std::fs::read(output).with_context(|| {

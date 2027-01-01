@@ -145,10 +145,11 @@ pub fn tools() -> Vec<ToolDef> {
         ),
         tool!(
             "generate_netlist",
-            "Generate a KiCAD netlist file from the schematic using kicad-cli. For format 'spice', \
-             `unmodeled_references` lists the parts KiCad wrote without a simulation model: give \
-             each a model or exclude it from simulation. Copperpour does not run a simulator. A \
-             child sheet that kicad-cli refuses (KiCad 11) is refused naming the project's root.",
+            "Generate a KiCAD netlist file from the schematic using kicad-cli. For formats 'spice' \
+             and 'spicemodel', `unmodeled_references` lists the parts KiCad wrote without a \
+             simulation model: give each a model or exclude it from simulation. Copperpour does \
+             not run a simulator. A child sheet that kicad-cli refuses (KiCad 11) is refused \
+             naming the project's root.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2567,16 +2568,18 @@ mod spice_netlist_tests {
 
     /// The netlists are KiCad's own. In `flattened`, KiCad names the models of
     /// four diodes the same way (`DU1 <net> <net> __U1`): those have one.
+    /// `hierarchy` is a `.subckt` with a port line for each hierarchical label.
     #[tokio::test]
     async fn a_spice_netlist_lists_the_parts_without_a_model() {
-        for (name, references) in [
-            ("worked_example", json!(["SW1", "MK1", "U1"])),
-            ("flattened", json!(["U7", "U5", "U6", "U8"])),
-            ("sparse", json!([])),
+        for (name, format, references) in [
+            ("worked_example", "spice", json!(["SW1", "MK1", "U1"])),
+            ("flattened", "spice", json!(["U7", "U5", "U6", "U8"])),
+            ("sparse", "spice", json!([])),
+            ("hierarchy", "spicemodel", json!(["U1"])),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let netlist = dir.path().join("kicad.spice");
-            let saved = core_fixture(format!("spice_netlist_kicad10/{name}.spice"));
+            let saved = core_fixture(format!("spice_netlist_kicad10/{name}.{format}"));
             std::fs::copy(saved, &netlist).unwrap();
             let cli = write_script(
                 dir.path(),
@@ -2585,7 +2588,7 @@ mod spice_netlist_tests {
                 &format!("@type \"{}\" > \"%~5\"\r\n", netlist.display()),
             );
             let output = dir.path().join("out.net");
-            let (is_error, body) = generate(&cli, "spice", &output).await;
+            let (is_error, body) = generate(&cli, format, &output).await;
             assert!(!is_error, "{name}: {body}");
             assert_eq!(body["unmodeled_references"], references, "{name}");
 
@@ -2598,12 +2601,14 @@ mod spice_netlist_tests {
     async fn a_spice_netlist_that_is_not_there_is_not_reported_as_fully_modeled() {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("out.spice");
-        let (is_error, body) = generate(&noop_cli(dir.path()), "spice", &output).await;
-        assert!(is_error, "{body}");
-        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
-        let message = body["message"].as_str().unwrap();
-        assert!(message.contains("out.spice cannot be read"), "{body}");
-        assert!(!output.exists());
+        for format in ["spice", "spicemodel"] {
+            let (is_error, body) = generate(&noop_cli(dir.path()), format, &output).await;
+            assert!(is_error, "{format}: {body}");
+            assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+            let message = body["message"].as_str().unwrap();
+            assert!(message.contains("out.spice cannot be read"), "{body}");
+            assert!(!output.exists());
+        }
     }
 }
 

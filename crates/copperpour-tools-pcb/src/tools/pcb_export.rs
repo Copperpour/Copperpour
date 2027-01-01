@@ -384,8 +384,9 @@ pub fn tools() -> Vec<ToolDef> {
              netlist (kicad-cli `pcb export ipcd356`). format 'kicad' writes a KiCad netlist, which \
              kicad-cli can only produce from the schematic: given a .kicad_pcb it is exported \
              from the root schematic of the same name beside the board (reported as \
-             `source_schematic`), and refused when that schematic does not exist. For format \
-             'spice', `unmodeled_references` lists the parts KiCad wrote without a simulation model.",
+             `source_schematic`), and refused when that schematic does not exist. For formats \
+             'spice' and 'spicemodel', `unmodeled_references` lists the parts KiCad wrote without \
+             a simulation model.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3628,13 +3629,13 @@ mod netlist_export_tests {
         }
     }
 
-    /// The SPICE netlist is the only one whose reply lists parts without a model.
+    /// The SPICE netlists are the only ones whose reply lists parts without a model.
     #[tokio::test]
     async fn a_spice_export_lists_the_parts_without_a_model() {
         for (format, references) in [
             ("spice", json!(["SW1", "MK1", "U1"])),
             ("SPICE", json!(["SW1", "MK1", "U1"])),
-            ("spicemodel", Value::Null),
+            ("spicemodel", json!(["SW1", "MK1", "U1"])),
             ("kicad", Value::Null),
         ] {
             let run = export(&["demo.kicad_sch"], "demo.kicad_sch", Some(format)).await;
