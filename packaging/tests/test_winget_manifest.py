@@ -74,6 +74,17 @@ class RenderWingetManifestTests(unittest.TestCase):
             f"  InstallerSha256: {self.sha256.upper()}",
         ):
             self.assertIn(line, installer.splitlines())
+        locale = (self.out / "Copperpour.Copperpour.locale.en-US.yaml").read_text(
+            encoding="utf-8"
+        )
+        for line in (
+            "PublisherUrl: https://copperpour.org",
+            "PackageUrl: https://copperpour.org",
+            "PublisherSupportUrl: https://github.com/Copperpour/Copperpour/issues",
+            "LicenseUrl: https://github.com/Copperpour/Copperpour/blob/v0.21.1/LICENSE",
+            "ReleaseNotesUrl: https://github.com/Copperpour/Copperpour/releases/tag/v0.21.1",
+        ):
+            self.assertIn(line, locale.splitlines())
 
     def test_refuses_an_unpublishable_release(self):
         asset = {"name": ASSET, "digest": f"sha256:{self.sha256}"}

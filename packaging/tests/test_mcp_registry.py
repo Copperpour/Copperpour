@@ -107,6 +107,10 @@ class TemplateValidationTests(unittest.TestCase):
             "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
         )
         self.assertEqual(doc["name"], "io.github.Copperpour/copperpour")
+        self.assertEqual(doc["websiteUrl"], "https://copperpour.org")
+        self.assertEqual(
+            doc["repository"]["url"], "https://github.com/Copperpour/Copperpour"
+        )
         self.assertNotIn("packages", doc)
         self.assertLessEqual(len(doc["description"]), 100)
         self.assertNotRegex(doc["description"], r"\d+\+?(\s+[\w-]+)?\s+tool")
@@ -138,7 +142,7 @@ class TemplateValidationTests(unittest.TestCase):
             ("version", "^1.0.0", "stable X.Y.Z semver"),
             ("version", "01.2.3", "stable X.Y.Z semver"),
             ("version", "0.21.1\n", "stable X.Y.Z semver"),
-            ("websiteUrl", "http://github.com/Copperpour/Copperpour", "websiteUrl must use https://"),
+            ("websiteUrl", "http://copperpour.org", "websiteUrl must use https://"),
         ]
         for field, value, needle in cases:
             with self.subTest(field=field, value=value):

@@ -33,7 +33,8 @@ that teach Claude KiCad conventions out of the box.
 >
 > **Formerly Konnect.** See [Why Copperpour exists](#why-copperpour-exists).
 
-**New here?** [Install](#installation) in four steps, then follow
+**New here?** Visit [copperpour.org](https://copperpour.org) for an interactive
+install picker, [install](#installation) in four steps below, or follow
 [Getting started](docs/GETTING_STARTED.md) through a first board.
 
 ## Why Copperpour exists
@@ -628,5 +629,6 @@ setup and transaction recovery.
 
 ## Support
 
+- Website: [copperpour.org](https://copperpour.org)
 - Issues & feature requests: [GitHub Issues](https://github.com/Copperpour/Copperpour/issues)
 - Contributing: [CONTRIBUTING.md](CONTRIBUTING.md)

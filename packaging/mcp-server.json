@@ -3,7 +3,7 @@
   "name": "io.github.Copperpour/copperpour",
   "title": "Copperpour",
   "description": "AI-assisted KiCad schematic and PCB design via the Model Context Protocol.",
-  "websiteUrl": "https://github.com/Copperpour/Copperpour",
+  "websiteUrl": "https://copperpour.org",
   "icons": [
     {
       "src": "https://raw.githubusercontent.com/Copperpour/Copperpour/main/packaging/resources/icon.png",

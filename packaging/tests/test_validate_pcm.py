@@ -69,6 +69,23 @@ class MetadataTemplate(unittest.TestCase):
         # v1's license enum has no AGPL, so this also fails under the v1 schema.
         self.assertEqual(template()["license"], "AGPL-3.0-only")
 
+    def test_template_uses_copperpour_org_website_urls(self):
+        meta = template()
+        self.assertEqual(meta["author"]["contact"]["web"], "https://copperpour.org")
+        self.assertEqual(meta["resources"]["homepage"], "https://copperpour.org")
+        self.assertEqual(
+            meta["resources"]["repository"], "https://github.com/Copperpour/Copperpour"
+        )
+        self.assertEqual(
+            meta["resources"]["bugtracker"],
+            "https://github.com/Copperpour/Copperpour/issues",
+        )
+        self.assertEqual(meta["identifier"], "com.github.copperpour.copperpour")
+        self.assertEqual(
+            meta["keep_on_update"],
+            ["^/?plugins/com_github_copperpour_copperpour/settings[.]json$"],
+        )
+
     def test_descriptions_quote_no_tool_or_toolset_count(self):
         meta = template()
         plugin = plugin_manifest()
