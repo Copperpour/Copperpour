@@ -17,6 +17,8 @@ struct State {
     vias: BTreeMap<String, Via>,
     precommit: Option<BTreeMap<String, Via>>,
     sent: Vec<String>,
+    /// The vias a stitching area on the board generated.
+    generated: Vec<String>,
     updates: usize,
     renet: bool,
     renet_restore: bool,
@@ -77,8 +79,15 @@ fn answer(
                     document: Some(document.clone()),
                     // Snapshot changes with every native property and deliberate foreign-copper edit.
                     contents: format!(
-                        "{}\t(copperpour_test_state \"{}\")\n)\n",
+                        "{}{}\t(copperpour_test_state \"{}\")\n)\n",
                         BOARD.trim_end().strip_suffix(')').unwrap(),
+                        crate::tools::pcb_routing_items::tests::stitching_area(
+                            &state
+                                .generated
+                                .iter()
+                                .map(String::as_str)
+                                .collect::<Vec<_>>()
+                        ),
                         encode_hex(&Sha256::digest(format!(
                             "{:?}/{}",
                             state.vias, state.snapshot_generation
@@ -368,6 +377,20 @@ async fn a_dry_run_refuses_to_erase_a_vias_teardrop_settings() {
         .call(json!({"uuids": [id], "offset": {"x": 0, "y": 0}}))
         .await;
     assert!(!error, "{result}");
+    scene.assert_no_writes();
+}
+
+#[tokio::test]
+async fn a_via_a_stitching_area_generated_is_not_moved() {
+    let mut state = fixture();
+    let id = state.vias.keys().next().unwrap().clone();
+    state.generated = vec![id.clone()];
+    let scene = Scene::new(state).await;
+    let (error, result) = scene
+        .call(json!({"uuids": [id], "offset": {"x": 1, "y": 0}}))
+        .await;
+    assert!(error, "{result}");
+    crate::tools::pcb_routing_items::tests::assert_generated_refused(&result, &id);
     scene.assert_no_writes();
 }
 

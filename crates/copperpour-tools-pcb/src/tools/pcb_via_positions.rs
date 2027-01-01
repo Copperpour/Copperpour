@@ -10,7 +10,8 @@ use crate::tools::{
 };
 use copperpour_ipc::builders::{any_is, mm_to_nm, nm_to_mm, pack_any};
 use copperpour_ipc::client::{
-    IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient, refuse_lost_via_teardrops,
+    IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient, refuse_generated_vias,
+    refuse_lost_via_teardrops,
 };
 use copperpour_ipc::proto::kiapi::{
     board::types::Via,
@@ -475,7 +476,8 @@ fn apply(
         Err(result) => return Ok(result),
     };
     if before != after
-        && let Err(error) = refuse_lost_via_teardrops(&contents, &packed(&after))
+        && let Err(error) = refuse_generated_vias(&contents, &ids)
+            .and_then(|()| refuse_lost_via_teardrops(&contents, &packed(&after)))
     {
         return Ok(blocked(OPERATION, vec![format!("{error:#}")]));
     }

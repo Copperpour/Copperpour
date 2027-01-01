@@ -34,6 +34,8 @@ pub(crate) const ROW1_VIA: &str = "a0000000-0000-4000-8000-000000000006";
 pub(crate) struct State {
     pub(crate) items: BTreeMap<String, Item>,
     pub(crate) nets: Vec<Net>,
+    /// The vias a stitching area on the board generated.
+    pub(crate) generated: Vec<&'static str>,
     precommit: Option<BTreeMap<String, Item>>,
     /// Every request the client sent, the open-documents query included.
     pub(crate) requests: usize,
@@ -311,7 +313,33 @@ fn board_text(state: &State) -> String {
         state.items, state.generation
     )));
     let body = BOARD.trim_end().strip_suffix(')').unwrap();
-    format!("{body}\t(copperpour_test_state \"{digest}\")\n)\n")
+    let area = stitching_area(&state.generated);
+    format!("{body}{area}\t(copperpour_test_state \"{digest}\")\n)\n")
+}
+
+pub(crate) const STITCHING_AREA: &str = "a0000000-0000-4000-8000-0000000000aa";
+
+/// The board text of a stitching area that generated `vias`, cut down to what
+/// the guard reads of KiCad 11's block; empty without a via, as on KiCad 10.
+pub(crate) fn stitching_area(vias: &[&str]) -> String {
+    if vias.is_empty() {
+        return String::new();
+    }
+    let members = vias.join("\" \"");
+    format!(
+        "\t(generated\n\t\t(uuid \"{STITCHING_AREA}\")\n\t\t(type via_stitch)\n\t\t\
+         (members \"{members}\")\n\t)\n"
+    )
+}
+
+/// `body` refuses a change to the generated `via` and names its area.
+pub(crate) fn assert_generated_refused(body: &Value, via: &str) {
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    let reason = body["error"]["reasons"][0].as_str().unwrap();
+    assert!(
+        reason.contains(via) && reason.contains(STITCHING_AREA),
+        "{body}"
+    );
 }
 
 fn answer(
@@ -719,6 +747,27 @@ impl Scene {
         let reason = body["error"]["reasons"][0].as_str().unwrap();
         assert!(reason.contains(TEARDROP_VIA), "{body}");
         assert_eq!(scene.state.lock().unwrap().commits, 0);
+    }
+
+    /// `name` refuses the via a stitching area generated when `uuids` names
+    /// it, and leaves it out of a selection by net, in the commit too.
+    pub(crate) async fn keeps_generated_vias(name: &str, args: Value) {
+        let mut state = fixture();
+        state.generated = vec![GND_VIA];
+        let via = state.items[GND_VIA].clone();
+        let scene = Self::new(state).await;
+        let mut named = args.clone();
+        named["uuids"] = json!([GND_VIA]);
+        let (error, body) = scene.call(name, named).await;
+        assert!(error, "{body}");
+        assert_generated_refused(&body, GND_VIA);
+        let mut by_net = args;
+        by_net["nets"] = json!(["GND"]);
+        let (plan, error, done) = scene.plan_and_apply(name, by_net).await;
+        assert!(!error, "{done}");
+        assert_eq!(plan["generated_vias_left_out"], 1, "{plan}");
+        assert_eq!(done["changed_count"], 2, "{done}");
+        assert_eq!(scene.state.lock().unwrap().items[GND_VIA], via);
     }
 
     /// A dry run of `args`, then its apply with the returned revision.

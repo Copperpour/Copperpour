@@ -129,6 +129,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "get_teardrop_settings",
     "query_pcb_items",
     // pcb_zones
+    "list_via_stitching_areas",
     "list_zones",
     "plan_edge_stitching",
     "plan_zone_stitching",

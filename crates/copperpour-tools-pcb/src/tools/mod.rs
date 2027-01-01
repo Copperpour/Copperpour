@@ -52,6 +52,7 @@ pub mod pcb_rules;
 mod pcb_teardrops;
 pub mod pcb_text;
 mod pcb_via_positions;
+mod pcb_via_stitching_areas;
 mod pcb_zone_stitching;
 pub mod pcb_zones;
 mod placed_footprint_models;

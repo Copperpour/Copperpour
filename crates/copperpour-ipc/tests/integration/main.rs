@@ -9,6 +9,7 @@ mod footprint_transform_test;
 mod live_teardrop_test;
 mod mock_kicad_test;
 mod proto_manifest_test;
+mod stitching_area_test;
 mod teardrop_fixture_test;
 mod unreachable_reasons;
 mod unread_fields_test;

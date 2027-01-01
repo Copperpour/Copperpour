@@ -12,7 +12,9 @@ use crate::tools::{
     with_bound_board_ipc_classified,
 };
 use copperpour_ipc::builders::{any_type_name, pack_any};
-use copperpour_ipc::client::{IpcOutcomeUnknown, KiCadIpcClient};
+use copperpour_ipc::client::{
+    IpcOutcomeUnknown, KiCadIpcClient, generated_vias, refuse_generated_vias,
+};
 use copperpour_ipc::proto::kiapi::{
     board::types::{Arc, Net, Track, Via},
     common::types::{DocumentSpecifier, KiCadObjectType as Kot, LockedState},
@@ -363,6 +365,31 @@ pub(super) fn select(
         items,
         nets_without_routing,
     }))
+}
+
+/// [`select`] for a tool that deletes or re-nets what it selects: a via that a
+/// stitching area in `contents` generated is refused when `uuids` names it, and
+/// is left out of a selection by net or of `all`, which its count reports.
+pub(super) fn select_ungenerated(
+    client: &KiCadIpcClient,
+    document: &DocumentSpecifier,
+    contents: &str,
+    picked: &Picked,
+) -> anyhow::Result<Result<(Selected, usize), Vec<String>>> {
+    let mut selected = match select(client, document, picked)? {
+        Ok(selected) => selected,
+        Err(reasons) => return Ok(Err(reasons)),
+    };
+    let before = selected.items.len();
+    let checked = match picked.selection {
+        Selection::Uuids(_) => refuse_generated_vias(contents, selected.items.keys()),
+        Selection::Nets(_) | Selection::All => generated_vias(contents)
+            .map(|vias| selected.items.retain(|id, _| !vias.contains_key(id))),
+    };
+    let left_out = before - selected.items.len();
+    Ok(checked
+        .map(|()| (selected, left_out))
+        .map_err(|error| vec![format!("{error:#}")]))
 }
 
 /// The items `ids` name, read back by UUID; every one must come back once.

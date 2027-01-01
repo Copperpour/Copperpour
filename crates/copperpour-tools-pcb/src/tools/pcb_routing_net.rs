@@ -3,7 +3,8 @@
 
 use super::pcb_routing_items::{
     Item, Picked, Refusal, Selected, blocked, board_snapshot, counts, parse_mode, parse_picked,
-    read_back, read_first, read_inside, revision, select, selection_properties, serve, stale,
+    read_back, read_first, read_inside, revision, select_ungenerated, selection_properties, serve,
+    stale,
 };
 use super::pcb_via_positions::uncertain;
 use crate::mcp::protocol::CallToolResult;
@@ -44,9 +45,11 @@ pub(crate) fn tool() -> ToolDef {
          `already_on_net_count`; requested nets with no routing are named. `changed_uuids` \
          lists the first `limit` changed items, `changed_count` all of them. A locked item whose \
          net would change refuses the request (plan_blocked) unless `include_locked: true`, as \
-         does a UUID that is not a track, arc or via of the requested kinds. Dry run by \
-         default; apply requires its expected_plan_revision, and a board, net table, selector, \
-         item_types, include_locked or target net changed since the dry run is stale_target. \
+         does a UUID that is not a track, arc or via of the requested kinds. A via a KiCad 11 \
+         stitching area generated refuses the request by UUID; by net or `all` it is left out \
+         and counted in `generated_vias_left_out`. Dry run by default; apply \
+         requires its expected_plan_revision, and a board, net table, selector, item_types, \
+         include_locked or target net changed since the dry run is stale_target. \
          Every selected item is read back after the commit; if KiCad stores changed items on \
          another net while preserving all other properties, the batch is restored to its \
          original nets in a second verified commit and refused as plan_blocked naming each \
@@ -202,10 +205,16 @@ fn apply(
             ),
         ));
     };
-    let Selected {
-        items: selected,
-        nets_without_routing,
-    } = match read_first(OPERATION, select(client, document, &request.picked))? {
+    let (
+        Selected {
+            items: selected,
+            nets_without_routing,
+        },
+        generated_vias_left_out,
+    ) = match read_first(
+        OPERATION,
+        select_ungenerated(client, document, &contents, &request.picked),
+    )? {
         Ok(Ok(selected)) => selected,
         Ok(Err(reasons)) => return Ok(blocked(OPERATION, reasons)),
         Err(refusal) => return Ok(refusal),
@@ -282,6 +291,7 @@ fn apply(
             "locked_changed_count": locked.len(),
             "already_on_net_count": unchanged.len(),
             "nets_without_routing": nets_without_routing,
+            "generated_vias_left_out": generated_vias_left_out,
             "source": source,
         })
     };
@@ -311,8 +321,13 @@ fn apply(
     let committed =
         client.run_commit_recovering_checked_in(document.clone(), "Set routing net", |scoped| {
             let live_nets = read_inside(scoped.get_nets_in(document.clone()))?;
-            let now = match read_inside(select(scoped, document, &request.picked))? {
-                Ok(current) => current.items,
+            let now = match read_inside(select_ungenerated(
+                scoped,
+                document,
+                &contents,
+                &request.picked,
+            ))? {
+                Ok((current, _)) => current.items,
                 Err(reasons) => {
                     refused_inside = Some(reasons);
                     anyhow::bail!("the selection no longer resolves");

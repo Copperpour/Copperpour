@@ -183,7 +183,28 @@ pub(super) async fn handle_delete_via(
     };
     let board_ipc = board.clone();
     let uuid_ipc = uuid.clone();
-    let deleted = ipc!(ctx, args, |c| c.delete_via_verified(&board_ipc, &uuid_ipc));
+    let deleted = ipc!(ctx, args, |c| {
+        match c.delete_via_verified(&board_ipc, &uuid_ipc) {
+            // A refusal over a failed read of KiCad has a source, and its own
+            // answer in `ipc_failure_result`.
+            Err(error)
+                if error.source().is_none() && PreflightRefusal::from_error(&error).is_some() =>
+            {
+                Ok(Err(error))
+            }
+            other => other.map(Ok),
+        }
+    });
+    let deleted = match deleted {
+        Ok(deleted) => deleted,
+        Err(refusal) => {
+            let reasons = vec![refusal.to_string()];
+            return Ok(super::super::pcb_via_positions::blocked(
+                "delete_via",
+                reasons,
+            ));
+        }
+    };
     let Some(via) = deleted else {
         return Ok(CallToolResult::error_kind(
             ToolErrorKind::StaleTarget {

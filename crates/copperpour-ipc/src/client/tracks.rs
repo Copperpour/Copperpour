@@ -787,6 +787,7 @@ impl KiCadIpcClient {
         else {
             return Ok(None);
         };
+        self.check_generated_vias_in(&document, &[uuid.to_string()])?;
         self.delete_items_in(document.clone(), vec![uuid.to_string()])?;
         let readback = self.find_via_in(document.clone(), uuid).and_then(|held| {
             anyhow::ensure!(held.is_none(), "via is still present");
@@ -813,6 +814,7 @@ impl KiCadIpcClient {
         let Some(original) = self.find_via_in(document.clone(), uuid)? else {
             return Ok(IpcViaMove::NotFound);
         };
+        self.check_generated_vias_in(&document, &[uuid.to_string()])?;
         let before = ipc_via(&original);
         let mut moved = original.clone();
         moved.position = Some(crate::builders::vec2(x, y));

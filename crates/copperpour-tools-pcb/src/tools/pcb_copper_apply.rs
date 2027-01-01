@@ -2622,6 +2622,13 @@ fn apply_live(
             return Ok(Live::Done(refusal(&faults.concat())));
         }
     };
+    let removed_vias: Vec<_> = plan
+        .removed
+        .iter()
+        .filter(|item| item.held.kind == Kind::Via)
+        .map(|item| item.held.kiid.clone())
+        .collect();
+    client.check_generated_vias_in(&document, &removed_vias)?;
     let copper = plan.planned_copper(|label| label);
     let removed = plan.removed_kiids().into_iter().collect();
     let check = |client: &KiCadIpcClient| {
@@ -4365,6 +4372,8 @@ mod served_tests {
         /// `CheckPadstackPresenceOnLayers` answers the NET_C via at
         /// (120, 100) `PspNotPresent` on B.Cu.
         lone_via_off_b_cu: bool,
+        /// It is KiCad 11, not 10.
+        kicad_11: bool,
         /// KiCad's text of the board, when not `BOARD_TEXT`.
         text: Option<String>,
         /// What that text becomes when a commit goes through.
@@ -4686,6 +4695,10 @@ mod served_tests {
             )),
             "GetNets" if board.net_b_name.is_some() => {
                 ok(pack_any(&board.nets(), "kiapi.board.commands.NetsResponse"))
+            }
+            "GetVersion" => {
+                let major = if board.kicad_11 { 11 } else { 10 };
+                ok(crate::tools::pcb_board::board_mock::kicad_version(&command, major).unwrap())
             }
             "GetNets" => ok(recorded("kiapi.board.commands.NetsResponse", NETS)),
             "GetBoardEnabledLayers" => ok(recorded(
@@ -6688,6 +6701,26 @@ mod served_tests {
             assert!(is_error, "{answer}");
             assert_eq!(kind(&answer), "ipc_outcome_unknown", "{answer}");
         }
+    }
+
+    /// A via a KiCad 11 stitching area generated is not removed, since KiCad
+    /// would make it again (#1897).
+    #[tokio::test]
+    async fn a_via_a_stitching_area_generated_is_not_removed() {
+        use crate::tools::pcb_routing_items::tests::{STITCHING_AREA, stitching_area};
+        let kicad = kicad().await;
+        {
+            let mut board = kicad.board.lock().unwrap();
+            let body = BOARD_TEXT.trim_end().strip_suffix(')').unwrap();
+            board.text = Some(format!("{body}{})\n", stitching_area(&[LONE_VIA])));
+            board.kicad_11 = true;
+        }
+        let (is_error, answer) = kicad.call(json!({ "remove": [LONE_VIA] })).await;
+        assert!(is_error, "{answer}");
+        assert_eq!(kind(&answer), "plan_blocked", "{answer}");
+        assert!(answer.to_string().contains(STITCHING_AREA), "{answer}");
+        // A track of the same board still goes.
+        kicad.plan(&json!({ "remove": [LONE_TRACK] })).await;
     }
 
     /// When KiCad stores T2 and V2 on other nets, the second commit takes the
