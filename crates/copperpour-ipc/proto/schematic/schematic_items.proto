@@ -18,8 +18,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// The selectable items of KiCad 11.0.0-rc1's schematic/schematic_types.proto and
-// the types they use, verbatim. See proto-manifest.toml.
+// The selectable items and the sheet hierarchy of KiCad 11.0.0-rc1's
+// schematic/schematic_types.proto and the types they use, verbatim. See proto-manifest.toml.
 
 syntax = "proto3";
 
@@ -635,6 +635,16 @@ message SchematicSymbolInstance
   SchematicPassthroughMode passthrough = 23;
 
   repeated kiapi.common.types.CustomProperty custom_properties = 24;
+}
+
+message SheetInstance
+{
+  kiapi.common.types.SheetPath path = 1;
+  string name = 2;
+  string filename = 3;
+  string page_number = 4;
+
+  repeated SheetInstance children = 5;
 }
 
 message SchematicTableCell

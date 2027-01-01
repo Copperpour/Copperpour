@@ -737,7 +737,7 @@ pub fn ensure_kicad_design_document_is_closed(path: &Path) -> Result<(), SexpErr
     };
     let owners = owners(path).map_err(|reason| SexpError::KiCadEditorLocked {
         path: path.to_path_buf(),
-        lock_path: lock_path.clone(),
+        lock_path: Some(lock_path.clone()),
         inspection_error: Some(reason),
     })?;
     for owner in owners {
@@ -747,7 +747,30 @@ pub fn ensure_kicad_design_document_is_closed(path: &Path) -> Result<(), SexpErr
             ensure_kicad_design_document_is_closed_with(&owner, &owner_lock, inspect)?;
         }
     }
-    Ok(())
+
+    // A headless KiCad 11 API server holds a schematic without that lock (#1883).
+    let refused = match OPEN_IN_KICAD.get().map_or(Ok(false), |open| open(path)) {
+        Ok(false) => return Ok(()),
+        Ok(true) => None,
+        Err(reason) => Some(reason),
+    };
+    Err(SexpError::KiCadEditorLocked {
+        path: path.to_path_buf(),
+        lock_path: None,
+        inspection_error: refused,
+    })
+}
+
+/// Whether KiCad's API server says that it holds the document `path`. `Err`
+/// means that it may and did not say, and refuses the write.
+pub type OpenInKicad = fn(&Path) -> Result<bool, String>;
+
+static OPEN_IN_KICAD: std::sync::OnceLock<OpenInKicad> = std::sync::OnceLock::new();
+
+/// Registers how [`ensure_kicad_design_document_is_closed`] asks KiCad's API
+/// server. The IPC client lives above this crate; the first registration wins.
+pub fn set_open_in_kicad(open: OpenInKicad) {
+    let _ = OPEN_IN_KICAD.set(open);
 }
 
 /// The documents an editor holds open along with `path`, whose locks therefore
@@ -771,12 +794,12 @@ fn ensure_kicad_design_document_is_closed_with(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Ok(()) => Err(SexpError::KiCadEditorLocked {
             path: path.to_path_buf(),
-            lock_path: lock_path.to_path_buf(),
+            lock_path: Some(lock_path.to_path_buf()),
             inspection_error: None,
         }),
         Err(error) => Err(SexpError::KiCadEditorLocked {
             path: path.to_path_buf(),
-            lock_path: lock_path.to_path_buf(),
+            lock_path: Some(lock_path.to_path_buf()),
             inspection_error: Some(error.to_string()),
         }),
     }
@@ -3345,7 +3368,7 @@ mod atomic_write_tests {
                 lock_path,
                 ..
             } if blocked_path.ends_with("design.kicad_sch")
-                && lock_path.ends_with("~design.kicad_sch.lck")
+                && lock_path.as_ref().is_some_and(|lock| lock.ends_with("~design.kicad_sch.lck"))
         ));
     }
 

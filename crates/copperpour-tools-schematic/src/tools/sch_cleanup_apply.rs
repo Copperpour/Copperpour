@@ -7,7 +7,9 @@ use super::{
 };
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
-use crate::tools::{ToolDef, get_path, require_str, sch_block_move::misplaced_item_in};
+use crate::tools::{
+    ToolDef, get_path, open_schematics, require_str, sch_block_move::misplaced_item_in,
+};
 use copperpour_sexp::{
     SexpError, SexpNode, parse_sexp, schematic::parse_at, writer::write_atomic_if_unchanged,
 };
@@ -42,7 +44,8 @@ pub(in crate::tools) fn definition() -> ToolDef {
         |args: &Value, _ctx| {
             let args = args.clone();
             async move {
-                tokio::task::spawn_blocking(move || handle_apply_schematic_cleanup(&args)).await?
+                open_schematics::spawn_blocking_write(move || handle_apply_schematic_cleanup(&args))
+                    .await?
             }
         }
     )

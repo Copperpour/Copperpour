@@ -301,7 +301,7 @@ fn push_existing_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
 /// How long `kicad-cli --version` may take, and how long a failure to learn the
 /// version stands before it is asked again. Giving up on a slow first start would
 /// send a global registration to the wrong folder, so the limit is generous.
-const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const VERSION_RETRY: Duration = Duration::from_secs(60);
 
 /// How long a resolved executable stands before `PATH` is searched again. The
@@ -440,7 +440,7 @@ pub fn use_throwaway_settings(command: &mut std::process::Command) -> Option<tem
 
 /// Run `cli --version`, for at most `timeout`. The callers are synchronous and
 /// run inside the server's runtime, so `tools::cli`'s async runner can't serve them.
-fn ask_version(cli: &Path, timeout: Duration) -> Option<(u32, u32)> {
+pub(crate) fn ask_version(cli: &Path, timeout: Duration) -> Option<(u32, u32)> {
     use std::process::{Command, Stdio};
 
     let deadline = Instant::now() + timeout;

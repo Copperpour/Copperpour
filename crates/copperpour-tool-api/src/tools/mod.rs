@@ -13,6 +13,7 @@ pub mod ipc_recovery;
 pub mod lcsc_catalog;
 pub mod live_board;
 pub mod netclass_pattern;
+pub mod open_schematics;
 pub mod saved_hierarchy;
 pub mod subsheet;
 pub mod title_block_args;
@@ -2538,7 +2539,8 @@ pub fn transaction_after_image_result(
 /// why the lock file could not be inspected, when that is what happened.
 pub struct LockedDocument<'e> {
     pub path: &'e std::path::Path,
-    pub lock_path: &'e std::path::Path,
+    /// `None` when KiCad's API server is the evidence, not a lock file.
+    pub lock_path: Option<&'e std::path::Path>,
     pub inspection_error: Option<&'e str>,
 }
 
@@ -2567,7 +2569,7 @@ pub fn kicad_editor_lock<'e>(
     };
     Some(LockedDocument {
         path,
-        lock_path,
+        lock_path: lock_path.as_deref(),
         inspection_error: inspection_error.as_deref(),
     })
 }
@@ -2596,27 +2598,41 @@ fn schematic_editor_owners(path: &std::path::Path) -> Result<Vec<std::path::Path
     }
 }
 
-/// Makes every schematic write in this process check its owning root's lock.
+/// Makes every schematic write in this process check its owning root's lock, and
+/// what a reachable KiCad 11 holds.
 pub fn install_schematic_editor_owners() {
     copperpour_sexp::writer::set_editor_owners(schematic_editor_owners);
+    copperpour_sexp::writer::set_open_in_kicad(open_schematics::open_in_kicad);
 }
 
-/// The `conflict` refusal for a schematic write blocked by KiCad's editor lock.
+/// The `conflict` refusal for a schematic write blocked by KiCad's editor lock
+/// or by what its API server holds.
 /// `paths` names the schematic without a Windows verbatim prefix, and the message
-/// names both the lock file and the failed `operation`.
+/// names the failed `operation` and the lock file, if that is what blocked it.
 pub fn schematic_editor_lock_refusal(
     operation: &str,
     locked: &LockedDocument<'_>,
 ) -> CallToolResult {
     let shown = copperpour_sexp::paths::display_path(locked.path);
-    let lock = copperpour_sexp::paths::display_path(locked.lock_path);
-    let message = match locked.inspection_error {
-        None => format!(
+    let lock = locked.lock_path.map(copperpour_sexp::paths::display_path);
+    let message = match (lock, locked.inspection_error) {
+        (None, None) => format!(
+            "KiCad's API server has '{shown}' open, so {operation} wrote nothing: KiCad's \
+             next save would overwrite the edit. Save and close the schematic in KiCad, or \
+             stop its API server, then retry."
+        ),
+        (None, Some(reason)) => format!(
+            "KiCad did not answer whether it has '{shown}' open ({reason}), so {operation} \
+             wrote nothing: KiCad 11 can hold a schematic without a lock file, and its next \
+             save would overwrite the edit. If KiCad is busy, wait until it is done. \
+             Otherwise close or restart it. Then retry."
+        ),
+        (Some(lock), None) => format!(
             "KiCad's editor lock '{lock}' is present, so {operation} wrote nothing to \
              '{shown}'. Save and close the schematic in Eeschema, then retry. Remove a \
              stale lock only after confirming that no editor owns the file."
         ),
-        Some(reason) => format!(
+        (Some(lock), Some(reason)) => format!(
             "KiCad's editor lock '{lock}' could not be checked ({reason}), so {operation} \
              wrote nothing to '{shown}'. Make the lock path readable, then retry."
         ),

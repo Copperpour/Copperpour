@@ -1586,9 +1586,10 @@ fn datasheet_commit_refusal(path: &Path, error: &SexpError) -> Option<CallToolRe
     let reason = match error {
         SexpError::Conflict { .. } => "the schematic changed after enrichment was planned",
         SexpError::ItemConflict { reason, .. } => reason,
-        SexpError::KiCadEditorLocked { .. } => {
-            "KiCad owns the schematic; use a live editor mutation or close the document"
-        }
+        // Without a lock file, KiCad's API server has its own `conflict`.
+        SexpError::KiCadEditorLocked {
+            lock_path: Some(_), ..
+        } => "KiCad owns the schematic; use a live editor mutation or close the document",
         _ => return None,
     };
     Some(CallToolResult::error_kind(
@@ -1862,6 +1863,13 @@ mod datasheet_enrichment_tests {
             Some("stale_target")
         );
         assert_eq!(std::fs::read_to_string(file.path()).unwrap(), newer);
+        let open = |lock_path| SexpError::KiCadEditorLocked {
+            path: file.path().to_path_buf(),
+            lock_path,
+            inspection_error: None,
+        };
+        assert!(datasheet_commit_refusal(file.path(), &open(Some("lock".into()))).is_some());
+        assert!(datasheet_commit_refusal(file.path(), &open(None)).is_none());
     }
 
     #[test]

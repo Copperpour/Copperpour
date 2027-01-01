@@ -85,6 +85,11 @@ the supported versions are changed by hand.
 - Writes refuse while KiCad's `~<name>.kicad_sch.lck` exists (user/host only, so
   staleness is unprovable; valid, foreign, empty, and malformed locks fail closed).
   Checked before journal creation and again at the final write.
+- The same check asks the reachable KiCad which sheets it holds, since KiCad 11's
+  `kicad-cli api-server` takes no such lock. The first schematic write of a tool call asks
+  (`tools/open_schematics.rs`), and the answer holds for the rest of it. A handler that
+  writes a schematic on a blocking thread uses `open_schematics::spawn_blocking_write`;
+  after a plain `spawn_blocking`, KiCad is not asked.
 - Multi-file changes use project-local `.copperpour-transaction-*.json` write-ahead
   journals holding full before/after images (mode `0600` on Unix; keep the project dir
   private elsewhere). `FileTransition::guard` locks and checks a dependency without

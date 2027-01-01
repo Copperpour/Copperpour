@@ -385,7 +385,7 @@ mod required_argument_dispatch_tests {
         let reason = |inspection_error: Option<&str>| {
             let error = anyhow::Error::new(copperpour_sexp::SexpError::KiCadEditorLocked {
                 path: "a.kicad_pcb".into(),
-                lock_path: "~a.kicad_pcb.lck".into(),
+                lock_path: Some("~a.kicad_pcb.lck".into()),
                 inspection_error: inspection_error.map(str::to_owned),
             })
             .context("writing the board");
@@ -403,7 +403,7 @@ mod required_argument_dispatch_tests {
         let format_lock = |inspection_error: Option<&str>| {
             let lock = crate::tools::LockedDocument {
                 path: std::path::Path::new(r"\\?\C:\p\a.kicad_sch"),
-                lock_path: std::path::Path::new(r"\\?\C:\p\~a.kicad_sch.lck"),
+                lock_path: Some(std::path::Path::new(r"\\?\C:\p\~a.kicad_sch.lck")),
                 inspection_error,
             };
             let result = editor_lock_result(&lock, "connect_pins");

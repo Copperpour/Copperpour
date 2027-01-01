@@ -918,7 +918,8 @@ impl McpHandler {
         if let Err(error) = tool_def.input_validator.validate(args) {
             return schema_argument_error(&tool_def.input_schema, &error);
         }
-        match (tool_def.handler)(args, self.ctx.clone()).await {
+        let call = (tool_def.handler)(args, self.ctx.clone());
+        match crate::tools::open_schematics::scope(self.ctx.clone(), call).await {
             Ok(result) => {
                 let status = call_status(&result);
                 let error_kind = extract_error_kind(&result);

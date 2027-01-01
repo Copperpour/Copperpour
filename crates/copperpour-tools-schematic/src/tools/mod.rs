@@ -6,6 +6,8 @@ mod erc_live;
 pub mod erc_severity;
 #[cfg(any(test, feature = "test-support"))]
 pub mod layout_fixture;
+#[cfg(test)]
+mod open_in_kicad_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod power_witness;
 mod reference_hint;

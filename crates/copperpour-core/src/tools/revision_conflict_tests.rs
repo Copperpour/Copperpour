@@ -261,7 +261,7 @@ fn only_a_revision_conflict_is_classified_as_one() {
     assert_eq!(revision_conflict_path(&replaced), None);
     let locked = anyhow::Error::new(SexpError::KiCadEditorLocked {
         path: path.to_path_buf(),
-        lock_path: path.with_file_name("~board.kicad_pcb.lck"),
+        lock_path: Some(path.with_file_name("~board.kicad_pcb.lck")),
         inspection_error: None,
     });
     assert_eq!(revision_conflict_path(&locked), None);
