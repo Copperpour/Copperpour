@@ -1190,9 +1190,13 @@ fn gone<'a>(
         .collect()
 }
 
-/// A response's `routing`, its targets sorted: they come in board order.
+/// A response's `routing`, its targets sorted: they come in board order. Less
+/// a live answer's `copper_check`, which must have found nothing.
 fn reported(body: &Value) -> Value {
     let mut routing = body["routing"].clone();
+    let check = routing.as_object_mut().unwrap().remove("copper_check");
+    assert_eq!(check.is_some(), body["source"] == "ipc", "{body:#}");
+    assert!(check.is_none_or(|check| check["status"] == "clear"));
     if let Some(targets) = routing["targets"].as_array_mut() {
         targets.sort_by_key(|target| target["target_reference"].to_string());
     }
@@ -1706,6 +1710,11 @@ fn as_kicad_sends_routed(content: &str) -> Vec<prost_types::Any> {
                         pad_stack: Some(board::PadStack {
                             r#type: board::PadStackType::PstNormal as i32,
                             copper_layers: copper.to_vec(),
+                            drill: Some(board::DrillProperties {
+                                start_layer: board::BoardLayer::BlFCu as i32,
+                                end_layer: board::BoardLayer::BlBCu as i32,
+                                ..Default::default()
+                            }),
                             ..Default::default()
                         }),
                         locked: locked(node),
@@ -1736,6 +1745,10 @@ fn as_kicad_sends_routed(content: &str) -> Vec<prost_types::Any> {
     items
 }
 
+/// The KIID a test gives a footprint and its pad to have KiCad place both on
+/// Channel 2's copied OUT via.
+const ON_A_COPY: &str = "on-a-copy";
+
 /// KiCad's answer to `GetBoundingBox`: its own boxes of the area board's items
 /// ([`BOXES`]).
 fn answer_with_kicads_boxes(command: &prost_types::Any) -> Option<prost_types::Any> {
@@ -1747,15 +1760,21 @@ fn answer_with_kicads_boxes(command: &prost_types::Any) -> Option<prost_types::A
     Some(crate::tools::pcb_board::board_mock::kicad_bounding_boxes(
         command,
         |id| {
-            let (left, top, right, bottom) = boxes[id];
+            // An item no fixture has reaches out of every area, so it stays.
+            let everywhere = (0, 0, 300_000_000, 300_000_000);
+            if id == ON_A_COPY {
+                return (139.0, 96.3, 1.0, 1.0);
+            }
+            let (left, top, right, bottom) = *boxes.get(id).unwrap_or(&everywhere);
             (mm(left), mm(top), mm(right - left), mm(bottom - top))
         },
     ))
 }
 
 /// What the copper check asks KiCad, answered for two copper layers and a
-/// 0.1 mm square at the origin for every pad: an outline the moves carry far
-/// from any copper, so the check passes and the routing is what is tested.
+/// 0.1 mm square at the origin for every pad but [`ON_A_COPY`]: an outline the
+/// moves carry far from any copper, so the check passes and the routing is what
+/// is tested.
 fn answer_the_copper_check(command: &prost_types::Any) -> Option<prost_types::Any> {
     use kiapi::board::commands;
     use kiapi::common::types as common;
@@ -1782,21 +1801,27 @@ fn answer_the_copper_check(command: &prost_types::Any) -> Option<prost_types::An
                     y_nm,
                 })),
             };
-            let square = common::PolygonWithHoles {
-                outline: Some(common::PolyLine {
-                    nodes: vec![
-                        corner(0, 0),
-                        corner(100_000, 0),
-                        corner(100_000, 100_000),
-                        corner(0, 100_000),
-                    ],
-                    closed: true,
-                }),
-                holes: vec![],
+            let square = |pad: &common::Kiid| {
+                let (x, y) = match pad.value.as_str() {
+                    ON_A_COPY => (139_500_000, 96_800_000),
+                    _ => (0, 0),
+                };
+                common::PolygonWithHoles {
+                    outline: Some(common::PolyLine {
+                        nodes: vec![
+                            corner(x, y),
+                            corner(x + 100_000, y),
+                            corner(x + 100_000, y + 100_000),
+                            corner(x, y + 100_000),
+                        ],
+                        closed: true,
+                    }),
+                    holes: vec![],
+                }
             };
             Some(pack_any(
                 &commands::PadShapeAsPolygonResponse {
-                    polygons: vec![square; request.pads.len()],
+                    polygons: request.pads.iter().map(square).collect(),
                     pads: request.pads,
                 },
                 "kiapi.board.commands.PadShapeAsPolygonResponse",
@@ -2306,4 +2331,96 @@ async fn a_live_board_draws_the_area_from_kicads_groups_and_boxes() {
     assert_eq!(added(&before, &after), expected_area_copies());
     let sent = kicad.sent();
     assert!(sent.iter().any(|name| name == "GetBoundingBox"), "{sent:?}");
+}
+
+/// A VCC track that stays crosses one of Channel 3's copies on B.Cu. KiCad
+/// could move it onto the copy's net, so the layout is refused with the track
+/// named, a dry run reports it, and only `allow_copper_conflicts` writes
+/// (#2154).
+#[tokio::test]
+async fn a_copy_that_would_touch_another_net_is_refused_unless_allowed() {
+    let kicad = Kicad::routed(ROUTED, |_| {}, as_kicad).await;
+    let mut track =
+        copperpour_ipc::builders::build_track("VCC", 0, "B.Cu", 0.2, 150.0, 120.7, 175.0, 120.7);
+    track.id = Some(kiapi::common::types::Kiid {
+        value: "stays".to_string(),
+    });
+    let track = pack_any(&track, "kiapi.board.types.Track");
+    kicad.store.lock().unwrap().items.push(track);
+    let before = (kicad.routing(), kicad.held());
+    let call = |more: Value| {
+        let mut arguments = json!({ "anchor_reference": "R1" });
+        let fields = arguments.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        call_with(&kicad.handler, &kicad.board, arguments)
+    };
+
+    let (is_error, body) = call(json!({})).await;
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
+    let reasons = body["error"]["reasons"].as_array().unwrap();
+    assert_eq!(reasons.len(), 1, "{body:#}");
+    let reason = reasons[0].as_str().unwrap();
+    assert!(
+        reason.contains("(track on /Channel 3/OUT) touches track stays (VCC) on B.Cu"),
+        "{reason}"
+    );
+    assert_eq!((kicad.routing(), kicad.held()), before);
+
+    let (is_error, body) = call(json!({ "dry_run": true })).await;
+    assert!(!is_error, "{body:#}");
+    let check = &body["routing"]["copper_check"];
+    assert_eq!(check["status"], "conflicts", "{body:#}");
+    assert_eq!((kicad.routing(), kicad.held()), before);
+
+    let (is_error, body) = call(json!({ "allow_copper_conflicts": true })).await;
+    assert!(!is_error, "{body:#}");
+    let warning = body["warning"].as_str().unwrap();
+    assert!(warning.contains(reason), "{warning}");
+    assert_eq!(added(&before.0, &kicad.routing()), expected_copies());
+}
+
+/// R10 lies where a copy goes until the layout moves it to its own place, so
+/// its pads are no copper that stays, and the layout goes ahead.
+#[tokio::test]
+async fn a_footprint_the_layout_moves_off_a_copy_is_no_conflict() {
+    use kiapi::board::types::{FootprintInstance, Pad};
+    let kicad = Kicad::routed(ROUTED, |_| {}, as_kicad).await;
+    let on_a_copy = Some(kiapi::common::types::Kiid {
+        value: ON_A_COPY.to_string(),
+    });
+    let mut lying = 0;
+    for item in &mut kicad.store.lock().unwrap().items {
+        if !any_is(item, "kiapi.board.types.FootprintInstance") {
+            continue;
+        }
+        let mut footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
+        let field = footprint.reference_field.clone().unwrap();
+        if field.text.unwrap().text.unwrap().text != "R10" {
+            continue;
+        }
+        footprint.id = on_a_copy.clone();
+        let pads = &mut footprint.definition.as_mut().unwrap().items;
+        let mut pad = Pad::decode(pads[0].value.as_slice()).unwrap();
+        pad.id = on_a_copy.clone();
+        pad.position = Some(kiapi::common::types::Vector2 {
+            x_nm: 139_550_000,
+            y_nm: 96_850_000,
+        });
+        pads[0] = pack_any(&pad, "kiapi.board.types.Pad");
+        *item = pack_any(&footprint, "kiapi.board.types.FootprintInstance");
+        lying += 1;
+    }
+    assert_eq!(lying, 1);
+    let before = kicad.routing();
+
+    let arguments = json!({ "anchor_reference": "R1" });
+    let (is_error, body) = call_with(&kicad.handler, &kicad.board, arguments).await;
+
+    assert!(!is_error, "{body:#}");
+    assert_eq!(
+        body["routing"]["copper_check"]["status"], "clear",
+        "{body:#}"
+    );
+    assert_eq!(added(&before, &kicad.routing()), expected_copies());
 }

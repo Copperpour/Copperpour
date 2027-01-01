@@ -7,11 +7,10 @@ use crate::tools::{
     with_bound_board_ipc_classified,
 };
 use copperpour_ipc::client::lost_via_teardrops_note;
-use copperpour_ipc::types::{IpcNetChange, IpcTraceModify};
+use copperpour_ipc::types::{IpcCopperWrite, IpcNetChange, IpcTraceModify};
 use serde_json::json;
 
 use crate::tools::pcb_copper_check::{self, PlannedCheck, PlannedCopper};
-use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
 
 use super::routing_dimension;
 use super::routing_preflight;
@@ -103,8 +102,18 @@ pub(super) async fn handle_route_trace(
         {
             return Ok(Err(refusal));
         }
-        c.add_tracks_in(document, &net_ipc, &layer_ipc, width, &[(x1, y1, x2, y2)])?;
-        Ok(Ok(()))
+        let planned = [planned_track(
+            "track",
+            (x1, y1, x2, y2),
+            width,
+            &layer_ipc,
+            &net_ipc,
+        )];
+        if let Some(refusal) = other_net_refusal(c, &document, "route_trace", &planned)? {
+            return Ok(Err(refusal));
+        }
+        c.add_tracks_in(document, &net_ipc, &layer_ipc, width, &[(x1, y1, x2, y2)])
+            .map(|write| written("route_trace", write, NEW_COPPER_UNDONE))
     });
     if let Err(refusal) = routed {
         return Ok(refusal);
@@ -196,25 +205,13 @@ pub(super) async fn handle_route_pad_to_pad(
         // Every path is tested in one check, which reads the board once, and
         // before anything is written (#1711).
         let paths = PadToPadPath::between(from, to);
-        let board_layer = copperpour_ipc::builders::layer_from_name(&layer_ipc);
         let planned: Vec<PlannedCopper> = paths
             .iter()
-            .flat_map(|path| path.planned(&net_ipc, board_layer, width))
+            .flat_map(|path| path.planned(&net_ipc, &layer_ipc, width))
             .collect();
-        // A check that cannot complete is plan_blocked, as apply_copper's;
-        // KiCad turning a read away as busy keeps its retry guidance.
-        let nothing_removed = std::collections::HashSet::new();
-        let check = match pcb_copper_check::check_planned(
-            c,
-            document.clone(),
-            &planned,
-            &nothing_removed,
-        ) {
+        let check = match run_check(c, &document, "route_pad_to_pad", &planned)? {
             Ok(check) => check,
-            Err(error) => match error.downcast_ref::<copperpour_ipc::PreflightRefusal>() {
-                Some(refusal) => return Ok(Err(check_incomplete(refusal))),
-                None => return Err(error),
-            },
+            Err(refusal) => return Ok(Err(refusal)),
         };
         let mut checks: Vec<PlannedCheck> = paths
             .iter()
@@ -223,13 +220,16 @@ pub(super) async fn handle_route_pad_to_pad(
         let Some(clear) = checks.iter().position(|check| !check.has_conflicts()) else {
             return Ok(Err(copper_conflicts_refused(&ends, &paths, &checks)));
         };
-        c.add_tracks_in(
+        let write = c.add_tracks_in(
             document,
             &net_ipc,
             &layer_ipc,
             width,
             &paths[clear].segments,
         )?;
+        if let Err(refusal) = written("route_pad_to_pad", write, NEW_COPPER_UNDONE) {
+            return Ok(Err(refusal));
+        }
         Ok(Ok((
             from,
             to,
@@ -305,27 +305,19 @@ impl PadToPadPath {
             .is_some_and(|index| index.starts_with('['))
     }
 
-    /// Its segments as the copper check tests them: what `add_tracks_in`
-    /// sends, rounded to the nanometre as `build_track` rounds them.
+    /// Its segments as the copper check tests them.
     fn planned<'a>(
         &'a self,
         net: &'a str,
-        layer: BoardLayer,
+        layer: &'a str,
         width_mm: f64,
     ) -> impl Iterator<Item = PlannedCopper> + 'a {
-        let nm = copperpour_ipc::builders::mm_to_nm;
         self.segments
             .iter()
             .enumerate()
-            .map(move |(index, &(x1, y1, x2, y2))| {
-                PlannedCopper::track(
-                    format!("{}[{index}]", self.name),
-                    (nm(x1), nm(y1)),
-                    (nm(x2), nm(y2)),
-                    nm(width_mm),
-                    layer,
-                    net,
-                )
+            .map(move |(index, &segment)| {
+                let item = format!("{}[{index}]", self.name);
+                planned_track(&item, segment, width_mm, layer, net)
             })
     }
 }
@@ -345,17 +337,115 @@ fn end_pads_refused(reasons: Vec<String>) -> CallToolResult {
     )
 }
 
-/// The copper check could not complete: nothing was written.
-fn check_incomplete(refusal: &copperpour_ipc::PreflightRefusal) -> CallToolResult {
-    let kind =
-        crate::tools::pcb_board::preflight_refusal_kind("route_pad_to_pad", refusal, |_, name| {
-            name.to_string()
-        });
-    crate::tools::pcb_board::preflight_refusal_result("track", refusal, Some(kind))
+/// Check `planned` against the live board. A check that cannot complete is
+/// `plan_blocked`, as `apply_copper`'s; KiCad turning a read away as busy
+/// keeps its retry guidance.
+fn run_check(
+    c: &copperpour_ipc::client::KiCadIpcClient,
+    document: &copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
+    operation: &str,
+    planned: &[PlannedCopper],
+) -> anyhow::Result<Result<PlannedCheck, CallToolResult>> {
+    let nothing_removed = std::collections::HashSet::new();
+    match pcb_copper_check::check_planned(c, document.clone(), planned, &nothing_removed) {
+        Ok(check) => Ok(Ok(check)),
+        Err(error) => match error.downcast_ref::<copperpour_ipc::PreflightRefusal>() {
+            Some(refusal) => {
+                let kind = crate::tools::pcb_board::preflight_refusal_kind(
+                    operation,
+                    refusal,
+                    |_, name| name.to_string(),
+                );
+                Ok(Err(crate::tools::pcb_board::preflight_refusal_result(
+                    "track",
+                    refusal,
+                    Some(kind),
+                )))
+            }
+            None => Err(error),
+        },
+    }
+}
+
+/// A track as the copper check tests it: what KiCad is sent, rounded to the
+/// nanometre as `build_track` rounds it.
+fn planned_track(
+    item: &str,
+    (x1, y1, x2, y2): (f64, f64, f64, f64),
+    width_mm: f64,
+    layer: &str,
+    net: &str,
+) -> PlannedCopper {
+    let nm = copperpour_ipc::builders::mm_to_nm;
+    PlannedCopper::track(
+        item.to_string(),
+        (nm(x1), nm(y1)),
+        (nm(x2), nm(y2)),
+        nm(width_mm),
+        copperpour_ipc::builders::layer_from_name(layer),
+        net,
+    )
+}
+
+/// The refusal for planned tracks that touch copper of another net, `None`
+/// when they touch none. Copper with no net is not refused: a track may end
+/// on it. Nothing was sent to KiCad but reads (#2154).
+fn other_net_refusal(
+    c: &copperpour_ipc::client::KiCadIpcClient,
+    document: &copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
+    operation: &str,
+    planned: &[PlannedCopper],
+) -> anyhow::Result<Option<CallToolResult>> {
+    let check = match run_check(c, document, operation, planned)? {
+        Ok(check) => check.between_nets(),
+        Err(refusal) => return Ok(Some(refusal)),
+    };
+    if !check.has_conflicts() {
+        return Ok(None);
+    }
+    let message = format!(
+        "{operation} refused: {}. Nothing was written. Copper of two nets that touch is one \
+         short, and KiCad can hide it by moving one of them to the other's net. Draw a path \
+         clear of that copper, or remove it first.",
+        listed_reasons(&check.conflict_reasons())
+    );
+    Ok(Some(conflicts_result(operation, message, &check)))
+}
+
+/// The `plan_blocked` answer for `check`'s conflicts.
+pub(crate) fn conflicts_result(
+    operation: &str,
+    message: String,
+    check: &PlannedCheck,
+) -> CallToolResult {
+    let body = json!({
+        "message": message,
+        "error": ToolErrorKind::PlanBlocked {
+            operation: operation.to_string(),
+            reasons: check.conflict_reasons(),
+        },
+        "copper_check": check.report(),
+    });
+    CallToolResult {
+        content: vec![crate::mcp::protocol::ToolContent::Text {
+            text: body.to_string(),
+        }],
+        is_error: true,
+    }
 }
 
 /// How many conflicts a refusal's message lists; its `reasons` hold all.
 const LISTED_CONFLICTS: usize = 20;
+
+/// The first [`LISTED_CONFLICTS`] of `reasons`, and how many more.
+pub(crate) fn listed_reasons(reasons: &[String]) -> String {
+    let shown = &reasons[..reasons.len().min(LISTED_CONFLICTS)];
+    let mut listed = shown.join("; ");
+    if reasons.len() > shown.len() {
+        listed.push_str(&format!("; and {} more", reasons.len() - shown.len()));
+    }
+    listed
+}
 
 /// Every path touches copper of another net or a pad with no net. Nothing
 /// was sent to KiCad but reads. The reasons are the first path's, the one
@@ -366,17 +456,7 @@ fn copper_conflicts_refused(
     checks: &[PlannedCheck],
 ) -> CallToolResult {
     let [(ref1, pad1), (ref2, pad2)] = ends;
-    let reasons = checks[0].conflict_reasons();
-    let more = reasons.len().saturating_sub(LISTED_CONFLICTS);
-    let mut listed = reasons
-        .iter()
-        .take(LISTED_CONFLICTS)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("; ");
-    if more > 0 {
-        listed.push_str(&format!("; and {more} more"));
-    }
+    let mut listed = listed_reasons(&checks[0].conflict_reasons());
     for (path, check) in paths.iter().zip(checks).skip(1) {
         let count = check.conflict_count();
         listed.push_str(&format!(
@@ -393,20 +473,7 @@ fn copper_conflicts_refused(
          with route_trace.",
         paths[0].label(),
     );
-    let body = json!({
-        "message": message,
-        "error": ToolErrorKind::PlanBlocked {
-            operation: "route_pad_to_pad".to_string(),
-            reasons,
-        },
-        "copper_check": checks[0].report(),
-    });
-    CallToolResult {
-        content: vec![crate::mcp::protocol::ToolContent::Text {
-            text: body.to_string(),
-        }],
-        is_error: true,
-    }
+    conflicts_result("route_pad_to_pad", message, &checks[0])
 }
 
 pub(super) async fn handle_delete_trace(
@@ -596,29 +663,59 @@ pub(super) async fn handle_modify_trace(
         IpcTraceModify::NetChanged {
             changes,
             lost_teardrops,
-        } => trace_net_change_result(&uuid, &changes, &lost_teardrops),
+        } => net_change_result(
+            "modify_trace",
+            &changes,
+            &lost_teardrops,
+            "The segment and each item were put back as they were in a second commit (KiCad's \
+             undo history holds both). Move the segment clear of other nets' copper, or give it \
+             the net of the copper it joins.",
+        ),
     })
 }
 
-/// The refusal for an edit after which KiCad stored copper on another net.
+/// What `write` put on the board, or [`net_change_result`]'s refusal.
+pub(crate) fn written<T>(
+    operation: &str,
+    write: IpcCopperWrite<T>,
+    undone: &str,
+) -> Result<T, CallToolResult> {
+    match write {
+        IpcCopperWrite::Written(items) => Ok(items),
+        IpcCopperWrite::NetChanged {
+            changes,
+            lost_teardrops,
+        } => Err(net_change_result(
+            operation,
+            &changes,
+            &lost_teardrops,
+            undone,
+        )),
+    }
+}
+
+/// How a tool that creates copper undid its write, for [`written`].
+pub(crate) const NEW_COPPER_UNDONE: &str = "Everything this call created was removed again and \
+     each other item put back on its net in a second commit (KiCad's undo history holds both), so \
+     the board holds nothing from this call. Keep the new copper clear of other nets' copper.";
+
+/// The refusal for a write after which KiCad stored copper on another net.
 ///
 /// KiCad gives connected copper the net of the pads it reaches, so a change
-/// means the segment, where it was asked to go, joins copper of another net,
-/// or was asked for a net its run's pads do not have. The segment and every
-/// changed item were put back before this is reported, which is what makes
+/// means what was written joins copper of another net, or was asked for a net
+/// its run's pads do not have. The write was undone and every changed item
+/// put back before this is reported, as `undone` says, which is what makes
 /// `plan_blocked` (nothing applied) the honest kind.
-fn trace_net_change_result(
-    uuid: &str,
+fn net_change_result(
+    operation: &str,
     changes: &[IpcNetChange],
     lost_teardrops: &[String],
+    undone: &str,
 ) -> CallToolResult {
-    let mut reasons: Vec<String> = changes.iter().map(|change| change.describe(uuid)).collect();
+    let mut reasons: Vec<String> = changes.iter().map(IpcNetChange::describe).collect();
     let mut message = format!(
-        "modify_trace refused: KiCad stored {} item(s) on another net ({}). On commit KiCad \
-         gives connected copper the net of the pads it reaches. The segment and each item \
-         were put back as they were in a second commit (KiCad's undo history holds both). \
-         Move the segment clear of other nets' copper, or give it the net of the copper it \
-         joins.",
+        "{operation} refused: KiCad stored {} item(s) on another net ({}). On commit KiCad \
+         gives connected copper the net of the pads it reaches. {undone}",
         changes.len(),
         reasons.join("; ")
     );
@@ -629,7 +726,7 @@ fn trace_net_change_result(
     }
     CallToolResult::error_kind(
         ToolErrorKind::PlanBlocked {
-            operation: "modify_trace".to_string(),
+            operation: operation.to_string(),
             reasons,
         },
         message,
@@ -708,32 +805,35 @@ pub(super) async fn handle_route_diff_pair(
         let sides = [
             (
                 &np_ipc,
-                c.resolve_net_code_in(document.clone(), &np_ipc)?,
                 (x1 + perp_x, y1 + perp_y, x2 + perp_x, y2 + perp_y),
             ),
             (
                 &nn_ipc,
-                c.resolve_net_code_in(document.clone(), &nn_ipc)?,
                 (x1 - perp_x, y1 - perp_y, x2 - perp_x, y2 - perp_y),
             ),
         ];
-        let items = sides
-            .into_iter()
-            .map(|(net, code, (x1, y1, x2, y2))| {
-                let track = copperpour_ipc::builders::build_track(
-                    net, code, &layer_ipc, width, x1, y1, x2, y2,
-                );
-                copperpour_ipc::builders::pack_any(&track, "kiapi.board.types.Track")
-            })
-            .collect();
+        let planned =
+            sides.map(|(net, segment)| planned_track("track", segment, width, &layer_ipc, net));
+        if let Some(refusal) = other_net_refusal(c, &document, "route_differential_pair", &planned)?
+        {
+            return Ok(Err(refusal));
+        }
+        let mut items = Vec::with_capacity(sides.len());
+        for (net, (x1, y1, x2, y2)) in sides {
+            let code = c.resolve_net_code_in(document.clone(), net)?;
+            let track =
+                copperpour_ipc::builders::build_track(net, code, &layer_ipc, width, x1, y1, x2, y2);
+            items.push(copperpour_ipc::builders::pack_any(
+                &track,
+                "kiapi.board.types.Track",
+            ));
+        }
         // KiCad keeps the items of a CreateItems it accepts even when it
         // refuses others (`handleCreateUpdateItemsInternal` in
         // `pcbnew/api/api_handler_pcb.cpp`), so both sides go in one inside one
         // commit: a refused side drops the commit, and a pair is one undo step.
-        c.run_commit("Route differential pair", |c| {
-            c.create_items_in(document, items)
-        })?;
-        Ok(Ok(()))
+        c.create_copper_in(document, "Route differential pair", items)
+            .map(|write| written("route_differential_pair", write, NEW_COPPER_UNDONE))
     })
     .await?;
     let routed = match outcome {

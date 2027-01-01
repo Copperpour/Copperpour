@@ -53,6 +53,68 @@ struct NetHolder {
     message: prost_types::Any,
 }
 
+/// What a commit wrote besides the copper KiCad re-netted, for its undoing.
+enum Wrote<'a> {
+    /// These new items.
+    Created(&'a [String]),
+    /// An edit of this item, which read back as the message.
+    Edited(&'a str, &'a prost_types::Any),
+}
+
+/// Whether two messages of KiCad's hold the same track or via.
+fn reads_as(held: &prost_types::Any, wanted: &prost_types::Any) -> bool {
+    use kiapi::board::types::{Track, Via};
+    match (
+        decode_as::<Track>(held, "kiapi.board.types.Track"),
+        decode_as::<Track>(wanted, "kiapi.board.types.Track"),
+    ) {
+        (Some(held), Some(wanted)) => holds_edit(&held, &wanted),
+        _ => {
+            let via = |item| decode_as::<Via>(item, "kiapi.board.types.Via").map(|v| ipc_via(&v));
+            via(held).is_some_and(|held| Some(held) == via(wanted))
+        }
+    }
+}
+
+/// The items on another net in `now` than in `before`, but `written`.
+fn renetted(
+    before: &std::collections::BTreeMap<String, NetHolder>,
+    now: &std::collections::BTreeMap<String, NetHolder>,
+    written: Option<&str>,
+) -> Vec<IpcNetChange> {
+    now.iter()
+        .filter(|(id, _)| Some(id.as_str()) != written)
+        .filter_map(|(id, held)| {
+            let had = before.get(id).filter(|had| had.net != held.net)?;
+            Some(IpcNetChange {
+                uuid: id.clone(),
+                kind: held.kind,
+                net: had.net.clone(),
+                stored: held.net.clone(),
+                written: None,
+            })
+        })
+        .collect()
+}
+
+/// A new track, arc or via in words, by where it goes: once it is removed
+/// again its KIID names nothing.
+fn new_item(item: &prost_types::Any) -> String {
+    use kiapi::board::types::{Arc, Track, Via};
+    let at = |point: Option<kiapi::common::types::Vector2>| {
+        let point = point_in_mm(point.unwrap_or_default());
+        format!("({}, {})", point.x, point.y)
+    };
+    if let Some(track) = decode_as::<Track>(item, "kiapi.board.types.Track") {
+        format!("the new track {} to {}", at(track.start), at(track.end))
+    } else if let Some(arc) = decode_as::<Arc>(item, "kiapi.board.types.Arc") {
+        format!("the new arc {} to {}", at(arc.start), at(arc.end))
+    } else {
+        let via = decode_as::<Via>(item, "kiapi.board.types.Via").unwrap_or_default();
+        format!("the new via at {}", at(via.position))
+    }
+}
+
 /// The KIID and [`NetHolder`] of a track, arc or via; `None` for any other
 /// item.
 fn net_holder(item: &prost_types::Any) -> Result<Option<(String, NetHolder)>> {
@@ -140,7 +202,7 @@ impl KiCadIpcClient {
         y1: f64,
         x2: f64,
         y2: f64,
-    ) -> Result<()> {
+    ) -> Result<IpcCopperWrite<Vec<prost_types::Any>>> {
         self.add_tracks_in(
             self.get_board_document()?,
             net_name,
@@ -151,7 +213,7 @@ impl KiCadIpcClient {
     }
 
     /// Add track segments `(x1, y1, x2, y2)` of one net to a specific open
-    /// document, in a single `CreateItems`.
+    /// document, as [`Self::create_copper_in`] does.
     pub fn add_tracks_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
@@ -159,7 +221,7 @@ impl KiCadIpcClient {
         layer: &str,
         width: f64,
         segments: &[(f64, f64, f64, f64)],
-    ) -> Result<()> {
+    ) -> Result<IpcCopperWrite<Vec<prost_types::Any>>> {
         let net_code = self.resolve_net_code_in(document.clone(), net_name)?;
         let items = segments
             .iter()
@@ -169,7 +231,123 @@ impl KiCadIpcClient {
                 crate::builders::pack_any(&track, "kiapi.board.types.Track")
             })
             .collect();
-        self.create_items_in(document, items)
+        self.create_copper_in(document, "Add track", items)
+    }
+
+    /// Create tracks, arcs and vias in one commit, leaving no copper on a net
+    /// it was not asked for or did not have (#2154).
+    ///
+    /// On commit KiCad gives each connected run one net (see
+    /// [`Self::modify_trace_segment_verified`]), so a new item can move copper
+    /// it touches onto its own net, or take that copper's. The nets of the
+    /// board's tracks, arcs and vias are read inside the commit and again
+    /// after it. If any changed, a second commit removes every new item and
+    /// puts the others back, unless all that changed is copper with no net
+    /// taking a new item's. What cannot be confirmed is an
+    /// [`IpcOutcomeUnknown`] error. Returns the items as KiCad holds them.
+    pub fn create_copper_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        description: &str,
+        items: Vec<prost_types::Any>,
+    ) -> Result<IpcCopperWrite<Vec<prost_types::Any>>> {
+        let asked: Vec<(String, String)> = items
+            .iter()
+            .map(|item| {
+                let (_, holder) = net_holder(item)?.context("not a track, arc or via")?;
+                Ok((new_item(item), holder.net))
+            })
+            .collect::<Result<_>>()?;
+        let mut before = std::collections::BTreeMap::new();
+        let created = self.run_commit(description, |client| {
+            before = read_inside(client.net_holders_in(document.clone()))?;
+            client.create_items_in_returning(document.clone(), items)
+        })?;
+        let read_back = || {
+            let ids: Vec<String> = created
+                .iter()
+                .filter_map(|item| net_holder(item).transpose())
+                .map(|held| held.map(|(id, _)| id))
+                .collect::<Result<_>>()?;
+            anyhow::ensure!(
+                ids.len() == asked.len(),
+                "KiCad did not return each item it created, so their nets cannot be read back"
+            );
+            let now = self.net_holders_in(document.clone())?;
+            let missing: Vec<&str> = ids
+                .iter()
+                .filter(|id| !now.contains_key(*id))
+                .map(String::as_str)
+                .collect();
+            anyhow::ensure!(
+                missing.is_empty(),
+                "readback does not list {}",
+                missing.join(", ")
+            );
+            Ok((ids, now))
+        };
+        let (ids, now) = verify_after_write("CreateItems", &document, "new copper", read_back())?;
+        let held: Vec<&NetHolder> = ids.iter().map(|id| &now[id]).collect();
+        let mut changes: Vec<IpcNetChange> = held
+            .iter()
+            .zip(&ids)
+            .zip(asked)
+            .filter(|((held, _), (_, net))| held.net != *net)
+            .map(|((held, id), (name, net))| IpcNetChange {
+                uuid: id.clone(),
+                kind: held.kind,
+                net,
+                stored: held.net.clone(),
+                written: Some(name),
+            })
+            .collect();
+        changes.extend(renetted(&before, &now, None));
+        if changes.iter().all(IpcNetChange::only_gained_a_net) {
+            let held = held.into_iter().map(|held| held.message.clone());
+            return Ok(IpcCopperWrite::Written(held.collect()));
+        }
+        self.undo_or_uncertain(
+            document,
+            "CreateItems",
+            Wrote::Created(&ids),
+            &before,
+            changes,
+        )
+    }
+
+    /// [`Self::restore_renetted`] for a caller with nothing else to say: an
+    /// undoing that did not happen or cannot be confirmed is an
+    /// [`IpcOutcomeUnknown`] error naming what KiCad moved.
+    fn undo_or_uncertain<T>(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        command: &str,
+        wrote: Wrote<'_>,
+        before: &std::collections::BTreeMap<String, NetHolder>,
+        changes: Vec<IpcNetChange>,
+    ) -> Result<IpcCopperWrite<T>> {
+        let moved: Vec<String> = changes.iter().map(IpcNetChange::describe).collect();
+        let uncertain = |reason: String| IpcOutcomeUnknown {
+            command: command.into(),
+            reason,
+        };
+        match self.restore_renetted(document, wrote, before, changes) {
+            Ok(Ok((changes, lost_teardrops))) => Ok(IpcCopperWrite::NetChanged {
+                changes,
+                lost_teardrops,
+            }),
+            Ok(Err(reason)) => {
+                Err(uncertain(format!("KiCad committed the write, but {reason}")).into())
+            }
+            Err(error) => {
+                let reason = format!(
+                    "KiCad committed the write but stored copper on another net ({}), and \
+                     undoing it could not be confirmed: {error:#}",
+                    moved.join("; ")
+                );
+                Err(error.context(uncertain(reason)))
+            }
+        }
     }
 
     /// Add a through via (F.Cu → B.Cu) to the board.
@@ -220,45 +398,44 @@ impl KiCadIpcClient {
         Ok(AddedZone { id, refill })
     }
 
-    /// One BGA-fanout element: a via and the stub track reaching it.
+    /// A BGA fanout: its vias and the stub tracks reaching them, in one undo
+    /// step, as [`Self::create_copper_in`] creates them.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_fanout(
         &self,
+        document: kiapi::common::types::DocumentSpecifier,
         net_stubs: &[(String, f64, f64, f64, f64)],
         vias: &[(String, f64, f64)],
         layer: &str,
         track_width: f64,
         via_drill: f64,
         via_pad: f64,
-    ) -> Result<usize> {
-        // Every element in ONE create_items inside one commit: a fanout is a
-        // single design decision and must be a single undo step.
-        self.run_commit("BGA fanout", |client| {
-            let mut items = Vec::with_capacity(net_stubs.len() + vias.len());
-            for (net, x1, y1, x2, y2) in net_stubs {
-                // Netless copper (a fanout of unconnected BGA pads) uses net
-                // code 0 rather than failing name resolution on "".
-                let code = if net.is_empty() {
-                    0
-                } else {
-                    client.resolve_net_code(net)?
-                };
-                let track =
-                    crate::builders::build_track(net, code, layer, track_width, *x1, *y1, *x2, *y2);
-                items.push(crate::builders::pack_any(&track, "kiapi.board.types.Track"));
-            }
-            for (net, x, y) in vias {
-                let code = if net.is_empty() {
-                    0
-                } else {
-                    client.resolve_net_code(net)?
-                };
-                let via = crate::builders::build_via(net, code, *x, *y, via_drill, via_pad);
-                items.push(crate::builders::pack_any(&via, "kiapi.board.types.Via"));
-            }
-            let count = items.len();
-            client.create_items(items)?;
-            Ok(count)
-        })
+    ) -> Result<IpcCopperWrite<Vec<prost_types::Any>>> {
+        // Netless copper (a fanout of unconnected BGA pads) uses net code 0
+        // rather than failing name resolution on "".
+        let code = |net: &str| match net {
+            "" => Ok(0),
+            net => self.resolve_net_code_in(document.clone(), net),
+        };
+        let mut items = Vec::with_capacity(net_stubs.len() + vias.len());
+        for (net, x1, y1, x2, y2) in net_stubs {
+            let track = crate::builders::build_track(
+                net,
+                code(net)?,
+                layer,
+                track_width,
+                *x1,
+                *y1,
+                *x2,
+                *y2,
+            );
+            items.push(crate::builders::pack_any(&track, "kiapi.board.types.Track"));
+        }
+        for (net, x, y) in vias {
+            let via = crate::builders::build_via(net, code(net)?, *x, *y, via_drill, via_pad);
+            items.push(crate::builders::pack_any(&via, "kiapi.board.types.Via"));
+        }
+        self.create_copper_in(document, "BGA fanout", items)
     }
 
     /// Delete one observed trace segment from the requested board.
@@ -347,7 +524,6 @@ impl KiCadIpcClient {
         else {
             return Ok(IpcTraceModify::UnknownNet);
         };
-        let original = track.clone();
 
         track.start = Some(crate::builders::vec2(edit.start.x, edit.start.y));
         track.end = Some(crate::builders::vec2(edit.end.x, edit.end.y));
@@ -386,6 +562,7 @@ impl KiCadIpcClient {
                 kind: "track",
                 net: edit.net_name.to_string(),
                 stored: stored.to_string(),
+                written: Some(format!("trace segment '{uuid}'")),
             });
         }
         let now = match self.net_holders_in(document.clone()) {
@@ -397,24 +574,20 @@ impl KiCadIpcClient {
                 ));
             }
         };
-        for (id, held) in now {
-            if let Some(had) = before
-                .get(&id)
-                .filter(|had| id != uuid && had.net != held.net)
-            {
-                changes.push(IpcNetChange {
-                    uuid: id.clone(),
-                    kind: held.kind,
-                    net: had.net.clone(),
-                    stored: held.net.clone(),
-                });
-            }
-        }
+        changes.extend(renetted(&before, &now, Some(uuid)));
         if changes.is_empty() {
             return Ok(IpcTraceModify::Modified);
         }
-        let moved: Vec<String> = changes.iter().map(|c| c.describe(uuid)).collect();
-        self.restore_renetted(document, &original, &after, &before, changes)
+        let moved: Vec<String> = changes.iter().map(IpcNetChange::describe).collect();
+        let after = crate::builders::pack_any(&after, "kiapi.board.types.Track");
+        self.restore_renetted(document, Wrote::Edited(uuid, &after), &before, changes)
+            .map(|restored| match restored {
+                Ok((changes, lost_teardrops)) => IpcTraceModify::NetChanged {
+                    changes,
+                    lost_teardrops,
+                },
+                Err(reason) => IpcTraceModify::Unproven(reason),
+            })
             .map_err(|error| {
                 error.context(IpcOutcomeUnknown {
                     command: "UpdateItems".into(),
@@ -439,82 +612,78 @@ impl KiCadIpcClient {
             .collect()
     }
 
-    /// Put the edited segment back as `original`, and every other item in
-    /// `changes` back as `before` holds it, in one commit. Inside that commit
-    /// each is read again first: a segment that no longer reads as `after`, or
-    /// another item no longer on the net KiCad stored it on, was changed since,
-    /// so the commit is dropped with nothing written and the outcome is
-    /// [`IpcTraceModify::Unproven`]. Once written, an error unless a fresh
-    /// read of the board shows the segment as `original` and every track, arc
-    /// and via on the net `before` holds.
+    /// Undo what a commit `wrote` and put every other item in `changes` back
+    /// as `before` holds it, in one commit. Inside that commit each is read
+    /// again first: an edited item that no longer reads as it did, or another
+    /// no longer on the net KiCad stored it on, was changed since, so the
+    /// commit is dropped with nothing written and the reason is returned. Once
+    /// written, an error unless a fresh read of the board shows no new item,
+    /// the edited one as it was and every track, arc and via on the net
+    /// `before` holds. Returns the changes and the vias that lost their
+    /// teardrop settings.
+    #[allow(clippy::type_complexity)]
     fn restore_renetted(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
-        original: &kiapi::board::types::Track,
-        after: &kiapi::board::types::Track,
+        wrote: Wrote<'_>,
         before: &std::collections::BTreeMap<String, NetHolder>,
         changes: Vec<IpcNetChange>,
-    ) -> Result<IpcTraceModify> {
-        let uuid = kiid_value(original.id.clone());
-        let others: Vec<&IpcNetChange> = changes
+    ) -> Result<std::result::Result<(Vec<IpcNetChange>, Vec<String>), String>> {
+        let (created, edited) = match wrote {
+            Wrote::Created(ids) => (ids, None),
+            Wrote::Edited(uuid, after) => (&[][..], Some((uuid, after))),
+        };
+        let own = |change: &&IpcNetChange| edited.is_some_and(|(uuid, _)| change.uuid == uuid);
+        let mut ids: Vec<String> = edited.iter().map(|(uuid, _)| uuid.to_string()).collect();
+        ids.extend(changes.iter().filter(|c| !own(c)).map(|c| c.uuid.clone()));
+        let items: Vec<prost_types::Any> = ids
             .iter()
-            .filter(|change| change.uuid != uuid)
+            .filter_map(|id| before.get(id))
+            .map(|had| had.message.clone())
             .collect();
-        let mut items = vec![crate::builders::pack_any(
-            original,
-            "kiapi.board.types.Track",
-        )];
-        items.extend(
-            others
-                .iter()
-                .filter_map(|change| before.get(&change.uuid))
-                .map(|had| had.message.clone()),
-        );
-        let mut ids = vec![uuid.clone()];
-        ids.extend(others.iter().map(|change| change.uuid.clone()));
         let mut changed_since = Vec::new();
         let mut lost_teardrops = Vec::new();
         // A commit whose outcome is unknown stays unresolved and blocks the
         // next write, whatever a read shows, so it is never reported as done.
-        let put_back = self.run_commit(
-            "Undo modify_trace: copper KiCad moved to another net",
-            |client| {
-                let held: std::collections::BTreeMap<String, NetHolder> =
-                    read_inside(client.get_items_by_id_in(document.clone(), &ids))?
-                        .iter()
-                        .filter_map(|item| net_holder(item).transpose())
-                        .collect::<Result<_>>()?;
-                let segment = held.get(&uuid).is_some_and(|held| {
-                    kiapi::board::types::Track::decode(held.message.value.as_slice())
-                        .is_ok_and(|track| holds_edit(&track, after))
-                });
-                if !segment {
-                    changed_since.push(format!("trace segment '{uuid}'"));
-                }
-                changed_since.extend(
-                    others
-                        .iter()
-                        .filter(|change| {
-                            !held
+        let put_back = self.run_commit("Undo: copper KiCad moved to another net", |client| {
+            let held: std::collections::BTreeMap<String, NetHolder> =
+                read_inside(client.get_items_by_id_in(document.clone(), &ids))?
+                    .iter()
+                    .filter_map(|item| net_holder(item).transpose())
+                    .collect::<Result<_>>()?;
+            if let Some((uuid, after)) = edited
+                && !held
+                    .get(uuid)
+                    .is_some_and(|held| reads_as(&held.message, after))
+            {
+                let kind = before.get(uuid).map_or("item", |had| had.kind);
+                changed_since.push(format!("{kind} '{uuid}'"));
+            }
+            changed_since.extend(
+                changes
+                    .iter()
+                    .filter(|change| {
+                        !own(change)
+                            && !held
                                 .get(&change.uuid)
                                 .is_some_and(|held| held.net == change.stored)
-                        })
-                        .map(|change| format!("{} '{}'", change.kind, change.uuid)),
-                );
-                anyhow::ensure!(
-                    changed_since.is_empty(),
-                    "copper changed before it could be put back"
-                );
-                lost_teardrops = client.put_back_items_in(document.clone(), items)?;
-                Ok(())
-            },
-        );
+                    })
+                    .map(|change| format!("{} '{}'", change.kind, change.uuid)),
+            );
+            anyhow::ensure!(
+                changed_since.is_empty(),
+                "copper changed before it could be put back"
+            );
+            client.delete_items_in(document.clone(), created.to_vec())?;
+            lost_teardrops = client.put_back_items_in(document.clone(), items)?;
+            Ok(())
+        });
         if let Err(error) = put_back {
             if changed_since.is_empty() || error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
                 return Err(error);
             }
-            let moved: Vec<String> = changes.iter().map(|c| c.describe(&uuid)).collect();
-            return Ok(IpcTraceModify::Unproven(format!(
+            let moved: Vec<String> = changes.iter().map(IpcNetChange::describe).collect();
+            return Ok(Err(format!(
                 "it stored copper on another net ({}), and before that could be put back {} \
                  changed again; nothing was put back",
                 moved.join("; "),
@@ -524,11 +693,18 @@ impl KiCadIpcClient {
         let back = self
             .net_holders_in(document)
             .context("the board's copper could not be read back")?;
-        let segment = back.get(&uuid).is_some_and(|held| {
-            kiapi::board::types::Track::decode(held.message.value.as_slice())
-                .is_ok_and(|track| holds_edit(&track, original))
-        });
-        anyhow::ensure!(segment, "the segment does not read back as it was");
+        if let Some((uuid, _)) = edited {
+            anyhow::ensure!(
+                back.get(uuid)
+                    .zip(before.get(uuid))
+                    .is_some_and(|(held, had)| reads_as(&held.message, &had.message)),
+                "the edited item does not read back as it was"
+            );
+        }
+        anyhow::ensure!(
+            !created.iter().any(|id| back.contains_key(id)),
+            "a new item is still on the board"
+        );
         let astray: Vec<&str> = before
             .iter()
             .filter(|(id, had)| !back.get(*id).is_some_and(|held| held.net == had.net))
@@ -539,10 +715,7 @@ impl KiCadIpcClient {
             "these do not read back on their nets: {}",
             astray.join(", ")
         );
-        Ok(IpcTraceModify::NetChanged {
-            changes,
-            lost_teardrops,
-        })
+        Ok(Ok((changes, lost_teardrops)))
     }
 
     /// The straight track carrying `uuid` on one exact open board, as KiCad's
@@ -699,15 +872,8 @@ impl KiCadIpcClient {
             .remove(uuid))
     }
 
-    /// Add a through via on `net_name` to an exact open board, then report
-    /// the net KiCad actually stored.
-    ///
-    /// KiCad resolves the net by name on creation, but a via that lands on
-    /// copper already carrying another net can be stored on that net instead.
-    /// The create response is serialized before KiCad recomputes
-    /// connectivity, so only a fresh read-back shows it. A via on the wrong
-    /// net is a short the caller never asked for; it is deleted again and
-    /// reported rather than left on the board.
+    /// Add a through via on `net_name` to an exact open board, as
+    /// [`Self::create_copper_in`] does.
     pub fn add_via_verified_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
@@ -716,61 +882,39 @@ impl KiCadIpcClient {
         y: f64,
         drill: f64,
         pad_size: f64,
-    ) -> Result<IpcViaPlacement> {
+    ) -> Result<IpcCopperWrite<IpcVia>> {
         let net_code = self.resolve_net_code_in(document.clone(), net_name)?;
         let via = crate::builders::build_via(net_name, net_code, x, y, drill, pad_size);
-        let created = self.create_items_in_returning(
-            document.clone(),
-            vec![crate::builders::pack_any(&via, "kiapi.board.types.Via")],
-        )?;
-        let kiid = verify_after_write(
-            "CreateItems",
-            &document,
-            &format!("via at ({x}, {y}) on net '{net_name}'"),
-            created
-                .iter()
-                .find_map(|item| {
+        let item = crate::builders::pack_any(&via, "kiapi.board.types.Via");
+        let held = match self.create_copper_in(document.clone(), "Add via", vec![item])? {
+            IpcCopperWrite::Written(held) => held,
+            IpcCopperWrite::NetChanged {
+                changes,
+                lost_teardrops,
+            } => {
+                return Ok(IpcCopperWrite::NetChanged {
+                    changes,
+                    lost_teardrops,
+                });
+            }
+        };
+        let read_back = || {
+            let stored = held
+                .first()
+                .and_then(|item| {
                     decode_as::<kiapi::board::types::Via>(item, "kiapi.board.types.Via")
                 })
-                .and_then(|via| via.id)
-                .map(|id| id.value)
-                .filter(|id| !id.is_empty())
-                .context(
-                    "KiCad created the via but did not report its KIID, so the net it stored \
-                 cannot be read back",
-                ),
-        )?;
-        let readback = self.find_via_in(document.clone(), &kiid).and_then(|item| {
-            let held = item.context("readback does not list the created via")?;
-            let net = held.net.as_ref().context("readback has no via net")?;
-            if net.name == net_name {
-                anyhow::ensure!(
-                    held.position == via.position,
-                    "readback has an unexpected via position"
-                );
-            } else {
-                anyhow::ensure!(held.position.is_some(), "readback has no via position");
-            }
-            Ok(ipc_via(&held))
-        });
-        let stored = verify_after_write(
-            "CreateItems",
-            &document,
-            &format!("via '{kiid}' at ({x}, {y})"),
-            readback,
-        )?;
-        if stored.net_name == net_name {
-            return Ok(IpcViaPlacement::Placed(stored));
-        }
-        let removed = self
-            .delete_items_in(document.clone(), vec![kiid.clone()])
-            .is_ok()
-            && matches!(self.find_via_in(document, &kiid), Ok(None));
-        Ok(IpcViaPlacement::NetMismatch {
-            requested_net: net_name.to_string(),
-            stored,
-            removed,
-        })
+                .context("readback lists the created via as another item")?;
+            let uuid = ipc_via(&stored).uuid;
+            anyhow::ensure!(stored.net.is_some(), "readback of '{uuid}' has no via net");
+            anyhow::ensure!(
+                stored.position == via.position,
+                "readback of '{uuid}' has an unexpected via position"
+            );
+            Ok(IpcCopperWrite::Written(ipc_via(&stored)))
+        };
+        let target = format!("via at ({x}, {y})");
+        verify_after_write("CreateItems", &document, &target, read_back())
     }
 
     /// Delete one observed via from the requested board.
@@ -797,70 +941,73 @@ impl KiCadIpcClient {
         Ok(Some(ipc_via(&via)))
     }
 
-    /// Move one observed via to `(x, y)` on the requested board.
+    /// Move one observed via to `(x, y)` on the requested board; `None` when
+    /// it holds no such via. Returns the via as it was and as it is.
     ///
     /// Only the position changes; drill, size, layers and net are carried
-    /// over from KiCad's own message. Moving a via onto copper of another net
-    /// can make KiCad store it on that net, so the net is read back too, and
-    /// a via that changed net is moved back rather than left shorting.
+    /// over from KiCad's own message. Where the via joins copper of another
+    /// net KiCad moves one of them onto the other's net on commit; the via and
+    /// what it moved are then put back, as
+    /// [`Self::modify_trace_segment_verified`] does.
     pub fn move_via_verified(
         &self,
         requested: &Path,
         uuid: &str,
         x: f64,
         y: f64,
-    ) -> Result<IpcViaMove> {
+    ) -> Result<Option<IpcCopperWrite<(IpcVia, IpcVia)>>> {
         let document = self.find_open_board(requested)?;
         let Some(original) = self.find_via_in(document.clone(), uuid)? else {
-            return Ok(IpcViaMove::NotFound);
+            return Ok(None);
         };
         self.check_generated_vias_in(&document, &[uuid.to_string()])?;
-        let before = ipc_via(&original);
         let mut moved = original.clone();
         moved.position = Some(crate::builders::vec2(x, y));
-        self.update_items_in(
-            document.clone(),
-            vec![crate::builders::pack_any(&moved, "kiapi.board.types.Via")],
-        )?;
-        let readback = self.find_via_in(document.clone(), uuid).and_then(|via| {
-            let via = via.context("readback does not list the moved via")?;
+        let packed = crate::builders::pack_any(&moved, "kiapi.board.types.Via");
+        let mut before = std::collections::BTreeMap::new();
+        self.run_commit("Move via", |client| {
+            before = read_inside(client.net_holders_in(document.clone()))?;
+            client.update_items_in(document.clone(), vec![packed])
+        })?;
+        let readback = self.net_holders_in(document.clone()).and_then(|now| {
+            let item = &now
+                .get(uuid)
+                .context("readback does not list the moved via")?
+                .message;
+            let via = decode_as::<kiapi::board::types::Via>(item, "kiapi.board.types.Via")
+                .context("readback lists the moved via as another item")?;
             anyhow::ensure!(
                 via.position == moved.position,
                 "readback has an unexpected via position"
             );
             anyhow::ensure!(via.net.is_some(), "readback has no via net");
-            Ok(ipc_via(&via))
+            Ok((ipc_via(&via), item.clone(), now))
         });
-        let after = verify_after_write(
-            "UpdateItems",
-            &document,
-            &format!("via '{uuid}' toward ({x}, {y})"),
-            readback,
-        )?;
-        if after.net_name == before.net_name {
-            return Ok(IpcViaMove::Moved { before, after });
+        let target = format!("via '{uuid}' toward ({x}, {y})");
+        let (after, item, now) = verify_after_write("UpdateItems", &document, &target, readback)?;
+        let original = ipc_via(&original);
+        let mut changes = Vec::new();
+        if after.net_name != original.net_name {
+            changes.push(IpcNetChange {
+                uuid: uuid.to_string(),
+                kind: "via",
+                net: original.net_name.clone(),
+                stored: after.net_name.clone(),
+                written: Some(format!("via '{uuid}' at ({x}, {y})")),
+            });
         }
-        let restored = self
-            .put_back_items_in(
-                document.clone(),
-                vec![crate::builders::pack_any(
-                    &original,
-                    "kiapi.board.types.Via",
-                )],
-            )
-            .is_ok()
-            && self
-                .find_via_in(document, uuid)
-                .ok()
-                .flatten()
-                .map(|via| ipc_via(&via))
-                .as_ref()
-                == Some(&before);
-        Ok(IpcViaMove::NetChanged {
-            before,
-            moved: after,
-            restored,
-        })
+        changes.extend(renetted(&before, &now, Some(uuid)));
+        if changes.iter().all(IpcNetChange::only_gained_a_net) {
+            return Ok(Some(IpcCopperWrite::Written((original, after))));
+        }
+        self.undo_or_uncertain(
+            document,
+            "UpdateItems",
+            Wrote::Edited(uuid, &item),
+            &before,
+            changes,
+        )
+        .map(Some)
     }
 
     /// Assign `net_name` to every pad numbered `pad_number` on one placed

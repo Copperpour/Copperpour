@@ -4,7 +4,7 @@
 //! (`route_pad_to_pad_1711_ipc.README.md`), cut down to what each read asks.
 use super::*;
 use crate::tools::pcb_board::board_mock::{
-    ctx_talking_to, spawn_kicad_holding_board_with_reply_override,
+    ItemStore, ctx_talking_to, item_responder, spawn_kicad_holding_board_with_reply_override,
 };
 use copperpour_ipc::builders::{nm_to_mm, pack_any};
 use copperpour_ipc::proto::kiapi;
@@ -77,7 +77,8 @@ fn point_mm(vector: &kiapi::common::types::Vector2) -> (f64, f64) {
 }
 
 /// KiCad's recorded answer to `command`, cut down to the items and layers it
-/// asks for, as KiCad answers; `CreateItems` is recorded and accepted.
+/// asks for, as KiCad answers; `CreateItems` is recorded and left to the item
+/// store, which also holds the created tracks for the net read-back (#2154).
 fn answer(command: &prost_types::Any, sent: &Mutex<Sent>) -> Option<prost_types::Any> {
     let bytes = command.value.as_slice();
     Some(match name(command).as_str() {
@@ -143,24 +144,7 @@ fn answer(command: &prost_types::Any, sent: &Mutex<Sent>) -> Option<prost_types:
                     point_mm(track.end.as_ref().unwrap()),
                 ));
             }
-            pack_any(
-                &common_commands::CreateItemsResponse {
-                    header: None,
-                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
-                    created_items: request
-                        .items
-                        .into_iter()
-                        .map(|item| common_commands::ItemCreationResult {
-                            status: Some(common_commands::ItemStatus {
-                                code: common_commands::ItemStatusCode::IscOk as i32,
-                                error_message: String::new(),
-                            }),
-                            item: Some(item),
-                        })
-                        .collect(),
-                },
-                "kiapi.common.commands.CreateItemsResponse",
-            )
+            return None;
         }
         _ => return None,
     })
@@ -235,7 +219,12 @@ async fn route_with(
                 _ => None,
             }
         },
-        move |command| answer(command, &answering),
+        item_responder(
+            Vec::new(),
+            Arc::new(Mutex::new(ItemStore::default())),
+            |_| {},
+            move |command, _| answer(command, &answering),
+        ),
     );
     let ctx = ctx_talking_to(server.address().to_string());
     let mut args = json!({

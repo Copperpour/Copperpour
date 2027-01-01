@@ -106,6 +106,33 @@ async fn add_via_with_matching_net_at_wrong_position_is_uncertain() {
 }
 
 #[tokio::test]
+async fn an_added_via_read_back_without_a_net_field_is_uncertain() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = board_file(&dir);
+    let server = spawn_kicad_holding_items(
+        &board,
+        vec!["", "GND"],
+        Arc::new(Mutex::new(ItemStore::default())),
+        |item| {
+            let mut settled = via_of(item);
+            settled.net = None;
+            *item = copperpour_ipc::builders::pack_any(&settled, "kiapi.board.types.Via");
+        },
+        |_, _| None,
+    );
+    let result = handle_add_via(
+        &json!({ "board": board, "net_name": "", "x": 1.0, "y": 2.0 }),
+        &ctx_talking_to(server.address().to_string()),
+    )
+    .await
+    .unwrap();
+    let body = body(&result);
+    assert_eq!(body["error"]["kind"], "ipc_outcome_unknown", "{body}");
+    let reason = body["error"]["reason"].as_str().unwrap();
+    assert!(reason.contains("has no via net"), "{body}");
+}
+
+#[tokio::test]
 async fn add_via_refuses_and_removes_a_via_kicad_put_on_another_net() {
     let dir = tempfile::tempdir().unwrap();
     let board = board_file(&dir);

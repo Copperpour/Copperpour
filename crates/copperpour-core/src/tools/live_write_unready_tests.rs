@@ -65,6 +65,20 @@ fn kicad(
                     },
                     "kiapi.common.commands.GetItemsResponse",
                 ))
+            } else if command.type_url.ends_with("BeginCommit") {
+                Some(pack_any(
+                    &kiapi::common::commands::BeginCommitResponse {
+                        id: Some(kiapi::common::types::Kiid {
+                            value: "move".into(),
+                        }),
+                    },
+                    "kiapi.common.commands.BeginCommitResponse",
+                ))
+            } else if command.type_url.ends_with("EndCommit") {
+                Some(pack_any(
+                    &kiapi::common::commands::EndCommitResponse {},
+                    "kiapi.common.commands.EndCommitResponse",
+                ))
             } else if command.type_url.ends_with("UpdateItems") {
                 *counted.lock().unwrap() += 1;
                 let request =
@@ -164,11 +178,12 @@ async fn a_busy_kicad_blocks_via_writes_before_any_change_and_is_reported_after(
             1,
             ApiStatusCode::AsBusy,
         ),
-        ("move on the readback", "move_via", 2, ApiStatusCode::AsBusy),
+        // The second read is the one inside the commit (#2154).
+        ("move on the readback", "move_via", 3, ApiStatusCode::AsBusy),
         (
             "move on the readback",
             "move_via",
-            2,
+            3,
             ApiStatusCode::AsNotReady,
         ),
         // Any other answer is not a busy editor: it stays reported, which

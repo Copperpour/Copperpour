@@ -2,6 +2,7 @@
 
 use super::routing_preflight;
 use super::routing_zone_refill;
+use super::traces::{NEW_COPPER_UNDONE, written};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::handler::ToolFailureCapture;
 use crate::mcp::protocol::CallToolResult;
@@ -62,71 +63,22 @@ pub(super) async fn handle_add_via(
             return Ok(Err(refusal));
         }
         c.add_via_verified_in(document, &net_ipc, x, y, drill, pad_size)
-            .map(Ok)
+            .map(|write| written("add_via", write, NEW_COPPER_UNDONE))
     });
-    let placement = match placement {
-        Ok(placement) => placement,
+    let via = match placement {
+        Ok(via) => via,
         Err(refusal) => return Ok(refusal),
     };
-    match placement {
-        copperpour_ipc::IpcViaPlacement::Placed(via) => Ok(CallToolResult::json(&json!({
-            "uuid": via.uuid,
-            "net": via.net_name,
-            "x": via.position.x,
-            "y": via.position.y,
-            "drill": via.drill_mm,
-            "pad_size": via.pad_size_mm,
-            "source": "ipc_readback",
-            "zone_refill": routing_zone_refill()
-        }))),
-        copperpour_ipc::IpcViaPlacement::NetMismatch {
-            requested_net,
-            stored,
-            removed: true,
-        } => Ok(via_net_mismatch_result(
-            "add_via",
-            &requested_net,
-            &stored,
-            "The via was removed again; the board holds no via from this call.",
-        )),
-        copperpour_ipc::IpcViaPlacement::NetMismatch {
-            requested_net,
-            stored,
-            removed: false,
-        } => Ok(crate::tools::ipc_uncertain_result(&format!(
-            "KiCad stored the new via {} at ({}, {}) on net '{}', not the requested '{}', and \
-             removing it again could not be confirmed",
-            stored.uuid, stored.position.x, stored.position.y, stored.net_name, requested_net
-        ))),
-    }
-}
-
-/// The refusal for a via KiCad put on a net other than the one requested.
-///
-/// KiCad gives a via the net of the copper it lands on, so a mismatch means
-/// the requested position touches another net's pad or track. The board was
-/// returned to its previous state before this is reported, which is what
-/// makes `plan_blocked` (nothing applied) the honest kind.
-fn via_net_mismatch_result(
-    operation: &str,
-    requested_net: &str,
-    stored: &copperpour_ipc::IpcVia,
-    restored: &str,
-) -> CallToolResult {
-    let reason = format!(
-        "at ({}, {}) KiCad stored the via on net '{}', not '{}': the position touches copper of \
-         that net",
-        stored.position.x, stored.position.y, stored.net_name, requested_net
-    );
-    CallToolResult::error_kind(
-        ToolErrorKind::PlanBlocked {
-            operation: operation.to_string(),
-            reasons: vec![reason.clone()],
-        },
-        format!(
-            "{operation} refused: {reason}. {restored} Choose a position clear of other nets' copper."
-        ),
-    )
+    Ok(CallToolResult::json(&json!({
+        "uuid": via.uuid,
+        "net": via.net_name,
+        "x": via.position.x,
+        "y": via.position.y,
+        "drill": via.drill_mm,
+        "pad_size": via.pad_size_mm,
+        "source": "ipc_readback",
+        "zone_refill": routing_zone_refill()
+    })))
 }
 
 pub(super) async fn handle_query_vias(
@@ -278,41 +230,29 @@ pub(super) async fn handle_move_via(
             });
         }
     };
-    match outcome {
-        copperpour_ipc::IpcViaMove::NotFound => Ok(CallToolResult::error_kind(
+    let Some(write) = outcome else {
+        return Ok(CallToolResult::error_kind(
             ToolErrorKind::StaleTarget {
                 target: uuid,
                 reason: "the UUID is not an observed via on the requested board".to_string(),
             },
             "The requested UUID is not a via on the requested board. Nothing was moved.",
-        )),
-        copperpour_ipc::IpcViaMove::Moved { before, after } => Ok(CallToolResult::json(&json!({
-            "moved_uuid": after.uuid,
-            "net": after.net_name,
-            "from": { "x": before.position.x, "y": before.position.y },
-            "to": { "x": after.position.x, "y": after.position.y },
-            "source": "ipc_readback"
-        }))),
-        copperpour_ipc::IpcViaMove::NetChanged {
-            before,
-            moved,
-            restored: true,
-        } => Ok(via_net_mismatch_result(
-            "move_via",
-            &before.net_name,
-            &moved,
-            "The via was moved back to its previous position and net.",
-        )),
-        copperpour_ipc::IpcViaMove::NetChanged {
-            before,
-            moved,
-            restored: false,
-        } => Ok(crate::tools::ipc_uncertain_result(&format!(
-            "KiCad stored via {} at ({}, {}) on net '{}' instead of '{}', and moving it back \
-             could not be confirmed",
-            moved.uuid, moved.position.x, moved.position.y, moved.net_name, before.net_name
-        ))),
-    }
+        ));
+    };
+    let undone = "The via was moved back to its previous position and each other item put back on \
+         its net in a second commit (KiCad's undo history holds both). Choose a position clear \
+         of other nets' copper.";
+    let (before, after) = match written("move_via", write, undone) {
+        Ok(moved) => moved,
+        Err(refusal) => return Ok(refusal),
+    };
+    Ok(CallToolResult::json(&json!({
+        "moved_uuid": after.uuid,
+        "net": after.net_name,
+        "from": { "x": before.position.x, "y": before.position.y },
+        "to": { "x": after.position.x, "y": after.position.y },
+        "source": "ipc_readback"
+    })))
 }
 
 #[cfg(test)]

@@ -775,19 +775,17 @@ pub enum IpcPadNetOutcome {
     Uncertain { reason: String },
 }
 
-/// What `add_via` stored.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum IpcViaPlacement {
-    /// A fresh read-back shows the via on the requested net.
-    Placed(IpcVia),
-    /// KiCad stored the via on a different net from the one requested,
-    /// typically because it landed on copper that already carries a net.
-    /// The via was deleted again when `removed` is true; `stored` is what
-    /// KiCad had made of it.
-    NetMismatch {
-        requested_net: String,
-        stored: IpcVia,
-        removed: bool,
+/// What a write of tracks, arcs or vias did, read back from the board.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IpcCopperWrite<T> {
+    /// It is on the board, and every item on the net it was asked for or had.
+    Written(T),
+    /// KiCad stored these on another net on commit. The write was undone and
+    /// each other item put back on its net in a second commit.
+    NetChanged {
+        changes: Vec<IpcNetChange>,
+        /// The vias put back without their teardrop settings (#2111).
+        lost_teardrops: Vec<String>,
     },
 }
 
@@ -830,21 +828,29 @@ pub enum IpcTraceModify {
     },
 }
 
-/// An item KiCad stored on another net when it committed a trace edit.
+/// An item KiCad stored on another net when it committed a write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IpcNetChange {
     pub uuid: String,
     /// `track`, `arc` or `via`.
     pub kind: &'static str,
-    /// The net it had, or for the edited segment the net it was asked for.
+    /// The net it had, or for an item of the call's own the one it asked for.
     pub net: String,
     /// The net KiCad stored.
     pub stored: String,
+    /// The item in words when the call wrote it; `None` for other copper.
+    pub written: Option<String>,
 }
 
 impl IpcNetChange {
-    /// The change, named by its UUID, where `segment` is the edited one's.
-    pub fn describe(&self, segment: &str) -> String {
+    /// Whether other copper that had no net took one: nothing it was
+    /// connected to is lost, and a track may end on it.
+    pub(crate) fn only_gained_a_net(&self) -> bool {
+        self.written.is_none() && self.net.is_empty()
+    }
+
+    /// The change in words, with both nets.
+    pub fn describe(&self) -> String {
         let net = |name: &str| {
             if name.is_empty() {
                 "no net".to_string()
@@ -852,9 +858,9 @@ impl IpcNetChange {
                 format!("'{name}'")
             }
         };
-        if self.uuid == segment {
+        if let Some(written) = &self.written {
             format!(
-                "trace segment '{segment}': KiCad stored it on {}, not {}",
+                "{written}: KiCad stored it on {}, not {}",
                 net(&self.stored),
                 net(&self.net)
             )
@@ -868,23 +874,6 @@ impl IpcNetChange {
             )
         }
     }
-}
-
-/// What `move_via` did.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum IpcViaMove {
-    /// No via with that KIID is on the requested board. Nothing was sent.
-    NotFound,
-    /// A fresh read-back shows the via at the new position, still on its net.
-    Moved { before: IpcVia, after: IpcVia },
-    /// At the new position KiCad put the via on a different net. It was
-    /// moved back when `restored` is true; `moved` is what KiCad had made of
-    /// it.
-    NetChanged {
-        before: IpcVia,
-        moved: IpcVia,
-        restored: bool,
-    },
 }
 
 /// What `set_footprint_field` did.

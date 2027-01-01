@@ -1410,6 +1410,8 @@ KiCad 10 has no top-level net table, so this fails closed there and points at `r
 
 #### `route_trace`
 Route a trace segment between two points on a copper layer via KiCad IPC.
+Before writing, tests the track against the live board's copper as `route_pad_to_pad` does: one that would touch a pad, via, track or arc of another net is refused as `plan_blocked` with each conflict and its `copper_check`; copper with no net is not refused, and can take the track's net.
+If KiCad still stores the track, or any track, arc or via, on another net, the track is removed, the rest is put back in a second commit and the call fails with `plan_blocked` naming each; an undoing it cannot confirm gives `ipc_outcome_unknown`.
 Reports `zone_refill` guidance after success.
 Busy or not ready before the create, with no pending commit, gives `plan_blocked`.
 An unresolved commit blocks the route with `ipc_outcome_unknown`.
@@ -1420,6 +1422,7 @@ Both end pads must be on `net_name`; a pad on another net or with no net is refu
 Before writing, tests the track against the live board's copper as `apply_copper` does: if it would touch a pad, via, track or arc of another net, or a pad with no net, the L drawn vertical first is tried; if every path would, nothing is written and the call is refused as `plan_blocked`, with each conflict of the first path and its `copper_check`.
 Contact only: not clearance, holes, zones, copper graphic shapes or text, or rule areas.
 The answer names the `path` drawn and carries `copper_check`.
+If KiCad still stores the track, or any track, arc or via, on another net, it is undone as `route_trace` does.
 A check that cannot complete is `plan_blocked`.
 Reports `zone_refill` guidance after success.
 Reports `invalid_argument` for an endpoint whose footprint or pad is absent.
@@ -1429,7 +1432,8 @@ An unresolved commit can block the live write with `ipc_outcome_unknown`.
 
 #### `add_via`
 Add a through-hole via at a position and assign it to a net via IPC.
-Reads the via back and reports the net KiCad stored; a via KiCad put on another net (it landed on that net's copper) is removed again and refused with `plan_blocked`.
+Reads the via back and reports the net KiCad stored.
+If KiCad stores the via, or any track, arc or via it joins, on another net, the via is removed, the rest is put back in a second commit and the call fails with `plan_blocked` naming each; an undoing it cannot confirm gives `ipc_outcome_unknown`.
 Reports `zone_refill` guidance after success.
 Busy or not ready before placement gives `plan_blocked`.
 An unresolved commit can block the live write with `ipc_outcome_unknown`.
@@ -1457,7 +1461,7 @@ An unresolved commit can block the live write with `ipc_outcome_unknown`.
 Move one via by UUID via KiCad IPC, keeping its net, drill, size and layers.
 Busy or not ready before the move gives `plan_blocked`.
 If readback cannot verify an acknowledged move, `ipc_outcome_unknown` names the via and is captured when issue reporting is enabled.
-A via KiCad put on another net at the new position is moved back and refused with `plan_blocked`.
+If KiCad stores the via, or any track, arc or via it joins, on another net, all of it is put back in a second commit and the call fails with `plan_blocked` naming each; a put-back it cannot confirm gives `ipc_outcome_unknown`.
 Before KiCad 10.0.7, a via whose teardrop settings differ from KiCad's defaults refuses the call with `plan_blocked`, since KiCad's API would reset them.
 An unresolved commit can block the move before transmission (`ipc_outcome_unknown`, no new report).
 
@@ -1485,6 +1489,7 @@ An unresolved commit can block the live write with `ipc_outcome_unknown`.
 
 #### `route_differential_pair`
 Route a differential pair (two parallel traces with a specified gap).
+Refuses contact with copper of another net, and undoes a net change by KiCad, as `route_trace` does.
 Reports `zone_refill` guidance after success.
 Returns `editor_unavailable` if the IPC endpoint cannot serve open PCB documents.
 An unresolved commit blocks the route with `ipc_outcome_unknown`.
@@ -1917,6 +1922,7 @@ Place the footprints of every other placement of a sheet as they are placed on o
 Each entry of the reply's `placements` names the footprint it was matched to, `counterpart_reference`, and its target's anchor, `target_reference`.
 Refuses (`plan_blocked`), moving nothing, a placement whose footprints differ in number, library footprint, pad count or side.
 Unless `copy_routing` is false, copies the reference's tracks, arcs and vias inside the area KiCad's Generate Placement Rule Areas would draw around it onto each target, on the nets the matched pads give them there, replacing the routing inside the target's area; refuses a net that does not become one net there, or a net local to the reference that does not become one local to the target.
+On a live board a copy that would touch copper of another net that stays is refused (`plan_blocked`) unless `allow_copper_conflicts`; the refusal lists it in top-level `copper_check`, a dry run or an apply in `routing.copper_check`.
 Writes through `set_component_placements`' copper check and one live KiCad update, or one revision-aware closed-board write.
 A missing or unreadable inventory or an outline missing a centred pad blocks even a live preview; the outline test cannot detect stale outlines for off-centre pads.
 With no pending commit, a busy or not-ready live editor before the write gives `plan_blocked`, and so does KiCad refusing the update once it confirms dropping the commit, with nothing applied; an unconfirmed drop gives `ipc_outcome_unknown`.
@@ -1944,6 +1950,7 @@ Refused (`conflict`) while KiCad has the board open.
 #### `plan_bga_fanout`
 Plan a BGA fanout with the pitch detected from the pad grid: dogbone or inline vias for inner pads, stub traces, conservative via sizes.
 Apply uses a KiCad undo commit over live IPC and returns structured IPC errors with recovery guidance.
+If KiCad stores any of it, or any other track, arc or via, on another net, the whole fanout is removed, the rest is put back in a second commit and the call fails with `plan_blocked` naming each; an undoing it cannot confirm gives `ipc_outcome_unknown`, and the fanout can still be on the board.
 An unresolved commit can block the live write with `ipc_outcome_unknown`.
 
 #### `auto_place_from_schematic`

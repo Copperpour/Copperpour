@@ -173,6 +173,22 @@ fn kicad_holding(board: &Path, kicad: Kicad, held: Arc<Mutex<Board>>) -> MockIpc
                 },
                 "kiapi.board.commands.BoardEnabledLayersResponse",
             ),
+            // The board holds tracks and nothing else.
+            "GetItems" => {
+                let asked = cmd::GetItems::decode(bytes).unwrap();
+                let trace = kiapi::common::types::KiCadObjectType::KotPcbTrace as i32;
+                let tracks = held.tracks.iter().filter(|_| asked.types.contains(&trace));
+                pack_any(
+                    &cmd::GetItemsResponse {
+                        header: None,
+                        status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                        items: tracks
+                            .map(|track| pack_any(track, "kiapi.board.types.Track"))
+                            .collect(),
+                    },
+                    "kiapi.common.commands.GetItemsResponse",
+                )
+            }
             "BeginCommit" => {
                 held.sent.push(name.to_string());
                 held.staged = Some(Vec::new());
@@ -446,11 +462,13 @@ async fn a_still_busy_drop_blocks_both_a_single_trace_and_another_pair() {
         assert_eq!(response["recovery"]["mutation_outcome"], "unknown");
         assert_eq!(response["recovery"]["retry_safe"], false);
     }
+    // Each later call tries the drop again before it begins its own commit.
     assert_eq!(
         scene.sent(),
         [
             "BeginCommit",
             "CreateItems 2",
+            "EndCommit CMA_DROP",
             "EndCommit CMA_DROP",
             "EndCommit CMA_DROP"
         ]

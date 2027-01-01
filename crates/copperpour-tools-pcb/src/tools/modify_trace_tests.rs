@@ -620,15 +620,6 @@ fn unreadable_arc() -> prost_types::Any {
     }
 }
 
-/// A track as the double reads it back: KiCad 10.0.6 names its net without
-/// the code.
-fn as_read(mut track: Track) -> Track {
-    if let Some(net) = track.net.as_mut() {
-        net.code = None;
-    }
-    track
-}
-
 /// The issue's case: lengthened onto a VCC pad, the segment joins a run that
 /// reaches no GND pad, and KiCad stores the segment and the run on VCC. Both
 /// are put back in a second commit and the edit is refused.
@@ -668,7 +659,7 @@ async fn a_run_kicad_moved_to_another_net_is_put_back_and_refused() {
     };
     assert_eq!(scene.writes(), ([commit(), commit()].concat(), 0, 2, 0));
     let segment = Track::decode(scene.item(TRACK).value.as_slice()).unwrap();
-    assert_eq!(segment, as_read(original_track()), "the segment is back");
+    assert_eq!(segment, original_track(), "the segment is back");
     let run = Track::decode(scene.item(RUN).value.as_slice()).unwrap();
     assert_eq!(run, run_track(), "the run is back on GND");
 }
@@ -696,7 +687,7 @@ async fn other_copper_kicad_moved_to_the_segments_net_is_put_back_and_refused() 
     );
     assert_eq!(scene.writes().2, 2, "the edit and the restore");
     let segment = Track::decode(scene.item(TRACK).value.as_slice()).unwrap();
-    assert_eq!(segment, as_read(original_track()), "the segment is back");
+    assert_eq!(segment, original_track(), "the segment is back");
     let via = kiapi::board::types::Via::decode(scene.item(VIA).value.as_slice()).unwrap();
     assert_eq!(via, vcc_via(), "the via is back on VCC");
 }
@@ -754,11 +745,7 @@ async fn a_segment_kicad_stored_on_another_net_than_asked_is_put_back_and_refuse
         )])
     );
     assert_eq!(scene.writes().2, 2, "the edit and the restore");
-    assert_eq!(
-        scene.track(),
-        as_read(original_track()),
-        "the segment is back"
-    );
+    assert_eq!(scene.track(), original_track(), "the segment is back");
 }
 
 /// The restore is not confirmed when KiCad refuses it, when its commit's
@@ -866,7 +853,7 @@ async fn copper_changed_before_the_put_back_is_not_put_back() {
         }
     };
     let changed_run = format!("track '{RUN}'");
-    let changed_segment = format!("trace segment '{TRACK}'");
+    let changed_segment = format!("track '{TRACK}'");
     let cases: [(&str, Update, Settle, &str); 3] = [
         (
             "the run is back on GND",

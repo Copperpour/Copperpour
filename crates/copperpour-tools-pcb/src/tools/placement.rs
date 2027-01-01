@@ -69,6 +69,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source::{self, BoardRead, BoardSource};
 use crate::tools::opt_string;
+use crate::tools::pcb_routing;
 use crate::tools::{ToolContext, ToolDef, get_path, invalid_arg, opt_positive_f64, opt_str_list};
 #[cfg(test)]
 use copperpour_sexp::board::board_outline_bbox;
@@ -199,7 +200,10 @@ pub fn tools() -> Vec<ToolDef> {
          (dogbone: diagonal offset by quadrant; inline: a full pitch outward) and a stub \
          trace. The pitch is DETECTED from the pad grid and reported, never assumed. \
          'apply' executes the whole plan as one KiCad undo commit over live IPC and \
-         requires the board open in KiCad; the default returns the plan for review.",
+         requires the board open in KiCad; if KiCad then stores any of it, or other copper, on \
+         another net, all of it is undone and the call fails with plan_blocked, or \
+         ipc_outcome_unknown when that is not confirmed: inspect the board before retrying. The \
+         default returns the plan for review.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1470,8 +1474,9 @@ async fn handle_bga_fanout(
             )
         })
         .collect();
-    let created = match super::with_bound_board_ipc_classified(ctx, &board, move |c, _| {
+    let created = match super::with_bound_board_ipc_classified(ctx, &board, move |c, document| {
         c.apply_fanout(
+            document,
             &net_stubs,
             &via_list,
             "F.Cu",
@@ -1488,9 +1493,14 @@ async fn handle_bga_fanout(
         }
         Err(failure) => return Ok(super::ipc_failure_result(failure)),
     };
+    let created =
+        match pcb_routing::written("plan_bga_fanout", created, pcb_routing::NEW_COPPER_UNDONE) {
+            Ok(created) => created,
+            Err(refusal) => return Ok(refusal),
+        };
     let mut response = plan;
     response["applied"] = json!(true);
-    response["items_created"] = json!(created);
+    response["items_created"] = json!(created.len());
     Ok(CallToolResult::json(&response))
 }
 
@@ -5590,6 +5600,65 @@ mod tests {
         assert_eq!(std::fs::read(&board).unwrap(), before);
     }
 
+    /// KiCad stores a via of another net on the fanout's: the whole fanout is
+    /// removed, the via put back and the call refused (#2154).
+    #[tokio::test]
+    async fn bga_fanout_apply_puts_back_copper_kicad_moved_to_another_net() {
+        use crate::tools::pcb_board::board_mock::{
+            ItemStore, ctx_talking_to, spawn_kicad_holding_items,
+        };
+        use copperpour_ipc::builders::{build_via, net, pack_any};
+        use std::sync::{Arc, Mutex};
+
+        let dir = tempfile::tempdir().unwrap();
+        let board = fixture_copy(&dir);
+        let other = |name: &str| {
+            let mut via = build_via(name, 0, 5.0, 5.0, 0.3, 0.6);
+            via.net = Some(net(name, 0));
+            via.id = Some(copperpour_ipc::proto::kiapi::common::types::Kiid {
+                value: "other-via".into(),
+            });
+            pack_any(&via, "kiapi.board.types.Via")
+        };
+        let store = Arc::new(Mutex::new(ItemStore {
+            items: vec![other("GND")],
+            ..Default::default()
+        }));
+        let server = spawn_kicad_holding_items(
+            &board,
+            vec!["", "GND"],
+            store.clone(),
+            |_| {},
+            move |command, store| {
+                if command.type_url.ends_with("EndCommit") && store.deletes == 0 {
+                    store.items[0] = other("BGA_A1");
+                }
+                None
+            },
+        );
+        let result = handle_bga_fanout(
+            &json!({"board": board, "reference": "U2", "apply": true}),
+            &ctx_talking_to(server.address().to_string()),
+        )
+        .await
+        .unwrap();
+        let body = text_of(&result).await;
+        assert!(result.is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(
+            body["error"]["reasons"],
+            json!(["via 'other-via': KiCad moved it from 'GND' to 'BGA_A1'"])
+        );
+        let store = store.lock().unwrap();
+        assert_eq!((store.creates, store.deletes, store.items.len()), (1, 1, 1));
+        let held = &store.items[0];
+        let held = <copperpour_ipc::proto::kiapi::board::types::Via as prost::Message>::decode(
+            held.value.as_slice(),
+        )
+        .unwrap();
+        assert_eq!(held.net.unwrap().name, "GND");
+    }
+
     #[tokio::test]
     async fn bga_fanout_apply_reports_an_unconfirmed_publish() {
         use crate::tools::pcb_board::board_mock::{board_document, ctx_talking_to};
@@ -5626,6 +5695,13 @@ mod tests {
                             }),
                         },
                         "kiapi.common.commands.BeginCommitResponse",
+                    ),
+                    "GetItems" => pack_any(
+                        &cmd::GetItemsResponse {
+                            status: types::ItemRequestStatus::IrsOk as i32,
+                            ..Default::default()
+                        },
+                        "kiapi.common.commands.GetItemsResponse",
                     ),
                     "CreateItems" => {
                         let create = cmd::CreateItems::decode(bytes).unwrap();
@@ -5684,7 +5760,7 @@ mod tests {
             [
                 "GetOpenDocuments",
                 "BeginCommit",
-                "GetOpenDocuments",
+                "GetItems",
                 "CreateItems",
                 "EndCommit"
             ]
