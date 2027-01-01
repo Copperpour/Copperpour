@@ -1648,6 +1648,9 @@ async fn c2_pad_metadata_back_side_repair_mirrors_pad_and_preserves_offset() {
         .await;
         assert!(!dry_err, "{dry_out}");
         assert_eq!(dry_out["status"], "ready", "{dry_out}");
+        // The library's pad replaces the board's, teardrop settings and all.
+        let named = dry_out["not_carried"].to_string();
+        assert!(named.contains("teardrop settings of pad(s)"), "{dry_out}");
         {
             let mock = state.lock().unwrap();
             assert_eq!(mock.items, vec![before]);
@@ -3563,7 +3566,8 @@ async fn spawn_repair_mock(
             return ok_response(Some(pack_any(
                 &commands::SavedDocumentResponse {
                     document: req.document,
-                    contents: "(kicad_pcb (version 20260206) (generator \"pcbnew\"))\n".to_string(),
+                    contents: "(kicad_pcb (footprint \"Test:Q\" (uuid \"fp-q\") (pad \"1\" (teardrops))))\n"
+                        .to_string(),
                 },
                 "kiapi.common.commands.SavedDocumentResponse",
             )));

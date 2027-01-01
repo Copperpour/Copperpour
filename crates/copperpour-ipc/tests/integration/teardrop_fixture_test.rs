@@ -10,7 +10,7 @@ use prost::Message;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use crate::mock_kicad::{reply_with, spawn_mock};
+use crate::mock_kicad::{self, reply_with, spawn_mock};
 
 use crate::teardrop_common::{file_items, settings_in_file};
 
@@ -140,10 +140,41 @@ fn kicad_saving(
     use kiapi::common::commands;
     let updates = Arc::new(Mutex::new(0));
     let count = updates.clone();
+    let unclear = std::sync::atomic::AtomicBool::new(false);
     let server = spawn_mock(move |request| {
         let command = request.message.expect("a command");
         if command.type_url.ends_with("SaveDocumentToString") {
             return Some(saved.clone());
+        }
+        // KiCad stops answering clearly from a via named "unclear" on.
+        let named = command.value.windows(7).any(|bytes| bytes == b"unclear");
+        if unclear.fetch_or(named, std::sync::atomic::Ordering::SeqCst) || named {
+            let drops = command.type_url.ends_with("EndCommit");
+            return Some(if drops {
+                mock_kicad::ok_response()
+            } else {
+                kiapi::common::ApiResponse::default()
+            });
+        }
+        if command.value.windows(7).any(|bytes| bytes == b"refused") {
+            let mut refusal = mock_kicad::ok_response();
+            refusal.status.as_mut().unwrap().status =
+                kiapi::common::ApiStatusCode::AsBadRequest as i32;
+            return Some(refusal);
+        }
+        if command.type_url.ends_with("BeginCommit") {
+            return Some(reply_with(builders::pack_any(
+                &commands::BeginCommitResponse {
+                    id: Some(kiapi::common::types::Kiid { value: "c".into() }),
+                },
+                "kiapi.common.commands.BeginCommitResponse",
+            )));
+        }
+        if command.type_url.ends_with("EndCommit") {
+            return Some(reply_with(builders::pack_any(
+                &commands::EndCommitResponse {},
+                "kiapi.common.commands.EndCommitResponse",
+            )));
         }
         assert!(command.type_url.ends_with("UpdateItems"));
         *count.lock().unwrap() += 1;
@@ -245,6 +276,130 @@ fn an_update_that_would_erase_a_vias_teardrop_settings_is_not_sent() {
         .unwrap();
     assert_eq!(lost, [id]);
     assert_eq!(*updates.lock().unwrap(), 1);
+}
+
+/// KiCad before 10.0.7 sends neither a via's free flag nor a pad's teardrop
+/// settings, so an update resets both. It goes through, and the client names
+/// what the board text shows was there (#2149).
+#[test]
+fn an_update_names_the_settings_an_older_kicad_resets() {
+    use kiapi::board::types as board;
+    let kiid = |value: &str| {
+        Some(kiapi::common::types::Kiid {
+            value: value.to_string(),
+        })
+    };
+    let r1 = |teardrop| {
+        let pad = board::Pad {
+            number: "2".to_string(),
+            teardrop,
+            ..Default::default()
+        };
+        let mut footprint = board::FootprintInstance {
+            id: kiid("11111111-1111-4111-8111-111111111111"),
+            definition: Some(board::Footprint {
+                items: vec![builders::pack_any(&pad, "kiapi.board.types.Pad")],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        footprint.reference_field = Some(board::Field {
+            text: Some(board::BoardText {
+                text: Some(kiapi::common::types::Text {
+                    text: "R1".to_string(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
+    };
+    let via = |id: &str, teardrop| {
+        let via = board::Via {
+            id: kiid(id),
+            teardrop,
+            ..Default::default()
+        };
+        builders::pack_any(&via, "kiapi.board.types.Via")
+    };
+    let text = format!(
+        "{}\t(via (free yes) (uuid \"free\"))\n\t(via (uuid \"other\"))\n)\n",
+        BOARD.trim_end().strip_suffix(')').unwrap()
+    );
+    let saved = |contents: &str| {
+        reply_with(builders::pack_any(
+            &kiapi::common::commands::SavedDocumentResponse {
+                document: Some(document()),
+                contents: contents.to_string(),
+            },
+            "kiapi.common.commands.SavedDocumentResponse",
+        ))
+    };
+    let notes = |saved, items: Vec<prost_types::Any>, dropped: bool| {
+        let (server, updates) = kicad_saving(saved);
+        let client = KiCadIpcClient::new(&server.url);
+        for item in items {
+            let update = |client: &KiCadIpcClient| {
+                client.update_items_in(document(), vec![item])?;
+                anyhow::ensure!(!dropped, "the tool drops its commit");
+                Ok(())
+            };
+            assert_eq!(client.run_commit("edit", update).is_err(), dropped);
+        }
+        assert_ne!(*updates.lock().unwrap(), 0, "the update is sent");
+        client.take_settings_reset().notes()
+    };
+
+    let named = notes(
+        saved(&text),
+        vec![via("free", None), via("other", None), r1(None)],
+        false,
+    );
+    assert_eq!(named.len(), 2, "{named:?}");
+    assert!(named[0].starts_with("the free setting of via(s) free: "));
+    assert!(named[1].starts_with("the teardrop settings of pad(s) R1 (2): "));
+    // KiCad kept nothing of a dropped commit, so nothing was reset.
+    assert!(notes(saved(&text), vec![via("free", None)], true).is_empty());
+    // KiCad 10.0.7 and later send the settings and take them back.
+    let settings = Some(board::PadTeardropSettings::default());
+    let newer = vec![via("free", settings), r1(settings)];
+    assert!(notes(saved(&text), newer, false).is_empty());
+    let unread = notes(saved("(kicad_sch)"), vec![r1(None)], false);
+    assert_eq!(unread.len(), 1, "{unread:?}");
+    assert!(unread[0].contains("of R1 could not be checked"));
+    let (server, _) = kicad_saving(saved("(kicad_sch)"));
+    let client = KiCadIpcClient::new(&server.url);
+    client.note_settings_reset_in(&document(), &[via("free", None)]);
+    let unread = client.take_settings_reset().notes().concat();
+    assert!(unread.contains("of via free could not be checked"));
+    // Outside a commit nothing is dropped, so a refused update is not noted.
+    let text = text.replace(
+        "\"other\"))",
+        "\"other\"))\n\t(via (free yes) (uuid \"refused\"))\n\t(via (free yes) (uuid \"unclear\"))",
+    );
+    let (server, _) = kicad_saving(saved(&text));
+    let client = KiCadIpcClient::new(&server.url);
+    let refused = client.update_items_in(document(), vec![via("refused", None)]);
+    assert!(refused.is_err());
+    assert!(client.take_settings_reset().notes().is_empty());
+    // Until KiCad confirms the drop, what a commit reset may stand, a failed
+    // batch too: this KiCad answers for one item of two.
+    let update = |client: &KiCadIpcClient| -> anyhow::Result<()> {
+        let batch = vec![via("free", None), via("other", None)];
+        let sent = client.update_items_in(document(), batch);
+        let lost = client.update_items_in(document(), vec![via("unclear", None)]);
+        anyhow::bail!("the tool drops its commit: {sent:?} {lost:?}")
+    };
+    assert!(client.run_commit("edit", update).is_err());
+    let named = client.take_settings_reset().notes().concat();
+    assert!(named.contains("via(s) free, unclear: "), "{named}");
+    // A lone update may stand too when its answer is lost.
+    let (server, _) = kicad_saving(saved(&text));
+    let client = KiCadIpcClient::new(&server.url);
+    let lost = client.update_items_in(document(), vec![via("unclear", None)]);
+    assert!(lost.is_err());
+    assert_eq!(client.take_settings_reset().notes().len(), 1);
 }
 
 /// The fixture board is KiCad's own output, as the README says.

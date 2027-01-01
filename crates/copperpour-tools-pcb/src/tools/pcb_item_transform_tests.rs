@@ -2945,7 +2945,7 @@ fn kicad10_post_rotation_reordered_fixture_has_no_board_text_diff() {
     );
 
     let moved: BTreeSet<String> = [D1.to_string()].into_iter().collect();
-    let (ids, paths) = board_text_changes(before, after, &moved).unwrap();
+    let (ids, paths) = board_text_changes(before, after, &moved, false).unwrap();
     assert!(ids.is_empty(), "unexpected changed ids: {ids:?}");
     assert!(paths.is_empty(), "unexpected diff paths: {paths:?}");
 }
@@ -2968,7 +2968,7 @@ fn a_moved_rule_area_differs_only_by_what_it_uses() {
         "../../../copperpour-core/tests/fixtures/rule_area_settings_kicad11/after_transform_45.kicad_pcb"
     );
     let moved: BTreeSet<String> = [Y1, Y2, BOARD_AREA].map(str::to_string).into();
-    let (ids, paths) = board_text_changes(before, after, &moved).unwrap();
+    let (ids, paths) = board_text_changes(before, after, &moved, false).unwrap();
     assert_eq!(ids, [Y2]);
     assert_eq!(
         paths,
@@ -2979,7 +2979,7 @@ fn a_moved_rule_area_differs_only_by_what_it_uses() {
 
     // KiCad had no reason to touch an item that was not moved.
     let unmoved: BTreeSet<String> = [Y1, Y2].map(str::to_string).into();
-    let (_, paths) = board_text_changes(before, after, &unmoved).unwrap();
+    let (_, paths) = board_text_changes(before, after, &unmoved, false).unwrap();
     let thickness = format!("kicad_pcb/zone[{BOARD_AREA}]/min_thickness: value changed");
     assert!(paths.contains(&thickness), "{paths:?}");
 }
@@ -3057,7 +3057,7 @@ fn shape_heads_as_pairs_duplicate_child_uuids_in_order() {
     );
     let board = base.replacen(&anchor, &dup_poly, 1);
     let moved: BTreeSet<String> = [D1.to_string()].into_iter().collect();
-    let (ids, paths) = board_text_changes(&board, &board, &moved).unwrap();
+    let (ids, paths) = board_text_changes(&board, &board, &moved, false).unwrap();
     assert!(ids.is_empty(), "unexpected changed ids: {ids:?}");
     assert!(paths.is_empty(), "unexpected diff paths: {paths:?}");
 }
@@ -3080,7 +3080,7 @@ fn board_text_changes_caps_paths_across_blocks_while_keeping_all_changed_ids() {
     // Mutate all 5 F.Fab fp_lines in both D1 and D2 (10 differing paths total).
     let after = before.replace("(layer \"F.Fab\")", "(layer \"B.Fab\")");
 
-    let (ids, paths) = board_text_changes(&before, &after, &BTreeSet::new()).unwrap();
+    let (ids, paths) = board_text_changes(&before, &after, &BTreeSet::new(), false).unwrap();
     assert_eq!(ids, vec![D1.to_string(), D2.to_string()]);
     // Promised path cap (not imported from production code).
     assert_eq!(paths.len(), 8, "paths should be capped at 8: {paths:?}");
@@ -3106,7 +3106,7 @@ fn shape_heads_as_pairs_non_uuid_children_in_order() {
     );
     assert_ne!(before, after);
     let moved: BTreeSet<String> = [D1.to_string()].into_iter().collect();
-    let (ids, paths) = board_text_changes(&before, &after, &moved).unwrap();
+    let (ids, paths) = board_text_changes(&before, &after, &moved, false).unwrap();
     assert!(ids.is_empty(), "unexpected changed ids: {ids:?}");
     assert!(paths.is_empty(), "unexpected diff paths: {paths:?}");
 }
@@ -3125,7 +3125,7 @@ fn non_uuid_child_count_change_reports_changed_shape() {
     assert!(base.contains(attr_line));
 
     let gained = base.replacen(attr_line, "\t\t(locked yes)\n\t\t(attr smd)\n", 1);
-    let (ids, paths) = board_text_changes(base, &gained, &BTreeSet::new()).unwrap();
+    let (ids, paths) = board_text_changes(base, &gained, &BTreeSet::new(), false).unwrap();
     assert_eq!(ids, vec![D1.to_string()]);
     assert_eq!(
         paths,
@@ -3133,7 +3133,7 @@ fn non_uuid_child_count_change_reports_changed_shape() {
     );
 
     let lost = base.replacen(attr_line, "", 1);
-    let (ids, paths) = board_text_changes(base, &lost, &BTreeSet::new()).unwrap();
+    let (ids, paths) = board_text_changes(base, &lost, &BTreeSet::new(), false).unwrap();
     assert_eq!(ids, vec![D1.to_string()]);
     assert_eq!(
         paths,
@@ -4007,6 +4007,56 @@ async fn moving_a_via_whose_teardrop_settings_would_be_erased_is_refused() {
         .await;
     assert!(!error, "{result}");
     assert_eq!(scene.state.lock().unwrap().count("BeginCommit"), 0);
+}
+
+/// Where KiCad carries a via's free flag or a pad's teardrop settings, losing
+/// them is a change like any other.
+#[test]
+fn a_lost_setting_is_left_out_only_where_kicad_resets_it() {
+    let board = "(kicad_pcb (via (free yes) (uuid \"v\")) \
+                 (footprint (uuid \"f\") (pad \"1\" (teardrops (enabled yes)))))";
+    for (id, setting) in [("v", "(free yes)"), ("f", "(teardrops (enabled yes))")] {
+        let after = board.replace(setting, "");
+        let moved = BTreeSet::from([id.to_string()]);
+        let changed = |reset| board_text_changes(board, &after, &moved, reset).unwrap();
+        assert_eq!(changed(false).0, [id]);
+        assert!(changed(true).0.is_empty());
+    }
+}
+
+/// KiCad before 10.0.7 cannot keep a moved via free. That alone is no
+/// uncertain outcome; the dry run and the apply name it (#2149).
+#[tokio::test]
+async fn a_free_via_this_kicad_resets_is_moved_and_named() {
+    let args = json!({"uuids": [LONE_VIA], "offset": {"x": 1, "y": 0}});
+    for unrelated in [false, true] {
+        let mut state = with_teardrops_on_the_lone_via();
+        let teardrops = "(teardrops\n\t\t\t(enabled yes)\n\t\t)";
+        state.change_text(LONE_VIA, teardrops, "(free yes)");
+        state.faults.text_changes = vec![(LONE_VIA, "(free yes)\n\t\t", "")];
+        if unrelated {
+            state
+                .faults
+                .text_changes
+                .push((TIED_VIA, "(uuid", "(free yes) (uuid"));
+        }
+        let scene = Scene::new(state).await;
+        let nothing = json!({"uuids": [LONE_VIA], "offset": {"x": 0, "y": 0}});
+        let (_, planned) = scene.call(nothing).await;
+        assert!(planned.get("not_carried").is_none(), "{planned}");
+        let (error, planned) = scene.call(args.clone()).await;
+        assert!(!error, "{planned}");
+        let (error, applied) = scene.apply(args.clone()).await;
+        // The flag of a via that was not moved is not ours to reset.
+        assert_eq!(error, unrelated, "{applied}");
+        for body in [planned, applied] {
+            let named = body["not_carried"][0].as_str().unwrap_or_default();
+            assert!(
+                named.contains("free setting") && named.contains(LONE_VIA),
+                "{body}"
+            );
+        }
+    }
 }
 
 /// A via KiCad moved to another net still goes back on it, and the answer

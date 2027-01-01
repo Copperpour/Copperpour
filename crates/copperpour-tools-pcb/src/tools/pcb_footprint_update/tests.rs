@@ -730,7 +730,9 @@ pub(super) fn spawn_planner_mock_with_readback(
                 let instance =
                     kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).ok()?;
                 let uuid = instance.id?.value;
-                Some(format!("(footprint \"Mock:Part\" (uuid \"{uuid}\"))"))
+                Some(format!(
+                    "(footprint \"Mock:Part\" (uuid \"{uuid}\") (pad \"1\" (teardrops)))"
+                ))
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -1111,6 +1113,11 @@ pub(super) async fn served_reset(
     });
     let plan = result_json(&served_call(&handler, arguments.clone()).await);
     assert_eq!(plan["status"], "ready", "{plan}");
+    // The pad from the library has no teardrop settings, the board's has.
+    assert!(
+        plan["not_carried"].to_string().contains("SW1 (1)"),
+        "{plan}"
+    );
     let change = &plan["changes"][0];
     assert!(
         change["changed_domains"]
@@ -1125,6 +1132,9 @@ pub(super) async fn served_reset(
     );
     let mut apply = arguments;
     apply["dry_run"] = serde_json::json!(false);
+    apply["expected_plan_revision"] = serde_json::json!("stale");
+    let stale = result_json(&served_call(&handler, apply.clone()).await);
+    assert!(stale.get("not_carried").is_none(), "{stale}");
     apply["expected_plan_revision"] = plan["plan_revision"].clone();
     (served_call(&handler, apply).await, mock)
 }

@@ -167,6 +167,32 @@ impl ToolFailureCapture {
 
 tokio::task_local! {
     static TOOL_FAILURE_CAPTURE: std::cell::Cell<ToolFailureCapture>;
+    static SETTINGS_RESET: std::cell::RefCell<copperpour_ipc::client::ResetSettings>;
+}
+
+/// Name what KiCad reset in the served reply's `not_carried`. Called on the
+/// serving task, not its blocking worker.
+pub(crate) fn note_settings_reset(reset: copperpour_ipc::client::ResetSettings) {
+    let _ = SETTINGS_RESET.try_with(|noted| noted.borrow_mut().merge(reset));
+}
+
+fn attach_not_carried(result: &mut CallToolResult, notes: Vec<String>) {
+    if notes.is_empty() {
+        return;
+    }
+    for content in &mut result.content {
+        if let ToolContent::Text { text } = content
+            && let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(text)
+            && let Value::Array(listed) = map.entry("not_carried").or_insert(json!([]))
+        {
+            listed.extend(notes.into_iter().map(Value::String));
+            *text = Value::Object(map).to_string();
+            return;
+        }
+    }
+    result.content.push(ToolContent::Text {
+        text: format!("not_carried: {}", notes.join("; ")),
+    });
 }
 
 #[doc(hidden)]
@@ -681,6 +707,14 @@ impl McpHandler {
         );
 
         let dispatch = self.dispatch_tool_in(era, &params.name, &args);
+        let dispatch = SETTINGS_RESET.scope(Default::default(), async {
+            let mut outcome = dispatch.await;
+            attach_not_carried(
+                &mut outcome.0,
+                SETTINGS_RESET.with(std::cell::RefCell::take).notes(),
+            );
+            outcome
+        });
         let ((mut result, status, error_kind), capture) = TOOL_FAILURE_CAPTURE
             .scope(std::cell::Cell::default(), async {
                 let result = dispatch.await;
@@ -1340,6 +1374,26 @@ mod kernel_tests {
 
     #[derive(Default)]
     struct CounterExt(AtomicUsize);
+
+    #[test]
+    fn reset_settings_are_added_to_not_carried() {
+        let attached = |mut reply: CallToolResult, notes: &[&str]| {
+            attach_not_carried(&mut reply, notes.iter().map(|n| n.to_string()).collect());
+            let text = |content: &ToolContent| match content {
+                ToolContent::Text { text } => text.clone(),
+                other => panic!("not text: {other:?}"),
+            };
+            reply.content.iter().map(text).collect::<Vec<_>>()
+        };
+        let own = CallToolResult::json(&json!({"not_carried": ["own"]}));
+        assert_eq!(
+            attached(own, &["new"]),
+            [r#"{"not_carried":["own","new"]}"#]
+        );
+        assert_eq!(attached(CallToolResult::json(&json!({})), &[]), ["{}"]);
+        let plain = attached(CallToolResult::error("no JSON"), &["new"]);
+        assert_eq!(plain, ["no JSON", "not_carried: new"]);
+    }
 
     fn sample_tools() -> Vec<ToolDef> {
         vec![

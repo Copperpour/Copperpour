@@ -1425,6 +1425,39 @@ async fn a_replacement_needs_no_pad_for_a_pin_kicad_left_unconnected() {
     assert_eq!(applied["status"], "applied", "{applied:#}");
 }
 
+/// A replacement takes its pads from the library, so it resets their teardrop
+/// settings on KiCad 10.0.7 and later too (#2149).
+#[tokio::test]
+async fn a_replacement_names_the_pad_teardrop_settings_it_resets() {
+    use copperpour_ipc::builders::{any_is, pack_any};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad, PadTeardropSettings};
+    let mut held = holding_r1();
+    let mut r1 = FootprintInstance::decode(held.footprints[0].value.as_slice()).unwrap();
+    for child in &mut r1.definition.as_mut().unwrap().items {
+        if any_is(child, "kiapi.board.types.Pad") {
+            let mut pad = Pad::decode(child.value.as_slice()).unwrap();
+            pad.teardrop = Some(PadTeardropSettings::default());
+            *child = pack_any(&pad, "kiapi.board.types.Pad");
+        }
+    }
+    held.footprints[0] = pack_any(&r1, "kiapi.board.types.FootprintInstance");
+    let served = ServedSync::holding(held).await;
+    served.hold_board_text(&format!(
+        "(kicad_pcb (footprint (uuid \"{}\") (pad \"1\" smd rect (teardrops (enabled yes)))))",
+        r1.id.unwrap().value
+    ));
+    let netlist = r1_netlist_with("10k", STOCK_0603, "", R1_PIN_3_NO_CONNECT);
+
+    let plan = served.dry_run(&netlist).await;
+    let applied = served.apply(&netlist).await;
+
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    for body in [plan, applied] {
+        let named = body["not_carried"].to_string();
+        assert!(named.contains("pad(s) R1 (1):"), "{body:#}");
+    }
+}
+
 /// #789 through the served boundary. A stock 0603 capacitor the board
 /// lacks is added, and what `CreateItems` receives carries the library's
 /// `(attr smd)`, its description and tags, and its 3D model. Before, the

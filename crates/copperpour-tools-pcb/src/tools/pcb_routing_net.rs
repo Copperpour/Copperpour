@@ -297,6 +297,7 @@ fn apply(
     };
 
     if request.dry {
+        client.note_settings_reset_in(document, &updates);
         return Ok(CallToolResult::json(&build_summary(
             true, "ipc_plan", &after,
         )));

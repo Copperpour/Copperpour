@@ -484,7 +484,24 @@ pub(crate) fn check_then_apply_ignoring<T>(
     )? {
         return Ok(Checked::Refused(refused));
     }
-    let check = check_live(client, document, requests, ignored, options.locks)?;
+    let check = check_live(client, document.clone(), requests, ignored, options.locks)?;
+    if options.dry_run {
+        // The first footprint of each reference, which is the one that moves.
+        let mut wanted: HashSet<&str> = references.iter().copied().collect();
+        let mut moved = client.get_items_in(document.clone(), Kot::KotPcbFootprint)?;
+        let mut unreadable = Ok(());
+        moved.retain(|item| {
+            match kiapi::board::types::FootprintInstance::decode(item.value.as_slice()) {
+                Ok(held) => wanted.remove(footprint_reference(&held)),
+                Err(error) => {
+                    unreadable = Err(error);
+                    false
+                }
+            }
+        });
+        unreadable.context("KiCad returned an invalid footprint item")?;
+        client.note_settings_reset_in(&document, &moved);
+    }
     apply_unless_blocked(client, check, options, apply)
 }
 
@@ -3616,6 +3633,69 @@ mod served_tests {
                 "target": { "x": 120.825, "y": 100.0, "rotation": 0.0 },
             }])
         );
+        kicad.assert_untouched();
+    }
+
+    /// KiCad before 10.0.7 resets the teardrop settings of every pad of a
+    /// footprint it is sent; the dry run names them (#2149).
+    #[tokio::test]
+    async fn a_dry_run_names_the_pad_teardrop_settings_a_move_resets() {
+        let kicad = kicad_with(|command| {
+            if command_name(command) != "SaveDocumentToString" {
+                return replay(command);
+            }
+            let request =
+                kiapi::common::commands::SaveDocumentToString::decode(command.value.as_slice());
+            let footprint = |id| format!("(footprint (uuid \"{id}\") (pad \"2\" (teardrops)))");
+            let r1 = footprint("10037c7b-af43-4fde-a3cd-11a43a5c9055");
+            let r2 = footprint("a23adadf-1dd1-491b-9f4b-997b6570350a").replace("\"2\"", "\"1\"");
+            Some(pack_any(
+                &kiapi::common::commands::SavedDocumentResponse {
+                    document: request.unwrap().document,
+                    contents: format!("(kicad_pcb {r1} {r2})"),
+                },
+                "kiapi.common.commands.SavedDocumentResponse",
+            ))
+        })
+        .await;
+        for item in &mut kicad.store.lock().unwrap().items {
+            use kiapi::board::types::{FootprintInstance, Pad};
+            let mut footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
+            for child in &mut footprint.definition.as_mut().unwrap().items {
+                if copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad") {
+                    let mut pad = Pad::decode(child.value.as_slice()).unwrap();
+                    pad.teardrop = None;
+                    child.value = pad.encode_to_vec();
+                }
+            }
+            item.value = footprint.encode_to_vec();
+        }
+        let mut arguments = r1_to(120.825, 100.0);
+        arguments["dry_run"] = json!(true);
+        let (is_error, body) = kicad.call("set_component_placements", arguments).await;
+        assert!(!is_error, "{body:#}");
+        let named = body["not_carried"].to_string();
+        assert!(named.contains("pad(s) R1 (2):"), "{body:#}");
+        // The refused move resets nothing.
+        let refused = r1_to(120.825, 100.0);
+        let (is_error, body) = kicad.call("set_component_placements", refused).await;
+        assert!(is_error && body.get("not_carried").is_none(), "{body:#}");
+        // Of two footprints named R1, only the first moves.
+        for item in &mut kicad.store.lock().unwrap().items {
+            let mut footprint =
+                kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).unwrap();
+            if super::footprint_reference(&footprint) == "R2" {
+                let field = footprint.reference_field.as_mut().unwrap();
+                let text = field.text.as_mut().unwrap().text.as_mut().unwrap();
+                text.text = "R1".to_string();
+                item.value = footprint.encode_to_vec();
+            }
+        }
+        let mv = json!({"reference": "R1", "x": 120.825, "y": 100.0, "dry_run": true});
+        let (is_error, body) = kicad.call("move_component", mv).await;
+        assert!(!is_error, "{body:#}");
+        let named = body["not_carried"].to_string();
+        assert!(named.contains("pad(s) R1 (2):"), "{body:#}");
         kicad.assert_untouched();
     }
 

@@ -179,6 +179,14 @@ pub(crate) fn captured_via(uuid: &str, locked: LockedState) -> Via {
 /// The via `BOARD` holds with teardrop settings.
 pub(crate) const TEARDROP_VIA: &str = "db24f42e-63bc-4e53-a1a7-509928ef3cd6";
 
+/// [`BOARD`] with [`TEARDROP_VIA`] free and without teardrop settings.
+pub(crate) fn board_with_a_free_via() -> String {
+    let id = BOARD.find(&format!("(uuid \"{TEARDROP_VIA}\")")).unwrap();
+    let start = BOARD[..id].rfind("\n\t\t(teardrops\n").unwrap();
+    let end = start + BOARD[start..].find("\n\t\t)").unwrap() + "\n\t\t)".len();
+    format!("{}\n\t\t(free yes){}", &BOARD[..start], &BOARD[end..])
+}
+
 /// [`TEARDROP_VIA`] as KiCad before 10.0.7 sends it, without its settings
 /// (#2111).
 pub(crate) fn teardrop_via_before_10_0_7() -> Via {
@@ -731,6 +739,29 @@ impl Scene {
             result["isError"] == true,
             serde_json::from_str(text).unwrap(),
         )
+    }
+
+    /// `name` writes a via this KiCad cannot keep free, and its dry run and
+    /// its apply name it (#2149).
+    pub(crate) async fn names_the_free_via_it_resets(name: &str, mut args: Value) {
+        let mut state = fixture();
+        let via = Item::Via(Box::new(teardrop_via_before_10_0_7()));
+        state.items.insert(TEARDROP_VIA.into(), via);
+        state.freeze_text = true;
+        state.frozen_text = Some(board_with_a_free_via());
+        let scene = Self::new(state).await;
+        args["uuids"] = json!([TEARDROP_VIA]);
+        let (error, planned) = scene.call(name, args.clone()).await;
+        assert!(!error, "{planned}");
+        args["dry_run"] = json!(false);
+        args["expected_plan_revision"] = planned["plan_revision"].clone();
+        let (error, applied) = scene.call(name, args).await;
+        assert!(!error, "{applied}");
+        for body in [planned, applied] {
+            let named = body["not_carried"][0].as_str().unwrap_or_default();
+            assert!(named.contains("free setting"), "{body}");
+            assert!(named.contains(TEARDROP_VIA), "{body}");
+        }
     }
 
     /// `name`'s dry run refuses to write a via whose teardrop settings this

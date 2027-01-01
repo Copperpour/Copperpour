@@ -231,6 +231,7 @@ impl KiCadIpcClient {
             commit_open: std::sync::atomic::AtomicBool::new(false),
             staged_read: Default::default(),
             read_items: self.read_items.clone(),
+            settings_reset: self.settings_reset.clone(),
             #[cfg(test)]
             test_timeouts: self.test_timeouts,
         };
@@ -598,7 +599,26 @@ impl KiCadIpcClient {
         self.run_commit_with_reply_policy(description, operation, true)
     }
 
+    /// Nothing of a failed commit stands unless its outcome is unknown, so
+    /// what it reset is forgotten.
     fn run_commit_with_reply_policy<T>(
+        &self,
+        description: &str,
+        operation: impl FnOnce(&Self) -> Result<T>,
+        checked: bool,
+    ) -> Result<T> {
+        let before = self.settings_reset().clone();
+        let result = self.run_commit_to_its_end(description, operation, checked);
+        if result
+            .as_ref()
+            .is_err_and(|error| !error.is::<IpcOutcomeUnknown>())
+        {
+            *self.settings_reset() = before;
+        }
+        result
+    }
+
+    fn run_commit_to_its_end<T>(
         &self,
         description: &str,
         operation: impl FnOnce(&Self) -> Result<T>,

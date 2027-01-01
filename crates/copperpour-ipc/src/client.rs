@@ -22,12 +22,14 @@ use tracing::{debug, warn};
 
 mod footprint_edit;
 mod footprint_pads;
+mod reset_settings;
 mod stitching;
 mod teardrops;
 #[cfg(feature = "test-hooks")]
 pub mod test_hooks;
 mod text_edit;
 pub use footprint_pads::FootprintEditTargetError;
+pub use reset_settings::{ResetSettings, update_resets_settings, with_library_pads};
 pub use stitching::{
     generated_vias, refuse_generated_vias, stitching_area_vias, via_stitching_areas,
 };

@@ -702,14 +702,27 @@ impl KiCadIpcClient {
     /// the update is refused with a [`PreflightRefusal`] before it is sent
     /// (#1899). Read the items through this client, not another one: it
     /// compares them with what it read. So is an update that would erase the
-    /// teardrop settings of a via on KiCad before 10.0.7 (#2111).
+    /// teardrop settings of a via on KiCad before 10.0.7 (#2111). The other
+    /// settings it resets there are noted ([`Self::take_settings_reset`]).
     pub fn update_items_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
         items: Vec<prost_types::Any>,
     ) -> Result<()> {
         self.check_via_teardrops_in(&document, &items)?;
-        self.send_update_in(document, items)
+        let reset = self.settings_reset_in(&document, &items);
+        let in_commit = self.commit_open.load(std::sync::atomic::Ordering::SeqCst);
+        let sent = self.send_update_in(document, items);
+        // A failed update may stand if its answer was lost, or in a commit
+        // until KiCad confirms the drop (`run_commit_with_reply_policy`).
+        if sent
+            .as_ref()
+            .err()
+            .is_none_or(|error| in_commit || error.is::<IpcOutcomeUnknown>())
+        {
+            self.settings_reset().merge(reset);
+        }
+        sent
     }
 
     pub(super) fn send_update_in(
