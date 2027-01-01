@@ -1,0 +1,3 @@
+.title KiCad schematic
+R2 /SIG_C GND 10k
+.end

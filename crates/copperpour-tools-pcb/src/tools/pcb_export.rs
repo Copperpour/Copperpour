@@ -384,7 +384,8 @@ pub fn tools() -> Vec<ToolDef> {
              netlist (kicad-cli `pcb export ipcd356`). format 'kicad' writes a KiCad netlist, which \
              kicad-cli can only produce from the schematic: given a .kicad_pcb it is exported \
              from the root schematic of the same name beside the board (reported as \
-             `source_schematic`), and refused when that schematic does not exist.",
+             `source_schematic`), and refused when that schematic does not exist. For format \
+             'spice', `unmodeled_references` lists the parts KiCad wrote without a simulation model.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1038,6 +1039,7 @@ async fn handle_export_netlist(
                 }),
                 super::board_source::saved_schematic_evidence(schematic),
             );
+            cli::attach_unmodeled_references(&mut response, format, &output)?;
         }
     }
 
@@ -3519,24 +3521,34 @@ mod netlist_export_tests {
 
     /// Calls `export_netlist` on `input` through the served dispatch, in a
     /// directory holding `files`, with a fake `kicad-cli` that records its
-    /// command line and writes the file named by `--output`.
+    /// command line and writes a KiCad SPICE netlist, whatever the format, to
+    /// the file named by `--output`.
     async fn export(files: &[&str], input: &str, format: Option<&str>) -> Run {
         let dir = tempfile::tempdir().unwrap();
         for file in files {
             std::fs::write(dir.path().join(file), "").unwrap();
         }
         let recorded = dir.path().join("argv.txt");
+        let netlist = dir.path().join("kicad.spice");
+        std::fs::copy(
+            copperpour_tool_api::test_support::core_fixture(
+                "spice_netlist_kicad10/worked_example.spice",
+            ),
+            &netlist,
+        )
+        .unwrap();
+        let netlist = netlist.display();
         let cli = cli::test_support::write_script(
             dir.path(),
             "fake-kicad-cli",
             &format!(
                 "#!/bin/sh\nprintf '%s ' \"$@\" > '{}'\n\
-                 while [ $# -gt 0 ]; do [ \"$1\" = --output ] && printf x > \"$2\"; shift; done\n",
+                 while [ $# -gt 0 ]; do [ \"$1\" = --output ] && cat '{netlist}' > \"$2\"; shift; done\n",
                 recorded.display()
             ),
             &format!(
                 "@echo off\r\necho %* > \"{}\"\r\n\
-                 :next\r\nif \"%~1\"==\"--output\" (echo x> \"%~2\")\r\n\
+                 :next\r\nif \"%~1\"==\"--output\" (type \"{netlist}\" > \"%~2\")\r\n\
                  shift\r\nif not \"%~1\"==\"\" goto next\r\nexit /b 0\r\n",
                 recorded.display()
             ),
@@ -3613,6 +3625,21 @@ mod netlist_export_tests {
                 run.path("demo.kicad_sch"),
                 "{format:?}"
             );
+        }
+    }
+
+    /// The SPICE netlist is the only one whose reply lists parts without a model.
+    #[tokio::test]
+    async fn a_spice_export_lists_the_parts_without_a_model() {
+        for (format, references) in [
+            ("spice", json!(["SW1", "MK1", "U1"])),
+            ("SPICE", json!(["SW1", "MK1", "U1"])),
+            ("spicemodel", Value::Null),
+            ("kicad", Value::Null),
+        ] {
+            let run = export(&["demo.kicad_sch"], "demo.kicad_sch", Some(format)).await;
+            assert_ne!(run.result["isError"], true, "{format}: {}", run.result);
+            assert_eq!(run.body()["unmodeled_references"], references, "{format}");
         }
     }
 

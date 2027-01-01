@@ -1,0 +1,14 @@
+.title KiCad schematic
+.model __U2 D
+.model __U1 D
+.model __U3 D
+.model __U4 D
+U7 __U7
+DU2 unconnected-_U2-A-Pad1_ NC-U2-0 __U2
+U5 __U5
+U6 __U6
+U8 __U8
+DU1 unconnected-_U1-A-Pad1_ NC-U1-0 __U1
+DU3 unconnected-_U3-A-Pad1_ NC-U3-0 __U3
+DU4 unconnected-_U4-A-Pad2_ unconnected-_U4-K-Pad1_ __U4
+.end

@@ -145,8 +145,10 @@ pub fn tools() -> Vec<ToolDef> {
         ),
         tool!(
             "generate_netlist",
-            "Generate a KiCAD netlist file from the schematic using kicad-cli. A child sheet that \
-             kicad-cli refuses (KiCad 11) is refused naming the project's root.",
+            "Generate a KiCAD netlist file from the schematic using kicad-cli. For format 'spice', \
+             `unmodeled_references` lists the parts KiCad wrote without a simulation model: give \
+             each a model or exclude it from simulation. Copperpour does not run a simulator. A \
+             child sheet that kicad-cli refuses (KiCad 11) is refused naming the project's root.",
             json!({
                 "type": "object",
                 "properties": {
@@ -796,10 +798,12 @@ async fn handle_generate_netlist(
         return subsheet_refusal(error, "schematic");
     }
 
-    Ok(CallToolResult::json(&json!({
+    let mut response = json!({
         "exported": output_path.display().to_string(),
         "format": format
-    })))
+    });
+    cli::attach_unmodeled_references(&mut response, format, &output_path)?;
+    Ok(CallToolResult::json(&response))
 }
 
 async fn handle_export_netlist_summary(
@@ -2538,6 +2542,70 @@ mod image_content_tests {
 
 #[cfg(all(test, unix))]
 mod child_sheet_tests;
+
+#[cfg(test)]
+mod spice_netlist_tests {
+    use crate::tools::ServerConfig;
+    use crate::tools::cli::test_support::{noop_cli, write_script};
+    use copperpour_tool_api::test_support::{core_fixture, result_json, served_call};
+    use serde_json::{Value, json};
+    use std::path::Path;
+
+    /// `generate_netlist` in `format` with `cli`: whether it failed, and its reply.
+    async fn generate(cli: &Path, format: &str, output: &Path) -> (bool, Value) {
+        let handler = crate::test_handler(ServerConfig {
+            kicad_cli: cli.display().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let args = json!({ "schematic": "any.kicad_sch", "output": output, "format": format });
+        let result = served_call(&handler, "generate_netlist", args).await;
+        (result.is_error, result_json(&result))
+    }
+
+    /// The netlists are KiCad's own. In `flattened`, KiCad names the models of
+    /// four diodes the same way (`DU1 <net> <net> __U1`): those have one.
+    #[tokio::test]
+    async fn a_spice_netlist_lists_the_parts_without_a_model() {
+        for (name, references) in [
+            ("worked_example", json!(["SW1", "MK1", "U1"])),
+            ("flattened", json!(["U7", "U5", "U6", "U8"])),
+            ("sparse", json!([])),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let netlist = dir.path().join("kicad.spice");
+            let saved = core_fixture(format!("spice_netlist_kicad10/{name}.spice"));
+            std::fs::copy(saved, &netlist).unwrap();
+            let cli = write_script(
+                dir.path(),
+                "fake-kicad-cli",
+                &format!("#!/bin/sh\ncat '{}' > \"$5\"\n", netlist.display()),
+                &format!("@type \"{}\" > \"%~5\"\r\n", netlist.display()),
+            );
+            let output = dir.path().join("out.net");
+            let (is_error, body) = generate(&cli, "spice", &output).await;
+            assert!(!is_error, "{name}: {body}");
+            assert_eq!(body["unmodeled_references"], references, "{name}");
+
+            let (_, body) = generate(&cli, "kicad", &output).await;
+            assert_eq!(body, json!({ "exported": output, "format": "kicad" }));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_spice_netlist_that_is_not_there_is_not_reported_as_fully_modeled() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.spice");
+        let (is_error, body) = generate(&noop_cli(dir.path()), "spice", &output).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("out.spice cannot be read"), "{body}");
+        assert!(!output.exists());
+    }
+}
 
 #[cfg(test)]
 mod svg_output_filename_tests {
