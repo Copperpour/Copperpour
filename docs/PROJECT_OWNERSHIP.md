@@ -94,13 +94,16 @@ reads its own `(project ...)` record from every symbol
   from such a shared sheet itself still returns `conflict`. A net the rename would join
   or split in any checked project is refused unless `allow_merge` or `allow_split` is
   set.
+- `move_schematic_objects_between_sheets` and `apply_schematic_split` plan, check with
+  `kicad-cli`, and update both sheets and each project's same-named PCB together when
+  every owning project in the folder places both sheets once; moving when only one sheet
+  is shared stays refused with `plan_blocked`.
 - Tools that return `text_ratios` use the projects' ratios when all of them agree, and
   otherwise report KiCad's defaults as `assumed_defaults`. `check_schematic_page_fit`,
   `preview_block_order` and `exchange_schematic_wires_and_labels` need a sheet with one
   project.
 - `renumber_sheet_pages` is refused, because pages follow one project's whole tree. Call
   it on each root schematic.
-- Moving objects between sheets is still refused.
 
 ## Hierarchy annotation
 

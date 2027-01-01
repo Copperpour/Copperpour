@@ -150,7 +150,7 @@ impl Fixture {
     fn candidate(&self, args: &Value) -> Result<super::super::Plan> {
         let request = Request::from_args(args, OPERATION).unwrap();
         let boundary = Boundary::from_args(args).unwrap();
-        super::super::Plan::prepare_transfer(&request, Some(&boundary))
+        Ok(super::super::Plan::prepare_transfer(&request, Some(&boundary))?.remove(0))
     }
 
     fn assert_unchanged(&self, before: &BTreeMap<PathBuf, Vec<u8>>) {

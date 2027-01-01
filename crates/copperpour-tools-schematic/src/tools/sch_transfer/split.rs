@@ -69,7 +69,9 @@ pub(in crate::tools) fn split_tool() -> ToolDef {
          Stage the selected objects, crossing wire cuts, and matching hierarchical ports \
          together. Requires kicad-cli to check the uncut project against the finished split. \
          Dry run is the default; apply requires its exact plan_revision. Updates the linked \
-         project PCB in the same journaled transaction or refuses without writing.",
+         project PCB in the same journaled transaction or refuses without writing. \
+         When several projects in the same folder place both sheets, every one of them is \
+         checked and updated together.",
         schema,
         |args, ctx| async move { handle_transfer(args, ctx, OPERATION).await }
     )

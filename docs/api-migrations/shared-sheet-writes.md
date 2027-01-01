@@ -68,18 +68,30 @@ more than one project with `ambiguous_target`. No argument is needed now:
   `projects_differ`, with two project files that differ in `projects`.
   `check_schematic_page_fit`, `preview_block_order` and
   `exchange_schematic_wires_and_labels` still need a sheet with one project.
+- `move_schematic_objects_between_sheets` and `apply_schematic_split` now work when
+  several projects in one folder place both the source and destination sheets, each
+  exactly once (they used to return `plan_blocked`). Every project is checked with
+  `kicad-cli`, its symbol records and same-named PCB are updated in one transaction,
+  `affected_files` and `plan_revision` cover all of them, and the new `shared_with` lists
+  each other project with `project`, `source_sheet_instance`,
+  `destination_sheet_instance`, `path_mapping`, `pcb_present`, `pcb_path_mapping`,
+  `pcb_net_name_mapping` and `connectivity_impacts` (absent for one project). Moves stay
+  refused with `plan_blocked` when only one of the two sheets is placed by one of the
+  projects, any project places either sheet more than once, a moved part is not annotated
+  or shares its reference with an unselected symbol in any project, or projects in
+  different folders share a sheet.
 
 A sheet missing one project's records, as KiCad leaves it until that project is opened
 and saved, now returns `stale_target` where it returned `conflict`. Run
 `repair_instance_metadata`, then retry.
 
 These are still refused for a shared sheet: `renumber_sheet_pages`, which follows one
-project's whole tree and is called on each root schematic, moving objects between
-sheets, and tools that read one project's hierarchy from it, such as
-`exchange_schematic_wires_and_labels` (their `conflict` message now says that more than
-one project places the sheet). Projects in different folders that share a sheet are
-still refused when a tool is called on that sheet; for `rename_schematic_net_label`,
-call it on one project's root instead to check the other projects too.
+project's whole tree and is called on each root schematic, and tools that read one
+project's hierarchy from it, such as `exchange_schematic_wires_and_labels` (their
+`conflict` message now says that more than one project places the sheet). Projects in
+different folders that share a sheet are still refused when a tool is called on that
+sheet; for `rename_schematic_net_label`, call it on one project's root instead to check
+the other projects too.
 
 A `conflict` returned because a candidate project's sheet hierarchy cannot be read now
 names that project's `.kicad_pro` in its message. Restore the project's schematics, then
