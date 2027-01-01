@@ -514,8 +514,9 @@ pub fn tools_for_host(has_lcsc_catalog: bool) -> Vec<ToolDef> {
              An empty or bare '?' designator takes the prefix of the Reference property, the \
              symbol's other records or its library symbol, else it is reported in 'unresolved'. \
              The units of one multi-unit part (same library item, value and unit count, distinct \
-             units) share one designator; when which units belong together is not proven they \
-             are reported in 'unresolved', never guessed. Two separate parts sharing a \
+             units) share one designator; when which units belong together is not proven, as \
+             when a numbered part on any sheet lacks one of them, they are reported in \
+             'unresolved', never guessed. Two separate parts sharing a \
              designator are reported in 'unresolved' with a 'partial' outcome; they are \
              renumbered only when resolve_duplicates is true (the first in ascending X keeps \
              the number). Annotates one project's instance records — the schematic's owner by \

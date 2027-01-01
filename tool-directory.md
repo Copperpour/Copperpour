@@ -331,6 +331,7 @@ A missing schematic returns `file_not_found`, a directory `invalid_argument`, an
 Number `?` designators the way eeschema's Tools → Annotate does (first free number in the project, ascending X per sheet instance, numbers reserved across every instance in the file, both places written).
 An empty or bare `?` designator takes the prefix of the Reference property, the symbol's other records or its library symbol, else it is reported as `unresolved`.
 The units of one multi-unit part share one designator.
+Unnumbered units are reported as `unresolved` when a numbered part of the same library item and value, on any of the project's sheets, lacks one of them, since nothing in the file says whether they belong to it.
 Separate parts sharing a designator are reported as `unresolved` with a `partial` outcome, or renumbered with `resolve_duplicates`; a shared designator that could be a package is never renumbered.
 Annotates one project's instance records (`project`, default the schematic's owner; required on a sheet several projects share).
 With `schematic_scope: "hierarchy"` on the project's root it annotates every sheet instance at once, in eeschema's page order, finding duplicates across sheets, in one transaction.
