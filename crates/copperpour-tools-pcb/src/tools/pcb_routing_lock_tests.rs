@@ -3,6 +3,7 @@
 //! and a locked ROW1 via).
 use super::super::pcb_routing_items::Item;
 use super::super::pcb_routing_items::tests::*;
+use copperpour_ipc::proto::kiapi::board::types::Group;
 use copperpour_ipc::proto::kiapi::common::types::{Kiid, LockedState};
 use serde_json::{Value, json};
 
@@ -70,6 +71,123 @@ async fn all_with_item_types_changes_only_those_kinds() {
     assert_eq!(plan["already_in_state_count"], 1, "{plan}");
     assert!(!error, "{done}");
     assert!(!scene.locked(ROW1_VIA));
+}
+
+fn group(id: &str, locked: LockedState, items: &[&str]) -> Group {
+    let kiid = |value: &str| Kiid {
+        value: value.into(),
+    };
+    Group {
+        id: Some(kiid(id)),
+        name: id.into(),
+        items: items.iter().map(|item| kiid(item)).collect(),
+        locked: locked as i32,
+        ..Default::default()
+    }
+}
+
+/// The reason `args` is refused for, as a dry run and as an apply, with no
+/// commit opened.
+async fn refused_reason(scene: &Scene, mut args: Value) -> String {
+    let (error, plan) = scene.call(TOOL, args.clone()).await;
+    assert!(error, "{plan}");
+    assert_eq!(plan["error"]["kind"], "plan_blocked", "{plan}");
+    args["dry_run"] = json!(false);
+    args["expected_plan_revision"] = json!("0");
+    let (error, apply) = scene.call(TOOL, args).await;
+    assert!(error, "{apply}");
+    assert_eq!(apply["error"], plan["error"], "{apply}");
+    assert_eq!(scene.state.lock().unwrap().commits, 0);
+    assert_eq!(plan["error"]["reasons"].as_array().unwrap().len(), 1);
+    plan["error"]["reasons"][0].as_str().unwrap().into()
+}
+
+/// KiCad keeps every item of a locked group locked, also through a group inside
+/// it, which it then reports locked too. Unlocking one is refused and names the
+/// outermost locked group (#2182). Locking it, and unlocking items outside it, still work.
+#[tokio::test]
+async fn unlocking_an_item_in_a_locked_group_is_refused() {
+    let (locked, unlocked) = (LockedState::LsLocked, LockedState::LsUnlocked);
+    for groups in [
+        vec![group("HOLDER", locked, &[ROW1_TRACK])],
+        vec![
+            group("HOLDER", locked, &["INNER"]),
+            group("INNER", locked, &[ROW1_TRACK]),
+        ],
+        vec![
+            group("OUTER", unlocked, &["HOLDER"]),
+            group("HOLDER", locked, &[ROW1_TRACK]),
+        ],
+        // A group listed in itself still holds the item.
+        vec![group("HOLDER", locked, &["HOLDER", ROW1_TRACK])],
+    ] {
+        let mut state = fixture();
+        state.set_lock(ROW1_TRACK, locked);
+        state.groups = groups;
+        let scene = Scene::new(state).await;
+        assert_eq!(
+            refused_reason(&scene, json!({"locked": false, "nets": ["ROW1"]})).await,
+            format!(
+                "group 'HOLDER' (HOLDER) is locked and holds {ROW1_TRACK}; \
+                 unlock the group in KiCad first"
+            )
+        );
+        for args in [
+            json!({"locked": true, "nets": ["ROW1"]}),
+            json!({"locked": false, "uuids": [ROW1_VIA]}),
+        ] {
+            let (_, error, done) = scene.plan_and_apply(TOOL, args).await;
+            assert!(!error, "{done}");
+        }
+        assert!(!scene.locked(ROW1_VIA) && scene.locked(ROW1_TRACK));
+    }
+}
+
+/// An unlocked group does not hold its members' locks.
+#[tokio::test]
+async fn a_locked_item_in_an_unlocked_group_unlocks() {
+    let mut state = fixture();
+    state.groups = vec![group("FREE", LockedState::LsUnlocked, &[ROW1_VIA])];
+    let scene = Scene::new(state).await;
+    let args = json!({"locked": false, "uuids": [ROW1_VIA]});
+    let (_, error, done) = scene.plan_and_apply(TOOL, args).await;
+    assert!(!error, "{done}");
+    assert!(!scene.locked(ROW1_VIA));
+}
+
+/// A group reply KiCad never sends is a failure, as for the routing reply, not
+/// a board without groups: nothing is unlocked.
+#[tokio::test]
+async fn unlocking_fails_when_the_groups_cannot_be_read() {
+    let mut state = fixture();
+    state.untyped_groups = true;
+    let scene = Scene::new(state).await;
+    let args = json!({"locked": false, "uuids": [ROW1_VIA]});
+    let (error, body) = scene.call(TOOL, args).await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    assert!(
+        body.to_string().contains("no GetItems response payload"),
+        "{body}"
+    );
+    assert_eq!(scene.state.lock().unwrap().commits, 0);
+}
+
+/// KiCad before 10.0.7 does not report a group's lock, so nothing shows that
+/// the unlock would hold.
+#[tokio::test]
+async fn unlocking_is_refused_when_the_group_lock_is_not_reported() {
+    let args = json!({"locked": false, "uuids": [ROW1_VIA]});
+    let mut state = fixture();
+    state.groups = vec![group("OLD", LockedState::LsUnknown, &[ROW1_VIA])];
+    let reason = refused_reason(&Scene::new(state).await, args).await;
+    assert_eq!(
+        reason,
+        format!(
+            "group 'OLD' (OLD) holds {ROW1_VIA}, and this KiCad version does not report \
+             whether a group is locked; KiCad 10.0.7 or newer does"
+        )
+    );
 }
 
 /// Items already in the requested state are counted, not sent: an apply

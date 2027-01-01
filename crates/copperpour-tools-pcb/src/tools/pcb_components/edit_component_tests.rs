@@ -33,6 +33,8 @@ enum Kicad {
     IgnoresLock,
     /// Answers OK but keeps the reference it held.
     IgnoresReference,
+    /// Holds every footprint in one locked group.
+    LocksGroup,
     /// Refuses the update and stores nothing.
     Refuses,
     /// Times out on the update and stores nothing, which explains nothing.
@@ -203,7 +205,27 @@ fn spawn_many(
                     "kiapi.common.commands.CreateItemsResponse",
                 )));
             }
-            let items = if kicad == Kicad::UnreadableFootprint {
+            let request =
+                kiapi::common::commands::GetItems::decode(command.value.as_slice()).unwrap();
+            let groups = kiapi::common::types::KiCadObjectType::KotPcbGroup as i32;
+            let items = if request.types == [groups] {
+                let group = kiapi::board::types::Group {
+                    id: Some(kiapi::common::types::Kiid { value: "g1".into() }),
+                    name: "CAPS".into(),
+                    items: held
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|footprint| footprint.id.clone())
+                        .collect(),
+                    locked: kiapi::common::types::LockedState::LsLocked as i32,
+                    ..Default::default()
+                };
+                (kicad == Kicad::LocksGroup)
+                    .then(|| pack_any(&group, "kiapi.board.types.Group"))
+                    .into_iter()
+                    .collect()
+            } else if kicad == Kicad::UnreadableFootprint {
                 vec![prost_types::Any {
                     type_url: "type.googleapis.com/kiapi.board.types.FootprintInstance".into(),
                     value: vec![0xff],
@@ -578,6 +600,26 @@ async fn the_lock_is_set_in_one_commit_and_read_back() {
     let mut unchanged = sent.updates[0].clone();
     unchanged.locked = before.locked;
     assert_eq!(unchanged, before);
+}
+
+/// A footprint in a locked group stays locked in KiCad, so unlocking it is
+/// refused before any commit; its other edits still work (#2182).
+#[tokio::test]
+async fn unlocking_a_footprint_in_a_locked_group_is_refused() {
+    let footprint = locked_c_0603(true);
+    let kiid = footprint.id.clone().unwrap().value;
+    let unlock = json!({ "locked": false });
+    let (result, sent, _) = edit(footprint.clone(), Kicad::LocksGroup, unlock).await;
+    assert!(result.is_error, "{}", text(&result));
+    let body: serde_json::Value = serde_json::from_str(&text(&result)).unwrap();
+    let reason =
+        format!("group 'CAPS' (g1) is locked and holds {kiid}; unlock the group in KiCad first");
+    assert_eq!(body["error"], blocked(&reason), "{body}");
+    assert_eq!(sent.lock().unwrap().begins, 0);
+
+    let other = json!({ "dnp": true, "locked": true });
+    let (result, _, _) = edit(footprint, Kicad::LocksGroup, other).await;
+    assert!(!result.is_error, "{}", text(&result));
 }
 
 #[tokio::test]

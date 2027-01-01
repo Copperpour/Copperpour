@@ -1158,6 +1158,7 @@ After board lookup, a KiCad build without the command gives `unsupported_capabil
 Move, rotate, resize, re-layer, re-word or restyle (`mirrored`, `horizontal_alignment`, `vertical_alignment`, `bold`, `italic`, `keep_upright`, `knockout`, `locked`, `font`) one board-level text item in place by UUID, preserving every property not named (font face, non-square size, raw variable text).
 `mirror: "auto"` sets `mirrored` from the side of the layer the text ends on.
 Refuses when the live text has lost a text variable the saved board holds.
+`locked: false` gives `plan_blocked` for a text in a locked group; unlock the group in KiCad first.
 One undo step; fresh readback, and a property KiCad did not take is an error.
 Live only.
 Busy or not ready before a change stands gives `plan_blocked`.
@@ -1307,6 +1308,7 @@ Change a placed footprint's value, lock, DNP, BOM and position-file exclusions, 
 Returns `editor_unavailable` when no PCB editor answers at the IPC endpoint (`AS_UNHANDLED` or `AS_UNIMPLEMENTED`), and `plan_blocked` when KiCad is busy or not ready before a live change stands.
 An empty `reference` without `kiid`, a `reference` no footprint carries, or a shared `reference` whose footprints have no distinct KIIDs to choose by returns `invalid_argument` on `reference`; a shared `reference` with distinct KIIDs returns `ambiguous_target`.
 It also returns `plan_blocked` when KiCad's list of footprints cannot be read in full, the footprint has no KIID or no editable reference or value field, the edit would erase data from a newer KiCad that Copperpour cannot read, or KiCad refuses a request with a status that explains it (for the update itself, only after a fresh read shows the footprint unchanged).
+`locked: false` also gives `plan_blocked` for a footprint in a locked group; unlock the group in KiCad first.
 Nothing is applied in any of these cases, and a lookup with no property to edit gives the same refusals.
 Live edits can return `ipc_outcome_unknown` if an unresolved commit could undo the requested state.
 
@@ -1531,6 +1533,7 @@ Items already in the requested state are counted, not sent; requested nets with 
 `changed_uuids` lists up to `limit` changed items (default 50), with `changed_count` and `changed_shown`/`changed_truncated`.
 UUIDs match in either case.
 Refuses UUIDs that are not routing of the requested kinds.
+Also refuses (`plan_blocked`, dry run included) to unlock an item in a locked group, directly or through a group inside it; unlock the group in KiCad first.
 Before KiCad 10.0.7, a via whose teardrop settings differ from KiCad's defaults refuses the call with `plan_blocked`, since KiCad's API would reset them.
 One commit plus readback of every changed item; a refused commit is `plan_blocked` once the originals read back, an unconfirmed one `mutation_outcome_uncertain` naming the UUIDs.
 No save.

@@ -25,7 +25,9 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
     BoardAccess, BoardBinding, ToolContext, ToolDef, get_path, invalid_arg, ipc_recovered_result,
-    ipc_target_error_result, ipc_uncertain_result, require_str, with_bound_board_ipc_classified,
+    ipc_target_error_result, ipc_uncertain_result,
+    pcb_item_transform::refuse_unlock_in_locked_group, require_str,
+    with_bound_board_ipc_classified,
 };
 use copperpour_ipc::builders::nm_to_mm;
 use copperpour_ipc::client::{FootprintTargetError, KiCadIpcClient, TextTargetError};
@@ -163,8 +165,9 @@ pub fn tools() -> Vec<ToolDef> {
              unmirror on a front one, or set 'mirrored' yourself. When 'text' is omitted \
              the live text is checked against the saved board, and the edit is refused if a text \
              variable the saved file holds is missing from it; pass 'text' with the exact raw \
-             string to write it verbatim. One KiCad undo step; the result is a fresh readback, \
-             and a mismatch (for example a KiCad that ignores one of the properties) is reported \
+             string to write it verbatim. 'locked' false is refused (plan_blocked) for a text in a \
+             locked group: unlock the group in KiCad first. One KiCad undo step; the result is a \
+             fresh readback, and a mismatch (for example a KiCad that ignores one of the properties) is reported \
              as an error. Does not save. Requires KiCad running with the board open.",
             with_style_properties(json!({
                 "type": "object",
@@ -1136,6 +1139,16 @@ async fn handle_edit_board_text(args: &Value, ctx: &ToolContext) -> anyhow::Resu
         &board,
         Some("edit_board_text"),
         move |client, document| {
+            if edit.locked == Some(false)
+                && let Some(refused) = refuse_unlock_in_locked_group(
+                    client,
+                    &document,
+                    "edit_board_text",
+                    std::slice::from_ref(&live_uuid),
+                )?
+            {
+                return Ok(Err(refused));
+            }
             let caller_text = edit.text.is_some();
             let mut text_check = None;
             let outcome = client.edit_board_text_in(document, &live_uuid, &edit, |before| {
@@ -1160,14 +1173,14 @@ async fn handle_edit_board_text(args: &Value, ctx: &ToolContext) -> anyhow::Resu
                     .into()),
                 }
             });
-            outcome.map(|outcome| (outcome, text_check))
+            outcome.map(|outcome| Ok((outcome, text_check)))
         },
     )
     .await?
     {
-        Ok(Ok(outcome)) => outcome,
+        Ok(Ok(Ok(outcome))) => outcome,
         Ok(Err(error)) => return Ok(live_error_result(error, "edit_board_text")),
-        Err(result) => return Ok(result),
+        Ok(Ok(Err(result))) | Err(result) => return Ok(result),
     };
     let (outcome, text_check) = outcome;
     let mut extra = Map::new();
@@ -1581,6 +1594,7 @@ mod tests {
         unreadable_footprint: bool,
         pub(super) texts: Vec<kiapi::board::types::BoardText>,
         texts_before_commit: Vec<kiapi::board::types::BoardText>,
+        groups: Vec<kiapi::board::types::Group>,
         pub(super) footprints: Vec<kiapi::board::types::FootprintInstance>,
         /// Accept an update but keep each text's mirror flag as it was: the
         /// KiCad behaviour #202 could not rule out.
@@ -1732,6 +1746,11 @@ mod tests {
                                     text,
                                     "kiapi.board.types.BoardText",
                                 )
+                            }));
+                        } else if kind == kiapi::common::types::KiCadObjectType::KotPcbGroup as i32
+                        {
+                            items.extend(held.groups.iter().map(|group| {
+                                copperpour_ipc::builders::pack_any(group, "kiapi.board.types.Group")
                             }));
                         } else if kind
                             == kiapi::common::types::KiCadObjectType::KotPcbFootprint as i32
@@ -1963,6 +1982,48 @@ mod tests {
                 .unwrap_or_else(|_| panic!("expected a JSON body, got {text}"));
             (result["isError"] == true, body)
         }
+    }
+
+    /// A text in a locked group stays locked in KiCad, so unlocking it is
+    /// refused before any commit; other edits of it, and unlocking it once
+    /// the group is unlocked, still work (#2182).
+    #[tokio::test]
+    async fn the_served_edit_board_text_refuses_to_unlock_in_a_locked_group() {
+        use kiapi::common::types::{Kiid, LockedState};
+        let scene = LiveScene::new(false).await;
+        let kiid = |value: &str| Kiid {
+            value: value.into(),
+        };
+        {
+            let mut held = scene.held.lock().unwrap();
+            held.texts[0].locked = LockedState::LsLocked as i32;
+            held.groups = vec![kiapi::board::types::Group {
+                id: Some(kiid("g1")),
+                name: "TITLE".into(),
+                items: vec![kiid("title")],
+                locked: LockedState::LsLocked as i32,
+                ..Default::default()
+            }];
+        }
+        let unlock = json!({ "uuid": "title", "locked": false });
+        let (is_error, body) = scene.call("edit_board_text", unlock.clone()).await;
+        assert!(is_error, "{body}");
+        assert_eq!(
+            body["error"],
+            json!({"kind": "plan_blocked", "operation": "edit_board_text", "reasons": [
+                "group 'TITLE' (g1) is locked and holds title; unlock the group in KiCad first"
+            ]})
+        );
+        assert_eq!(scene.held.lock().unwrap().commits, 0);
+
+        let lock = json!({ "uuid": "title", "locked": true, "mirrored": true });
+        let (is_error, body) = scene.call("edit_board_text", lock).await;
+        assert!(!is_error, "{body}");
+
+        scene.held.lock().unwrap().groups[0].locked = LockedState::LsUnlocked as i32;
+        let (is_error, body) = scene.call("edit_board_text", unlock).await;
+        assert!(!is_error, "{body}");
+        assert_eq!(body["after"]["locked"], false);
     }
 
     /// The issue's case end to end: the title already sits on `B.SilkS`

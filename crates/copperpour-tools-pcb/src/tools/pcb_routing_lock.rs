@@ -4,6 +4,7 @@
 //! must stay and removes what is to be re-routed. It refuses routed arcs and
 //! blind, buried or micro vias, locked or not.
 
+use super::pcb_item_transform::refuse_unlock_in_locked_group;
 use super::pcb_routing_items::{
     Item, Picked, Refusal, Selected, blocked, board_snapshot, counts, parse_mode, parse_picked,
     read_back, read_first, read_inside, revision, select, selection_properties, serve, stale,
@@ -37,7 +38,9 @@ pub(crate) fn tool() -> ToolDef {
          via. `locked` is the state to set. Items already in that state are left alone and \
          counted; requested nets with no routing are named. `changed_uuids` lists the first \
          `limit` changed items, `changed_count` all of them. A UUID that is not a track, arc or \
-         via of the requested kinds refuses the request (plan_blocked). Dry run by default; \
+         via of the requested kinds refuses the request (plan_blocked), as does unlocking an \
+         item in a locked group, directly or through a group inside it: unlock the group in \
+         KiCad first. Dry run by default; \
          apply requires its expected_plan_revision, and a board changed since the dry run is \
          stale_target, as is one whose selector, item_types or locked differs. Every changed \
          item is read back after the commit; an unconfirmed outcome \
@@ -105,6 +108,13 @@ fn apply(
         Ok(Err(reasons)) => return Ok(blocked(OPERATION, reasons)),
         Err(refusal) => return Ok(refusal),
     };
+    if !request.locked {
+        let ids: Vec<String> = selected.keys().cloned().collect();
+        let check = refuse_unlock_in_locked_group(client, document, OPERATION, &ids);
+        if let Ok(Some(refusal)) | Err(refusal) = read_first(OPERATION, check)? {
+            return Ok(refusal);
+        }
+    }
     // The requested state, the request's selector and every selected item,
     // changed or not: an apply whose selection, filter or direction differs
     // from the dry run is stale, even where it would write the same items.
