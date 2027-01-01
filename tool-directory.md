@@ -2048,6 +2048,18 @@ Audit placed footprints in a `.kicad_pcb` file on disk for missing 3D models or 
 Generate KiCad 10's CSV Bill of Materials from schematic fields.
 A child sheet that KiCad 11 refuses is refused naming the project root.
 
+#### `export_interactive_bom`
+Export the saved board as an interactive bill of materials for soldering and debugging: one HTML file with the parts grouped into lines by value, footprint and the given `fields`, beside KiCad's plots of both sides (solder mask openings, silkscreen, outline).
+Choosing a line, a reference or a part lights it in the table and on the board.
+The page filters the lines and zooms the board, and the browser keeps a tick per line for that board file.
+The file works offline, loads nothing, and states the board's file name, SHA-256, title, revision and date, and the KiCad and Copperpour versions.
+`part_count` covers all listed parts, of which `dnp_count` are DNP, on lines of their own.
+Parts excluded from the BOM are left out.
+The answer and the page name what is missing: `excluded_from_bom`, `not_drawn` (parts whose geometry could not be read), `layers_not_drawn`, `differing_fields` (fields in which parts on one line differ; give them in `fields` to split the line) and `variants_not_shown` (the base design is shown).
+Fields come from the footprints, so they are as of the last update from the schematic, and text variables in them and in the title block stay as written.
+On the drawings KiCad resolves them in a copy beside `output`, so a file path or Git hash (`${FILEPATH}`, `${VCSHASH}`) there is the copy's.
+`output` must end in `.html` or `.htm`, and an existing file is replaced.
+
 #### `export_netlist`
 Export a netlist: `format: "ipc"` writes the board's IPC-D-356 netlist (`pcb export ipcd356`); `format: "kicad"` exports a KiCad netlist from the root schematic beside the board (reported as `source_schematic`), and is refused when that schematic does not exist.
 For `format: "spice"` and `"spicemodel"`, `unmodeled_references` lists the parts KiCad wrote without a simulation model, as in `generate_netlist`.

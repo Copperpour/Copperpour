@@ -1,0 +1,35 @@
+:root { color-scheme: light; font: 14px/1.4 system-ui, sans-serif; color: #1c2024; background: #fff; }
+body { margin: 0; }
+header { display: flex; flex-wrap: wrap; gap: .3rem 1rem; align-items: baseline; padding: .6rem 1rem; border-bottom: 1px solid #d5d9dd; }
+h1 { font-size: 1.1rem; margin: 0; }
+main { display: grid; grid-template-columns: minmax(22rem, 1fr) minmax(20rem, 1.2fr); }
+section { box-sizing: border-box; height: calc(100vh - 3.2rem); overflow: auto; padding: .5rem 1rem; scroll-padding-top: 2rem; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; vertical-align: top; padding: .25rem .5rem; border-bottom: 1px solid #e6e9ec; }
+td { overflow-wrap: anywhere; }
+th { position: sticky; top: -.5rem; background: #fff; }
+tbody tr { cursor: pointer; }
+tbody tr.lit { background: #ffe3d3; }
+tr.dnp { color: #6b737b; }
+button { font: inherit; color: inherit; background: none; border: 1px solid #c3c9ce; border-radius: 3px; padding: 0 .3rem; white-space: nowrap; cursor: pointer; }
+button small { color: #59616a; }
+button.lit, button.lit small { background: #d1400b; border-color: #d1400b; color: #fff; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .1rem .8rem; color: #59616a; font-size: .85rem; overflow-wrap: anywhere; }
+dd { margin: 0; }
+figure { margin: 0 0 1rem; break-inside: avoid; }
+.stage { position: relative; width: calc(100% * var(--zoom, 1)); }
+.back { transform: scaleX(-1); }
+.stage img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.stage .Mask { opacity: .3; }
+.stage svg { position: relative; display: block; width: 100%; overflow: visible; }
+g { fill: transparent; cursor: pointer; }
+g.dnp { stroke: #6b737b; stroke-dasharray: 4 3; }
+g:hover { fill: #d1400b33; }
+g.lit { fill: #d1400b73; stroke: #d1400b; stroke-width: 2px; }
+g :not(text) { vector-effect: non-scaling-stroke; }
+g text { display: none; fill: #1c2024; stroke: #fff; stroke-width: .25em; stroke-dasharray: none; paint-order: stroke; text-anchor: middle; dominant-baseline: central; font-weight: 600; pointer-events: none; }
+g.lit text { display: inline; }
+p { margin: .5rem 0; font-size: .85rem; overflow-wrap: anywhere; }
+noscript { color: #a3320a; }
+@media (max-width: 50rem) { main { display: block; } section { height: auto; } }
+@media print { main { display: block; } section { height: auto; overflow: visible; } th { position: static; } #filter:placeholder-shown, header label { display: none; } .stage { --zoom: 1; } }

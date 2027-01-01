@@ -316,6 +316,15 @@ async fn an_unusable_output_path_is_refused_before_cli() {
     }
 }
 
+/// It puts its page together from several plots, so a missing one is its own to report.
+#[tokio::test]
+async fn an_interactive_bom_without_kicads_plots_is_reported() {
+    let case = Case::new(("export_interactive_bom", "html"));
+    let cli = case.cli(0, "Done");
+    case.reported(&cli, case.args(), "did not plot").await;
+    assert!(case.ran());
+}
+
 /// The board has F.Cu, In1.Cu, In2.Cu and B.Cu. The other names are
 /// refused, which KiCad does not do (#1831).
 #[tokio::test]

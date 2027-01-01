@@ -2715,19 +2715,23 @@ fn decoupling_limit_mm(value: &str) -> Option<f64> {
 
 // ─── Small helpers ───────────────────────────────────────────────────────────
 
-/// First value per reference. KiCad 7 and earlier stored it in `fp_text`.
+/// KiCad 7 and earlier stored the value in `fp_text`.
+pub(super) fn footprint_value(fp: &SexpNode) -> Option<&str> {
+    let field = |tag, name: &str| {
+        fp.find_all(tag)
+            .into_iter()
+            .rfind(|node| node.get(1).and_then(SexpNode::as_str) == Some(name))
+    };
+    field("property", "Value")
+        .or_else(|| field("fp_text", "value"))
+        .and_then(|node| node.get(2)?.as_str())
+}
+
+/// First value per reference.
 fn footprint_values(tree: &SexpNode) -> HashMap<String, String> {
     let mut map: HashMap<String, String> = HashMap::new();
     for fp in footprints(tree) {
-        let field = |tag, name: &str| {
-            fp.find_all(tag)
-                .into_iter()
-                .rfind(|node| node.get(1).and_then(SexpNode::as_str) == Some(name))
-        };
-        let value = field("property", "Value")
-            .or_else(|| field("fp_text", "value"))
-            .and_then(|node| node.get(2)?.as_str());
-        if let (Some(r), Some(v)) = (footprint_reference_str(fp), value) {
+        if let (Some(r), Some(v)) = (footprint_reference_str(fp), footprint_value(fp)) {
             map.entry(r.to_string()).or_insert_with(|| v.to_string());
         }
     }

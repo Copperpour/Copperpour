@@ -309,6 +309,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "export_dxf",
     "export_gencad",
     "export_gerber",
+    "export_interactive_bom",
     "export_ipc2581",
     "export_manufacturing_package",
     "export_netlist",

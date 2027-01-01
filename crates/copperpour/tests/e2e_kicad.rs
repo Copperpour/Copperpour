@@ -273,6 +273,63 @@ fn the_viewer_draws_every_layer_kicad_plots_of_a_board() {
     }
 }
 
+/// The page lays its own shapes over KiCad's plots, so both have to be in the
+/// board's millimetres. R10 is at (106, 58), its pad 1 1.27 mm to the left, 1 mm
+/// square, and the fixture's front silkscreen has a name of its own.
+#[test]
+#[ignore = "requires kicad-cli; run via e2e workflow"]
+fn an_interactive_bom_draws_its_parts_where_kicad_plots_them() {
+    use base64::Engine;
+    let kicad_cli = find_kicad_cli().expect("kicad-cli not found — set KICAD_CLI");
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../copperpour-core/tests/fixtures/interactive_bom_kicad10.kicad_pcb");
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(fixture, &board).unwrap();
+    let output = dir.path().join("bom.html");
+    let mut mcp = Mcp::spawn(&kicad_cli);
+    mcp.load("pcb_export");
+    let exported = body(&mcp.tool(
+        "export_interactive_bom",
+        json!({"board": board, "output": output}),
+    ));
+    assert_eq!(exported["success"], true, "{exported}");
+
+    let html = std::fs::read_to_string(&output).unwrap();
+    let front = html.split("<figure>").nth(1).unwrap();
+    let plots: Vec<String> = front
+        .split("base64,")
+        .skip(1)
+        .map(|rest| {
+            let (data, _) = rest.split_once('"').unwrap();
+            let svg = base64::engine::general_purpose::STANDARD.decode(data);
+            String::from_utf8(svg.unwrap()).unwrap()
+        })
+        .collect();
+    let [mask, silk, edges] = plots.as_slice() else {
+        panic!("{} plots", plots.len());
+    };
+    let frame = "viewBox=\"97.975 47.975 44.050 34.050\"";
+    assert!(front.contains(&format!("<svg {frame}>")));
+    for plot in &plots {
+        assert!(plot.contains(frame) && !plot.contains("<title>"), "{plot}");
+    }
+    assert!(
+        mask.replace("\r\n", "\n")
+            .contains("M 104.2300,58.5000\n104.2300,57.5000")
+    );
+    assert!(edges.contains("100.0000") && !edges.contains("<desc>R10</desc>"));
+    assert!(silk.contains("<desc>R10</desc>"));
+    assert!(front.contains("points=\"104.000,57.000 108.000,57.000"));
+
+    let mut left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["board.kicad_pcb", "bom.html"]);
+}
+
 /// KiCad clears a silkscreen by drawing the mask openings in clear polarity
 /// (`%LPC*%`) after it. Two resistors on the front have four pads.
 #[test]

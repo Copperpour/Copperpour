@@ -336,6 +336,15 @@ pub fn shown_names(table: &[Layer]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What KiCad appends to the board's name in the file name of a layer's plot
+/// (`PCB_PLOTTER::BuildPlotFileName`), by the name it shows for the layer.
+pub fn plot_suffix(shown: &str) -> String {
+    shown.trim().replace(
+        ['*', '?', '\\', '/', ':', '"', '<', '>', '|', '%', '.'],
+        "_",
+    )
+}
+
 /// The copper stack a footprint flips through: `F.Cu`, `In1.Cu`..`In<N-2>.Cu`
 /// and `B.Cu`, which is the only shape KiCad gives a board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -752,6 +761,18 @@ mod tests {
         assert_eq!(ids.len(), canonical_names().count(), "one id per name");
         for name in ["TestLayer", "In31.Cu", "User.46", "User.01"] {
             assert_eq!(kicad_id(name), None, "{name}");
+        }
+    }
+
+    /// The files kicad-cli 10.0.8 wrote for layers with these names.
+    #[test]
+    fn a_plot_is_looked_for_under_the_name_kicad_gives_its_file() {
+        for (shown, suffix) in [
+            ("F.Silkscreen", "F_Silkscreen"),
+            (" a*b?c\\d/e:f<g>h|i%j.k ", "a_b_c_d_e_f_g_h_i_j_k"),
+            ("Top & <b>", "Top & _b_"),
+        ] {
+            assert_eq!(plot_suffix(shown), suffix);
         }
     }
 
