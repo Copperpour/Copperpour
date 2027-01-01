@@ -1314,6 +1314,53 @@ async fn refusal_to_write(
     Ok(None)
 }
 
+/// Why a DRC of `board` cannot be read as checked by its custom rules, with
+/// `rules` the read of its `.kicad_dru` made before the run. `None` when there
+/// is no such file, when [`check_rules`] finds no fault in it, or when KiCad
+/// loads it all the same: the check also faults text that KiCad accepts, such
+/// as a text variable, so [`kicad_verdict`] has the last word. With
+/// `skip_creepage`, the run left the creepage constraints out, and so does the
+/// probe.
+pub(super) async fn rules_not_loaded(
+    cli: &str,
+    board: &Path,
+    rules: std::io::Result<Vec<u8>>,
+    skip_creepage: bool,
+) -> Option<String> {
+    let path = sibling_custom_rules_path(board);
+    let unknown = |reason: String| {
+        Some(format!(
+            "this result cannot be read as checked by the custom rules in '{}': {reason}",
+            path.display()
+        ))
+    };
+    let mut text = match rules {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => return unknown(format!("the file could not be read: {error}")),
+    };
+    let facts = match read_board(board) {
+        Ok(facts) => facts,
+        Err(error) => return unknown(format!("it could not be checked: {error:#}")),
+    };
+    let checked = check_rules(&text, &facts.rules_board);
+    // With no item on the board no rule acts, and the probe could not tell.
+    if checked.faults.is_empty() || !facts.has_items {
+        return None;
+    }
+    if skip_creepage && let Some(stripped) = crate::tools::cli::strip_creepage_constraints(&text) {
+        text = stripped;
+    }
+    let verdict = match kicad_verdict(cli, board, &text, &checked.properties).await {
+        Ok(verdict) => verdict?,
+        Err(error) => format!("KiCad could not be asked whether it loads the file: {error:#}"),
+    };
+    unknown(format!(
+        "{verdict}. Copperpour's check of the file: {}",
+        checked.faults.join("; ")
+    ))
+}
+
 /// What the check and the probe need from the board.
 struct BoardFacts {
     rules_board: RulesBoard,
@@ -1341,8 +1388,9 @@ fn read_board(board: &Path) -> anyhow::Result<BoardFacts> {
 /// the write is refused. KiCad 10 drops a rules file it cannot parse without a
 /// word, so the probe runs kicad-cli's DRC on a copy of the board with the
 /// file and [`PROBE_RULE`] beside it, and looks for that rule in the report.
-/// The `.kicad_pro` is left behind on purpose: it holds the DRC severities,
-/// and one that ignores assertion failures would hide the probe.
+/// Of the `.kicad_pro` only the text variables go along, which the rules may
+/// use: it also holds the DRC severities, and one that ignores assertion
+/// failures would hide the probe.
 async fn kicad_verdict(
     cli: &str,
     board: &Path,
@@ -1354,6 +1402,16 @@ async fn kicad_verdict(
         .path()
         .join(board.file_name().context("the board path names no file")?);
     tokio::fs::copy(board, &copy).await?;
+    if let Ok(project) = tokio::fs::read(board.with_extension("kicad_pro")).await
+        && let Ok(project) = serde_json::from_slice::<serde_json::Value>(&project)
+        && let Some(variables) = project.get("text_variables")
+    {
+        tokio::fs::write(
+            copy.with_extension("kicad_pro"),
+            json!({ "text_variables": variables }).to_string(),
+        )
+        .await?;
+    }
     tokio::fs::write(
         copy.with_extension("kicad_dru"),
         format!(

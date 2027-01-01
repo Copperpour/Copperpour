@@ -531,6 +531,7 @@ fn report_write_failure(
             "ownership_diagnostic": body["ownership_diagnostic"],
             "ignored_checks_diagnostic": body["ignored_checks_diagnostic"],
             "schematic_parity_diagnostic": body["schematic_parity_diagnostic"],
+            "custom_rules_diagnostic": body["custom_rules_diagnostic"],
             "report_publication": publication,
             "outcome": body["outcome"],
         }),
@@ -729,6 +730,10 @@ pub(crate) async fn serve(
         Ok(live) => live,
         Err(error) => return Ok(failed(error)),
     };
+    // Read before the run, so that an edit of the file during it cannot hide
+    // what the run was given.
+    let rules =
+        (!live).then(|| std::fs::read(super::verification::sibling_custom_rules_path(&board)));
     let checked = if live {
         let checked = drc_live::check(ctx, &board, args).await;
         checked.map(|checked| checked.map(|report| (report, LIVE_EVIDENCE, None)))
@@ -742,6 +747,18 @@ pub(crate) async fn serve(
         Ok(Ok(checked)) => checked,
         Ok(Err(error)) => return Ok(failed(error)),
         Err(error) => return Ok(failed(handler_error(&error))),
+    };
+    let custom_rules_diagnostic = match rules {
+        Some(rules) => {
+            super::custom_rules::rules_not_loaded(
+                &ctx.config.kicad_cli,
+                &board,
+                rules,
+                report.creepage_skipped,
+            )
+            .await
+        }
+        None => None,
     };
     let missing = report.missing_categories();
     let incomplete_check_categories = missing.len() + usize::from(report.creepage_skipped);
@@ -764,6 +781,7 @@ pub(crate) async fn serve(
         "ownership_diagnostic": report.ownership_diagnostic,
         "ignored_checks_diagnostic": report.ignored_checks_diagnostic,
         "ignored_checks": ignored_check_keys(&report),
+        "custom_rules_diagnostic": custom_rules_diagnostic,
     });
     match &saved_snapshot {
         Some(snapshot) => evidence.provenance(&mut body, ctx, &board, snapshot, parity_checked),
@@ -777,6 +795,9 @@ pub(crate) async fn serve(
             };
             let mut published = serde_json::to_value(&report).map_err(serialization_error)?;
             published["sources"] = body["sources"].clone();
+            if let Some(diagnostic) = &custom_rules_diagnostic {
+                published["custom_rules_diagnostic"] = json!(diagnostic);
+            }
             published["source_evidence"] = body["source_evidence"].clone();
             let contents = serde_json::to_string_pretty(&published).map_err(serialization_error)?;
             tokio::task::spawn_blocking(move || destination.publish(&contents))
@@ -793,7 +814,11 @@ pub(crate) async fn serve(
     };
     let incomplete = incomplete_check_categories + usize::from(publication_error.is_some());
     body["outcome"] = outcome::summary(
-        if incomplete == 0 && !ownership_unavailable && !ignored_checks_unavailable {
+        if incomplete == 0
+            && !ownership_unavailable
+            && !ignored_checks_unavailable
+            && custom_rules_diagnostic.is_none()
+        {
             OutcomeStatus::Complete
         } else {
             OutcomeStatus::Partial
