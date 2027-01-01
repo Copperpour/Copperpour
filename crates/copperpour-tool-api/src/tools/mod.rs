@@ -1565,6 +1565,40 @@ where
         + Send
         + 'static,
 {
+    let call: BoxedBoardCall = Box::new(move |client, document| {
+        f(client, document).map(|value| Box::new(value) as BoxedBoardValue)
+    });
+    let binding = match bound_board_ipc_boxed(ctx, board_path, call).await? {
+        Ok(binding) => binding,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    Ok(Ok(match binding {
+        BoardBinding::Bound(value) => BoardBinding::Bound(
+            *value
+                .downcast::<T>()
+                .expect("the boxed call returns the closure's own type"),
+        ),
+        BoardBinding::Unserved { absence, message } => BoardBinding::Unserved { absence, message },
+    }))
+}
+
+type BoxedBoardValue = Box<dyn std::any::Any + Send>;
+
+type BoxedBoardCall = Box<
+    dyn FnOnce(
+            &copperpour_ipc::client::KiCadIpcClient,
+            copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
+        ) -> anyhow::Result<BoxedBoardValue>
+        + Send,
+>;
+
+/// The body of [`with_bound_board_ipc_classified`]. It is not generic, so it
+/// is compiled once in this crate instead of at every call site.
+async fn bound_board_ipc_boxed(
+    ctx: &ToolContext,
+    board_path: &std::path::Path,
+    f: BoxedBoardCall,
+) -> anyhow::Result<Result<BoardBinding<BoxedBoardValue>, copperpour_ipc::IpcFailure>> {
     let requested = board_path.to_path_buf();
     let memory = ctx.board_session.clone();
     use std::ops::ControlFlow::{Break, Continue};
