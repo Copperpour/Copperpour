@@ -12,6 +12,26 @@
   remain author work.
 - Read the [naming conventions](docs/NAMING_CONVENTIONS.md) before changing public names.
 
+## Signing in to GitHub
+
+The Copperpour organization blocks OAuth apps it has not approved. A tool or coding
+agent that signs in through one can still read the repository and push to your fork, but
+its comments, issues and pull requests here can fail with HTTP 403. These work without
+an approval:
+
+- GitHub's own apps, such as GitHub CLI (`gh auth login`) and Visual Studio Code, which
+  GitHub [lets through the restriction](https://docs.github.com/en/apps/oauth-apps/using-oauth-apps/privileged-oauth-apps).
+- A classic personal access token with only the `public_repo` scope. It can write to
+  every public repository you can, so give it an expiry date. A fine-grained token
+  [can't contribute](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations)
+  to an organization you are not a member of.
+
+To ask for an app's approval, open an issue with its name as shown under GitHub
+**Settings > Applications > Authorized OAuth Apps**, a link to its publisher, and the
+scopes it requests. An approval covers the whole organization, including maintainers who
+authorize the app, so one that asks for broad scopes such as `repo` or `workflow` is
+normally refused.
+
 ## Development setup
 
 ```bash
