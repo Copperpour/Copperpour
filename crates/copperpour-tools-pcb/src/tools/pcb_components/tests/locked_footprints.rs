@@ -217,3 +217,33 @@ fn legacy_inline_lock_blocks_a_move() {
         Err(ClosedBoardError::LockedFootprints { .. })
     ));
 }
+
+#[test]
+fn saved_empty_reference_flip_names_its_kiid() {
+    use super::super::closed_board::{ClosedBoardError, prepare_closed_board_footprint_side};
+    let tree = copperpour_sexp::parse_sexp(BOARD).unwrap();
+    let mh4 = copperpour_sexp::board::footprints(&tree)
+        .into_iter()
+        .find(|fp| copperpour_sexp::board::footprint_reference_str(fp) == Some("MH4"))
+        .unwrap();
+    let uuid = mh4.find_str("uuid").unwrap().to_string();
+    let unreferenced = BOARD.replace(
+        "(property \"Reference\" \"MH4\"",
+        "(property \"Reference\" \"\"",
+    );
+    let err = prepare_closed_board_footprint_side(
+        &unreferenced,
+        "",
+        Some(&uuid),
+        "B.Cu",
+        super::FootprintLocks::Refuse("flip_component"),
+    )
+    .unwrap_err();
+    match err {
+        ClosedBoardError::LockedFootprints { operation, reason } => {
+            assert_eq!(operation, "flip_component");
+            assert!(reason.contains(&uuid), "{reason}");
+        }
+        other => panic!("expected LockedFootprints, got {other:?}"),
+    }
+}

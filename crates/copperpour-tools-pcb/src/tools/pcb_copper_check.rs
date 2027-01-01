@@ -2743,6 +2743,39 @@ mod transform_evidence_tests {
         }
     }
 
+    /// A locked footprint with no reference, pinned by KIID for a flip, is
+    /// named by its KIID in the `LockedFootprints` refusal (#2168).
+    #[test]
+    fn locked_empty_reference_flip_names_its_kiid() {
+        let held = kiapi::board::types::FootprintInstance {
+            id: Some(Kiid {
+                value: "kiid-unreferenced-locked".to_string(),
+            }),
+            locked: kiapi::common::types::LockedState::LsLocked as i32,
+            ..Default::default()
+        };
+        let request = PoseRequest::Flip {
+            reference: String::new(),
+            kiid: "kiid-unreferenced-locked".to_string(),
+            layer: BoardLayer::BlBCu,
+        };
+        let Err(err) = plan_poses(
+            std::slice::from_ref(&held),
+            &[request],
+            FootprintLocks::Refuse("flip_component"),
+        ) else {
+            panic!("expected locked refusal");
+        };
+        let refusal = PreflightRefusal::from_error(&err).expect("PreflightRefusal");
+        assert_eq!(
+            refusal.cause,
+            PreflightCause::LockedFootprints {
+                references: vec!["kiid-unreferenced-locked".to_string()],
+            }
+        );
+        assert!(refusal.reason.contains("kiid-unreferenced-locked"));
+    }
+
     /// `move_component` changes the position only: R3, which KiCad holds at
     /// 90°, is planned at 90° at its new position, not at 0°.
     #[test]
