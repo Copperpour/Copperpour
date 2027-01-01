@@ -11,7 +11,6 @@
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::ServerConfig;
-use crate::tools::pcb_board::board_mock::spawn_kicad_holding_boards;
 use copperpour_sexp::writer::find_direct_child_blocks;
 use copperpour_sexp::{SexpNode, parse_sexp};
 use serde_json::{Value, json};
@@ -382,22 +381,28 @@ async fn refuses_a_routing_item_without_readable_coordinates() {
     assert_eq!(std::fs::read_to_string(&board.path).unwrap(), broken);
 }
 
-/// KiCad holds this very board: a copy written to the file would be
-/// discarded by its next save, so nothing is written.
+/// A via of a KiCad 11 stitching area is left out and named with its area; the
+/// ordinary via beside it is copied (`via_stitching_kicad11.README.md`).
 #[tokio::test]
-async fn refuses_while_kicad_holds_the_board() {
-    let board = board(LOCKED);
-    let kicad = spawn_kicad_holding_boards(&[&board.path], |_| None);
-    let handler = handler_talking_to(kicad.address()).await;
-
-    let result = call_with(&handler, &board.path, &issue_region()).await;
-    assert!(result.is_error, "{}", text_of(&result));
-    assert!(
-        text_of(&result).contains("currently holds this board open"),
-        "{}",
-        text_of(&result)
-    );
-    board.assert_untouched();
+async fn a_via_a_stitching_area_generated_is_left_out() {
+    let board = board("via_stitching_kicad11.kicad_pcb");
+    let region = json!({
+        "src_x1": 109, "src_y1": 59, "src_x2": 112, "src_y2": 77,
+        "dest_x": 209, "dest_y": 59
+    });
+    let result = call(&board.path, &region).await;
+    assert!(!result.is_error, "{}", text_of(&result));
+    let reply = json_of(&result);
+    assert_eq!(reply["copied"], 1, "{reply}");
+    let written = std::fs::read_to_string(&board.path).unwrap();
+    let copies = new_blocks(&board.original, &written);
+    assert_eq!(written_xy(&copies[0], "at"), "210 60");
+    let excluded = reply["excluded_generated"].as_array().unwrap();
+    assert_eq!(excluded.len(), 4, "{reply}");
+    assert!(excluded.contains(&json!({
+        "uuid": "57d049f8-9fbb-4ab1-accc-1bc1e36a68bf",
+        "stitching_area": "27c36c42-3b37-4ad0-b0d6-6fe23f322d0e"
+    })));
 }
 
 /// KiCad's sibling lock is present though IPC is unreachable: the saved

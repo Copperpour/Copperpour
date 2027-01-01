@@ -4635,6 +4635,7 @@ mod served_tests {
 
     #[cfg(unix)]
     mod routed_board_import;
+    mod routing_copy;
 
     #[derive(Default)]
     struct Board {
@@ -4659,6 +4660,8 @@ mod served_tests {
         refuse_pad_shapes: bool,
         /// `GetItems` answers `AS_BUSY`.
         busy_item_reads: bool,
+        /// `GetOpenDocuments` answers this status, naming no board.
+        no_documents: Option<ApiStatusCode>,
         /// `GetPadShapeAsPolygon` answers F.Cu with the outlines KiCad gave
         /// with R1 moved to (120.825, 100), where the footprints have it at
         /// (110, 95): a stale answer.
@@ -4876,6 +4879,17 @@ mod served_tests {
                 let asked = command::GetItems::decode(bytes).unwrap();
                 let recorded_items = match asked.types.as_slice() {
                     [kind] if *kind == Kot::KotPcbFootprint as i32 => FOOTPRINTS,
+                    // Tracks, arcs and vias at once, as `create_copper_in`
+                    // asks: the board's own and the created ones.
+                    [_, _, _] => {
+                        let mut answer = command::GetItemsResponse::decode(READ_BACK).unwrap();
+                        answer.items.extend(held_arcs());
+                        answer
+                            .items
+                            .retain(|item| board.on_board.contains(&kiid(item)));
+                        answer.items.extend(board.own.iter().cloned());
+                        return Some(pack_any(&answer, "kiapi.common.commands.GetItemsResponse"));
+                    }
                     // The board's own tracks, arcs and vias, as a test left
                     // them.
                     [kind]
@@ -4981,6 +4995,9 @@ mod served_tests {
             );
         }
         match name.as_str() {
+            "GetOpenDocuments" if board.no_documents.is_some() => {
+                reply(board.no_documents.unwrap(), "no documents", None)
+            }
             "GetOpenDocuments" => ok(pack_any(
                 &command::GetOpenDocumentsResponse {
                     documents: vec![board_document(path)],

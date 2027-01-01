@@ -167,6 +167,40 @@ where
     write_through_gate(ctx, board_path, what, |refusal| Some(kind_of(refusal)), f).await
 }
 
+/// As [`attempt_ipc_write_naming`], for a tool that edited the file of a closed
+/// board before it could write to an open one: where KiCad answers that no PCB
+/// editor is open, so none holds the board, the file is still the target. Not
+/// so for a board seen open earlier without evidence of a clean close: the
+/// file may be older than what was lost.
+pub(crate) async fn attempt_ipc_write_or_file<T, F, K>(
+    ctx: &ToolContext,
+    board_path: &std::path::Path,
+    what: &str,
+    kind_of: K,
+    f: F,
+) -> anyhow::Result<BoardWrite<T>>
+where
+    T: Send + 'static,
+    F: FnOnce(
+            &copperpour_ipc::client::KiCadIpcClient,
+            copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
+        ) -> anyhow::Result<T>
+        + Send
+        + 'static,
+    K: FnOnce(&copperpour_ipc::PreflightRefusal) -> ToolErrorKind + Send,
+{
+    Ok(match live_board::observe(ctx, board_path, f).await? {
+        LiveBoard::Unserved {
+            absence: crate::tools::BoardEditorAbsence::NoPcbEditor,
+            message,
+            ..
+        } if ctx.board_session.authorize_file_fallback(board_path) => {
+            BoardWrite::File(NoLiveBoard::NotOpen(message))
+        }
+        observed => gate_write(board_path, what, |refusal| Some(kind_of(refusal)), observed),
+    })
+}
+
 async fn write_through_gate<T, F, K>(
     ctx: &ToolContext,
     board_path: &std::path::Path,
@@ -184,7 +218,20 @@ where
         + 'static,
     K: FnOnce(&copperpour_ipc::PreflightRefusal) -> Option<ToolErrorKind> + Send,
 {
-    Ok(match live_board::observe(ctx, board_path, f).await? {
+    let observed = live_board::observe(ctx, board_path, f).await?;
+    Ok(gate_write(board_path, what, kind_of, observed))
+}
+
+fn gate_write<T, K>(
+    board_path: &std::path::Path,
+    what: &str,
+    kind_of: K,
+    observed: LiveBoard<T>,
+) -> BoardWrite<T>
+where
+    K: FnOnce(&copperpour_ipc::PreflightRefusal) -> Option<ToolErrorKind>,
+{
+    match observed {
         LiveBoard::Answered(value) => BoardWrite::Ipc(value),
         // Copperpour refused the write itself, and KiCad kept nothing of it:
         // not a rejection, so not worded as KiCad's (#240).
@@ -294,7 +341,7 @@ where
             situation,
             ipc_unreachable,
         } => BoardWrite::Refused(lost_board_refusal(board_path, situation, ipc_unreachable)),
-    })
+    }
 }
 
 fn kicad_rejection_message(what: &str, message: &str) -> String {

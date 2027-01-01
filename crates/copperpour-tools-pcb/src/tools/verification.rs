@@ -8,7 +8,9 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::pcb_board::block_tag;
+use crate::tools::pcb_board::{
+    BoardWrite, attempt_ipc_write_or_file, block_tag, preflight_refusal_kind,
+};
 use crate::tools::pcb_components::escape_sexp_string;
 use crate::tools::{
     ContextInternals, ToolContext, ToolDef, get_path, invalid_arg, opt_str, require_f64,
@@ -195,11 +197,17 @@ pub fn kicad_ui_tools() -> Vec<ToolDef> {
 pub(super) fn copy_routing_pattern_tool() -> ToolDef {
     tool!(
         "copy_routing_pattern",
-        "Copy the segments, arcs and vias inside a source region of a board KiCad is not \
-         holding, shifted by (dest_x - src_x1, dest_y - src_y1). An item is copied when all \
-         of its points (segment start/end, arc start/mid/end, via position) are inside the \
-         region, edges included; one that crosses the edge is listed in `excluded_crossing` \
-         and not copied. Copies keep every attribute and get fresh UUIDs.",
+        "Copy segments, arcs and vias inside a source region of a board, shifted by (dest_x - \
+         src_x1, dest_y - src_y1). An item is copied when all of its points (segment \
+         start/end, arc start/mid/end, via position) are inside the region, edges included. \
+         Crossing items are listed in `excluded_crossing` and not copied. KiCad 11 stitching \
+         or guard area vias are listed in `excluded_generated` and not copied. Copies get \
+         fresh UUIDs. When KiCad has the board open, copies go into it as one unsaved undo \
+         step and are read back. If any copy would touch a pad, track, arc or via of another net \
+         or with no net, the call is refused with `plan_blocked` and nothing is written (zones and \
+         clearance are not checked). On KiCad before 10.0.7, `not_carried` names items with \
+         settings the API cannot copy. When the board is closed, copies are written to the \
+         file without that check.",
         json!({
             "type": "object",
             "properties": {
@@ -220,7 +228,7 @@ pub(super) fn copy_routing_pattern_tool() -> ToolDef {
         }),
         |args, ctx| async move { handle_copy_routing_pattern(args, ctx).await }
     )
-    .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly)
+    .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback)
 }
 
 /// The design rule tools, served in the `pcb_rules` toolset.
@@ -2050,13 +2058,23 @@ async fn handle_copy_routing_pattern(
              on its original",
         ));
     }
-    // A copy written to the file while KiCad holds the board would be
-    // discarded by its next save. Asked before the read: the file can be
-    // older than what KiCad holds.
-    if let Some(refusal) =
-        crate::tools::pcb_board::refuse_if_board_open_in_kicad(ctx, &board, "routing copy").await?
-    {
-        return Ok(refusal);
+    // Asked before the file is read: it can be older than what KiCad holds.
+    let live = (board.clone(), copy.clone());
+    let write = attempt_ipc_write_or_file(
+        ctx,
+        &board,
+        "routing copy",
+        |refusal| {
+            let operation = "copy_routing_pattern";
+            preflight_refusal_kind(operation, refusal, |_, name| name.to_string())
+        },
+        move |client, document| {
+            super::pcb_routing::copy_on_open_board(client, document, &live.0, &live.1)
+        },
+    );
+    match write.await? {
+        BoardWrite::Ipc(answer) | BoardWrite::Refused(answer) => return Ok(answer),
+        BoardWrite::File(_) => {}
     }
     task::spawn_blocking(move || {
         let content = read_consistent(&board)?;
@@ -2069,6 +2087,7 @@ async fn handle_copy_routing_pattern(
 }
 
 /// What one `copy_routing_pattern` call asks for.
+#[derive(Clone)]
 pub(crate) struct RoutingCopy {
     /// The source region `[x1, y1, x2, y2]`, inclusive, with `x1 ≤ x2` and
     /// `y1 ≤ y2`.
@@ -2078,14 +2097,48 @@ pub(crate) struct RoutingCopy {
     pub(crate) net_map: HashMap<String, String>,
 }
 
+impl RoutingCopy {
+    /// The reply for the copies `planned` made under `uuids`.
+    pub(crate) fn reply(&self, planned: &PlannedCopy, uuids: &[String]) -> Value {
+        let by_kind: serde_json::Map<String, Value> = ROUTING_KINDS
+            .iter()
+            .zip(planned.counts)
+            .map(|(kind, n)| (kind.to_string(), json!(n)))
+            .collect();
+        let mut reply = json!({
+            "copied": uuids.len(),
+            "copied_by_kind": by_kind,
+            "dx": self.dx,
+            "dy": self.dy,
+            "uuids": uuids,
+            "excluded_crossing": planned.excluded_crossing,
+        });
+        if !planned.excluded_generated.is_empty() {
+            reply["excluded_generated"] = json!(planned.excluded_generated);
+        }
+        if uuids.is_empty() {
+            reply["note"] = json!(
+                "No routing item to copy lies wholly inside the source region; the board was not \
+                 modified"
+            );
+        }
+        reply
+    }
+}
+
 /// The copies to insert, and what was left out.
 pub(crate) struct PlannedCopy {
     /// The board with the copies inserted; `None` when nothing is copied.
     content: Option<String>,
+    /// The items copied, in the order of their copies `uuids`.
+    pub(crate) sources: Vec<String>,
     uuids: Vec<String>,
     /// Copies per entry of [`ROUTING_KINDS`].
     counts: [usize; 3],
     excluded_crossing: Vec<Value>,
+    /// Vias a KiCad 11 stitching area generated. A copy would be an ordinary
+    /// via that the area no longer moves, renets or removes.
+    excluded_generated: Vec<Value>,
 }
 
 const ROUTING_KINDS: [&str; 3] = ["segment", "arc", "via"];
@@ -2151,6 +2204,8 @@ pub(crate) fn plan_routing_copy(
             ));
         }
     }
+    let generated = copperpour_ipc::client::generated_vias(content)
+        .map_err(|error| unreadable(board, format!("{error:#}")))?;
     let [x1, y1, x2, y2] = copy.region;
     let inside = |&(x, y): &(f64, f64)| x >= x1 && x <= x2 && y >= y1 && y <= y2;
     let eol = if content.contains("\r\n") {
@@ -2161,9 +2216,9 @@ pub(crate) fn plan_routing_copy(
 
     let mut insertion = String::new();
     let mut insert_at = content.len();
-    let mut uuids = Vec::new();
+    let (mut sources, mut uuids) = (Vec::new(), Vec::new());
     let mut counts = [0usize; 3];
-    let mut excluded_crossing = Vec::new();
+    let (mut excluded_crossing, mut excluded_generated) = (Vec::new(), Vec::new());
     for (start, end) in find_direct_child_blocks(content, "kicad_pcb") {
         let block = &content[start..end];
         let Some(kind_index) =
@@ -2202,6 +2257,10 @@ pub(crate) fn plan_routing_copy(
             excluded_crossing.push(json!({ "kind": kind, "uuid": id }));
             continue;
         }
+        if let Some(area) = generated.get(id) {
+            excluded_generated.push(json!({ "uuid": id, "stitching_area": area }));
+            continue;
+        }
 
         let new_uuid = new_uuid();
         let mut edits = Vec::new();
@@ -2233,6 +2292,7 @@ pub(crate) fn plan_routing_copy(
         insertion.push_str(eol);
         insertion.push_str(&indent);
         insertion.push_str(&apply_edits(block.to_string(), edits));
+        sources.push(id.to_string());
         uuids.push(new_uuid);
         counts[kind_index] += 1;
     }
@@ -2245,9 +2305,11 @@ pub(crate) fn plan_routing_copy(
     });
     Ok(PlannedCopy {
         content,
+        sources,
         uuids,
         counts,
         excluded_crossing,
+        excluded_generated,
     })
 }
 
@@ -2258,26 +2320,8 @@ pub(crate) fn commit_routing_copy(
     copy: &RoutingCopy,
     planned: &PlannedCopy,
 ) -> anyhow::Result<CallToolResult> {
-    let reply = |counts: [usize; 3]| {
-        let by_kind: serde_json::Map<String, Value> = ROUTING_KINDS
-            .iter()
-            .zip(counts)
-            .map(|(kind, n)| (kind.to_string(), json!(n)))
-            .collect();
-        json!({
-            "copied": counts.iter().sum::<usize>(),
-            "copied_by_kind": by_kind,
-            "dx": copy.dx,
-            "dy": copy.dy,
-            "uuids": planned.uuids,
-            "excluded_crossing": planned.excluded_crossing,
-        })
-    };
+    let mut reply = copy.reply(planned, &planned.uuids);
     let Some(next) = &planned.content else {
-        let mut reply = reply([0; 3]);
-        reply["note"] = json!(
-            "No routing item lies wholly inside the source region; the board was not modified"
-        );
         return Ok(CallToolResult::json(&reply));
     };
 
@@ -2298,7 +2342,6 @@ pub(crate) fn commit_routing_copy(
         Err(error) => return Err(error.into()),
     }
 
-    let mut reply = reply(planned.counts);
     reply["warning"] = json!(crate::tools::pcb_board::FILE_ONLY_EDIT_WARNING);
     Ok(CallToolResult::json(&reply))
 }

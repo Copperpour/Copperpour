@@ -1087,7 +1087,7 @@ pub(super) fn file_footprints(content: &str) -> Result<Vec<Footprint>, String> {
 }
 
 /// A track, arc or via as `PCB_TRACK::Serialize` sends it.
-enum LiveWire {
+pub(in crate::tools) enum LiveWire {
     Track(kiapi::board::types::Track),
     Arc(kiapi::board::types::Arc),
     Via(Box<kiapi::board::types::Via>),
@@ -1095,7 +1095,7 @@ enum LiveWire {
 
 impl LiveWire {
     /// The track, arc or via `item` holds, `None` for any other item.
-    fn decode(item: &prost_types::Any) -> anyhow::Result<Option<Self>> {
+    pub(in crate::tools) fn decode(item: &prost_types::Any) -> anyhow::Result<Option<Self>> {
         use kiapi::board::types as board;
         let bytes = item.value.as_slice();
         Ok(Some(if any_is(item, "kiapi.board.types.Track") {
@@ -1175,7 +1175,12 @@ impl LiveWire {
 
     /// The copy `copyRuleAreaContents` makes: turned, moved and put on
     /// `net`, with no KIID, so KiCad gives it one.
-    fn copied(&self, net: &str, rotation: f64, offset: (i64, i64)) -> prost_types::Any {
+    pub(in crate::tools) fn copied(
+        &self,
+        net: &str,
+        rotation: f64,
+        offset: (i64, i64),
+    ) -> prost_types::Any {
         let point = |point: Option<kiapi::common::types::Vector2>| {
             point.map(|point| {
                 let (x_nm, y_nm) = carry(point.x_nm, point.y_nm, rotation, offset);

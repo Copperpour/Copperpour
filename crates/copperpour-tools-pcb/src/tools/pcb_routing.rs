@@ -47,12 +47,14 @@ macro_rules! zone_refill_remedy {
 
 mod netclasses;
 mod nets;
+mod routing_copy;
 mod specctra_ses;
 mod traces;
 mod tuning_profiles;
 mod vias;
 
 pub(crate) use netclasses::wildcard_matches;
+pub(crate) use routing_copy::copy_on_open_board;
 pub(crate) use traces::{NEW_COPPER_UNDONE, conflicts_result, listed_reasons, written};
 
 use netclasses::{

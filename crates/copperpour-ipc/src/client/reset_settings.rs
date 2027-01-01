@@ -24,6 +24,8 @@ pub struct ResetSettings {
     free_vias: BTreeSet<String>,
     /// Pad numbers by footprint reference.
     pads: BTreeMap<String, BTreeSet<String>>,
+    /// Tracks, arcs and vias whose copies came without a setting.
+    copied: BTreeSet<String>,
     /// Vias and footprints that could not be checked.
     unchecked: BTreeSet<String>,
 }
@@ -120,6 +122,7 @@ impl ResetSettings {
         for (reference, pads) in other.pads {
             self.pads.entry(reference).or_default().extend(pads);
         }
+        self.copied.extend(other.copied);
         self.unchecked.extend(other.unchecked);
     }
 
@@ -166,6 +169,14 @@ impl ResetSettings {
                 rest(total)
             ));
         }
+        if !self.copied.is_empty() {
+            notes.push(format!(
+                "the solder mask opening of a track or arc, or the free or teardrop settings of a \
+                 via, on the copies of {}: KiCad's API carries them only from 10.0.7 on, so the \
+                 copies have KiCad's defaults. Set them on the copies in KiCad",
+                list(&self.copied)
+            ));
+        }
         if !self.unchecked.is_empty() {
             notes.push(format!(
                 "the free or pad teardrop settings of {} could not be checked, because KiCad's \
@@ -210,6 +221,43 @@ impl KiCadIpcClient {
         ResetSettings::of(text.as_deref(), items)
     }
 
+    /// Which of the tracks, arcs and vias `sources` on `board_text` have a
+    /// setting that copies made from KiCad's messages of them come without.
+    pub fn settings_not_copied(
+        &self,
+        board_text: &str,
+        sources: &[String],
+    ) -> Result<ResetSettings> {
+        if supports_teardrop_settings(&self.get_kicad_version()?) {
+            return Ok(ResetSettings::default());
+        }
+        let board = copperpour_sexp::parse_sexp(board_text)?;
+        let vias = board
+            .find_all("via")
+            .into_iter()
+            .filter(|via| via.find_str("free") == Some("yes") || via.find("teardrops").is_some());
+        // A track with a mask opening has `layers`, its copper and its mask.
+        let lines = ["segment", "arc"]
+            .into_iter()
+            .flat_map(|tag| board.find_all(tag))
+            .filter(|line| line.find("layers").is_some());
+        let copied = vias
+            .chain(lines)
+            .filter_map(|item| item.find_str("uuid"))
+            .filter(|id| sources.iter().any(|source| source == id))
+            .map(str::to_string)
+            .collect();
+        Ok(ResetSettings {
+            copied,
+            ..Default::default()
+        })
+    }
+
+    /// Note settings lost by a write that went through.
+    pub fn note_settings_lost(&self, lost: ResetSettings) {
+        self.settings_reset().merge(lost);
+    }
+
     /// Everything noted so far, for the tool's reply.
     pub fn take_settings_reset(&self) -> ResetSettings {
         std::mem::take(&mut *self.settings_reset())
@@ -228,6 +276,7 @@ mod tests {
             free_vias: names(679),
             pads: pads.map(|(r, count)| (r.to_string(), names(count))).into(),
             unchecked: names(50),
+            ..Default::default()
         }
         .notes();
         assert!(notes[0].contains("n049, n050 and 629 more (679 in all): "));
