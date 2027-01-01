@@ -67,16 +67,35 @@ pub(in crate::tools) fn shared_move() -> (tempfile::TempDir, Value) {
     (dir, arguments(&request))
 }
 
-#[test]
-fn a_move_updates_the_records_and_board_of_each_project() {
-    let (dir, request) = fixture("R2", "R20");
+/// A board for beta whose one footprint is the part R2.
+fn add_beta_board(dir: &Path) {
     let board =
         include_str!("../../../../copperpour-core/tests/fixtures/drc_ownership_j1.kicad_pcb");
     let board = board.replace(
         "/dc16e7b1-abe3-4faa-bfec-023e07549c11",
         &format!("/{IN_BETA}/{R2}"),
     );
-    std::fs::write(dir.path().join("beta.kicad_pcb"), board).unwrap();
+    std::fs::write(dir.join("beta.kicad_pcb"), board).unwrap();
+}
+
+/// Every file under `dir` except KiCad's locks, with its content.
+fn saved_files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(saved_files(&path));
+        } else if path.extension().is_none_or(|extension| extension != "lck") {
+            files.insert(path.clone(), std::fs::read(path).unwrap());
+        }
+    }
+    files
+}
+
+#[test]
+fn a_move_updates_the_records_and_board_of_each_project() {
+    let (dir, request) = fixture("R2", "R20");
+    add_beta_board(dir.path());
     let plans = Plan::prepare_transfer(&request, None).unwrap();
     let projects: Vec<_> = plans.iter().map(|plan| plan.project.as_str()).collect();
     assert_eq!(projects, ["alpha", "beta"]);
@@ -237,6 +256,48 @@ fn a_move_that_is_wrong_for_either_project_is_refused() {
     assert!(refusal(&request).contains("Only one of the two sheets is placed by beta"));
 }
 
+#[tokio::test]
+async fn sheets_shared_with_a_project_in_another_folder_are_refused() {
+    let (dir, request) = fixture("R2", "R20");
+    let below = dir.path().join("below");
+    std::fs::create_dir(&below).unwrap();
+    for file in [
+        "beta.kicad_pro",
+        "beta.kicad_sch",
+        "shared.kicad_sch",
+        "sub.kicad_sch",
+    ] {
+        std::fs::rename(dir.path().join(file), below.join(file)).unwrap();
+    }
+    let alpha = std::fs::read_to_string(&request.schematic).unwrap();
+    let placed = "\"shared.kicad_sch\"";
+    assert_eq!(alpha.matches(placed).count(), 1);
+    let alpha = alpha.replace(placed, "\"below/shared.kicad_sch\"");
+    std::fs::write(&request.schematic, alpha).unwrap();
+    let before = saved_files(dir.path());
+    let handler = crate::test_handler(super::super::ServerConfig {
+        ipc_address: String::new(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let result =
+        copperpour_tool_api::test_support::served_call(&handler, OPERATION, arguments(&request))
+            .await;
+    let text = copperpour_tool_api::test_support::result_text(&result);
+    let refused: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(refused["error"]["kind"], "plan_blocked", "{refused}");
+    let message = refused["message"].as_str().unwrap();
+    assert!(
+        message.contains("Cannot prove project ownership")
+            && message.contains("MultipleOwners")
+            && message.contains("beta.kicad_sch"),
+        "{message}"
+    );
+    assert_eq!(saved_files(dir.path()), before);
+}
+
 /// This mock checks that both projects are asked for, not KiCad's semantics.
 #[cfg(unix)]
 #[tokio::test]
@@ -256,10 +317,16 @@ async fn both_projects_are_checked_before_one_write() {
             })
             .collect();
         let netlist = format!(
-            "<export><design>{listed}</design><components><comp ref=\"{reference}\"><tstamps>{R2}</tstamps></comp></components>\
+            "<export><design>{listed}</design><components><comp ref=\"{reference}\"><tstamps>{R2}</tstamps>\
+             <sheetpath names=\"/Shared/Sub/\" tstamps=\"/{sheet}/{SUB}/\"/><property name=\"Sheetfile\" value=\"sub.kicad_sch\"/></comp></components>\
              <nets><net name=\"N\" class=\"Default\"><node ref=\"{reference}\" pin=\"1\"/></net></nets></export>"
         );
         std::fs::write(control.path().join(format!("{project}.net")), netlist).unwrap();
+        let for_board = format!(
+            "(export (components (comp (ref \"{reference}\") (sheetpath (tstamps \"/{sheet}/{SUB}/\")) (tstamps \"{R2}\"))) \
+             (nets (net (name \"N\") (node (ref \"{reference}\") (pin \"1\")))))"
+        );
+        std::fs::write(control.path().join(format!("{project}.pcb")), for_board).unwrap();
         let sheets: Vec<_> = sheets
             .iter()
             .map(|(path, _)| {
@@ -280,7 +347,8 @@ async fn both_projects_are_checked_before_one_write() {
         "fake-kicad-cli",
         "#!/bin/sh\nfor root; do :; done\nhere=$(dirname \"$0\")\nname=$(basename \"$root\" .kicad_sch)\n\
          if [ -f \"$here/late\" ]; then touch \"$(cat \"$here/late\")\"; fi\n\
-         if [ \"$2\" = erc ]; then cp \"$here/$name.erc\" \"$4\"; else cp \"$here/$name.net\" \"$5\"; fi\n",
+         if [ \"$2\" = erc ]; then cp \"$here/$name.erc\" \"$4\"\n\
+         elif [ \"$7\" = kicadsexpr ]; then cp \"$here/$name.pcb\" \"$5\"; else cp \"$here/$name.net\" \"$5\"; fi\n",
         "",
     );
     let handler = crate::test_handler(super::super::ServerConfig {
@@ -339,6 +407,51 @@ async fn both_projects_are_checked_before_one_write() {
         "{refused}"
     );
     std::fs::remove_file(control.path().join("late")).unwrap();
+    std::fs::remove_file(&late).unwrap();
+
+    add_beta_board(dir.path());
+    let before = saved_files(dir.path());
+    let mut with_board = arguments(&request);
+    let planned = call(&with_board).await;
+    assert_eq!(planned["status"], "planned", "{planned}");
+    let lock = copperpour_sexp::writer::kicad_editor_lock_path(&late).unwrap();
+    let board_is_open = |refused: &Value| {
+        assert_eq!(
+            refused["error"]["kind"], "unsafe_file_fallback",
+            "{refused}"
+        );
+        let message = refused["message"].as_str().unwrap();
+        assert!(message.contains("~beta.kicad_pcb.lck"), "{message}");
+        assert_eq!(saved_files(dir.path()), before);
+    };
+    std::fs::write(&lock, "test-owned editor lock").unwrap();
+    board_is_open(&call(&with_board).await);
+    std::fs::remove_file(&lock).unwrap();
+    // Opened while KiCad checks the plan.
+    with_board["dry_run"] = json!(false);
+    with_board["expected_plan_revision"] = planned["plan_revision"].clone();
+    std::fs::write(control.path().join("late"), lock.to_str().unwrap()).unwrap();
+    board_is_open(&call(&with_board).await);
+    std::fs::remove_file(control.path().join("late")).unwrap();
+    std::fs::remove_file(lock).unwrap();
+
+    let rules = dir.path().join("beta.kicad_dru");
+    std::fs::write(
+        &rules,
+        "(version 1)\n(rule \"r\" (condition \"A.memberOfSheet('/Shared/')\") (constraint clearance (min 0.2mm)))\n",
+    )
+    .unwrap();
+    let before = saved_files(dir.path());
+    let refused = call(&arguments(&request)).await;
+    assert_eq!(refused["error"]["kind"], "plan_blocked", "{refused}");
+    let message = refused["message"].as_str().unwrap();
+    assert!(
+        message.contains("Project 'beta': Cannot relink PCB footprints")
+            && message.contains("beta.kicad_dru"),
+        "{message}"
+    );
+    assert_eq!(saved_files(dir.path()), before);
+    std::fs::remove_file(rules).unwrap();
     std::fs::remove_file(late).unwrap();
 
     let applied = call(&args).await;
