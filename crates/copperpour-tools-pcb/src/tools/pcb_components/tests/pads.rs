@@ -1015,6 +1015,52 @@ async fn a_scope_on_a_live_pad_less_footprint_is_refused() {
     );
 }
 
+/// `fields` takes the other keys out of each pad, read live or from the file,
+/// and changes nothing beside the pads. `pad_numbers` and `nets` still choose
+/// the pads when their own key is not listed. Left out, a pad has every key
+/// the schema offers.
+#[tokio::test]
+async fn fields_list_only_those_keys_of_each_pad() {
+    let schema = tools()
+        .into_iter()
+        .find(|tool| tool.name == "get_component_pads")
+        .unwrap()
+        .input_schema;
+    let mut offered: Vec<String> =
+        serde_json::from_value(schema["properties"]["fields"]["items"]["enum"].clone()).unwrap();
+    offered.sort();
+
+    let (kicad, _) = spawn_counting_kicad(&j1_board());
+    for (ctx, source) in [
+        (test_ctx(), "file"),
+        (ctx_talking_to(kicad.address().to_string()), "ipc"),
+    ] {
+        for (filter, values, field, pads) in [
+            (
+                "pad_numbers",
+                json!(["1", "2"]),
+                "net",
+                json!([{ "net": "VCC" }, { "net": "GND" }]),
+            ),
+            ("nets", json!(["VCC"]), "number", json!([{ "number": "1" }])),
+        ] {
+            let mut arguments = json!({ "board": j1_board(), "reference": "J1" });
+            arguments[filter] = values;
+            let mut expected = parsed(&handle_get_component_pads(&arguments, &ctx).await.unwrap());
+            for pad in expected["pads"].as_array().unwrap() {
+                let keys: Vec<_> = pad.as_object().unwrap().keys().collect();
+                assert_eq!(keys, offered.iter().collect::<Vec<_>>(), "{pad}");
+            }
+
+            arguments["fields"] = json!([field]);
+            let body = parsed(&handle_get_component_pads(&arguments, &ctx).await.unwrap());
+            assert_eq!(body["source"], source, "{body}");
+            expected["pads"] = pads;
+            assert_eq!(body, expected);
+        }
+    }
+}
+
 /// Each served refusal names its kind, field and reason without triggering
 /// issue capture. Only a number or a net no pad
 /// has needs the pads: a malformed option is refused before KiCad is asked.
@@ -1074,6 +1120,24 @@ async fn refusals_name_their_field_and_add_no_report() {
             json!({ "nets": [""] }),
             "nets[0]",
             "\"\" is shorter than 1 character",
+            0,
+        ),
+        (
+            json!({ "fields": [] }),
+            "fields",
+            "[] has less than 1 item",
+            0,
+        ),
+        (
+            json!({ "fields": ["net", "net"] }),
+            "fields",
+            "[\"net\",\"net\"] has non-unique elements",
+            0,
+        ),
+        (
+            json!({ "fields": ["nope"] }),
+            "fields[0]",
+            "\"nope\" is not one of \"number\", \"net\" or 10 other candidates",
             0,
         ),
     ] {

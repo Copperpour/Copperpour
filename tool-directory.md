@@ -1383,7 +1383,7 @@ Return live board-space pad positions, layers, and net assignments for a named f
 Skip empty references and report `preflight_refusal` for incomplete live footprint inventory.
 Fall back to the saved board only when KiCad IPC is unreachable.
 A present but unreadable saved pad net reports `null`.
-`pad_numbers` and `nets` list only those pads.
+`pad_numbers` and `nets` list only those pads, and `fields` only those keys of each pad.
 
 #### `get_pad_position`
 Return the live board-space position, layers, and net assignment of a specific pad number.
