@@ -559,6 +559,243 @@ async fn a_table_links_only_symbols_every_project_has() {
     assert_eq!(table["display_rows"][0], json!(["${R1:VALUE}"]));
 }
 
+/// A rename in the shared sheet is checked in every project that places it,
+/// whether it starts there or from one project's root (#2087).
+#[tokio::test]
+async fn a_label_rename_is_checked_in_every_project() {
+    let (directory, sheet) = projects();
+    let root = |project: &str| directory.path().join(format!("{project}.kicad_sch"));
+    let old = |y: f64| json!({ "net": "OLD", "x": 101.6, "y": y, "label_type": "global_label" });
+    ok_json(&served("add_schematic_net_label", &sheet, old(72.39)).await);
+    // Beta alone has the net on its root too, so only beta's net would split.
+    ok_json(&served("add_schematic_net_label", &root("beta"), old(97.79)).await);
+    let before = std::fs::read(&sheet).unwrap();
+    let rename = |scope: &str, allow_split: bool| json!({ "net": "OLD", "new_name": "NEW", "scope": scope, "allow_split": allow_split });
+    for (start, scope) in [(&sheet, "sheet"), (&root("alpha"), "hierarchy")] {
+        let refused = served("rename_schematic_net_label", start, rename(scope, false)).await;
+        assert_eq!(
+            extract_error_kind(&refused).as_deref(),
+            Some("plan_blocked")
+        );
+        assert!(result_text(&refused).contains("would break this net"));
+        assert_eq!(std::fs::read(&sheet).unwrap(), before);
+    }
+
+    // Beta is open in KiCad, then its root is saved while the rename is checked.
+    let lock = directory.path().join("~beta.kicad_sch.lck");
+    std::fs::write(&lock, r#"{"hostname":"h","username":"u"}"#).unwrap();
+    let open = served("rename_schematic_net_label", &sheet, rename("sheet", true)).await;
+    assert!(open.is_error);
+    std::fs::remove_file(lock).unwrap();
+    let saved = std::fs::read_to_string(root("beta")).unwrap() + "\n";
+    crate::tools::write_hook::set(saved);
+    let changed = served("rename_schematic_net_label", &sheet, rename("sheet", true)).await;
+    assert_eq!(extract_error_kind(&changed).as_deref(), Some("conflict"));
+    for refused in [open, changed] {
+        let message = result_text(&refused);
+        assert!(message.contains("beta.kicad_sch"), "{message}");
+    }
+    assert_eq!(std::fs::read(&sheet).unwrap(), before);
+
+    let renamed =
+        ok_json(&served("rename_schematic_net_label", &sheet, rename("sheet", true)).await);
+    assert_eq!(renamed["count"], 1, "{renamed}");
+    assert_eq!(renamed["split"].as_array().unwrap().len(), 1, "{renamed}");
+    let shared_with = renamed["shared_with"].as_array().unwrap();
+    assert_eq!(shared_with.len(), 1, "{renamed}");
+    let other = shared_with[0]["hierarchy_root"].as_str().unwrap();
+    assert!(other.ends_with("beta.kicad_sch"), "{renamed}");
+    let after = std::fs::read_to_string(&sheet).unwrap();
+    assert!(after.contains("(global_label \"NEW\"") && !after.contains("\"OLD\""));
+
+    // The bus carries the name in beta alone, whose settings define its alias.
+    let bus = json!({ "net": "{PORT}", "x": 127.0, "y": 72.39 });
+    ok_json(&served("add_schematic_net_label", &sheet, bus).await);
+    let project = directory.path().join("beta.kicad_pro");
+    let mut settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
+    settings["schematic"]["bus_aliases"] = json!({ "PORT": ["LAST"] });
+    std::fs::write(&project, settings.to_string()).unwrap();
+    let member = json!({ "net": "NEW", "new_name": "LAST", "scope": "sheet" });
+    let refused = served("rename_schematic_net_label", &sheet, member).await;
+    assert!(result_text(&refused).contains("carries 'LAST' as a member"));
+}
+
+/// Both projects place two sheets that a rename edits or splits. The other
+/// project, and a split both have, is told once.
+#[tokio::test]
+async fn a_label_rename_tells_what_two_projects_share_once() {
+    let (directory, sheet) = projects();
+    let file = |name: &str| directory.path().join(name);
+    let label = json!({ "net": "OLD", "x": 101.6, "y": 72.39, "label_type": "global_label" });
+    for root in ["alpha.kicad_sch", "beta.kicad_sch"] {
+        let second = json!({ "sheet_file": "second.kicad_sch", "sheet_name": "Second" });
+        ok_json(&served("add_hierarchical_sheet", &file(root), second).await);
+    }
+    for shared in [&sheet, &file("second.kicad_sch")] {
+        ok_json(&served("add_schematic_net_label", shared, label.clone()).await);
+    }
+
+    let both = json!({ "net": "OLD", "new_name": "NEW", "scope": "hierarchy" });
+    let both = served("rename_schematic_net_label", &file("alpha.kicad_sch"), both).await;
+    let both = ok_json(&both);
+    assert_eq!(both["count"], 2, "{both}");
+    assert_eq!(both["shared_with"].as_array().unwrap().len(), 1, "{both}");
+
+    let one = json!({ "net": "NEW", "new_name": "LAST", "scope": "sheet", "allow_split": true });
+    let one = ok_json(&served("rename_schematic_net_label", &sheet, one).await);
+    assert_eq!(one["split"].as_array().unwrap().len(), 1, "{one}");
+}
+
+/// A reusable module in `sub/` has a project of its own, and another project
+/// there uses it. A rename from alpha's root is checked in both.
+#[tokio::test]
+async fn a_label_rename_is_checked_in_the_projects_of_a_subfolder() {
+    let (directory, sheet) = projects();
+    let file = |name: &str| directory.path().join(name);
+    let old = |y: f64| json!({ "net": "OLD", "x": 101.6, "y": y, "label_type": "global_label" });
+    ok_json(&served("add_schematic_net_label", &sheet, old(72.39)).await);
+    std::fs::create_dir(file("sub")).unwrap();
+    for name in ["shared.kicad_sch", "beta.kicad_sch", "beta.kicad_pro"] {
+        std::fs::rename(file(name), file("sub").join(name)).unwrap();
+    }
+    std::fs::write(file("sub/shared.kicad_pro"), "{}").unwrap();
+    let (alpha, moved) = (file("alpha.kicad_sch"), file("sub/shared.kicad_sch"));
+    let root = std::fs::read_to_string(&alpha).unwrap();
+    let root = root.replace("\"shared.kicad_sch\"", "\"sub/shared.kicad_sch\"");
+    std::fs::write(&alpha, root).unwrap();
+
+    let rename =
+        |from: &str, to: &str| json!({ "net": from, "new_name": to, "scope": "hierarchy" });
+    let renamed = served("rename_schematic_net_label", &alpha, rename("OLD", "NEW")).await;
+    let renamed = ok_json(&renamed);
+    assert_eq!(renamed["count"], 1, "{renamed}");
+    let others = renamed["shared_with"].as_array().unwrap();
+    let others = others.iter().map(|other| other["hierarchy_root"].as_str());
+    let others: Vec<_> = others.map(|root| Path::new(root.unwrap())).collect();
+    assert_eq!(others.len(), 2, "{renamed}");
+    assert!(others[0].ends_with("sub/beta.kicad_sch"), "{renamed}");
+    assert!(others[1].ends_with("sub/shared.kicad_sch"), "{renamed}");
+
+    // Beta alone has the net on its root too, so only beta's net would split.
+    let mut new = old(97.79);
+    new["net"] = json!("NEW");
+    ok_json(&served("add_schematic_net_label", &file("sub/beta.kicad_sch"), new).await);
+    let before = std::fs::read(&moved).unwrap();
+    let split = served("rename_schematic_net_label", &alpha, rename("NEW", "LAST")).await;
+    assert_eq!(extract_error_kind(&split).as_deref(), Some("plan_blocked"));
+    // A project in another folder still guards its sheets while KiCad has it open.
+    let lock = file("sub/~beta.kicad_sch.lck");
+    std::fs::write(&lock, r#"{"hostname":"h","username":"u"}"#).unwrap();
+    let mut allowed = rename("NEW", "LAST");
+    allowed["allow_split"] = json!(true);
+    let open = served("rename_schematic_net_label", &alpha, allowed).await;
+    assert!(result_text(&open).contains("beta.kicad_sch"));
+    assert_eq!(std::fs::read(&moved).unwrap(), before);
+}
+
+/// Alpha has no project file, and the project beside the sheet does not place
+/// it, so there is no other project to check.
+#[tokio::test]
+async fn a_label_rename_passes_over_a_project_that_does_not_place_the_sheet() {
+    let (directory, sheet) = projects();
+    let file = |name: &str| directory.path().join(name);
+    let label = json!({ "net": "OLD", "x": 101.6, "y": 72.39 });
+    ok_json(&served("add_schematic_net_label", &sheet, label).await);
+    for name in ["alpha.kicad_pro", "beta.kicad_pro", "beta.kicad_sch"] {
+        std::fs::remove_file(file(name)).unwrap();
+    }
+    std::fs::create_dir(file("sub")).unwrap();
+    std::fs::rename(&sheet, file("sub/shared.kicad_sch")).unwrap();
+    let alpha = file("alpha.kicad_sch");
+    let root = std::fs::read_to_string(&alpha).unwrap();
+    let root = root.replace("\"shared.kicad_sch\"", "\"sub/shared.kicad_sch\"");
+    std::fs::write(&alpha, root).unwrap();
+    std::fs::write(file("sub/other.kicad_pro"), "{}").unwrap();
+    let other = "(kicad_sch (version 20250114) (generator \"eeschema\") \
+                 (uuid \"5d0c7c52-6c0e-4a57-9d0e-0f3c6f0b7a11\") (paper \"A4\") (lib_symbols))";
+    std::fs::write(file("sub/other.kicad_sch"), other).unwrap();
+
+    let rename = json!({ "net": "OLD", "new_name": "NEW", "scope": "hierarchy" });
+    let renamed = ok_json(&served("rename_schematic_net_label", &alpha, rename).await);
+    assert_eq!(renamed["count"], 1, "{renamed}");
+    assert!(renamed.get("shared_with").is_none(), "{renamed}");
+}
+
+/// Another project that cannot be checked stops a rename from alpha's root.
+#[tokio::test]
+async fn a_label_rename_is_refused_when_another_project_cannot_be_checked() {
+    let (directory, sheet) = projects();
+    let file = |name: &str| directory.path().join(name);
+    let label = json!({ "net": "OLD", "x": 101.6, "y": 72.39 });
+    ok_json(&served("add_schematic_net_label", &sheet, label).await);
+    let before = std::fs::read(&sheet).unwrap();
+    let rename = json!({ "net": "OLD", "new_name": "NEW", "scope": "hierarchy" });
+
+    let beta = std::fs::read(file("beta.kicad_pro")).unwrap();
+    let mut settings: Value = serde_json::from_slice(&beta).unwrap();
+    settings["schematic"]["top_level_sheets"] = json!([
+        { "uuid": &BETA[1..37], "name": "beta", "filename": "beta.kicad_sch" },
+        { "uuid": &ALPHA[1..37], "name": "alpha", "filename": "alpha.kicad_sch" }
+    ]);
+    std::fs::write(file("beta.kicad_pro"), settings.to_string()).unwrap();
+    let alpha = file("alpha.kicad_sch");
+    let several = served("rename_schematic_net_label", &alpha, rename.clone()).await;
+    assert_eq!(
+        extract_error_kind(&several).as_deref(),
+        Some("invalid_argument")
+    );
+
+    std::fs::write(file("beta.kicad_pro"), beta).unwrap();
+    // The sheet moves to a folder with a project of its own, which cannot be read.
+    std::fs::create_dir(file("sub")).unwrap();
+    let moved = file("sub/shared.kicad_sch");
+    std::fs::copy(&sheet, &moved).unwrap();
+    let root = std::fs::read_to_string(&alpha).unwrap();
+    let root = root.replace("\"shared.kicad_sch\"", "\"sub/shared.kicad_sch\"");
+    std::fs::write(&alpha, root).unwrap();
+    std::fs::write(file("sub/gamma.kicad_pro"), "{}").unwrap();
+    std::fs::write(file("sub/gamma.kicad_sch"), "(kicad_sch").unwrap();
+    let unreadable = served("rename_schematic_net_label", &alpha, rename).await;
+    assert_eq!(extract_error_kind(&unreadable).as_deref(), Some("conflict"));
+    assert!(result_text(&unreadable).contains("gamma.kicad_pro"));
+    for saved in [&sheet, &moved] {
+        assert_eq!(std::fs::read(saved).unwrap(), before);
+    }
+}
+
+/// The projects' text ratios are used when they agree, and only then.
+#[test]
+fn label_ratios_hold_when_the_projects_agree() {
+    use crate::tools::sch_project_text::saved_label_ratios;
+    let (directory, sheet) = projects();
+    let set = |project: &str, ratio: f64| {
+        let path = directory.path().join(format!("{project}.kicad_pro"));
+        let mut settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        settings["schematic"]["drawing"]["label_size_ratio"] = json!(ratio);
+        std::fs::write(path, settings.to_string()).unwrap();
+    };
+    set("alpha", 1.0);
+    set("beta", 1.0);
+    let (_, report) = saved_label_ratios(&sheet);
+    assert_eq!(report["source"], "project", "{report}");
+    assert_eq!(report["label_size_ratio"], 1.0, "{report}");
+    set("beta", 0.5);
+    let (_, report) = saved_label_ratios(&sheet);
+    assert_eq!(report["source"], "assumed_defaults", "{report}");
+    assert_eq!(report["reason"], "projects_differ", "{report}");
+    assert_eq!(report["projects"].as_array().unwrap().len(), 2, "{report}");
+    assert_eq!(report["label_size_ratio"], 0.375, "{report}");
+    std::fs::write(directory.path().join("beta.kicad_pro"), "{").unwrap();
+    let (_, report) = saved_label_ratios(&sheet);
+    assert_eq!(report["source"], "assumed_defaults", "{report}");
+    assert_eq!(report["reason"], "unreadable_project", "{report}");
+    let named = report["project"].as_str().unwrap();
+    assert!(named.ends_with("beta.kicad_pro"), "{report}");
+    assert_eq!(report["label_size_ratio"], 0.375, "{report}");
+}
+
 #[test]
 fn a_unit_notation_holds_when_the_projects_agree() {
     use crate::tools::sch_project_text::agreed_unit_notation;

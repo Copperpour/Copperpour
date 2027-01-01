@@ -49,6 +49,25 @@ more than one project with `ambiguous_target`. No argument is needed now:
   on that project's other sheets, when the saved files prove that it places this one.
   Otherwise it keeps free only this file's numbers, and `other_sheets_consulted` is
   empty. Without `project` it is still refused.
+- `rename_schematic_net_label` works from the shared sheet. It is checked in every
+  project that places a sheet it edits, and `merged`, `split`, `two_names` and
+  `sheet_pins_left` cover all of them. `hierarchy_root` is the first project's root;
+  the new `shared_with` lists the others as `{ "hierarchy_root" }`, and is absent for one
+  project.
+- The same rename started from one project's root, or from a sheet only one project
+  places, was not checked in the other projects and could split or join their nets
+  without saying so. It now checks every project in a renamed sheet's folder and above
+  it, in different folders too, lists them in `shared_with`, and returns `plan_blocked`
+  for them as well. Set `allow_split` or `allow_merge` to rename anyway.
+  When another project placing a renamed sheet lists several top-level sheets, the
+  rename returns `invalid_argument` (also from a root where it used to succeed). When a
+  renamed sheet lies in a subfolder with a project that cannot be read, it returns
+  `conflict`; restore that project's schematics, then retry.
+- Tools that return `text_ratios` use the projects' text ratios for a shared sheet when
+  every project has the same ones. When they differ, `text_ratios.reason` is the new
+  `projects_differ`, with two project files that differ in `projects`.
+  `check_schematic_page_fit`, `preview_block_order` and
+  `exchange_schematic_wires_and_labels` still need a sheet with one project.
 
 A sheet missing one project's records, as KiCad leaves it until that project is opened
 and saved, now returns `stale_target` where it returned `conflict`. Run
@@ -57,8 +76,10 @@ and saved, now returns `stale_target` where it returned `conflict`. Run
 These are still refused for a shared sheet: `renumber_sheet_pages`, which follows one
 project's whole tree and is called on each root schematic, moving objects between
 sheets, and tools that read one project's hierarchy from it, such as
-`rename_schematic_net_label`. Projects in different folders that share a sheet are
-refused as before.
+`exchange_schematic_wires_and_labels` (their `conflict` message now says that more than
+one project places the sheet). Projects in different folders that share a sheet are
+still refused when a tool is called on that sheet; for `rename_schematic_net_label`,
+call it on one project's root instead to check the other projects too.
 
 A `conflict` returned because a candidate project's sheet hierarchy cannot be read now
 names that project's `.kicad_pro` in its message. Restore the project's schematics, then

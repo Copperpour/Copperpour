@@ -88,10 +88,19 @@ reads its own `(project ...)` record from every symbol
   repointed sheet get paths in each project. Deleting a sheet removes its paths for all
   of them, except from the files
   [`delete_sheet`](../tool-directory.md#delete_sheet) leaves alone.
+- `rename_schematic_net_label` checks the rename in every project that places a sheet it
+  edits, also when it starts from one project's root. From a root, it also checks
+  projects in a renamed sheet's folder and above it even in different folders; starting
+  from such a shared sheet itself still returns `conflict`. A net the rename would join
+  or split in any checked project is refused unless `allow_merge` or `allow_split` is
+  set.
+- Tools that return `text_ratios` use the projects' ratios when all of them agree, and
+  otherwise report KiCad's defaults as `assumed_defaults`. `check_schematic_page_fit`,
+  `preview_block_order` and `exchange_schematic_wires_and_labels` need a sheet with one
+  project.
 - `renumber_sheet_pages` is refused, because pages follow one project's whole tree. Call
   it on each root schematic.
-- Moving objects between sheets and renaming labels from the shared sheet are still
-  refused.
+- Moving objects between sheets is still refused.
 
 ## Hierarchy annotation
 

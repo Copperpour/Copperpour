@@ -62,9 +62,10 @@ Several projects in one folder can place the same child sheet. Schematic tools t
 within that sheet apply to every project the saved files prove places it. A new symbol
 gets a record for each, a reference another part holds in any of them is refused, and the
 write is refused while KiCad has any of their root schematics open. A new sheet inside it
-gets a page in each. `rename_schematic_net_label`, `renumber_sheet_pages` and other tools
-that work on one project's hierarchy return `conflict`. Sharing between projects in
-different folders is still refused
+gets a page in each, and a label rename is checked in each. `renumber_sheet_pages` and
+other tools that work on one project's hierarchy return `conflict`. Sharing between
+projects in different folders is still refused when a tool is called on that sheet,
+except that a label rename started from one project's root checks the other projects too
 ([migration note](docs/api-migrations/shared-sheet-writes.md)).
 
 ## Overview
@@ -1007,6 +1008,7 @@ Without `side`, `x`+`y` on another edge turns the pin to that edge (`changed_fie
 
 #### `rename_schematic_net_label`
 Rename a net label in place, by uuid or position, or every label of a net on a sheet or down the hierarchy with its sheet pins; refuses a rename that joins or splits nets unless allowed.
+Every project in a renamed sheet's folder or above it that places the sheet is checked, and `shared_with` lists the root schematics of the others.
 
 #### `move_schematic_label`
 Move one saved KiCad label by UUID to an absolute position in mm, carrying its fields without moving wires or changing the label's settings.

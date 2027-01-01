@@ -22,24 +22,51 @@ pub(super) fn owning_project(
     else {
         return Ok(None);
     };
-    let settings = read_consistent(&owner.project_file)
+    let settings = settings_of(&owner)?;
+    Ok(Some((owner, settings)))
+}
+
+fn settings_of(owner: &SchematicOwnership) -> Result<ProjectSettings, (Value, &'static str)> {
+    read_consistent(&owner.project_file)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .ok_or_else(|| {
             let source = json!({ "project": owner.project_file });
             (source, "unreadable_project")
-        })?;
-    Ok(Some((owner, settings)))
+        })
+}
+
+/// The first project that places the sheet at `path` and the ratios all of
+/// them agree on, or `None` when no project is near it.
+fn agreed_label_ratios(
+    path: &Path,
+) -> Result<Option<(SchematicOwnership, LabelRatios)>, (Value, &'static str)> {
+    let owners =
+        resolve_schematic_owners(path).map_err(|_| (json!({}), "unresolved_project_owner"))?;
+    let mut agreed: Option<(SchematicOwnership, LabelRatios)> = None;
+    for owner in owners {
+        let ratios = label_ratios(&settings_of(&owner)?);
+        match &agreed {
+            None => agreed = Some((owner, ratios)),
+            Some((_, first)) if *first == ratios => {}
+            Some((first, _)) => {
+                let projects = [&first.project_file, &owner.project_file];
+                return Err((json!({ "projects": projects }), "projects_differ"));
+            }
+        }
+    }
+    Ok(agreed)
 }
 
 /// The ratios KiCad places the saved sheet's labels and pin text at, and the
-/// report of where they come from. A sheet without a project has KiCad's
-/// defaults. They are only assumed when its project cannot be told or read.
+/// report of where they come from: the project, or the ratios all projects
+/// sharing the sheet agree on. A sheet without a project has KiCad's defaults.
+/// They are only assumed when its projects cannot be told or read, or differ.
 pub(super) fn saved_label_ratios(path: &Path) -> (LabelRatios, Value) {
     let path = canonical_or_raw(path);
-    let (ratios, mut report) = match owning_project(&path) {
-        Ok(Some((owner, settings))) => (
-            label_ratios(&settings),
+    let (ratios, mut report) = match agreed_label_ratios(&path) {
+        Ok(Some((owner, ratios))) => (
+            ratios,
             json!({ "source": "project", "project": owner.project_file }),
         ),
         Ok(None) => (
