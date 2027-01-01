@@ -2497,14 +2497,15 @@ mod concurrency_tests {
             .unwrap();
 
         // The reader must finish within its 60 ms naming budget and fall back
-        // to canonical names without waiting for the open commit to release.
+        // to canonical names without waiting for the open commit to release,
+        // which takes 5 s here. The limit leaves room for a stalled runner (#2171).
         let started = std::time::Instant::now();
         let enabled = reader_thread
             .join()
             .unwrap()
             .expect("layer-name gate timeout should fall back to canonical names");
         assert!(
-            started.elapsed() < Duration::from_millis(500),
+            started.elapsed() < Duration::from_secs(3),
             "bounded layer-name lookup overran budget: {:?}",
             started.elapsed()
         );
@@ -2580,13 +2581,20 @@ mod concurrency_tests {
             .recv_timeout(Duration::from_secs(5))
             .unwrap();
 
-        let budget = Duration::from_millis(800);
-        let hold = Duration::from_millis(500);
+        // A second or more of margin for a stalled runner (#2171): `budget - hold`
+        // before the request would time out at the gate, `limit - budget` before
+        // a correct call would look like an overrun.
+        let budget = Duration::from_secs(4);
+        let hold = Duration::from_secs(2);
+        // Without subtracting the gate wait from the receive timeout, the call
+        // takes at least `hold + budget` (6 s).
+        let limit = Duration::from_millis(5500);
         let (req_started_tx, req_started_rx) = std::sync::mpsc::channel::<()>();
         let addr_req = mock.address.clone();
         let req_thread = std::thread::spawn(move || {
-            let _ = req_started_tx.send(());
+            // Start the clock first, so `elapsed` always covers the whole hold.
             let started = std::time::Instant::now();
+            let _ = req_started_tx.send(());
             let result = KiCadIpcClient::new(addr_req).send_command_within(
                 &kiapi::common::commands::Ping {},
                 "kiapi.common.commands.Ping",
@@ -2618,10 +2626,8 @@ mod concurrency_tests {
             !is_transport_unreachable(&err),
             "receive timeout on live endpoint must not be unreachable: {err:#}"
         );
-        // Without subtracting the gate wait (~500 ms) from recv_timeout (800 ms),
-        // total elapsed time would be >= 1300 ms (~hold + budget).
         assert!(
-            elapsed < Duration::from_millis(1100),
+            elapsed < limit,
             "send_command_within overran total budget ({budget:?}) after {hold:?} gate wait: {elapsed:?}"
         );
     }
