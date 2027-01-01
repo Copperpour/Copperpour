@@ -246,7 +246,8 @@ fn subtract_soldermask_clears_the_silkscreen_over_the_pads() {
 
 /// KiCad's own SPICE export decides which parts have a model: `sparse`'s R1 is
 /// excluded from simulation, `flattened`'s U1 to U4 are diodes with one, and
-/// `ecc83`'s U1 is a triode of three units.
+/// `ecc83`'s U1 is a triode of three units. `hierarchy` has hierarchical labels,
+/// which `spicemodel` writes as ports.
 #[test]
 #[ignore = "requires kicad-cli; run via e2e workflow"]
 fn a_spice_netlist_lists_the_parts_kicad_wrote_without_a_model() {
@@ -273,16 +274,22 @@ fn a_spice_netlist_lists_the_parts_kicad_wrote_without_a_model() {
             vec!["U5", "U6", "U7", "U8"],
         ),
         ("ecc83_multiunit", vec!["P1", "P2", "P3", "P4", "U1"]),
+        (
+            "power_driver_priority_kicad10/hierarchy/ERC_same_name_local_global_power_port",
+            vec!["U1"],
+        ),
     ] {
         let schematic = fixtures.join(format!("{schematic}.kicad_sch"));
-        for (tool, input) in [
-            ("generate_netlist", "schematic"),
-            ("export_netlist", "board"),
+        for (tool, input, format) in [
+            ("generate_netlist", "schematic", "spice"),
+            ("generate_netlist", "schematic", "spicemodel"),
+            ("export_netlist", "board", "spice"),
+            ("export_netlist", "board", "spicemodel"),
         ] {
             let output = dir.path().join("out.spice");
             let reply = body(&mcp.tool(
                 tool,
-                json!({ input: schematic, "output": output, "format": "spice" }),
+                json!({ input: schematic, "output": output, "format": format }),
             ));
             // KiCad 10 and 11 write the parts in different orders.
             let mut references: Vec<_> = reply["unmodeled_references"]
@@ -292,7 +299,12 @@ fn a_spice_netlist_lists_the_parts_kicad_wrote_without_a_model() {
                 .map(|reference| reference.as_str().unwrap())
                 .collect();
             references.sort_unstable();
-            assert_eq!(references, expected, "{tool}: {}", schematic.display());
+            assert_eq!(
+                references,
+                expected,
+                "{tool} {format}: {}",
+                schematic.display()
+            );
         }
     }
 }
