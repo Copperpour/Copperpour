@@ -23,8 +23,11 @@ use std::path::Path;
 mod pin_map;
 #[cfg(all(test, unix))]
 mod tests;
+mod trace;
 
 use pin_map::{Override, PinMapError, pin_pads};
+pub(super) use trace::Series;
+use trace::SheetRails;
 
 pub(super) fn scope_schema() -> Value {
     json!({
@@ -38,6 +41,8 @@ pub(super) enum Query<'a> {
     Pin(&'a str, &'a str),
     Component(&'a str),
     Net(&'a str),
+    /// A net's pins, and those its signal reaches through series parts.
+    Through(&'a str, &'a Series),
     Components(&'a str),
     Singles,
 }
@@ -150,9 +155,9 @@ async fn exported_nets(
     } else {
         &hierarchy.root_uuid
     };
-    let paths = pin_paths(hierarchy, root_uuid)?;
+    let (paths, rails) = pin_paths(hierarchy, root_uuid)?;
     let xml = export(cli_path, root).await.map_err(unavailable)?;
-    project_nets(&xml, hierarchy, paths).map_err(unavailable)
+    project_nets(&xml, hierarchy, paths, &rails).map_err(unavailable)
 }
 
 async fn export(cli_path: &str, root: &Path) -> anyhow::Result<String> {
@@ -170,6 +175,8 @@ struct Placed {
     name: String,
     sheets: BTreeSet<String>,
     pads: BTreeSet<String>,
+    /// A power symbol is drawn on its net.
+    on_rail: bool,
 }
 type PinPaths = BTreeMap<Pin, Placed>;
 /// A symbol pin on an exported pad: its name and the sheets that draw it.
@@ -177,13 +184,23 @@ type PinPaths = BTreeMap<Pin, Placed>;
 struct DrawnPin {
     name: String,
     sheets: BTreeSet<String>,
+    on_rail: bool,
 }
 /// The symbol pins on each exported (reference, pad), by pin number.
 type PadPins = BTreeMap<Pin, BTreeMap<String, DrawnPin>>;
 
 // XML's component sheetpath and even its tstamps can describe only the first
 // unit. Match the saved unit at each instance instead of using either for pins.
-fn pin_paths(hierarchy: &SavedHierarchy, root_uuid: &str) -> Result<PinPaths, CallToolResult> {
+// Beside the pins come the global names of the nets drawn with a power symbol.
+fn pin_paths(
+    hierarchy: &SavedHierarchy,
+    root_uuid: &str,
+) -> Result<(PinPaths, BTreeSet<String>), CallToolResult> {
+    let mut drawn: Vec<_> = hierarchy
+        .files
+        .iter()
+        .map(|file| SheetRails::of(&file.tree))
+        .collect();
     let mut paths = PinPaths::new();
     let mut units = BTreeMap::new();
     let mut placements = Vec::new();
@@ -289,10 +306,14 @@ fn pin_paths(hierarchy: &SavedHierarchy, root_uuid: &str) -> Result<PinPaths, Ca
             if unit == 1 {
                 unit_one.insert(reference, over.clone());
             }
+            let transform = placed.pin_transform();
             placements.push(Placement {
                 reference,
                 path: path.clone(),
-                pins: extract_placed_pins(node, lib, unit),
+                pins: extract_placed_pins(node, lib, unit)
+                    .into_iter()
+                    .map(|pin| (drawn[sheet.file].holds(&pin, transform), pin))
+                    .collect(),
                 lib,
                 footprint: placed.footprint,
                 over,
@@ -305,7 +326,7 @@ fn pin_paths(hierarchy: &SavedHierarchy, root_uuid: &str) -> Result<PinPaths, Ca
         let over = placement.over.delegated(unit_one.get(placement.reference));
         let pads = pin_pads(placement.lib, &placement.footprint, &over)
             .map_err(|error| pin_map_error(placement.file, error))?;
-        for pin in placement.pins {
+        for (on_rail, pin) in placement.pins {
             let pad = pads.get(&pin.number).unwrap_or(&pin.number).clone();
             let entry = paths
                 .entry((placement.reference.to_owned(), pin.number))
@@ -313,16 +334,19 @@ fn pin_paths(hierarchy: &SavedHierarchy, root_uuid: &str) -> Result<PinPaths, Ca
             entry.name = pin.name;
             entry.sheets.insert(placement.path.clone());
             entry.pads.insert(pad);
+            entry.on_rail |= on_rail;
         }
     }
-    Ok(paths)
+    let rails = drawn.iter().flat_map(SheetRails::global_names).collect();
+    Ok((paths, rails))
 }
 
 /// One placed unit at one sheet instance, before delegated pin maps resolve.
 struct Placement<'a> {
     reference: &'a str,
     path: String,
-    pins: Vec<LibPin>,
+    /// Each pin, and whether a power symbol is drawn on its net.
+    pins: Vec<(bool, LibPin)>,
     lib: &'a SexpNode,
     footprint: String,
     over: Override<'a>,
@@ -354,6 +378,7 @@ fn verified_pad_pins(paths: PinPaths, exported: &BTreeMap<Pin, usize>) -> anyhow
                     .or_default();
                 drawn.name.clone_from(&placed.name);
                 drawn.sheets.extend(placed.sheets.iter().cloned());
+                drawn.on_rail |= placed.on_rail;
             };
             for part in stacked(pad) {
                 match part {
@@ -383,6 +408,10 @@ pub(super) struct ProjectNets {
     pads: PadPins,
     nets: BTreeMap<String, BTreeSet<Pin>>,
     no_connect: BTreeSet<String>,
+    /// The nets with a power input or output pin.
+    power_pins: BTreeSet<String>,
+    /// The nets with a power symbol or a `PWR_FLAG`.
+    power_symbols: BTreeSet<String>,
 }
 
 /// One part of a saved project, as KiCad's netlist gives it.
@@ -435,6 +464,7 @@ fn project_nets(
     xml: &str,
     hierarchy: &SavedHierarchy,
     paths: PinPaths,
+    rails: &BTreeSet<String>,
 ) -> anyhow::Result<ProjectNets> {
     let document = roxmltree::Document::parse(xml).context("Invalid KiCad XML netlist")?;
     let tree = document.root_element();
@@ -445,7 +475,7 @@ fn project_nets(
         .collect();
     verify_netlist_sheet_coverage(tree, &instances)?;
     let (_, names) = netlist_partitions(tree)?;
-    let mut nets = BTreeMap::new();
+    let mut nets = BTreeMap::<String, BTreeSet<Pin>>::new();
     let mut exported = BTreeMap::<Pin, usize>::new();
     for (pins, name) in names {
         ensure!(!name.is_empty(), "KiCad exported an empty net name");
@@ -458,21 +488,31 @@ fn project_nets(
         exported.extend(pins);
     }
     let pads = verified_pad_pins(paths, &exported)?;
-    let no_connect = tree
-        .descendants()
-        .filter(|n| {
-            n.has_tag_name("node")
-                && n.attribute("pintype")
-                    .is_some_and(|s| s.contains("no_connect"))
-        })
-        .filter_map(|n| n.parent()?.attribute("name"))
-        .map(str::to_owned)
+    // A pin's type can carry a second mark, as in `power_in+no_connect`.
+    let with_pin = |types: &[&str]| -> BTreeSet<String> {
+        tree.descendants()
+            .filter(|n| {
+                n.has_tag_name("node")
+                    && n.attribute("pintype")
+                        .is_some_and(|s| types.iter().any(|kind| s.contains(kind)))
+            })
+            .filter_map(|n| n.parent()?.attribute("name"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let on_rail = |pad| pads[pad].values().any(|pin| pin.on_rail);
+    let power_symbols = nets
+        .iter()
+        .filter(|(name, on_net)| rails.contains(*name) || on_net.iter().any(on_rail))
+        .map(|(name, _)| name.clone())
         .collect();
     Ok(ProjectNets {
         parts: exported_parts(tree),
+        no_connect: with_pin(&["no_connect"]),
+        power_pins: with_pin(&["power_in", "power_out"]),
+        power_symbols,
         pads,
         nets,
-        no_connect,
     })
 }
 
@@ -582,6 +622,13 @@ impl ProjectNets {
             Query::Net(name) => {
                 let (net, pads) = self.net(name)?;
                 Ok(json!({"net":net, "pins":self.rows(pads)}))
+            }
+            Query::Through(name, series) => {
+                let (net, pads) = self.net(name)?;
+                let mut answer = self.trace(net, series)?;
+                answer["net"] = json!(net);
+                answer["pins"] = json!(self.rows(pads));
+                Ok(answer)
             }
             Query::Components(name) => {
                 let (net, pads) = self.net(name)?;

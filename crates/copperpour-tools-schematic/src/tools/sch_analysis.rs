@@ -4,8 +4,8 @@
 //! Sheet queries use `sch_connectivity`. Project queries read KiCad's netlist.
 
 mod project;
-use project::Query;
 pub use project::{ProjectPart, ProjectPin};
+use project::{Query, Series};
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
@@ -86,12 +86,19 @@ pub fn tools() -> Vec<ToolDef> {
             "get_net_connections",
             "Get all pins and labels on a named net. Drawn label attachment uses saved \
              schematic coordinates and KiCad's one-unit allowance. Project scope returns \
-             exported pins and sheet instance paths, not labels.",
+             exported pins and sheet instance paths, not labels. With project scope, \
+             `through_prefixes` follows the signal on through series parts: `far_ends` lists \
+             the pins it reaches on other nets, and `stopped_at` the parts it ends at, with \
+             the net after each and a `reason`: `power_symbol`, `power_pin`, \
+             `already_reached` or `open` (nothing beyond). In both, `through` is the ordered \
+             parts on the path.",
             json!({ "type": "object",
                 "properties": {
                     "schematic": { "type": "string" },
                     "scope": project::scope_schema(),
-                    "net": { "type": "string", "description": "Net name to query" }
+                    "net": { "type": "string", "description": "Net name to query" },
+                    "through_prefixes": Series::schema(),
+                    "limit": Series::limit_schema()
                 },
                 "required": ["schematic", "net"] }),
             |args, ctx| async move { handle_get_net_connections(args, ctx).await }
@@ -442,7 +449,15 @@ async fn handle_get_net_connections(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    if let Some(result) = project::query(args, ctx, &sch_path, Query::Net(&net)).await? {
+    let series = match Series::of(args) {
+        Ok(series) => series,
+        Err(refusal) => return Ok(refusal),
+    };
+    let query = match &series {
+        Some(series) => Query::Through(&net, series),
+        None => Query::Net(&net),
+    };
+    if let Some(result) = project::query(args, ctx, &sch_path, query).await? {
         return Ok(result);
     }
     let tree = match read_schematic_or_refusal(&sch_path)? {
